@@ -94,6 +94,7 @@ Measured on 2026-12-17 on the range host.
 
 *   `up.sh` exited 0 with four machines ready. `pgrep -u seawall-range -c qemu-kvm` was 4, and `ss -Hltn` showed the four forwards on `127.0.0.1` only.
 *   On each machine, as `seawall-read` with the run's key and pinned host key: `helper_checksum` equal to `sha256sum helper/seawall-helper`, and the four facts gave the planted values on the planted machines and the clean values on the clean ones (the table of `range/README.md`). As `seawall-write`, `apply x` exited 64 with `mode not implemented`.
+*   Note after the rebase onto `57453ffde55a14b40d209bc40a1757cf644b3992`: the `apply x` result above predates the rebase. The new base brings the helper's `apply`, `confirm` and `reverse` modes, so the new helper refuses `apply x` as an unknown step type, still with exit 64 but with another message. The range scripts do not depend on it: `range/up.sh` waits only for `helper_checksum`.
 *   With an empty `known_hosts`, `StrictHostKeyChecking=yes` refused the connection (exit 255).
 *   On both planted machines, `apt-cache policy` listed only the snapshot sources, with `libde265-0` installed at the planted version and the fixed version as the candidate. `ssh_password_login` was `enabled` on the Ubuntu planted machine, which reads `sshd -T`.
 *   `down.sh` exited 0. No `qemu-kvm` of the user ran, the ports were free, `<dir>/run/` was gone and `<dir>/logs/` held the eight logs. A second `down.sh` exited 0.
@@ -137,8 +138,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md now ends with "Blocking issues: none".
-*   Last reviewed head: e44fb2d42398a6397d04852b8b71b4bff406434b. Only records changed after it.
+*   Step done: triage of diff review round 3 (rebase), LGTM. Its P3 got a note under "Test plan results".
+*   Last reviewed head: 15c31b471c3a406fd79bcb821c9ee3ee8c0b2179. Only records changed after it.
 *   Next step: verify.
 *   Files to read: docs/tasks/test-2320/diff-review.md, docs/tasks/test-2320/code-review.md, docs/tasks/test-2320/spec-review.md.
 

@@ -65,3 +65,31 @@ The round passed with no P0 or P1. The one finding is a P3 in `range/README.md`,
 1.  [P3] `range/README.md` lines 42 and 53 do not say that a changed machines file must keep the names and ports of `range/scope.toml`, and the refusals leave out a zero `SEAWALL_RANGE_LIFETIME` and an `ssh_port` above 65535: PROPOSE FIX, deferred to followups.md.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 15c31b471c3a406fd79bcb821c9ee3ee8c0b2179
+
+[✅ LGTM]
+
+Change: a (rebase) round after a clean rebase, reviewed at head 15c31b471c3a406fd79bcb821c9ee3ee8c0b2179.
+
+Clean claim, checked in the task worktree:
+
+*   I ran `git range-diff --creation-factor=100 082b878d92f4730432f0af18a188c449019b3939..31d35845adb824a54d93c7dc81667d4a11390897 57453ffde55a14b40d209bc40a1757cf644b3992..15c31b471c3a406fd79bcb821c9ee3ee8c0b2179`. Its output is identical to the given range-diff file.
+*   All 9 task commits are paired with `=`. No commit is unpaired, and no pair shows a changed added or removed line or a changed file header line. Both ranges hold 9 commits.
+*   The new head in the range-diff, 15c31b4, is the reviewed head and the worktree `HEAD`. No commit follows the rebase.
+*   The new base 57453ffde55a14b40d209bc40a1757cf644b3992 is `origin/main` and the merge base of the new head with it. The old base 082b878 is an ancestor of the old head.
+*   The last reviewed head e44fb2d42398a6397d04852b8b71b4bff406434b is an ancestor of the old head 31d35845adb824a54d93c7dc81667d4a11390897. `git diff --name-only` between them lists only `docs/tasks/test-2320/code-review.md`, `diff-review.md`, `egm_lite_checklist.md` and `followups.md`, all in the records folder. The old head holds no unreviewed code.
+
+The rebase is clean.
+
+[P3] The new base brings the helper's `apply`, `confirm` and `reverse` modes (`helper/install.md`, "The step types"). The checklist's test plan and its results in `docs/tasks/test-2320/egm_lite_checklist.md` ("Test plan" and "Test plan results") say that `apply x` as `seawall-write` gets exit 64 with "mode not implemented". Those lines record a run against the older helper. With the new helper, `apply x` is refused as an unknown step type, still exit 64 but with another message. The range scripts do not depend on this: `range/up.sh` waits only for `helper_checksum`, and the new helper's `flock` comes from `util-linux`, which both cloud images already ship. A note in the checklist that the result predates the rebase is enough. It is in the records folder and needs no new round.
+
+### Triage
+
+The round passed with no P0 or P1. The rebase is clean.
+
+1.  [P3] The checklist's test plan results record `apply x` exiting 64 with "mode not implemented", a result from the helper before the rebase: PROPOSE FIX, fixed in this round. A note under "Test plan results" in `docs/tasks/test-2320/egm_lite_checklist.md` now says the result predates the rebase and that the new helper refuses `apply x` as an unknown step type, still with exit 64. The note is in the records folder, so it needs no new round (rule 5).
+
+Final verdict: LGTM
