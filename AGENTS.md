@@ -254,7 +254,7 @@ This rule keeps the documents current in each change. Once per milestone, the co
 
 ### 19. Security fixes
 
-A fix for a vulnerability in this repository's own code that is not yet public never starts as a task here, because its pull request and records are readable before the fix is released. Report it to the owner as `SECURITY.md` says, once that file exists, and wait for the owner's decision. A dependency update that fixes a published vulnerability in a third-party package is public already, so it runs as a normal task here, as rule 20 says.
+A fix for a vulnerability in this repository's own code that is not yet public never starts as a task here, because its pull request and records are readable before the fix is released. Report it to the owner as [SECURITY.md](SECURITY.md) says, and wait for the owner's decision. A dependency update that fixes a published vulnerability in a third-party package is public already, so it runs as a normal task here, as rule 20 says.
 
 ### 20. Newest versions
 
