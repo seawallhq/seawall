@@ -18,3 +18,25 @@
 *   [4] [P2] PROPOSE FIX: the free `append` has no signature. The fix is trivial and clearly right, so it goes into the checklist instead of `followups.md`: the design's `append` is `Writer::append`, and the crate docs say so. `lib.rs` has no free `append` function.
 
 Final verdict: findings 4
+
+## Round 2
+
+[P1] Change targets, `crates/evidence/src/writer.rs`, and "Decisions the design leaves open", the write rule: the writer calls `sync_data` on the file only. When `append` creates a file (the first file of an empty record, or the next file at rotation), the new directory entry is not durable until the directory itself is synced. After a power loss the new file, and the intent line in it, can be gone although `append` returned `Ok` and the action started. That breaks the design's "Write order" rule ("written and flushed to disk before the action starts") and the acceptance criterion on failed writes. Fix: add to the writer item and the decision: "When the append created the file, the writer also opens the record directory and calls `sync_all` on it before it returns `Ok`. An error there takes the rollback path." Apply the same rule to `Writer::open` when it creates the record directory or truncates a file to length 0. A unit test cannot show a crash, so the diff review checks this in the code.
+
+[P2] Change targets, `event.rs` and `verify_chain` in `lib.rs`: `verify_chain` checks "exactly the 13 keys and their types", but the checklist never names the types. Which of `corr`, `component`, `target` and `action` may be `null` (an `approval` or a `refusal` may have no target), and whether `seq` is an unsigned integer, decide the wire format that `scripts/verify_chain.py` and `docs/evidence-schema.md` must match later. Fix: list the type of each of the 13 keys in the `Event` item, for example `v` and `seq` unsigned integers, `prev` 64 lower-case hex characters, `installation`, `time` and `kind` strings, the others string or `null` as decided, `inputs` and `outputs` any JSON value, `state` a state name or `null`.
+
+[P2] Change targets, `lib.rs`: the checklist moves the design's `append` to `Writer::append` in `writer.rs`, but only the crate docs say so. The design's "3. `crates/evidence/` (M0)" line for `lib.rs` still lists `append`, so it goes out of date (rule 18). Fix: add to the design change target: the `lib.rs` line lists `read_all` and `verify_chain`, and the `writer.rs` line names `Writer::open` and `Writer::append`.
+
+[P2] Change targets, `read_all`, `verify_chain` and `Writer::open`: the behavior for a missing record directory, a directory with no files, and files in the directory that do not match `evidence-NNNNNN.jsonl` (or a gap in the numbering) is not stated. Fix: state it, for example: `Writer::open` creates a missing directory. `verify_chain` on a directory with no lines returns 64 zeros. Other file names are ignored. A gap in the numbering fails as malformed.
+
+[P3] Test plan, edited and removed line cases: the chain cannot show an edit or removal of the last line (the exclusions say so). Name the line in each case, for example the second of three lines, so the tests do not pass or fail by chance.
+
+### Triage
+
+*   [1] [P1] PROPOSE FIX: a new file's directory entry is not durable until the directory is synced, so an intent line in a new file could be lost after a power loss although `append` returned `Ok`. The write rule in the checklist now says: when the append created the file, the writer opens the record directory and calls `sync_all` on it before it returns `Ok`, and an error there takes the rollback path. `Writer::open` calls `sync_all` on the parent directory when it creates the record directory. A truncation to length 0 changes no directory entry, so `Writer::open` calls `sync_all` on the truncated file instead. This was the last spec round, so the finding is also recorded under "Known risks" in the checklist for the diff reviewer.
+*   [2] [P2] PROPOSE FIX: the `Event` item now lists the wire type of each of the 13 keys: `v` and `seq` `u64`, `installation` and `time` strings, `kind` a kind name, `corr`, `component`, `target` and `action` a string or `null`, `inputs` and `outputs` any JSON value, `state` a state name or `null`, `prev` 64 lower-case hexadecimal characters. Trivial and clearly right, so it is not in `followups.md`.
+*   [3] [P2] PROPOSE FIX: a new change target updates the design's "3. `crates/evidence/` (M0)" lines: `lib.rs` lists `read_all` and `verify_chain` and names `Writer::append` as the design's `append`, and `writer.rs` names `Writer::open` and `Writer::append`. Trivial and clearly right.
+*   [4] [P2] PROPOSE FIX: a new decision states the directory contents. `Writer::open` creates a missing directory. `read_all` and `verify_chain` return an I/O error on a missing directory. A directory with no files gives no lines and 64 zeros. Other file names are ignored. A gap in the numbering fails as malformed. Trivial and clearly right.
+*   [5] [P3] PROPOSE FIX: the tamper cases now use a record of three lines and edit or remove the second line and swap the first two. Trivial and clearly right.
+
+Final verdict: known risks
