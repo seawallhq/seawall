@@ -19,3 +19,5 @@ Note: the `code-review` skill (`code-review medium 1`) ran forked and returned n
 ## Triage
 
 *   [1] [nit] AGENTS.md:12: fix. The finding is right: AGENTS.md:12 names "Rust 1.100.1", `rust-toolchain.toml` has `channel = "1.100.1"` and `Cargo.toml` has `rust-version = "1.100.1"`, while the sentence on line 12 says a toolchain update changes "both" of the two files only. The fix is trivial, one sentence on line 12, so it is marked to fix instead of going to `followups.md`. The same item is already in `followups.md` from diff review round 1; the fix closes it. The fix gets the fix-diff round of AGENTS.md rule 16.
+
+Blocking issues: none
