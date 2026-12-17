@@ -37,3 +37,27 @@ Checks run in the worktree: `scripts/check_docs.py` (72 files, 0 problems); `scr
 *   [P3] README.md line 39, "So far, nobody asked an organisation whether it wants the tool." reads awkwardly: PROPOSE FIX, deferred to followups.md. A fix changes a file outside the records folder after the last reviewed head and would need a new round (rule 5).
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 1c0d78034892a744c29c62f9b75c843d9a739c71
+
+[✅ LGTM]
+
+Fix-diff round (AGENTS.md rule 16): the review covers only `git diff dd065cbda98f57d853d1306cc147e475fc1c50bf` at head 1c0d78034892a744c29c62f9b75c843d9a739c71. The diff file equals that diff regenerated in the worktree, and the tree is clean at that head.
+
+Checked with no finding:
+
+*   README.md line 39: "Nobody has asked an organisation yet whether it wants the tool." is grammatical and keeps the fact (no organisation asked, demand gate before M1). The README.md entry of the writing audit records the change.
+*   range/README.md line 94: "nothing of the SSH setup of the account that runs the range" matches the other former "the user" replacements in the file and keeps the command block below it unchanged. No "your own" or "the user" remains in the file.
+*   Checklist "Fact check": I reran the comparison of inline code spans outside fenced blocks against 76765aeb67b7a5fd34c4007255356f5e414c85d2 for the six documents. The only difference is one added `StrictModes` span in helper/install.md (151 to 152), as the record now says.
+*   code-review.md holds the output and a triage for each of the five findings; findings 2 and 3 are in followups.md, and the round 2 P3 follow-ups are marked fixed.
+*   `scripts/check_docs.py` passes (73 files, 0 problems).
+
+[P3] docs/tasks/test-2330/egm_lite_checklist.md, "### range/README.md", better-writing entry: its first sentence still lists `your own` among the replacements of `the user`, and the next sentence says finding 4 replaced it. The record reads correctly in order, but a reader of only the first sentence gets the old wording. Fix, if wanted: drop `and \`your own\`` from the first sentence or say "(later replaced, see below)".
+
+### Triage
+
+*   [P3] checklist "### range/README.md", better-writing entry: the first sentence still listed `your own` among the replacements of `the user`: PROPOSE FIX, applied (trivial, records folder only). The first sentence now says the fourth use became `your own`, later replaced by code review finding 4. No file outside the records folder changed.
+
+Final verdict: LGTM

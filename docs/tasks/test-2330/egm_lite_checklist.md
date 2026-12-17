@@ -94,7 +94,7 @@ Each document was read in full with each skill, in the order better-writing, no-
 
 ### range/README.md
 
-*   better-writing: seven findings, all fixed. Banned person: the four uses of `the user` became `the account that runs the range`, `that account` and `your own`. Code review finding 4 (fixed): `your own SSH setup` named the reader instead of the range account, so it is now `the SSH setup of the account that runs the range`. Sentence length over 20 words: the sentence on the owner's range host, the refusal and start-up sentences of `up.sh` (now a lead-in, a list of the four refusal cases and four sentences), the tunnel sentence, the `CIDATA` sentence and the sentence on `libde265-0` were split.
+*   better-writing: seven findings, all fixed. Banned person: the four uses of `the user` became `the account that runs the range`, `that account` and `your own` (later replaced, see below). Code review finding 4 (fixed): `your own SSH setup` named the reader instead of the range account, so it is now `the SSH setup of the account that runs the range`. Sentence length over 20 words: the sentence on the owner's range host, the refusal and start-up sentences of `up.sh` (now a lead-in, a list of the four refusal cases and four sentences), the tunnel sentence, the `CIDATA` sentence and the sentence on `libde265-0` were split.
 *   no-ai-slop: one finding, fixed. Colon reveal: ``a failed download in `up.sh` means: move the pin`` became a condition before the command, ``If a download in `up.sh` fails, move the pin``.
 *   humanizer: no further finding.
 
@@ -126,8 +126,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (findings 1, 4 and 5); scripts/check.sh run.
-*   Head: the commit "docs: code-review fixes of TEST-2330" on task/test-2330.
-*   Last reviewed head: dd065cbda98f57d853d1306cc147e475fc1c50bf.
-*   Next: fix-diff round 3 (rule 16) on git diff dd065cbda98f57d853d1306cc147e475fc1c50bf.
-*   Read: code-review.md; checklist "## Code-review fixes".
+*   Step done: triage of diff review round 3 (fix-diff), LGTM; one P3 fixed in the checklist.
+*   Head: the commit "docs: triage of diff review round 3 of TEST-2330" on task/test-2330.
+*   Last reviewed head: 1c0d78034892a744c29c62f9b75c843d9a739c71; only records changed after it.
+*   Next: code-review tail step (Blocking issues line), then verify.
+*   Read: diff-review.md round 3; code-review.md.

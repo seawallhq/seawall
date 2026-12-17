@@ -13,3 +13,7 @@
 
 *   [nit] .claude/skills/task/SKILL.md line 134: the escalation reason `writing skill unavailable: <name>` has no handler in section 6, and line 181 forbids the coordinator to edit the change. Add a section 6 bullet that says who runs the audit and how the task goes on.
 *   [nit] .claude/workflows/task-runner.js line 108 and .claude/skills/task/SKILL.md line 134: add "(detect mode first, then edit)" after no-ai-slop, as AGENTS.md rule 18 says, and update the stub.mjs assertion.
+
+## Diff review round 3 (fix-diff)
+
+*   [P3] docs/tasks/test-2330/egm_lite_checklist.md, "### range/README.md", better-writing entry: the first sentence still listed `your own` among the replacements of `the user`. Fixed in the triage of round 3 with "(later replaced, see below)".
