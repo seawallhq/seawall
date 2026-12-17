@@ -75,7 +75,12 @@ restrict,command="set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGI
 *   `command=` runs the helper whatever command the client sends. The words of the client's command become the helper's arguments. They are split on blanks, with globbing off. The shell never reads them as commands. As a result, `inspect pending; id` reaches the helper as three words, and the helper refuses it.
 *   `sudo -n` never asks for a password. It refuses any mode that the rule does not give the account.
 
-`sshd` reads the file only when its owners and modes pass `StrictModes`. `.ssh` has mode 0700 and `authorized_keys` mode 0600, both owned by the account. The home folder is not group-writable or world-writable. The steps above set them.
+`sshd` reads the file only when its owners and modes pass `StrictModes`. `StrictModes` requires these:
+
+*   `.ssh` has mode 0700 and `authorized_keys` mode 0600, both owned by the account.
+*   The home folder is not group-writable or world-writable.
+
+The steps above set them.
 
 ## 6. Check the install
 
