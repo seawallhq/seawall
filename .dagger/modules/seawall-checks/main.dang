@@ -6,7 +6,7 @@ type SeawallChecks {
   let ws: Workspace!
 
   """
-  Rust cache mode: NONE, VOLUMES (cargo registry, advisory database and target on cache volumes)
+  Rust cache mode: NONE, VOLUMES (CARGO_HOME, with the registry and the advisory database, and target on cache volumes)
   or SCCACHE (RUSTC_WRAPPER=sccache, CARGO_INCREMENTAL=0, SCCACHE_DIR on a cache volume).
   """
   rustCache: RustCache! = RustCache.NONE
@@ -129,9 +129,10 @@ type SeawallChecks {
     let base = rustToolchain.withDirectory("/src", rustSource).withWorkdir("/src")
     if (rustCache == RustCache.VOLUMES) {
       base
-        .withMountedCache("/usr/local/cargo/registry", cacheVolume("seawall-cargo-registry"))
-        .withMountedCache("/usr/local/cargo/git", cacheVolume("seawall-cargo-git"))
-        .withMountedCache("/usr/local/cargo/advisory-dbs", cacheVolume("seawall-advisory-dbs"))
+        # The whole CARGO_HOME is on the volume, so that cargo's package cache lock is shared by
+        # the checks that run at once. The rustup proxies stay in /usr/local/cargo/bin on PATH.
+        .withMountedCache("/cache/cargo", cacheVolume("seawall-cargo-home"))
+        .withEnvVariable("CARGO_HOME", "/cache/cargo")
         .withMountedCache("/cache/target", cacheVolume("seawall-target"))
         .withEnvVariable("CARGO_TARGET_DIR", "/cache/target")
     } else if (rustCache == RustCache.SCCACHE) {
