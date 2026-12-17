@@ -105,6 +105,7 @@ const BUILDER = [
   'When the task needs code from another task that has not merged to main, change nothing and return outcome "escalate" with the reason "dependency not merged: <task or branch>". Never base the branch on another task\'s branch, and never merge or cherry-pick from it.',
   'The lines "Spec review: ...", "Reviewed head: <full sha>", "Final verdict: ..." and "Blocking issues: none" stand alone, exactly as AGENTS.md gives them: nothing before or after them on the line, no trailing space. Only a "Final verdict: findings ..." line carries a count.',
   'Only the code-review step creates ' + CR_FILE + '. The code-review fixes and the code-review tail step only add their own lines to it, and no other step writes it.',
+  'A step that adds or edits a user-facing document (AGENTS.md rule 18: every Markdown file outside docs/designs/, docs/tasks/, .claude/ and AGENTS.md) runs the writing audit on each changed document: the better-writing, no-ai-slop and humanizer skills in full, in that order. It records the findings and what changed, per document and skill, under "## Writing audit" in the checklist, and a later edit of an audited document updates its entry. Start each skill by name. When you cannot start one and have no path to its SKILL.md, return outcome "escalate" with the reason "writing skill unavailable: <name>".',
   '',
   TASK,
 ].join('\n')

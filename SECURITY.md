@@ -16,7 +16,7 @@ Until the repository is public, a person with access tells the owner directly.
 
 ## What happens next
 
-The owner of the repository decides on the fix. The fix is not developed in public until it is released.
+The owner of the repository decides on the fix. Nobody works on the fix in public before its release.
 
 ## A flaw in a dependency
 

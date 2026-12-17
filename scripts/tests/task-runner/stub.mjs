@@ -585,6 +585,8 @@ flow('brief: verdict lines stand alone, no stacking, only the code review writes
   assert.ok(p.includes('return outcome "escalate" with the reason "dependency not merged: <task or branch>". Never base the branch on another task\'s branch'))
   assert.ok(p.includes('such as a task that this one depends on and that has not merged'))
   assert.ok(p.includes('Only the code-review step creates ' + CR_FILE + '.'))
+  assert.ok(p.includes('runs the writing audit on each changed document: the better-writing, no-ai-slop and humanizer skills in full, in that order.'))
+  assert.ok(p.includes('return outcome "escalate" with the reason "writing skill unavailable: <name>".'))
 })
 flow('publish: the second publish reads the body with gh stderr dropped', async () => {
   const o = await run(baseArgs(), cleanScript())

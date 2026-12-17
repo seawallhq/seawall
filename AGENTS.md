@@ -103,6 +103,7 @@ The spec review is required when any of these is true for the checklist:
 The checklist also holds:
 
 *   In its header, a line `Design sections for the reviewers:` with the design sections that the change touches, and a line `AGENTS.md rules for the reviewers:` with the rules that matter for it. The reviewers read those sections and rules instead of the whole design document and this whole file.
+*   When rule 18 asks for a writing audit, its record under the heading `## Writing audit`.
 *   Under the `Spec review:` line, a `## Handoff` section. Each builder step updates it before it commits, in at most six lines of facts: the step done, the head, the next step and the files to read. The rebase step is the one exception: it makes no commit after the rebase, apart from a fix for a failed `scripts/check.sh`, and neither the rebase nor that fix updates the section. The triage of its `(rebase)` round updates the section. After a clean rebase that `scripts/rebase-clean.sh` checked (rule 6), the script's one records commit, which holds the round, updates the section. The next builder step reads it first. Reviewers skip it. It is in the records folder, so an update needs no new review round (rule 5).
 
 ### 4. Review file format
@@ -269,6 +270,10 @@ The builder can contest a finding with evidence and record it under "Contested f
 A task that changes behavior updates, in the same pull request, every document that describes it. These documents include the design document, `README.md`, this file, runbooks and skills.
 
 *   Documentation follows the better-writing, no-ai-slop and humanizer skills.
+*   A change that adds or edits a user-facing document runs a writing audit on each changed document before the diff review. The audit runs the three skills in full, in this order: better-writing, no-ai-slop (detect mode first, then edit) and humanizer. The fixes of each skill go in before the next skill runs.
+*   A user-facing document is every Markdown file outside `docs/designs/`, `docs/tasks/`, `.claude/` and `AGENTS.md`. Examples are `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `helper/install.md`, `range/README.md` and `docs/evidence-schema.md`.
+*   The audit changes wording only. Every fact, command, path, version and link stays as it is.
+*   The checklist records the audit under the heading `## Writing audit`. For each changed document and each skill, the record holds the findings and what changed, or "no finding". A later edit of an audited document updates its entry.
 *   `scripts/check_docs.py` checks the rules that a script can check.
 *   Design documents keep the section headings of the EGM design template, because the EGM review skills look for them by name.
 
