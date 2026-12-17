@@ -44,6 +44,7 @@ This file has no install steps. They come with the first milestone that ships so
 
 *   The design of the first slice: [docs/designs/seawall.md](docs/designs/seawall.md)
 *   The roadmap of the later slices: [docs/designs/roadmap.md](docs/designs/roadmap.md)
+*   The Dagger and sccache pilot, with its recommendation: [docs/dagger-pilot.md](docs/dagger-pilot.md)
 *   The license, Apache-2.0: [LICENSE](LICENSE)
 *   How to report a flaw: [SECURITY.md](SECURITY.md)
 *   The contribution terms: [CONTRIBUTING.md](CONTRIBUTING.md)
