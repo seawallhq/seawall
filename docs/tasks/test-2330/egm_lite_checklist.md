@@ -119,7 +119,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (1 P1, 1 P3, both fixed; checklist restored from b53161b with the audit under "## Writing audit").
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2330" on task/test-2330.
-*   Next: diff review round 2 of the diff from the merge base with origin/main.
-*   Read: this checklist, section "Writing audit"; diff-review.md round 1.
+*   Step done: triage of diff review round 2 (LGTM; 2 P3 deferred to followups.md).
+*   Head: the commit "docs: triage of diff review round 2 of TEST-2330" on task/test-2330.
+*   Last reviewed head: dd065cbda98f57d853d1306cc147e475fc1c50bf.
+*   Next: code review.
+*   Read: diff-review.md round 2; followups.md.

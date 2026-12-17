@@ -16,3 +16,24 @@ Checked with no finding: the edits to the six user-facing documents keep every c
 *   [P3] helper/install.md line 78, the split `StrictModes` sentence reads as a statement: PROPOSE FIX, applied (trivial). The sentence now ends in the lead-in `StrictModes requires these:` and a two-item list of the same facts, followed by `The steps above set them.` No fact changed. The helper/install.md entry of the writing audit records the edit.
 
 Final verdict: findings 2
+
+## Round 2
+
+Reviewed head: dd065cbda98f57d853d1306cc147e475fc1c50bf
+
+[✅ LGTM]
+
+The review covers head dd065cbda98f57d853d1306cc147e475fc1c50bf. The diff file equals `git diff 76765aeb67b7a5fd34c4007255356f5e414c85d2 HEAD` (the merge base with origin/main).
+
+Checks run in the worktree: `scripts/check_docs.py` (72 files, 0 problems); `scripts/tests/task-runner/test_task_runner.sh` (74 of 74 flows, the brief flow includes the two new assertions); `git grep` for local skill paths finds none outside the checklist's own test-plan line. Mechanical fact check of the six documents against the baseline: fenced code blocks, link targets, headings and numbers in prose are identical; inline code spans are identical except for one added span (see the P3 below). The runner handles outcome "escalate" from any builder step generically (`.claude/workflows/task-runner.js` line 242), so the new "writing skill unavailable" reason needs no control-flow change. The checklist's "## Writing audit" holds all 18 entries (six documents times three skills). AGENTS.md rules 3 and 18, `diff-review-prompt.md`, `spec-review-prompt.md`, the `BUILDER` string and `.claude/skills/task/SKILL.md` section 5 give the same definition of a user-facing document and the same record heading.
+
+[P3] docs/tasks/test-2330/egm_lite_checklist.md, section "Writing audit" > "Fact check": it says the multisets of inline code spans are the same before and after. After the round 1 fix, `helper/install.md` lines 78-83 add the lead-in `StrictModes` requires these:, so the document now has one more `StrictModes` span (151 to 152 spans). No fact changed. Fix: add a sentence saying that the round 1 lead-in repeats `StrictModes` once, or rerun the comparison and record the result.
+
+[P3] README.md line 39: "So far, nobody asked an organisation whether it wants the tool." The simple past with "So far" reads awkwardly, and it replaces a perfect tense that fit the meaning. The fact is unchanged. Fix, if wanted: "Nobody has asked an organisation yet whether it wants the tool."
+
+### Triage
+
+*   [P3] checklist "Fact check" says the inline code spans are the same before and after, but the round 1 lead-in in helper/install.md adds one `StrictModes` span: PROPOSE FIX, deferred to followups.md. No fact changed. A fix now would change only the records, but the round passed and the note is a nit.
+*   [P3] README.md line 39, "So far, nobody asked an organisation whether it wants the tool." reads awkwardly: PROPOSE FIX, deferred to followups.md. A fix changes a file outside the records folder after the last reviewed head and would need a new round (rule 5).
+
+Final verdict: LGTM
