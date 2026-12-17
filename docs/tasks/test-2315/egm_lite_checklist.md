@@ -45,7 +45,7 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 - [x] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, acceptance criterion and rule 18): a paragraph on `.github/workflows/ci.yml`: it runs `scripts/check.sh` on every pull request on the runner scale set `seawall`, installs the pinned tools first, fails on a result with `-dirty` or `tool-skips=`, and is not the `integration` gate, so `scripts/merge.sh` does not wait for it.
 - [x] [seawall.md](../../designs/seawall.md) "1. Repository root (M0)" (modify, rule 18): the `ci.yml` line says that it runs `scripts/check.sh` (build, unit tests and lint) on pull requests on the owner's homelab runner. The sentence on the range tests stays.
 - [x] Run the targeted checks: `scripts/check_docs.py` for the Markdown, and a YAML parse of `ci.yml` (`python3 -c 'import yaml'` when PyYAML is installed, or `ruby -ryaml`).
-- [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 - [ ] Empirical test: after the push, the `ci` run of the pull request on `seawall` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id and its measured duration here, in the records only.
 
 ## Test plan
@@ -74,10 +74,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite section 3): `ci.yml`, AGENTS.md "Build and test" and seawall.md "1. Repository root (M0)".
-*   Head: the commit "feat: CI workflow for scripts/check.sh on seawall (TEST-2315)".
-*   Next step: full `scripts/check.sh`, then diff review round 1.
-*   Files to read: this checklist, `.github/workflows/ci.yml`.
+*   Step done: build (egm-lite section 3). `scripts/check.sh` passed clean on e31a51534cc905097447c9f276eacea2dbb4119a.
+*   Head: the commit "docs: record the build check of TEST-2315".
+*   Next step: diff review round 1. The empirical `ci` run waits for the push.
+*   Files to read: this checklist, `.github/workflows/ci.yml`, the AGENTS.md and seawall.md diffs.
 
 ---
 
