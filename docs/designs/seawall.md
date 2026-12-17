@@ -213,10 +213,10 @@ A check file is TOML with: `id`, `class`, `detect` (a fact and the value that co
             seawall-write ── seawall-helper apply / confirm / reverse (from the executor)
 ```
 
-*   **The gateway service** is the only writer of the record. It runs checks itself over SSH as `seawall-read`. For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome.
+*   **The gateway service** is the only writer of the record. It runs checks itself over SSH as `seawall-read`. For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome. At start it takes an exclusive lock on the file `gateway.lock` in the record folder and holds it until it exits, so a second gateway on the same record exits with code 1. A second gateway on a socket that a gateway listens on also exits with code 1.
 *   **The executor service** holds the write key and does one thing: it runs `seawall-helper` on the target named in a plan, as `seawall-write`.
-*   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`. The gateway reads the caller's user from the socket.
-*   **Messages** on both sockets are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result. Gateway operations: `scope_check`, `check`, `status`, `fix_plan`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `evidence_export`. Executor operations: `apply`, `confirm`, `reverse`.
+*   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`. The gateway reads the caller's user from the socket. A user is in a group when the group is the user's primary group or the user is in its member list. A member of the approvers group is an approver, also when it is in the operators group too. An approver can run every gateway operation. An operator can run `scope_check`, `check`, `status`, `fix_plan`, `retest`, `stop` and `evidence_export`. Only an approver can run `fix_approve`, `fix_reverse` and `resume`. Any other user has no role.
+*   **Messages** on both sockets are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result. Gateway operations: `scope_check`, `check`, `status`, `fix_plan`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `evidence_export`. Executor operations: `apply`, `confirm`, `reverse`. On the gateway socket, every request writes one record line, and every response after a written line carries `fingerprint`, the fingerprint of that line. A refused request gets `error` with one of these reasons, checked in this order: `line_too_long` (a line over 64 KiB, after which the gateway closes the connection), `no_role`, `malformed_request`, `unknown_operation`, `not_allowed` and `not_available` (an operation that this version does not build). When the record write fails, the response is `record_failed` with no `fingerprint`, and the gateway opens the record again before the next request. The gateway reads the caller's user when it accepts a connection. It serves at most 64 connections at once, and at most 4 for each user, so one user cannot take the slots of another. It closes a connection over either limit before it reads a request. A request line must arrive whole within 60 seconds of the connect or of the previous response, so a line sent one byte at a time cannot hold a connection. The gateway closes a connection that misses that deadline, or that does not take a response for 60 seconds.
 *   **Stop.** `seawall stop` makes the gateway refuse new plans and finish no further steps of running ones. `seawall resume`, by an approver, clears it.
 *   **One plan per target at a time.** The gateway refuses a second.
 
@@ -371,6 +371,7 @@ This plan does not meet the implementation-readiness standard, by decision: the 
 | JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, which pulls `serde` 1.0.230. The feature makes a float print the same after a parse, which the chain check needs |
 | TOML | `toml` | No | Set at M0 |
 | Command line | `clap` | No | Set at M0 |
+| Caller's user and groups, record lock | `nix` | Yes | 0.32.0 with the features `fs`, `socket` and `user` |
 
 Crate order, each depending only on those before it: `evidence`. `checks`. `gateway` (uses both). `executor`. `cli`.
 
@@ -426,15 +427,15 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 
 #### 5. `crates/gateway/` (M0 skeleton. M1 checks. M2 fixes)
 
-*   `crates/gateway/Cargo.toml` (Create): crate definition.
-*   `crates/gateway/src/main.rs` (Create, M0): the service, its socket, caller identity.
+*   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd`.
+*   `crates/gateway/src/main.rs` (Create, M0): the service, its socket, caller identity, the record writer and the refusals.
 *   `crates/gateway/src/scope.rs` (Create, M0): scope file, host-key pin, helper checksum.
 *   `crates/gateway/src/read.rs` (Create, M0): runs `seawall-helper inspect` over SSH.
 *   `crates/gateway/src/check_flow.rs` (Create, M1): runs check files and writes `check` events.
 *   `crates/gateway/src/fix_flow.rs` (Create, M2): plan, approval, intent, call to the executor, health check, outcome, reverse.
 *   `crates/gateway/src/recover.rs` (Create, M2): unfinished actions at start.
 *   `crates/gateway/src/health.rs` (Create, M2): the two health types.
-*   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope. Non-approver approves. Second plan for a busy target. Record write fails before apply. Stop then resume.
+*   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope. Non-approver approves. Second plan for a busy target. Record write fails before apply. Stop then resume. M0 has non-approver approves, the framing, no role, malformed requests and a failed record write. The other cases come with M1 and M2.
 
 #### 6. `crates/executor/` (M2)
 
