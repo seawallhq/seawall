@@ -1,0 +1,21 @@
+# gitleaks configuration: the default rules, minus findings that hold no secret.
+# The allowlists match by path and text, never by commit, so they still hold after a rebase gives a commit a
+# new sha.
+
+[extend]
+useDefault = true
+
+# The build folder is not tracked. The crates that the SSH client pulls, such as ssh-key and russh, keep
+# test keys in their docs, and the built metadata in target/ copies them.
+[[allowlists]]
+description = "the Cargo build folder, which git does not track"
+paths = ['''(^|/)target/''']
+
+# The cipher name chacha20-poly1305 in the checklist of TEST-2322 matches the generic-api-key rule.
+[[allowlists]]
+description = "the cipher name chacha20-poly1305 in the checklist of TEST-2322"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)docs/tasks/test-2322/egm_lite_checklist\.md$''']
+regexTarget = "match"
+regexes = ['''chacha20-poly1305''']

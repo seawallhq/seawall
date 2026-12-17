@@ -1,14 +1,30 @@
 # cargo-deny configuration. A task that adds a crate with another license adds that license here.
 
+[graph]
+# The tool runs on Linux. macOS is where it is built and tested during development. Windows-only
+# crates, such as the ones `ring` and `russh` pull for Windows, stay out of the checks.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
 [advisories]
 
 [licenses]
-allow = ["Apache-2.0", "MIT"]
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
 # An allowed license that no crate uses yet is not reported.
 unused-allowed-license = "allow"
 
 [bans]
 multiple-versions = "deny"
+# Older versions that a dependency pulls and that the workspace cannot remove.
+skip = [
+    { crate = "getrandom@0.2.17", reason = "ring 0.17 pulls getrandom 0.2, beside 0.4 from rand and russh" },
+    { crate = "nix@0.31.4", reason = "russh-cryptovec pulls nix 0.31, beside 0.32 from the gateway" },
+    { crate = "syn@2.0.119", reason = "the proc macros of curve25519-dalek, delegate and enum_dispatch pull syn 2, beside syn 3" },
+]
 
 [sources]
 unknown-registry = "deny"
