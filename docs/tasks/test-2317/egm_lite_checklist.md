@@ -79,11 +79,12 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes, findings 1 to 7 of `code-review.md`.
-*   Head: the commit "fix: code-review fixes of TEST-2317".
-*   Last reviewed head: 012da8c9886bd40792b3ab176539a20ee74887cc.
-*   Next step: fix-diff review round of the fixes only (rule 16).
-*   Files to read: this checklist, `code-review.md`, `followups.md`.
+*   Step done: triage of diff review round 2 (fix-diff), verdict LGTM, two P3 findings in `followups.md`.
+*   Head: the commit "docs: triage of TEST-2317 diff review round 2".
+*   Last reviewed head: 1b8f70577eee75d7b88ebef7fac9b8d72fd4e5fb.
+*   Next step: the code-review tail step.
+*   Files to read: this checklist, `diff-review.md`, `code-review.md`, `followups.md`.
+
 
 ---
 

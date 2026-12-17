@@ -21,3 +21,21 @@ Checked: the diff of scripts/verify_chain.py, scripts/tests/test_verify_chain.sh
 *   [3] [P3] PROPOSE FIX: confirmed. `python3 -I scripts/verify_chain.py --bogus` prints `usage: verify_chain ...` and `verify_chain: error: ...` and exits 2, not `verify_chain: ERROR <what>`. The fix goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 1b8f70577eee75d7b88ebef7fac9b8d72fd4e5fb
+
+[✅ LGTM]
+
+Scope: the fixes between 012da8c9886bd40792b3ab176539a20ee74887cc and 1b8f70577eee75d7b88ebef7fac9b8d72fd4e5fb (code-review findings 1 to 7 and the `fresh` fix). `bash scripts/tests/test_verify_chain.sh` passes at this head. `python3 scripts/verify_chain.py --bogus x` prints the argparse usage line and `verify_chain: error: unrecognized arguments: --bogus` and exits 2, as the new row of the exit table says. `MAX_DEPTH = 127` matches serde_json's recursion limit of 128 for `Value`, which `crates/evidence/src/lib.rs` parses into. The string-aware scan in `_check_depth` runs before `json.loads`, so `json.loads` and `_has_surrogate` never recurse more than 127 deep. `_int` calls `float()` before `int()`, so a very long literal is refused as out of range and never reaches Python's int-digit limit.
+
+- [P3] docs/evidence-schema.md:33: "Numbers are finite, also an integer too large for 64 bits" is unclear. A reader can take "64 bits" to mean the u64 range, but an integer above 2^64 - 1 in `inputs` or `outputs` is accepted (serde_json reads it as an f64). Only a literal whose 64-bit float value is infinite is refused. Fix: "Numbers are finite as 64-bit floats, integers included: an integer literal too large for a 64-bit float is refused."
+- [P3] scripts/tests/test_verify_chain.sh:31-33: `fresh` runs in a command substitution, so `|| exit 1` exits only that subshell. If `mktemp` fails, `dir` is empty and the case fails later with a misleading message rather than stopping the script. This is harmless in practice. Fix (optional): after each `dir="$(fresh)"`, check that `dir` is not empty, or let `fresh` print nothing and have the caller test it.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX: confirmed. Line 33 of `docs/evidence-schema.md` says "Numbers are finite, also an integer too large for 64 bits", which a reader can take as the u64 range, while the rule is that a number's 64-bit float value is finite. The round passed, so the fix goes to `followups.md`.
+*   [2] [P3] PROPOSE FIX: confirmed. In `scripts/tests/test_verify_chain.sh`, `fresh` runs in a command substitution, so its `|| exit 1` after `mktemp` leaves only that subshell and the caller goes on with an empty `dir`. The fix goes to `followups.md`.
+
+Final verdict: LGTM
