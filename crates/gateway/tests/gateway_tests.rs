@@ -1,15 +1,24 @@
 //! Starts `seawall-gatewayd` with a socket and a record in a temporary folder, and talks to it.
+//! The `scope_check` cases use a test SSH server on `127.0.0.1` and keys made for the test,
+//! never a real server or a key of the user.
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
+use russh::{Channel, ChannelId};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-gatewayd");
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -49,12 +58,17 @@ fn primary_group() -> String {
 }
 
 fn spawn(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
+    let dir = socket.parent().unwrap();
     Command::new(BIN)
         .arg("--socket")
         .arg(socket)
         .arg("--record")
         .arg(record)
         .args(["--installation", "test-install"])
+        .arg("--scope")
+        .arg(dir.join("scope.toml"))
+        .arg("--read-key")
+        .arg(dir.join("read-key"))
         .args(["--operators-group", operators])
         .args(["--approvers-group", approvers])
         .stdin(Stdio::null())
@@ -89,7 +103,32 @@ struct Gateway {
 
 impl Gateway {
     fn start(operators: &str, approvers: &str) -> Gateway {
+        Gateway::start_with(operators, approvers, Some(""), None)
+    }
+
+    /// Starts a gateway whose folder holds the scope file `scope.toml` when `scope` is given,
+    /// and the read key `read-key` with mode 0600 when `key` is given.
+    fn start_with(
+        operators: &str,
+        approvers: &str,
+        scope: Option<&str>,
+        key: Option<&PrivateKey>,
+    ) -> Gateway {
         let dir = TempDir::new();
+        if let Some(scope) = scope {
+            fs::write(dir.path("scope.toml"), scope).unwrap();
+        }
+        if let Some(key) = key {
+            let text = key.to_openssh(LineEnding::LF).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dir.path("read-key"))
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+        }
         let socket = dir.path("s.sock");
         let record = dir.path("record");
         let mut child = spawn(&socket, &record, operators, approvers);
@@ -399,4 +438,440 @@ fn second_gateway_on_the_same_record_exits() {
     assert_eq!(wait_exit(&mut second).code(), Some(1));
     assert!(!socket.exists());
     refused(&gw.connect().send(r#"{"op":"status"}"#), "not_available");
+}
+
+// --- scope_check -------------------------------------------------------------------------
+
+/// What the test SSH server answers to every command.
+#[derive(Clone)]
+struct Reply {
+    exit: u32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Reply {
+    fn checksum(sum: &str) -> Reply {
+        Reply {
+            exit: 0,
+            stdout: format!("{sum}\n"),
+            stderr: String::new(),
+        }
+    }
+}
+
+/// The checksum of the helper in this repository, as 64 lower-case hex digits.
+fn helper_checksum() -> String {
+    let bytes = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../helper/seawall-helper"
+    ))
+    .unwrap();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn random_key() -> PrivateKey {
+    PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
+}
+
+/// The per-connection handler of the test SSH server. It accepts only `seawall-read` with the
+/// test's read key.
+#[derive(Clone)]
+struct TestHandler {
+    read_key: PublicKey,
+    reply: Reply,
+    commands: Arc<Mutex<Vec<String>>>,
+}
+
+impl server::Handler for TestHandler {
+    type Error = russh::Error;
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        if user == "seawall-read" && key.public_key.key_data() == self.read_key.key_data() {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::reject())
+        }
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.commands
+            .lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(data).into_owned());
+        session.channel_success(channel)?;
+        if !self.reply.stdout.is_empty() {
+            session.data(channel, self.reply.stdout.clone().into_bytes())?;
+        }
+        if !self.reply.stderr.is_empty() {
+            session.extended_data(channel, 1, self.reply.stderr.clone().into_bytes())?;
+        }
+        session.exit_status_request(channel, self.reply.exit)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+}
+
+/// A test SSH server on `127.0.0.1` in a thread of the test, with its own `tokio` runtime and a
+/// random Ed25519 host key. It counts connections and keeps the commands it ran.
+struct SshServer {
+    port: u16,
+    host_key: PublicKey,
+    connections: Arc<AtomicUsize>,
+    commands: Arc<Mutex<Vec<String>>>,
+}
+
+impl SshServer {
+    fn start(read_key: &PrivateKey, reply: Reply) -> SshServer {
+        let host = random_key();
+        let host_key = host.public_key().clone();
+        let config = Arc::new(server::Config {
+            keys: vec![host],
+            auth_rejection_time: Duration::from_millis(10),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            inactivity_timeout: Some(Duration::from_secs(30)),
+            ..Default::default()
+        });
+        let connections = Arc::new(AtomicUsize::new(0));
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let handler = TestHandler {
+            read_key: read_key.public_key().clone(),
+            reply,
+            commands: Arc::clone(&commands),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let count = Arc::clone(&connections);
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                loop {
+                    let Ok((socket, _)) = listener.accept().await else {
+                        continue;
+                    };
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let config = Arc::clone(&config);
+                    let handler = handler.clone();
+                    tokio::spawn(async move {
+                        if let Ok(session) = server::run_stream(config, socket, handler).await {
+                            let _ = session.await;
+                        }
+                    });
+                }
+            });
+        });
+        SshServer {
+            port,
+            host_key,
+            connections,
+            commands,
+        }
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+
+    fn commands(&self) -> Vec<String> {
+        self.commands.lock().unwrap().clone()
+    }
+
+    /// A `[[target]]` table for this server that pins `pin`.
+    fn target(&self, name: &str, pin: &PublicKey) -> String {
+        target_table(name, self.port, pin)
+    }
+}
+
+fn target_table(name: &str, port: u16, pin: &PublicKey) -> String {
+    format!(
+        "[[target]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {port}\nhost_key = \"{}\"\n",
+        pin.to_openssh().unwrap()
+    )
+}
+
+/// A port on `127.0.0.1` that nothing listens on.
+fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// An approver gateway with this scope file and read key.
+fn scope_gateway(scope: Option<&str>, key: Option<&PrivateKey>) -> Gateway {
+    Gateway::start_with(NO_GROUP, &primary_group(), scope, key)
+}
+
+/// Asserts a `scope_check` response with one result for each name, in order, and returns the
+/// results.
+fn results(response: &Value, expected: &[(&str, &str, Option<&str>)]) -> Vec<Value> {
+    assert_eq!(response["ok"], true, "{response}");
+    let targets = response["targets"].as_array().unwrap().clone();
+    assert_eq!(targets.len(), expected.len(), "{response}");
+    for (result, (name, state, reason)) in targets.iter().zip(expected) {
+        assert_eq!(result["target"], *name, "{response}");
+        assert_eq!(result["state"], *state, "{response}");
+        assert_eq!(result["reason"].as_str(), *reason, "{response}");
+        assert!(result["fingerprint"].is_string(), "{response}");
+    }
+    targets
+}
+
+#[test]
+fn scope_check_of_a_target_not_in_scope_is_refused() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-2"}"#);
+    let fp = refused(&response, "not_in_scope");
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(lines[0]["action"], "scope_check");
+    assert_eq!(lines[0]["target"], "web-2");
+    assert_eq!(lines[0]["outputs"]["reason"], "not_in_scope");
+    assert_eq!(evidence::verify_chain(&gw.record).unwrap(), fp);
+    assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn scope_check_refuses_another_host_key() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let other = random_key();
+    let gw = scope_gateway(
+        Some(&server.target("web-1", other.public_key())),
+        Some(&key),
+    );
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-1"}"#);
+    results(
+        &response,
+        &[("web-1", "refused", Some("host_key_mismatch"))],
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(lines[0]["target"], "web-1");
+    let outputs = &lines[0]["outputs"];
+    assert_eq!(outputs["reason"], "host_key_mismatch");
+    let pinned = other
+        .public_key()
+        .fingerprint(Default::default())
+        .to_string();
+    let offered = server.host_key.fingerprint(Default::default()).to_string();
+    assert_eq!(outputs["pinned"], pinned);
+    assert_eq!(outputs["offered"], offered);
+    assert!(server.commands().is_empty());
+}
+
+#[test]
+fn scope_check_refuses_another_helper_checksum() {
+    let key = random_key();
+    let wrong = "0".repeat(64);
+    let server = SshServer::start(&key, Reply::checksum(&wrong));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-1"}"#);
+    results(
+        &response,
+        &[("web-1", "refused", Some("helper_checksum_mismatch"))],
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    let outputs = &lines[0]["outputs"];
+    assert_eq!(outputs["reason"], "helper_checksum_mismatch");
+    assert_eq!(outputs["expected"], helper_checksum());
+    assert_eq!(outputs["installed"], wrong);
+}
+
+#[test]
+fn scope_check_of_a_matching_target_is_clean() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-1"}"#);
+    let targets = results(&response, &[("web-1", "clean", None)]);
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(lines[0]["target"], "web-1");
+    assert_eq!(lines[0]["inputs"]["request"]["target"], "web-1");
+    assert_eq!(lines[0]["outputs"]["helper_checksum"], helper_checksum());
+    assert_eq!(
+        lines[0]["outputs"]["host_key"],
+        server.host_key.fingerprint(Default::default()).to_string()
+    );
+    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+    assert_eq!(response["fingerprint"], targets[0]["fingerprint"]);
+    assert_eq!(
+        evidence::verify_chain(&gw.record).unwrap(),
+        response["fingerprint"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn scope_check_of_all_targets_runs_in_file_order() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let scope = format!(
+        "{}{}",
+        server.target("web-1", &server.host_key),
+        target_table("db-1", closed_port(), &server.host_key)
+    );
+    let gw = scope_gateway(Some(&scope), Some(&key));
+    let response = gw.connect().send(r#"{"op":"scope_check"}"#);
+    let targets = results(
+        &response,
+        &[
+            ("web-1", "clean", None),
+            ("db-1", "check_failed", Some("unreachable")),
+        ],
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["target"], "web-1");
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(lines[1]["target"], "db-1");
+    assert_eq!(lines[1]["kind"], "check");
+    assert_eq!(lines[1]["state"], "check_failed");
+    assert_eq!(lines[1]["outputs"]["reason"], "unreachable");
+    assert!(lines[1]["outputs"]["detail"].is_string());
+    let last = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(response["fingerprint"], last);
+    assert_eq!(targets[1]["fingerprint"], last);
+}
+
+#[test]
+fn scope_check_with_no_target_writes_one_line() {
+    let gw = scope_gateway(Some(""), None);
+    let response = gw.connect().send(r#"{"op":"scope_check"}"#);
+    results(&response, &[]);
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(lines[0]["target"], Value::Null);
+    assert_eq!(lines[0]["outputs"]["targets"], 0);
+    assert_eq!(
+        evidence::verify_chain(&gw.record).unwrap(),
+        response["fingerprint"]
+    );
+}
+
+#[test]
+fn scope_check_when_the_helper_cannot_read() {
+    let key = random_key();
+    let reply = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "sudo: a password is required\n".into(),
+    };
+    let server = SshServer::start(&key, reply);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw.connect().send(r#"{"op":"scope_check"}"#);
+    results(&response, &[("web-1", "check_failed", Some("cannot_read"))]);
+    let lines = gw.records();
+    assert_eq!(lines[0]["state"], "check_failed");
+    assert_eq!(lines[0]["outputs"]["reason"], "cannot_read");
+    assert_eq!(
+        lines[0]["outputs"]["detail"],
+        "sudo: a password is required"
+    );
+}
+
+#[test]
+fn scope_check_with_a_missing_or_invalid_scope_file() {
+    for scope in [None, Some("[[target]]\nname = \"web-1\"\n")] {
+        let gw = scope_gateway(scope, None);
+        let fp = refused(
+            &gw.connect().send(r#"{"op":"scope_check"}"#),
+            "scope_file_invalid",
+        );
+        let lines = gw.records();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["kind"], "refusal");
+        assert_eq!(lines[0]["target"], Value::Null);
+        assert_eq!(lines[0]["outputs"]["reason"], "scope_file_invalid");
+        assert!(lines[0]["outputs"]["detail"].is_string());
+        assert_eq!(evidence::verify_chain(&gw.record).unwrap(), fp);
+    }
+}
+
+#[test]
+fn scope_check_with_no_role_connects_nowhere() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let scope = server.target("web-1", &server.host_key);
+    let gw = Gateway::start_with(NO_GROUP, NO_GROUP, Some(&scope), Some(&key));
+    refused(&gw.connect().send(r#"{"op":"scope_check"}"#), "no_role");
+    assert_eq!(gw.records().len(), 1);
+    assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn scope_check_with_a_target_that_is_not_a_string() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    refused(
+        &gw.connect().send(r#"{"op":"scope_check","target":5}"#),
+        "malformed_request",
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(server.connections(), 0);
+}
+
+#[test]
+fn scope_check_with_a_missing_read_key() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), None);
+    let response = gw.connect().send(r#"{"op":"scope_check"}"#);
+    results(
+        &response,
+        &[("web-1", "check_failed", Some("read_key_invalid"))],
+    );
+    let lines = gw.records();
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["state"], "check_failed");
+    assert_eq!(lines[0]["outputs"]["reason"], "read_key_invalid");
+    assert_eq!(server.connections(), 0);
 }

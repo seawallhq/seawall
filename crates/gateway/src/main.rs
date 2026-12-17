@@ -4,8 +4,14 @@
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
 //! of the record, and every request writes one record line through the `evidence` crate.
 //!
-//! This is the M0 skeleton: no operation is built yet, so the gateway refuses every request with
-//! a reason, records the refusal and answers with the fingerprint of the new record line.
+//! The one operation built so far is `scope_check`: it reads the scope file, connects to each
+//! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
+//! compares the checksum of the installed helper with the helper that ships with the tool. The
+//! gateway refuses every other operation with a reason, records the refusal and answers with the
+//! fingerprint of the new record line.
+
+mod read;
+mod scope;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -18,11 +24,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use evidence::{Event, Kind, Writer};
+use evidence::{Event, Kind, State, Writer};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{Group, Uid, User};
+use read::ReadError;
+use russh::keys::PrivateKey;
 use serde_json::{Value, json};
+use tokio::runtime::Runtime;
 
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
@@ -44,6 +53,7 @@ const MAX_CONNECTIONS_PER_USER: usize = 4;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --installation <id> \
+                     --scope <file> --read-key <file> \
                      [--operators-group <name>] [--approvers-group <name>]";
 
 /// The gateway operations of the design, in its order.
@@ -69,6 +79,10 @@ struct Config {
     socket: PathBuf,
     record: PathBuf,
     installation: String,
+    /// The scope file, read at each `scope_check` request.
+    scope: PathBuf,
+    /// The private key of `seawall-read`, read at each `scope_check` request.
+    read_key: PathBuf,
     operators_group: String,
     approvers_group: String,
 }
@@ -79,6 +93,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut socket = None;
     let mut record = None;
     let mut installation = None;
+    let mut scope = None;
+    let mut read_key = None;
     let mut operators_group = None;
     let mut approvers_group = None;
     let mut args = args.into_iter();
@@ -87,6 +103,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--socket" => &mut socket,
             "--record" => &mut record,
             "--installation" => &mut installation,
+            "--scope" => &mut scope,
+            "--read-key" => &mut read_key,
             "--operators-group" => &mut operators_group,
             "--approvers-group" => &mut approvers_group,
             _ => return Err(format!("unknown argument {name}")),
@@ -100,6 +118,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         socket: socket.ok_or("--socket is required")?.into(),
         record: record.ok_or("--record is required")?.into(),
         installation: installation.ok_or("--installation is required")?,
+        scope: scope.ok_or("--scope is required")?.into(),
+        read_key: read_key.ok_or("--read-key is required")?.into(),
         operators_group: operators_group.unwrap_or_else(|| "seawall-operators".into()),
         approvers_group: approvers_group.unwrap_or_else(|| "seawall-approvers".into()),
     })
@@ -238,11 +258,19 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Line>> {
     }
 }
 
+/// What the gateway does with one request.
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    /// Refuse it with this reason.
+    Refuse(&'static str),
+    /// Run `scope_check` for one named target, or for every target when `None`.
+    ScopeCheck(Option<String>),
+}
+
 /// What the gateway decided about one request.
 #[derive(Debug, PartialEq)]
 struct Decision {
-    /// The refusal reason.
-    reason: &'static str,
+    verdict: Verdict,
     /// The `op` string of the request, when it has one.
     action: Option<String>,
     /// The request as the record keeps it.
@@ -263,13 +291,14 @@ fn lossy(bytes: &[u8]) -> Value {
 }
 
 /// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
-/// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. No
-/// operation is built yet, so every request is refused.
+/// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
+/// `scope_check` whose `target` is there but not a string is `malformed_request`. Every
+/// other operation is not built yet, so it is refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
             return Decision {
-                reason: "line_too_long",
+                verdict: Verdict::Refuse("line_too_long"),
                 action: None,
                 request: lossy(bytes),
             };
@@ -286,15 +315,24 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         .and_then(|o| o.get("op"))
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let reason = match (role, &action) {
-        (None, _) => "no_role",
-        (_, None) => "malformed_request",
-        (Some(_), Some(op)) if !OPERATIONS.contains(&op.as_str()) => "unknown_operation",
-        (Some(role), Some(op)) if !role.allows(op) => "not_allowed",
-        _ => "not_available",
+    let verdict = match (role, &action) {
+        (None, _) => Verdict::Refuse("no_role"),
+        (_, None) => Verdict::Refuse("malformed_request"),
+        (Some(_), Some(op)) if !OPERATIONS.contains(&op.as_str()) => {
+            Verdict::Refuse("unknown_operation")
+        }
+        (Some(role), Some(op)) if !role.allows(op) => Verdict::Refuse("not_allowed"),
+        (Some(_), Some(op)) if op == "scope_check" => {
+            match parsed.as_ref().and_then(|v| v.get("target")) {
+                None => Verdict::ScopeCheck(None),
+                Some(Value::String(name)) => Verdict::ScopeCheck(Some(name.clone())),
+                Some(_) => Verdict::Refuse("malformed_request"),
+            }
+        }
+        _ => Verdict::Refuse("not_available"),
     };
     Decision {
-        reason,
+        verdict,
         action,
         request: parsed.unwrap_or_else(|| lossy(bytes)),
     }
@@ -350,6 +388,19 @@ impl Read for LineReader<'_> {
     }
 }
 
+/// One record line of a request, apart from the caller and the request.
+struct Entry {
+    kind: Kind,
+    target: Option<String>,
+    outputs: Value,
+    state: Option<State>,
+}
+
+/// The response when a record line could not be written.
+fn record_failed() -> Value {
+    json!({ "ok": false, "error": "record_failed" })
+}
+
 /// The state that all connections share.
 struct Gateway {
     config: Config,
@@ -359,26 +410,53 @@ struct Gateway {
 }
 
 impl Gateway {
-    /// Writes the record line of one request and returns the response.
+    /// Runs one request, writes its record lines and returns the response.
     fn answer(&self, caller: &Caller, decision: Decision) -> Value {
+        let Decision {
+            verdict,
+            action,
+            request,
+        } = decision;
+        match verdict {
+            Verdict::Refuse(reason) => self.refuse(
+                caller,
+                action.as_deref(),
+                &request,
+                None,
+                reason,
+                json!({ "reason": reason }),
+            ),
+            Verdict::ScopeCheck(name) => self.scope_check(caller, &request, name),
+        }
+    }
+
+    /// Writes one record line of a request. It returns the fingerprint of the line, or `None`
+    /// when the write failed.
+    fn write(
+        &self,
+        caller: &Caller,
+        action: Option<&str>,
+        request: &Value,
+        entry: Entry,
+    ) -> Option<String> {
         let mut event = Event {
             installation: self.config.installation.clone(),
             time: String::new(),
             corr: None,
-            kind: Kind::Refusal,
+            kind: entry.kind,
             component: Some("gateway".into()),
-            target: None,
-            action: decision.action,
+            target: entry.target,
+            action: action.map(str::to_owned),
             inputs: json!({
                 "caller": {
                     "uid": caller.uid,
                     "user": caller.user,
                     "role": caller.role.map(Role::name),
                 },
-                "request": decision.request,
+                "request": request,
             }),
-            outputs: json!({ "reason": decision.reason }),
-            state: None,
+            outputs: entry.outputs,
+            state: entry.state,
         };
         let written = {
             let mut record = self.record.lock().unwrap_or_else(|poisoned| {
@@ -392,14 +470,182 @@ impl Gateway {
             self.append(&mut record, &mut event)
         };
         match written {
-            Ok(fingerprint) => {
-                json!({ "ok": false, "error": decision.reason, "fingerprint": fingerprint })
-            }
+            Ok(fingerprint) => Some(fingerprint),
             Err(e) => {
                 eprintln!("seawall-gatewayd: writing the record: {e}");
-                json!({ "ok": false, "error": "record_failed" })
+                None
             }
         }
+    }
+
+    /// Refuses the whole request: it writes one `refusal` line and answers with the reason.
+    fn refuse(
+        &self,
+        caller: &Caller,
+        action: Option<&str>,
+        request: &Value,
+        target: Option<String>,
+        reason: &str,
+        outputs: Value,
+    ) -> Value {
+        let entry = Entry {
+            kind: Kind::Refusal,
+            target,
+            outputs,
+            state: None,
+        };
+        match self.write(caller, action, request, entry) {
+            Some(fingerprint) => {
+                json!({ "ok": false, "error": reason, "fingerprint": fingerprint })
+            }
+            None => record_failed(),
+        }
+    }
+
+    /// Runs `scope_check` for the named target, or for every target of the scope file in file
+    /// order. The scope file and the read key are read again for each request.
+    fn scope_check(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
+        let action = Some("scope_check");
+        let scope = match scope::load(&self.config.scope) {
+            Ok(scope) => scope,
+            Err(detail) => {
+                let reason = "scope_file_invalid";
+                let outputs = json!({ "reason": reason, "detail": detail });
+                return self.refuse(caller, action, request, None, reason, outputs);
+            }
+        };
+        let targets: Vec<&scope::Target> = match name {
+            Some(name) => match scope.get(&name) {
+                Some(target) => vec![target],
+                None => {
+                    let reason = "not_in_scope";
+                    let outputs = json!({ "reason": reason });
+                    return self.refuse(caller, action, request, Some(name), reason, outputs);
+                }
+            },
+            None => scope.targets.iter().collect(),
+        };
+        if targets.is_empty() {
+            let entry = Entry {
+                kind: Kind::Check,
+                target: None,
+                outputs: json!({ "targets": 0 }),
+                state: Some(State::Clean),
+            };
+            return match self.write(caller, action, request, entry) {
+                Some(fingerprint) => {
+                    json!({ "ok": true, "targets": [], "fingerprint": fingerprint })
+                }
+                None => record_failed(),
+            };
+        }
+        // One key and one runtime serve every target of the request. No runtime lives beyond
+        // the request, and none starts when the key cannot be read.
+        let ssh = read::load_key(&self.config.read_key).and_then(|key| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .map(|runtime| (key, runtime))
+                .map_err(|e| ReadError::Unreachable(format!("starting the SSH runtime: {e}")))
+        });
+        let response = self.check_targets(caller, request, &targets, &ssh);
+        // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
+        // without waiting for it.
+        if let Ok((_, runtime)) = ssh {
+            runtime.shutdown_background();
+        }
+        response
+    }
+
+    /// Checks the host key and the helper of each target, one after the other, and writes one
+    /// record line for each. A failed record write ends the request.
+    fn check_targets(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        targets: &[&scope::Target],
+        ssh: &Result<(Arc<PrivateKey>, Runtime), ReadError>,
+    ) -> Value {
+        let expected = scope::expected_helper_checksum();
+        let mut results = Vec::with_capacity(targets.len());
+        let mut last = None;
+        for target in targets {
+            let result = match ssh {
+                Err(e) => Err(e.clone()),
+                Ok((key, runtime)) => runtime.block_on(read::inspect(
+                    target,
+                    Arc::clone(key),
+                    "helper_checksum",
+                    None,
+                )),
+            };
+            let (entry, reason) = match result {
+                Ok(installed) if installed == expected => (
+                    Entry {
+                        kind: Kind::Check,
+                        target: Some(target.name.clone()),
+                        outputs: json!({
+                            "host_key": scope::fingerprint(&target.host_key),
+                            "helper_checksum": installed,
+                        }),
+                        state: Some(State::Clean),
+                    },
+                    None,
+                ),
+                Ok(installed) => (
+                    Entry {
+                        kind: Kind::Refusal,
+                        target: Some(target.name.clone()),
+                        outputs: json!({
+                            "reason": "helper_checksum_mismatch",
+                            "expected": expected,
+                            "installed": installed,
+                        }),
+                        state: None,
+                    },
+                    Some("helper_checksum_mismatch"),
+                ),
+                Err(ReadError::HostKeyMismatch { pinned, offered }) => (
+                    Entry {
+                        kind: Kind::Refusal,
+                        target: Some(target.name.clone()),
+                        outputs: json!({
+                            "reason": "host_key_mismatch",
+                            "pinned": pinned,
+                            "offered": offered,
+                        }),
+                        state: None,
+                    },
+                    Some("host_key_mismatch"),
+                ),
+                Err(e) => (
+                    Entry {
+                        kind: Kind::Check,
+                        target: Some(target.name.clone()),
+                        outputs: json!({ "reason": e.reason(), "detail": e.detail() }),
+                        state: Some(State::CheckFailed),
+                    },
+                    Some(e.reason()),
+                ),
+            };
+            let state = match (entry.kind, reason) {
+                (Kind::Refusal, _) => "refused",
+                (_, None) => "clean",
+                (_, Some(_)) => "check_failed",
+            };
+            let Some(fingerprint) = self.write(caller, Some("scope_check"), request, entry) else {
+                return record_failed();
+            };
+            results.push(json!({
+                "target": target.name,
+                "state": state,
+                "reason": reason,
+                "fingerprint": fingerprint,
+            }));
+            last = Some(fingerprint);
+        }
+        json!({ "ok": true, "targets": results, "fingerprint": last })
     }
 
     /// Appends the event with the writer lock held. It opens the record again when there is no
@@ -693,9 +939,42 @@ mod tests {
             (&complete(r#"{"op":"resume"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"check"}"#), op, "not_available"),
             (&complete(r#"{"op":"fix_approve"}"#), ap, "not_available"),
+            (&complete(r#"{"op":"scope_check"}"#), None, "no_role"),
+            (
+                &complete(r#"{"op":"scope_check","target":5}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"scope_check","target":null}"#),
+                ap,
+                "malformed_request",
+            ),
         ];
         for (line, role, reason) in cases {
-            assert_eq!(decide(line, role).reason, reason, "{line:?} {role:?}");
+            assert_eq!(
+                decide(line, role).verdict,
+                Verdict::Refuse(reason),
+                "{line:?} {role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn scope_check_runs_for_both_roles() {
+        for role in [Role::Operator, Role::Approver] {
+            assert_eq!(
+                decide(&complete(r#"{"op":"scope_check"}"#), Some(role)).verdict,
+                Verdict::ScopeCheck(None)
+            );
+            assert_eq!(
+                decide(
+                    &complete(r#"{"op":"scope_check","target":"web-1"}"#),
+                    Some(role)
+                )
+                .verdict,
+                Verdict::ScopeCheck(Some("web-1".into()))
+            );
         }
     }
 
@@ -742,13 +1021,20 @@ mod tests {
     #[test]
     fn arguments_parse() {
         let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        let config = parse_args(args("--socket s --record r --installation i")).unwrap();
+        let base = "--socket s --record r --installation i --scope c --read-key k";
+        let config = parse_args(args(base)).unwrap();
         assert_eq!(config.operators_group, "seawall-operators");
         assert_eq!(config.approvers_group, "seawall-approvers");
+        assert_eq!(config.scope, PathBuf::from("c"));
+        assert_eq!(config.read_key, PathBuf::from("k"));
         assert!(parse_args(args("--socket s --record r")).is_err());
-        assert!(parse_args(args("--socket s --record r --installation i --x y")).is_err());
+        assert!(parse_args(args("--socket s --record r --installation i --read-key k")).is_err());
+        assert!(parse_args(args("--socket s --record r --installation i --scope c")).is_err());
+        assert!(parse_args(args(&format!("{base} --scope d"))).is_err());
+        assert!(parse_args(args(&format!("{base} --read-key"))).is_err());
+        assert!(parse_args(args(&format!("{base} --x y"))).is_err());
         assert!(parse_args(args("--socket s --record r --installation")).is_err());
-        assert!(parse_args(args("--socket s --socket t --record r --installation i")).is_err());
+        assert!(parse_args(args(&format!("--socket t {base}"))).is_err());
     }
     #[test]
     fn slots_cap_each_user_and_the_total() {
@@ -825,6 +1111,8 @@ mod tests {
                 socket: dir.join("s.sock"),
                 record,
                 installation: "test-install".into(),
+                scope: dir.join("scope.toml"),
+                read_key: dir.join("read-key"),
                 operators_group: "seawall-operators".into(),
                 approvers_group: "seawall-approvers".into(),
             },

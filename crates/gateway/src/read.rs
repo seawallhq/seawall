@@ -1,0 +1,457 @@
+//! Runs `seawall-helper inspect` on a target over SSH, as `seawall-read` with the read key.
+//!
+//! On a target, the `authorized_keys` line of `seawall-read` forces
+//! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
+//! module sends holds only the helper's words, such as `inspect helper_checksum`.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use russh::client::{self, Handle};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect};
+
+use crate::scope::{self, Target};
+
+/// The user that reads facts on a target.
+pub const READ_USER: &str = "seawall-read";
+/// How long the TCP connect and the SSH handshake may take.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one whole call may take, connect included.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most bytes of stdout, and of stderr, that a call takes.
+pub const MAX_OUTPUT: usize = 64 * 1024;
+
+/// The facts of the closed list, as the helper names them.
+pub const FACTS: [&str; 6] = [
+    "ssh_password_login",
+    "account_state",
+    "listening",
+    "package_version",
+    "helper_checksum",
+    "pending",
+];
+
+/// Why a call gave no value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadError {
+    /// The fact or its argument is not on the closed list. No connection was made.
+    InvalidFact(String),
+    /// The read key is missing, unreadable or invalid. No connection was made.
+    ReadKeyInvalid(String),
+    /// A timeout, a refused connection or a failed sign-in.
+    Unreachable(String),
+    /// The target offered another host key than the pinned one. No command ran.
+    HostKeyMismatch { pinned: String, offered: String },
+    /// The helper exited 1: it could not read the fact.
+    CannotRead(String),
+    /// The helper exited 64: it refused the request.
+    HelperRefused(String),
+    /// Any other exit, no exit status, output over 64 KiB or output of the wrong form.
+    HelperFailed(String),
+}
+
+impl ReadError {
+    /// The reason that the record and the response carry.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            ReadError::InvalidFact(_) => "invalid_fact",
+            ReadError::ReadKeyInvalid(_) => "read_key_invalid",
+            ReadError::Unreachable(_) => "unreachable",
+            ReadError::HostKeyMismatch { .. } => "host_key_mismatch",
+            ReadError::CannotRead(_) => "cannot_read",
+            ReadError::HelperRefused(_) => "helper_refused",
+            ReadError::HelperFailed(_) => "helper_failed",
+        }
+    }
+
+    /// The text that the record keeps.
+    pub fn detail(&self) -> String {
+        match self {
+            ReadError::InvalidFact(d)
+            | ReadError::ReadKeyInvalid(d)
+            | ReadError::Unreachable(d)
+            | ReadError::CannotRead(d)
+            | ReadError::HelperRefused(d)
+            | ReadError::HelperFailed(d) => d.clone(),
+            ReadError::HostKeyMismatch { pinned, offered } => {
+                format!("the target offered {offered}, the pin is {pinned}")
+            }
+        }
+    }
+}
+
+/// An account name: `^[a-z_][a-z0-9_-]{0,31}$`.
+fn valid_account_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && (b[0].is_ascii_lowercase() || b[0] == b'_')
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+/// A port: a decimal from 1 to 65535 with no leading zero.
+fn valid_port(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 5
+        && !s.starts_with('0')
+        && s.bytes().all(|c| c.is_ascii_digit())
+        && s.parse::<u32>().is_ok_and(|p| p <= 65_535)
+}
+
+/// A package name: `^[a-z0-9][a-z0-9+.-]+$`.
+fn valid_package_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 2
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|&c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'+' || c == b'.' || c == b'-'
+        })
+}
+
+/// The helper's words for a fact and its argument, checked with the forms of the helper.
+pub fn command(fact: &str, argument: Option<&str>) -> Result<String, ReadError> {
+    if !FACTS.contains(&fact) {
+        return Err(ReadError::InvalidFact(format!("unknown fact {fact:?}")));
+    }
+    let check: Option<fn(&str) -> bool> = match fact {
+        "ssh_password_login" | "helper_checksum" | "pending" => None,
+        "account_state" => Some(valid_account_name),
+        "listening" => Some(valid_port),
+        "package_version" => Some(valid_package_name),
+        _ => return Err(ReadError::InvalidFact(format!("unknown fact {fact:?}"))),
+    };
+    match (check, argument) {
+        (None, None) => Ok(format!("inspect {fact}")),
+        (None, Some(_)) => Err(ReadError::InvalidFact(format!("{fact} takes no argument"))),
+        (Some(_), None) => Err(ReadError::InvalidFact(format!("{fact} needs an argument"))),
+        (Some(valid), Some(arg)) if valid(arg) => Ok(format!("inspect {fact} {arg}")),
+        (Some(_), Some(arg)) => Err(ReadError::InvalidFact(format!(
+            "the argument {arg:?} of {fact} is not valid"
+        ))),
+    }
+}
+
+/// The first line of the helper's stderr, or a text that says it printed none.
+fn first_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    match text.lines().next() {
+        Some(line) if !line.is_empty() => line.to_string(),
+        _ => "the helper printed no reason".to_string(),
+    }
+}
+
+/// The value of a finished call from the exit status and the output of the helper.
+pub fn outcome(
+    fact: &str,
+    exit: Option<u32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<String, ReadError> {
+    match exit {
+        Some(0) => {}
+        Some(1) => return Err(ReadError::CannotRead(first_line(stderr))),
+        Some(64) => return Err(ReadError::HelperRefused(first_line(stderr))),
+        Some(n) => return Err(ReadError::HelperFailed(format!("the helper exited {n}"))),
+        None => return Err(ReadError::HelperFailed("no exit status".into())),
+    }
+    let text = std::str::from_utf8(stdout)
+        .map_err(|_| ReadError::HelperFailed("the output is not UTF-8".into()))?;
+    let value = text.strip_suffix('\n').unwrap_or(text);
+    if value.is_empty() {
+        return Err(ReadError::HelperFailed(
+            "the helper printed no value".into(),
+        ));
+    }
+    if fact != "pending" && value.contains('\n') {
+        return Err(ReadError::HelperFailed(
+            "the helper printed more than one line".into(),
+        ));
+    }
+    Ok(value.to_string())
+}
+
+/// Loads the read key from an OpenSSH private key file with no passphrase.
+pub fn load_key(path: &Path) -> Result<Arc<PrivateKey>, ReadError> {
+    russh::keys::load_secret_key(path, None)
+        .map(Arc::new)
+        .map_err(|e| ReadError::ReadKeyInvalid(format!("{}: {e}", path.display())))
+}
+
+/// The SSH client handler: it accepts only the pinned host key, and keeps the fingerprint of
+/// any other key that the target offers.
+struct Pin {
+    target: Target,
+    offered: Arc<Mutex<Option<String>>>,
+}
+
+impl client::Handler for Pin {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let fingerprint = match key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => {
+                if scope::same_key(&self.target.host_key, key) {
+                    return Ok(true);
+                }
+                scope::fingerprint(key)
+            }
+            PublicKeyOrCertificate::Certificate(cert) => cert
+                .public_key()
+                .fingerprint(russh::keys::HashAlg::Sha256)
+                .to_string(),
+        };
+        *self.offered.lock().unwrap_or_else(PoisonError::into_inner) = Some(fingerprint);
+        Ok(false)
+    }
+}
+
+/// Runs `seawall-helper inspect <fact> [<argument>]` on the target and returns the value. The
+/// fact and its argument are checked before any connection.
+pub async fn inspect(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    fact: &str,
+    argument: Option<&str>,
+) -> Result<String, ReadError> {
+    let command = command(fact, argument)?;
+    match tokio::time::timeout(CALL_TIMEOUT, call(target, key, fact, &command)).await {
+        Ok(result) => result,
+        Err(_) => Err(ReadError::Unreachable(format!(
+            "no result within {} seconds",
+            CALL_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+async fn call(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    fact: &str,
+    command: &str,
+) -> Result<String, ReadError> {
+    let offered = Arc::new(Mutex::new(None));
+    let handler = Pin {
+        target: target.clone(),
+        offered: Arc::clone(&offered),
+    };
+    let config = Arc::new(client::Config {
+        inactivity_timeout: Some(CALL_TIMEOUT),
+        ..Default::default()
+    });
+    let connect = client::connect(config, (target.host.as_str(), target.port), handler);
+    let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
+    let mismatch = offered
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(offered) = mismatch {
+        return Err(ReadError::HostKeyMismatch {
+            pinned: scope::fingerprint(&target.host_key),
+            offered,
+        });
+    }
+    let mut session = match connected {
+        Ok(Ok(session)) => session,
+        Ok(Err(e)) => return Err(ReadError::Unreachable(format!("connecting: {e}"))),
+        Err(_) => {
+            return Err(ReadError::Unreachable(format!(
+                "no connection within {} seconds",
+                CONNECT_TIMEOUT.as_secs()
+            )));
+        }
+    };
+    let result = run(&mut session, key, fact, command).await;
+    let _ = session
+        .disconnect(Disconnect::ByApplication, "", "en")
+        .await;
+    result
+}
+
+async fn run(
+    session: &mut Handle<Pin>,
+    key: Arc<PrivateKey>,
+    fact: &str,
+    command: &str,
+) -> Result<String, ReadError> {
+    let auth = session
+        .authenticate_publickey(READ_USER, PrivateKeyWithHashAlg::new(key, None))
+        .await
+        .map_err(|e| ReadError::Unreachable(format!("signing in as {READ_USER}: {e}")))?;
+    if !auth.success() {
+        return Err(ReadError::Unreachable(format!(
+            "the target refused the sign-in as {READ_USER}"
+        )));
+    }
+    let mut channel = session
+        .channel_open_session()
+        .await
+        .map_err(|e| ReadError::Unreachable(format!("opening a channel: {e}")))?;
+    channel
+        .exec(true, command)
+        .await
+        .map_err(|e| ReadError::Unreachable(format!("starting the command: {e}")))?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit = None;
+    while let Some(msg) = channel.wait().await {
+        let (buf, data) = match msg {
+            ChannelMsg::Data { ref data } => (&mut stdout, data),
+            ChannelMsg::ExtendedData { ref data, ext: 1 } => (&mut stderr, data),
+            ChannelMsg::ExitStatus { exit_status } => {
+                exit = Some(exit_status);
+                continue;
+            }
+            _ => continue,
+        };
+        if buf.len() + data.len() > MAX_OUTPUT {
+            return Err(ReadError::HelperFailed(format!(
+                "the output is over {MAX_OUTPUT} bytes"
+            )));
+        }
+        buf.extend_from_slice(data);
+    }
+    outcome(fact, exit, &stdout, &stderr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_fact_with_and_without_its_argument() {
+        for fact in ["ssh_password_login", "helper_checksum", "pending"] {
+            assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
+            assert!(command(fact, Some("x")).is_err(), "{fact}");
+        }
+        for (fact, arg) in [
+            ("account_state", "root"),
+            ("listening", "22"),
+            ("package_version", "openssh-server"),
+        ] {
+            assert_eq!(
+                command(fact, Some(arg)).unwrap(),
+                format!("inspect {fact} {arg}")
+            );
+            assert!(command(fact, None).is_err(), "{fact}");
+        }
+        assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
+        assert_eq!(FACTS.len(), 6);
+        for fact in FACTS {
+            let ok = ["root", "22", "libc6"]
+                .iter()
+                .any(|arg| command(fact, Some(arg)).is_ok())
+                || command(fact, None).is_ok();
+            assert!(ok, "{fact}");
+        }
+    }
+
+    #[test]
+    fn argument_forms_at_their_edges() {
+        let port = |p: &str| command("listening", Some(p)).is_ok();
+        assert!(!port("0"));
+        assert!(port("1"));
+        assert!(port("65535"));
+        assert!(!port("65536"));
+        assert!(!port("022"));
+        assert!(!port(""));
+        assert!(!port("+1"));
+        assert!(!port("100000"));
+
+        let account = |a: &str| command("account_state", Some(a)).is_ok();
+        assert!(account(&format!("a{}", "b".repeat(31))));
+        assert!(!account(&format!("a{}", "b".repeat(32))));
+        assert!(account("_svc-1"));
+        assert!(!account("1abc"));
+        assert!(!account("Root"));
+        assert!(!account("a b"));
+
+        let package = |p: &str| command("package_version", Some(p)).is_ok();
+        assert!(package("libc6"));
+        assert!(package("g++"));
+        assert!(!package("a"));
+        assert!(!package("openssh;rm"));
+        assert!(!package(".a"));
+    }
+
+    #[test]
+    fn exit_statuses_map_to_reasons() {
+        let sum = "4bbdfbbcc1893d63c31102b7e3146271b3b492d71f30bc0612dad6782990378e";
+        assert_eq!(
+            outcome(
+                "helper_checksum",
+                Some(0),
+                format!("{sum}\n").as_bytes(),
+                b""
+            ),
+            Ok(sum.to_string())
+        );
+        assert_eq!(
+            outcome(
+                "helper_checksum",
+                Some(1),
+                b"",
+                b"seawall-helper: cannot read x\nmore\n"
+            ),
+            Err(ReadError::CannotRead(
+                "seawall-helper: cannot read x".into()
+            ))
+        );
+        assert_eq!(
+            outcome(
+                "helper_checksum",
+                Some(64),
+                b"",
+                b"seawall-helper: unknown fact\n"
+            )
+            .unwrap_err()
+            .reason(),
+            "helper_refused"
+        );
+        assert_eq!(
+            outcome("helper_checksum", Some(2), b"x\n", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
+        assert_eq!(
+            outcome("helper_checksum", None, b"x\n", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
+        assert_eq!(
+            outcome("helper_checksum", Some(0), b"", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
+        assert_eq!(
+            outcome("helper_checksum", Some(0), b"\n", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
+        assert_eq!(
+            outcome("helper_checksum", Some(0), b"a\nb\n", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
+        assert_eq!(
+            outcome("pending", Some(0), b"a\nb\n", b""),
+            Ok("a\nb".to_string())
+        );
+    }
+
+    #[test]
+    fn a_missing_read_key_is_read_key_invalid() {
+        let error = load_key(Path::new("/nonexistent/seawall-read-key")).unwrap_err();
+        assert_eq!(error.reason(), "read_key_invalid");
+    }
+}
