@@ -1,0 +1,28 @@
+# Dagger workspace of the TEST-2326 pilot. See docs/dagger-pilot.md.
+# Nothing in the merge gate uses it: scripts/check.sh stays the gate.
+
+# Build output stays out of the uploaded workspace.
+ignore = ["target", "**/target"]
+
+# The pilot times the checks of scripts/check.sh only, so the SDK staleness check does not run with them.
+check-generated = false
+
+[modules.dang-sdk]
+source = "dagger.io/sdk/dang"
+
+[sdks.dang]
+module = "dang-sdk"
+
+[modules.seawall-checks]
+source = ".dagger/modules/seawall-checks"
+
+# The Rust cache mode is NONE by default. "dagger check --env volumes" or "--env sccache" selects another.
+[env.volumes.modules.seawall-checks.settings]
+rustCache = "VOLUMES"
+
+[env.sccache.modules.seawall-checks.settings]
+rustCache = "SCCACHE"
+
+[sdks.dang.scopes.".dagger/modules/seawall-checks"]
+is-module = true
+name = "seawall-checks"
