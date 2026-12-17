@@ -126,8 +126,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (fix-diff), LGTM; one P3 fixed in the checklist.
-*   Head: the commit "docs: triage of diff review round 3 of TEST-2330" on task/test-2330.
+*   Step done: code-review tail; code-review.md ends with the line "Blocking issues: none".
+*   Head: the commit "docs: code-review tail of TEST-2330" on task/test-2330.
 *   Last reviewed head: 1c0d78034892a744c29c62f9b75c843d9a739c71; only records changed after it.
-*   Next: code-review tail step (Blocking issues line), then verify.
-*   Read: diff-review.md round 3; code-review.md.
+*   Next: verify.
+*   Read: diff-review.md round 3; code-review.md; spec-review.md.

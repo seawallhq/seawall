@@ -51,3 +51,5 @@ Note: the `code-review` skill (`code-review medium 15`) ran forked and returned 
 *   [3] [nit] .claude/workflows/task-runner.js:108: follow-up. The finding is right: AGENTS.md rule 18 says "no-ai-slop (detect mode first, then edit)", and the BUILDER string and SKILL.md line 134 do not. The fix touches the runner, its stub test and the skill, so it goes to `followups.md`.
 *   [4] [nit] range/README.md:94: fix. The finding is right: every other former "the user" in the file now says "the account that runs the range" or "that account", and line 94 says "your own SSH setup". The fix is one phrase and changes no fact, so it is trivial and marked to fix. It gets the fix-diff round, and the range/README.md entry of the writing audit records it.
 *   [5] [nit] docs/tasks/test-2330/egm_lite_checklist.md:109: fix. The finding is right and matches diff review round 2. The fix is one sentence in the records folder, so it is trivial and marked to fix. It closes the matching item of diff review round 2 in `followups.md`.
+
+Blocking issues: none
