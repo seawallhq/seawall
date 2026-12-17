@@ -56,7 +56,8 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
     Each search also runs over the commit messages (`git log --all --format=%B`). Each hit is judged as a documented placeholder, a test fixture or example, or a finding. The record gives the counts and, per hit, the commit and file, never the leaked value itself. A finding goes to the owner, not into a history rewrite, and the builder escalates it.
 - [x] Run the targeted checks: `scripts/check_docs.py`, a YAML parse of `ci.yml`, `jq . .claude/task-config.json`, and `git grep -n filipeaaoliveira/seawall -- . ':!docs/tasks'`, which prints nothing.
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
-- [ ] Empirical test: after the push, the `ci` run of the pull request on `ubuntu-26.04` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id, its duration, and the image name and version from the "Set up job" section of the run log here.
+- [x] Empirical test: after the push, the `ci` run of the pull request on `ubuntu-26.04` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id, its duration, and the image name and version from the "Set up job" section of the run log here.
+    Result: run 50058382769 (event `pull_request`, head 15710c1) passed in 1m40s. Its "Set up job" section shows `Image: ubuntu-26.04`, image version 20261129.15.1 and image release `ubuntu26/20261129.15`. Its log ends with `check.sh: PASS d04ea1b02d61bfa51efdd0da6e9f8d721b3d0e76`, the merge commit `refs/pull/9/merge`. The job started and ran, so the organization has Actions minutes for the private repository.
 
 ## Test plan
 
@@ -69,9 +70,9 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 
 ## Blind-spot risks
 
-*   [⏳ ACK] GitHub-hosted runners start jobs for `seawallhq/seawall` while it is still private. The M0-C record says that they did not start jobs for the old personal account. It is not known whether the organization has Actions minutes for a private repository. Scheduled test: the empirical-test change target. When the job stays queued or fails to start for billing, the builder escalates, because the acceptance criterion needs a passing run.
+*   [✅ VERIFIED] GitHub-hosted runners start jobs for `seawallhq/seawall` while it is still private. Evidence: run 50058382769 started and passed (see the empirical-test change target). The M0-C record says that they did not start jobs for the old personal account. It is not known whether the organization has Actions minutes for a private repository. Scheduled test: the empirical-test change target. When the job stays queued or fails to start for billing, the builder escalates, because the acceptance criterion needs a passing run.
 *   [✅ VERIFIED] GitHub-hosted Linux runners expose `/dev/kvm` to the job, which the design states, with the udev rule that grants the job user access. Source: the GitHub changelog of 2024-04-02, "Hardware accelerated Android virtualization now available" (https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/): the 2-vCPU GitHub-hosted Linux runners can use hardware acceleration, after the udev rule `KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"`. The first range test task proves it with a run. This task adds no range test.
-*   [⏳ ACK] The `ubuntu-26.04` image runs the pinned installs unchanged: `actions/setup-python` has a Linux build of Python 3.15.3 for Ubuntu 26.04 (`python-3.15.3-linux-26.04-x64.tar.gz` in the versions manifest of `actions/python-versions`, checked on 2026-12-17), `actions/setup-node` installs the generic Linux build of Node.js, the apt step's package names exist on Ubuntu 26.04, and the image's own older shellcheck, jq and Node.js come after the pinned ones on `PATH`, because the install steps add theirs through `GITHUB_PATH`. Scheduled test: the empirical-test change target, whose log shows each pinned version.
+*   [✅ VERIFIED] The `ubuntu-26.04` image runs the pinned installs unchanged, as run 50058382769 on image version 20261129.15.1 shows: `actions/setup-python` has a Linux build of Python 3.15.3 for Ubuntu 26.04 (`python-3.15.3-linux-26.04-x64.tar.gz` in the versions manifest of `actions/python-versions`, checked on 2026-12-17), `actions/setup-node` installs the generic Linux build of Node.js, the apt step's package names exist on Ubuntu 26.04, and the image's own older shellcheck, jq and Node.js come after the pinned ones on `PATH`, because the install steps add theirs through `GITHUB_PATH`. Scheduled test: the empirical-test change target, whose log shows each pinned version.
 *   [⏳ ACK] Private vulnerability reporting is turned on for the repository. It is a repository setting outside this tree. The owner turns it on with the switch to public, next to the merge queue, as "After the merge" says.
 
 ## Pre-review exclusions
@@ -84,9 +85,12 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 
 ## After the merge (coordinator and owner)
 
-*   Make the repository public, turn on private vulnerability reporting, and turn on the merge queue with the `ci` check `check` required.
+*   Before the switch, the coordinator escalates the item on commit 845530f (see "Privacy check") to the owner. The owner removes the address and the SSH user from that commit on the local branch `task/test-2320` before that branch is ever pushed.
+*   On the day of the switch, before it, the owner or the coordinator reruns the searches of "What the switch to public also exposes" over every `ci` run log and pull request comment added since this scan, and over the head and the force-push `before` commits of every open pull request, such as pull request 8 (`task/test-2319`). A finding goes to the owner before the switch.
+*   Make the repository public and turn on private vulnerability reporting.
 *   Remove the `seawall` runner set from the homelab repository.
-*   Before the merge queue is required on `main`, a follow-up task adapts `scripts/merge.sh` and rule 8: with the queue required, its `gh pr merge --squash --match-head-commit` call queues the pull request instead of merging it, and the merged-tree check runs too early.
+*   A follow-up task adapts `scripts/merge.sh` and rule 8 to the merge queue: with the queue required, its `gh pr merge --squash --match-head-commit` call queues the pull request instead of merging it, and the merged-tree check runs too early.
+*   Only after that follow-up task merges, turn on the merge queue with the `ci` check `check` required.
 
 ## Known risks
 
@@ -98,7 +102,7 @@ Run on 2026-12-17 by the exec step, from the task worktree, with gitleaks 8.30.1
 
 Refs and commits:
 
-*   `git fetch origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/origin/pr/*'` fetched every branch and the heads of pull requests 1 to 7. The clone then had 29 refs: the origin branches and pull request heads, and the local task branches of the shared clone, which are a superset of what `origin` serves.
+*   `git fetch origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/origin/pr/*'` fetched every branch and the heads of pull requests 1 to 8. The head of pull request 8 (`refs/pull/8/head`, d04d0ef) is also the branch `task/test-2319`, which the `refs/heads/*` fetch covered. The clone then had 29 refs: the origin branches and pull request heads, and the local task branches of the shared clone, which are a superset of what `origin` serves.
 *   `gh api repos/seawallhq/seawall/issues/<n>/timeline` for each of the 8 pull requests gave 6 `head_ref_force_pushed` events. All 6 `before` commits were already in the clone. They are passed as `<force-push befores>` below.
 *   `git rev-list --all <force-push befores> | sort -u | wc -l` gave 111 commits.
 
@@ -130,22 +134,30 @@ Results (hits in the patches, then in the commit messages):
 What the switch to public also exposes:
 
 *   Pull requests: `gh pr list --state all --json number,title,body` and, for each of the 8 pull requests, `gh api repos/seawallhq/seawall/pulls/<n>/comments`, `.../issues/<n>/comments` and `.../pulls/<n>/reviews` went into one file. The email, path, address, token and host-name searches above gave 0 hits each, and `gitleaks dir --redact` over the file found no leaks.
-*   `ci` run logs: `gh run view <id> --log` for the 4 finished runs (50051785673, 50053190186, 50054153697, 50055173876). The email, address, token and host-name searches gave 0 hits. The path search gave 66 to 69 hits per run, all paths inside the runner pod, such as the checkout folder `<runner home>/_work/seawall/seawall`. The "Set up job" section names the runner pod, `seawall-runner-<suffix>`, as runner and machine name, with no host name or address of the node. Run 50056743178 of pull request 8 was still running and was not scanned, and it also runs on the `seawall` runner set.
+*   `ci` run logs: `gh run view <id> --log` for the 4 finished runs (50051785673, 50053190186, 50054153697, 50055173876). The email, address, token and host-name searches gave 0 hits. The path search gave 66 to 69 hits per run, all paths inside the runner pod, such as the checkout folder `<runner home>/_work/seawall/seawall`. The "Set up job" section names the runner pod, `seawall-runner-<suffix>`, as runner and machine name, with no host name or address of the node. Run 50056743178 of pull request 8 (head d04d0ef, `task/test-2319`, conclusion `failure`) was still running at the time of the scan. The code-review fixes scanned its log once it had finished: the email, address, token and host-name searches gave 0 hits, `gitleaks dir --redact` found no leaks, and the path search gave 69 hits, all inside the runner pod (`<runner home>`) or a temporary folder of the test run. The "Set up job" section names the runner pod, `seawall-runner-<suffix>`, as for the other runs. The host-name list for that scan was rebuilt from the same homelab configuration and this machine's names, with 14 entries, because the first list file was gone. At that time, pull request 8 had no force-push event, no review comment and no issue comment.
 
 Result: no finding in the history that `origin` serves, in the pull request text or in the finished run logs. For the owner:
 
 *   Finding: commit 845530f, `docs/tasks/test-2320/egm_lite_checklist.md`, names a home-network address and the SSH user of the range on the owner's first node. At the time of the scan, the commit was on the local branch `task/test-2320` only and on no `origin` ref, so the switch to public does not expose it. A push of that branch publishes it. No history rewrite here.
 *   The `ci` runs name the pod of the `seawall` runner set. The owner decides whether to delete those runs before the switch.
 
+## Code-review fixes
+
+*   Finding 1 (run 50056743178 and later pull request 8 pushes not scanned): scanned the run log, recorded the result in "Privacy check", and added the rescan before the switch under "After the merge".
+*   Finding 2 (commit 845530f on `task/test-2320` has no guard): added the owner step and the escalation before the switch under "After the merge".
+*   Finding 3 (merge queue before the `scripts/merge.sh` follow-up): reordered "After the merge", so the merge queue is turned on only after that follow-up merges.
+*   Finding 4 (empirical `ci` run not recorded): recorded run 50058382769 in the empirical-test change target and checked it. The two `[⏳ ACK]` items on the organization's Actions minutes and the `ubuntu-26.04` image are now `[✅ VERIFIED]`.
+*   Finding 5 (present tense for the `integration` workflow): `AGENTS.md` now says "When it exists, the `integration` workflow runs them". The [P3] entry left `followups.md`.
+*   Finding 7 (pull request count): "Refs and commits" now says that the fetch covered the heads of pull requests 1 to 8, and how.
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, 2 P2 and 1 P3 in `followups.md`).
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2328". Last reviewed head: d1bf8906874fbf156ec199374dd737906038cef9.
-*   Next step: the full `scripts/check.sh` on a clean tree, the push, the pull request and the empirical `ci` run on `ubuntu-26.04`.
-*   Privacy check: no finding in what `origin` serves. One item for the owner (a local-only commit of `task/test-2320`), see "Privacy check".
-*   Files to read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: code-review fixes (findings 1 to 5 and 7, see "Code-review fixes"). Finding 6 stays in `followups.md`.
+*   Head: the commit "fix: code-review fixes of TEST-2328". Last reviewed head: d1bf8906874fbf156ec199374dd737906038cef9.
+*   Next step: the fix-diff round (rule 16) on `git diff d1bf8906874fbf156ec199374dd737906038cef9`.
+*   Files to read: this checklist, `code-review.md`, `diff-review.md`, `followups.md`.
 
 ---
 

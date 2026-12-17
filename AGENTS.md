@@ -58,7 +58,7 @@ When to run the checks in a task:
 
 ### The integration check
 
-This repository has no `integration` workflow yet. The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. The `integration` workflow runs them on a GitHub-hosted Linux runner too, as "Test range" in the design says. The task that adds the first range test also adds `.github/workflows/integration.yml` and `scripts/check-integration.sh`, and describes them here.
+This repository has no `integration` workflow yet. The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. When it exists, the `integration` workflow runs them on a GitHub-hosted Linux runner, as "Test range" in the design says. The task that adds the first range test also adds `.github/workflows/integration.yml` and `scripts/check-integration.sh`, and describes them here.
 
 *   Until `main` has `.github/workflows/integration.yml`, `scripts/merge.sh` requires no `integration` run, and the steps of the `/task` skill that wait for one do not apply.
 *   From then on, `scripts/merge.sh` requires a passing `integration` run on the head commit, as rule 8 says.
