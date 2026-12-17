@@ -6,7 +6,7 @@ The steps hold for Debian 13 and Ubuntu 24.04 LTS. Run them as root, from a copy
 
 ## What you need
 
-*   The tool's two public keys: the read key for `seawall-read` and the write key for `seawall-write`.
+*   The tool's two public keys: the read key `/var/lib/seawall/keys/read.pub` for `seawall-read` and the write key `/var/lib/seawall/keys/write.pub` for `seawall-write`. `seawall init` writes both files on the tool's machine and prints both lines.
 *   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo`, `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.

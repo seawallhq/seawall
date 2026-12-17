@@ -1,0 +1,720 @@
+//! Runs the `seawall` binary in a temporary folder of its own. A record is written with
+//! `evidence::Writer`, and a fake gateway is a `UnixListener` in a thread of the test. The test
+//! user stands for both service users. The tests never touch the real paths, a real gateway or a
+//! key of the user.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::{self, JoinHandle};
+
+use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT};
+use serde_json::{Value, json};
+use ssh_key::{Algorithm, PrivateKey};
+
+const BIN: &str = env!("CARGO_BIN_EXE_seawall");
+
+/// A temporary folder, removed on drop. Its name is short, so a socket path in it stays under
+/// the 104-byte limit of macOS.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("cli-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A test can leave a folder read-only.
+        let _ = Command::new("chmod")
+            .arg("-R")
+            .arg("u+rwx")
+            .arg(&self.0)
+            .status();
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(BIN).args(args).output().unwrap()
+}
+
+fn stdout(out: &Output) -> String {
+    String::from_utf8(out.stdout.clone()).unwrap()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8(out.stderr.clone()).unwrap()
+}
+
+fn last_line(out: &Output) -> String {
+    stdout(out).lines().last().unwrap_or_default().to_string()
+}
+
+fn json_of(out: &Output) -> Value {
+    let text = stdout(out);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn id_of(flag: &str) -> String {
+    let out = Command::new("id").arg(flag).output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn event(n: u64) -> Event {
+    Event {
+        installation: "test-installation".into(),
+        time: format!("2026-12-17T00:00:0{n}Z"),
+        corr: None,
+        kind: Kind::Check,
+        component: Some("gateway".into()),
+        target: Some("web-1".into()),
+        action: Some("scope_check".into()),
+        inputs: json!({}),
+        outputs: json!({"n": n}),
+        state: Some(State::Clean),
+    }
+}
+
+/// Writes three lines in two files and returns the last fingerprint.
+fn write_record(dir: &Path) -> String {
+    let mut writer = Writer::open(dir, 1 << 20).unwrap();
+    writer.append(&event(1)).unwrap();
+    writer.append(&event(2)).unwrap();
+    drop(writer);
+    // A size limit of one byte makes the third line rotate into a second file.
+    let mut writer = Writer::open(dir, 1).unwrap();
+    let fp = writer.append(&event(3)).unwrap();
+    assert!(dir.join("evidence-000002.jsonl").exists());
+    fp
+}
+
+fn append_line(dir: &Path, n: u64) -> String {
+    Writer::open(dir, 1 << 20)
+        .unwrap()
+        .append(&event(n))
+        .unwrap()
+}
+
+/// Edits the time of the first line, which breaks the chain at the second line.
+fn break_record(dir: &Path) {
+    let file = dir.join("evidence-000001.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let edited = text.replacen("2026-12-17T00:00:01Z", "2026-12-17T00:00:09Z", 1);
+    assert_ne!(text, edited);
+    fs::write(&file, edited).unwrap();
+}
+
+fn mode(path: &Path) -> u32 {
+    fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+// ---- init ----
+
+struct Init {
+    dir: TempDir,
+    user: String,
+}
+
+impl Init {
+    fn new() -> Init {
+        Init {
+            dir: TempDir::new(),
+            user: id_of("-un"),
+        }
+    }
+
+    fn args<'a>(&'a self, extra: &[&'a str]) -> Vec<String> {
+        let mut args: Vec<String> = vec![
+            "init".into(),
+            "--etc".into(),
+            self.dir.path("etc").display().to_string(),
+            "--keys".into(),
+            self.dir.path("keys").display().to_string(),
+            "--record".into(),
+            self.dir.path("record").display().to_string(),
+            "--gateway-user".into(),
+            self.user.clone(),
+            "--executor-user".into(),
+            self.user.clone(),
+        ];
+        args.extend(extra.iter().map(|s| s.to_string()));
+        args
+    }
+
+    fn run(&self, extra: &[&str]) -> Output {
+        Command::new(BIN).args(self.args(extra)).output().unwrap()
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        [
+            "etc/installation",
+            "keys/gw/read",
+            "keys/exec/write",
+            "keys/read.pub",
+            "keys/write.pub",
+        ]
+        .iter()
+        .map(|p| self.dir.path(p))
+        .collect()
+    }
+}
+
+#[test]
+fn init_creates_the_identifier_and_the_keys() {
+    let t = Init::new();
+    let out = t.run(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let uid: u32 = id_of("-u").parse().unwrap();
+    let gid: u32 = id_of("-g").parse().unwrap();
+
+    let id = fs::read_to_string(t.dir.path("etc/installation")).unwrap();
+    let id = id.strip_suffix('\n').unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(&id[14..15], "4");
+    assert!(["8", "9", "a", "b"].contains(&&id[19..20]));
+    assert_eq!(mode(&t.dir.path("etc/installation")), 0o644);
+
+    let mut public_lines = Vec::new();
+    for (folder, name, comment) in [
+        ("gw", "read", "seawall-read"),
+        ("exec", "write", "seawall-write"),
+    ] {
+        let folder = t.dir.path("keys").join(folder);
+        assert_eq!(mode(&folder), 0o700);
+        let meta = fs::metadata(&folder).unwrap();
+        assert_eq!((meta.uid(), meta.gid()), (uid, gid));
+        let path = folder.join(name);
+        assert_eq!(mode(&path), 0o600);
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!((meta.uid(), meta.gid()), (uid, gid));
+        let key = PrivateKey::from_openssh(fs::read(&path).unwrap()).unwrap();
+        assert_eq!(key.algorithm(), Algorithm::Ed25519);
+        assert!(!key.is_encrypted());
+        let public = key.public_key().to_openssh().unwrap();
+        assert!(public.ends_with(&format!(" {comment}")), "{public}");
+        let pub_path = t.dir.path("keys").join(format!("{name}.pub"));
+        assert_eq!(mode(&pub_path), 0o644);
+        assert_eq!(
+            fs::read_to_string(&pub_path).unwrap(),
+            format!("{public}\n")
+        );
+        public_lines.push(public);
+    }
+    assert_ne!(public_lines[0], public_lines[1]);
+
+    let text = stdout(&out);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            format!("installation: {id}"),
+            format!("read key: {}", public_lines[0]),
+            format!("write key: {}", public_lines[1]),
+            format!("fingerprint: {ZERO_FINGERPRINT}"),
+        ]
+    );
+}
+
+#[test]
+fn init_prints_the_fingerprint_of_the_record() {
+    let t = Init::new();
+    let fp = write_record(&t.dir.path("record"));
+    let out = t.run(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(last_line(&out), format!("fingerprint: {fp}"));
+}
+
+#[test]
+fn init_json_holds_no_private_key() {
+    let t = Init::new();
+    let out = t.run(&["--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let json = json_of(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["error"], Value::Null);
+    assert_eq!(json["fingerprint"], ZERO_FINGERPRINT);
+    let id = fs::read_to_string(t.dir.path("etc/installation")).unwrap();
+    assert_eq!(json["installation"], id.trim_end());
+    assert_eq!(
+        json["read_key"],
+        fs::read_to_string(t.dir.path("keys/read.pub"))
+            .unwrap()
+            .trim_end()
+    );
+    assert_eq!(
+        json["write_key"],
+        fs::read_to_string(t.dir.path("keys/write.pub"))
+            .unwrap()
+            .trim_end()
+    );
+    assert!(!stdout(&out).contains("PRIVATE KEY"));
+}
+
+#[test]
+fn init_twice_changes_nothing() {
+    let t = Init::new();
+    assert!(t.run(&[]).status.success());
+    let before: Vec<Vec<u8>> = t.files().iter().map(|p| fs::read(p).unwrap()).collect();
+    let out = t.run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("already_initialised"),
+        "{}",
+        stderr(&out)
+    );
+    let after: Vec<Vec<u8>> = t.files().iter().map(|p| fs::read(p).unwrap()).collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn init_with_an_unknown_user_creates_nothing() {
+    let t = Init::new();
+    let mut args = t.args(&[]);
+    let at = args.iter().position(|a| a == "--executor-user").unwrap();
+    args[at + 1] = "seawall-test-no-such-user".into();
+    let out = Command::new(BIN).args(&args).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("unknown_user"), "{}", stderr(&out));
+    for path in t.files() {
+        assert!(!path.exists(), "{}", path.display());
+    }
+}
+
+#[test]
+fn init_rolls_back_when_a_step_fails() {
+    if id_of("-u") == "0" {
+        // Root writes into a read-only folder, so the failure cannot be made this way.
+        return;
+    }
+    let t = Init::new();
+    let etc = t.dir.path("etc");
+    fs::create_dir(&etc).unwrap();
+    fs::set_permissions(&etc, fs::Permissions::from_mode(0o500)).unwrap();
+    let out = t.run(&[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("installation"), "{}", stderr(&out));
+    for path in [
+        "keys/gw",
+        "keys/exec",
+        "keys/read.pub",
+        "keys/write.pub",
+        "etc/installation",
+    ] {
+        assert!(!t.dir.path(path).exists(), "{path}");
+    }
+    fs::set_permissions(&etc, fs::Permissions::from_mode(0o755)).unwrap();
+    let out = t.run(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn init_with_a_broken_record_still_installs() {
+    let t = Init::new();
+    let record = t.dir.path("record");
+    write_record(&record);
+    break_record(&record);
+    let out = t.run(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+    for path in t.files() {
+        assert!(path.exists(), "{}", path.display());
+    }
+
+    let t = Init::new();
+    let record = t.dir.path("record");
+    write_record(&record);
+    break_record(&record);
+    let out = t.run(&["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let json = json_of(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
+// ---- scope check ----
+
+const FP: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const FP2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+/// A fake gateway that takes one connection, saves the request line and answers `response`.
+fn fake_gateway(socket: &Path, response: String) -> JoinHandle<String> {
+    let listener = UnixListener::bind(socket).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(&stream);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        (&stream)
+            .write_all(format!("{response}\n").as_bytes())
+            .unwrap();
+        request
+    })
+}
+
+fn scope_check(response: String, extra: &[&str]) -> (Output, String) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = fake_gateway(&socket, response);
+    let mut args = vec!["scope", "check", "--socket", socket.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let out = run(&args);
+    (out, gateway.join().unwrap())
+}
+
+fn clean_target(name: &str) -> String {
+    format!(r#"{{"target":"{name}","state":"clean","reason":null,"fingerprint":"{FP}"}}"#)
+}
+
+#[test]
+fn scope_check_all_clean() {
+    let response = format!(
+        r#"{{"ok":true,"targets":[{},{}],"fingerprint":"{FP2}"}}"#,
+        clean_target("web-1"),
+        clean_target("db-1")
+    );
+    let (out, request) = scope_check(response, &[]);
+    assert_eq!(request, "{\"op\":\"scope_check\"}\n");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 clean\ndb-1 clean\nfingerprint: {FP2}\n")
+    );
+}
+
+#[test]
+fn scope_check_one_target() {
+    let response = format!(
+        r#"{{"ok":true,"targets":[{}],"fingerprint":"{FP}"}}"#,
+        clean_target("web-1")
+    );
+    let (out, request) = scope_check(response, &["web-1"]);
+    assert_eq!(request, "{\"op\":\"scope_check\",\"target\":\"web-1\"}\n");
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn scope_check_refused_target() {
+    let response = format!(
+        r#"{{"ok":true,"targets":[{},{{"target":"db-1","state":"refused","reason":"host_key_mismatch","fingerprint":"{FP2}"}}],"fingerprint":"{FP2}"}}"#,
+        clean_target("web-1")
+    );
+    let (out, _) = scope_check(response, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("db-1 refused host_key_mismatch\n"));
+    assert_eq!(last_line(&out), format!("fingerprint: {FP2}"));
+}
+
+#[test]
+fn scope_check_not_in_scope() {
+    let response = format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#);
+    let (out, _) = scope_check(response, &["web-9"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("not_in_scope"), "{}", stderr(&out));
+    assert_eq!(last_line(&out), format!("fingerprint: {FP}"));
+}
+
+#[test]
+fn scope_check_record_failed() {
+    let (out, _) = scope_check(r#"{"ok":false,"error":"record_failed"}"#.into(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("record_failed"));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+
+    let (out, _) = scope_check(
+        r#"{"ok":false,"error":"record_failed"}"#.into(),
+        &["--json"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        "{\"detail\":null,\"error\":\"record_failed\",\"fingerprint\":null,\"ok\":false}\n"
+    );
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn scope_check_json_is_the_response() {
+    let response = format!(
+        r#"{{"ok":true,"targets":[{}],"fingerprint":"{FP}"}}"#,
+        clean_target("web-1")
+    );
+    let (out, _) = scope_check(response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["error"] = Value::Null;
+    expected["detail"] = Value::Null;
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
+fn scope_check_with_no_gateway() {
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    let out = run(&["scope", "check", "--socket", socket.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("gateway_unreachable"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+
+    let out = run(&[
+        "--json",
+        "scope",
+        "check",
+        "--socket",
+        socket.to_str().unwrap(),
+    ]);
+    let json = json_of(&out);
+    assert_eq!(json["error"], "gateway_unreachable");
+    assert_eq!(json["fingerprint"], Value::Null);
+    assert!(json["detail"].is_string());
+}
+
+#[test]
+fn scope_check_bad_response() {
+    let (out, _) = scope_check("not json".into(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("bad_response"), "{}", stderr(&out));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+}
+
+// ---- evidence ----
+
+#[test]
+fn evidence_verify_whole_record() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let fp = write_record(&record);
+    let out = run(&["evidence", "verify", "--record", record.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), format!("record: whole\nfingerprint: {fp}\n"));
+
+    let out = run(&[
+        "evidence",
+        "verify",
+        "--json",
+        "--record",
+        record.to_str().unwrap(),
+    ]);
+    let json = json_of(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["fingerprint"], fp);
+}
+
+#[test]
+fn evidence_verify_broken_record() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    write_record(&record);
+    break_record(&record);
+    let out = run(&["evidence", "verify", "--record", record.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("record_broken"), "{}", stderr(&out));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+}
+
+#[test]
+fn evidence_verify_missing_and_empty_folder() {
+    let dir = TempDir::new();
+    let missing = dir.path("missing");
+    let out = run(&[
+        "evidence",
+        "verify",
+        "--json",
+        "--record",
+        missing.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "record_io");
+    assert_eq!(json["fingerprint"], Value::Null);
+
+    let empty = dir.path("empty");
+    fs::create_dir(&empty).unwrap();
+    let out = run(&["evidence", "verify", "--record", empty.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(last_line(&out), format!("fingerprint: {ZERO_FINGERPRINT}"));
+}
+
+#[test]
+fn evidence_export_copies_the_record() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let fp = write_record(&record);
+    fs::write(record.join("gateway.lock"), "").unwrap();
+    let export = dir.path("export");
+    let out = run(&[
+        "evidence",
+        "export",
+        export.to_str().unwrap(),
+        "--record",
+        record.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "exported 2 files to {}\nfingerprint: {fp}\n",
+            export.display()
+        )
+    );
+    assert_eq!(mode(&export), 0o700);
+    let mut names: Vec<String> = fs::read_dir(&export)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["evidence-000001.jsonl", "evidence-000002.jsonl"]);
+    for name in &names {
+        assert_eq!(
+            fs::read(export.join(name)).unwrap(),
+            fs::read(record.join(name)).unwrap()
+        );
+    }
+    assert_eq!(evidence::verify_chain(&export).unwrap(), fp);
+}
+
+#[test]
+fn evidence_export_refuses_an_existing_folder() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    write_record(&record);
+    let export = dir.path("export");
+    fs::create_dir(&export).unwrap();
+    fs::write(export.join("keep"), "x").unwrap();
+    let out = run(&[
+        "--json",
+        "evidence",
+        "export",
+        export.to_str().unwrap(),
+        "--record",
+        record.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["error"], "export_exists");
+    assert_eq!(fs::read_dir(&export).unwrap().count(), 1);
+    assert_eq!(fs::read_to_string(export.join("keep")).unwrap(), "x");
+}
+
+#[test]
+fn evidence_export_of_a_broken_record_leaves_no_folder() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    write_record(&record);
+    break_record(&record);
+    let export = dir.path("export");
+    let out = run(&[
+        "evidence",
+        "export",
+        export.to_str().unwrap(),
+        "--record",
+        record.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("record_broken"), "{}", stderr(&out));
+    assert!(!export.exists());
+}
+
+fn verifier() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/verify_chain.py")
+}
+
+#[test]
+fn evidence_anchor_writes_the_fingerprint() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let fp = write_record(&record);
+    let anchor = dir.path("anchor");
+    let tmp = dir.path("anchor.tmp");
+    // A leftover from a run that stopped.
+    fs::write(&tmp, "partial").unwrap();
+    let anchor_args = [
+        "evidence",
+        "anchor",
+        anchor.to_str().unwrap(),
+        "--record",
+        record.to_str().unwrap(),
+    ];
+    let out = run(&anchor_args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("anchor: {}\nfingerprint: {fp}\n", anchor.display())
+    );
+    assert_eq!(fs::read_to_string(&anchor).unwrap(), format!("{fp}\n"));
+    assert!(!tmp.exists());
+
+    let verify = Command::new("python3")
+        .arg(verifier())
+        .arg("--anchor")
+        .arg(&anchor)
+        .arg(&record)
+        .output()
+        .unwrap();
+    assert!(verify.status.success(), "{}", stderr(&verify));
+    assert!(
+        stdout(&verify).contains("verify_chain: OK"),
+        "{}",
+        stdout(&verify)
+    );
+
+    let fp2 = append_line(&record, 4);
+    assert_ne!(fp, fp2);
+    let out = run(&anchor_args);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(fs::read_to_string(&anchor).unwrap(), format!("{fp2}\n"));
+    assert!(!tmp.exists());
+
+    let out = run(&[
+        "--json",
+        "evidence",
+        "anchor",
+        anchor.to_str().unwrap(),
+        "--record",
+        record.to_str().unwrap(),
+    ]);
+    let json = json_of(&out);
+    assert_eq!(json["anchor"], anchor.to_str().unwrap());
+    assert_eq!(json["fingerprint"], fp2);
+}
+
+#[test]
+fn evidence_anchor_of_a_broken_record_writes_nothing() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    write_record(&record);
+    let anchor = dir.path("anchor");
+    fs::write(&anchor, "old\n").unwrap();
+    break_record(&record);
+    let out = run(&[
+        "evidence",
+        "anchor",
+        anchor.to_str().unwrap(),
+        "--record",
+        record.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("record_broken"));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+    assert_eq!(fs::read_to_string(&anchor).unwrap(), "old\n");
+    assert!(!dir.path("anchor.tmp").exists());
+}
