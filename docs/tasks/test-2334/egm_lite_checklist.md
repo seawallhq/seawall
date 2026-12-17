@@ -13,6 +13,8 @@ The owner decided on 2026-12-17 that the repository holds the platform and its c
 
 ## Checked on 2026-12-17
 
+The line numbers in this section are those of the merge base `cd5f2f2bd9cec0a109fb229de04c4a0048917a0c`.
+
 *   `git grep -n -e roadmap.md -e managed_service.md` outside `docs/tasks/` finds the two files themselves, [AGENTS.md](../../../AGENTS.md) line 3, [README.md](../../../README.md) line 46 and [seawall.md](../../designs/seawall.md) lines 11, 369 and 370. No script, workflow or skill names them.
 *   `git grep -n -i roadmap` outside `docs/tasks/` also finds [seawall.md](../../designs/seawall.md) lines 313, 325 and 337, which name the roadmap without a link.
 *   Business text in [seawall.md](../../designs/seawall.md): the demand sentence of "The Problem" (line 47), Q1 of "Open Questions" (line 79), the "No demand" row of "Risks and Mitigations" (line 363), the "Demand gate" bullet of "Milestones" (line 410) and "Closed-source sale from day one" and "A paid feed" in "Product directions set aside earlier" (line 341). [README.md](../../../README.md) line 39 restates the demand gate.
@@ -40,15 +42,7 @@ The owner decided on 2026-12-17 that the repository holds the platform and its c
 
 ## Text for Macro
 
-The coordinator copies this text to the Macro document "Seawall: roadmap" (or a business document that the owner names), because the task removes it from the repository:
-
-*   From `docs/designs/seawall.md`, "The Problem": "No organisation has been asked whether it wants this tool. The demand gate under Milestones exists for that reason."
-*   From "Open Questions": "Q1. Demand. Resolved by the demand gate."
-*   From "Milestones": "Demand gate. Before M1. Five organisations or providers in the target group are shown the M0 result. Pass when at least two say they are ready to install it on a test server. Otherwise work stops and the direction is revisited."
-*   From "Risks and Mitigations": the row "No demand | No users | Demand gate before M1".
-*   From "Product directions set aside earlier": "Closed-source sale from day one." and the word "paid" in "A paid feed of attacker fingerprints".
-*   From `README.md`, "State of the project": "Nobody has asked an organisation yet whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on."
-*   From `docs/designs/roadmap.md`: "No later slice starts before the demand gate in that document passes." The rest of both deleted files is already in Macro.
+The text that this task removes from the repository went to the coordinator outside the repository, for the Macro document "Seawall: roadmap". This checklist keeps none of it.
 
 ## Test plan
 
@@ -94,7 +88,7 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build. All change targets done the full `scripts/check.sh` runs on this commit.
-*   Head: the commit "docs: move the roadmap and business text out of the repository (TEST-2334)" on task/test-2334.
-*   Next: diff review round 1 (no spec review).
-*   Read: this checklist, "Change targets", "Text for Macro", "Writing audit" and "Pre-review exclusions".
+*   Step done: triage of diff review round 1 (LGTM, two P3 fixed in this checklist).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2334" on task/test-2334. Last reviewed head: e14573bfe772f4dd6fd34f5d105a3fc6051cbb8b.
+*   Next: code review, after the coordinator decides on the history of 847efa7 and e14573b (see diff-review.md round 1 triage).
+*   Read: diff-review.md round 1, this checklist "Text for Macro".
