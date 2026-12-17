@@ -1,0 +1,110 @@
+# The test range
+
+The range is four virtual machines that the milestone tests of the design check and fix like any target. Each machine has the helper and both Seawall accounts installed, as [helper/install.md](../helper/install.md) says. Two machines run Debian 13 and two run Ubuntu 24.04 LTS. On each distribution, one machine has every planted weakness and one has none. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "Test range".
+
+| Machine | Distribution | Planted | Forward |
+| --- | --- | --- | --- |
+| `debian-planted` | Debian 13 | Every weakness | `127.0.0.1:2201` |
+| `debian-clean` | Debian 13 | None | `127.0.0.1:2202` |
+| `ubuntu-planted` | Ubuntu 24.04 | Every weakness | `127.0.0.1:2203` |
+| `ubuntu-clean` | Ubuntu 24.04 | None | `127.0.0.1:2204` |
+
+The files:
+
+*   `machines.toml`: the cloud images, the planted package and the four machines.
+*   `up.sh` and `down.sh`: start and stop the range.
+*   `provision.sh`: the script that provisions a machine from inside, at its first boot.
+*   `scope.toml`: the test scope file, one target for each machine.
+
+## The range host
+
+The range runs on a Linux host with hardware virtualization. The user needs no root and no sudo.
+
+*   `/dev/kvm` readable and writable for the user, for example through the `kvm` group.
+*   QEMU: `/usr/libexec/qemu-kvm` (RHEL and its rebuilds) or `qemu-system-x86_64` on `PATH`, with `qemu-img`.
+*   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`.
+*   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
+*   About 4.5 GiB of free memory: each machine has 1 vCPU and 1 GiB.
+*   About 3 GB of disk in the range folder: 1 GB for the two images and up to 2 GB for a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
+
+The owner's range host is the first node of the homelab, reached over SSH as `seawall-range@192.168.1.220`. It runs RHEL 10.1 with QEMU 10.1.0. The range folder there is `/srv/seawall-range`, because the home folders have little free space. The node also runs production services, so every test ends with `down.sh`.
+
+## Run the range
+
+The scripts run on the range host, from a copy of this repository's `range/` and `helper/` folders. Copy both folders into one folder on the host, for example with `git clone` or with `tar` over SSH, and run the scripts from there:
+
+```sh
+range/up.sh
+# ... the tests ...
+range/down.sh
+```
+
+`up.sh` refuses to start, with a one-line reason and exit 1, when a tool or `/dev/kvm` is missing, when a forward port is in use, or when `<dir>/run/` exists from an earlier run. Then it downloads each image once to `<dir>/images/`, checks its SHA-256, writes the keys and the cloud-init data of the run to `<dir>/run/`, starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
+
+`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice.
+
+The variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `SEAWALL_RANGE_DIR` | `/srv/seawall-range` | The range folder `<dir>` for the images, the run and the logs. Both scripts read it. |
+| `SEAWALL_RANGE_TIMEOUT` | `600` | The seconds that `up.sh` waits for all four machines. |
+| `SEAWALL_RANGE_LIFETIME` | `4h` | A fallback limit, in the form of `timeout(1)`: each machine stops after it, even without `down.sh`. |
+| `SEAWALL_RANGE_MACHINES` | `range/machines.toml` | The machines file, for a test with a changed copy. |
+
+A run on the owner's range host took about 80 seconds for `up.sh` with the images already downloaded, and less than a second for `down.sh`.
+
+### What a run leaves in the range folder
+
+*   `<dir>/run/scope.toml`: the scope file of this run, with the host key of each machine filled in.
+*   `<dir>/run/read_key` and `<dir>/run/write_key`: the run's private keys for `seawall-read` and `seawall-write`, mode 0600. They exist only for the run, and never go into the repository.
+*   `<dir>/run/known_hosts`: the four host keys of the run, one line for each forward.
+*   `<dir>/run/guest_password`: the random password of the planted account `guest`.
+*   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`.
+*   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs after a failed `up.sh` or after `down.sh`.
+
+## Reach the machines
+
+Each machine listens on `127.0.0.1` of the range host only, because a planted machine takes password logins. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel with the same port numbers:
+
+```sh
+ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202   -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 seawall-range@192.168.1.220
+```
+
+A test of the tool's own connection uses the keys and the host keys of the run, and nothing of the user's SSH setup:
+
+```sh
+ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes   -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null   -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201   seawall-read@127.0.0.1 inspect helper_checksum
+```
+
+## How a machine is provisioned
+
+Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine and puts them on a small vfat disk labelled `CIDATA`, with `mkfs.vfat` and `mcopy`, which need no root.
+
+*   The machine gets one ed25519 host key from the run and no other.
+*   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
+*   `write_files` puts `provision.sh`, its settings and staging copies of the helper and the permission rule under `/var/lib/seawall-range/`, and `runcmd` runs the script.
+*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. It installs the helper as its last command, so a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+
+Each machine is one `qemu-kvm` process of the user, with user-mode networking, so the range needs no bridge, no tap device and no root.
+
+## What is planted where
+
+Each planted machine has one weakness for each check file of the design. A clean machine has none of them.
+
+| Check file | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `ssh-password-login.toml` | `PasswordAuthentication yes` in `/etc/ssh/sshd_config.d/00-seawall-range.conf` | `ssh_password_login`: `enabled` | `disabled` (the same file with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`) |
+| `default-account-unlocked.toml` | Account `guest` with the run's random password | `account_state guest`: `unlocked` | `absent` |
+| `management-port-public.toml` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
+| `package-below-fixed.toml` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite |
+
+The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image, it has a security update after the release on both distributions, and it depends only on libraries that the images have.
+
+## Move a pin
+
+The images and the package versions are pins in `machines.toml`.
+
+*   An image pin is a dated release build, never a daily build. A dated build can leave the mirror, so a failed download in `up.sh` means: move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
+*   The provision script replaces the apt sources of the image with the snapshot at `apt_snapshot`: `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
+*   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.

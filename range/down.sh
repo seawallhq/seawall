@@ -1,0 +1,95 @@
+#!/bin/sh
+# range/down.sh: stops the range machines that range/up.sh started and deletes the run's
+# files. The images and the logs of the last run stay. range/README.md describes the range.
+#
+# For each pid file in <dir>/run/, it stops the process when it is a qemu-kvm (or
+# qemu-system-x86_64) of this user: TERM, then KILL after 20 seconds. A pid file whose process
+# is gone, or is another program, is only removed. Then <dir>/logs/ gets the console and QEMU
+# logs of the run, and <dir>/run/ is deleted.
+#
+# SEAWALL_RANGE_DIR is the folder of up.sh (default /srv/seawall-range). Exit 0 when nothing
+# of the range runs any more, also when there was nothing to stop. Exit 1 when a machine still
+# runs after KILL; <dir>/run/ then stays, so that a second down.sh can try again.
+set -eu
+
+dir=${SEAWALL_RANGE_DIR:-/srv/seawall-range}
+case "$dir" in
+  /?*) ;;
+  *) echo "down.sh: SEAWALL_RANGE_DIR must be an absolute path: $dir" >&2; exit 1 ;;
+esac
+run=$dir/run
+logs=$dir/logs
+
+if [ ! -d "$run" ]; then
+  echo "down.sh: nothing to stop, $run does not exist"
+  exit 0
+fi
+
+me=$(id -u)
+
+# is_range_qemu <pid>: true when the process runs qemu-kvm or qemu-system-x86_64 as this user.
+is_range_qemu() {
+  [ -r "/proc/$1/cmdline" ] || return 1
+  [ "$(stat -c %u "/proc/$1")" = "$me" ] || return 1
+  prog=$(tr '\0' '\n' <"/proc/$1/cmdline" | head -n 1)
+  case "${prog##*/}" in
+    qemu-kvm | qemu-system-x86_64) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+stopping=""
+for pidfile in "$run"/*.pid; do
+  [ -f "$pidfile" ] || continue
+  pid=$(cat "$pidfile" 2>/dev/null || true)
+  case "$pid" in
+    '' | *[!0-9]*) ;;
+    *)
+      if is_range_qemu "$pid"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        stopping="$stopping $pid"
+      fi
+      ;;
+  esac
+  rm -f "$pidfile"
+done
+
+# wait_gone <seconds>: wait until every pid of $stopping is gone, at most <seconds>.
+wait_gone() {
+  i=0
+  while :; do
+    left=""
+    for pid in $stopping; do
+      if kill -0 "$pid" 2>/dev/null; then
+        left="$left $pid"
+      fi
+    done
+    stopping=$left
+    [ -n "$stopping" ] || return 0
+    [ "$i" -lt "$1" ] || return 1
+    i=$((i + 1))
+    sleep 1
+  done
+}
+
+if ! wait_gone 20; then
+  for pid in $stopping; do
+    echo "down.sh: process $pid did not stop after TERM, sending KILL"
+    kill -KILL "$pid" 2>/dev/null || true
+  done
+  if ! wait_gone 5; then
+    echo "down.sh: still running after KILL:$stopping" >&2
+    exit 1
+  fi
+fi
+
+# Keep the logs of this run for reading, then delete the run.
+rm -rf "$logs"
+mkdir -p "$logs"
+for f in "$run"/*.console "$run"/*.qemu.log; do
+  if [ -f "$f" ]; then
+    cp "$f" "$logs/"
+  fi
+done
+rm -rf "$run"
+echo "down.sh: the range is stopped, its logs are in $logs/"

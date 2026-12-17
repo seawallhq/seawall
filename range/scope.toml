@@ -1,0 +1,29 @@
+# The test scope file of the range: one [[target]] per range machine.
+#
+# range/up.sh writes the copy of each run to <dir>/run/scope.toml, with the host_key of each
+# machine filled in, so that the tool pins the host keys of that run. The machines listen on
+# 127.0.0.1 of the range host only (range/README.md).
+
+[[target]]
+name = "debian-planted"
+address = "127.0.0.1"
+port = 2201
+host_key = ""
+
+[[target]]
+name = "debian-clean"
+address = "127.0.0.1"
+port = 2202
+host_key = ""
+
+[[target]]
+name = "ubuntu-planted"
+address = "127.0.0.1"
+port = 2203
+host_key = ""
+
+[[target]]
+name = "ubuntu-clean"
+address = "127.0.0.1"
+port = 2204
+host_key = ""
