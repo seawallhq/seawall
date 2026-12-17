@@ -153,11 +153,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: the coordinator decision fix for round 4 finding 1 [P1] ("Coordinator decisions"), and the P3 of followups item 7. No history rewrite.
-*   Range scripts read `SEAWALL_RANGE_DIR` from the environment or the untracked `range/local.env` (in `.gitignore`), with no default. Placeholders replace the node's user, address, OS release and folder in range/README.md and the records.
-*   Last reviewed head: b45dc8ec6476edf0d83157230ae21590ccf9f258.
-*   Next step: `## Round 5 (decision)` of diff-review.md, against the last reviewed head. Then push.
-*   Files to read: docs/tasks/test-2320/egm_lite_checklist.md ("Coordinator decisions"), range/README.md, range/up.sh, range/down.sh.
+*   Step done: diff review round 5 (decision) recorded: LGTM, two P3 findings to followups.md items 8 and 9.
+*   Last reviewed head: e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a.
+*   Next step: `scripts/check.sh`, push, PR body PASS line, then the scripted rebase onto `origin/main` (round 6).
+*   Files to read: docs/tasks/test-2320/diff-review.md (Round 5), docs/tasks/test-2320/followups.md.
 
 ---
 

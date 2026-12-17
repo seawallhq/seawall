@@ -20,3 +20,8 @@ From diff review round 2 (fix-diff, reviewed head `e44fb2d42398a6397d04852b8b71b
 From diff review round 4 (rebase, reviewed head `b45dc8ec6476edf0d83157230ae21590ccf9f258`):
 
 7.  [P3] `range/README.md` lines 71 and 77: the two shell examples hold runs of three spaces, leftovers of removed line continuations. Write each example on one line with single spaces, or use `\` continuations. Fixed with the coordinator decision on round 4: both examples are on one line with single spaces.
+
+From diff review round 5 (decision, reviewed head `e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a`):
+
+8.  [P3] `range/up.sh` lines 23-26 and `range/down.sh` lines 21-24: the `range/local.env` reader takes the value after `SEAWALL_RANGE_DIR=` as it is, so an `export SEAWALL_RANGE_DIR=...` line is not read and a CRLF line end leaves a trailing carriage return in the path. Strip a trailing `\r` in the `sed` expression, or say in "Local settings" that the file uses Unix line ends.
+9.  [P3] `range/README.md` line 24 ("RHEL and its rebuilds") and the round 1 reviewer output of `spec-review.md` name the range node's OS family, though not its release. Write "some distributions" if the owner wants no hint of the family.

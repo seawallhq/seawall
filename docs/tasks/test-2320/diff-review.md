@@ -112,3 +112,33 @@ The round has one P1 and one P3. This is the last round of its kind, so the tria
 2.  [P3] The shell examples in range/README.md hold runs of three spaces: PROPOSE FIX, not fixed in this round because the round changes no code. Recorded in docs/tasks/test-2320/followups.md.
 
 Final verdict: findings 1 P1, 1 P3
+
+## Round 5 (decision)
+
+Reviewed head: e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a
+
+[✅ LGTM]
+
+Scope: the fix that the "## Coordinator decisions" entry approved for the P1 of round 4 (rebase), as `git diff b45dc8ec6476edf0d83157230ae21590ccf9f258` at the reviewed head e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a.
+
+Checks done:
+
+*   `git grep -n -E "192\.168\.1\.2|seawall-range@|localhost\.localdomain|/srv/seawall-range" e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a` finds nothing. A wider grep (`rhel`, `10.1`, `first node`, `Kubernetes`, `pgrep -u seawall-range`) finds no address, SSH user, host name, OS release or range folder of the node in range/ or docs/tasks/test-2320/. The remaining `seawall-range` hits are guest paths (`/var/lib/seawall-range`, `00-seawall-range.conf`) and the console marker, not the node's user.
+*   range/up.sh and range/down.sh have no default folder. Each takes `SEAWALL_RANGE_DIR` from the environment, or else from the last `SEAWALL_RANGE_DIR=` line of `range/local.env` next to the script, and dies with a one-line reason when it is empty. The absolute-path check still follows. The failure path of up.sh calls down.sh with `SEAWALL_RANGE_DIR=$dir`, so a folder read from `local.env` reaches down.sh too. shellcheck passes on both scripts.
+*   `.gitignore` lists `/range/local.env`. range/README.md has the "Local settings" section, the placeholders `<range user>@<range host>` and `<range dir>`, and the variables table row "None: required". The tunnel example uses `"$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"`.
+*   The P3 of round 4 (followups item 7) is fixed: both shell examples are on one line with single spaces.
+*   The records (checklist "Owner decision" and "Range facts", the spec-review triage, the diff-review round 4 output with its note at the top of the file) use placeholders and general facts. `scripts/check_docs.py` reports 0 problems.
+*   No history rewrite, as the decision says.
+
+[P3] range/up.sh lines 23-26 and range/down.sh lines 21-24: the `local.env` reader takes the value after `SEAWALL_RANGE_DIR=` as it is. A line written as `export SEAWALL_RANGE_DIR=...`, or a file with CRLF line ends, is not read or gives a path with a trailing carriage return, which the absolute-path check accepts. The README states the `NAME=value` form with no quotes, so this is only a sharper error. Fix: strip a trailing `\r` in the `sed` expression, or say in "Local settings" that the file uses Unix line ends.
+
+[P3] range/README.md line 24 ("RHEL and its rebuilds") and the reviewer output of spec-review.md round 1 ("RHEL has no SeaBIOS") name the node's OS family, though not its release. The decision asks to remove the OS release only, so this stays within it. Leave it, or write "some distributions" if the owner wants no hint of the family.
+
+### Triage
+
+The round has no P0 or P1 and two P3 findings.
+
+1.  [P3] The `range/local.env` reader in range/up.sh and range/down.sh takes an `export` line or a CRLF line end as it is: recorded in docs/tasks/test-2320/followups.md as item 8, because the fix is outside the records.
+2.  [P3] range/README.md and the round 1 reviewer output of spec-review.md name the range node's OS family: recorded in docs/tasks/test-2320/followups.md as item 9. The decision covers the OS release only.
+
+Final verdict: LGTM
