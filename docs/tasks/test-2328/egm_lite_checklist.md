@@ -141,11 +141,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec (build). All change targets, the privacy check and the targeted checks are done. The full `scripts/check.sh` and the empirical test (after the push) are open.
-*   Head: the commit "feat: move CI to a GitHub-hosted runner and prepare TEST-2328 to go public".
-*   Next step: diff review round 1 of `git diff <merge base with origin/main>`.
+*   Step done: triage of diff review round 1 (LGTM, 2 P2 and 1 P3 in `followups.md`).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2328". Last reviewed head: d1bf8906874fbf156ec199374dd737906038cef9.
+*   Next step: the full `scripts/check.sh` on a clean tree, the push, the pull request and the empirical `ci` run on `ubuntu-26.04`.
 *   Privacy check: no finding in what `origin` serves. One item for the owner (a local-only commit of `task/test-2320`), see "Privacy check".
-*   Files to read: this checklist, the diff.
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ---
 
