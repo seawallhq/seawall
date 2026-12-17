@@ -56,7 +56,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail; code-review.md ends with "Blocking issues: none" (already present, no change).
+*   Step done: code-review tail. code-review.md ends with "Blocking issues: none" (already present, no change).
 *   Head: the commit "docs: code-review tail of TEST-2314".
 *   Next step: merge readiness check by the coordinator.
 *   Files to read: this checklist, code-review.md, followups.md.
