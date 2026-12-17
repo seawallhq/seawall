@@ -53,7 +53,7 @@ Create the gateway service `seawall-gatewayd` in the crate `crates/gateway`. It 
 - [x] [seawall.md](../../designs/seawall.md) "Dependencies" (modify, rule 18): a row for the caller's user and groups and the record lock, `nix` 0.32.0 with the features `fs`, `socket` and `user`, checked "Yes".
 - [x] [seawall.md](../../designs/seawall.md) "5. `crates/gateway/` (M0 skeleton. M1 checks. M2 fixes)" (modify, rule 18): `Cargo.toml` names the binary `seawall-gatewayd`. The `main.rs` line adds the record writer and the refusals. The `gateway_tests.rs` line says which cases M0 has (non-approver approves, the framing, no role, malformed requests, a failed record write) and that the others come with M1 and M2.
 - [x] Linux check before the diff review: run `cargo clippy -p gateway --all-targets --locked -- -D warnings` and `cargo test -p gateway --locked` in a `rust:1.100.1` Linux container (Docker), with the worktree mounted and `CARGO_TARGET_DIR` outside the worktree. Record the result and the date under "Checked on 2026-12-17", and replace the `[⚠️ UNVERIFIED]` tag with the checked fact when both pass.
-- [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -75,9 +75,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Every change target is done except the `scripts/check.sh` run.
-*   Head: the commit "feat: gateway service skeleton of TEST-2321".
-*   Next step: run `scripts/check.sh`, then the diff review round 1.
+*   Step done: build, with `check.sh: PASS 011c3d3c56e95fdeeac709832a443423b6c574ca` on a clean tree.
+*   Head: the commit "docs: build of TEST-2321 checked", a records-only commit after 011c3d3.
+*   Next step: diff review round 1.
 *   Files to read: this checklist, `crates/gateway/`, the design sections above.
 
 ## Known risks
