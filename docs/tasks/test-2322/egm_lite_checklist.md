@@ -91,12 +91,17 @@ Give the gateway the operation `scope_check`. The gateway reads the scope file, 
 
 Spec review: required
 
+## Code-review fixes
+
+*   [1] `.gitleaksignore` pinned the cipher-name finding to commit `bbcef8c`, so the gitleaks step fails after a rebase. `.gitleaksignore` is removed. `.gitleaks.toml` now has an `[[allowlists]]` entry for the `generic-api-key` rule that needs both the path `docs/tasks/test-2322/egm_lite_checklist.md` and the text `chacha20-poly1305`. The Cargo build folder entry moved to the same `[[allowlists]]` form. AGENTS.md "Build and test" step 5 says so.
+*   Checked with gitleaks 8.30.1: `gitleaks git --log-opts=HEAD` and `gitleaks dir` find no leaks. Without the new entry, `gitleaks git` finds the one cipher-name finding. A made-up `api_key = "..."` line added to the checklist is still found by `gitleaks dir`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 2. The round passed with `Final verdict: LGTM`. Its four P3 findings are in followups.md.
-*   Last reviewed head: 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2. The records commit "docs: triage diff review round 2 (TEST-2322)" follows it.
-*   Next: the next runner step after a passing diff review (pull request and code review).
-*   Read: docs/tasks/test-2322/diff-review.md, docs/tasks/test-2322/followups.md.
+*   Step done: code-review fixes. Finding [1] of code-review.md is fixed (see "## Code-review fixes").
+*   Last reviewed head: 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2. The fixes commit follows it.
+*   Next: fix-diff review round 3 (AGENTS.md rule 16) of `git diff 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2`.
+*   Read: docs/tasks/test-2322/code-review.md, .gitleaks.toml, AGENTS.md "Build and test" step 5.
 
 ---
 
