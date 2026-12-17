@@ -30,3 +30,5 @@
 *   Fixed [2]: the gateway clears a poisoned writer lock, drops the writer after a failed append and opens the record again with `Writer::open` before the next append, in crates/gateway/src/main.rs, with the unit tests `a_poisoned_writer_lock_opens_the_record_again` and `a_failed_append_drops_the_writer_and_the_next_request_opens_it_again` there. The Messages bullet of docs/designs/seawall.md says so.
 
 Coordinator decision on [1]: FIX, not contested. The contest is sound for the operations of this version, but M0-J adds `scope_check`, the first operation, and the fix is small next to the fix-diff round that [2] already needs. Fix: read the peer uid in the accept loop before any cap; cap open connections for each uid (a small number, such as 4), so that one user cannot take the slots of another; and give a partial line an overall deadline, not only a per-read timeout. Add tests for both. Close the matching item in `followups.md`. Accepted by: coordinator
+
+Blocking issues: none

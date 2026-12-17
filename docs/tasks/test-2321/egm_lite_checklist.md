@@ -82,10 +82,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes for findings 1 and 2 of `code-review.md`.
-*   Head: the commit "fix: code-review findings of TEST-2321", after 3fd70c9.
-*   Next step: the fix-diff round of AGENTS.md rule 16, input `git diff ed9a36ec53615c3953d8692a6b6f8d23c8565ad6`.
-*   Files to read: this checklist ("Code-review fixes"), `code-review.md`, `followups.md`.
+*   Step done: fix-diff round 3 passed (LGTM), two P3 in `followups.md`, `Blocking issues: none` in `code-review.md`.
+*   Head: the commit "docs: fix-diff round 3 of TEST-2321", after 435e2ce.
+*   Next step: the scripted rebase onto `origin/main` with `scripts/rebase-clean.sh test-2321 --round 4`.
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ## Known risks
 

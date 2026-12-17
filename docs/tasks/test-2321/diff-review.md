@@ -42,3 +42,28 @@ Checked and found correct, with no finding:
 *   [2] [P3] PROPOSE FIX: confirmed as a note. `lock_record` and `Writer::open` run before `bind`, as the checklist "Start" bullet decides, so a second gateway with another `--record` leaves a record folder and its `gateway.lock` behind before it exits with "socket in use". The fix, a connect probe of the socket path before `lock_record`, goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 435e2ce817fd201473d5266ec867f21674458b30
+
+[✅ LGTM]
+
+Scope: the code-review fixes only, `git diff 6d68402821dbc1700f502eb0bd0300c26da12325` at the reviewed head 435e2ce817fd201473d5266ec867f21674458b30: findings [1] and [2] of docs/tasks/test-2321/code-review.md, in crates/gateway/src/main.rs, crates/gateway/tests/gateway_tests.rs, the Messages bullet of docs/designs/seawall.md, the checklist and followups.md.
+
+Checked and found sound:
+
+*   Finding [1]. The accept loop reads the peer uid (a non-blocking getsockopt) before any limit, and `Slots::take` checks the total cap of 64 and the per-uid cap of 4 under one mutex, so the check and the add do not race. `Slot::drop` gives back both counts, also in a panic, and removes a uid at zero, so the map does not grow. `LineReader` sets the read timeout to the time left before one deadline on every read, the deadline is set again at the top of each loop (after the previous response), and a read past it returns an error that ends `serve`. A line sent one byte at a time therefore holds a slot for at most 60 seconds, and one user can hold at most 4 slots. The unit tests cover both caps, the freed slot and a slow line, and the integration test checks that a fifth connection of one user gets no answer and writes no record line.
+*   Finding [2]. A poisoned lock is cleared and its writer dropped, and every failed append drops the writer, so the next request opens the record again with `Writer::open`, which removes a torn tail and reads the chain state from the last two files. The `is_dir` check stops a removed record folder from restarting the chain at seq 1. The two unit tests check the chain (`seq` 2 and `verify_chain` equal to the returned fingerprint) after a poisoned lock and after a failed append with a missing folder.
+*   The design's Messages bullet and the checklist's Concurrency decision match the code (64 total, 4 per user, one 60-second deadline for each line, reopen after a failure). The followups.md item is marked closed.
+
+[P3] crates/gateway/src/main.rs:405-419 (`Gateway::append`): while the disk keeps failing, every request drops the writer and the next one runs `Writer::open` again under the writer lock, which reads up to the last two record files (up to 32 MiB) each time. That is only slow while the record is broken. Fix if it matters later: reopen at most once per short interval, for example once a second, and answer `record_failed` without a reopen in between.
+
+[P3] crates/gateway/src/main.rs:405-419: when an append wrote a whole line but its sync and its rollback both failed, the reopen keeps that line (`remove_torn_tail` removes only an unfinished line), so a request that was answered `record_failed` can still have a record line, and the next line chains after it. The chain stays valid and the line records a refusal that did happen, so nothing is lost. Fix if wanted: note this case in the Messages bullet of docs/designs/seawall.md ("record_failed" means the line may or may not be on disk).
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX: confirmed. While the disk keeps failing, each request runs `Writer::open` again under the writer lock, which is slow only while the record is broken. The round passed and the fix changes code, so it goes to `followups.md`: reopen at most once per short interval.
+*   [2] [P3] PROPOSE FIX: confirmed. A whole line whose sync and rollback both failed stays in the record after the reopen, so a request answered `record_failed` can still have a record line. The chain stays valid. The note for the Messages bullet of docs/designs/seawall.md goes to `followups.md`.
+
+Final verdict: LGTM
