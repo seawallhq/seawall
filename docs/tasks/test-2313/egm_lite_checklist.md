@@ -1,0 +1,61 @@
+# Checklist: M0-A Cargo workspace, toolchain pin and license checks
+
+Macro task: 01a283af-784c-7293-aa30-241140ecd135
+Task id: test-2313
+Branch: task/test-2313
+Review baseline: 8a595125f07688ff5be6f54d076b535c6c247e6c
+Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Detailed Implementation Plan" (its "Dependencies" subsection) and "Target Files to Create/Modify", "1. Repository root (M0)". For the placeholder crate's name, "3. `crates/evidence/` (M0)"
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Before you begin", "Build and test", rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks), rule 18 (Documentation is part of the change), rule 20 (Newest versions)
+
+## Goal
+
+Create the Rust workspace that later tasks add crates to. `scripts/check.sh` runs its fmt, clippy, test and deny steps on it and ends with a clean PASS.
+
+## Checked on 2026-12-17
+
+*   Newest stable Rust: 1.100.1 (`channel-rust-stable.toml` on static.rust-lang.org, dated 2026-11-27, rustc 1.100.1 of 2026-11-25).
+*   Newest stable cargo-deny: 0.22.3 (GitHub release of 2026-12-03). It is the installed version.
+*   A virtual workspace with no members fails every Cargo step: `cargo fmt` prints "Failed to find targets", and `cargo clippy`, `cargo test` and `cargo deny` stop with "The manifest is virtual, and the workspace has no members". So the workspace needs one member.
+*   In a scratch copy, the files below passed `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` and `cargo deny check` ("advisories ok, bans ok, licenses ok, sources ok") with toolchain 1.100.1.
+
+## Change targets
+
+- [ ] `Cargo.toml` (create): a virtual workspace, `members = ["crates/evidence"]`, `resolver = "3"`. `[workspace.package]` sets `edition = "2024"`, `license = "Apache-2.0"` and `rust-version = "1.100.1"`. No dependencies.
+- [ ] `crates/evidence/Cargo.toml` (create): the placeholder member. Package `evidence`, version `0.0.0`, `publish = false`, and edition, license and rust-version from the workspace. It takes the name of the first crate in the design's crate order, so the task that builds that crate fills it in instead of renaming it.
+- [ ] `crates/evidence/src/lib.rs` (create): one crate doc comment that says the crate is a placeholder for the evidence crate. No code and no tests.
+- [ ] `Cargo.lock` (create): from `cargo generate-lockfile`, committed. It lists only `evidence`.
+- [ ] `rust-toolchain.toml` (create): `channel = "1.100.1"`, `profile = "minimal"`, `components = ["rustfmt", "clippy"]`. An exact version, so that every machine builds with the same compiler (rule 20).
+- [ ] `deny.toml` (create): `[licenses]` allows `Apache-2.0` and `MIT` only, with `unused-allowed-license = "allow"` so that an allowed license with no crate yet is not reported. `[bans]` denies multiple versions. `[sources]` denies unknown registries and unknown git sources. `[advisories]` keeps the defaults. Later tasks that add crates add the licenses they need.
+- [ ] `LICENSE` (create): the Apache License 2.0 text, unchanged from apache.org.
+- [ ] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. The text "once that file exists" goes.
+- [ ] Run `scripts/check.sh` on a clean tree. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+
+## Test plan
+
+*   `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` and `cargo deny check` each exit 0.
+*   `rustup show active-toolchain` in the worktree names `1.100.1`.
+*   `scripts/check_docs.py` passes for the changed Markdown.
+*   The full `scripts/check.sh` ends with a clean PASS with no tool skips.
+
+## Pre-review exclusions
+
+*   `README.md`, `SECURITY.md`, `CONTRIBUTING.md` and `.github/workflows/ci.yml` from design section "1. Repository root (M0)" are not in this Macro task's file list. Other tasks add them.
+*   `scripts/check.sh` already runs the fmt, clippy, test and deny steps when `Cargo.toml` and `deny.toml` exist, so it does not change.
+*   No crate dependency is added, so the "Dependencies" table of the design keeps "Set at M0".
+*   cargo-deny is installed by hand ("Before you begin") and has no version pin in a file. The checked version is the newest release.
+
+Spec review: required
+
+## Handoff
+
+*   Step done: checklist. Spec review required: five production files (`Cargo.toml`, `crates/evidence/Cargo.toml`, `crates/evidence/src/lib.rs`, `rust-toolchain.toml`, `deny.toml`).
+*   Head: the commit that adds this checklist.
+*   Next step: spec review of this checklist.
+*   Files to read: this checklist only.
+
+---
+
+### 🔍 Assumption Lifecycle Legend:
+
+*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
+*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
