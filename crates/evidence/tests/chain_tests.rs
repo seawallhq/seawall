@@ -1,4 +1,5 @@
-//! Tests of the record: the line format, the chain, rotation, reopening and failed writes.
+//! Tests of the record: the line format, the chain, rotation, reopening, failed writes and the
+//! fixed sample in `tests/sample/`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -304,4 +305,125 @@ fn open_creates_nested_missing_directories() {
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
     let fp = w.append(&event("host-a")).unwrap();
     assert_eq!(verify_chain(&dir).unwrap(), fp);
+}
+
+/// The fixed sample under `tests/sample/`, which `scripts/verify_chain.py` also reads.
+fn sample_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("sample")
+}
+
+/// The size limit of the sample: the fifth line no longer fits, so it goes into the second file.
+const SAMPLE_MAX_BYTES: u64 = 1420;
+
+/// The seven events of the sample: one of each kind, a `null` and a string `target`, a string
+/// with a quote, a backslash, a line feed and non-ASCII characters, nested objects and arrays, an
+/// integer and a float.
+fn sample_events() -> Vec<Event> {
+    let base = |time: &str, kind: Kind, state: Option<State>| Event {
+        installation: "inst-sample".into(),
+        time: time.into(),
+        corr: Some("corr-1".into()),
+        kind,
+        component: Some("gateway".into()),
+        target: Some("host-a".into()),
+        action: None,
+        inputs: json!({}),
+        outputs: json!({}),
+        state,
+    };
+    let mut check = base("2026-12-17T10:00:00Z", Kind::Check, Some(State::Finding));
+    check.inputs = json!({"check": "ssh-password-login", "port": 22});
+    check.outputs = json!({
+        "banner": "Say \"hi\" to C:\\srv\nnext line, café ünïcode ✓",
+        "duration": 0.25,
+    });
+    let mut approval = base("2026-12-17T10:01:00Z", Kind::Approval, None);
+    approval.component = Some("ui".into());
+    approval.target = None;
+    approval.inputs = json!({"plan": {"id": "plan-1", "actions": ["disable-password-login"]}});
+    approval.outputs = json!({"approver": "operator"});
+    let mut intent = base("2026-12-17T10:02:00Z", Kind::Intent, None);
+    intent.action = Some("disable-password-login".into());
+    intent.inputs = json!({"plan": "plan-1", "steps": [1, 2, [3, {"deep": true}]]});
+    let mut placed = base("2026-12-17T10:02:01Z", Kind::Placed, None);
+    placed.component = Some("helper".into());
+    placed.action = Some("disable-password-login".into());
+    placed.outputs = json!({"saved": "/var/lib/seawall/saved/1", "timer": null});
+    let mut outcome = base("2026-12-17T10:02:05Z", Kind::Outcome, Some(State::Applied));
+    outcome.action = Some("disable-password-login".into());
+    outcome.outputs = json!({"exit": 0, "ratio": 1.5});
+    let mut removed = base("2026-12-17T10:03:00Z", Kind::Removed, None);
+    removed.component = Some("helper".into());
+    removed.action = Some("disable-password-login".into());
+    removed.outputs = json!(["timer"]);
+    let mut refusal = base("2026-12-17T10:04:00Z", Kind::Refusal, None);
+    refusal.corr = None;
+    refusal.target = Some("host-b".into());
+    refusal.outputs = json!({"reason": "target not in the inventory"});
+    vec![check, approval, intent, placed, outcome, removed, refusal]
+}
+
+/// Sample written by the crate: a writer with the sample's size limit writes exactly the files of
+/// `tests/sample/record`, byte for byte.
+///
+/// With the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
+/// `tests/sample/record` and the last fingerprint into `tests/sample/last-fingerprint` instead of
+/// comparing them. Use it only after an intended change of the line format.
+#[test]
+fn sample_written_by_the_crate() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut w = Writer::open(&dir, SAMPLE_MAX_BYTES).unwrap();
+    let mut last = String::new();
+    for e in sample_events() {
+        last = w.append(&e).unwrap();
+    }
+    drop(w);
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["evidence-000001.jsonl", "evidence-000002.jsonl"]);
+
+    let sample = sample_dir();
+    if std::env::var("EVIDENCE_BLESS").as_deref() == Ok("1") {
+        let record = sample.join("record");
+        let _ = fs::remove_dir_all(&record);
+        fs::create_dir_all(&record).unwrap();
+        for name in &names {
+            fs::copy(dir.join(name), record.join(name)).unwrap();
+        }
+        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
+        return;
+    }
+    for name in &names {
+        assert_eq!(
+            fs::read(dir.join(name)).unwrap(),
+            fs::read(sample.join("record").join(name)).unwrap(),
+            "{name} differs from the sample"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(sample.join("last-fingerprint")).unwrap(),
+        format!("{last}\n")
+    );
+}
+
+/// Sample verified by the crate: `verify_chain` on `tests/sample/record` returns the fingerprint
+/// in `tests/sample/last-fingerprint`.
+#[test]
+fn sample_verified_by_the_crate() {
+    // Under EVIDENCE_BLESS=1, the test above rewrites the sample on another thread.
+    if std::env::var("EVIDENCE_BLESS").as_deref() == Ok("1") {
+        return;
+    }
+    let sample = sample_dir();
+    let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
+    assert_eq!(
+        verify_chain(sample.join("record")).unwrap(),
+        expected.trim_end_matches('\n')
+    );
 }
