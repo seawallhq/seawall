@@ -8,7 +8,7 @@ This page answers one question for the owner: does Dagger, or sccache, shorten t
 
 Adopt in part: sccache for CI on the homelab store, after one measurement there. Stop Dagger for now.
 
-*   Dagger makes the loop slower here. A one-crate edit takes 8.6 to 11.0 seconds through Dagger and 2.9 seconds with the same steps run locally. A cold run takes 39 to 61 seconds through Dagger, with the engine image pull, and 7.3 to 7.4 seconds locally.
+*   Dagger does not shorten the loop here. A one-crate edit takes 2.9 seconds through Dagger with cache volumes, 3.2 seconds with sccache and 7.1 seconds with no Rust cache, and 2.9 seconds with the same steps run locally. A cold run takes 39 to 61 seconds through Dagger, with the engine image pull, and 7.3 to 7.4 seconds locally.
 *   The Rust steps are a small part of the loop. `scripts/check.sh` takes 76 to 122 seconds, and the steps that the module does not port (gitleaks, the runner stub test and the shell tests) take 67 of them. Rust compile time is not the bottleneck yet.
 *   One failed check can already be rerun alone without Dagger: run the command of that step. Dagger does the same locally with `dagger check --check=<name>`. The rerun of failed checks in CI is a Dagger Cloud feature, and Dagger Cloud plans start at 20 dollars a month.
 *   The Dagger engine runs as a privileged container, and the docs say nothing about KVM. The range tests of the design need hardware virtualization, so they cannot move into Dagger on what the docs say today.
@@ -31,9 +31,9 @@ A local cold run is reported as the fetch, then the run. A Dagger cold run is re
 | 1b. The Rust, shellcheck and docs steps of 1a | 1.7 + 5.7 | 1.7 + 5.6 | 2.5 | 2.9 |
 | 1c. 1b with `CARGO_INCREMENTAL=0` | not run | not run | not run | 3.0 |
 | 2. 1b with sccache on a local disk cache | 11.4 + 6.4 | 2.1 + 7.4 | 2.5 | 3.1 |
-| 3a. Dagger, no Rust cache | 34.7 + 5.0 + 21.0 | 21.7 + 4.3 + 21.0 | 1.1 | 11.0 |
-| 3b. Dagger, cache volumes | 15.5 + 4.1 + 22.0 | 17.4 + 5.1 + 21.6 | 1.6 | 8.6 |
-| 4. Dagger, sccache on a cache volume | 29.9 + 4.7 + 19.5 | 15.5 + 5.0 + 18.6 | 1.1 | 9.0 |
+| 3a. Dagger, no Rust cache | 34.7 + 5.0 + 21.0 | 21.7 + 4.3 + 21.0 | 1.1 | 7.1 |
+| 3b. Dagger, cache volumes | 15.5 + 4.1 + 22.0 | 17.4 + 5.1 + 21.6 | 1.6 | 2.9 |
+| 4. Dagger, sccache on a cache volume | 29.9 + 4.7 + 19.5 | 15.5 + 5.0 + 18.6 | 1.1 | 3.2 |
 
 More rows that explain the table:
 
@@ -41,7 +41,8 @@ More rows that explain the table:
 *   The warm runs of 1a spread from 81.6 to 121.7 seconds, and its edit runs from 88.5 to 104.6 seconds. The machine had a load average of 5.6 to 6.0 from other work during the runs, so a difference of a few seconds is noise.
 *   An empty `target` directory with a warm sccache cache took 3.5 and 3.3 seconds for the steps of 1b. Without sccache, an empty `target` directory with a warm `CARGO_HOME` took 6.3 and 6.8 seconds.
 *   Every Dagger warm run returned cached results. The output listed each check as done in 0.0 seconds, and no command ran in a container. The inputs had not changed, so the cached result is the right answer, but a Dagger warm run checks nothing again, while a local warm run still runs every step.
-*   Dagger runs the six checks at the same time. In the edit runs, `cargo deny check` took longest, 7.4 to 10.0 seconds, because an edit to a crate reruns it and it fetches the advisory database. Without a volume for `CARGO_HOME`, it clones the whole database on each run. `shellcheck` and `docs` also ran again after a crate edit, because they read the whole repository, which `git ls-files` needs.
+*   The Dagger edit times in the table come from the module after a fix that the code review found. In the first module, the `deny` check installed `git` with `apt-get` after the sources were mounted, so every crate edit ran `apt-get update` and the install again. That made `cargo deny check` the slowest check, 7.4 to 10.0 seconds, and the edit runs took 11.0 (3a), 8.6 (3b) and 9.0 (4) seconds. The module now installs `git` in the `rust` image before the sources, and the three edit rows were run again, three times each, under a load average of about 8. The cold and warm rows come from the first module. A cold run runs the install once in both modules, and a warm run returns cached results.
+*   Dagger runs the six checks at the same time. In the edit runs after the fix, the slowest check was `test` with no Rust cache (5.1 to 5.9 seconds), `shellcheck` with cache volumes (1.5 to 1.9 seconds) and `test` with sccache (2.1 to 2.3 seconds). `cargo deny check` took 0.8 to 2.4 seconds. `shellcheck` and `docs` also ran again after a crate edit, because they read the whole repository, which `git ls-files` needs.
 *   The edit run of setup 1c, with incremental compilation off, took 3.0 seconds against 2.9 seconds for 1b. With this workspace, the loss of incremental compilation does not change the edit time, so the sccache rows are not slower for that reason.
 
 ## sccache hit rates
@@ -97,7 +98,7 @@ The owner's research note made six claims. Each was checked against the Dagger d
 *   Dang generates no files, so `.gitignore` needs no new entry.
 *   A module setting of `env://SEAWALL_RUST_CACHE` failed for an enum argument with `invalid enum member`, although the `dagger.toml` docs list enums. The module uses environment overlays instead: `dagger check --env=volumes` or `--env=sccache`.
 *   A Dang string in triple double quotes that held the shell text `${files[@]}` failed to load with `syntax error: unexpected '[@]'`, although the docs say that such a string is raw. The shell script in the module avoids that form.
-*   cargo-deny 0.22.3 fetches the advisory database with the `git` command, which the `rust` slim image lacks. The module adds `git` in a cached step.
+*   cargo-deny 0.22.3 fetches the advisory database with the `git` command, which the `rust` slim image lacks. The module adds `git` in a cached step of the `rust` image, before the sources, so that an edit to a crate does not rerun it.
 *   In the first version of the module, the cargo registry was on a cache volume and the rest of `CARGO_HOME` was not. Both cold runs of setup 3b then failed: `test` in one run and `clippy` in the other, each with exit code 101, while the checks ran at the same time. The module now keeps the whole `CARGO_HOME` on the volume, so cargo's package cache lock is shared, and the next two cold runs passed. The table holds only the runs after the fix.
 
 ## sccache in CI on the homelab store
@@ -146,7 +147,7 @@ The direct pins in the module, each the newest stable release on 2026-12-17 exce
 | Dang SDK | `dagger.io/sdk/dang` 1.0.1 | `dagger.toml` and `dagger.lock` |
 | Engine | `engineVersion = "v1.0.0-beta.32"` | `.dagger/modules/seawall-checks/dagger-module.toml` |
 
-The module has one check per step: `fmt`, `clippy`, `test` and `deny` in the `rust` image, and `shellcheck` and `docs` in the `python` image with `git` added. Each check runs the command of `scripts/check.sh`. The `rust` image installs its toolchain with the minimal profile, so a cached step adds `rustfmt` and `clippy` before any check runs, and no check downloads them. The `rustCache` setting selects the Rust cache mode: `NONE`, `VOLUMES` (`CARGO_HOME` and `target` on cache volumes) or `SCCACHE` (`RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0` and `SCCACHE_DIR` on a cache volume). `dagger.toml` ignores `target` directories, so no local build output is uploaded, and turns off the SDK's staleness check, so `dagger check` runs the six checks only.
+The module has one check per step: `fmt`, `clippy`, `test` and `deny` in the `rust` image, and `shellcheck` and `docs` in the `python` image with `git` added. Each check runs the command of `scripts/check.sh`. The `rust` image installs its toolchain with the minimal profile, so a cached step adds `rustfmt` and `clippy` before any check runs, and no check downloads them. A second cached step adds `git` for `cargo deny`, also before the sources. The `rustCache` setting selects the Rust cache mode: `NONE`, `VOLUMES` (`CARGO_HOME` and `target` on cache volumes) or `SCCACHE` (`RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0` and `SCCACHE_DIR` on a cache volume). `dagger.toml` ignores `target` directories, so no local build output is uploaded, and turns off the SDK's staleness check, so `dagger check` runs the six checks only.
 
 How the runs were made:
 

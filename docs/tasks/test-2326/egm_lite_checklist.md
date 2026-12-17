@@ -80,10 +80,17 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, three P3 findings to `followups.md`).
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2326". Reviewed head: 9b1da27159a847df0f5a010267c51299de0c3ae1.
-*   Next step: the pull request and the code review.
-*   Files to read: egm_lite_checklist.md, diff-review.md, followups.md.
+*   Step done: code-review fixes (findings 1, 2 and 4 of `code-review.md`).
+*   Head: the commit "docs: code-review fixes of TEST-2326". Last reviewed head: 9b1da27159a847df0f5a010267c51299de0c3ae1.
+*   Next step: the fix-diff review round of rule 16, on `git diff 9b1da27159a847df0f5a010267c51299de0c3ae1`.
+*   Files to read: egm_lite_checklist.md ("Code-review fixes"), code-review.md, diff-review.md.
+
+## Code-review fixes
+
+*   Finding 1: `main.dang` installs `git` in `rustToolchain`, before the sources are mounted, and `deny` no longer runs `apt-get`. An edit to a crate no longer reruns the install.
+*   Finding 2: the Dagger edit rows (3a, 3b, 4) were run again with the fixed module, three times each: 7.1, 2.9 and 3.2 seconds (medians), against 11.0, 8.6 and 9.0 before. `docs/dagger-pilot.md` has the new rows, the per-check times, the old figures with their cause, and a Recommendation bullet that no longer says Dagger makes the loop slower. The recommendation (stop Dagger for now) stands: Dagger matches the local edit time at best and is slower cold.
+*   Finding 4: `shellcheckScript` prints the list and runs `shellcheck` only when the list is not empty, as `scripts/check.sh` does. This also closes follow-up 1 of diff review round 1.
+*   `dagger check -l` loads the fixed module in a fresh clone, and all edit runs passed.
 
 ---
 
