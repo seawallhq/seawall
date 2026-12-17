@@ -104,3 +104,5 @@ Decision: follow-up. The fix needs the owner to choose a channel, or waits for t
 Decision: fix. The finding is a nit, and the fix is trivial and in the records only, so it is marked to fix and not in `followups.md`.
 
 Evidence: `git ls-remote origin` shows `refs/pull/8/head` at d04d0ef, the same commit as `refs/heads/task/test-2319`, and `gh pr list` shows that pull request 8 has the head branch `task/test-2319`. So the `refs/heads/*` fetch covered pull request 8's head, and only the wording is wrong. The fix says so in the "Refs and commits" list.
+
+Blocking issues: none
