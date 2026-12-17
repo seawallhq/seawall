@@ -52,7 +52,7 @@ The last fingerprint of the record is the fingerprint of its last line.
 
 ## Anchor file
 
-An anchor file holds the last fingerprint that the operator stored off the machine: 64 lower-case hexadecimal characters and a line feed. The verifier ignores whitespace around the fingerprint. The command `seawall evidence anchor <file>` of a later task writes this format. [crates/evidence/tests/sample/last-fingerprint](../crates/evidence/tests/sample/last-fingerprint) is an example.
+An anchor file holds the last fingerprint that the operator stored off the machine: 64 lower-case hexadecimal characters and a line feed. The verifier ignores whitespace around the fingerprint. The command `seawall evidence anchor <file>` writes this format. [crates/evidence/tests/sample/last-fingerprint](../crates/evidence/tests/sample/last-fingerprint) is an example.
 
 ## Running the verifier
 

@@ -1,0 +1,19 @@
+[package]
+name = "cli"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "seawall"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+evidence = { path = "../evidence" }
+nix = { version = "0.32.0", features = ["fs", "user"] }
+rand = "0.10.5"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+ssh-key = { version = "0.7.0", default-features = false, features = ["std", "ed25519"] }

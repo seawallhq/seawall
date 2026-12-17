@@ -161,8 +161,11 @@ pub(crate) fn file_name(n: u64) -> String {
     format!("evidence-{n:06}.jsonl")
 }
 
-/// The record files of `dir`, in order from number 1. A gap in the numbering is an error.
-pub(crate) fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+/// The record files of `dir`, in order from number 1, named `evidence-NNNNNN.jsonl`.
+///
+/// Other names in the directory are ignored. A gap in the numbering is an error, and a missing
+/// directory is an I/O error.
+pub fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
     let mut numbers = Vec::new();
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
