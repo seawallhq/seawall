@@ -153,18 +153,28 @@ The operator installs these with their own administrator access. The tool never 
 
 The helper is the trust boundary. It is a single shell script, short enough to read in full, with four modes:
 
-*   `inspect <fact>`: prints one fact from a fixed list. Changes nothing.
+*   `inspect <fact> [<argument>]`: prints one fact from a fixed list on one line. Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
 *   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step.
 *   `confirm <plan id>`: cancels the scheduled reverse.
 *   `reverse <plan id>`: restores the saved state for that plan.
 
 Parameter rules: a port is a number from 1 to 65535. An address is an IP address or range in standard form. An account name must appear in the check file's list and must not be the two seawall accounts or root. Anything else is refused.
 
+The account-list and not-root rules apply to the step parameters of `apply`. `inspect` checks the form of its argument only: an account name matches `^[a-z_][a-z0-9_-]{0,31}$`, a port is a decimal from 1 to 65535 with no leading zero, and a package name matches `^[a-z0-9][a-z0-9+.-]+$`. The helper checks every argument before it runs any command.
+
+Exit codes:
+
+*   0: the mode succeeded. For `inspect`, the fact is on stdout.
+*   1: the helper cannot read the fact: a command failed or printed an unexpected form. One line on stderr gives the reason. The helper never prints a guessed value.
+*   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. One line on stderr gives the reason, and no command runs.
+
+A plan id matches `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`, so it never starts with `-`. The saved state of a plan is the directory `/var/lib/seawall-target/<plan id>`, and its scheduled reverse is the systemd timer `seawall-reverse-<plan id>.timer`.
+
 A reverse restores a state in which the tool was connected, so a reverse does not use the guard.
 
 ### Closed lists
 
-*   **Facts (inspect):** `ssh_password_login` (enabled or disabled). `account_state <name>` (absent, locked or unlocked). `listening <port>` (not listening, local only, or non-local, and whether the firewall allows it). `package_version <name>`. `helper_checksum`. `pending` (plan ids with a scheduled reverse or a saved state).
+*   **Facts (inspect),** with the exact values that the helper prints: `ssh_password_login` (`enabled` or `disabled`, and `enabled` when `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, holds globally or in a `Match` block). `account_state <name>` (`absent`, `locked` or `unlocked`). `listening <port>` (`not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked`, for TCP). `package_version <name>` (the installed version or `not-installed`). `helper_checksum` (64 hex digits of SHA-256). `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`). The firewall part reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure. [helper/install.md](../../helper/install.md) lists the facts for the operator.
 *   **Step types:** `ssh_disable_password_login` (reachability-affecting). `account_lock <name>`. `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting).
 *   **Health types,** run from the tool's machine: `ssh_reconnect`. `tcp_connect <port>`.
 
