@@ -49,3 +49,27 @@ Scope: the fixes since 5478cb04 (code-review fixes [1], [2] and [3]), at head 3d
 *   [2] [P3] PROPOSE FIX, fixed in this round in the records folder: the first entry of `followups.md` says it is done by code-review fix [1] but was still listed as open. The entry is now marked closed.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 1f9f9c80f5b52a6f4d7918b389e7f70a9219fa2e
+
+[✅ LGTM]
+
+Change: (rebase) round after a clean rebase, reviewed at head 1f9f9c80f5b52a6f4d7918b389e7f70a9219fa2e.
+
+Clean claim checked:
+- Re-running git range-diff --creation-factor=100 e30ef49..39b9047 bf7a6c7..1f9f9c8 in the worktree gives the same output as the range-diff file (the only difference is a trailing newline).
+- All 9 task commits pair as "=": no unpaired commit (no < or > line), no changed added or removed line, no changed file header.
+- The new head 1f9f9c8 equals the worktree HEAD and the reviewed head. bf7a6c7 is the current origin/main and the merge base.
+- The last reviewed head 3d56bcd is an ancestor of the old head 39b9047. git diff --name-only 3d56bcd 39b9047 lists only records files: docs/tasks/test-2318/{code-review.md,diff-review.md,egm_lite_checklist.md,followups.md}. No unreviewed code.
+
+Semantic check across the rebase: main added two commits (TEST-2314, TEST-2316). They touch AGENTS.md rule 19 (a link to SECURITY.md), docs/designs/seawall.md (the dependency table and the crates/evidence file list) and the evidence crate. None of these overlaps the helper, the "The helper" section or the "Closed lists" section that this task edits. No finding.
+
+### Triage
+
+No findings: the reviewer checked the clean rebase claim and the main commits it brings in, and found nothing.
+
+The round passed, so nothing changes outside the records folder.
+
+Final verdict: LGTM
