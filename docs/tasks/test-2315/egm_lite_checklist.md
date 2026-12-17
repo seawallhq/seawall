@@ -27,7 +27,7 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 ## Design of the workflow
 
 *   Name `ci`, job `check`. Trigger: `pull_request` only. `permissions: contents: read`. A `concurrency` group per pull request cancels the older run when a new push comes.
-*   `runs-on: seawall`, with a `timeout-minutes` set from the first measured run times 1.5, and a comment that says so.
+*   `runs-on: seawall`, with `timeout-minutes: 45` and a comment that gives the reason: a cold Rust build with no cache. The value is fixed in this task, so `ci.yml` does not change after the last diff review (rule 5). A retune goes to a follow-up when the measured duration calls for it.
 *   Actions are pinned by full commit sha with the release tag in a comment. Tools that have no action are downloaded from their release page by exact version into `${{ runner.temp }}`, checked against a SHA-256 that the workflow holds next to the version, and added to `GITHUB_PATH`. Nothing is written into the checkout, so `scripts/check.sh` sees a clean tree.
 *   The last step runs `scripts/check.sh` into a log and fails unless the script exits 0 and its last line has no `-dirty` and no `tool-skips=`. A tool that failed to install then fails the job instead of passing as a tool skip.
 
@@ -35,7 +35,7 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 
 - [ ] `.github/workflows/ci.yml` (create), with these steps in order:
     *   `actions/checkout` at 3d3c42e5aac5ba805825da76410c181273ba90b1 (v7.0.1), `fetch-depth: 0` so the gitleaks step scans the history that `HEAD` reaches, `persist-credentials: false`.
-    *   `libatomic1` through `sudo apt-get` when `dpkg -s libatomic1` fails, as in the owner's other repository, for the Node build.
+    *   An apt step: when `command -v cc`, `command -v xz` or `dpkg -s libatomic1` shows one missing, it runs `sudo apt-get update` (the image deletes `/var/lib/apt/lists`) and installs the missing ones of `build-essential` (`cc` and `libc6-dev` for the Rust link), `xz-utils` (the shellcheck `.tar.xz`) and `libatomic1` (the Node build, as in the owner's other repository). These are packages of the image's distribution, not version pins under rule 20, as the target distributions are not.
     *   `actions/setup-node` at 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce (v7.2.0) with `node-version: 26.15.0`.
     *   `actions/setup-python` at 6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 (v7.1.0) with `python-version: 3.15.3`.
     *   rustup-init 1.29.3 for `x86_64-unknown-linux-gnu` from `static.rust-lang.org/rustup/archive/1.29.3/`, checked against its SHA-256, run with `-y --no-modify-path --default-toolchain none`. Then `rustup toolchain install` in the checkout installs 1.100.1 with `rustfmt` and `clippy` from `rust-toolchain.toml`, and `~/.cargo/bin` goes on `GITHUB_PATH`.
@@ -46,20 +46,22 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 - [ ] [seawall.md](../../designs/seawall.md) "1. Repository root (M0)" (modify, rule 18): the `ci.yml` line says that it runs `scripts/check.sh` (build, unit tests and lint) on pull requests on the owner's homelab runner. The sentence on the range tests stays.
 - [ ] Run the targeted checks: `scripts/check_docs.py` for the Markdown, and a YAML parse of `ci.yml` (`python3 -c 'import yaml'` when PyYAML is installed, or `ruby -ryaml`).
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
-- [ ] Empirical test: after the push, the `ci` run of the pull request on `seawall` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id, its duration and the `timeout-minutes` set from it here.
+- [ ] Empirical test: after the push, the `ci` run of the pull request on `seawall` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id and its measured duration here, in the records only.
 
 ## Test plan
 
 *   `scripts/check_docs.py` passes for `AGENTS.md`, `docs/designs/seawall.md` and this folder.
-*   `ci.yml` parses as YAML, every `uses:` names a 40-character commit sha, and every downloaded file has a SHA-256 check.
+*   `ci.yml` parses as YAML.
+*   Every `uses:` names a 40-character commit sha: `grep -nE '^\s*(- )?uses:' .github/workflows/ci.yml | grep -vE '@[0-9a-f]{40}( |$)'` prints nothing.
+*   Every downloaded file has a SHA-256 check: `grep -c 'curl ' .github/workflows/ci.yml` equals `grep -c 'sha256sum -c' .github/workflows/ci.yml`, and each `curl` step reads it.
 *   The full `scripts/check.sh` ends with a clean PASS with no tool skips.
-*   The `ci` run on the pull request passes on `seawall`, and its log shows each pinned version and `check.sh: PASS <sha>` with no tool skips.
+*   The `ci` run on the pull request passes on `seawall`, and its log shows each pinned version and `check.sh: PASS <sha>` with no tool skips. On `pull_request`, `actions/checkout` checks out the merge commit `refs/pull/<n>/merge`, so that sha is the merge sha, not the head sha of the pull request.
 
 ## Blind-spot risks
 
 *   [⚠️ UNVERIFIED] The scale set `seawall` exists and takes jobs of this repository. The owner registers it outside the repository. Evidence: the `ci` run of the pull request starts on it. When it stays queued, the builder escalates.
-*   [⚠️ UNVERIFIED] The runner image of `seawall` is a Debian or Ubuntu image on `x86_64` with passwordless `sudo`, `curl`, `git`, `tar` and `xz` (shellcheck ships a `.tar.xz`), as the `ai-boostrap` set's image is, and its operating system has builds of Python 3.15.3 in `actions/python-versions`. Evidence: the `ci` run of the pull request.
-*   [⚠️ UNVERIFIED] The network policy of `seawall` lets the runner reach `static.rust-lang.org`, `github.com`, `objects.githubusercontent.com`, `nodejs.org` and the apt mirrors. Evidence: the `ci` run of the pull request.
+*   [⚠️ UNVERIFIED] The runner image of `seawall` is a Debian or Ubuntu image on `x86_64` with passwordless `sudo`, `apt-get`, `curl`, `git` and `tar`, as the `ai-boostrap` set's image is (`cc` and `xz` are not in it, so the apt step installs them), and its operating system has builds of Python 3.15.3 in `actions/python-versions`. Evidence: the `ci` run of the pull request.
+*   [⚠️ UNVERIFIED] The network policy of `seawall` lets the runner reach `static.rust-lang.org`, `index.crates.io` and `static.crates.io` (the crates in `Cargo.lock`), `github.com` (releases and the RustSec advisory database that `cargo deny check` fetches), `objects.githubusercontent.com`, `raw.githubusercontent.com` (the version manifests of `actions/setup-node` and `actions/setup-python`), `nodejs.org` and the apt mirrors. Evidence: the `ci` run of the pull request.
 
 ## Pre-review exclusions
 
@@ -72,9 +74,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the commit "docs: checklist of TEST-2315".
-*   Next step: spec review round 1.
+*   Step done: triage of spec review round 1 (findings 5, all fixed in this checklist).
+*   Head: the commit "docs: triage spec review round 1 of TEST-2315".
+*   Next step: spec review round 2.
 *   Files to read: this checklist.
 
 ---
