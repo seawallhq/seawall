@@ -63,3 +63,5 @@ Each finding was checked against the worktree at f37f2cd3acae78bede4aef6b9e9768c
 6.  [nit] `.claude/skills/task/SKILL.md`:258, the manual confirmation filters check runs on `conclusion` only: FIX (trivial). Confirmed: `queue_check_run` in `scripts/merge.sh` (lines 655-657) also filters on `name`, `app.slug`, `status` and `head_sha`. Copy that `select` filter. Already a P3 of diff review round 1.
 
 To fix: 4 (findings 1, 4, 5 and 6). Contested: none. Follow-ups: findings 2 and 3.
+
+Blocking issues: none
