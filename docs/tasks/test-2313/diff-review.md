@@ -17,3 +17,21 @@ Verified at the reviewed head: `scripts/check.sh` ran fmt, clippy, test and deny
 *   [1] [P3] PROPOSE FIX: AGENTS.md line 12 names "Rust 1.100.1", so the version appears in `rust-toolchain.toml`, `rust-version` in `Cargo.toml` and AGENTS.md, while the sentence on that line names only the first two. The finding is right. The round passed and a change outside the records folder now needs a new round (rule 5), so the fix goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: a7f6af66273059b7c42eadc755248aad9ec34f88
+
+[✅ LGTM]
+
+Scope: the fixes since the last reviewed head, `git diff 044c36e0590585f2b53af139285d42dbf23cdeac` at head a7f6af66273059b7c42eadc755248aad9ec34f88 (commit date 2026-12-17). The only change outside the records folder is AGENTS.md line 12.
+
+Verified: AGENTS.md:12 now says that a toolchain update changes `rust-toolchain.toml`, `rust-version` in `Cargo.toml` and this line. This closes the round 1 P3 and the code-review nit. The version it names, Rust 1.100.1, matches `channel = "1.100.1"` in `rust-toolchain.toml` and `rust-version = "1.100.1"` in `Cargo.toml`. The fix adds and updates no dependency, so no rule 20 pin is in scope. `scripts/check_docs.py` on AGENTS.md and the records files reports "6 files, 0 problems". The worktree is clean at the reviewed head. The records files (`code-review.md`, `diff-review.md`, `followups.md` and the checklist's "Code-review fixes" section) agree with the change and with each other. No AI attribution appears.
+
+[P3] docs/tasks/test-2313/egm_lite_checklist.md:30 (the AGENTS.md change target): it still says "Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`", which no longer matches AGENTS.md:12. The "Code-review fixes" item records the change, so the history is traceable. Fix (optional): add "(changed by code-review fix [1])" to that change target, or leave it as is as the record of the original exec step.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX: the change target in `egm_lite_checklist.md` still quotes the original sentence ("changes both `rust-toolchain.toml` and `rust-version`"), while AGENTS.md:12 now names three places. The finding is right. The checklist is in the records folder, so the fix lands in this round: the change target now ends with "(changed by code-review fix [1])". No change outside the records folder.
+
+Final verdict: LGTM

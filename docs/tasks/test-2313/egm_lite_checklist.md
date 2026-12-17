@@ -27,7 +27,7 @@ Create the Rust workspace that later tasks add crates to. `scripts/check.sh` run
 - [x] `rust-toolchain.toml` (create): `channel = "1.100.1"`, `profile = "minimal"`, `components = ["rustfmt", "clippy"]`. An exact version, so that every machine builds with the same compiler (rule 20).
 - [x] `deny.toml` (create): `[licenses]` allows `Apache-2.0` and `MIT` only, with `unused-allowed-license = "allow"` so that an allowed license with no crate yet is not reported. `[bans]` denies multiple versions. `[sources]` denies unknown registries and unknown git sources. `[advisories]` keeps the defaults. Later tasks that add crates add the licenses they need.
 - [x] `LICENSE` (create): the Apache License 2.0 text, unchanged from apache.org.
-- [x] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`. The text "once that file exists" goes.
+- [x] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml` (changed by code-review fix [1]). The text "once that file exists" goes.
 - [x] Run `scripts/check.sh` on a clean tree. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
@@ -52,10 +52,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes. Finding [1] fixed in AGENTS.md "Before you begin".
-*   Last reviewed head: 044c36e0590585f2b53af139285d42dbf23cdeac.
-*   Head: the commit "docs: code-review fixes of TEST-2313".
-*   Next step: diff review round 2 (fix-diff, rule 16) on `git diff 044c36e0590585f2b53af139285d42dbf23cdeac`.
+*   Step done: triage of diff review round 2 (fix-diff): LGTM, P3 fixed in this checklist.
+*   Last reviewed head: a7f6af66273059b7c42eadc755248aad9ec34f88.
+*   Head: the commit "docs: diff review round 2 of TEST-2313".
+*   Next step: code-review tail.
 *   Files to read: this checklist, `code-review.md`, `diff-review.md`.
 
 ---
