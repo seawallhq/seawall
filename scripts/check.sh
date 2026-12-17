@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Runs every local check in order and stops at the first failure.
+# The last line is "check.sh: PASS <sha>" or "check.sh: FAIL <step>".
+# On PASS, <sha> gets "-dirty" when the tree had uncommitted changes when the run started,
+# and " tool-skips=<steps>" is added when a step was skipped because its tool is missing.
+# scripts/merge.sh accepts only a clean PASS line for the PR head with no tool skips.
+# A step the project does not have yet prints SKIP and does not change the result line.
+set -uo pipefail
+
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "$root" || exit 1
+
+sha="$(git rev-parse HEAD 2>/dev/null)" || sha="no-commit"
+if [ -n "$(git status --porcelain)" ]; then
+  result_sha="${sha}-dirty"
+else
+  result_sha="$sha"
+fi
+
+tool_skips=""
+
+fail() {
+  echo "check.sh: FAIL $1"
+  exit 1
+}
+
+step() {
+  echo "==> $1"
+}
+
+# skip <step> <reason>: the project does not have this step yet.
+skip() {
+  echo "SKIP $1: $2"
+}
+
+# tool_skip <step> <reason>: a tool that the step needs is not installed.
+tool_skip() {
+  echo "SKIP $1: $2"
+  tool_skips="${tool_skips:+$tool_skips,}$1"
+}
+
+# The Rust workspace is shipped code, so a missing cargo fails the step instead of skipping it.
+if [ -f Cargo.toml ]; then
+  if ! command -v cargo >/dev/null 2>&1; then
+    echo "rust: cargo is required, at the version in rust-toolchain.toml" >&2
+    fail fmt
+  fi
+  step fmt
+  cargo fmt --all --check || fail fmt
+  step clippy
+  cargo clippy --workspace --all-targets --locked -- -D warnings || fail clippy
+  step test
+  cargo test --workspace --locked || fail test
+  if [ -f deny.toml ]; then
+    if command -v cargo-deny >/dev/null 2>&1; then
+      step deny
+      cargo deny check || fail deny
+    else
+      tool_skip deny "cargo-deny is not installed"
+    fi
+  else
+    skip deny "no deny.toml yet"
+  fi
+else
+  skip rust "no Cargo.toml yet"
+fi
+
+if command -v gitleaks >/dev/null 2>&1; then
+  step gitleaks
+  # --log-opts=HEAD scans only the commits that HEAD reaches. Without it gitleaks runs git log --all, and the
+  # task worktrees share one clone, so an unpushed commit on another branch would fail this check here. The
+  # pre-push hook pushes only HEAD, so every pushed commit is still scanned.
+  if git rev-parse HEAD >/dev/null 2>&1; then
+    gitleaks git --no-banner --redact --log-opts=HEAD . || fail gitleaks
+  fi
+  gitleaks dir --no-banner --redact . || fail gitleaks
+else
+  tool_skip gitleaks "gitleaks is not installed"
+fi
+
+if command -v shellcheck >/dev/null 2>&1; then
+  step shellcheck
+  shell_files=()
+  while IFS= read -r f; do
+    [ -f "$f" ] && shell_files+=("$f")
+  done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*' 'helper/seawall-helper')
+  if [ "${#shell_files[@]}" -gt 0 ]; then
+    shellcheck "${shell_files[@]}" || fail shellcheck
+  fi
+else
+  tool_skip shellcheck "shellcheck is not installed"
+fi
+
+step docs
+python3 scripts/check_docs.py || fail docs
+
+# The runner stub test runs .claude/workflows/task-runner.js with a fake agent().
+# It lives in a subfolder, so the shell-tests loop below does not run it again.
+if command -v node >/dev/null 2>&1; then
+  step runner
+  bash scripts/tests/task-runner/test_task_runner.sh || fail runner
+else
+  tool_skip runner "node is not installed"
+fi
+
+step shell-tests
+for test in scripts/tests/*.sh; do
+  [ -e "$test" ] || continue
+  bash "$test" || fail "shell-tests ($test)"
+done
+
+if [ -n "$tool_skips" ]; then
+  echo "check.sh: PASS ${result_sha} tool-skips=${tool_skips}"
+else
+  echo "check.sh: PASS ${result_sha}"
+fi

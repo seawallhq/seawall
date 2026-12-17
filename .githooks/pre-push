@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Refuses pushes to main, pushes of anything but a clean HEAD, and pushes that fail scripts/check.sh.
+set -uo pipefail
+
+zero="0000000000000000000000000000000000000000"
+head="$(git rev-parse HEAD)"
+
+while read -r local_ref local_sha remote_ref _remote_sha; do
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "pre-push: never push to main. Open a pull request and merge it with scripts/merge.sh."
+    exit 1
+  fi
+  if [ "$local_sha" != "$head" ]; then
+    echo "pre-push: push only the checked-out HEAD ($head), not $local_ref ($local_sha)."
+    exit 1
+  fi
+done
+
+if [ -n "$(git status --porcelain)" ]; then
+  echo "pre-push: the working tree has uncommitted changes. Commit or stash them first."
+  exit 1
+fi
+
+out="$(scripts/check.sh 2>&1)"
+status=$?
+printf '%s\n' "$out"
+last="$(printf '%s\n' "$out" | tail -n 1)"
+if [ "$status" -ne 0 ] || [ "$last" != "check.sh: PASS $head" ]; then
+  echo "pre-push: scripts/check.sh did not give a clean PASS for $head."
+  exit 1
+fi

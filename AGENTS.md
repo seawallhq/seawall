@@ -1,0 +1,293 @@
+# AGENTS.md
+
+These rules apply to every agent and every person who changes this repository. The design of the first slice is in [docs/designs/seawall.md](docs/designs/seawall.md), and the order of the later slices is in [docs/designs/roadmap.md](docs/designs/roadmap.md).
+
+Two roles appear in the rules:
+
+*   The coordinator is the agent that runs the `/task` skill.
+*   The owner is the person who owns this repository and decides escalated findings.
+
+## Before you begin
+
+*   Install rustup. It installs the Rust toolchain that `rust-toolchain.toml` pins, once that file exists.
+*   Install cargo-deny, jq, gitleaks, shellcheck, `python3`, Node.js (`node`) and the GitHub CLI (`gh`). Sign in to `gh`. Node runs the stub test of the task runner.
+
+Run `scripts/setup-hooks.sh` once per clone. It sets `core.hooksPath` to `.githooks` for the clone and all its worktrees.
+
+When you push over SSH, also set SSH keepalives once per clone:
+
+```sh
+git config --local core.sshCommand "ssh -o ServerAliveInterval=20 -o ServerAliveCountMax=30"
+```
+
+The pre-push hook runs `scripts/check.sh` while the SSH connection to GitHub stays idle, and GitHub drops an idle SSH connection after about 5 minutes. The worktrees share the setting with their clone. It does not change `core.hooksPath` (rule 9).
+
+## Build and test
+
+Run all checks with `scripts/check.sh`. It runs these steps in order and stops at the first step that fails:
+
+1.  fmt: `cargo fmt --all --check`, when `Cargo.toml` exists
+2.  clippy: `cargo clippy --workspace --all-targets --locked -- -D warnings`, when `Cargo.toml` exists
+3.  test: `cargo test --workspace --locked`, when `Cargo.toml` exists
+4.  deny: `cargo deny check`, when `deny.toml` exists. Without cargo-deny, the step is a tool skip
+5.  gitleaks: `gitleaks git --log-opts=HEAD` on the history of the checked-out `HEAD` once a commit exists, and `gitleaks dir` on the working tree. The step does not scan the other branches of the clone, which the task worktrees share. `scripts/tests/test_check_gitleaks.sh` checks both cases in a temporary repository
+6.  shellcheck on every shell script, the hooks in `.githooks/` and `helper/seawall-helper`
+7.  docs: `scripts/check_docs.py`, which checks links and wording in every Markdown file except review records. It also fails on a local absolute path in any Markdown file, review records included. Only a fenced code block whose opening info string has `example` as a separate word, such as `text example`, can hold one
+8.  runner: `scripts/tests/task-runner/test_task_runner.sh`, the stub test of `.claude/workflows/task-runner.js`. Without `node`, the step is a tool skip
+9.  The shell tests in `scripts/tests/`
+
+The Rust workspace is shipped code. With a `Cargo.toml` and no `cargo`, the run fails with `check.sh: FAIL fmt`.
+
+The last line of the output is the result: `check.sh: PASS <sha>` or `check.sh: FAIL <step>`.
+
+*   A PASS gets `-dirty` after the sha when the tree had uncommitted changes.
+*   A PASS gets ` tool-skips=<steps>` when a step was skipped because its tool is not installed.
+*   Only a clean PASS with no tool skips counts for a push or a merge.
+*   A step that the project does not have yet prints `SKIP` and does not change the result.
+
+Each milestone of the design adds its checks to `scripts/check.sh` in the same task that adds the code they check.
+
+When to run the checks in a task:
+
+*   While you iterate, run targeted checks only: the cargo tests and linters of the crates you changed, shellcheck for shell files, `scripts/check_docs.py` for Markdown, and a `node` parse check for the runner workflow.
+*   Run the full `scripts/check.sh` once before each diff-review round and once before each push, plus one rerun after a fix when it fails. The pre-push hook runs it on every push too (rule 9).
+*   Wait for `scripts/check.sh`, an integration run or CI in one command that blocks until the result, such as `scripts/check.sh > <log> 2>&1; tail -1 <log>` or `gh run watch <run id> --exit-status` for the `integration` run, with a timeout longer than the run, or end your turn. When the command moves to the background, end your turn. Never poll repeatedly. The one exception is the `rebase-clean` step of the runner's rebase mode. It starts `scripts/rebase-clean.sh` in the background and waits for its exit file, with checks at most every 60 seconds, for up to 40 minutes.
+
+### The integration check
+
+This repository has no `integration` workflow yet. The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. The task that adds the first range test also adds `.github/workflows/integration.yml` and `scripts/check-integration.sh`, and describes them here.
+
+*   Until `main` has `.github/workflows/integration.yml`, `scripts/merge.sh` requires no `integration` run, and the steps of the `/task` skill that wait for one do not apply.
+*   From then on, `scripts/merge.sh` requires a passing `integration` run on the head commit, as rule 8 says.
+*   The gate files are `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh` (rule 8).
+*   Every pull request counts as a light pull request for the merge queue of the `/task` skill until the task that adds the workflow defines the light paths.
+
+## Development process (hard rules)
+
+### 1. Start
+
+Every change starts through the `/task` skill ([.claude/skills/task/SKILL.md](.claude/skills/task/SKILL.md)), from a Macro task. In the skill, the coordinator starts a per-task runner, the Workflow script [.claude/workflows/task-runner.js](.claude/workflows/task-runner.js). The runner's builder agents run the egm-lite loop, and the runner starts a fresh reviewer for each review. The runner never resumes: after any escalation, the coordinator finishes the task in the manual flow of the skill. The coordinator keeps the escalations, the owner's decisions and `scripts/merge.sh`. Every run of the runner ends with a verify step before it returns `ready`: a checker agent copies the `Spec review:`, `Final verdict:`, `Reviewed head:` and `Blocking issues:` lines from the records, and the runner compares them exactly, as `scripts/merge.sh` does. A line with extra text, even a trailing space, ends the run with an escalation in phase `verify`.
+
+### 2. Task id
+
+`<task-id>` is lower-case kebab-case, at most 40 characters.
+
+*   It comes from the Macro task's team slug when the task has one. For example, `AID-12` gives `aid-12`.
+*   Otherwise it comes from the title. Letters and digits stay, and every other run of characters becomes one `-`. The result is trimmed to 40 characters, with no leading, trailing or doubled `-`.
+*   A collision suffix (`-2`, `-3`) fits within the 40 characters.
+*   The branch is `task/<task-id>`, and the records folder is `docs/tasks/<task-id>/`.
+*   The Macro task UUID goes only in the checklist header.
+
+### 3. Records
+
+Each task keeps these files in `docs/tasks/<task-id>/`:
+
+*   `egm_lite_checklist.md`, with exactly one line `Spec review: required` or `Spec review: not required`
+*   `spec-review.md`, when the spec review is required
+*   `diff-review.md`, always
+*   `followups.md`, when a review left P2 or P3 findings (rule 13)
+*   `code-review.md`: the `code-review` skill output and its triage. Its last `Blocking issues:` line must be `Blocking issues: none`. Only the code-review step of the runner creates it, or in the manual flow the coordinator's code-review run. The code-review fixes and the step that adds `Blocking issues: none` only add their own lines, and no other step writes the file.
+
+The spec review is required when any of these is true for the checklist:
+
+*   It changes two or more production code files.
+*   It changes async or concurrent code.
+*   It changes a public API.
+*   It has an `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag above its legend line `### 🔍 Assumption Lifecycle Legend:`.
+
+The checklist also holds:
+
+*   In its header, a line `Design sections for the reviewers:` with the design sections that the change touches, and a line `AGENTS.md rules for the reviewers:` with the rules that matter for it. The reviewers read those sections and rules instead of the whole design document and this whole file.
+*   Under the `Spec review:` line, a `## Handoff` section. Each builder step updates it before it commits, in at most six lines of facts: the step done, the head, the next step and the files to read. The rebase step is the one exception: it makes no commit after the rebase, apart from a fix for a failed `scripts/check.sh`, and neither the rebase nor that fix updates the section. The triage of its `(rebase)` round updates the section. After a clean rebase that `scripts/rebase-clean.sh` checked (rule 6), the script's one records commit, which holds the round, updates the section. The next builder step reads it first. Reviewers skip it. It is in the records folder, so an update needs no new review round (rule 5).
+
+### 4. Review file format
+
+`spec-review.md` and `diff-review.md` have one `## Round N` section for each review round.
+
+*   Each section holds the reviewer's output verbatim, then a `### Triage` heading with the builder's triage. The reviewer writes its output to a round file of its own and never opens `spec-review.md` or `diff-review.md`, which hold the triage of earlier rounds. The builder copies the round file into the section, after the heading and, in a diff round, the `Reviewed head:` line. Nobody pastes review text into a prompt. A line `Final verdict: LGTM` or `Final verdict: findings ...` ends the section.
+*   The only changes to the reviewer output are to local absolute paths, which `scripts/check_docs.py` refuses. Replace each one with a repository-relative path, or with a named placeholder in angle brackets, in backticks, for a place that was never in the repository. For example, write `<scratchpad>/...` for a temporary file and `<home>/...` for a file in the home folder. Add the backticks also where the reviewer wrote a bare path, so that Markdown does not read the placeholder as an HTML tag. Say so once, in a note at the top of the file, and mention the backticks. The same holds for `code-review.md`.
+*   A round passes when the first line of the reviewer output is exactly `[✅ LGTM]`. That line means no P0 or P1 is open (rule 13).
+*   Every diff-review round has a line `Reviewed head: <full sha>` that names the commit it reviewed. Commit before each round.
+*   The lines `Spec review: ...`, `Reviewed head: <full sha>`, `Final verdict: ...` and `Blocking issues: none` stand alone, with nothing before or after them on the line, not even a trailing space. Only a `Final verdict: findings ...` line carries a count. `scripts/merge.sh` and the runner's verify step match these lines exactly.
+*   A round outside the caps names its kind in the heading: `## Round N (decision)` (rule 15), `## Round N (fix-diff)` (rule 16) or `## Round N (rebase)` (rule 6).
+*   When the spec review runs out of rounds, `spec-review.md` ends with `Final verdict: known risks` (rule 14).
+*   A `(rebase)` round that `scripts/rebase-clean.sh` writes after a clean rebase (rule 6) has no reviewer and no round file. Its output comes from the script: `[✅ LGTM]` as its first line, then the four shas, the last reviewed head, the commit pairs of the range-diff and a line that the script checked the clean claim. Its `### Triage` is "None: a scripted clean rebase.", and `Final verdict: LGTM` ends it.
+
+### 5. No change after the last diff review
+
+Any change outside the records folder after the last diff-review round needs a new diff-review round. Code-review fixes get the fix-diff round of rule 16.
+
+### 6. Updating from main
+
+Rebase the task branch on `origin/main`. Never merge `main` into it.
+
+*   After the rebase, run a new diff-review round, `## Round N (rebase)`, with a new `Reviewed head:`.
+*   The rebase is clean when it stopped on no conflict and `git range-diff --creation-factor=100 <old base>..<old head> <new base>..<new head>` pairs every task commit and shows no changed added or removed line and no changed file header line. Changed hunk headers and context lines are allowed. Save the old head and the old base (`git merge-base HEAD origin/main`) before the fetch.
+*   A clean rebase also needs reviewed code before it: the last `Reviewed head:` is an ancestor of the old head, and nothing outside the records folder changed between them. Check this before the fetch. Unreviewed commits pair as unchanged in the range-diff, so the builder does not rebase a branch that carries them. It escalates to the coordinator as in rule 15, whether `origin/main` moved or not. The review it owes is a capped diff round while the cap of rule 15 allows one, otherwise a decision round, never a `(rebase)` round.
+*   A script checks the clean claim first: `scripts/rebase-clean.sh <task-id> [--onto <commit>] [--round <n>]`, run from the root of the task worktree as the copy on `origin/main`, as for `scripts/merge.sh` in rule 8 (`git fetch origin main`, `git show origin/main:scripts/rebase-clean.sh` to a temporary file outside the worktree, then `bash <file> <task-id>`). It refuses a dirty tree. Before it fetches, it checks the reviewed code with the pathspec form of `scripts/merge.sh`, so a file renamed into the records folder counts as a change outside it. Then it rebases (`git rebase origin/main`, or `git rebase --onto origin/main <commit>` for a branch that carries squash-merged commits of another task, whose last commit is then the old base). The `--onto` form serves a branch that already carries another task's commits, from before rule 12 forbade it or by a coordinator decision. A new task never starts that way (rule 12). Next, it checks the range-diff with the patterns of the runner's rebase step and the commit counts of both ranges. It refuses an `--onto` commit with `ERROR` when a commit that the rebase drops changes the task's records folder, because such a commit is a task commit, and the round lists the dropped commits. When the rebase is clean, it writes the `## Round N (rebase)` round (rule 4), updates `## Handoff` and commits both as `docs: clean rebase of <TASK> onto <short sha>`. Then it runs `scripts/check.sh`, pushes with `--force-with-lease` and replaces the `check.sh: PASS` line of the pull request body. The range-diff file and the check log go to `TASK_ROUND_DIR`, or else `TMPDIR`, never into a record. The last line is `rebase-clean: PASS <head>` (exit 0), `rebase-clean: UP-TO-DATE <head>` when `origin/main` is already an ancestor (exit 0, no round), `rebase-clean: NOT-CLEAN unreviewed`, `conflict` or `range-diff` (exit 2), `rebase-clean: CHECK-FAIL <step>` (exit 3) or `rebase-clean: ERROR <what>` (exit 1). After `NOT-CLEAN`, `CHECK-FAIL` and `ERROR push`, the worktree is back at the old head and nothing is pushed. A `NOT-CLEAN` or `CHECK-FAIL` rebase then gets the reviewer round below. A fix after a check failure needs a real review round.
+*   After a clean rebase that a reviewer checks, the round reviews the range-diff and the new `Reviewed head:` only. The builder writes the range-diff to a file and gives the reviewer the file and the four shas. The new head in the range-diff must be the reviewed head, so a commit after the rebase, such as a fix for a failed `scripts/check.sh`, makes the rebase not clean. The builder also gives the last `Reviewed head:`. The reviewer checks the clean claim and raises a `[P1]` when the rebase was not clean, the two heads differ, or the old head holds unreviewed code.
+*   After any other rebase (a conflict, a task commit that changed beyond context, a commit after the rebase, or a range-diff file other than the one the round asked for), the round reviews the whole task diff against the new base.
+*   `scripts/merge.sh` accepts the round: it has its `Reviewed head:` line, and nothing outside the records folder changes after it. A round that `scripts/rebase-clean.sh` wrote also lets the old head's passing `integration` run carry to the new head (rule 8).
+*   This round does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
+
+### 7. Pull requests
+
+The pull request body has the `scripts/check.sh` result line for the head commit, run on a clean tree.
+
+*   Copy the last line of the output onto a line of its own. That line is exactly `check.sh: PASS <full sha>`, with no bullet, backticks or prefix.
+*   `scripts/merge.sh` matches the line exactly. Update it after every push.
+
+### 8. Merging
+
+Merge only with `scripts/merge.sh <pr-number>`, and run the copy that is on `main`:
+
+```sh
+git fetch origin main
+if git cat-file -e origin/main:scripts/merge.sh 2>/dev/null; then
+  f="$(mktemp "${TMPDIR:-/tmp}/merge-from-main.XXXXXX")"
+  git show origin/main:scripts/merge.sh >"$f"
+  bash "$f" <pr-number>
+  rm -f "$f"
+else
+  scripts/merge.sh <pr-number>   # only before main has merge.sh
+fi
+```
+
+Running the copy on `main` stops a pull request from changing the gate that judges it. The `integration` check cannot work that way: on a pull request it runs the pull request's own copy of `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh`. These three files are the gate files. So a change to a gate file needs the owner's approval, as the last item below says. `scripts/merge.sh` refuses, and prints why, unless all of these hold:
+
+*   The pull request is open, and the fetched branch head is its head commit.
+*   The branch is `task/<task-id>`, and the base is `main`.
+*   The pull request body has the clean PASS line for the head commit (rule 7).
+*   The checklist has exactly one `Spec review:` line. When it says required, `spec-review.md` ends with `Final verdict: LGTM`, or with `Final verdict: known risks` and a `## Known risks` section in the checklist.
+*   `diff-review.md` ends with `Final verdict: LGTM`, and nothing outside the records folder changed after its last `Reviewed head:`.
+*   `code-review.md` ends with `Blocking issues: none`.
+*   Once `main` has `.github/workflows/integration.yml`, the newest `integration` run on the head commit passed, or the run carries across a clean rebase, as the paragraph after this list says. One gap remains: when a second run of the same workflow and event is queued on the head commit, `gh` drops it, and `scripts/merge.sh` judges the older run of the same commit.
+*   When a gate file at the head differs from `main`, the checklist has one `## Gate changes` section. The section names each changed gate file in backticks and has the line `Accepted by: owner`, with no other `Accepted by:` line. A line inside a fenced code block does not count, and a checklist that ends inside a fenced code block refuses. A deleted or renamed gate file counts as changed. So does a gate file that `main` changed after the branch started, until the branch is rebased (rule 6).
+
+A passing `integration` run carries across a clean rebase that `scripts/rebase-clean.sh` checked. When the head has no `integration` run, or its newest run is queued, running or cancelled, `scripts/merge.sh` tries the carry. It trusts no text: the round only names the commits, and the script checks them itself.
+
+*   The last round of `diff-review.md` is a `## Round N (rebase)` that `scripts/rebase-clean.sh` wrote, with `[✅ LGTM]`, its line `scripts/rebase-clean.sh checked the clean claim`, and one `Old base:`, `Old head:`, `New base:` and `New head:` line each. The new head is the round's `Reviewed head:`, and only the records folder changed after it (rule 5).
+*   The script fetches the old head and the old base from `origin` when the clone lacks them. The old base is on `main`, so a round of `--onto` does not carry. The new base is the merge base of the new head and `main`.
+*   It recomputes the clean claim of rule 6 with the patterns of `scripts/rebase-clean.sh`. The range-diff from the old base to the old head against the new base to the new head pairs every task commit, with no changed added or removed line and no changed file header line. Both ranges have the same number of commits.
+*   The gate files are the same at the old head and the head. A gate file that `main` or the task changed since the old head needs the head's own run.
+*   The newest run of `.github/workflows/integration.yml` of each event on the old head, from `gh api`, passed. When the old head has no run, or its run is queued, running or cancelled, the old head can itself be the result of a clean rebase. The script then follows that chain back, at most 10 clean rebases.
+
+A finished run on the head that did not pass, a failed run on an old head, or any failed check ends the carry. The script then prints `integration: no carry: <reason>` and refuses with the same line as before. It prints `integration: SUCCESS on <head>` for a head with its own passing run, and `integration: SUCCESS on <old head>, carried across clean rebase <old head>..<new head>` for each carried rebase, from the head back. An old head that was never pushed has no run, so push the records before a scripted rebase. A rebase that a reviewer round checked, after a conflict or a changed commit, needs its own run.
+
+The carried run tested the task on an older `main`, so the run on `main` after the merge is the safety net. It still runs. When it fails, the coordinator opens a fix task at once. Until `main` is green again, the coordinator merges no other pull request. After a carried merge, the coordinator merges no other pull request until the run on `main` of that merge has started, because a newer push to `main` cancels a run on `main` that is still queued. A run on `main` that has started always finishes.
+
+Only the owner writes the `Accepted by: owner` line of the `## Gate changes` section. The builder can write the section with the changed files, but the coordinator and the builder never write that line. `scripts/merge.sh` cannot tell who wrote it. An update of the CI actions also changes `.github/workflows/integration.yml`, so it needs this approval too.
+
+The rule covers only the gate files. The integration run also takes the code under test from the pull request: the test files and the Cargo manifests. A change to them can weaken the check too. That is a known gap, and the diff review and the code review cover it.
+
+After the merge, `scripts/merge.sh` compares the merged tree with the checked tree. If it prints `ERROR: ... the merged tree differs`, `main` had commits that the branch did not have, so `scripts/check.sh` never checked the merged tree. Run `scripts/check.sh` on the new `main` and escalate to the owner. Never run `gh pr merge` directly.
+
+When more than one task is ready, the coordinator merges them one at a time through the merge queue of the [/task skill](.claude/skills/task/SKILL.md). The oldest ready task goes first. The coordinator never merges a task ahead of a task whose `integration` run is still going, unless `scripts/merge.sh --dry-run` accepts that task through the carry. After each merge, it rebases every other ready task (rule 6).
+
+### 9. Pushing
+
+Never run `git push --no-verify`. Never push to `main`. Never change `core.hooksPath` except through `scripts/setup-hooks.sh`.
+
+The pre-push hook refuses these pushes:
+
+*   A push to `main`
+*   A push of anything but a clean `HEAD`
+*   A push for which `scripts/check.sh` does not give a clean PASS with no tool skips
+
+### 10. No AI attribution
+
+Never attribute work to an AI tool. This covers commits, pull request titles and bodies, review comments, issue comments, changelogs, code comments and documentation. Never add a `Co-Authored-By` trailer for a tool.
+
+### 11. Commits
+
+Commits use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`, `test:`, `refactor:`). The commit identity is `user.email` `144428646+filipeaaoliveira@users.noreply.github.com`. If `git config user.email` shows another address, set it with `git config --local`.
+
+### 12. Small tasks
+
+A task is one coherent change of a few files. When a Macro task is bigger, the coordinator splits it into smaller Macro tasks before it starts any of them.
+
+A task starts only when every task that it depends on has merged to `main`. A builder never bases its branch on another task's branch, and never merges or cherry-picks from it. When the task needs code that has not merged, the builder changes nothing and escalates with the reason `dependency not merged: <task or branch>`.
+
+### 13. Only P0 and P1 block
+
+Reviewers tag findings `[P0]` (blocker), `[P1]` (defect), `[P2]` (polish) or `[P3]` (nit).
+
+*   When no P0 or P1 is open, the reviewer answers with `[✅ LGTM]` as its first line. It lists any P2 or P3 findings after that line.
+*   The builder writes P2 and P3 findings to `docs/tasks/<task-id>/followups.md`. It fixes one only when the fix is trivial and clearly right.
+*   The coordinator collects the follow-ups that matter into one follow-up Macro task.
+
+### 14. Spec review: at most 2 rounds
+
+When a P0 or P1 is still open after round 2, the builder records it in the checklist. The record goes under a `## Known risks` heading, above the legend line. The builder ends `spec-review.md` with `Final verdict: known risks` and implements. The diff reviewer still checks each known risk against the code and raises it at its real severity.
+
+### 15. Diff review: at most 3 rounds
+
+When a P0 or P1 is still open after round 3, the builder stops and escalates to the coordinator. The coordinator decides, or brings the finding to the owner. Each decision has one path:
+
+*   Contest: the finding goes under "Contested findings" in the checklist, with the evidence and an `Accepted by:` line (rule 17). One decision round follows.
+*   Approve a fix: the builder makes that fix. One decision round follows.
+*   Stop: the coordinator closes the pull request and splits or drops the Macro task.
+
+A P0 or P1 in the decision round goes to the owner. A `(decision)` round runs only when the checklist's "Coordinator decisions" section has an entry for it with `Accepted by: coordinator` or `Accepted by: owner`.
+
+### 16. One fix-diff review after the code review
+
+The code-review fixes get one diff-review round whose input is `git diff <last reviewed head>`, the fixes only. It does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
+
+### 17. Contested findings are not raised again
+
+The builder can contest a finding with evidence and record it under "Contested findings" in the checklist.
+
+*   The builder records a contested P2 or P3 alone.
+*   A contested P0 or P1 counts as recorded only with a line `Accepted by: coordinator` or `Accepted by: owner`. Without that line, a reviewer can raise it again.
+*   Every reviewer prompt says that recorded contested findings are not raised again.
+
+### 18. Documentation is part of the change
+
+A task that changes behavior updates, in the same pull request, every document that describes it. These documents include the design document, `README.md`, this file, runbooks and skills.
+
+*   Documentation follows the better-writing, no-ai-slop and humanizer skills.
+*   `scripts/check_docs.py` checks the rules that a script can check.
+*   Design documents keep the section headings of the EGM design template, because the EGM review skills look for them by name.
+
+This rule keeps the documents current in each change. Once per milestone, the coordinator also checks them all for drift. When every task of the milestone has merged and its Macro report is done, as that section defines it, it runs the egm `egm-drift-report` skill once. It files every real contradiction into one follow-up Macro task. The next milestone's tasks start only after that task exists. The "Milestone close" section of the [/task skill](.claude/skills/task/SKILL.md) gives the procedure.
+
+### 19. Security fixes
+
+A fix for a vulnerability in this repository's own code that is not yet public never starts as a task here, because its pull request and records are readable before the fix is released. Report it to the owner as `SECURITY.md` says, once that file exists, and wait for the owner's decision. A dependency update that fixes a published vulnerability in a third-party package is public already, so it runs as a normal task here, as rule 20 says.
+
+### 20. Newest versions
+
+Every direct dependency that a change adds or updates uses its newest stable release on the day of the change. That covers Rust crates, CI actions, container and virtual machine images, command-line tools and the Rust toolchain, and dev-only dependencies too. A direct dependency is one that this repository names: in a `Cargo.toml`, a workflow, an image reference or a tool pin. An indirect dependency, which Cargo resolves for another crate, is outside the rule, unless the change pins it directly.
+
+*   A stable release is a final release. Alphas, betas, release candidates, previews, and nightly or development builds do not count. When a project names long-term support (LTS) lines, its newest LTS line is its newest stable release.
+*   For a Rust crate that a `Cargo.toml` names, its own version in `Cargo.lock` is the newest release. An image or a CI action that is pinned by digest or by commit sha keeps that form, with the digest or sha of the newest release.
+*   The target distributions of the design, Debian 13 and Ubuntu 24.04 LTS, are a design decision and not a pin under this rule.
+*   A version held back below the newest release needs a reason in the design document, next to the pin, that names the release it waits for.
+
+The builder checks the newest release on the day of the change, at the package registry or on the project's release page. A pin is judged against the newest stable release on the day of the first review round that sees it, spec or diff. A diff-review round is dated by the commit date of its `Reviewed head:`, and a spec-review round, which has none, by the date of the commit that adds it to `spec-review.md`. A release that comes out after that round is a `[P2]` follow-up, never a `[P1]`. A reviewer raises a direct dependency that the change adds or updates as a `[P1]` when it is below its newest stable release with no recorded reason. A pin that the change leaves alone is not raised.
+
+## Lessons from earlier repositories
+
+Other repositories of the owner use this process. These rules come from problems found there:
+
+*   Pass diffs to reviewers as files: `rtk bypass git diff <base> > FILE`. The command-output filter shortens diffs, and a review of a shortened diff misses code.
+*   In a test that runs `git`, clear every `GIT_*` environment variable first. Inside a pre-push hook, those variables point at the real repository.
+*   Create worktrees with `--no-track`, so task branches do not track `main`.
+*   Keep tests away from real user data, real servers, SSH keys of the user and virtual machines outside their own names. Use temporary folders.
+
+Subagents cannot start their own subagents. The per-task runner is a Workflow script, not a subagent, so it starts every reviewer. After a runner escalates, the task goes on in the manual flow of the `/task` skill, where the coordinator starts them.
+
+## Enforcement
+
+*   `.githooks/pre-push` runs `scripts/check.sh` (rule 9).
+*   `scripts/merge.sh` checks the items in rule 8. It does not count review rounds, read `followups.md` or examine how the branch was updated, apart from the range-diff and the commit counts of a scripted `(rebase)` round and the rule 5 check after the round, which the carry of rule 8 recomputes. The reviewed code of the old head stays a check of the review rounds (rule 6). The coordinator makes sure that those hold.
+*   `.claude/settings.json` runs `.claude/hooks/guard-bash.sh` before every shell command that an agent runs. It is not yet known whether that covers the agents that a Workflow run starts, such as the `/task` runner's builder steps, which push and open pull requests. The first real run of the runner settles it. The pre-push hook and `scripts/merge.sh` hold either way.
+
+The guard hook denies these commands:
+
+*   `git push --no-verify`, and `git push` to `main`
+*   `git config` commands that set or unset `core.hooksPath`
+*   `gh pr merge`, and `gh api` calls that merge a pull request
+
+The hook looks only at commands whose command word is `git` or `gh`. A command wrapped in `bash -c` or in a script gets past it, so it catches mistakes only.

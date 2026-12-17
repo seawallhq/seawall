@@ -1,0 +1,466 @@
+# Server exposure checker with reversible fixes (first slice of Seawall)
+
+*   **Author:** Filipe Oliveira
+*   **Status:** In Review
+*   **Date:** 2026-12-17
+
+--------------------------------------------------------------------------------
+
+## Overview
+
+This document designs the first slice of a larger open-source product. The product's roadmap is in [roadmap.md](roadmap.md). The managed service is in [managed_service.md](managed_service.md).
+
+The first slice is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use, applies a reversible fix after a person approves it, reverses the fix if a health check fails, re-tests on a timer, and writes every action to a record that can be verified without the tool.
+
+The first slice contains no AI. It calls no model and runs no attack agent. Those arrive with later slices.
+
+## Vocabulary
+
+*   **Operator:** the person who installs and runs the tool. An operator can view and plan.
+*   **Approver:** a person allowed to approve a fix. The operator can also be an approver.
+*   **Target:** a server named in the scope file.
+*   **Scope file:** the list of targets the tool is allowed to touch.
+*   **Helper:** a short script the operator installs on each target. It is the only thing the tool's accounts are allowed to run there.
+*   **Check file:** one file that pairs a way to detect a weakness with its fix, the reverse of that fix, and a health check.
+*   **Step type:** one of the closed list of actions the helper can perform.
+*   **Finding:** the result of running a check against a target.
+*   **Plan:** the steps proposed to fix one finding on one target.
+*   **Fix card:** the description of a plan shown to the approver.
+*   **Saved state:** what the helper stores on the target before a step, so the step can be reversed.
+*   **Lock-out guard:** the helper's scheduled automatic reverse for a step that can cut the tool's access.
+*   **Record:** the append-only log of everything the tool intended and did.
+*   **Fingerprint:** the SHA-256 value that links one record line to the next. Used for nothing else in this document.
+*   **Range:** virtual machines with planted weaknesses, used to test the tool. They are targets of a test installation.
+
+## The Problem
+
+In 2026, open AI attack frameworks appeared in real intrusions. Google's threat intelligence group documented one, ARTEX, in use by extortion and espionage operators from August 2026 ([Google GTIG](https://cloud.google.com/blog/topics/threat-intelligence/artex-and-friends-enter-agentic-offensive-frameworks)). Reporting on another, Cairn, says such campaigns mostly succeed through weak credentials, authentication bypasses and old known flaws ([Help Net Security](https://www.helpnetsecurity.com/2026/11/23/cairn-ai-agents-autonomous-attacks/)). The author has not checked these sources against primary reports.
+
+For an organisation without a security team this leaves three gaps:
+
+1.  **Weaknesses are reported faster than they are fixed.** Of about 530 serious open-source bugs Anthropic had disclosed by 2026-05-22, 75 were patched ([Anthropic](https://www.anthropic.com/research/glasswing-initial-update)). That figure is about open-source maintainers. The author assumes, without evidence, that small organisations are no faster.
+2.  **Nobody is on watch when an attacker arrives.**
+3.  **A report of "no problems" cannot be told apart from a check that did not run.** One vendor lists this among the failures of AI triage tools ([D3 Security](https://d3security.com/blog/ai-soc-when-its-wrong/)).
+
+The first slice addresses gaps 1 and 3 for four kinds of weakness. It does not address gap 2.
+
+No organisation has been asked whether it wants this tool. The demand gate under Milestones exists for that reason.
+
+## Goals
+
+| Goal | Claim | Mechanism | Limit |
+| --- | --- | --- | --- |
+| G1 Check | The tool reports four kinds of weakness on each target. | Check files run through the helper's read-only mode. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
+| G2 Fix and verify | A reversible fix is applied after approval, health-checked, reversed on failure, and re-tested on a timer. | Plans built from step types. The helper saves state and applies. | Package upgrades are reported, not applied. A health check sees only what it tests. |
+| G3 Record | Every intended action is written before it starts, and every result is one of a fixed set of states. | Append-only record with chained fingerprints. | Edits are detectable only against a fingerprint the operator stored off the machine. |
+| G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The tool's accounts on a target are allowed to run only the helper, which checks every parameter. | The attacker can still apply any step type to any target, which can deny service. A flaw in the helper removes this limit. |
+| G5 Tested on the real path | Every milestone check runs through the same components a real target uses. | Range machines are targets of a test installation. | The range is built by the author. |
+
+**Design size:** one operator, up to 20 targets per installation.
+
+## Non-Goals
+
+*   No AI, model call or attack agent in this slice.
+*   No testing from outside the organisation's network.
+*   No login attempts with guessed or default passwords against a target.
+*   No fix applied without approval.
+*   No package upgrade applied by the tool.
+*   No copies of real servers.
+*   No web interface.
+*   No managed service, console or hosting by the author.
+*   No action on a target that is not in the scope file with a matching host key.
+
+## What the tool claims
+
+A closed finding means: a check that failed on this target now passes, at this time, with these recorded inputs. It does not mean the target is secure.
+
+## Open Questions
+
+*   **Q1. Demand.** Resolved by the demand gate.
+*   **Q2. Questions that M0 answers.** Listed under the implementation plan. They need running code to answer.
+*   **Q3. Decisions accepted in bulk.** The entries marked "review" in the decisions table were proposed during two review rounds and accepted by the author without individual discussion. Round 2 found faults in several round 1 proposals, which were then removed. The author can reopen any of the remaining ones.
+*   **Q4. Sources.** Two sources cited under Alternatives were reported by an independent reviewer and have not been opened by the author.
+
+## Critical User Journeys (CUJs)
+
+### CUJ 1: Install and first check
+
+*   **Given**: An operator with one Linux machine for the tool. On each of three servers the operator has administrator access.
+*   **When**: The operator runs `seawall init`. Follows `helper/install.md` on each server to create the two accounts and install the helper and its permission rule. Writes the scope file. Runs `seawall scope check` and then `seawall check`.
+*   **Then**: The tool confirms each server's pinned host key and that the installed helper matches the expected checksum. It runs every check file through the helper's read-only mode and prints each finding with its state. Nothing on the targets has changed. Every step is in the record.
+
+### CUJ 2: Approve and apply a reversible fix
+
+*   **Given**: A finding from a check file of class reversible.
+*   **When**: The operator runs `seawall fix plan <finding>` and an approver runs `seawall fix approve <plan>`.
+*   **Then**: The plan command prints the fix card: what changes, what can break, how it is reversed, and what the health check does and does not test. After approval the helper saves the prior state on the target and applies the step. The tool runs the health check and the check again and records the outcome. If the health check fails, the tool has the helper reverse the step.
+
+### CUJ 3: A fix that can cut the tool's access
+
+*   **Given**: A plan whose step is marked reachability-affecting.
+*   **When**: The plan is applied.
+*   **Then**: The helper schedules its own reverse on the target before applying. The tool reconnects, runs the health check, and tells the helper to cancel the scheduled reverse. If the tool cannot reconnect within the delay stated in the plan, the target reverses the step without the tool. The record then holds an intent with outcome unknown until the tool next reaches the target and reads the helper's state.
+
+### CUJ 4: A human-only finding
+
+*   **Given**: A finding from the package check.
+*   **When**: The operator runs `seawall fix plan <finding>`.
+*   **Then**: The tool prints the package, the installed version and the version that fixes it, and states that a person must upgrade it. No plan is created. The re-test timer reports the finding as closed once the version changes.
+
+### CUJ 5: A weakness returns
+
+*   **Given**: A closed finding.
+*   **When**: The re-test timer runs and the check fails again.
+*   **Then**: The result is written to the record and the timer's unit ends with an error, which appears in the system journal. `seawall status` lists it. The first slice sends no message to anyone.
+
+### CUJ 6: Verify the record without the tool
+
+*   **Given**: An exported record and the fingerprint the operator stored off the machine.
+*   **When**: A reviewer runs `scripts/verify_chain.py`.
+*   **Then**: The script reports whether any line was edited, removed or reordered, and whether the last fingerprint matches the stored one.
+
+## Technical Plan (Architecture)
+
+### Decisions
+
+| Topic | Decision | Source |
+| --- | --- | --- |
+| Supported systems | Linux servers reached over SSH | Author's preference |
+| Distributions | Debian 13 and Ubuntu 24.04 LTS | Review |
+| Language | Rust for the tool. POSIX shell for the helper | Author's preference (Rust). Review (shell) |
+| On each target | Two accounts, the helper script, one permission rule, a directory of saved states, temporary timers. No long-running program. | Review. Replaces the author's earlier "nothing installed" |
+| Checks | The tool's own check files, built from closed lists | Author |
+| Record | Append-only text files | Author |
+| Separation on the tool's machine | Two services under separate users | Author |
+| Lock-out guard | Scheduled reverse on the target, inside the helper | Review |
+| License | Apache-2.0 | Author |
+| Test range | Virtual machines, used for testing only | Author (virtual machines). Review (testing only) |
+
+### What the tool places on a target
+
+| Item | Where | Purpose | Removed by |
+| --- | --- | --- | --- |
+| Account `seawall-read` | System account | Runs the helper in read-only mode | `seawall uninstall` prints the commands. The operator runs them |
+| Account `seawall-write` | System account | Runs the helper to apply and reverse steps | Same |
+| Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program either account is allowed to run with elevated rights | Same |
+| Permission rule | `/etc/sudoers.d/seawall` | Allows `seawall-read` to run `seawall-helper inspect` and `seawall-write` to run `seawall-helper apply`, `reverse` and `confirm` | Same |
+| Saved states | `/var/lib/seawall-target/` | Prior state for each applied step | `seawall-helper` removes each after a confirmed reverse. Uninstall removes the rest |
+| Timers | Temporary systemd timers | Lock-out guard | Cancelled on confirm or fired |
+
+The operator installs these with their own administrator access. The tool never installs or updates the helper. `seawall scope check` compares the installed helper's checksum with the one shipped with the tool and refuses the target if they differ.
+
+### The helper
+
+The helper is the trust boundary. It is a single shell script, short enough to read in full, with four modes:
+
+*   `inspect <fact>`: prints one fact from a fixed list. Changes nothing.
+*   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step.
+*   `confirm <plan id>`: cancels the scheduled reverse.
+*   `reverse <plan id>`: restores the saved state for that plan.
+
+Parameter rules: a port is a number from 1 to 65535. An address is an IP address or range in standard form. An account name must appear in the check file's list and must not be the two seawall accounts or root. Anything else is refused.
+
+A reverse restores a state in which the tool was connected, so a reverse does not use the guard.
+
+### Closed lists
+
+*   **Facts (inspect):** `ssh_password_login` (enabled or disabled). `account_state <name>` (absent, locked or unlocked). `listening <port>` (not listening, local only, or non-local, and whether the firewall allows it). `package_version <name>`. `helper_checksum`. `pending` (plan ids with a scheduled reverse or a saved state).
+*   **Step types:** `ssh_disable_password_login` (reachability-affecting). `account_lock <name>`. `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting).
+*   **Health types,** run from the tool's machine: `ssh_reconnect`. `tcp_connect <port>`.
+
+### Check files
+
+A check file is TOML with: `id`, `class`, `detect` (a fact and the value that counts as a finding), and for class reversible a `fix` (one step type with parameters) and a `health` (one or more health types). The reverse is always "restore the saved state" and is not written in the file.
+
+| Check file | Finding when | Class | Fix | Health |
+| --- | --- | --- | --- | --- |
+| `ssh-password-login.toml` | Password login is enabled | reversible | `ssh_disable_password_login` | `ssh_reconnect` |
+| `default-account-unlocked.toml` | An account from the file's list exists and is unlocked | reversible | `account_lock` | `ssh_reconnect` |
+| `management-port-public.toml` | A port from the file's list listens on a non-local address and the firewall allows it | reversible | `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect` from an allowed address |
+| `package-below-fixed.toml` | A package from the file's list is below its fixed version | human-only | None | None |
+
+| Class | Fix card | Approval | Applied by the tool | Automatic reverse on failed health check |
+| --- | --- | --- | --- | --- |
+| reversible | Yes | Required | Yes | Yes |
+| human-only | Advice only | Not applicable | No | Not applicable |
+
+### Processes on the tool's machine
+
+```text
+ operator ── seawall (command line)
+                 │ /run/seawall/gateway.sock   (group decides view or approve)
+                 ▼
+        seawall-gatewayd   (user seawall-gw)
+        scope file, read-only SSH key, approval state, the record
+        owns the check flow and the fix flow
+                 │ /run/seawall/executor.sock (only seawall-gw can connect)
+                 ▼
+        seawall-executord  (user seawall-exec)
+        write SSH key
+                 │
+   ==== SSH ====================================================
+   target:  seawall-read ── seawall-helper inspect      (from the gateway)
+            seawall-write ── seawall-helper apply / confirm / reverse (from the executor)
+```
+
+*   **The gateway service** is the only writer of the record. It runs checks itself over SSH as `seawall-read`. For a fix it writes the intent, sends the plan to the executor, runs the health check, and writes the outcome.
+*   **The executor service** holds the write key and does one thing: it runs `seawall-helper` on the target named in a plan, as `seawall-write`.
+*   **Roles** are two system groups, `seawall-operators` and `seawall-approvers`. The gateway reads the caller's user from the socket.
+*   **Messages** on both sockets are one JSON object per line: a request with `op` and its arguments, and a response with `ok` or `error` and a result. Gateway operations: `scope_check`, `check`, `status`, `fix_plan`, `fix_approve`, `fix_reverse`, `retest`, `stop`, `resume`, `evidence_export`. Executor operations: `apply`, `confirm`, `reverse`.
+*   **Stop.** `seawall stop` makes the gateway refuse new plans and finish no further steps of running ones. `seawall resume`, by an approver, clears it.
+*   **One plan per target at a time.** The gateway refuses a second.
+
+### Threat model
+
+| If this is compromised | The attacker can | The attacker cannot |
+| --- | --- | --- |
+| The operator's account | View findings and create plans | Approve, unless the account is also an approver |
+| The gateway service | Read facts from targets. Send any plan to the executor. Stop writing the record | Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
+| The executor service | Apply any step type to any target in reach of its key: lock listed accounts, close ports, disable password login | Run arbitrary commands on a target |
+| The whole machine | All of the above | Run arbitrary commands on a target, unless the helper has a flaw |
+| The helper has a flaw | Possibly run commands as root on that target | |
+
+The remaining harm from a compromised machine is denial of service on targets, undone by the operator with their own access.
+
+### Record
+
+*   **Line format.** UTF-8. One JSON object per line with these keys in this order: `v`, `installation`, `seq`, `time`, `corr`, `kind`, `component`, `target`, `action`, `inputs`, `outputs`, `state`, `prev`. No whitespace between tokens. Lines end with one line feed.
+*   **Fingerprint.** `prev` is the SHA-256, in lower-case hexadecimal, of the previous line without its line feed. The first line uses 64 zeros. A new file's first line continues from the last line of the previous file.
+*   **Kinds and states.**
+
+| Kind | Written when | States |
+| --- | --- | --- |
+| `check` | A check ran | `finding`, `clean`, `not_checked`, `check_failed` |
+| `intent` | Before an apply or reverse starts | none |
+| `outcome` | After it ends | `applied`, `reversed`, `failed`, `unknown` |
+| `refusal` | The gateway or helper refused a request | none. The reason is in `outputs` |
+| `approval` | An approver approved a plan | none |
+| `placed`, `removed` | A saved state or timer was created or removed on a target | none |
+
+*   **Write order.** An intent is written and flushed to disk before the action starts. If that write fails, the action does not start. An apply intent also authorises the reverse of that plan, so a later write failure cannot block a reverse.
+*   **Unfinished actions.** At start, the gateway finds each intent with no outcome, asks the helper for `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot reach the target, and refuses new plans for that target while the outcome is `unknown`.
+*   **Secrets.** The tool handles no passwords. Key material never appears in `inputs` or `outputs`. Helper output is recorded as returned. The facts in the closed list contain no secrets.
+*   **Tamper evidence.** Each command ends by printing the latest fingerprint. `seawall evidence anchor <file>` writes it to a file. The chain shows edits only against a fingerprint kept off the machine, and only if the operator keeps one.
+
+### Re-test
+
+A systemd timer runs `seawall retest`, which re-runs the checks behind closed findings. A finding is identified by check id and target.
+
+### Test range
+
+Range machines are virtual machines started by a development script. They are listed in a test scope file, have the helper and both accounts installed, and are checked and fixed through the gateway and executor like any target. Hardware virtualisation is needed to run the tests, not to run the tool.
+
+## Alternatives Considered
+
+#### Nothing installed on targets, with permission rules listing commands
+
+*   **Pros**: Nothing to install or audit on a target.
+*   **Cons**: A permission rule can name a command. It cannot safely limit what the command's parameters do. The write account then equals full control.
+*   **Reason for Rejection**: Review found that the containment claim does not hold without a check on the target. Replaced by the helper.
+
+#### A long-running agent on each target
+
+*   **Pros**: It acts when the tool is unreachable, and reports events at once.
+*   **Cons**: Always running and listening, so it is itself exposed, and it must be patched on every target.
+*   **Reason for Rejection**: The helper runs only when called over SSH and has no network interface.
+
+#### Signed plans between gateway and executor
+
+*   **Pros**: Another local process cannot forge a plan.
+*   **Cons**: Both services run on one machine. The socket already admits only the gateway's user. A signature adds key handling without closing a path.
+*   **Reason for Rejection**: Removed in review. The helper is the check that matters.
+
+#### Checks from outside the network with a probe
+
+*   **Pros**: Tests what the internet can reach, which is what an attacker sees.
+*   **Cons**: Needs a second machine and a file exchange. Results cannot be re-run by the timer.
+*   **Reason for Rejection**: Deferred to the roadmap. The first slice judges exposure from inside.
+
+#### Copies of real servers for testing a fix first
+
+*   **Pros**: A fix is tried before it touches the target.
+*   **Cons**: A copy differs from its target. Building one needs base images and a package source. In this slice it serves one check.
+*   **Reason for Rejection**: Deferred. The slice applies only fixes whose reverse restores a saved state.
+
+#### A benchmark with an AI attack agent in the first slice
+
+*   **Pros**: A public result that speaks to the product's purpose.
+*   **Cons**: Brings an attack agent, a model credential and outbound access into a slice that otherwise needs none.
+*   **Reason for Rejection**: Deferred to the roadmap's attack-sandbox slice.
+
+#### A database index over the record
+
+*   **Pros**: Fast queries.
+*   **Cons**: Nothing in this slice needs them.
+*   **Reason for Rejection**: Deferred until an interface needs it.
+
+#### All eight product behaviors designed in one document
+
+*   **Pros**: Matches the author's intent to build the whole product.
+*   **Cons**: Two review rounds found that breadth left each mechanism undesigned.
+*   **Reason for Rejection**: The product stays whole on the roadmap. Each slice gets its own design.
+
+#### Product directions set aside earlier
+
+Closed-source sale from day one. Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebusec.ai/research/artexpot/), see Q4). A paid feed of attacker fingerprints ([andpalmier](https://andpalmier.com/posts/agentic-frameworks-beyond-artex/), see Q4). Integrity monitoring for coding-agent configuration. General code scanning. The reasons are in the author's landscape research and the investigation notes, which are kept outside this repository.
+
+--------------------------------------------------------------------------------
+
+## Non-Functional Requirements
+
+*   **Privacy.** The tool sends nothing off its machine.
+*   **Rollback.** Every applied step has a saved state on the target and a reverse.
+*   **Uninstall.** `seawall uninstall` reverses nothing. It lists every `placed` event without a matching `removed` event and prints the commands that remove the helper, rule, accounts and saved states.
+*   **Upgrade.** The record's schema version is checked at start. An upgrade never rewrites past lines. A new helper version is installed by the operator, and the tool refuses a target whose helper checksum it does not expect.
+
+## Risks and Mitigations
+
+| Risk | Effect | Mitigation | What remains |
+| --- | --- | --- | --- |
+| A flaw in the helper | Commands run as root on a target | Short script, closed parameter rules, tests for refused input, outside review before first release | Not removed. |
+| The tool's machine is compromised | Step types applied to any target | The helper limits what can be done | Denial of service on targets. |
+| A fix cuts SSH access | The tool cannot reverse it | Lock-out guard on the target | A fault in the target's timer service. Named on the fix card. |
+| A fix breaks something the health check does not test | Outage | Approval required. Fix card states what is not tested | Depends on the approver. |
+| The operator never stores a fingerprint off the machine | Record edits go undetected | Printed after every command | Not removed. |
+| The author's range flatters the tool | Milestone checks prove less than they appear to | Stated as a limit of G5 | Not removed in this slice. |
+| One maintainer | Slow fixes to the tool | Small slice | Not removed. |
+| No demand | No users | Demand gate before M1 | |
+
+--------------------------------------------------------------------------------
+
+### Additional Resources
+
+*   [Roadmap](roadmap.md)
+*   [Managed service (stub)](managed_service.md)
+
+--------------------------------------------------------------------------------
+
+## Detailed Implementation Plan
+
+Paths are relative to the repository root. The program is named `seawall`.
+
+This plan does not meet the implementation-readiness standard, by decision: the questions below need running code to answer, and M0 answers them.
+
+### Questions that M0 answers
+
+*   The command behind each fact and each step type on Debian 13 and on Ubuntu 24.04, including which firewall tool each uses.
+*   The exact permission rule, and whether it holds against attempts to pass unexpected parameters.
+*   How the helper schedules and cancels a reverse.
+*   The version of each dependency, and confirmation of the five not yet checked.
+*   The smallest machine that runs the tool, and the machine needed to run the range.
+*   How range machines are provisioned.
+
+### Dependencies
+
+| Need | Library | Checked that it exists | Version |
+| --- | --- | --- | --- |
+| SSH client | `russh` | Yes | Set at M0 |
+| Async runtime | `tokio` | Yes, required by `russh` | Set at M0 |
+| Fingerprint | `sha2` | No | Set at M0 |
+| JSON | `serde`, `serde_json` | No | Set at M0 |
+| TOML | `toml` | No | Set at M0 |
+| Command line | `clap` | No | Set at M0 |
+
+Crate order, each depending only on those before it: `evidence`. `checks`. `gateway` (uses both). `executor`. `cli`.
+
+### Milestones
+
+*   **M0 Foundations.** Pass when: the helper's four modes work on both distributions in the range. Each question above has a written answer in `docs/m0-answers.md`. The record is written by the gateway and accepted by `scripts/verify_chain.py`, which rejects a copy with one edited line.
+*   **Demand gate.** Before M1. Five organisations or providers in the target group are shown the M0 result. Pass when at least two say they are ready to install it on a test server. Otherwise work stops and the direction is revisited.
+*   **M1 Checks.** Pass when, on the range: each of the four check files reports `finding` for its planted weakness and `clean` on a machine without it. A helper command that fails is reported as `check_failed`. A target with a wrong host key or helper checksum is refused.
+*   **M2 Fix and verify.** Pass when, on the range, for each of the three reversible check files: the fix closes the finding. The reverse restores the fact to its prior value. A failed health check triggers the reverse. And, for the two reachability-affecting steps, the target reverses the step by itself when the tool is disconnected. The helper refuses each case in the refused-input test list. The M2 run's records are published.
+
+### Target Files to Create/Modify
+
+#### 1. Repository root (M0)
+
+*   `Cargo.toml` (Create): workspace.
+*   `Cargo.lock` (Create): produced by the first build and committed.
+*   `rust-toolchain.toml` (Create): pins the compiler.
+*   `LICENSE` (Create): Apache-2.0.
+*   `README.md` (Create): what the tool claims and does not claim. Install steps.
+*   `SECURITY.md` (Create): how to report a flaw.
+*   `CONTRIBUTING.md` (Create): contribution terms.
+*   `deny.toml` (Create): allowed licenses.
+*   `.github/workflows/ci.yml` (Create): build, unit tests and lint. Range tests run on the author's machine until a runner with hardware virtualisation is arranged.
+
+#### 2. `helper/` (M0)
+
+*   `helper/seawall-helper` (Create): the helper script.
+*   `helper/sudoers.d/seawall` (Create): the permission rule.
+*   `helper/install.md` (Create): steps for the operator: create both accounts, install the helper and rule, install the tool's two public keys.
+*   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter.
+
+#### 3. `crates/evidence/` (M0)
+
+*   `crates/evidence/Cargo.toml` (Create): crate definition.
+*   `crates/evidence/src/lib.rs` (Create): `append`, `read_all`, `verify_chain`.
+*   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
+*   `crates/evidence/src/writer.rs` (Create): serialise, append, flush, rotate by size.
+*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files, byte-for-byte agreement with `scripts/verify_chain.py` on a fixed sample.
+*   `scripts/verify_chain.py` (Create): standalone verification, standard library only.
+*   `docs/evidence-schema.md` (Create): the format.
+
+#### 4. `crates/checks/` and `checks-library/` (M1)
+
+*   `crates/checks/Cargo.toml` (Create): crate definition.
+*   `crates/checks/src/lib.rs` (Create): load and validate a check file. Turn a fact's value into a state. Build a plan from a finding.
+*   `crates/checks/tests/format_tests.rs` (Create): cases: unknown fact, unknown step type, missing fix on a reversible file, fix present on a human-only file.
+*   `checks-library/ssh-password-login.toml` (Create).
+*   `checks-library/default-account-unlocked.toml` (Create).
+*   `checks-library/management-port-public.toml` (Create).
+*   `checks-library/package-below-fixed.toml` (Create): ships with the one package the range plants.
+
+#### 5. `crates/gateway/` (M0 skeleton. M1 checks. M2 fixes)
+
+*   `crates/gateway/Cargo.toml` (Create): crate definition.
+*   `crates/gateway/src/main.rs` (Create, M0): the service, its socket, caller identity.
+*   `crates/gateway/src/scope.rs` (Create, M0): scope file, host-key pin, helper checksum.
+*   `crates/gateway/src/read.rs` (Create, M0): runs `seawall-helper inspect` over SSH.
+*   `crates/gateway/src/check_flow.rs` (Create, M1): runs check files and writes `check` events.
+*   `crates/gateway/src/fix_flow.rs` (Create, M2): plan, approval, intent, call to the executor, health check, outcome, reverse.
+*   `crates/gateway/src/recover.rs` (Create, M2): unfinished actions at start.
+*   `crates/gateway/src/health.rs` (Create, M2): the two health types.
+*   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope. Non-approver approves. Second plan for a busy target. Record write fails before apply. Stop then resume.
+
+#### 6. `crates/executor/` (M2)
+
+*   `crates/executor/Cargo.toml` (Create): crate definition.
+*   `crates/executor/src/main.rs` (Create): the service. Socket open to the gateway's user only. Runs the helper's `apply`, `confirm` and `reverse` over SSH.
+*   `crates/executor/tests/executor_tests.rs` (Create): cases: connection from another user refused. Unknown operation refused.
+
+#### 7. `crates/cli/` (M0 to M2)
+
+*   `crates/cli/Cargo.toml` (Create): crate definition.
+*   `crates/cli/src/main.rs` (Create): M0: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`. M1: `check [--target <name>]`, `status`. M2: `fix plan <finding>`, `fix approve <plan>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`. Every command accepts `--json`.
+
+#### 8. `packaging/` (M0)
+
+*   `packaging/seawall-gatewayd.service` (Create).
+*   `packaging/seawall-executord.service` (Create).
+*   `packaging/seawall-retest.service` and `packaging/seawall-retest.timer` (Create, M2).
+*   `packaging/sysusers.conf` (Create): the two service users and two groups.
+*   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml`: guard delay (default 300 seconds), plan expiry (default 24 hours), record directory, record file size.
+*   `docs/install.md` (Create): layout: programs, `/etc/seawall/` for configuration and the scope file, `/var/lib/seawall/record/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`.
+
+#### 9. `range/` (M0)
+
+*   `range/up.sh` and `range/down.sh` (Create): start and stop the range machines.
+*   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.
+*   `range/scope.toml` (Create): the test scope file.
+*   `range/README.md` (Create): what is planted where.
+
+#### 10. `docs/`
+
+*   `docs/m0-answers.md` (Create, M0).
+*   `docs/threat-model.md` (Create, M0).
+*   `docs/dependencies.md` (Create, M0).
+
+### Verification Plan
+
+*   **Build**: `cargo build --workspace --locked`.
+*   **Unit tests**: `cargo test --workspace`.
+*   **Lint**: `cargo fmt --check`. `cargo clippy --workspace --all-targets -- -D warnings`. `cargo deny check`.
+*   **Helper**: `helper/tests/refused_input.sh` on both distributions.
+*   **Range tests**: the M1 and M2 pass conditions as scripted runs against `range/`, each followed by `scripts/verify_chain.py`. They need a machine with hardware virtualisation.
+*   **Journeys**: CUJ 1 to CUJ 6 as scripted runs on the range.
