@@ -98,8 +98,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review Round 4 (rebase), LGTM, no findings.
-*   Last reviewed head: 0d767c380c685da632e26a430a25d5cecba76a98. Only the records folder changed after it.
+*   Step done: triage of diff review Round 5 (rebase), LGTM, no findings.
+*   Last reviewed head: d25e32df221fb27920a8460172232f5d53207f61. Only the records folder changed after it.
 *   Next: verify step.
 *   Read: docs/tasks/test-2322/diff-review.md, docs/tasks/test-2322/code-review.md, docs/tasks/test-2322/spec-review.md.
 
