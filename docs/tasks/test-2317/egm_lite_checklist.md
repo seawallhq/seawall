@@ -30,11 +30,11 @@ Add `scripts/verify_chain.py`, a verifier of the record that needs only the Pyth
 
 ## Change targets
 
-- [ ] `scripts/verify_chain.py` (create): the verifier above, executable, with `#!/usr/bin/env python3` and a module docstring that links `docs/evidence-schema.md`. Run as `python3 scripts/verify_chain.py [--anchor <file>] <record directory>`.
-- [ ] `crates/evidence/tests/sample/record/evidence-000001.jsonl` and `crates/evidence/tests/sample/record/evidence-000002.jsonl` (create): the fixed sample record above.
-- [ ] `crates/evidence/tests/sample/last-fingerprint` (create): the last fingerprint of the sample, 64 lower-case hexadecimal characters and a line feed, in the anchor file format.
-- [ ] `crates/evidence/tests/chain_tests.rs` (modify): two cases. "Sample written by the crate": a `Writer` in a temporary folder appends the same seven events with the same size limit, and the temporary folder holds exactly the two files of the sample, and each written file equals the sample file byte for byte. With `EVIDENCE_BLESS=1` it writes the sample files instead, and its doc comment names the variable. "Sample verified by the crate": `verify_chain` on `tests/sample/record` returns the fingerprint in `tests/sample/last-fingerprint`. The paths come from `env!("CARGO_MANIFEST_DIR")`. The test does not run Python, so `cargo test` keeps no Python dependency.
-- [ ] `scripts/tests/test_verify_chain.sh` (create): CUJ 6 as a scripted test. It clears every `GIT_*` variable, works in a folder from `mktemp -d` removed by a `trap`, and copies the sample into it for each case. Cases:
+- [x] `scripts/verify_chain.py` (create): the verifier above, executable, with `#!/usr/bin/env python3` and a module docstring that links `docs/evidence-schema.md`. Run as `python3 scripts/verify_chain.py [--anchor <file>] <record directory>`.
+- [x] `crates/evidence/tests/sample/record/evidence-000001.jsonl` and `crates/evidence/tests/sample/record/evidence-000002.jsonl` (create): the fixed sample record above.
+- [x] `crates/evidence/tests/sample/last-fingerprint` (create): the last fingerprint of the sample, 64 lower-case hexadecimal characters and a line feed, in the anchor file format.
+- [x] `crates/evidence/tests/chain_tests.rs` (modify): two cases. "Sample written by the crate": a `Writer` in a temporary folder appends the same seven events with the same size limit, and the temporary folder holds exactly the two files of the sample, and each written file equals the sample file byte for byte. With `EVIDENCE_BLESS=1` it writes the sample files instead, and its doc comment names the variable. "Sample verified by the crate": `verify_chain` on `tests/sample/record` returns the fingerprint in `tests/sample/last-fingerprint`. The paths come from `env!("CARGO_MANIFEST_DIR")`. The test does not run Python, so `cargo test` keeps no Python dependency.
+- [x] `scripts/tests/test_verify_chain.sh` (create): CUJ 6 as a scripted test. It clears every `GIT_*` variable, works in a folder from `mktemp -d` removed by a `trap`, and copies the sample into it for each case. Cases:
     *   The sample with `--anchor crates/evidence/tests/sample/last-fingerprint`: exit 0, and the last line is `verify_chain: OK <fingerprint> anchor matches` with the same fingerprint as the file. With the crate test above, this shows the crate and the verifier agree on the sample.
     *   One character changed inside the `time` string value of line 2 of the first file, so the line still parses with valid types: exit 1, and the output names that file and line 3, the first line whose `prev` no longer matches.
     *   A line removed, and two lines swapped: exit 1.
@@ -45,9 +45,9 @@ Add `scripts/verify_chain.py`, a verifier of the record that needs only the Pyth
     *   A directory with no record files, with `--anchor crates/evidence/tests/sample/last-fingerprint`: exit 1, and the output has `ANCHOR MISMATCH`.
     *   An empty last file: exit 0.
     *   A missing directory, and an anchor file with text that is not a fingerprint: exit 2.
-- [ ] `docs/evidence-schema.md` (create): the format for a reviewer who has only the record. The files and their names, the rotation, the line format with the 13 keys in order and the type of each, the kinds and their states, the fingerprint and the chain across files, the empty last file, the anchor file format, how to run `scripts/verify_chain.py` and read its output and exit codes, how to rebuild the sample with `EVIDENCE_BLESS=1`, what the verifier does not check (the canonical encoding), and what the chain cannot show (a removed last line, a removed last file or a record removed as a whole, without an anchor). It links the design section "Record" instead of copying its reasons.
-- [ ] [seawall.md](../../designs/seawall.md) "3. `crates/evidence/` (M0)" (modify, rule 18): add the lines for `crates/evidence/tests/sample/` and `scripts/tests/test_verify_chain.sh`. Reword the line of `crates/evidence/tests/chain_tests.rs`: the Rust test writes and verifies the fixed sample, and `scripts/tests/test_verify_chain.sh` runs `scripts/verify_chain.py` on it, so the two together show the byte-for-byte agreement. Link `docs/evidence-schema.md` from the section "Record".
-- [ ] Run `shellcheck` on the new test, `python3 scripts/check_docs.py`, and `cargo test -p evidence --locked`, `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+- [x] `docs/evidence-schema.md` (create): the format for a reviewer who has only the record. The files and their names, the rotation, the line format with the 13 keys in order and the type of each, the kinds and their states, the fingerprint and the chain across files, the empty last file, the anchor file format, how to run `scripts/verify_chain.py` and read its output and exit codes, how to rebuild the sample with `EVIDENCE_BLESS=1`, what the verifier does not check (the canonical encoding), and what the chain cannot show (a removed last line, a removed last file or a record removed as a whole, without an anchor). It links the design section "Record" instead of copying its reasons.
+- [x] [seawall.md](../../designs/seawall.md) "3. `crates/evidence/` (M0)" (modify, rule 18): add the lines for `crates/evidence/tests/sample/` and `scripts/tests/test_verify_chain.sh`. Reword the line of `crates/evidence/tests/chain_tests.rs`: the Rust test writes and verifies the fixed sample, and `scripts/tests/test_verify_chain.sh` runs `scripts/verify_chain.py` on it, so the two together show the byte-for-byte agreement. Link `docs/evidence-schema.md` from the section "Record".
+- [x] Run `shellcheck` on the new test, `python3 scripts/check_docs.py`, and `cargo test -p evidence --locked`, `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
 - [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
@@ -69,10 +69,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1, Final verdict: LGTM, all seven findings fixed in this checklist.
-*   Head: the commit "docs: triage of TEST-2317 spec review round 1".
-*   Next step: exec (implementation).
-*   Files to read: this checklist, `spec-review.md`.
+*   Step done: build. Every change target is implemented, the targeted checks pass.
+*   Head: the commit "feat: standalone chain verifier and the evidence schema document".
+*   Next step: run `scripts/check.sh` on the clean tree, then diff review round 1.
+*   Files to read: this checklist, `docs/evidence-schema.md`.
 
 ---
 

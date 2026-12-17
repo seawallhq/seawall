@@ -251,6 +251,7 @@ The remaining harm from a compromised machine is denial of service on targets, u
 *   **Unfinished actions.** At start, the gateway finds each intent with no outcome, asks the helper for `pending` on that target, writes an outcome from what it finds or `unknown` if it cannot reach the target, and refuses new plans for that target while the outcome is `unknown`.
 *   **Secrets.** The tool handles no passwords. Key material never appears in `inputs` or `outputs`. Helper output is recorded as returned. The facts in the closed list contain no secrets.
 *   **Tamper evidence.** Each command ends by printing the latest fingerprint. `seawall evidence anchor <file>` writes it to a file. The chain shows edits only against a fingerprint kept off the machine, and only if the operator keeps one.
+*   **Format document.** [docs/evidence-schema.md](../evidence-schema.md) gives the format for a reviewer who has only the record, and how to run `scripts/verify_chain.py`.
 
 ### Re-test
 
@@ -407,9 +408,11 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `crates/evidence/src/lib.rs` (Create): `read_all` and `verify_chain`. The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
-*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files, byte-for-byte agreement with `scripts/verify_chain.py` on a fixed sample.
+*   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files. It also writes the fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`. With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same sample, it shows that the crate and the verifier agree byte for byte.
+*   `crates/evidence/tests/sample/` (Create): the fixed sample, a record of seven lines in two files, and its last fingerprint in the anchor file format.
 *   `scripts/verify_chain.py` (Create): standalone verification, standard library only.
 *   `docs/evidence-schema.md` (Create): the format.
+*   `scripts/tests/test_verify_chain.sh` (Create): CUJ 6 as a scripted test. It runs `scripts/verify_chain.py` on the sample and on edited copies of it.
 
 #### 4. `crates/checks/` and `checks-library/` (M1)
 
