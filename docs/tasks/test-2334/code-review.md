@@ -40,3 +40,7 @@
 *   [nit] `docs/designs/seawall.md` line 45, no blank line before `## Goals`: follow-up. Evidence: line 45 is the last paragraph line and line 46 is `## Goals`. CommonMark lets an ATX heading interrupt a paragraph, so it still renders as a heading.
 *   [nit] `docs/tasks/test-2334/egm_lite_checklist.md` line 41, records name two Macro documents in one place and one in "Text for Macro": follow-up. Evidence: change target line 29 names "Seawall: roadmap" and "Seawall: managed service", and line 45 names only "Seawall: roadmap".
 *   [nit] `docs/designs/seawall.md` line 364, "Additional Resources" holds no resource: follow-up. Evidence: the section has only "Later slices are planned outside this repository.", as change target line 37 asked.
+
+Coordinator decision on [1]: contested, accepted. The owner decided on 2026-12-17 to rewrite the history of the repository with git filter-repo after this merge, and the owner asks GitHub Support to purge the pull request refs and cached commits, refs/pull/16 included. A rewrite of this branch before the merge would not remove the text from main's history either, so it adds a review round and changes nothing that the purge does not cover. Nits [2] to [4] go to followups.md in a later task. Accepted by: coordinator
+
+Blocking issues: none
