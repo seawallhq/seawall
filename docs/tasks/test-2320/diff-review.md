@@ -35,3 +35,33 @@ The round passed with no P0 or P1. Every finding is a P2 or P3, and each fix cha
 4.  [P3] `range/up.sh` accepts an `ssh_port` above 65535: PROPOSE FIX, deferred to followups.md. Add a `-le 65535` check.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: e44fb2d42398a6397d04852b8b71b4bff406434b
+
+[✅ LGTM]
+
+Scope: the fix-diff round (rule 16) on `git diff b55643a37a46c0eb093bf402412798b0548de335` at the reviewed head e44fb2d42398a6397d04852b8b71b4bff406434b. Only the code-review fixes were reviewed: `range/down.sh`, `range/up.sh` and `range/README.md`, plus the matching record entries.
+
+Checked against the code:
+
+*   Fix 1 (`range/down.sh` lines 50-69, 89-108): the loop no longer removes a pid file. On the KILL failure path (line 96) the script exits before `rm -rf "$run"`, so the pid files stay and a second run tries again. A pid file whose process is gone is skipped, and the final `rm -rf` removes it, so a second `down.sh` after a clean stop still exits 0.
+*   Fix 2 (`range/up.sh` lines 284-299): `$!` is the `setsid` child. In a non-interactive shell a background job is not a process-group leader, so `setsid` execs `timeout` in place and the pid stays the launcher's. `down.sh` accepts `timeout` or `setsid` for the `launcher` kind. `timeout -k 20` passes TERM on to `qemu-kvm` and kills it 20 seconds later, so a machine with no qemu pid file yet stops.
+*   Fix 3 (`range/down.sh` lines 38-48): the argument `seawall-range-<name>` is a separate argv element of both `timeout` and `qemu-kvm` (`-name "seawall-range-$name"`, line 285). So `grep -qxF` on the NUL-split command line matches it exactly, and a reused pid of another process of the user fails the test. The `<name>.launcher` suffix is split off before the name is used, and machine names cannot contain a dot (`[a-z][a-z0-9-]{0,30}`), so the two kinds cannot be confused.
+*   Fix 4 (`range/up.sh` lines 138-146): the check uses the same `name = "..."` parsing as step 6 (line 355) and runs before any port check or start. Against the committed `range/scope.toml` it yields the same four sorted name-and-port pairs as `range/machines.toml`.
+*   Fix 5 (`range/up.sh` lines 49-53): after the earlier format check, `${lifetime%[smhd]}` is all digits, and `*[!0]*` rejects exactly the all-zero values (`0`, `00s`, `0h`).
+*   Fix 6 (`range/up.sh` line 120): the numeric test runs after the regex check, so `-le` always sees an integer.
+*   Fix 7 (`range/up.sh` line 209): `head -c 24` reads until it has 24 bytes. Without `pipefail`, the SIGPIPE of `tr` does not change the status of the command substitution.
+*   Fix 8 (`range/README.md` line 55): it now matches the measured 47 to 78 seconds in the checklist's range facts.
+*   `shellcheck` on both scripts reports nothing.
+
+[P3] `range/README.md` lines 42 and 53: the list of reasons for which `up.sh` refuses to start, and the `SEAWALL_RANGE_MACHINES` row ("for a test with a changed copy"), do not say that a changed machines file must keep the names and ports of `range/scope.toml`. Since fix 4, `up.sh` dies on any other copy. The list also leaves out a zero `SEAWALL_RANGE_LIFETIME` and an `ssh_port` above 65535. Fix: add to the `SEAWALL_RANGE_MACHINES` row that the copy keeps the names and ports of `scope.toml`, or that `scope.toml` must change with it, and add the scope mismatch to the refusals on line 42.
+
+### Triage
+
+The round passed with no P0 or P1. The one finding is a P3 in `range/README.md`, outside the records folder, so its fix after the reviewed head would need a new round (rule 5). It goes to `docs/tasks/test-2320/followups.md`.
+
+1.  [P3] `range/README.md` lines 42 and 53 do not say that a changed machines file must keep the names and ports of `range/scope.toml`, and the refusals leave out a zero `SEAWALL_RANGE_LIFETIME` and an `ssh_port` above 65535: PROPOSE FIX, deferred to followups.md.
+
+Final verdict: LGTM

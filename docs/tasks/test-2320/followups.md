@@ -12,3 +12,7 @@ Items 1 to 4 were fixed by the code-review fixes (`## Code-review fixes` in the 
 From the code review (reviewed head `085a3cc9b3cd89d11da94719cb9a12f376962add`):
 
 5.  [nit] `range/up.sh` lines 296-329 check the deadline only after a full pass of the wait loop, and each ssh can take up to 30 seconds, so `up.sh` can wait minutes past `SEAWALL_RANGE_TIMEOUT`. Check the deadline before each ssh, and cap the ssh timeout at the time left.
+
+From diff review round 2 (fix-diff, reviewed head `e44fb2d42398a6397d04852b8b71b4bff406434b`):
+
+6.  [P3] `range/README.md` lines 42 and 53: the refusals of `up.sh` and the `SEAWALL_RANGE_MACHINES` row do not say that a changed machines file must keep the names and ports of `range/scope.toml` (since fix 4, `up.sh` dies on any other copy). The refusals also leave out a zero `SEAWALL_RANGE_LIFETIME` and an `ssh_port` above 65535. Add the scope match to the row and the refusals.

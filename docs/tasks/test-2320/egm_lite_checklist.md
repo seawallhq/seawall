@@ -137,10 +137,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes, the eight findings marked to fix in code-review.md (list in "## Code-review fixes").
-*   Last reviewed head: b55643a37a46c0eb093bf402412798b0548de335. The fixes change range/up.sh, range/down.sh and range/README.md after it.
-*   Next step: fix-diff review round 2 (rule 16) on git diff b55643a37a46c0eb093bf402412798b0548de335.
-*   Files to read: docs/tasks/test-2320/code-review.md, "## Code-review fixes" in this checklist, docs/tasks/test-2320/followups.md.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM. One P3 went to followups.md.
+*   Last reviewed head: e44fb2d42398a6397d04852b8b71b4bff406434b. Only records changed after it.
+*   Next step: code-review tail (add "Blocking issues: none" to code-review.md), then verify.
+*   Files to read: docs/tasks/test-2320/diff-review.md, docs/tasks/test-2320/code-review.md.
 
 ---
 
