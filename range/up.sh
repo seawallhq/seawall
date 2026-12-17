@@ -46,6 +46,11 @@ esac
 case "$lifetime" in
   '' | *[!0-9smhd]* | [!0-9]* | *[smhd]?*) die "SEAWALL_RANGE_LIFETIME must be a duration such as 900 or 4h: $lifetime" ;;
 esac
+# timeout(1) reads a duration of zero as no limit at all.
+case "${lifetime%[smhd]}" in
+  *[!0]*) ;;
+  *) die "SEAWALL_RANGE_LIFETIME must be more than zero: $lifetime" ;;
+esac
 
 [ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable and writable for $(id -un)"
 if [ -x /usr/libexec/qemu-kvm ]; then
@@ -112,6 +117,7 @@ for m in $machines; do
   case " $names " in *" $name "*) die "$machines_file: machine $name appears twice" ;; esac
   port=$(get "$m" ssh_port)
   check "$port" '[1-9][0-9]{3,4}' "ssh_port of $name"
+  [ "$port" -le 65535 ] || die "$machines_file: ssh_port of $name is above 65535: $port"
   case " $ports " in *" $port "*) die "$machines_file: port $port appears twice" ;; esac
   check "$(get "$m" planted)" 'true|false' "planted of $name"
   image=$(get "$m" image)
@@ -128,6 +134,16 @@ for image in $images; do
   check "$(get "image.$image" fixed_version)" '[A-Za-z0-9.+:~-]+' "fixed_version of image.$image"
   check "$(get "image.$image" apt_snapshot)" '[0-9]{8}T[0-9]{6}Z' "apt_snapshot of image.$image"
 done
+
+# The scope file must list the same targets, by name and port, as the machines file, because
+# step 6 fills in its host keys from the machines of this run.
+want_targets=$(for m in $machines; do printf '%s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)"; done | sort)
+got_targets=$(awk '
+  /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name) }
+  /^port = [0-9]+$/ { print name, $3 }
+' "$here/scope.toml" | sort)
+[ "$want_targets" = "$got_targets" ] ||
+  die "$here/scope.toml does not list the same names and ports as $machines_file"
 
 for port in $ports; do
   if [ -n "$(ss -Hltn "sport = :$port")" ]; then
@@ -190,7 +206,7 @@ umask 077
 
 ssh-keygen -q -t ed25519 -N '' -C seawall-read -f "$run/read_key"
 ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
-password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | dd bs=24 count=1 2>/dev/null)
+password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
 check "$password" '[A-Za-z0-9]{24}' "the generated password"
 printf '%s\n' "$password" >"$run/guest_password"
 want_sum=$(sha256sum "$helper" | cut -d' ' -f1)
@@ -278,6 +294,9 @@ for m in $machines; do
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" \
     -device virtio-net-pci,netdev=net0 \
     </dev/null >"$run/$name.qemu.log" 2>&1 &
+  # The launcher (timeout, which runs qemu-kvm) gets a pid file of its own, so that down.sh can
+  # stop a machine that has not written its qemu pid file yet.
+  echo "$!" >"$run/$name.launcher.pid"
 
   i=0
   until [ -s "$run/$name.pid" ]; do

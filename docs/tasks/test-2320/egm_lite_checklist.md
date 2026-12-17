@@ -118,14 +118,29 @@ Round 2 of the spec review was the last round (rule 14). Its three P1 findings a
 *   `ssh` reload on Ubuntu 24.04 with `ssh.service` not running: `systemctl try-reload-or-restart ssh`, and the provision script runs with `set -eu`.
 *   Console logs deleted on failure: `down.sh` keeps the `*.console` and `*.qemu.log` files in `<dir>/logs/`, `up.sh` prints that path when it fails, and the README names it.
 
+## Code-review fixes
+
+From the triage in `code-review.md`, findings 1, 2, 3, 4, 6, 7, 8 and 9. Finding 5 is item 5 of `followups.md`.
+
+1.  `range/down.sh` no longer removes a pid file after `TERM`. When a machine still runs after `KILL`, `<dir>/run/` stays with its pid files, so a second `down.sh` tries again. Fixes item 1 of `followups.md`.
+2.  `range/up.sh` writes `<name>.launcher.pid` with the pid of the `timeout(1)` process right after the start, and `range/down.sh` stops that launcher too. `timeout` passes `TERM` on to `qemu-kvm`, so a machine with no qemu pid file yet stops. Fixes item 2 of `followups.md`.
+3.  `range/down.sh` stops a process only when its command line also has the argument `seawall-range-<name>` of the pid file's machine, so a reused pid of another process of the user is left alone.
+4.  `range/up.sh` checks before any start that `range/scope.toml` lists the same names and ports as the machines file, and dies otherwise.
+5.  `range/up.sh` refuses a `SEAWALL_RANGE_LIFETIME` of zero (`0`, `0h`, `00s`), which `timeout(1)` reads as no limit.
+6.  `range/up.sh` refuses an `ssh_port` above 65535. Fixes item 4 of `followups.md`.
+7.  `range/up.sh` takes the password with `head -c 24` instead of `dd bs=24 count=1`, which a short read can cut.
+8.  `range/README.md` gives the measured 47 to 78 seconds for `up.sh`. Fixes item 3 of `followups.md`.
+
+Checks on the range host on 2026-12-17: `down.sh` on a test run folder stopped a `timeout` launcher of its machine, and left alone a `sleep` behind a qemu pid file and a launcher whose command line named another machine. `TERM` to a `setsid timeout` launcher stopped its child. `up.sh` died before any start for a machines copy with a renamed machine, with a changed port, and with port 70000, and the unchanged files passed the scope check (the run stopped at a taken port 2201). On the Mac, a lifetime of `0`, `0h` and `00s` died. No machine was started for these checks.
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1. The round passed (LGTM) with two P2 and two P3 findings, all deferred to followups.md.
-*   Reviewed head: b55643a37a46c0eb093bf402412798b0548de335. No change outside the records folder since then.
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2320/diff-review.md, docs/tasks/test-2320/followups.md.
+*   Step done: code-review fixes, the eight findings marked to fix in code-review.md (list in "## Code-review fixes").
+*   Last reviewed head: b55643a37a46c0eb093bf402412798b0548de335. The fixes change range/up.sh, range/down.sh and range/README.md after it.
+*   Next step: fix-diff review round 2 (rule 16) on git diff b55643a37a46c0eb093bf402412798b0548de335.
+*   Files to read: docs/tasks/test-2320/code-review.md, "## Code-review fixes" in this checklist, docs/tasks/test-2320/followups.md.
 
 ---
 

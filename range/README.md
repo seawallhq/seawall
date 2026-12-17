@@ -52,7 +52,7 @@ The variables:
 | `SEAWALL_RANGE_LIFETIME` | `4h` | A fallback limit, in the form of `timeout(1)`: each machine stops after it, even without `down.sh`. |
 | `SEAWALL_RANGE_MACHINES` | `range/machines.toml` | The machines file, for a test with a changed copy. |
 
-A run on the owner's range host took about 80 seconds for `up.sh` with the images already downloaded, and less than a second for `down.sh`.
+A run on the owner's range host took 47 to 78 seconds for `up.sh` with the images already downloaded, and less than a second for `down.sh`.
 
 ### What a run leaves in the range folder
 

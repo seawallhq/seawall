@@ -2,14 +2,18 @@
 # range/down.sh: stops the range machines that range/up.sh started and deletes the run's
 # files. The images and the logs of the last run stay. range/README.md describes the range.
 #
-# For each pid file in <dir>/run/, it stops the process when it is a qemu-kvm (or
-# qemu-system-x86_64) of this user: TERM, then KILL after 20 seconds. A pid file whose process
-# is gone, or is another program, is only removed. Then <dir>/logs/ gets the console and QEMU
-# logs of the run, and <dir>/run/ is deleted.
+# <dir>/run/ holds two pid files for each machine: <name>.pid, which qemu-kvm writes, and
+# <name>.launcher.pid, which up.sh writes for the timeout(1) process that runs qemu-kvm. For
+# each pid file, it stops the process when it is this user's process of that machine: a
+# qemu-kvm (or qemu-system-x86_64), or for a launcher a timeout or setsid, whose command line
+# has the argument seawall-range-<name>. It sends TERM, then KILL after 20 seconds. A pid
+# file whose process is gone, or is another process, is left alone. Then <dir>/logs/ gets the
+# console and QEMU logs of the run, and <dir>/run/ is deleted with the pid files.
 #
 # SEAWALL_RANGE_DIR is the folder of up.sh (default /srv/seawall-range). Exit 0 when nothing
 # of the range runs any more, also when there was nothing to stop. Exit 1 when a machine still
-# runs after KILL; <dir>/run/ then stays, so that a second down.sh can try again.
+# runs after KILL; <dir>/run/ then stays with its pid files, so that a second down.sh can try
+# again.
 set -eu
 
 dir=${SEAWALL_RANGE_DIR:-/srv/seawall-range}
@@ -27,31 +31,41 @@ fi
 
 me=$(id -u)
 
-# is_range_qemu <pid>: true when the process runs qemu-kvm or qemu-system-x86_64 as this user.
-is_range_qemu() {
+# is_range_process <pid> <name> <kind>: true when the process runs as this user, its program
+# fits <kind> (qemu: qemu-kvm or qemu-system-x86_64, launcher: timeout or setsid), and its
+# command line has the argument seawall-range-<name>, the -name of the machine. A reused pid
+# of another process fails the test.
+is_range_process() {
   [ -r "/proc/$1/cmdline" ] || return 1
   [ "$(stat -c %u "/proc/$1")" = "$me" ] || return 1
-  prog=$(tr '\0' '\n' <"/proc/$1/cmdline" | head -n 1)
-  case "${prog##*/}" in
-    qemu-kvm | qemu-system-x86_64) return 0 ;;
+  args=$(tr '\0' '\n' <"/proc/$1/cmdline") || return 1
+  prog=$(printf '%s\n' "$args" | head -n 1)
+  case "$3:${prog##*/}" in
+    qemu:qemu-kvm | qemu:qemu-system-x86_64 | launcher:timeout | launcher:setsid) ;;
     *) return 1 ;;
   esac
+  printf '%s\n' "$args" | grep -qxF "seawall-range-$2"
 }
 
 stopping=""
 for pidfile in "$run"/*.pid; do
   [ -f "$pidfile" ] || continue
+  base=${pidfile##*/}
+  base=${base%.pid}
+  case "$base" in
+    *.launcher) name=${base%.launcher}; kind=launcher ;;
+    *) name=$base; kind=qemu ;;
+  esac
   pid=$(cat "$pidfile" 2>/dev/null || true)
   case "$pid" in
     '' | *[!0-9]*) ;;
     *)
-      if is_range_qemu "$pid"; then
+      if is_range_process "$pid" "$name" "$kind"; then
         kill -TERM "$pid" 2>/dev/null || true
         stopping="$stopping $pid"
       fi
       ;;
   esac
-  rm -f "$pidfile"
 done
 
 # wait_gone <seconds>: wait until every pid of $stopping is gone, at most <seconds>.
