@@ -27,7 +27,7 @@ Create the Rust workspace that later tasks add crates to. `scripts/check.sh` run
 - [ ] `rust-toolchain.toml` (create): `channel = "1.100.1"`, `profile = "minimal"`, `components = ["rustfmt", "clippy"]`. An exact version, so that every machine builds with the same compiler (rule 20).
 - [ ] `deny.toml` (create): `[licenses]` allows `Apache-2.0` and `MIT` only, with `unused-allowed-license = "allow"` so that an allowed license with no crate yet is not reported. `[bans]` denies multiple versions. `[sources]` denies unknown registries and unknown git sources. `[advisories]` keeps the defaults. Later tasks that add crates add the licenses they need.
 - [ ] `LICENSE` (create): the Apache License 2.0 text, unchanged from apache.org.
-- [ ] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. The text "once that file exists" goes.
+- [ ] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`. The text "once that file exists" goes.
 - [ ] Run `scripts/check.sh` on a clean tree. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
@@ -48,10 +48,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist. Spec review required: five production files (`Cargo.toml`, `crates/evidence/Cargo.toml`, `crates/evidence/src/lib.rs`, `rust-toolchain.toml`, `deny.toml`).
-*   Head: the commit that adds this checklist.
-*   Next step: spec review of this checklist.
-*   Files to read: this checklist only.
+*   Step done: triage of spec review round 1. Final verdict: LGTM. The P3 fix (toolchain update sentence) is in the AGENTS.md change target.
+*   Head: the commit that adds `spec-review.md`.
+*   Next step: exec, implement the change targets.
+*   Files to read: this checklist, `spec-review.md` round 1 triage.
 
 ---
 
