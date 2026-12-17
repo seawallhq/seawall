@@ -52,3 +52,5 @@ The diff was read in full from `gh pr diff 11`, at head `2bfa171cc98e4278d46ae36
 *   [3] [nit] crates/gateway/src/scope.rs:32, the comment says the client negotiates only `ssh-ed25519`: FOLLOW-UP. `read::call` builds `client::Config { inactivity_timeout, ..Default::default() }` (crates/gateway/src/read.rs:246), so the host-key list is russh's default, which starts with Ed25519 but is not limited to it. A target with no Ed25519 host key still ends as a `host_key_mismatch` refusal, so no wrong target is accepted. Written to `followups.md`.
 *   [4] [nit] crates/gateway/src/main.rs:547, a full `scope_check` has no total time bound: FOLLOW-UP. The checklist's "Pre-review exclusions" leave out a limit on the number of targets and parallel checks. Written to `followups.md`.
 *   [5] [nit] crates/gateway/src/read.rs:300, a channel that never closes waits for the 30-second timeout: FOLLOW-UP. `followups.md` already holds this item from diff review round 2 ([P3]).
+
+Blocking issues: none
