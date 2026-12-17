@@ -31,11 +31,11 @@ Run a full writing audit of every user-facing document with three skills, in thi
 
     Keep every fact, command, path, version, link, heading anchor that a link points to, code block and table value as it is. Record the result in the section "Writing audit" below: for each document and each skill, the findings and what changed, or "no finding".
 - [ ] [AGENTS.md](../../../AGENTS.md) rule 18 (modify): a change that adds or edits a user-facing document runs the three audits on the changed document before the diff review, in the order above, and records them in the checklist under the heading `## Writing audit`, per document and skill, with the findings and what changed or "no finding". A later edit of an audited document updates its entry. A user-facing document is every Markdown file outside `docs/designs/`, `docs/tasks/`, `.claude/` and `AGENTS.md`. The rule names the six current ones as examples. The audit changes wording only. Rule 3 (modify) gets one sentence: when rule 18 asks for a writing audit, the checklist also holds its record under `## Writing audit`.
-- [ ] [diff-review-prompt.md](../../../.claude/skills/task/references/diff-review-prompt.md) (modify): the rubric asks the reviewer to check, when the change adds or edits a user-facing document (the rule 18 definition), that the checklist holds the audit record for each changed document and each of the three skills, and that the audit changed no fact, command, path, version or link. A missing record is a `[P1]`.
+- [ ] [diff-review-prompt.md](../../../.claude/skills/task/references/diff-review-prompt.md) (modify): the rubric asks the reviewer to check, when the change adds or edits a user-facing document (the rule 18 definition), that the checklist holds the audit record for each changed document and each of the three skills, and that the audit's own edits change no fact, command, path, version or link. Fact changes that the checklist plans are reviewed as usual. A missing record is a `[P1]`.
 - [ ] [spec-review-prompt.md](../../../.claude/skills/task/references/spec-review-prompt.md) (modify): one rubric clause: a checklist that adds or edits a user-facing document (the rule 18 definition) plans the three audits and a `## Writing audit` section.
-- [ ] [task-runner.js](../../../.claude/workflows/task-runner.js) (modify): one new string in the `BUILDER` array, so every builder step gets it: a step that adds or edits a user-facing document runs the three audits on it and records them under `## Writing audit` in the checklist, and a later edit of an audited document updates its entry (AGENTS.md rule 18). No control flow changes.
+- [ ] [task-runner.js](../../../.claude/workflows/task-runner.js) (modify): one new string in the `BUILDER` array, so every builder step gets it: a step that adds or edits a user-facing document runs the three audits on it and records them under `## Writing audit` in the checklist, and a later edit of an audited document updates its entry (AGENTS.md rule 18). The builder starts each skill by name. When it cannot start one and has no path to its SKILL.md, it returns outcome "escalate" with a reason such as `writing skill unavailable: <name>`, so the coordinator runs the audit in the manual flow. No control flow changes.
 - [ ] [stub.mjs](../../../scripts/tests/task-runner/stub.mjs) (modify): the brief flow also checks that the build prompt, which holds `BUILDER`, holds the audit sentence.
-- [ ] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) section 5 (modify, rule 18): the bullet list of builder duties says that a builder step that adds or edits a user-facing document runs the three audits and records them (AGENTS.md rule 18).
+- [ ] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) section 5 (modify, rule 18): the bullet list of builder duties says that a builder step that adds or edits a user-facing document runs the three audits and records them (AGENTS.md rule 18). A builder that cannot start a skill by name and has no path to its SKILL.md escalates, and the coordinator runs the audit in the manual flow.
 - [ ] Targeted checks: `scripts/check_docs.py`, `scripts/tests/task-runner/test_task_runner.sh`, and the fact check below.
 - [ ] Fact check of the audit: `rtk bypass git diff 76765aeb67b7a5fd34c4007255356f5e414c85d2 -- <the six documents>` to a file, and a comparison of the sets of code spans, fenced code blocks, link targets, numbers, paths and headings before and after. A changed heading counts as a fact change unless no link in the repository points to its anchor and the record says so. Record the result under "Writing audit". Each difference must be a wording change inside prose, or is undone.
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>`, with no `-dirty` and no `tool-skips=`.
@@ -51,7 +51,7 @@ Run a full writing audit of every user-facing document with three skills, in thi
 
 ## Blind-spot risks
 
-*   None open. The three skills are files on the builder's machine. A builder that cannot start a skill reads its SKILL.md and follows it, as the Macro task says.
+*   None open. The three skills are files on the builder's machine. A builder that cannot start a skill reads its SKILL.md and follows it, as the Macro task says. An unattended builder with no path to the SKILL.md escalates instead (spec review round 2).
 
 ## Pre-review exclusions
 
@@ -65,7 +65,7 @@ Rule 3 asks for the spec review: the change edits [task-runner.js](../../../.cla
 
 ## Writing audit
 
-The build step fills this section: for each document, one entry per skill, with the findings and what changed, or "no finding". Then the result of the fact check.
+The build step fills this section: for each document, one entry per skill, with the findings and what changed, or "no finding". Then the result of the fact check. An entry quotes a removed phrase only in a code span, or describes it without a quote, because `scripts/check_docs.py` checks the wording of this checklist. Run `scripts/check_docs.py` after the section is filled.
 
 ---
 
@@ -78,7 +78,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (1 P1, 2 P2, 1 P3, all fixed in this checklist).
-*   Head: the commit "docs: triage of spec review round 1 of TEST-2330" on task/test-2330.
-*   Next: spec review round 2.
+*   Step done: triage of spec review round 2 (LGTM; 2 P2, 1 P3, all fixed in this checklist).
+*   Head: the commit "docs: triage of spec review round 2 of TEST-2330" on task/test-2330.
+*   Next: build (change targets of this checklist).
 *   Read: this checklist.

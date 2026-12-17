@@ -20,3 +20,23 @@
 All four fixes are in the checklist. No follow-up is left for followups.md.
 
 Final verdict: findings 1 P1, 2 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Change target task-runner.js (BUILDER sentence) and SKILL.md section 5: the standing rule tells every later builder step to run better-writing, no-ai-slop and humanizer, but the runner passes no way to reach them. The egm-lite skill gets an explicit path through the `egm_lite` argument, while the three writing skills get none, and the tracked files may not hold their local paths. An unattended builder that cannot start a skill by name (humanizer is a plugin skill) then has no SKILL.md to read, and could skip the audit or write a record without running it. Fix: make the BUILDER sentence say that the builder starts each skill by name and, when it cannot, returns outcome "escalate" with a reason such as "writing skill unavailable: <name>", so the coordinator can run the audit in the manual flow. Say the same in the SKILL.md section 5 bullet.
+
+[P2] Change target diff-review-prompt.md: "check that the audit changed no fact, command, path, version or link" fits this task, where the whole change is wording, but not a later task that changes behavior and updates README.md on purpose. There the reviewer cannot tell an audit edit from an intended fact change. Fix: word the clause as "the audit's own edits change no fact, command, path, version or link. Fact changes that the checklist plans are reviewed as usual."
+
+[P3] Section "## Writing audit": `scripts/check_docs.py` applies its wording rules to `egm_lite_checklist.md`, which is not a review record. An audit entry that quotes the tell it removed (a dash, "leverage", "robust", a semicolon, a modal) fails the check. Fix: quote each removed phrase in a code span, or describe it without quoting, and run `scripts/check_docs.py` after the section is filled.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, trivial. Fix: the task-runner.js target now says that the builder starts each skill by name and, when it cannot start one and has no path to its SKILL.md, returns outcome "escalate" with a reason such as `writing skill unavailable: <name>`. The SKILL.md section 5 target and the blind-spot risk say the same.
+*   [2] [P2] PROPOSE FIX, trivial. Fix: the diff-review-prompt.md target now says that the audit's own edits change no fact, command, path, version or link, and that fact changes the checklist plans are reviewed as usual.
+*   [3] [P3] PROPOSE FIX, trivial. Fix: the "Writing audit" section now says that an entry quotes a removed phrase only in a code span, or describes it without a quote, and that `scripts/check_docs.py` runs after the section is filled.
+
+All three fixes are in the checklist. No follow-up is left for followups.md.
+
+Final verdict: LGTM
