@@ -43,3 +43,37 @@ Fix-diff round (rule 16) of `git diff d1bf8906874fbf156ec199374dd737906038cef9` 
 *   [P3] Checklist, first item of "Blind-spot risks", the open billing question: PROPOSE FIX, fixed in this round in the checklist (records folder): the two sentences are replaced by one in the past tense that cites run 50058382769.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: d777c77b2fabcdaa38fab28fadc840a2a0702b39
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 9 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: 0aa5c3d676f45a8c0ce1ecee5dfbaf929d5736e6
+*   Old head: 42cd03d51bda47542e282c3eae98a58384fe4e7e
+*   New base: 57453ffde55a14b40d209bc40a1757cf644b3992
+*   New head: d777c77b2fabcdaa38fab28fadc840a2a0702b39
+*   Last reviewed head: 89417865695c2cb159a9e8c22d2071048bcd25c4
+*   Range-diff file: rebase-clean-test-2328-round-3.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  ba23785 =  1:  c0713a5 docs: checklist of TEST-2328
+     2:  81de7fa =  2:  77c40c7 docs: triage of spec review round 1 of TEST-2328
+     3:  d2cb69d =  3:  e38addb docs: triage of spec review round 2 of TEST-2328
+     4:  d1bf890 =  4:  81e1ab9 feat: move CI to a GitHub-hosted runner and prepare TEST-2328 to go public
+     5:  15710c1 =  5:  4690cce docs: triage of diff review round 1 of TEST-2328
+     6:  5bdb133 =  6:  1a846ef docs: code review of TEST-2328
+     7:  8941786 =  7:  4e035d2 fix: code-review fixes of TEST-2328
+     8:  239d663 =  8:  85eccf4 docs: triage of diff review round 2 (fix-diff) of TEST-2328
+     9:  42cd03d =  9:  d777c77 docs: code-review tail of TEST-2328
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM

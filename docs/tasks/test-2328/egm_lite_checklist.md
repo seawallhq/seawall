@@ -154,14 +154,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, `Blocking issues: none` added to `code-review.md`.
-*   Head: the commit "docs: code-review tail of TEST-2328". Last reviewed head: 89417865695c2cb159a9e8c22d2071048bcd25c4.
-*   Next step: verify.
-*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
+*   Step done: clean rebase onto 57453ff, checked and recorded by scripts/rebase-clean.sh as round 3 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2328 onto 57453ff" on task/test-2328, after the reviewed head d777c77b2fabcdaa38fab28fadc840a2a0702b39.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 3 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
