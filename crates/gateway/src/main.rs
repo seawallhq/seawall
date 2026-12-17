@@ -7,16 +7,16 @@
 //! This is the M0 skeleton: no operation is built yet, so the gateway refuses every request with
 //! a reason, records the refusal and answers with the fingerprint of the new record line.
 
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use evidence::{Event, Kind, Writer};
 use nix::errno::Errno;
@@ -28,13 +28,18 @@ use serde_json::{Value, json};
 const MAX_LINE: usize = 64 * 1024;
 /// The size at which the record starts a new file.
 const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;
-/// How long a connection may stay silent before the gateway closes it.
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a request line may take to arrive whole, counted from the connect or from the
+/// previous response. A peer that sends a line one byte at a time cannot keep its connection
+/// longer than this.
+const LINE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a response may wait for a peer that does not read before the gateway closes it.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most connections served at once. The gateway closes a connection over the limit at once,
-/// so a local user cannot use up its threads or file descriptors.
+/// so local users cannot use up its threads or file descriptors.
 const MAX_CONNECTIONS: usize = 64;
+/// The most connections served at once for one user, so one user cannot take the slots of
+/// another.
+const MAX_CONNECTIONS_PER_USER: usize = 4;
 /// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
@@ -325,10 +330,32 @@ fn now() -> String {
     rfc3339(secs)
 }
 
+/// Reads a connection until a deadline, which the gateway sets again for each request line.
+struct LineReader<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl Read for LineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "the request line did not arrive in time",
+            ));
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
 /// The state that all connections share.
 struct Gateway {
     config: Config,
-    writer: Mutex<Writer>,
+    /// The record writer. `None` after a failed append or a poisoned lock: the next request
+    /// opens the record again, which removes a torn tail and reads the chain state from disk.
+    record: Mutex<Option<Writer>>,
 }
 
 impl Gateway {
@@ -353,14 +380,16 @@ impl Gateway {
             outputs: json!({ "reason": decision.reason }),
             state: None,
         };
-        // A lock that a panic poisoned may guard a writer in an unknown state, so it is not used.
-        let written = match self.writer.lock() {
-            Ok(mut writer) => {
-                // The time is read with the lock held, so it never goes back as `seq` goes up.
-                event.time = now();
-                writer.append(&event).map_err(|e| e.to_string())
-            }
-            Err(_) => Err("the record writer lock is poisoned".into()),
+        let written = {
+            let mut record = self.record.lock().unwrap_or_else(|poisoned| {
+                // A panic with the lock held may have left the writer in an unknown state, so
+                // the writer is dropped and the record is opened again.
+                self.record.clear_poison();
+                let mut record = poisoned.into_inner();
+                *record = None;
+                record
+            });
+            self.append(&mut record, &mut event)
         };
         match written {
             Ok(fingerprint) => {
@@ -373,30 +402,52 @@ impl Gateway {
         }
     }
 
-    /// Serves one connection until its end, a read error, the read timeout or a line that is too
-    /// long.
-    fn serve(&self, stream: UnixStream) {
-        let uid = match peer_uid(&stream) {
-            Ok(uid) => uid,
-            Err(e) => {
-                eprintln!("seawall-gatewayd: reading the caller's user from the socket: {e}");
-                return;
+    /// Appends the event with the writer lock held. It opens the record again when there is no
+    /// writer, and drops the writer after a failed append, so a writer that could not roll back
+    /// never blocks later requests. It does not create a record folder that has gone, so a
+    /// removed record never restarts its chain unseen.
+    fn append(&self, record: &mut Option<Writer>, event: &mut Event) -> Result<String, String> {
+        let writer = match record.take() {
+            Some(writer) => writer,
+            None => {
+                if !self.config.record.is_dir() {
+                    return Err("the record folder is missing".into());
+                }
+                Writer::open(&self.config.record, RECORD_FILE_BYTES)
+                    .map_err(|e| format!("opening the record again: {e}"))?
             }
         };
-        if let Err(e) = stream.set_read_timeout(Some(READ_TIMEOUT)) {
-            eprintln!("seawall-gatewayd: setting the read timeout: {e}");
-            return;
+        let writer = record.insert(writer);
+        // The time is read with the lock held, so it never goes back as `seq` goes up.
+        event.time = now();
+        match writer.append(event) {
+            Ok(fingerprint) => Ok(fingerprint),
+            Err(e) => {
+                *record = None;
+                Err(e.to_string())
+            }
         }
+    }
+
+    /// Serves one connection of the user `uid` until its end, a read error, a request line that
+    /// does not arrive whole in time, a response that the peer does not take in time or a line
+    /// that is too long.
+    fn serve(&self, stream: UnixStream, uid: u32) {
         if let Err(e) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
             eprintln!("seawall-gatewayd: setting the write timeout: {e}");
             return;
         }
         let caller = identify(uid, &self.config);
         let mut out = &stream;
-        let mut reader = BufReader::new(&stream);
-        // The loop ends at the end of the stream, at a read error such as the timeout, and when
-        // the peer stops reading until the write timeout.
-        while let Ok(Some(line)) = read_line(&mut reader) {
+        let mut reader = BufReader::new(LineReader {
+            stream: &stream,
+            deadline: Instant::now() + LINE_TIMEOUT,
+        });
+        loop {
+            reader.get_mut().deadline = Instant::now() + LINE_TIMEOUT;
+            let Ok(Some(line)) = read_line(&mut reader) else {
+                break;
+            };
             let too_long = matches!(line, Line::TooLong(_));
             let response = self.answer(&caller, decide(&line, caller.role));
             let mut text = response.to_string();
@@ -408,12 +459,51 @@ impl Gateway {
     }
 }
 
-/// One counted connection. Dropping it, also in a panic, takes it off the count.
-struct Slot(Arc<AtomicUsize>);
+/// The connections open now, in total and for each user.
+#[derive(Default)]
+struct Counts {
+    total: usize,
+    by_uid: HashMap<u32, usize>,
+}
+
+/// The connection slots that all connections share.
+#[derive(Clone, Default)]
+struct Slots(Arc<Mutex<Counts>>);
+
+impl Slots {
+    /// Takes a slot for a connection of the user `uid`, or returns `None` when the total or
+    /// the user is at the limit.
+    fn take(&self, uid: u32) -> Option<Slot> {
+        let mut counts = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mine = counts.by_uid.get(&uid).copied().unwrap_or(0);
+        if counts.total >= MAX_CONNECTIONS || mine >= MAX_CONNECTIONS_PER_USER {
+            return None;
+        }
+        counts.total += 1;
+        *counts.by_uid.entry(uid).or_default() += 1;
+        Some(Slot {
+            slots: self.clone(),
+            uid,
+        })
+    }
+}
+
+/// One counted connection. Dropping it, also in a panic, gives the slot back.
+struct Slot {
+    slots: Slots,
+    uid: u32,
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        let mut counts = self.slots.0.lock().unwrap_or_else(PoisonError::into_inner);
+        counts.total -= 1;
+        if let Some(n) = counts.by_uid.get_mut(&self.uid) {
+            *n -= 1;
+            if *n == 0 {
+                counts.by_uid.remove(&self.uid);
+            }
+        }
     }
 }
 
@@ -519,9 +609,9 @@ fn main() {
     let listener = bind(&config.socket);
     let gateway = Arc::new(Gateway {
         config,
-        writer: Mutex::new(writer),
+        record: Mutex::new(Some(writer)),
     });
-    let open = Arc::new(AtomicUsize::new(0));
+    let slots = Slots::default();
     for stream in listener.incoming() {
         let stream = match stream {
             Ok(stream) => stream,
@@ -531,17 +621,23 @@ fn main() {
                 continue;
             }
         };
-        // Only this thread adds to the count, so the check and the add do not race.
-        if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+        // The user comes before the limits, so one user's connections never take the slots of
+        // another user.
+        let uid = match peer_uid(&stream) {
+            Ok(uid) => uid,
+            Err(e) => {
+                eprintln!("seawall-gatewayd: reading the caller's user from the socket: {e}");
+                continue;
+            }
+        };
+        let Some(slot) = slots.take(uid) else {
             drop(stream);
             continue;
-        }
-        open.fetch_add(1, Ordering::SeqCst);
+        };
         let gateway = Arc::clone(&gateway);
-        let slot = Slot(Arc::clone(&open));
         let spawned = thread::Builder::new().spawn(move || {
             let _slot = slot;
-            gateway.serve(stream);
+            gateway.serve(stream, uid);
         });
         // On an error the closure is dropped, with the stream and the slot, so the connection
         // closes and the count goes down.
@@ -653,5 +749,154 @@ mod tests {
         assert!(parse_args(args("--socket s --record r --installation i --x y")).is_err());
         assert!(parse_args(args("--socket s --record r --installation")).is_err());
         assert!(parse_args(args("--socket s --socket t --record r --installation i")).is_err());
+    }
+    #[test]
+    fn slots_cap_each_user_and_the_total() {
+        let slots = Slots::default();
+        let mine: Vec<Slot> = (0..MAX_CONNECTIONS_PER_USER)
+            .map(|_| slots.take(1).unwrap())
+            .collect();
+        assert!(slots.take(1).is_none(), "a fifth slot for one user");
+        // One user at its limit does not stop another user.
+        let other = slots.take(2).unwrap();
+        drop(mine);
+        assert!(slots.take(1).is_some(), "a freed slot is not given back");
+        drop(other);
+        assert_eq!(slots.0.lock().unwrap().total, 0);
+        assert!(slots.0.lock().unwrap().by_uid.is_empty());
+
+        let all: Vec<Slot> = (0..MAX_CONNECTIONS)
+            .map(|i| slots.take(u32::try_from(i).unwrap()).unwrap())
+            .collect();
+        assert!(slots.take(1_000).is_none(), "a slot over the total");
+        drop(all);
+        assert!(slots.take(1_000).is_some());
+    }
+
+    #[test]
+    fn a_slow_line_ends_at_its_deadline() {
+        let (client, server) = UnixStream::pair().unwrap();
+        // One byte every 50 ms never completes a line, so each read alone would not time out.
+        let sender = thread::spawn(move || {
+            let mut client = &client;
+            for _ in 0..60 {
+                if client.write_all(b"{").is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let start = Instant::now();
+        let mut reader = BufReader::new(LineReader {
+            stream: &server,
+            deadline: start + Duration::from_millis(300),
+        });
+        assert!(read_line(&mut reader).is_err());
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(300), "{took:?}");
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        drop(reader);
+        server.shutdown(std::net::Shutdown::Both).unwrap();
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn a_line_inside_its_deadline_is_read() {
+        let (client, server) = UnixStream::pair().unwrap();
+        (&client).write_all(b"{\"op\":\"status\"}\nnext").unwrap();
+        let mut reader = BufReader::new(LineReader {
+            stream: &server,
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        assert_eq!(
+            read_line(&mut reader).unwrap(),
+            Some(complete(r#"{"op":"status"}"#))
+        );
+    }
+
+    /// A gateway with a record in a new temporary folder, which the caller removes.
+    fn test_gateway(name: &str) -> (Gateway, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gwu-{}-{name}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let record = dir.join("record");
+        let writer = Writer::open(&record, RECORD_FILE_BYTES).unwrap();
+        let gateway = Gateway {
+            config: Config {
+                socket: dir.join("s.sock"),
+                record,
+                installation: "test-install".into(),
+                operators_group: "seawall-operators".into(),
+                approvers_group: "seawall-approvers".into(),
+            },
+            record: Mutex::new(Some(writer)),
+        };
+        (gateway, dir)
+    }
+
+    fn status(gateway: &Gateway) -> Value {
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        gateway.answer(
+            &caller,
+            decide(&complete(r#"{"op":"status"}"#), caller.role),
+        )
+    }
+
+    #[test]
+    fn a_poisoned_writer_lock_opens_the_record_again() {
+        let (gateway, dir) = test_gateway("poison");
+        assert!(status(&gateway)["fingerprint"].is_string());
+        thread::scope(|s| {
+            let poisoner = s.spawn(|| {
+                let _held = gateway.record.lock().unwrap();
+                panic!("poison the writer lock for the test");
+            });
+            assert!(poisoner.join().is_err());
+        });
+        assert!(gateway.record.is_poisoned());
+        let response = status(&gateway);
+        let fingerprint = response["fingerprint"].as_str().unwrap_or_else(|| {
+            panic!("no fingerprint in {response}");
+        });
+        assert!(!gateway.record.is_poisoned());
+        let lines = evidence::read_all(&gateway.config.record).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["seq"], 2);
+        assert_eq!(
+            evidence::verify_chain(&gateway.config.record).unwrap(),
+            fingerprint
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_append_drops_the_writer_and_the_next_request_opens_it_again() {
+        let (gateway, dir) = test_gateway("reopen");
+        let record = gateway.config.record.clone();
+        assert!(status(&gateway)["fingerprint"].is_string());
+        // The `failed` flag of `Writer` is out of reach here, so the test breaks the append
+        // with a record path that is not a folder: every failed append drops the writer.
+        let saved = dir.join("saved");
+        fs::rename(&record, &saved).unwrap();
+        fs::write(&record, b"not a folder").unwrap();
+        assert_eq!(status(&gateway)["error"], "record_failed");
+        assert!(gateway.record.lock().unwrap().is_none());
+        // While the record folder is missing, the gateway does not start a new record.
+        fs::remove_file(&record).unwrap();
+        assert_eq!(status(&gateway)["error"], "record_failed");
+        assert!(!record.exists());
+        fs::rename(&saved, &record).unwrap();
+        let response = status(&gateway);
+        let fingerprint = response["fingerprint"].as_str().unwrap_or_else(|| {
+            panic!("no fingerprint in {response}");
+        });
+        let lines = evidence::read_all(&record).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["seq"], 2);
+        assert_eq!(evidence::verify_chain(&record).unwrap(), fingerprint);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

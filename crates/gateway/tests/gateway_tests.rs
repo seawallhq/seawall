@@ -326,6 +326,51 @@ fn record_write_failure_answers_record_failed() {
     }
 }
 
+/// Connects and sends one `status` request. It returns `None` when the gateway closes the
+/// connection without an answer.
+fn try_status(socket: &Path) -> Option<(Client, Value)> {
+    let mut client = Client::new(socket);
+    let _ = client.stream.write_all(b"{\"op\":\"status\"}\n");
+    let mut line = String::new();
+    match client.reader.read_line(&mut line) {
+        Ok(n) if n > 0 => Some((client, serde_json::from_str(&line).unwrap())),
+        _ => None,
+    }
+}
+
+/// A connection that got an answer. A slot of an earlier connection can take a moment to come
+/// back, so it tries again until `TIMEOUT`.
+fn answered(socket: &Path) -> (Client, Value) {
+    let start = Instant::now();
+    loop {
+        if let Some(answer) = try_status(socket) {
+            return answer;
+        }
+        assert!(start.elapsed() < TIMEOUT, "no slot came back");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn one_user_has_at_most_four_connections() {
+    let gw = Gateway::start(NO_GROUP, &primary_group());
+    let mut open: Vec<Client> = (0..4)
+        .map(|_| {
+            let (client, response) = answered(&gw.socket);
+            refused(&response, "not_available");
+            client
+        })
+        .collect();
+    // The fifth connection of the same user is closed before it is read.
+    assert!(try_status(&gw.socket).is_none());
+    assert_eq!(gw.records().len(), 4);
+    // Closing one connection gives its slot back.
+    open.pop();
+    let (_client, response) = answered(&gw.socket);
+    refused(&response, "not_available");
+    assert_eq!(gw.records().len(), 5);
+}
+
 #[test]
 fn start_fails_when_the_socket_path_is_a_file() {
     let dir = TempDir::new();
