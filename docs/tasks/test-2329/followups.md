@@ -1,3 +1,6 @@
 # Follow-ups: TEST-2329
 
 *   [P2] From spec review round 1: `.claude/hooks/guard-bash.sh` denies `gh pr merge` and the `gh api` mutations `mergePullRequest` and `enablePullRequestAutoMerge`, but not `enqueuePullRequest`, which adds a pull request to GitHub's merge queue outside `scripts/merge.sh`. Add it to the guard's `gh api` pattern, to the denied list in AGENTS.md "Enforcement", and to the guard's shell test if one exists.
+*   [P2] From diff review round 1: `.claude/skills/task/SKILL.md` section 9 ("When the merge holds") still says to start the batch rebase of section 8, step 6 after every merge. Add "unless GitHub's merge queue is on (section 8)", as rule 8 in AGENTS.md says.
+*   [P2] From diff review round 1: AGENTS.md (Build and test) and the top comment of `.github/workflows/ci.yml` say that `scripts/merge.sh` does not wait for the `check` job. Add that it reads only the job's `merge_group` run on the merge commit, on the path of GitHub's merge queue (rule 8).
+*   [P3] From diff review round 1: the manual confirmation in `.claude/skills/task/SKILL.md` filters the check runs on `conclusion == "success"` only. Use the same `select` filter as `queue_check_run` in `scripts/merge.sh` (`app.slug`, `status`, `head_sha`).

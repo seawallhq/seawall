@@ -108,7 +108,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec of every change target but the empirical test, which runs after the push).
-*   Head: the commit "feat: merge through GitHub's merge queue (TEST-2329)" on task/test-2329; scripts/check.sh runs on it.
-*   Next: diff review round 1 of the diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2329/egm_lite_checklist.md ("Exec notes"), docs/tasks/test-2329/followups.md.
+*   Step done: triage of diff review round 1 (LGTM, three P2/P3 findings to followups.md).
+*   Reviewed head: 1d575fea47f498fa190baa1468fc6876d664a880; this records commit is on top of it.
+*   Next: code review.
+*   Read: docs/tasks/test-2329/diff-review.md, docs/tasks/test-2329/followups.md.
