@@ -292,6 +292,26 @@ fn line_too_long_closes_the_connection() {
 }
 
 #[test]
+fn a_peer_that_does_not_read_does_not_stop_others() {
+    let gw = Gateway::start(NO_GROUP, &primary_group());
+    let silent = gw.connect();
+    // Many requests and no reads fill the socket buffer, so the gateway blocks on its write.
+    let mut writer = silent.stream.try_clone().unwrap();
+    writer.set_write_timeout(Some(Duration::from_secs(2))).ok();
+    let sender = thread::spawn(move || {
+        let request = "{\"op\":\"status\"}\n".repeat(1000);
+        for _ in 0..50 {
+            if writer.write_all(request.as_bytes()).is_err() {
+                break;
+            }
+        }
+    });
+    sender.join().unwrap();
+    refused(&gw.connect().send(r#"{"op":"status"}"#), "not_available");
+    silent.stream.shutdown(std::net::Shutdown::Both).ok();
+}
+
+#[test]
 fn record_write_failure_answers_record_failed() {
     let gw = Gateway::start(NO_GROUP, &primary_group());
     let mut client = gw.connect();

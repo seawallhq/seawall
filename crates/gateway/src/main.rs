@@ -13,6 +13,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,6 +30,13 @@ const MAX_LINE: usize = 64 * 1024;
 const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// How long a connection may stay silent before the gateway closes it.
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a response may wait for a peer that does not read before the gateway closes it.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most connections served at once. The gateway closes a connection over the limit at once,
+/// so a local user cannot use up its threads or file descriptors.
+const MAX_CONNECTIONS: usize = 64;
+/// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --installation <id> \
                      [--operators-group <name>] [--approvers-group <name>]";
@@ -326,9 +334,9 @@ struct Gateway {
 impl Gateway {
     /// Writes the record line of one request and returns the response.
     fn answer(&self, caller: &Caller, decision: Decision) -> Value {
-        let event = Event {
+        let mut event = Event {
             installation: self.config.installation.clone(),
-            time: now(),
+            time: String::new(),
             corr: None,
             kind: Kind::Refusal,
             component: Some("gateway".into()),
@@ -347,7 +355,11 @@ impl Gateway {
         };
         // A lock that a panic poisoned may guard a writer in an unknown state, so it is not used.
         let written = match self.writer.lock() {
-            Ok(mut writer) => writer.append(&event).map_err(|e| e.to_string()),
+            Ok(mut writer) => {
+                // The time is read with the lock held, so it never goes back as `seq` goes up.
+                event.time = now();
+                writer.append(&event).map_err(|e| e.to_string())
+            }
             Err(_) => Err("the record writer lock is poisoned".into()),
         };
         match written {
@@ -375,11 +387,15 @@ impl Gateway {
             eprintln!("seawall-gatewayd: setting the read timeout: {e}");
             return;
         }
+        if let Err(e) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
+            eprintln!("seawall-gatewayd: setting the write timeout: {e}");
+            return;
+        }
         let caller = identify(uid, &self.config);
         let mut out = &stream;
         let mut reader = BufReader::new(&stream);
         // The loop ends at the end of the stream, at a read error such as the timeout, and when
-        // the peer stops reading.
+        // the peer stops reading until the write timeout.
         while let Ok(Some(line)) = read_line(&mut reader) {
             let too_long = matches!(line, Line::TooLong(_));
             let response = self.answer(&caller, decide(&line, caller.role));
@@ -392,6 +408,15 @@ impl Gateway {
     }
 }
 
+/// One counted connection. Dropping it, also in a panic, takes it off the count.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Prints the error and exits with code 1.
 fn fail(message: impl std::fmt::Display) -> ! {
     eprintln!("seawall-gatewayd: {message}");
@@ -401,7 +426,7 @@ fn fail(message: impl std::fmt::Display) -> ! {
 /// Takes the exclusive lock on the record folder, so only one gateway writes it. The lock lasts
 /// as long as the returned value.
 fn lock_record(record: &Path) -> Flock<File> {
-    if let Err(e) = fs::create_dir_all(record) {
+    if let Err(e) = create_dirs(record) {
         fail(format_args!("creating {}: {e}", record.display()));
     }
     let path = record.join("gateway.lock");
@@ -418,6 +443,29 @@ fn lock_record(record: &Path) -> Flock<File> {
         Err((_, Errno::EWOULDBLOCK)) => fail("record in use"),
         Err((_, e)) => fail(format_args!("locking {}: {e}", path.display())),
     }
+}
+
+/// Creates `dir` and its missing parents, and syncs the parent of each directory it creates, so
+/// every new directory entry is on disk before the record writer relies on it.
+fn create_dirs(dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.exists() {
+        missing.push(cur);
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => break,
+        }
+    }
+    fs::create_dir_all(dir)?;
+    for d in missing.iter().rev() {
+        let parent = match d.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        File::open(parent)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Binds the socket. A socket at the path that another process listens on stops the start, and
@@ -473,13 +521,32 @@ fn main() {
         config,
         writer: Mutex::new(writer),
     });
+    let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
-                let gateway = Arc::clone(&gateway);
-                thread::spawn(move || gateway.serve(stream));
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(e) => {
+                eprintln!("seawall-gatewayd: accepting a connection: {e}");
+                thread::sleep(ACCEPT_PAUSE);
+                continue;
             }
-            Err(e) => eprintln!("seawall-gatewayd: accepting a connection: {e}"),
+        };
+        // Only this thread adds to the count, so the check and the add do not race.
+        if open.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+            drop(stream);
+            continue;
+        }
+        open.fetch_add(1, Ordering::SeqCst);
+        let gateway = Arc::clone(&gateway);
+        let slot = Slot(Arc::clone(&open));
+        let spawned = thread::Builder::new().spawn(move || {
+            let _slot = slot;
+            gateway.serve(stream);
+        });
+        // On an error the closure is dropped, with the stream and the slot, so the connection
+        // closes and the count goes down.
+        if let Err(e) = spawned {
+            eprintln!("seawall-gatewayd: starting a connection thread: {e}");
         }
     }
 }
