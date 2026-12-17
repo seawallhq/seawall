@@ -7,3 +7,12 @@ These P2 and P3 findings were left open by the reviews of the task.
 1.  [P3] `.dagger/modules/seawall-checks/main.dang`, `shellcheckScript`: with an empty file list, the script prints one empty `shellcheck-file: ` line and runs `shellcheck` with no arguments, which fails. Guard the call with `if [ "$#" -gt 0 ]`, as `scripts/check.sh` does.
 2.  [P3] `docs/dagger-pilot.md`, "Times" table: the Dagger warm cells are cached results with no check run, while the local warm cells run every step. Mark the Dagger warm cells "(cached result)" in the table.
 3.  [P3] `docs/dagger-pilot.md`, "Times" table, row 2: the fetch of cold run 1 took 11.4 s against 1.7 to 2.1 s in the other local cold runs, with no note on why. Add one line with the cause, or say it is unexplained noise.
+
+## Code review
+
+1.  [nit] `.dagger/modules/seawall-checks/main.dang`, `repo`: in a task worktree `.git` is a file that points outside the upload, so `git ls-files` fails in the container and the `docs` and `shellcheck` checks fail. Fail early with a clear message when `.git` is not a directory, or name the limit in the module's doc string.
+2.  [nit] `.dagger/modules/seawall-checks/main.dang`, `shellcheckFiles` and `shellcheckScript`: two copies of the shellcheck pathspecs, so the file-list test does not check the list that the check uses. Build the list once and use it in both places.
+3.  [nit] `docs/dagger-pilot.md`, "Times": the 1a warm median (107.1 s) is about 38 s more than the 1b warm median (2.5 s) and the unported steps (66.9 s) together. Time each step of 1a, or say where the rest goes.
+4.  [nit] `docs/tasks/test-2326/egm_lite_checklist.md`, "Change targets": the module target still names `dagger.json` and "`engineVersion` in `dagger.json`". Dagger 1.0 uses `dagger.toml` and `dagger-module.toml`, as the "Build notes" say.
+
+Follow-up 1 of diff review round 1 (`shellcheckScript` with an empty file list) is marked to fix by the code review.
