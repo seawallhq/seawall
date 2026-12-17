@@ -22,3 +22,24 @@ Notes (no finding):
 *   [3] [P3] PROPOSE FIX: trivial and clearly right. "Questions that M0 answers" now says "the two not yet checked", matching the `toml` and `clap` rows.
 
 Final verdict: findings 3
+
+## Round 2
+
+Reviewed head: 1756f358bcf43d4cb45c7306019e1c21c2a4acc9
+
+[✅ LGTM]
+
+[P2] crates/evidence/tests/chain_tests.rs:212-234 and crates/evidence/src/writer.rs:129-135: the failed-write test makes `append` fail at the `fs::metadata` call (writer.rs:118-122), before any file is opened. No test reaches the rollback path: a write, `sync_data` or directory-sync error after the open, the `set_len` back to `start_len`, and the `failed` flag that blocks later appends. The code is correct as read, and the checklist's test list matches what was built, so this does not block. Fix (follow-up): move the body of `write_line` behind a small private seam, for example a `#[cfg(test)]` hook that fails after `write_all`. Then add a unit test in `writer.rs` that checks three things: the file length is back to the length before the append, a retry gets the same `seq` and `prev`, and a failed rollback makes every later `append` return `Err` until `Writer::open` runs again.
+
+Notes on the checks done (no finding):
+- Known risk "directory sync after a create" is handled in the code. `append` calls `sync_dir` on the record directory whenever the opened file was empty (writer.rs:128-150), which covers the first file and each rotation file, and it rolls back when that sync fails. `create_dirs` (writer.rs:183-205) syncs the parent of each directory it creates and, when it creates none, the parent of the record directory.
+- Key order, no whitespace and one line feed: `Event::to_line` (crates/evidence/src/event.rs:175-204) and the exact-string test (chain_tests.rs:77-93). The edited, removed and swapped-line tests and the two-file continuation test are present, and `verify_chain` rebuilds each line byte for byte (crates/evidence/src/lib.rs:303).
+- Versions (rule 20): `sha2` 0.11.3 and `serde_json` 1.0.157 match the newest stable releases on crates.io on the date of the reviewed head (2026-12-17), and Cargo.lock resolves the same versions.
+- The design edits in docs/designs/seawall.md ("Dependencies", "Questions that M0 answers", "3. `crates/evidence/` (M0)") match the code. Two rows (`toml`, `clap`) remain "No", which matches "the two not yet checked".
+- `cargo test -p evidence --locked` (16 passed), `cargo clippy --workspace --all-targets --locked -- -D warnings` and `cargo fmt --all --check` pass at head 1756f358bcf43d4cb45c7306019e1c21c2a4acc9.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX: confirmed. In `failed_write_returns_an_error_and_the_chain_goes_on` (`crates/evidence/tests/chain_tests.rs`), the record directory is replaced by a regular file, so `fs::metadata` in `append` (`crates/evidence/src/writer.rs`) returns an error before `OpenOptions::open` runs. The rollback with `set_len` and the `failed` flag are not reached by any test. The code is correct as read and the acceptance criterion holds, so the fix (a test-only failure hook in `write_line` and a unit test of the rollback) goes to `followups.md`. This round changes nothing outside the records folder.
+
+Final verdict: LGTM

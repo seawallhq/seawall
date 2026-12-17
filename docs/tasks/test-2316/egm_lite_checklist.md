@@ -72,10 +72,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (3 findings, all fixed: `float_roundtrip`, directory sync per level, design count).
-*   Head: the commit "fix: triage diff review round 1 of TEST-2316".
-*   Next step: diff review round 2 on the diff against the merge base with `origin/main`.
-*   Files to read: this checklist, `diff-review.md`, `crates/evidence/src/`, `crates/evidence/tests/chain_tests.rs`.
+*   Step done: triage of diff review round 2 (LGTM, 1 P2 to `followups.md`, no code change).
+*   Head: the commit "docs: triage diff review round 2 of TEST-2316".
+*   Next step: open the pull request.
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ## Known risks
 
