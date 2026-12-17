@@ -19,3 +19,26 @@ Reviewed head: 1d575fea47f498fa190baa1468fc6876d664a880
 *   [P3] SKILL.md manual confirmation filters check runs on `conclusion` only: PROPOSE FIX, deferred to followups.md for the same reason.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: b56b09e64d83c0d26d72ca02ed64d7e3fd17943a
+
+[✅ LGTM]
+
+The fix-diff (git diff 1d575fea47f498fa190baa1468fc6876d664a880, reviewed head b56b09e64d83c0d26d72ca02ed64d7e3fd17943a) changes three files outside the records folder: .claude/skills/task/SKILL.md, .github/workflows/ci.yml and AGENTS.md. All four fixes match the code they describe:
+
+*   Finding 1: .claude/skills/task/SKILL.md section 9 now reads the queue state with a `gh api graphql` query. The query text is the same as `pr_query` in scripts/merge.sh (line 586), so the confirmation reads the same fields (`state`, `isInMergeQueue`, `autoMergeRequest`, `mergeCommit`) as the wait loop.
+*   Finding 4: the line in section 9 that starts the batch rebase now has the clause "unless GitHub's merge queue is on (section 8)". That agrees with section 8 (line 223) and with rule 8 in AGENTS.md.
+*   Finding 5: AGENTS.md (the ci.yml paragraph) and the top comment of .github/workflows/ci.yml now say that on the queue path, scripts/merge.sh reads the job's `merge_group` run on the merge commit, and that renaming the file or the job breaks that check. This is correct: `queue_check_run` in scripts/merge.sh compares against the literal `merge_group .github/workflows/ci.yml <sha>` and filters on the name `check`.
+*   Finding 6: the `select` filter of the manual confirmation in SKILL.md is now the same as the one in `queue_check_run` (scripts/merge.sh lines 656-657), with the placeholder in place of `$mc`.
+
+`scripts/check_docs.py` passes on the worktree (62 files, 0 problems). No dependency was added or updated.
+
+[P3] .claude/skills/task/SKILL.md:257: the manual check-runs call has no `per_page=100`, but `queue_check_run` in scripts/merge.sh uses it. A merge commit with more than 30 check runs named `check` is unlikely, but adding `&per_page=100` would make the two commands match exactly.
+
+### Triage
+
+*   [P3] .claude/skills/task/SKILL.md:257, the manual check-runs call has no `per_page=100`: PROPOSE FIX, deferred to followups.md. The round passed, and a fix now would change a file outside the records folder after the reviewed head (rule 5).
+
+Final verdict: LGTM

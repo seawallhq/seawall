@@ -108,10 +108,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (findings 1, 4, 5 and 6 of code-review.md); findings 2 and 3 are in followups.md.
-*   Last reviewed head: 1d575fea47f498fa190baa1468fc6876d664a880; this fix commit is on top of it.
-*   Next: diff review round 2 (fix-diff, rule 16) of `git diff 1d575fea47f498fa190baa1468fc6876d664a880`.
-*   Read: docs/tasks/test-2329/code-review.md, docs/tasks/test-2329/egm_lite_checklist.md "## Code-review fixes".
+*   Step done: triage of diff review round 2 (fix-diff), LGTM; its P3 is in followups.md.
+*   Last reviewed head: b56b09e64d83c0d26d72ca02ed64d7e3fd17943a; only records changed after it.
+*   Next: code-review tail step (`Blocking issues: none` in code-review.md), then verify.
+*   Read: docs/tasks/test-2329/diff-review.md "## Round 2 (fix-diff)", docs/tasks/test-2329/code-review.md.
 
 ## Code-review fixes
 
