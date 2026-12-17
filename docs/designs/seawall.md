@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs the first slice of a larger open-source product. The product's roadmap is in [roadmap.md](roadmap.md). The managed service is in [managed_service.md](managed_service.md).
+This document designs the first slice of a larger open-source product. Later slices are planned outside this repository.
 
 The first slice is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use, applies a reversible fix after a person approves it, reverses the fix if a health check fails, re-tests on a timer, and writes every action to a record that can be verified without the tool.
 
@@ -43,9 +43,6 @@ For an organisation without a security team this leaves three gaps:
 3.  **A report of "no problems" cannot be told apart from a check that did not run.** One vendor lists this among the failures of AI triage tools ([D3 Security](https://d3security.com/blog/ai-soc-when-its-wrong/)).
 
 The first slice addresses gaps 1 and 3 for four kinds of weakness. It does not address gap 2.
-
-No organisation has been asked whether it wants this tool. The demand gate under Milestones exists for that reason.
-
 ## Goals
 
 | Goal | Claim | Mechanism | Limit |
@@ -76,10 +73,9 @@ A closed finding means: a check that failed on this target now passes, at this t
 
 ## Open Questions
 
-*   **Q1. Demand.** Resolved by the demand gate.
-*   **Q2. Questions that M0 answers.** Listed under the implementation plan. They need running code to answer.
-*   **Q3. Decisions accepted in bulk.** The entries marked "review" in the decisions table were proposed during two review rounds and accepted by the author without individual discussion. Round 2 found faults in several round 1 proposals, which were then removed. The author can reopen any of the remaining ones.
-*   **Q4. Sources.** Two sources cited under Alternatives were reported by an independent reviewer and have not been opened by the author.
+*   **Q1. Questions that M0 answers.** Listed under the implementation plan. They need running code to answer.
+*   **Q2. Decisions accepted in bulk.** The entries marked "review" in the decisions table were proposed during two review rounds and accepted by the author without individual discussion. Round 2 found faults in several round 1 proposals, which were then removed. The author can reopen any of the remaining ones.
+*   **Q3. Sources.** Two sources cited under Alternatives were reported by an independent reviewer and have not been opened by the author.
 
 ## Critical User Journeys (CUJs)
 
@@ -310,7 +306,7 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 
 *   **Pros**: Tests what the internet can reach, which is what an attacker sees.
 *   **Cons**: Needs a second machine and a file exchange. Results cannot be re-run by the timer.
-*   **Reason for Rejection**: Deferred to the roadmap. The first slice judges exposure from inside.
+*   **Reason for Rejection**: Deferred to a later slice. The first slice judges exposure from inside.
 
 #### Copies of real servers for testing a fix first
 
@@ -322,7 +318,7 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 
 *   **Pros**: A public result that speaks to the product's purpose.
 *   **Cons**: Brings an attack agent, a model credential and outbound access into a slice that otherwise needs none.
-*   **Reason for Rejection**: Deferred to the roadmap's attack-sandbox slice.
+*   **Reason for Rejection**: Deferred to a later slice.
 
 #### A database index over the record
 
@@ -334,11 +330,11 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 
 *   **Pros**: Matches the author's intent to build the whole product.
 *   **Cons**: Two review rounds found that breadth left each mechanism undesigned.
-*   **Reason for Rejection**: The product stays whole on the roadmap. Each slice gets its own design.
+*   **Reason for Rejection**: The later slices are planned outside this repository. Each slice gets its own design.
 
 #### Product directions set aside earlier
 
-Closed-source sale from day one. Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebusec.ai/research/artexpot/), see Q4). A paid feed of attacker fingerprints ([andpalmier](https://andpalmier.com/posts/agentic-frameworks-beyond-artex/), see Q4). Integrity monitoring for coding-agent configuration. General code scanning. The reasons are in the author's landscape research and the investigation notes, which are kept outside this repository.
+Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebusec.ai/research/artexpot/), see Q3). A feed of attacker fingerprints ([andpalmier](https://andpalmier.com/posts/agentic-frameworks-beyond-artex/), see Q3). Integrity monitoring for coding-agent configuration. General code scanning. The reasons are in the author's landscape research and the investigation notes, which are kept outside this repository.
 
 --------------------------------------------------------------------------------
 
@@ -360,14 +356,12 @@ Closed-source sale from day one. Hidden instructions in decoy pages to identify 
 | The operator never stores a fingerprint off the machine | Record edits go undetected | Printed after every command | Not removed. |
 | The author's range flatters the tool | Milestone checks prove less than they appear to | Stated as a limit of G5 | Not removed in this slice. |
 | One maintainer | Slow fixes to the tool | Small slice | Not removed. |
-| No demand | No users | Demand gate before M1 | |
 
 --------------------------------------------------------------------------------
 
 ### Additional Resources
 
-*   [Roadmap](roadmap.md)
-*   [Managed service (stub)](managed_service.md)
+Later slices are planned outside this repository.
 
 --------------------------------------------------------------------------------
 
@@ -407,7 +401,6 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 ### Milestones
 
 *   **M0 Foundations.** Pass when: the helper's four modes work on both distributions in the range. Each question above has a written answer in `docs/m0-answers.md`. The record is written by the gateway and accepted by `scripts/verify_chain.py`, which rejects a copy with one edited line.
-*   **Demand gate.** Before M1. Five organisations or providers in the target group are shown the M0 result. Pass when at least two say they are ready to install it on a test server. Otherwise work stops and the direction is revisited.
 *   **M1 Checks.** Pass when, on the range: each of the four check files reports `finding` for its planted weakness and `clean` on a machine without it. A helper command that fails is reported as `check_failed`. A target with a wrong host key or helper checksum is refused.
 *   **M2 Fix and verify.** Pass when, on the range, for each of the three reversible check files: the fix closes the finding. The reverse restores the fact to its prior value. A failed health check triggers the reverse. And, for the two reachability-affecting steps, the target reverses the step by itself when the tool is disconnected. The helper refuses each case in the refused-input test list. The M2 run's records are published.
 
