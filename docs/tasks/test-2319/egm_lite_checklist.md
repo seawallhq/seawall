@@ -137,10 +137,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec). Helper write modes, refused_input.sh, check.sh step, docs and the m0-answers section, run on Debian 13 and Ubuntu 24.04 containers.
-*   Head: the commit "fix: skip helper-tests in a tree without the test (TEST-2319)".
-*   Next step: diff review round 1.
-*   Files to read: egm_lite_checklist.md ("Step commands and the guard", "Changes beside the items above"), followups.md.
+*   Step done: triage of diff review round 1 (LGTM, four P2/P3 findings to followups.md).
+*   Reviewed head: 1c7249dade2bede655b0c7f5c490dd813b7f351e. Head: the commit "docs: triage diff review round 1 of TEST-2319".
+*   Next step: code review.
+*   Files to read: diff-review.md, followups.md.
 
 ---
 
