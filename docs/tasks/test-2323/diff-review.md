@@ -14,3 +14,30 @@ Reviewed head: 723a503bd3b7e5c5462fc553f013588e35111a12
 *   [P3] `exchange` length test: CONTEST. `line.pop()` runs before the length test whatever the last byte is, so on a read with no line feed the length is one byte shorter than what was read. A read of exactly `MAX_RESPONSE` bytes leaves `MAX_RESPONSE - 1` bytes, and `+ 1 >= MAX_RESPONSE` holds. A read of `MAX_RESPONSE - 1` bytes followed by a close leaves `MAX_RESPONSE - 2` bytes, the test fails, and the CLI reports that the gateway closed the connection. The proposed `line.len() as u64 >= MAX_RESPONSE` would never hold after the pop, so a response over the limit would be reported as a closed connection. Recorded under "Contested findings" in the checklist.
 
 Final verdict: findings 1 P1, 1 P3
+
+## Round 2
+
+Reviewed head: 474629da44a7ca143e00e9700d7ef40008ad96d6
+
+[✅ LGTM]
+
+Scope of this round: the whole task diff against the merge base 3ab0a5f969ea06ecd7f33efba7ad8c6f49034154 (the diff file matches `git diff` of the merge base byte for byte), at the reviewed head 474629da44a7ca143e00e9700d7ef40008ad96d6.
+
+What I checked:
+
+*   The round 1 rollback fix in crates/cli/src/main.rs (`create_dir`, about lines 790 to 810): each folder is now pushed to `created` straight after `DirBuilder::create` and before `File::open`, `fchown` and `fchmod`, so a failed owner or mode step leaves the folder for the rollback. `create_dirs` and the key folders both go through it, and `evidence_export` removes its folder when a later step of `create_dir` fails. The new test `init_rolls_back_a_key_folder_whose_owner_step_fails` in crates/cli/tests/cli_tests.rs makes `fchown` fail with `--gateway-user root` as a non-root user, checks that `keys/gw` and every file are gone and that a rerun succeeds, and is skipped as root.
+*   `init`: users are looked up first, the `already_initialised` check covers the five paths of the checklist, files use `create_new` with `fchown` then `fchmod` and `sync_all`, the installation file goes last, the reverse-order rollback removes files before their folders, and the record fingerprint is 64 zeros only for a missing folder. JSON has `error` null and `detail` for a record that does not verify, with exit 0, as the checklist says.
+*   `scope check` against the gateway in crates/gateway/src/main.rs (`refuse`, `record_failed`, `scope_check`, `check_targets`): every response shape the gateway sends (refusal with fingerprint, `record_failed` without one, `ok` true with an empty `targets` array, items with `"reason":null` and their own fingerprint) passes `parse_scope_response` and renders with the exit code of the checklist. The contested `MAX_RESPONSE` length test is not raised again.
+*   The evidence commands: the one retry after 100 ms, the export folder at 0700 emptied before its retry and removed on failure, and the anchor written to `<file>.tmp`, synced, renamed and the parent synced.
+*   Tests cover every case of the checklist, use only folders under the system temporary folder, a fake socket of their own and keys they make, and never the real paths.
+*   Rule 20: `clap` 4.6.10, `ssh-key` 0.7.0, `rand` 0.10.5, `nix` 0.32.0 and `serde_json` 1.0.157 are each the newest stable release on crates.io on 2026-12-17, the commit date of the reviewed head, and `Cargo.lock` resolves those versions.
+*   Documentation: the design's "Dependencies" table, "Record" ("Tamper evidence"), "7. `crates/cli/`", docs/evidence-schema.md "Anchor file" and helper/install.md "What you need" match the code. No other Markdown file still calls these commands a later task's work.
+*   The checklist has no lingering `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag, and `check.sh: PASS 474629da44a7ca143e00e9700d7ef40008ad96d6` is the last line of the check log of this head.
+
+No P0, P1, P2 or P3 findings.
+
+### Triage
+
+None: the reviewer raised no P0, P1, P2 or P3 findings.
+
+Final verdict: LGTM

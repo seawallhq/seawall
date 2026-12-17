@@ -104,10 +104,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1. The P1 rollback fix and its test are in. The P3 is contested.
-*   Head: the commit "fix: record each init folder before its owner and mode steps (TEST-2323)" on task/test-2323.
-*   Next: diff review round 2 of the task diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2323/diff-review.md, crates/cli/src/main.rs (`create_dir`), crates/cli/tests/cli_tests.rs.
+*   Step done: triage of diff review round 2 (LGTM, no findings).
+*   Head: the commit "docs: triage of diff review round 2 of TEST-2323" on task/test-2323. Last reviewed head: 474629da44a7ca143e00e9700d7ef40008ad96d6.
+*   Next: open the pull request and run the code review.
+*   Read: docs/tasks/test-2323/diff-review.md, docs/tasks/test-2323/followups.md.
 
 ---
 
