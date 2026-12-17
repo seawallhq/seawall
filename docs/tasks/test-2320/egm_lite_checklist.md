@@ -122,10 +122,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec. Every change target is done, and the test plan ran on the range host on 2026-12-17 (results under "Range facts for docs/m0-answers.md").
-*   Head: the commit "feat: test range of TEST-2320".
-*   Next step: diff review round 1 of the whole task diff against the merge base with origin/main.
-*   Files to read: docs/tasks/test-2320/egm_lite_checklist.md ("Known risks", "Change targets"), range/, docs/designs/seawall.md "Test range".
+*   Step done: triage of diff review round 1. The round passed (LGTM) with two P2 and two P3 findings, all deferred to followups.md.
+*   Reviewed head: b55643a37a46c0eb093bf402412798b0548de335. No change outside the records folder since then.
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2320/diff-review.md, docs/tasks/test-2320/followups.md.
 
 ---
 
