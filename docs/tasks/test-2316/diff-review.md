@@ -65,3 +65,23 @@ Notes on the checks done (no finding):
 *   [1] [P3] PROPOSE FIX: confirmed. `Writer::append` (`crates/evidence/src/writer.rs`) removes a file that was empty before a failed append, so the "Empty last file" bullet of `egm_lite_checklist.md` no longer matched the code. Trivial and clearly right, so it is fixed in this round and not in `followups.md`: the bullet now names a torn-tail truncation to length 0, a rollback that failed to remove the file, and a crash. The fix is in the records folder only, so no code changed after the reviewed head.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: 9052a8a3899cc396741402e7fbdfafdd62d05d95
+
+[✅ LGTM]
+
+Clean-rebase claim checked at the reviewed head 9052a8a3899cc396741402e7fbdfafdd62d05d95:
+- Running the same git range-diff in the worktree gives output identical to the range-diff file. All 11 task commits pair as "=". There are no unpaired commits, and no changed added, removed or file-header lines.
+- The new head equals the reviewed head, which is HEAD of the worktree. The new base 972b97b equals origin/main and the merge base of the head.
+- The last reviewed head 4005093 is an ancestor of the old head 506adc9. git diff --name-only between them lists only records files: docs/tasks/test-2316/code-review.md, docs/tasks/test-2316/diff-review.md and docs/tasks/test-2316/egm_lite_checklist.md. No unreviewed code.
+- The base moved by AGENTS.md (a link in rule 19), CONTRIBUTING.md, README.md, SECURITY.md and docs/tasks/test-2314/*. None of these touch crates/evidence or the workspace manifests. `cargo test -p evidence` at the head passes (18 tests, 3 suites).
+
+No findings.
+
+### Triage
+
+No findings. The reviewer confirmed the rebase onto main is clean: every task commit pairs in the range-diff and `cargo test -p evidence` passes at the reviewed head.
+
+Final verdict: LGTM
