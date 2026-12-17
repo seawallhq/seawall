@@ -49,3 +49,5 @@ Evidence: the finding holds against the code at this head.
 * The exclusion stands as a judgment, not a defect, so the severity stays nit. The guard is cheap defense in depth and does not change how a pull request from this repository runs.
 
 Fix to make: add `if: github.event.pull_request.head.repo.full_name == github.repository` to the `check` job, with a comment that gives the reason. The change is in `ci.yml`, so it needs the fix-diff round of rule 16.
+
+Blocking issues: none

@@ -79,10 +79,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review Round 2 (fix-diff), Final verdict: LGTM. One P3 in `followups.md`.
-*   Head: the commit "docs: triage diff review round 2 (fix-diff) of TEST-2315". Last reviewed head: 220e2108fc13fe5409dde4deb991172b2a7f26e1.
-*   Next step: the code-review tail step (`Blocking issues: none` in `code-review.md`).
-*   Files to read: this checklist, `code-review.md`, `diff-review.md`, `followups.md`.
+*   Step done: code-review tail, `Blocking issues: none` added to `code-review.md`.
+*   Head: the commit "docs: close the code review of TEST-2315". Last reviewed head: 220e2108fc13fe5409dde4deb991172b2a7f26e1.
+*   Next step: verify.
+*   Files to read: this checklist, `spec-review.md`, `diff-review.md`, `code-review.md`.
 
 ---
 
