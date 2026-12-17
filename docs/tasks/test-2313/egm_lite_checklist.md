@@ -46,13 +46,17 @@ Create the Rust workspace that later tasks add crates to. `scripts/check.sh` run
 
 Spec review: required
 
+## Code-review fixes
+
+- [x] [1] [nit] [AGENTS.md](../../../AGENTS.md) "Before you begin": a toolchain update now changes `rust-toolchain.toml`, `rust-version` in `Cargo.toml` and the line that names the pinned toolchain. This closes the P3 in `followups.md`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1. `Final verdict: LGTM`, reviewed head 044c36e0590585f2b53af139285d42dbf23cdeac.
-*   Head: the commit "docs: diff review round 1 of TEST-2313", records only after the reviewed head.
-*   One P3 went to `followups.md`. No change outside the records folder.
-*   Next step: open the pull request and run the code review.
-*   Files to read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: code-review fixes. Finding [1] fixed in AGENTS.md "Before you begin".
+*   Last reviewed head: 044c36e0590585f2b53af139285d42dbf23cdeac.
+*   Head: the commit "docs: code-review fixes of TEST-2313".
+*   Next step: diff review round 2 (fix-diff, rule 16) on `git diff 044c36e0590585f2b53af139285d42dbf23cdeac`.
+*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
 
 ---
 
