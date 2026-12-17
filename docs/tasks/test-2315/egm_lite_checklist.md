@@ -79,8 +79,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, `Blocking issues: none` added to `code-review.md`.
-*   Head: the commit "docs: close the code review of TEST-2315". Last reviewed head: 220e2108fc13fe5409dde4deb991172b2a7f26e1.
+*   Step done: triage of diff review `## Round 3 (rebase)`, LGTM, no findings.
+*   Head: the commit "docs: triage diff review round 3 (rebase) of TEST-2315". Last reviewed head: 71dfde8e3293e3f2987bc3dc0b84f511a10d0824.
 *   Next step: verify.
 *   Files to read: this checklist, `spec-review.md`, `diff-review.md`, `code-review.md`.
 

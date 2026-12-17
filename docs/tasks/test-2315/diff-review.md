@@ -43,3 +43,25 @@ I checked these points and found no problem:
 *   [2] [P3] PROPOSE FIX: the apt-step bullet of "Change targets" in the checklist now names the `dpkg -s libc6-dev` check too. The change is in the records folder only, so it needs no new round (rule 5). Trivial and clearly right, so it is not in `followups.md`. The design line stays as it is, as the reviewer says.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 71dfde8e3293e3f2987bc3dc0b84f511a10d0824
+
+[✅ LGTM]
+
+Clean claim checked. I ran `git range-diff --creation-factor=100 bf7a6c78ee6169fb1bcf8940075f0a6e805c6f48..e1f7d174f3f356139f7b33309f1275d3c37e86af caa7475cf66403b8971228fb9ec12feabc73c004..71dfde8e3293e3f2987bc3dc0b84f511a10d0824` in the worktree. Its output matches the range-diff file line for line (the only difference is the final newline).
+
+- All 10 task commits pair as `=`. No line has `<` or `>`, and no pair shows a changed added or removed line or a changed file header line.
+- Both ranges have 10 commits.
+- The new head 71dfde8e3293e3f2987bc3dc0b84f511a10d0824 is the reviewed head and the worktree HEAD.
+- The old base bf7a6c78ee6169fb1bcf8940075f0a6e805c6f48 is the merge base of the old head and `origin/main`. The new base caa7475cf66403b8971228fb9ec12feabc73c004 is `origin/main`.
+- The last reviewed head 220e2108fc13fe5409dde4deb991172b2a7f26e1 is an ancestor of the old head. `git diff --name-only 220e2108fc13fe5409dde4deb991172b2a7f26e1 e1f7d174f3f356139f7b33309f1275d3c37e86af` lists only `docs/tasks/test-2315/` files: code-review.md, diff-review.md, egm_lite_checklist.md and followups.md. The old head holds no unreviewed code.
+
+I found no findings.
+
+### Triage
+
+None: the reviewer found no findings.
+
+Final verdict: LGTM
