@@ -8,3 +8,8 @@
 
 *   [P3] docs/tasks/test-2330/egm_lite_checklist.md, "Writing audit" > "Fact check": add that the round 1 lead-in in helper/install.md repeats `StrictModes` once (151 to 152 inline code spans), or rerun the comparison and record the result.
 *   [P3] README.md line 39: "So far, nobody asked an organisation whether it wants the tool." Suggested wording: "Nobody has asked an organisation yet whether it wants the tool."
+
+## Code review
+
+*   [nit] .claude/skills/task/SKILL.md line 134: the escalation reason `writing skill unavailable: <name>` has no handler in section 6, and line 181 forbids the coordinator to edit the change. Add a section 6 bullet that says who runs the audit and how the task goes on.
+*   [nit] .claude/workflows/task-runner.js line 108 and .claude/skills/task/SKILL.md line 134: add "(detect mode first, then edit)" after no-ai-slop, as AGENTS.md rule 18 says, and update the stub.mjs assertion.
