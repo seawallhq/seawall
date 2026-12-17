@@ -20,14 +20,14 @@ Create the Rust workspace that later tasks add crates to. `scripts/check.sh` run
 
 ## Change targets
 
-- [ ] `Cargo.toml` (create): a virtual workspace, `members = ["crates/evidence"]`, `resolver = "3"`. `[workspace.package]` sets `edition = "2024"`, `license = "Apache-2.0"` and `rust-version = "1.100.1"`. No dependencies.
-- [ ] `crates/evidence/Cargo.toml` (create): the placeholder member. Package `evidence`, version `0.0.0`, `publish = false`, and edition, license and rust-version from the workspace. It takes the name of the first crate in the design's crate order, so the task that builds that crate fills it in instead of renaming it.
-- [ ] `crates/evidence/src/lib.rs` (create): one crate doc comment that says the crate is a placeholder for the evidence crate. No code and no tests.
-- [ ] `Cargo.lock` (create): from `cargo generate-lockfile`, committed. It lists only `evidence`.
-- [ ] `rust-toolchain.toml` (create): `channel = "1.100.1"`, `profile = "minimal"`, `components = ["rustfmt", "clippy"]`. An exact version, so that every machine builds with the same compiler (rule 20).
-- [ ] `deny.toml` (create): `[licenses]` allows `Apache-2.0` and `MIT` only, with `unused-allowed-license = "allow"` so that an allowed license with no crate yet is not reported. `[bans]` denies multiple versions. `[sources]` denies unknown registries and unknown git sources. `[advisories]` keeps the defaults. Later tasks that add crates add the licenses they need.
-- [ ] `LICENSE` (create): the Apache License 2.0 text, unchanged from apache.org.
-- [ ] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`. The text "once that file exists" goes.
+- [x] `Cargo.toml` (create): a virtual workspace, `members = ["crates/evidence"]`, `resolver = "3"`. `[workspace.package]` sets `edition = "2024"`, `license = "Apache-2.0"` and `rust-version = "1.100.1"`. No dependencies.
+- [x] `crates/evidence/Cargo.toml` (create): the placeholder member. Package `evidence`, version `0.0.0`, `publish = false`, and edition, license and rust-version from the workspace. It takes the name of the first crate in the design's crate order, so the task that builds that crate fills it in instead of renaming it.
+- [x] `crates/evidence/src/lib.rs` (create): one crate doc comment that says the crate is a placeholder for the evidence crate. No code and no tests.
+- [x] `Cargo.lock` (create): from `cargo generate-lockfile`, committed. It lists only `evidence`.
+- [x] `rust-toolchain.toml` (create): `channel = "1.100.1"`, `profile = "minimal"`, `components = ["rustfmt", "clippy"]`. An exact version, so that every machine builds with the same compiler (rule 20).
+- [x] `deny.toml` (create): `[licenses]` allows `Apache-2.0` and `MIT` only, with `unused-allowed-license = "allow"` so that an allowed license with no crate yet is not reported. `[bans]` denies multiple versions. `[sources]` denies unknown registries and unknown git sources. `[advisories]` keeps the defaults. Later tasks that add crates add the licenses they need.
+- [x] `LICENSE` (create): the Apache License 2.0 text, unchanged from apache.org.
+- [x] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`. The text "once that file exists" goes.
 - [ ] Run `scripts/check.sh` on a clean tree. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
@@ -48,10 +48,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1. Final verdict: LGTM. The P3 fix (toolchain update sentence) is in the AGENTS.md change target.
-*   Head: the commit that adds `spec-review.md`.
-*   Next step: exec, implement the change targets.
-*   Files to read: this checklist, `spec-review.md` round 1 triage.
+*   Step done: exec, all change targets implemented and their targeted checks pass.
+*   Head: the commit "feat: Cargo workspace, toolchain pin and license checks".
+*   Next step: the full `scripts/check.sh` run, then diff review round 1.
+*   Files to read: this checklist, the diff against the merge base with `origin/main`.
 
 ---
 

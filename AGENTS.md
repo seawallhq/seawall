@@ -9,7 +9,7 @@ Two roles appear in the rules:
 
 ## Before you begin
 
-*   Install rustup. It installs the Rust toolchain that `rust-toolchain.toml` pins, once that file exists.
+*   Install rustup. It installs the Rust toolchain that `rust-toolchain.toml` pins, Rust 1.100.1. A toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`.
 *   Install cargo-deny, jq, gitleaks, shellcheck, `python3`, Node.js (`node`) and the GitHub CLI (`gh`). Sign in to `gh`. Node runs the stub test of the task runner.
 
 Run `scripts/setup-hooks.sh` once per clone. It sets `core.hooksPath` to `.githooks` for the clone and all its worktrees.

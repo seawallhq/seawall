@@ -1,0 +1,15 @@
+# cargo-deny configuration. A task that adds a crate with another license adds that license here.
+
+[advisories]
+
+[licenses]
+allow = ["Apache-2.0", "MIT"]
+# An allowed license that no crate uses yet is not reported.
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
