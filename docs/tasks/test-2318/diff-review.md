@@ -30,3 +30,22 @@ Reviewed head: 5478cb04fe6f1b9b3da30563e167e805ac9e0a7c
 The round passed, so no fix goes in this round: a change after the reviewed head needs a new round (rule 5).
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 3d56bcd07cf9348415cf7c9617f78bf95a4742b3
+
+[✅ LGTM]
+
+Scope: the fixes since 5478cb04 (code-review fixes [1], [2] and [3]), at head 3d56bcd0. I ran the `nft_awk` program of helper/seawall-helper (lines 279-504) with `port=8080 fams=4` on small rulesets. `tcp dport 8080 log prefix "{in " accept` and `log prefix "}x"` under `policy drop` give `allowed`. `iifname "lo" accept` still gives `blocked`, and `iifname "eth*" tcp dport 8080 accept` gives `allowed`. `jump "my-ch"` still reaches its chain. A table with `flags dormant` gives `allowed`. A dormant `inet` table next to an active `ip` drop table gives `blocked`. A set with `flags interval` is skipped and does not mark its table dormant. The `fact_ssh_password_login` branches (`yes *`, `no yes yes`, and Match K only under `no no yes`) agree with the checklist, `helper/install.md` and the design's "Closed lists" text.
+
+[P2] docs/tasks/test-2318/egm_lite_checklist.md, section "Fact commands for docs/m0-answers.md", `ssh_password_login` bullet: the bullet still records only "the `passwordauthentication` line" of `sshd -T`. After fix [3] the fact also needs exactly one `kbdinteractiveauthentication` line and one `usepam` line, and it reads `KbdInteractiveAuthentication` and `ChallengeResponseAuthentication` in `Match` blocks. The "Code-review fixes" entry [3] says that both lines are present on Debian 13 (OpenSSH 10.0p1). It says nothing about Ubuntu 24.04 (OpenSSH 9.6p1). The helper exits 1 when either line is missing, so this record backs an acceptance criterion: "each fact prints one of its documented values on Debian 13 and Ubuntu 24.04", with the command recorded for each distribution. Fix: run `sshd -T | grep -E '^(kbdinteractiveauthentication|usepam) '` on Ubuntu 24.04. Update the bullet with the three lines that are read, the Match keywords, and the outcome on both distributions. Fix [2] has the same gap: it checked `flags dormant` printing with nftables 1.1.3 (Debian 13) only. Note in the same section whether nftables 1.0.9 (Ubuntu 24.04) prints the flag on its own line too.
+
+[P3] docs/tasks/test-2318/followups.md line 3: the first entry says "Done in this task by code-review fix [1]", but it is still listed as an open follow-up. Fix: remove the entry, or mark it closed so that the task that reads followups.md does not pick it up.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, deferred to `followups.md`: the `ssh_password_login` bullet of "Fact commands for docs/m0-answers.md" records only the `passwordauthentication` line of `sshd -T`. After code-review fix [3] the fact also reads the `kbdinteractiveauthentication` and `usepam` lines and the `Match` keywords, and the record has evidence for Debian 13 only. The `flags dormant` output of fix [2] is checked on nftables 1.1.3 (Debian 13) only. The fix needs a run on Ubuntu 24.04, which this step cannot do. Fix: run `sshd -T | grep -E '^(kbdinteractiveauthentication|usepam) '` and an `nft list ruleset` with a dormant table on Ubuntu 24.04, and update the bullet with the lines read, the `Match` keywords and the outcome on both distributions.
+*   [2] [P3] PROPOSE FIX, fixed in this round in the records folder: the first entry of `followups.md` says it is done by code-review fix [1] but was still listed as open. The entry is now marked closed.
+
+Final verdict: LGTM
