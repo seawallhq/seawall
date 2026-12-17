@@ -10,7 +10,7 @@ Submit only work that you have the right to license.
 
 Every change follows the process in [AGENTS.md](AGENTS.md). It starts from a task, goes through the reviews, and merges only with `scripts/merge.sh`.
 
-To propose a change from outside, open an issue that describes the change. The owner of the repository then creates the task and merges the result.
+To propose a change from outside, open an issue on [seawallhq/seawall](https://github.com/seawallhq/seawall/issues) that describes the change. Anyone can open one once the repository is public. The owner of the repository then creates the task and merges the result.
 
 Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 

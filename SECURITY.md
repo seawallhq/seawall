@@ -4,9 +4,9 @@ This file says how to report a flaw in this repository's own code.
 
 ## Report a flaw privately
 
-Report a flaw through GitHub private vulnerability reporting: the "Report a vulnerability" button on the Security tab of the repository. Never report it in a public issue, a pull request or a task record.
+Report a flaw through GitHub private vulnerability reporting: the "Report a vulnerability" button on the Security tab of [seawallhq/seawall](https://github.com/seawallhq/seawall/security). Never report it in a public issue, a pull request or a task record.
 
-The button is not available yet. It arrives when the repository becomes public. Until then, open a public issue that asks for a private contact. The issue holds no detail of the flaw.
+Until the repository is public, a person with access tells the owner directly.
 
 ## What a report holds
 
