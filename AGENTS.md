@@ -1,6 +1,6 @@
 # AGENTS.md
 
-These rules apply to every agent and every person who changes this repository. The design of the first slice is in [docs/designs/seawall.md](docs/designs/seawall.md), and the order of the later slices is in [docs/designs/roadmap.md](docs/designs/roadmap.md).
+These rules apply to every agent and every person who changes this repository. The design of the first slice is in [docs/designs/seawall.md](docs/designs/seawall.md). Later slices are planned outside this repository.
 
 Two roles appear in the rules:
 

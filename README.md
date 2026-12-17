@@ -36,14 +36,13 @@ The first slice does not address the gap "nobody is on watch when an attacker ar
 
 The tool does nothing yet. The work is at milestone M0, Foundations.
 
-Nobody has asked an organisation yet whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on.
+Later slices are planned outside this repository.
 
 This file has no install steps. They come with the first milestone that ships something to install.
 
 ## Links
 
 *   The design of the first slice: [docs/designs/seawall.md](docs/designs/seawall.md)
-*   The roadmap of the later slices: [docs/designs/roadmap.md](docs/designs/roadmap.md)
 *   The Dagger and sccache pilot, with its recommendation: [docs/dagger-pilot.md](docs/dagger-pilot.md)
 *   The license, Apache-2.0: [LICENSE](LICENSE)
 *   How to report a flaw: [SECURITY.md](SECURITY.md)
