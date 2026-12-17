@@ -48,10 +48,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec. All change targets are done. `scripts/check.sh` gave `check.sh: PASS 62ff8915aae12941cad3851c7f005939a0d471da`.
-*   Head: the commit "docs: exec handoff of TEST-2313", one records commit after 62ff891.
-*   Next step: diff review round 1, input `diff-round-1.diff` against the merge base with `origin/main`.
-*   Files to read: this checklist, the diff.
+*   Step done: triage of diff review round 1. `Final verdict: LGTM`, reviewed head 044c36e0590585f2b53af139285d42dbf23cdeac.
+*   Head: the commit "docs: diff review round 1 of TEST-2313", records only after the reviewed head.
+*   One P3 went to `followups.md`. No change outside the records folder.
+*   Next step: open the pull request and run the code review.
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ---
 
