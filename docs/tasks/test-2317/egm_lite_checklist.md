@@ -79,11 +79,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, `code-review.md` ends with "Blocking issues: none".
-*   Head: the commit "docs: code-review tail of TEST-2317".
-*   Last reviewed head: 1b8f70577eee75d7b88ebef7fac9b8d72fd4e5fb.
+*   Step done: triage of diff review round 3 (rebase), `diff-review.md` ends with "Final verdict: LGTM".
+*   Head: the commit "docs: triage of TEST-2317 diff review round 3 (rebase)".
+*   Last reviewed head: e5e879e8466d65748b9678bb566b581b0eb0c502.
 *   Next step: the verify step.
-*   Files to read: this checklist, `spec-review.md`, `diff-review.md`, `code-review.md`.
+*   Files to read: this checklist, `diff-review.md`, `code-review.md`.
 
 
 ---
