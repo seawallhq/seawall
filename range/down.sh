@@ -10,14 +10,20 @@
 # file whose process is gone, or is another process, is left alone. Then <dir>/logs/ gets the
 # console and QEMU logs of the run, and <dir>/run/ is deleted with the pid files.
 #
-# SEAWALL_RANGE_DIR is the folder of up.sh (default /srv/seawall-range). Exit 0 when nothing
-# of the range runs any more, also when there was nothing to stop. Exit 1 when a machine still
-# runs after KILL; <dir>/run/ then stays with its pid files, so that a second down.sh can try
-# again.
+# SEAWALL_RANGE_DIR is the folder of up.sh, from the environment, or else from its line in
+# range/local.env, an untracked file that .gitignore lists. No tracked file names it.
+# Exit 0 when nothing of the range runs any more, also when there was nothing to stop. Exit 1
+# when a machine still runs after KILL; <dir>/run/ then stays with its pid files, so that a
+# second down.sh can try again.
 set -eu
 
-dir=${SEAWALL_RANGE_DIR:-/srv/seawall-range}
+here=$(cd "$(dirname "$0")" && pwd)
+dir=${SEAWALL_RANGE_DIR:-}
+if [ -z "$dir" ] && [ -r "$here/local.env" ]; then
+  dir=$(sed -n 's/^SEAWALL_RANGE_DIR=//p' "$here/local.env" | tail -n 1)
+fi
 case "$dir" in
+  '') echo "down.sh: SEAWALL_RANGE_DIR is not set: set it in the environment or in range/local.env" >&2; exit 1 ;;
   /?*) ;;
   *) echo "down.sh: SEAWALL_RANGE_DIR must be an absolute path: $dir" >&2; exit 1 ;;
 esac

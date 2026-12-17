@@ -27,7 +27,20 @@ The range runs on a Linux host with hardware virtualization. The user needs no r
 *   About 4.5 GiB of free memory: each machine has 1 vCPU and 1 GiB.
 *   About 3 GB of disk in the range folder: 1 GB for the two images and up to 2 GB for a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
 
-The owner's range host is the first node of the homelab, reached over SSH as `seawall-range@192.168.1.220`. It runs RHEL 10.1 with QEMU 10.1.0. The range folder there is `/srv/seawall-range`, because the home folders have little free space. The node also runs production services, so every test ends with `down.sh`.
+The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository: the owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
+
+## Local settings
+
+The range folder, the range host and its SSH user come from the environment, never from a tracked file. Set them in the shell, or put them in `range/local.env`, one `NAME=value` line each, with no quotes. `.gitignore` lists `range/local.env`, so it stays out of the repository:
+
+```sh
+SEAWALL_RANGE_DIR=<range dir>
+SEAWALL_RANGE_HOST=<range host>
+SEAWALL_RANGE_USER=<range user>
+```
+
+*   `up.sh` and `down.sh` read only `SEAWALL_RANGE_DIR`: from the environment, or else from its line in the `range/local.env` next to them on the range host. Without it, both refuse to start.
+*   The scripts run on the range host, so they need no host and no user. `SEAWALL_RANGE_HOST` and `SEAWALL_RANGE_USER` are for the commands that run on the tool's machine, such as the tunnel of "Reach the machines". Load them there with `. range/local.env`.
 
 ## Run the range
 
@@ -39,7 +52,7 @@ range/up.sh
 range/down.sh
 ```
 
-`up.sh` refuses to start, with a one-line reason and exit 1, when a tool or `/dev/kvm` is missing, when a forward port is in use, or when `<dir>/run/` exists from an earlier run. Then it downloads each image once to `<dir>/images/`, checks its SHA-256, writes the keys and the cloud-init data of the run to `<dir>/run/`, starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
+`up.sh` refuses to start, with a one-line reason and exit 1, when `SEAWALL_RANGE_DIR` is not set, when a tool or `/dev/kvm` is missing, when a forward port is in use, or when `<dir>/run/` exists from an earlier run. Then it downloads each image once to `<dir>/images/`, checks its SHA-256, writes the keys and the cloud-init data of the run to `<dir>/run/`, starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
 `down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice.
 
@@ -47,7 +60,7 @@ The variables:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SEAWALL_RANGE_DIR` | `/srv/seawall-range` | The range folder `<dir>` for the images, the run and the logs. Both scripts read it. |
+| `SEAWALL_RANGE_DIR` | None: required | The range folder `<dir>` for the images, the run and the logs. Both scripts read it, from the environment or from `range/local.env`. |
 | `SEAWALL_RANGE_TIMEOUT` | `600` | The seconds that `up.sh` waits for all four machines. |
 | `SEAWALL_RANGE_LIFETIME` | `4h` | A fallback limit, in the form of `timeout(1)`: each machine stops after it, even without `down.sh`. |
 | `SEAWALL_RANGE_MACHINES` | `range/machines.toml` | The machines file, for a test with a changed copy. |
@@ -65,16 +78,16 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 
 ## Reach the machines
 
-Each machine listens on `127.0.0.1` of the range host only, because a planted machine takes password logins. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel with the same port numbers:
+Each machine listens on `127.0.0.1` of the range host only, because a planted machine takes password logins. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel with the same port numbers, to `<range user>@<range host>` from the local settings:
 
 ```sh
-ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202   -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 seawall-range@192.168.1.220
+ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202 -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 "$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"
 ```
 
 A test of the tool's own connection uses the keys and the host keys of the run, and nothing of the user's SSH setup:
 
 ```sh
-ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes   -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null   -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201   seawall-read@127.0.0.1 inspect helper_checksum
+ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201 seawall-read@127.0.0.1 inspect helper_checksum
 ```
 
 ## How a machine is provisioned

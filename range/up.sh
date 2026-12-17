@@ -7,7 +7,9 @@
 # forward from 127.0.0.1:<ssh_port> to the machine's port 22. It needs no root.
 #
 # Variables:
-#   SEAWALL_RANGE_DIR       where the images and the run's files go (default /srv/seawall-range)
+#   SEAWALL_RANGE_DIR       where the images and the run's files go. Required: from the
+#                           environment, or else from its line in range/local.env, an
+#                           untracked file that .gitignore lists. No tracked file names it.
 #   SEAWALL_RANGE_TIMEOUT   seconds to wait for all four machines (default 600)
 #   SEAWALL_RANGE_LIFETIME  a fallback limit: timeout(1) stops each machine after it (default 4h)
 #   SEAWALL_RANGE_MACHINES  the machines file (default range/machines.toml next to this script)
@@ -18,7 +20,10 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-dir=${SEAWALL_RANGE_DIR:-/srv/seawall-range}
+dir=${SEAWALL_RANGE_DIR:-}
+if [ -z "$dir" ] && [ -r "$here/local.env" ]; then
+  dir=$(sed -n 's/^SEAWALL_RANGE_DIR=//p' "$here/local.env" | tail -n 1)
+fi
 wait_s=${SEAWALL_RANGE_TIMEOUT:-600}
 lifetime=${SEAWALL_RANGE_LIFETIME:-4h}
 machines_file=${SEAWALL_RANGE_MACHINES:-$here/machines.toml}
@@ -37,6 +42,7 @@ die() {
 # 1. Checks before anything starts.
 
 case "$dir" in
+  '') die "SEAWALL_RANGE_DIR is not set: set it in the environment or in range/local.env" ;;
   /*) ;;
   *) die "SEAWALL_RANGE_DIR must be an absolute path: $dir" ;;
 esac

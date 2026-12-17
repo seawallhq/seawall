@@ -19,4 +19,4 @@ From diff review round 2 (fix-diff, reviewed head `e44fb2d42398a6397d04852b8b71b
 
 From diff review round 4 (rebase, reviewed head `b45dc8ec6476edf0d83157230ae21590ccf9f258`):
 
-7.  [P3] `range/README.md` lines 71 and 77: the two shell examples hold runs of three spaces, leftovers of removed line continuations. Write each example on one line with single spaces, or use `\` continuations.
+7.  [P3] `range/README.md` lines 71 and 77: the two shell examples hold runs of three spaces, leftovers of removed line continuations. Write each example on one line with single spaces, or use `\` continuations. Fixed with the coordinator decision on round 4: both examples are on one line with single spaces.
