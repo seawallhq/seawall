@@ -279,3 +279,29 @@ fn empty_last_file_is_accepted_and_continued() {
     assert_eq!(parsed["prev"], last.as_str());
     assert_eq!(verify_chain(&dir).unwrap(), fp);
 }
+
+#[test]
+fn float_in_outputs_verifies_and_reopens() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut w = Writer::open(&dir, 1 << 20).unwrap();
+    let mut e = event("host-a");
+    // Without serde_json's float_roundtrip feature, this value parses one ULP off and prints
+    // differently, so the rebuilt line would not match the written one.
+    e.outputs = json!({"duration": 985.6906946328695, "ratio": 0.1});
+    let first = w.append(&e).unwrap();
+    drop(w);
+    assert_eq!(verify_chain(&dir).unwrap(), first);
+    let mut w = Writer::open(&dir, 1 << 20).unwrap();
+    let second = w.append(&e).unwrap();
+    assert_eq!(verify_chain(&dir).unwrap(), second);
+}
+
+#[test]
+fn open_creates_nested_missing_directories() {
+    let tmp = TempDir::new();
+    let dir = tmp.record().join("a").join("b");
+    let mut w = Writer::open(&dir, 1 << 20).unwrap();
+    let fp = w.append(&event("host-a")).unwrap();
+    assert_eq!(verify_chain(&dir).unwrap(), fp);
+}

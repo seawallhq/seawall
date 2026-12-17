@@ -346,7 +346,7 @@ This plan does not meet the implementation-readiness standard, by decision: the 
 *   The command behind each fact and each step type on Debian 13 and on Ubuntu 24.04, including which firewall tool each uses.
 *   The exact permission rule, and whether it holds against attempts to pass unexpected parameters.
 *   How the helper schedules and cancels a reverse.
-*   The version of each dependency, and confirmation of the five not yet checked.
+*   The version of each dependency, and confirmation of the two not yet checked.
 *   The smallest machine that runs the tool, and the machine needed to run the range.
 *   How range machines are provisioned.
 
@@ -357,7 +357,7 @@ This plan does not meet the implementation-readiness standard, by decision: the 
 | SSH client | `russh` | Yes | Set at M0 |
 | Async runtime | `tokio` | Yes, required by `russh` | Set at M0 |
 | Fingerprint | `sha2` | Yes | 0.11.3 |
-| JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157, which pulls `serde` 1.0.230 |
+| JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, which pulls `serde` 1.0.230. The feature makes a float print the same after a parse, which the chain check needs |
 | TOML | `toml` | No | Set at M0 |
 | Command line | `clap` | No | Set at M0 |
 

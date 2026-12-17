@@ -48,14 +48,7 @@ impl Writer {
     /// last line of the highest-numbered file that has lines, and appends into an empty last file.
     pub fn open(dir: impl AsRef<Path>, max_bytes: u64) -> Result<Writer, Error> {
         let dir = dir.as_ref().to_path_buf();
-        if !dir.exists() {
-            fs::create_dir_all(&dir)?;
-            let parent = match dir.parent() {
-                Some(p) if !p.as_os_str().is_empty() => p,
-                _ => Path::new("."),
-            };
-            sync_dir(parent)?;
-        }
+        create_dirs(&dir)?;
         let files = record_files(&dir)?;
         let mut writer = Writer {
             dir,
@@ -174,6 +167,41 @@ fn remove_torn_tail(path: &Path) -> Result<(), Error> {
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
+}
+
+/// The parent of `path`, or `.` for a relative path of one component.
+fn parent_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// Creates `dir` and its missing parents one level at a time, and syncs the parent of each
+/// directory it creates, so every new directory entry is on disk. It always syncs the parent of
+/// `dir` too, so a sync that failed in an earlier call is done again.
+fn create_dirs(dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    let mut cur = dir;
+    while !cur.exists() {
+        missing.push(cur);
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => break,
+        }
+    }
+    for d in missing.iter().rev() {
+        match fs::create_dir(d) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && d.is_dir() => {}
+            Err(e) => return Err(e),
+        }
+        sync_dir(parent_of(d))?;
+    }
+    if missing.is_empty() {
+        sync_dir(parent_of(dir))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
