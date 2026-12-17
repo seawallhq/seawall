@@ -44,7 +44,6 @@ type SeawallChecks {
   """
   deny: Void @check {
     rust
-      .withExec(["sh", "-c", aptGit])
       .withFile("/usr/local/bin/cargo-deny", tools.file("cargo-deny"))
       .withExec(["cargo", "deny", "check"])
       .sync
@@ -113,13 +112,15 @@ type SeawallChecks {
   }
 
   """
-  The rust image installs its toolchain with the minimal profile. This cached step adds
-  rustfmt and clippy, so that no check downloads them.
+  The rust image installs its toolchain with the minimal profile. These cached steps add
+  rustfmt and clippy, so that no check downloads them, and git for cargo-deny. They come
+  before the sources, so that an edit to a crate does not rerun them.
   """
   let rustToolchain: Container! {
     container
       .from("rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578")
       .withExec(["rustup", "component", "add", "--toolchain", "1.100.1", "rustfmt", "clippy"])
+      .withExec(["sh", "-c", aptGit])
       .withEnvVariable("CARGO_TERM_COLOR", "never")
       .withNewFile("/usr/local/bin/with-stats", withStats, permissions: 493)
   }
@@ -194,9 +195,11 @@ type SeawallChecks {
     while IFS= read -r f; do
       if [ -f "$f" ]; then set -- "$@" "$f"; fi
     done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*' 'helper/seawall-helper')
-    printf 'shellcheck-file: %s\n' "$@"
     shellcheck --version | sed -n 2p
-    shellcheck "$@"
+    if [ "$#" -gt 0 ]; then
+      printf 'shellcheck-file: %s\n' "$@"
+      shellcheck "$@"
+    fi
     """
   }
 
