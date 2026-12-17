@@ -67,13 +67,23 @@ Add `scripts/verify_chain.py`, a verifier of the record that needs only the Pyth
 
 Spec review: required
 
+## Code-review fixes
+
+- [x] Code review, finding 1 (important): `scripts/verify_chain.py` now refuses arrays and objects nested deeper than 127, the line's own object included, as `serde_json` does, with an iterative scan before `json.loads`. `verify` also catches `RecursionError` next to `ValueError`. Checked against the crate's `verify_chain`: 127 deep passes in both, 128 deep fails in both. Three cases in `scripts/tests/test_verify_chain.sh`: 127, 128 and 3001 deep.
+- [x] Code review, finding 2 (nit): a `parse_int` hook refuses an integer literal whose float is not finite, as `serde_json` does. The crate's `verify_chain` also fails a line whose `inputs` is `1` and 400 zeros. One test case.
+- [x] Code review, finding 3 (nit): the exit-code table of `docs/evidence-schema.md` has its own row for a usage error, with the argparse message.
+- [x] Code review, finding 4 (nit): `docs/evidence-schema.md` says that `v` and `seq` are unsigned 64-bit integers, and documents the nesting limit and the integer range.
+- [x] Code review, finding 5 (nit): `sample_verified_by_the_crate` returns early under `EVIDENCE_BLESS=1`.
+- [x] Code review, findings 6 and 7 (nits): the `_pairs` docstring names only the duplicate key. The follow-ups that findings 1, 3 and 4 close are out of `followups.md`.
+- [x] `fresh` in `scripts/tests/test_verify_chain.sh` ran in a subshell, so its counter never moved and every case reused one folder. It now takes a new folder from `mktemp -d`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1. The round passed with `Final verdict: LGTM` on reviewed head 012da8c9886bd40792b3ab176539a20ee74887cc.
-*   Head: the commit "docs: triage of TEST-2317 diff review round 1".
-*   The P2 and P3 findings are in `followups.md`. No change outside the records folder.
-*   Next step: push and open the pull request.
-*   Files to read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: code-review fixes, findings 1 to 7 of `code-review.md`.
+*   Head: the commit "fix: code-review fixes of TEST-2317".
+*   Last reviewed head: 012da8c9886bd40792b3ab176539a20ee74887cc.
+*   Next step: fix-diff review round of the fixes only (rule 16).
+*   Files to read: this checklist, `code-review.md`, `followups.md`.
 
 ---
 

@@ -54,6 +54,9 @@ FILE_NAME = re.compile(r"\Aevidence-([0-9]+)\.jsonl\Z")
 FINGERPRINT = re.compile(r"\A[0-9a-f]{64}\Z")
 SURROGATE = re.compile("[\ud800-\udfff]")
 U64_MAX = 2**64 - 1
+# serde_json, which the crate reads lines with, refuses a line whose arrays and objects nest 128
+# deep or more, the line's own object included.
+MAX_DEPTH = 127
 
 
 class Malformed(Exception):
@@ -94,7 +97,7 @@ def record_files(directory: Path) -> list[Path]:
 
 
 def _pairs(pairs: list) -> dict:
-    """object_pairs_hook: refuses a duplicate key and a key with a surrogate code point."""
+    """object_pairs_hook: refuses a duplicate key."""
     obj = {}
     for key, value in pairs:
         if key in obj:
@@ -108,6 +111,36 @@ def _float(text: str) -> float:
     if not math.isfinite(value):
         raise ValueError("number %s is out of range" % text)
     return value
+
+
+def _int(text: str) -> int:
+    # serde_json reads an integer outside the 64-bit range as a float, and refuses an infinite one.
+    if not math.isfinite(float(text)):
+        raise ValueError("number %s is out of range" % text)
+    return int(text)
+
+
+def _check_depth(text: str) -> None:
+    """Refuses arrays and objects nested deeper than MAX_DEPTH, without recursion."""
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "[{":
+            depth += 1
+            if depth > MAX_DEPTH:
+                raise ValueError("arrays and objects nest deeper than %d" % MAX_DEPTH)
+        elif ch in "]}":
+            depth -= 1
 
 
 def _constant(name: str) -> None:
@@ -144,8 +177,13 @@ def _opt_string(obj: dict, key: str) -> None:
 
 def check_line(text: str) -> tuple[int, str]:
     """Checks one line without its line feed. Returns its seq and prev, or raises ValueError."""
+    _check_depth(text)
     obj = json.loads(
-        text, object_pairs_hook=_pairs, parse_float=_float, parse_constant=_constant
+        text,
+        object_pairs_hook=_pairs,
+        parse_float=_float,
+        parse_int=_int,
+        parse_constant=_constant,
     )
     if not isinstance(obj, dict):
         raise ValueError("not a JSON object")
@@ -199,7 +237,7 @@ def verify(directory: Path) -> str:
                     try:
                         text = body.decode("utf-8")
                         seq, prev = check_line(text)
-                    except ValueError as e:
+                    except (ValueError, RecursionError) as e:
                         raise Malformed("%s: %s" % (where, e)) from e
                     if seq != last_seq + 1:
                         raise Malformed("%s: seq %d does not follow seq %d" % (where, seq, last_seq))

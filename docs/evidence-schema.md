@@ -30,7 +30,7 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 | `state` | string or `null`, as the kind allows |
 | `prev` | 64 lower-case hexadecimal characters |
 
-The integers are unsigned 64-bit values. No object in a line, nested ones included, has a duplicate key. Numbers are finite, and strings hold no lone surrogate code point.
+`v` and `seq` are unsigned 64-bit integers. No object in a line, nested ones included, has a duplicate key. Arrays and objects nest at most 127 deep, the line's own object included, because `serde_json` refuses deeper nesting. Numbers are finite, also an integer too large for 64 bits, and strings hold no lone surrogate code point.
 
 The crate writes every value with `serde_json`: object keys inside `inputs` and `outputs` are sorted, and strings are escaped as JSON requires.
 
@@ -62,7 +62,7 @@ The verifier needs Python 3.9 or newer and nothing outside the standard library:
 python3 scripts/verify_chain.py [--anchor <file>] <record directory>
 ```
 
-It checks every line in order and stops at the first failure. For each line it checks the line feed, UTF-8, the keys and their order, the types, `v`, the kind and its state, `seq` and `prev`.
+It checks every line in order and stops at the first failure. For each line it checks the line feed, UTF-8, the nesting depth, the keys and their order, the types, `v`, the kind and its state, `seq` and `prev`.
 
 | Exit | Last line of the output | Meaning |
 | --- | --- | --- |
@@ -70,7 +70,8 @@ It checks every line in order and stops at the first failure. For each line it c
 | 0 | `verify_chain: OK <fingerprint> anchor matches` | The chain is whole, and its last fingerprint equals the anchor. |
 | 1 | `verify_chain: FAIL <file>:<line>: <reason>` | A line is malformed, or the chain breaks at this line. Line 0 names a problem of the file itself, such as a missing file or an empty file before the last. |
 | 1 | `verify_chain: ANCHOR MISMATCH last <fingerprint> anchor <fingerprint>` | The chain is whole, but its last fingerprint differs from the anchor. |
-| 2 | `verify_chain: ERROR <what>` on standard error | A usage error, a missing directory, an unreadable file or an anchor file that does not hold a fingerprint. |
+| 2 | `verify_chain: ERROR <what>` on standard error | A missing directory, an unreadable file or an anchor file that does not hold a fingerprint. |
+| 2 | `verify_chain: error: <what>` on standard error, after the usage line | A usage error, such as an unknown option or a missing record directory. |
 
 An edited line breaks the chain at the next line, whose `prev` no longer matches. A removed line or two swapped lines break it at the first line out of place, through `seq` or `prev`.
 

@@ -25,12 +25,11 @@ fail() {
   failures=$((failures + 1))
 }
 
-# Copies the sample record into a new folder of its own and prints the folder.
-n=0
+# Copies the sample record into a new folder of its own and prints the folder. It runs in a
+# subshell, so it takes a new folder from mktemp rather than from a counter.
 fresh() {
-  n=$((n + 1))
-  local dir="$work/case-$n"
-  mkdir -p "$dir"
+  local dir
+  dir="$(mktemp -d "$work/case.XXXXXX")" || exit 1
   cp "$sample"/record/evidence-*.jsonl "$dir/"
   printf '%s\n' "$dir"
 }
@@ -150,6 +149,35 @@ dir="$(fresh)"
 edit_line "$dir/$f1" 1 '/"port":22/"port":1e400/'
 run "$dir"
 expect "number out of range" 1 "$f1:1:" "out of range"
+
+# Arrays and objects nested in the last line, at the depth that serde_json allows, one deeper
+# and far deeper. The edit of the last line breaks no chain.
+nested() {
+  local open="" close="" i
+  for ((i = 0; i < $1; i++)); do
+    open+="["
+    close+="]"
+  done
+  printf '%s%s' "$open" "$close"
+}
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 "/\"inputs\":{}/\"inputs\":$(nested 126)/"
+run "$dir"
+expect "nesting at the limit" 0 "verify_chain: OK"
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 "/\"inputs\":{}/\"inputs\":$(nested 127)/"
+run "$dir"
+expect "nesting past the limit" 1 "$f2:3:" "nest deeper than 127"
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 "/\"inputs\":{}/\"inputs\":$(nested 3000)/"
+run "$dir"
+expect "nesting far past the limit" 1 "$f2:3:" "nest deeper than 127"
+
+# An integer literal too large for a 64-bit float in the last line.
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 "/\"inputs\":{}/\"inputs\":1$(printf '0%.0s' {1..400})/"
+run "$dir"
+expect "integer out of range" 1 "$f2:3:" "out of range"
 
 # A string that holds a lone surrogate.
 dir="$(fresh)"

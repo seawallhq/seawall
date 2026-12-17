@@ -416,6 +416,10 @@ fn sample_written_by_the_crate() {
 /// in `tests/sample/last-fingerprint`.
 #[test]
 fn sample_verified_by_the_crate() {
+    // Under EVIDENCE_BLESS=1, the test above rewrites the sample on another thread.
+    if std::env::var("EVIDENCE_BLESS").as_deref() == Ok("1") {
+        return;
+    }
     let sample = sample_dir();
     let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
     assert_eq!(
