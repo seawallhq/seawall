@@ -87,3 +87,5 @@ Every finding was checked against `range/up.sh`, `range/down.sh`, `range/README.
 9.  `range/README.md` line 55, nit: fix. Confirmed, and already item 3 of `followups.md`. The README says "about 80 seconds" and the checklist says 47 to 78 seconds. Giving the measured range is trivial.
 
 Marked to fix: 8 (findings 1, 2, 3, 4, 6, 7, 8 and 9). Contested: none. Follow-up: finding 5.
+
+Blocking issues: none
