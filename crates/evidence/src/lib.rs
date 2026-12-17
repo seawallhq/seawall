@@ -1,1 +1,328 @@
-//! Placeholder for the `evidence` crate. The task that builds the evidence crate fills it in.
+//! The record of Seawall: an append-only chain of JSON lines.
+//!
+//! Each line is one JSON object with the keys of [`KEYS`] in that order, no whitespace between
+//! tokens, and one line feed at the end. `prev` is the SHA-256 fingerprint of the previous line,
+//! and the first line of the record uses 64 zeros.
+//!
+//! The record is a directory of files named `evidence-NNNNNN.jsonl`, numbered from
+//! `evidence-000001.jsonl` with no gap. The chain goes on from the last line of one file to the
+//! first line of the next. Other file names in the directory are ignored. Only the last file can
+//! be empty.
+//!
+//! The design's `append` is [`Writer::append`]: open a [`Writer`] with [`Writer::open`], then
+//! append each event. `append` returns only after the line is on disk, and an error means that
+//! the caller must not start the action. [`read_all`] reads every line, and [`verify_chain`]
+//! checks the whole chain. One writer per directory: the crate takes no lock.
+
+mod event;
+mod writer;
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value};
+
+pub use event::{Event, KEYS, Kind, State, VERSION};
+pub use writer::{Writer, fingerprint};
+
+/// The `prev` of the first line of a record.
+pub const ZERO_FINGERPRINT: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// An error of the record.
+#[derive(Debug)]
+pub enum Error {
+    /// Reading or writing the record failed.
+    Io(io::Error),
+    /// The event's kind does not allow its state.
+    StateNotAllowed {
+        /// The kind of the event.
+        kind: Kind,
+        /// The state of the event.
+        state: Option<State>,
+    },
+    /// A file or a line is not in the record's format.
+    Malformed {
+        /// The file.
+        file: PathBuf,
+        /// The line number, from 1, or 0 when the problem is the file itself.
+        line: usize,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A line does not continue the chain from the line before it.
+    BrokenChain {
+        /// The file.
+        file: PathBuf,
+        /// The line number, from 1.
+        line: usize,
+        /// What is wrong.
+        reason: String,
+    },
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Io(e) => write!(f, "record I/O error: {e}"),
+            Error::StateNotAllowed { kind, state } => write!(
+                f,
+                "kind {} does not allow state {}",
+                kind.name(),
+                state.map_or("null", State::name)
+            ),
+            Error::Malformed {
+                file,
+                line: 0,
+                reason,
+            } => {
+                write!(f, "{}: malformed file: {reason}", file.display())
+            }
+            Error::Malformed { file, line, reason } => {
+                write!(
+                    f,
+                    "{} line {line}: malformed line: {reason}",
+                    file.display()
+                )
+            }
+            Error::BrokenChain { file, line, reason } => {
+                write!(f, "{} line {line}: broken chain: {reason}", file.display())
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Io(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+/// Reads the lines of every file of the record in order, each parsed as JSON.
+///
+/// It does not check the chain: use [`verify_chain`] for that. A missing directory is an I/O
+/// error, and a directory with no record files gives no lines.
+pub fn read_all(dir: impl AsRef<Path>) -> Result<Vec<Value>, Error> {
+    let mut out = Vec::new();
+    for_each_line(dir.as_ref(), |file, line_no, raw| {
+        let value = serde_json::from_str(raw).map_err(|e| malformed(file, line_no, e))?;
+        out.push(value);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Checks every line of the record and the chain across all files, and returns the last
+/// fingerprint, or 64 zeros for a record with no lines.
+///
+/// Each line must end with a line feed, hold exactly the keys of [`KEYS`] with their types, have
+/// `v` 1 and a state that its kind allows, and be byte for byte the line that
+/// [`Event::to_line`] rebuilds from its fields. Its `seq` must be the previous `seq` plus 1,
+/// from 1, and its `prev` the fingerprint of the previous line. The error names the first
+/// failure with its file and line number.
+pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
+    let mut last_seq = 0u64;
+    let mut last_fp = ZERO_FINGERPRINT.to_string();
+    for_each_line(dir.as_ref(), |file, line_no, raw| {
+        let (_, seq, prev) = parse_line(file, line_no, raw)?;
+        let broken = |reason: String| Error::BrokenChain {
+            file: file.to_path_buf(),
+            line: line_no,
+            reason,
+        };
+        if Some(seq) != last_seq.checked_add(1) {
+            return Err(broken(format!("seq {seq} does not follow seq {last_seq}")));
+        }
+        if prev != last_fp {
+            return Err(broken(format!(
+                "prev {prev} is not the fingerprint {last_fp} of the previous line"
+            )));
+        }
+        last_seq = seq;
+        last_fp = fingerprint(raw);
+        Ok(())
+    })?;
+    Ok(last_fp)
+}
+
+/// The name of record file number `n`.
+pub(crate) fn file_name(n: u64) -> String {
+    format!("evidence-{n:06}.jsonl")
+}
+
+/// The record files of `dir`, in order from number 1. A gap in the numbering is an error.
+pub(crate) fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
+    let mut numbers = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(digits) = name
+            .strip_prefix("evidence-")
+            .and_then(|s| s.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        // Only the canonical spelling counts, so each number has one name.
+        if let Ok(n) = digits.parse::<u64>()
+            && file_name(n) == name
+        {
+            numbers.push(n);
+        }
+    }
+    numbers.sort_unstable();
+    let mut files = Vec::with_capacity(numbers.len());
+    for (i, n) in numbers.into_iter().enumerate() {
+        let expected = i as u64 + 1;
+        if n != expected {
+            return Err(Error::Malformed {
+                file: dir.join(file_name(expected)),
+                line: 0,
+                reason: format!("missing file before {}", file_name(n)),
+            });
+        }
+        files.push(dir.join(file_name(n)));
+    }
+    Ok(files)
+}
+
+/// Calls `f` with each line of the record, without its line feed. A file before the last that
+/// is empty, a line with no line feed and a line that is not UTF-8 are errors.
+fn for_each_line(
+    dir: &Path,
+    mut f: impl FnMut(&Path, usize, &str) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let files = record_files(dir)?;
+    let count = files.len();
+    for (i, file) in files.iter().enumerate() {
+        let bytes = fs::read(file)?;
+        if bytes.is_empty() {
+            if i + 1 < count {
+                return Err(Error::Malformed {
+                    file: file.clone(),
+                    line: 0,
+                    reason: "empty file before the last file".into(),
+                });
+            }
+            continue;
+        }
+        for (idx, chunk) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
+            let line_no = idx + 1;
+            let Some(body) = chunk.strip_suffix(b"\n") else {
+                return Err(malformed(file, line_no, "no line feed at the end"));
+            };
+            let raw = std::str::from_utf8(body).map_err(|e| malformed(file, line_no, e))?;
+            f(file, line_no, raw)?;
+        }
+    }
+    Ok(())
+}
+
+fn malformed(file: &Path, line: usize, reason: impl fmt::Display) -> Error {
+    Error::Malformed {
+        file: file.to_path_buf(),
+        line,
+        reason: reason.to_string(),
+    }
+}
+
+/// Parses one line without its line feed and checks its keys, types, version and state, and that
+/// it is byte for byte the line that [`Event::to_line`] rebuilds. Returns the event, `seq` and
+/// `prev`.
+pub(crate) fn parse_line(
+    file: &Path,
+    line_no: usize,
+    raw: &str,
+) -> Result<(Event, u64, String), Error> {
+    let bad = |reason: String| malformed(file, line_no, reason);
+    let value: Value = serde_json::from_str(raw).map_err(|e| bad(e.to_string()))?;
+    let Value::Object(obj) = value else {
+        return Err(bad("not a JSON object".into()));
+    };
+    if obj.len() != KEYS.len() || KEYS.iter().any(|k| !obj.contains_key(*k)) {
+        return Err(bad(format!("the keys are not exactly {}", KEYS.join(","))));
+    }
+    let v = uint(&obj, "v").map_err(&bad)?;
+    if v != VERSION {
+        return Err(bad(format!("v is {v}, not {VERSION}")));
+    }
+    let seq = uint(&obj, "seq").map_err(&bad)?;
+    let kind_name = string(&obj, "kind").map_err(&bad)?;
+    let kind =
+        Kind::from_name(&kind_name).ok_or_else(|| bad(format!("unknown kind {kind_name}")))?;
+    let state = match &obj["state"] {
+        Value::Null => None,
+        Value::String(s) => {
+            Some(State::from_name(s).ok_or_else(|| bad(format!("unknown state {s}")))?)
+        }
+        _ => return Err(bad("state is not a string or null".into())),
+    };
+    if !kind.allows(state) {
+        return Err(bad(format!(
+            "kind {} does not allow state {}",
+            kind.name(),
+            state.map_or("null", State::name)
+        )));
+    }
+    let prev = string(&obj, "prev").map_err(&bad)?;
+    if prev.len() != 64
+        || !prev
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(bad(
+            "prev is not 64 lower-case hexadecimal characters".into()
+        ));
+    }
+    let event = Event {
+        installation: string(&obj, "installation").map_err(&bad)?,
+        time: string(&obj, "time").map_err(&bad)?,
+        corr: opt_string(&obj, "corr").map_err(&bad)?,
+        kind,
+        component: opt_string(&obj, "component").map_err(&bad)?,
+        target: opt_string(&obj, "target").map_err(&bad)?,
+        action: opt_string(&obj, "action").map_err(&bad)?,
+        inputs: obj["inputs"].clone(),
+        outputs: obj["outputs"].clone(),
+        state,
+    };
+    // Covers key order, whitespace and the encoding of every value.
+    if event.to_line(seq, &prev) != raw {
+        return Err(bad("not the canonical form of its fields".into()));
+    }
+    Ok((event, seq, prev))
+}
+
+fn uint(obj: &Map<String, Value>, key: &str) -> Result<u64, String> {
+    obj[key]
+        .as_u64()
+        .ok_or_else(|| format!("{key} is not an unsigned integer"))
+}
+
+fn string(obj: &Map<String, Value>, key: &str) -> Result<String, String> {
+    obj[key]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{key} is not a string"))
+}
+
+fn opt_string(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
+    match &obj[key] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.clone())),
+        _ => Err(format!("{key} is not a string or null")),
+    }
+}
