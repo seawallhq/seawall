@@ -82,11 +82,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review "## Round 2 (fix-diff)" (Final verdict: LGTM).
-*   Head: the commit "docs: triage of diff review round 2 (fix-diff) of TEST-2318".
+*   Step done: code-review tail ("Blocking issues: none" added to code-review.md).
+*   Head: the commit "docs: code-review tail of TEST-2318".
 *   Last reviewed head: 3d56bcd07cf9348415cf7c9617f78bf95a4742b3.
-*   Next step: the code-review tail step.
-*   Files to read: diff-review.md, code-review.md, followups.md.
+*   Next step: the verify step of the runner.
+*   Files to read: code-review.md, diff-review.md, spec-review.md.
 
 ## Known risks
 
