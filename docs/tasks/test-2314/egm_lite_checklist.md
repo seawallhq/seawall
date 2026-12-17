@@ -56,10 +56,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec. README.md, SECURITY.md and CONTRIBUTING.md created, AGENTS.md rule 19 links SECURITY.md.
-*   Head: the commit "docs: README, SECURITY and CONTRIBUTING (TEST-2314)".
-*   Next step: diff review round 1.
-*   Files to read: this checklist, README.md, SECURITY.md, CONTRIBUTING.md, AGENTS.md rule 19.
+*   Step done: triage of diff review round 1, Final verdict: LGTM, two P3 findings in followups.md.
+*   Reviewed head: ad6a5cc99944a068ca03412a325bf6b4f8284772. Head: the commit "docs: triage of TEST-2314 diff review round 1".
+*   Next step: pull request and code review.
+*   Files to read: this checklist, diff-review.md, followups.md.
 
 ---
 
