@@ -273,6 +273,8 @@ A systemd timer runs `seawall retest`, which re-runs the checks behind closed fi
 
 Range machines are virtual machines started by a development script. They are listed in a test scope file, have the helper and both accounts installed, and are checked and fixed through the gateway and executor like any target. Hardware virtualisation is needed to run the tests, not to run the tool.
 
+In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)). The job user can open `/dev/kvm` only after a udev rule grants access, which the task that adds the first range test adds. CI never reaches the owner's first node. The SSH range on the first node is for local and builder runs only.
+
 ## Alternatives Considered
 
 #### Nothing installed on targets, with permission rules listing commands
@@ -406,7 +408,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `SECURITY.md` (Create): how to report a flaw.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
-*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests on the owner's homelab runner. Range tests run on the author's machine until a runner with hardware virtualisation is arranged.
+*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests and in the merge queue, on a GitHub-hosted runner. Range tests run where "Test range" says.
 
 #### 2. `helper/` (M0)
 
@@ -488,5 +490,5 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   **Unit tests**: `cargo test --workspace`.
 *   **Lint**: `cargo fmt --check`. `cargo clippy --workspace --all-targets -- -D warnings`. `cargo deny check`.
 *   **Helper**: `helper/tests/refused_input.sh` on both distributions.
-*   **Range tests**: the M1 and M2 pass conditions as scripted runs against `range/`, each followed by `scripts/verify_chain.py`. They need a machine with hardware virtualisation.
+*   **Range tests**: the M1 and M2 pass conditions as scripted runs against `range/`, each followed by `scripts/verify_chain.py`. They need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
 *   **Journeys**: CUJ 1 to CUJ 6 as scripted runs on the range.
