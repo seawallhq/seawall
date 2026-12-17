@@ -115,6 +115,7 @@ Changes beside the items above, found during exec:
 *   `run_fact` and the new `read_fact` write each `case` pattern inside `$( )` as `(pattern)`. bash 3.2, the `sh` of macOS, cannot parse the other form there, and the test runs the helper with `sh` on the build machine. The facts do not change.
 *   `apply firewall_restrict_port` refuses a plan id whose table `inet seawall-<plan id>` already exists (exit 1), so that the saved state never names a table that was there before.
 *   `apply ssh_disable_password_login` refuses a `00-seawall.conf` that is a symbolic link or not a regular file (exit 1), because `cp -p` cannot save it as it is.
+*   The `helper-tests` step of `scripts/check.sh` prints `SKIP` in a tree with no `helper/tests/refused_input.sh`, as the other steps that a project does not have yet. `scripts/tests/test_check_gitleaks.sh` runs `scripts/check.sh` in a temporary repository without the helper.
 *   Without `--on-target`, `refused_input.sh` also runs 11 valid inputs that must not exit 64. As a normal user they stop at the state directory (exit 1) and change nothing.
 
 ## Pre-review exclusions
@@ -137,7 +138,7 @@ Spec review: required
 ## Handoff
 
 *   Step done: build (exec). Helper write modes, refused_input.sh, check.sh step, docs and the m0-answers section, run on Debian 13 and Ubuntu 24.04 containers.
-*   Head: the commit "feat: helper apply, confirm and reverse with the lock-out guard (TEST-2319)".
+*   Head: the commit "fix: skip helper-tests in a tree without the test (TEST-2319)".
 *   Next step: diff review round 1.
 *   Files to read: egm_lite_checklist.md ("Step commands and the guard", "Changes beside the items above"), followups.md.
 
