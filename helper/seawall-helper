@@ -1,0 +1,674 @@
+#!/bin/sh
+# seawall-helper: the only program that the Seawall accounts run as root on a target.
+#
+# This version has the read-only mode only:
+#   seawall-helper inspect <fact> [<argument>]
+# The modes apply, confirm and reverse are refused until the task that writes them.
+#
+# Exit codes: 0 the fact was read and its value printed on stdout, 1 the fact cannot be
+# read (one line on stderr), 64 the input was refused (one line on stderr).
+# The design is docs/designs/seawall.md, "The helper" and "Closed lists". helper/install.md
+# lists the facts and their values.
+#
+# inspect writes no file, creates no temporary file and starts no long-running process.
+# Every argument is checked with shell built-ins before any command runs.
+
+set -eu
+set -f
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+IFS=' 	
+'
+export PATH LC_ALL
+
+helper_path=/usr/local/sbin/seawall-helper
+state_dir=/var/lib/seawall-target
+sshd_config=/etc/ssh/sshd_config
+# The exit status of a fact that already printed its reason on stderr.
+reason_given=113
+fact=''
+
+refuse() {
+	printf 'seawall-helper: %s\n' "$1" >&2
+	exit 64
+}
+
+# cannot <reason>: the fact cannot be read. Runs inside run_fact, where fd 3 is stderr.
+cannot() {
+	printf 'seawall-helper: cannot read %s: %s\n' "$fact" "$1" >&3
+	exit "$reason_given"
+}
+
+# An account name: ^[a-z_][a-z0-9_-]{0,31}$
+valid_account_name() {
+	case $1 in
+	[a-z_]*) ;;
+	*) return 1 ;;
+	esac
+	case $1 in
+	*[!a-z0-9_-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 32 ]
+}
+
+# A port: a decimal from 1 to 65535 with no leading zero.
+valid_port() {
+	case $1 in
+	[1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9]) ;;
+	*) return 1 ;;
+	esac
+	[ "$1" -le 65535 ]
+}
+
+# A package name: ^[a-z0-9][a-z0-9+.-]+$
+valid_package_name() {
+	case $1 in
+	[a-z0-9]?*) ;;
+	*) return 1 ;;
+	esac
+	case $1 in
+	*[!a-z0-9+.-]*) return 1 ;;
+	esac
+}
+
+# A plan id: ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$
+valid_plan_id() {
+	case $1 in
+	[A-Za-z0-9_]*) ;;
+	*) return 1 ;;
+	esac
+	case $1 in
+	*[!A-Za-z0-9_-]*) return 1 ;;
+	esac
+	[ "${#1}" -le 64 ]
+}
+
+# --- ssh_password_login ----------------------------------------------------------------
+
+# ssh_scan <file> <depth>: reads one sshd configuration file and the files that its
+# Include lines name. Sets ssh_yes=1 when a Match block sets PasswordAuthentication yes, and
+# ssh_kbd=1 when one sets KbdInteractiveAuthentication (or its old name
+# ChallengeResponseAuthentication) yes.
+# Match state is per file, as in sshd: a Match block ends at the end of its file.
+ssh_scan() {
+	[ "$2" -le 16 ] || cannot "Include lines nest too deep"
+	[ -f "$1" ] && [ -r "$1" ] || cannot "an sshd configuration file cannot be read"
+	ssh_records=$(awk '
+		{
+			line = $0
+			sub(/^[ \t]+/, "", line)
+			sub(/[ \t\r]+$/, "", line)
+			if (line == "" || substr(line, 1, 1) == "#") next
+			if (match(line, /^[A-Za-z0-9]+/) == 0) { print "E"; exit }
+			kw = tolower(substr(line, 1, RLENGTH))
+			rest = substr(line, RLENGTH + 1)
+			if (rest ~ /^[ \t]*=/) sub(/^[ \t]*=[ \t]*/, "", rest)
+			else if (rest ~ /^[ \t]/) sub(/^[ \t]+/, "", rest)
+			else { print "E"; exit }
+			if (rest == "") { print "E"; exit }
+			if (kw == "match") { inmatch = 1; next }
+			if (kw == "include") {
+				if (inmatch) { print "M"; exit }
+				n = split(rest, a, /[ \t]+/)
+				for (i = 1; i <= n; i++) {
+					v = a[i]
+					if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+					if (v == "" || index(v, "\"") > 0) { print "E"; exit }
+					print "I " v
+				}
+				next
+			}
+			if ((kw == "passwordauthentication" || kw == "kbdinteractiveauthentication" || kw == "challengeresponseauthentication") && inmatch) {
+				v = rest
+				sub(/[ \t].*$/, "", v)
+				if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
+				if (tolower(v) == "yes") print (kw == "passwordauthentication" ? "Y" : "K")
+			}
+		}
+	' "$1")
+	while IFS= read -r ssh_record; do
+		case $ssh_record in
+		'') ;;
+		Y) ssh_yes=1 ;;
+		K) ssh_kbd=1 ;;
+		M) cannot "an Include line inside a Match block" ;;
+		"I "*) ssh_include "${ssh_record#I }" "$2" ;;
+		*) cannot "an sshd configuration line has an unexpected form" ;;
+		esac
+	done <<EOF
+$ssh_records
+EOF
+}
+
+# ssh_include <pattern> <depth>: a relative pattern is under /etc/ssh, as in sshd.
+# A pattern that matches no file is skipped, as sshd does.
+ssh_include() {
+	ssh_pattern=$1
+	case $ssh_pattern in
+	/*) ;;
+	*) ssh_pattern=/etc/ssh/$ssh_pattern ;;
+	esac
+	set +f
+	# The pattern comes from root-owned sshd configuration and is meant to be expanded.
+	# shellcheck disable=SC2086
+	for ssh_file in $ssh_pattern; do
+		set -f
+		[ -e "$ssh_file" ] || [ -L "$ssh_file" ] || continue
+		ssh_scan "$ssh_file" "$(($2 + 1))"
+	done
+	set -f
+}
+
+fact_ssh_password_login() {
+	sshd_out=$(sshd -T) || cannot "sshd -T failed"
+	# One line "<password> <kbd-interactive> <usepam>", each yes or no, else error.
+	global=$(printf '%s\n' "$sshd_out" | awk '
+		$1 == "passwordauthentication" { p = $2; np++ }
+		$1 == "kbdinteractiveauthentication" { k = $2; nk++ }
+		$1 == "usepam" { u = $2; nu++ }
+		END {
+			if (np == 1 && nk == 1 && nu == 1 && p ~ /^(yes|no)$/ && k ~ /^(yes|no)$/ && u ~ /^(yes|no)$/) print p " " k " " u
+			else print "error"
+		}
+	')
+	case $global in
+	'yes '*)
+		echo enabled
+		return 0
+		;;
+	'no yes yes')
+		# Keyboard-interactive login through PAM asks for the account password.
+		echo enabled
+		return 0
+		;;
+	'no '*) ;;
+	*) cannot "sshd -T printed no single passwordauthentication, kbdinteractiveauthentication or usepam line" ;;
+	esac
+	ssh_yes=0
+	ssh_kbd=0
+	ssh_scan "$sshd_config" 0
+	# UsePAM is a global keyword only, so a Match block with keyboard-interactive on lets PAM
+	# check the password when the global usepam is yes.
+	if [ "$ssh_yes" -eq 1 ] || { [ "$ssh_kbd" -eq 1 ] && [ "$global" = 'no no yes' ]; }; then
+		echo enabled
+	else
+		echo disabled
+	fi
+}
+
+# --- account_state ---------------------------------------------------------------------
+
+fact_account_state() {
+	if getent passwd "$1" >/dev/null; then
+		:
+	else
+		rc=$?
+		case $rc in
+		2)
+			echo absent
+			return 0
+			;;
+		*) cannot "getent failed" ;;
+		esac
+	fi
+	status_line=$(passwd -S "$1") || cannot "passwd -S failed"
+	state=$(printf '%s\n' "$status_line" | awk -v name="$1" '
+		NR == 1 && NF >= 2 && $1 == name { s = $2 }
+		END { if (NR == 1 && s != "") print s; else print "error" }
+	')
+	case $state in
+	L) echo locked ;;
+	P | NP) echo unlocked ;;
+	*) cannot "passwd -S printed an unexpected form" ;;
+	esac
+}
+
+# --- listening -------------------------------------------------------------------------
+
+# Reads "ss -Hltn" on stdin. Prints not-listening, local-only, "non-local <families>"
+# (4, 6 or 46) or error.
+# shellcheck disable=SC2016 # an awk program, not shell
+ss_awk='
+{
+	if (NF < 5) { bad = 1; exit }
+	la = $4
+	k = 0
+	for (i = length(la); i > 0; i--) if (substr(la, i, 1) == ":") { k = i; break }
+	if (k < 2) { bad = 1; exit }
+	pt = substr(la, k + 1)
+	a = substr(la, 1, k - 1)
+	if (pt !~ /^[0-9]+$/) { bad = 1; exit }
+	if (pt + 0 != port + 0) next
+	found = 1
+	# Strip an interface suffix: 127.0.0.53%lo, [fe80::1]%eth0, [fe80::1%eth0].
+	p = index(a, "%")
+	if (p > 0) {
+		if (substr(a, 1, 1) == "[" && index(substr(a, p), "]") > 0) a = substr(a, 1, p - 1) "]"
+		else a = substr(a, 1, p - 1)
+	}
+	if (a == "*") { n4 = 1; n6 = 1; next }
+	if (substr(a, 1, 1) != "[") {
+		if (a !~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { bad = 1; exit }
+		if (a ~ /^127\./) next
+		n4 = 1
+		next
+	}
+	if (substr(a, length(a), 1) != "]") { bad = 1; exit }
+	a = tolower(substr(a, 2, length(a) - 2))
+	if (a !~ /^[0-9a-f:.]+$/ || index(a, ":") == 0) { bad = 1; exit }
+	if (a == "::1") next
+	if (a ~ /^::ffff:127\.[0-9]+\.[0-9]+\.[0-9]+$/) next
+	# The wildcard serves both families. So does an IPv4-mapped address, to be safe.
+	if (a == "::" || a ~ /^::ffff:[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/) { n4 = 1; n6 = 1; next }
+	n6 = 1
+}
+END {
+	if (bad) print "error"
+	else if (n4 || n6) print "non-local " (n4 ? "4" : "") (n6 ? "6" : "")
+	else if (found) print "local-only"
+	else print "not-listening"
+}
+'
+
+# Reads "nft list ruleset" on stdin, with port and fams (4, 6 or 46) set. Prints allowed,
+# restricted, blocked or error. Only accept rules in base chains with "hook input" and in
+# the chains they reach by jump or goto count. A rule that cannot be fully classified counts
+# as matching the port, so that the answer errs toward allowed.
+# shellcheck disable=SC2016 # an awk program, not shell
+nft_awk='
+function unq(s) {
+	if (s ~ /^".*"$/) return substr(s, 2, length(s) - 2)
+	return s
+}
+# The open braces minus the close braces outside quoted strings.
+function bal(s,   t, o, c) {
+	t = s
+	gsub(/"[^"]*"/, "", t)
+	o = gsub(/\{/, "", t)
+	c = gsub(/\}/, "", t)
+	return o - c
+}
+# The index of the value after a match keyword, skipping "==". 0 for any other operator.
+function vat(t, n, i) {
+	if (i > n) return 0
+	if (t[i] == "==" || t[i] == "eq") i++
+	if (i > n) return 0
+	if (t[i] ~ /^(!=|ne|<|>|<=|>=|lt|gt|le|ge)$/) return 0
+	return i
+}
+# Puts the elements of the value at t[j] in E and returns their count: a literal set
+# { a, b }, a list a,b or one value. 0 for a named set, a map or a form it cannot read.
+function elems(t, n, j,   ne) {
+	ne = 0
+	if (t[j] == "{") {
+		for (j++; j <= n && t[j] != "}"; j++) if (t[j] != ",") E[++ne] = unq(t[j])
+		if (j > n) return 0
+		return ne
+	}
+	if (substr(t[j], 1, 1) == "@" || t[j] == "vmap" || t[j] == "map") return 0
+	E[++ne] = unq(t[j])
+	while (j + 2 <= n && t[j + 1] == ",") { j += 2; E[++ne] = unq(t[j]) }
+	return ne
+}
+# 1 when one of the ne elements in E can hold the port.
+function port_in(ne,   e, r) {
+	for (e = 1; e <= ne; e++) {
+		if (E[e] ~ /^[0-9]+$/) { if (E[e] + 0 == port + 0) return 1; continue }
+		if (E[e] ~ /^[0-9]+-[0-9]+$/) {
+			split(E[e], r, "-")
+			if (r[1] + 0 <= port + 0 && port + 0 <= r[2] + 0) return 1
+			continue
+		}
+		return 1
+	}
+	return 0
+}
+# 1 when one of the ne elements in E can be TCP.
+function tcp_in(ne,   e, r) {
+	for (e = 1; e <= ne; e++) {
+		if (E[e] == "tcp" || E[e] == "6") return 1
+		if (E[e] ~ /^[0-9]+$/) continue
+		if (E[e] ~ /^[0-9]+-[0-9]+$/) {
+			split(E[e], r, "-")
+			if (r[1] + 0 <= 6 && 6 <= r[2] + 0) return 1
+			continue
+		}
+		if (E[e] ~ /^[a-z][a-z0-9-]*$/) continue
+		return 1
+	}
+	return 0
+}
+# 1 when every one of the ne elements in E is one of the words in list.
+function all_in(ne, list,   e) {
+	for (e = 1; e <= ne; e++) if (index(" " list " ", " " E[e] " ") == 0) return 0
+	return 1
+}
+# Replaces each quoted string with one token, so that a brace, a comma or a blank inside it
+# does not change how the rule is split. A string of plain name characters, such as "lo"
+# or a chain name, is kept, so that iif, iifname, jump and goto still read their values.
+function quoted(s,   o, q) {
+	o = ""
+	while (match(s, /"[^"]*"/)) {
+		q = substr(s, RSTART, RLENGTH)
+		if (q !~ /^"[A-Za-z0-9_.@\/:-]*"$/) q = "\"q\""
+		o = o substr(s, 1, RSTART - 1) q
+		s = substr(s, RSTART + RLENGTH)
+	}
+	return o s
+}
+function addrule(r,   s, t, n, i, k, d, j, ne, acc, tgt, nm, sa, vm, idx) {
+	s = r
+	gsub(/comment "[^"]*"/, "", s)
+	s = quoted(s)
+	gsub(/\{/, " { ", s)
+	gsub(/\}/, " } ", s)
+	gsub(/,/, " , ", s)
+	sub(/^[ \t]+/, "", s)
+	sub(/[ \t]+$/, "", s)
+	n = split(s, t, /[ \t]+/)
+	d = 0; acc = 0; tgt = ""; nm = 0; sa = 0; vm = 0
+	for (i = 1; i <= n; i++) {
+		k = t[i]
+		if (k == "{") { d++; continue }
+		if (k == "}") { d--; continue }
+		if (k == "vmap") { vm = 1; continue }
+		if (d > 0) continue
+		if (k == "accept") acc = 1
+		else if ((k == "jump" || k == "goto") && i < n) tgt = unq(t[i + 1])
+		else if (k == "tcp" && t[i + 1] == "dport") {
+			j = vat(t, n, i + 2)
+			if (j) { ne = elems(t, n, j); if (ne > 0 && !port_in(ne)) nm = 1 }
+		} else if (k == "iif" || k == "iifname") {
+			j = vat(t, n, i + 1)
+			if (j) { ne = elems(t, n, j); if (ne > 0 && all_in(ne, "lo")) nm = 1 }
+		} else if (k == "ct" && t[i + 1] == "state") {
+			j = vat(t, n, i + 2)
+			if (j) { ne = elems(t, n, j); if (ne > 0 && all_in(ne, "established related")) nm = 1 }
+		} else if (k ~ /^(udp|udplite|sctp|dccp|icmp|icmpv6)$/ && t[i + 1] ~ /^(sport|dport|length|checksum|csumcov|vtag|chunk|type|code|id|sequence|mtu|gateway|max-delay|taddr|daddr)$/) {
+			nm = 1
+		} else if ((k == "meta" && t[i + 1] == "l4proto") || (k == "ip" && t[i + 1] == "protocol") || (k == "ip6" && t[i + 1] == "nexthdr")) {
+			j = vat(t, n, i + 2)
+			if (j) { ne = elems(t, n, j); if (ne > 0 && !tcp_in(ne)) nm = 1 }
+		} else if ((k == "ip" || k == "ip6") && t[i + 1] == "saddr") {
+			j = vat(t, n, i + 2)
+			if (j && t[j] != "vmap" && t[j] != "map" && t[j] != "0.0.0.0/0" && t[j] != "::/0") sa = 1
+		}
+	}
+	idx = ++nr[cur]
+	rn[cur, idx] = nm
+	rs[cur, idx] = sa
+	rk[cur, idx] = 0
+	if (vm || acc) rk[cur, idx] = 1
+	else if (tgt != "") { rk[cur, idx] = 2; rt[cur, idx] = tgt }
+}
+# Walks chain c with the matches of the jump path: nm (does not match the port) and sa
+# (carries a source-address match). Sets fany (a counted rule matches) and fopen (one with
+# no source-address match does).
+function walk(c, nm, sa, d,   i, m, s, key) {
+	if (d > 16) { fany = 1; fopen = 1; return }
+	for (i = 1; i <= nr[c]; i++) {
+		m = nm || rn[c, i]
+		s = sa || rs[c, i]
+		if (m) continue
+		if (rk[c, i] == 1) { fany = 1; if (!s) fopen = 1 }
+		else if (rk[c, i] == 2) {
+			key = cfam[c] SUBSEP ctab[c] SUBSEP rt[c, i]
+			if (key in chain) walk(key, m, s, d + 1)
+			else { fany = 1; fopen = 1 }
+		}
+	}
+}
+# The state of family F (4 or 6): blocked, restricted or allowed.
+function fam_state(F,   c, f, st) {
+	st = "allowed"
+	for (c in isinput) {
+		if (!drop[c]) continue
+		if ((cfam[c] SUBSEP ctab[c]) in dormant) continue
+		f = cfam[c]
+		if (F == "4" && f != "ip" && f != "inet") continue
+		if (F == "6" && f != "ip6" && f != "inet") continue
+		fany = 0
+		fopen = 0
+		walk(c, 0, 0, 0)
+		if (!fany) return "blocked"
+		if (!fopen) st = "restricted"
+	}
+	return st
+}
+{
+	if (bad) next
+	line = $0
+	sub(/^[ \t]+/, "", line)
+	sub(/[ \t]+$/, "", line)
+	if (line == "" || substr(line, 1, 1) == "#") next
+	if (inrule) {
+		buf = buf " " line
+		rb += bal(line)
+		if (rb > 0) next
+		inrule = 0
+		addrule(buf)
+		next
+	}
+	if (skip > 0) { skip += bal(line); next }
+	if (depth == 0) {
+		n = split(line, w, /[ \t]+/)
+		if (n == 4 && w[1] == "table" && w[4] == "{") { fam = w[2]; tab = unq(w[3]); depth = 1; next }
+		bad = 1
+		next
+	}
+	if (depth == 1) {
+		if (line == "}") { depth = 0; next }
+		n = split(line, w, /[ \t]+/)
+		if (w[1] == "chain") {
+			if (n != 3 || w[3] != "{") { bad = 1; next }
+			cur = fam SUBSEP tab SUBSEP unq(w[2])
+			chain[cur] = 1
+			cfam[cur] = fam
+			ctab[cur] = tab
+			depth = 2
+			next
+		}
+		# A dormant table filters no packet, so its chains do not count.
+		if (w[1] == "flags") {
+			t = line
+			gsub(/[,;]/, " ", t)
+			if ((" " t " ") ~ / dormant /) dormant[fam SUBSEP tab] = 1
+			next
+		}
+		b = bal(line)
+		if (b > 0) skip = b
+		else if (b < 0) bad = 1
+		next
+	}
+	if (line == "}") { depth = 1; next }
+	if (line ~ /^type [a-z]+ hook /) {
+		if (line ~ / hook input /) isinput[cur] = 1
+		if (line ~ /policy drop;/) drop[cur] = 1
+		next
+	}
+	if (line ~ /^(comment|devices) /) next
+	b = bal(line)
+	if (b > 0) { inrule = 1; buf = line; rb = b; next }
+	if (b < 0) { bad = 1; next }
+	addrule(line)
+}
+END {
+	if (bad || depth != 0 || inrule || skip > 0) { print "error"; exit }
+	cnt = 0; nb = 0; nrs = 0
+	if (index(fams, "4")) { cnt++; st = fam_state("4"); if (st == "blocked") nb++; else if (st == "restricted") nrs++ }
+	if (index(fams, "6")) { cnt++; st = fam_state("6"); if (st == "blocked") nb++; else if (st == "restricted") nrs++ }
+	if (cnt == 0) print "error"
+	else if (nb == cnt) print "blocked"
+	else if (nb + nrs == cnt) print "restricted"
+	else print "allowed"
+}
+'
+
+fact_listening() {
+	ss_out=$(ss -Hltn) || cannot "ss failed"
+	where=$(printf '%s\n' "$ss_out" | awk -v port="$1" "$ss_awk")
+	case $where in
+	not-listening | local-only)
+		echo "$where"
+		return 0
+		;;
+	'non-local 4' | 'non-local 6' | 'non-local 46') ;;
+	*) cannot "ss printed a local address of an unexpected form" ;;
+	esac
+	ruleset=$(nft list ruleset) || cannot "nft list ruleset failed"
+	firewall=$(printf '%s\n' "$ruleset" | awk -v port="$1" -v fams="${where#non-local }" "$nft_awk")
+	case $firewall in
+	allowed | restricted | blocked) echo "non-local firewall=$firewall" ;;
+	*) cannot "nft printed a ruleset of an unexpected form" ;;
+	esac
+}
+
+# --- package_version -------------------------------------------------------------------
+
+fact_package_version() {
+	# The single quotes keep the dpkg-query format fields from the shell.
+	# shellcheck disable=SC2016
+	if dpkg_out=$(dpkg-query -W -f='${db:Status-Status} ${Version}\n' "$1"); then
+		:
+	else
+		rc=$?
+		case $rc in
+		1)
+			# dpkg-query exits 1 when no package matches the name.
+			echo not-installed
+			return 0
+			;;
+		*) cannot "dpkg-query failed" ;;
+		esac
+	fi
+	version=$(printf '%s\n' "$dpkg_out" | awk '
+		$1 == "installed" { if (NF != 2 || (v != "" && v != $2)) { bad = 1; exit } v = $2 }
+		END { if (bad) print "error"; else if (v == "") print "not-installed"; else print v }
+	')
+	case $version in
+	error | *[!A-Za-z0-9.+~:-]*) cannot "the installed versions differ or have an unexpected form" ;;
+	esac
+	echo "$version"
+}
+
+# --- helper_checksum -------------------------------------------------------------------
+
+fact_helper_checksum() {
+	sum=$(sha256sum "$helper_path") || cannot "sha256sum failed"
+	sum=${sum%% *}
+	case $sum in
+	'' | *[!0-9a-f]*) cannot "sha256sum printed an unexpected form" ;;
+	esac
+	[ "${#sum}" -eq 64 ] || cannot "sha256sum printed an unexpected form"
+	echo "$sum"
+}
+
+# --- pending ---------------------------------------------------------------------------
+
+fact_pending() {
+	ids=''
+	if [ -e "$state_dir" ] || [ -L "$state_dir" ]; then
+		[ -d "$state_dir" ] || cannot "$state_dir is not a directory"
+		set +f
+		for plan_dir in "$state_dir"/*; do
+			set -f
+			[ -d "$plan_dir" ] || continue
+			plan_id=${plan_dir##*/}
+			if valid_plan_id "$plan_id"; then
+				ids="$ids$plan_id
+"
+			fi
+		done
+		set -f
+	fi
+	units=$(systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer') ||
+		cannot "systemctl list-units failed"
+	# A failed unit can carry a mark in the first column, so the unit is the first field that
+	# ends in .timer.
+	timers=$(printf '%s\n' "$units" | awk '{ for (i = 1; i <= 2 && i <= NF; i++) if ($i ~ /\.timer$/) { print $i; break } }')
+	while IFS= read -r unit; do
+		case $unit in
+		seawall-reverse-*.timer) ;;
+		*) continue ;;
+		esac
+		plan_id=${unit#seawall-reverse-}
+		plan_id=${plan_id%.timer}
+		if valid_plan_id "$plan_id"; then
+			ids="$ids$plan_id
+"
+		fi
+	done <<EOF
+$timers
+EOF
+	sorted=$(printf '%s' "$ids" | sort -u)
+	if [ -n "$sorted" ]; then
+		printf '%s\n' "$sorted"
+	else
+		echo none
+	fi
+}
+
+# --- modes -----------------------------------------------------------------------------
+
+# run_fact [<argument>]: runs the fact named in $fact in a subshell with errexit on and the
+# commands' own stderr off. Any failure inside gives one reason on stderr and exit 1, never
+# the failing command's own exit status. The value is printed only when the fact succeeded.
+run_fact() {
+	set +e
+	value=$(
+		set -e
+		exec 3>&2 2>/dev/null
+		case $fact in
+		ssh_password_login) fact_ssh_password_login ;;
+		account_state) fact_account_state "$1" ;;
+		listening) fact_listening "$1" ;;
+		package_version) fact_package_version "$1" ;;
+		helper_checksum) fact_helper_checksum ;;
+		pending) fact_pending ;;
+		esac
+	)
+	rc=$?
+	set -e
+	if [ "$rc" -eq 0 ] && [ -n "$value" ]; then
+		printf '%s\n' "$value"
+		exit 0
+	fi
+	if [ "$rc" -ne "$reason_given" ]; then
+		printf 'seawall-helper: cannot read %s: a command failed\n' "$fact" >&2
+	fi
+	exit 1
+}
+
+inspect() {
+	[ "$#" -ge 1 ] || refuse "inspect needs a fact"
+	fact=$1
+	shift
+	case $fact in
+	ssh_password_login | helper_checksum | pending)
+		[ "$#" -eq 0 ] || refuse "$fact takes no argument"
+		;;
+	account_state)
+		[ "$#" -eq 1 ] || refuse "account_state takes one account name"
+		valid_account_name "$1" || refuse "the account name is not valid"
+		;;
+	listening)
+		[ "$#" -eq 1 ] || refuse "listening takes one port"
+		valid_port "$1" || refuse "the port is not valid"
+		;;
+	package_version)
+		[ "$#" -eq 1 ] || refuse "package_version takes one package name"
+		valid_package_name "$1" || refuse "the package name is not valid"
+		;;
+	*) refuse "unknown fact" ;;
+	esac
+	run_fact "$@"
+}
+
+[ "$#" -ge 1 ] || refuse "no mode"
+mode=$1
+shift
+case $mode in
+inspect) inspect "$@" ;;
+apply | confirm | reverse) refuse "mode not implemented" ;;
+*) refuse "unknown mode" ;;
+esac
