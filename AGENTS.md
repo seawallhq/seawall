@@ -35,6 +35,7 @@ Run all checks with `scripts/check.sh`. It runs these steps in order and stops a
 7.  docs: `scripts/check_docs.py`, which checks links and wording in every Markdown file except review records. It also fails on a local absolute path in any Markdown file, review records included. Only a fenced code block whose opening info string has `example` as a separate word, such as `text example`, can hold one
 8.  runner: `scripts/tests/task-runner/test_task_runner.sh`, the stub test of `.claude/workflows/task-runner.js`. Without `node`, the step is a tool skip
 9.  The shell tests in `scripts/tests/`
+10. helper-tests: `helper/tests/refused_input.sh`, which runs the helper with `sh` on each refused input and checks exit 64. It refuses to run as root without `--on-target`, so run `scripts/check.sh` as a normal user
 
 The Rust workspace is shipped code. With a `Cargo.toml` and no `cargo`, the run fails with `check.sh: FAIL fmt`.
 
