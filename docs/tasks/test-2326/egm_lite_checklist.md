@@ -80,10 +80,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite section 3). Every change target is done: the module, the measurement runs, `docs/dagger-pilot.md` and the README link.
-*   Head: the commit "docs: Dagger and sccache pilot comparison of TEST-2326".
-*   Next step: diff review round 1 of the diff against the merge base with `origin/main`.
-*   Files to read: egm_lite_checklist.md, `docs/dagger-pilot.md`, `.dagger/modules/seawall-checks/main.dang`, `dagger.toml`.
+*   Step done: triage of diff review round 1 (LGTM, three P3 findings to `followups.md`).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2326". Reviewed head: 9b1da27159a847df0f5a010267c51299de0c3ae1.
+*   Next step: the pull request and the code review.
+*   Files to read: egm_lite_checklist.md, diff-review.md, followups.md.
 
 ---
 
