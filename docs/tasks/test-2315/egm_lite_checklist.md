@@ -66,18 +66,23 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 ## Pre-review exclusions
 
 *   No `push` trigger on `main` and no cache: the Macro task asks for a run on pull requests, and the job keeps no state between runs.
-*   No Renovate or fork guard: the repository is private and has no Renovate, so only the owner and collaborators start a run.
+*   No Renovate: the repository is private and has no Renovate. The fork guard came later, as a code-review fix.
 *   `scripts/check.sh` does not change: the job only calls it.
 *   The `integration` workflow, `scripts/check-integration.sh` and the range tests belong to a later task ("The integration check").
+
+## Code-review fixes
+
+*   Finding 1 of `code-review.md` (nit): the apt step of `ci.yml` also installs `libc6-dev` when `dpkg -s libc6-dev` shows it missing, so an image with `cc` and no C runtime files still links the Rust build.
+*   Finding 2 of `code-review.md` (nit, security): the `check` job has `if: github.event.pull_request.head.repo.full_name == github.repository`, with a comment, so code from a fork never runs on `seawall`. [AGENTS.md](../../../AGENTS.md) "Build and test" says so (rule 18).
 
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 ([✅ LGTM], one P2 fixed in the checklist: blind-spot lines re-tagged `[⏳ ACK]`).
-*   Head: the commit "docs: triage diff review round 1 of TEST-2315". Last reviewed head: 232e5a465003934611a1f87841f09b9a5ea0b91a.
-*   Next step: open the pull request, then the empirical `ci` run on `seawall`, and record its run id in this checklist.
-*   Files to read: this checklist, `diff-review.md`.
+*   Step done: code-review fixes (both findings of `code-review.md`, in `ci.yml` and `AGENTS.md`).
+*   Head: the commit "fix: code-review fixes of TEST-2315". Last reviewed head: 232e5a465003934611a1f87841f09b9a5ea0b91a.
+*   Next step: fix-diff review round (rule 16) of `git diff 232e5a465003934611a1f87841f09b9a5ea0b91a`.
+*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
 
 ---
 

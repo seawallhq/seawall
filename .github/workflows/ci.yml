@@ -26,6 +26,9 @@ defaults:
 
 jobs:
   check:
+    # Code from a fork never runs on the homelab runner, even when the repository settings allow fork
+    # workflows: only a pull request from a branch of this repository starts the job.
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: seawall
     # A cold Rust build with no cache, plus the tool installs.
     timeout-minutes: 45
@@ -56,6 +59,7 @@ jobs:
         run: |
           packages=()
           command -v cc >/dev/null 2>&1 || packages+=(build-essential)
+          dpkg -s libc6-dev >/dev/null 2>&1 || packages+=(libc6-dev)
           dpkg -s libatomic1 >/dev/null 2>&1 || packages+=(libatomic1)
           if [ "${#packages[@]}" -gt 0 ]; then
             # The runner image deletes /var/lib/apt/lists, so update first.
