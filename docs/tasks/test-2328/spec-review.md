@@ -24,3 +24,19 @@
 *   [6] [P3] PROPOSE FIX (trivial): the "Test range" change target and the [⚠️ UNVERIFIED] item name the udev rule that grants the job user access to `/dev/kvm`.
 
 Final verdict: findings 3 P1, 2 P2, 1 P3
+
+## Round 2
+
+[P1] Change target "Empirical test" contradicts the `ci.yml` change target. The `ci.yml` target sets `runs-on: ubuntu-26.04`, and the test plan says that `grep -n 'runs-on'` shows only `ubuntu-26.04`. The empirical-test target still says that "the `ci` run of the pull request on `ubuntu-24.04` passes". As written, the builder must check a run on a label that the workflow no longer names. Either the step cannot be met, or the record states a runner that did not run the job. The `ubuntu-26.04` choice itself holds: the runner-images README on 2026-12-17 lists `ubuntu-26.04` as the image behind `ubuntu-latest`, so rule 20 supports it over the `ubuntu-24.04` that the Macro task names. Fix: in the empirical-test target, write `ubuntu-26.04`, and require that the record give the image name and version from the "Set up job" section of the run log. Add one line to the checklist saying that the change goes beyond the Macro task's `ubuntu-24.04` because of rule 20, so the diff reviewer does not raise it as a deviation from the task.
+
+[P2] Design "1. Repository root (M0)", the `ci.yml` line: its second sentence, "Range tests run on the author's machine until a runner with hardware virtualisation is arranged", becomes stale once "Test range" says that range tests run in CI on GitHub-hosted Linux runners. The change target names only the first half of the line. Fix: rewrite the whole line, with the second sentence pointing to "Test range".
+
+[P2] `ci.yml` top comment and AGENTS.md "Build and test" (the `ci.yml` paragraph): both say that the runner image has none of the tools that `scripts/check.sh` needs. On a GitHub-hosted image this is false, because the image ships jq, shellcheck, Node.js and python3. The pins still matter, but for another reason: the version is fixed, not missing. The change targets fix the runner sentences and the apt-step comment, but not this sentence. Fix: say that the job installs each tool at a pinned version so that CI uses the same versions as a laptop, whatever the image ships.
+
+### Triage
+
+*   [1] [P1] PROPOSE FIX: the empirical-test change target now names `ubuntu-26.04` and asks the record to give the image name and version from the "Set up job" section of the run log. A new line under "Checked on 2026-12-17" says that `ubuntu-26.04` goes beyond the `ubuntu-24.04` of the Macro task because of rule 20. This was the last spec round, so the finding is also listed under "Known risks" for the diff reviewer to check against the code.
+*   [2] [P2] PROPOSE FIX (trivial): the "1. Repository root (M0)" change target now rewrites the whole `ci.yml` line, and its second sentence points to "Test range".
+*   [3] [P2] PROPOSE FIX (trivial): the `ci.yml` and AGENTS.md change targets now replace the sentence that the image has none of the tools. The new wording says that the job installs each tool at a pinned version, so that CI uses the same versions as a laptop, whatever the image ships.
+
+Final verdict: known risks

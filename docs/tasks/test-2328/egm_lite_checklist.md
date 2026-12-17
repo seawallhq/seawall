@@ -17,6 +17,7 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 *   `git grep -n filipeaaoliveira/seawall` outside `docs/tasks/` finds one line: `.claude/task-config.json` `github_repository`. Inside `docs/tasks/`, only the record of the merged task `test-2314` names it, and records of merged tasks stay as they are.
 *   The other mentions of `filipeaaoliveira` are the commit identity `144428646+filipeaaoliveira@users.noreply.github.com` in `.claude/task-config.json` and AGENTS.md rule 11. That is the owner's GitHub no-reply address, not the repository path, and it stays.
 *   The homelab runner is named in `.github/workflows/ci.yml` (the top comment, the fork-guard comment and `runs-on: seawall`), in AGENTS.md "Build and test" (the `ci.yml` paragraph) and in [seawall.md](../../designs/seawall.md) "1. Repository root (M0)" (the `ci.yml` line). No other tracked file outside the records names it.
+*   The Macro task names `ubuntu-24.04` for the runner. This change uses `ubuntu-26.04` instead, because rule 20 asks for the newest LTS image on the day of the change, and on 2026-12-17 that is `ubuntu-26.04` (spec review round 1).
 *   The follow-ups of TEST-2314 ([followups.md](../test-2314/followups.md)) name three contact gaps: the order of the two paths in `SECURITY.md`, the fallback that only collaborators can use while the repository is private, and the issue in `CONTRIBUTING.md` that an outside contributor cannot open while it is private.
 
 ## Change targets
@@ -27,10 +28,10 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
     *   The trigger also has `merge_group:`, because the owner turns on the merge queue with this check required, and a required check that does not run on `merge_group` keeps a queued pull request waiting.
     *   The fork guard `if: github.event.pull_request.head.repo.full_name == github.repository` goes. On a GitHub-hosted runner, fork code runs in a GitHub virtual machine with a read-only token and no secrets (`permissions: contents: read`, `persist-credentials: false`). With the guard, the job is skipped on `merge_group`, where `github.event.pull_request` is empty, and a skipped required check counts as passed.
     *   The concurrency group becomes `ci-${{ github.event.pull_request.number || github.ref }}`, so that the runs of different merge groups do not share one group and cancel each other.
-    *   The top comment says that the job runs on a GitHub-hosted runner, and why not on a self-hosted one. The comment of the apt step says that the step installs nothing when the image has the packages. The pinned tools and the result check stay unchanged.
-- [ ] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, rule 18): the `ci.yml` paragraph says that the job runs on the GitHub-hosted runner `ubuntu-26.04` for pull requests and the merge queue, that fork pull requests run too, and that the repository never uses self-hosted runners because there fork code runs on the owner's network. "The integration check" says that the `integration` workflow runs the range tests on a GitHub-hosted Linux runner too.
+    *   The top comment says that the job runs on a GitHub-hosted runner, and why not on a self-hosted one. The comment of the apt step says that the step installs nothing when the image has the packages. The sentence that the runner image has none of the tools that `scripts/check.sh` needs goes: the job installs each tool at a pinned version so that CI uses the same versions as a laptop, whatever the image ships. The pinned tools and the result check stay unchanged.
+- [ ] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, rule 18): the `ci.yml` paragraph says that the job runs on the GitHub-hosted runner `ubuntu-26.04` for pull requests and the merge queue, that fork pull requests run too, and that the repository never uses self-hosted runners because there fork code runs on the owner's network. Its sentence that the runner image has none of the tools becomes: the job installs each tool at a pinned version so that CI uses the same versions as a laptop, whatever the image ships. "The integration check" says that the `integration` workflow runs the range tests on a GitHub-hosted Linux runner too.
 - [ ] [seawall.md](../../designs/seawall.md) (modify, rule 18):
-    *   "1. Repository root (M0)": the `ci.yml` line says that it runs `scripts/check.sh` on pull requests and the merge queue on a GitHub-hosted runner.
+    *   "1. Repository root (M0)": the whole `ci.yml` line is rewritten: it runs `scripts/check.sh` on pull requests and the merge queue on a GitHub-hosted runner, and its second sentence, on where range tests run, points to "Test range" instead of the author's machine.
     *   "Test range": range tests run in CI on GitHub-hosted Linux runners, which expose `/dev/kvm`. The job user can open it only after a udev rule grants access, which the range-test task adds. The SSH range on the owner's first node is for local and builder runs only, and CI never reaches it. The section names no host name and no address of the node.
     *   "Verification Plan": the "Range tests" line says where they run, as "Test range" does.
 - [ ] [SECURITY.md](../../../SECURITY.md) "Report a flaw privately" (modify, follow-ups of TEST-2314): GitHub private vulnerability reporting is the path: the "Report a vulnerability" button on the Security tab of `seawallhq/seawall`. Until the repository is public, a person with access tells the owner directly. The public-issue fallback goes, as does any wording that says the button is not available yet.
@@ -55,7 +56,7 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
     Each search also runs over the commit messages (`git log --all --format=%B`). Each hit is judged as a documented placeholder, a test fixture or example, or a finding. The record gives the counts and, per hit, the commit and file, never the leaked value itself. A finding goes to the owner, not into a history rewrite, and the builder escalates it.
 - [ ] Run the targeted checks: `scripts/check_docs.py`, a YAML parse of `ci.yml`, `jq . .claude/task-config.json`, and `git grep -n filipeaaoliveira/seawall -- . ':!docs/tasks'`, which prints nothing.
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
-- [ ] Empirical test: after the push, the `ci` run of the pull request on `ubuntu-24.04` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id and duration here.
+- [ ] Empirical test: after the push, the `ci` run of the pull request on `ubuntu-26.04` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id, its duration, and the image name and version from the "Set up job" section of the run log here.
 
 ## Test plan
 
@@ -87,6 +88,10 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 *   Remove the `seawall` runner set from the homelab repository.
 *   Before the merge queue is required on `main`, a follow-up task adapts `scripts/merge.sh` and rule 8: with the queue required, its `gh pr merge --squash --match-head-commit` call queues the pull request instead of merging it, and the merged-tree check runs too early.
 
+## Known risks
+
+*   Spec review round 2, [P1]: the empirical-test change target named `ubuntu-24.04` while `ci.yml` moves to `ubuntu-26.04`. The checklist now names `ubuntu-26.04` and asks for the image name and version from the run log. No spec round checked the fix. The diff reviewer checks that the recorded run ran on `ubuntu-26.04`.
+
 ## Privacy check
 
 Not run yet. The exec step fills it in.
@@ -95,9 +100,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (3 P1, 2 P2, 1 P3, all fixed in this checklist).
-*   Head: the commit "docs: triage of spec review round 1 of TEST-2328".
-*   Next step: spec review round 2.
+*   Step done: triage of spec review round 2, the last spec round (1 P1, 2 P2, all fixed in this checklist, and the P1 is also under "Known risks"). `spec-review.md` ends with `Final verdict: known risks`.
+*   Head: the commit "docs: triage of spec review round 2 of TEST-2328".
+*   Next step: exec (the change targets, the privacy check, the targeted checks).
 *   Files to read: this checklist, [spec-review.md](spec-review.md).
 
 ---
