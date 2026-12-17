@@ -80,10 +80,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (findings 1, 2 and 4 of `code-review.md`).
-*   Head: the commit "docs: code-review fixes of TEST-2326". Last reviewed head: 9b1da27159a847df0f5a010267c51299de0c3ae1.
-*   Next step: the fix-diff review round of rule 16, on `git diff 9b1da27159a847df0f5a010267c51299de0c3ae1`.
-*   Files to read: egm_lite_checklist.md ("Code-review fixes"), code-review.md, diff-review.md.
+*   Step done: triage of diff review `## Round 2 (fix-diff)`: LGTM, two [P3] to `followups.md`.
+*   Head: the commit "docs: triage of TEST-2326 fix-diff round 2". Last reviewed head: f7dde2a3d410bc69a97e03e014f44b91da5c5cf8.
+*   Next step: the code-review tail step (`Blocking issues: none` in `code-review.md`).
+*   Files to read: code-review.md, diff-review.md.
 
 ## Code-review fixes
 

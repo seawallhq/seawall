@@ -30,3 +30,34 @@ All three findings are [P3]. The round passed, so this round changes nothing out
 3.  [P3] The 11.4 s fetch of cold run 1: PROPOSE FIX, deferred to `followups.md`. It changes `docs/dagger-pilot.md` after the reviewed head.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: f7dde2a3d410bc69a97e03e014f44b91da5c5cf8
+
+[✅ LGTM]
+
+Fix-diff round (AGENTS.md rule 16): reviewed only `git diff 9b1da27159a847df0f5a010267c51299de0c3ae1` at head f7dde2a3d410bc69a97e03e014f44b91da5c5cf8.
+
+Checked:
+
+*   Code-review finding 1: `.dagger/modules/seawall-checks/main.dang` lines 119-126 now run `aptGit` in `rustToolchain`, before `rust` mounts `rustSource` (line 129), and `deny` (lines 45-51) no longer runs `apt-get`. Every Rust check inherits the install from the same cached base, and `aptGit` also installs `ca-certificates`, which the advisory fetch over HTTPS needs. The fix is right, and `gitBase` was already ordered the same way.
+*   Code-review finding 4: `shellcheckScript` (lines 191-204) now prints the list and runs `shellcheck` only when `$#` is greater than 0, which matches `scripts/check.sh`. With `set -u`, `"$@"` on an empty list is not reached, so the guard also avoids that path.
+*   Code-review finding 2: `docs/dagger-pilot.md` rows 3a, 3b and 4 of the "Times" table (7.1, 2.9, 3.2) agree with the Recommendation bullet (line 11), the bullet below the table (line 44) and the checklist's "Code-review fixes". The old figures (11.0, 8.6, 9.0) and their cause are kept and labelled. No other place in the comparison still cites the old Dagger edit figures or says that Dagger makes the loop slower. The recommendation (stop Dagger for now) still follows from the new numbers: the best Dagger edit time equals the local 2.9 seconds, and cold runs stay far slower.
+*   The method text at line 150 and the beta finding at line 101 describe the new placement of the `git` step correctly.
+*   Gate unchanged: the fix diff touches only the module, `docs/dagger-pilot.md` and the records folder.
+*   No dependency is added or updated by the fixes (the pins are the same as in round 1), so rule 20 has nothing new to judge.
+*   `scripts/check_docs.py` at the head: 37 files, 0 problems.
+
+[P3] `docs/dagger-pilot.md`, "sccache hit rates" (lines 53-65): the setup 4 edit rows do not say whether they come from the first module or from the edit runs after the fix, while the bullet at line 44 says the cold and warm rows come from the first module. The fix touched only the `git` step, so the `clippy` and `test` counts should not differ, but a reader cannot tell. Fix: add one sentence naming which runs the setup 4 statistics come from.
+
+[P3] `docs/dagger-pilot.md` line 44: the rerun edit rows were taken under a load average of about 8, the first ones and the local rows under 5.6 to 6.0. The text says so, but the Recommendation bullet at line 11 compares the 2.9-second Dagger figure with the 2.9-second local figure as equal without that caveat. Fix: add "under a higher load" or a pointer to the bullet at line 44 in the Recommendation bullet.
+
+### Triage
+
+Both findings are [P3]. The round passed, so this round changes nothing outside the records folder (rule 5). Each one goes to `followups.md`.
+
+1.  [P3] Source of the setup 4 rows in "sccache hit rates": PROPOSE FIX, deferred to `followups.md`. It changes `docs/dagger-pilot.md` after the reviewed head.
+2.  [P3] Load caveat missing from the Recommendation bullet: PROPOSE FIX, deferred to `followups.md`. It changes `docs/dagger-pilot.md` after the reviewed head.
+
+Final verdict: LGTM

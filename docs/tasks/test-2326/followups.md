@@ -8,6 +8,11 @@ These P2 and P3 findings were left open by the reviews of the task.
 2.  [P3] `docs/dagger-pilot.md`, "Times" table: the Dagger warm cells are cached results with no check run, while the local warm cells run every step. Mark the Dagger warm cells "(cached result)" in the table.
 3.  [P3] `docs/dagger-pilot.md`, "Times" table, row 2: the fetch of cold run 1 took 11.4 s against 1.7 to 2.1 s in the other local cold runs, with no note on why. Add one line with the cause, or say it is unexplained noise.
 
+## Diff review round 2 (fix-diff)
+
+1.  [P3] `docs/dagger-pilot.md`, "sccache hit rates": the setup 4 edit rows do not say whether they come from the first module or from the edit runs after the code-review fix. Add one sentence naming which runs the setup 4 statistics come from.
+2.  [P3] `docs/dagger-pilot.md`, Recommendation bullet: it compares the 2.9-second Dagger edit figure with the 2.9-second local figure as equal, but the Dagger rerun was taken under a higher load (about 8 against 5.6 to 6.0). Add "under a higher load" or a pointer to the bullet below the "Times" table.
+
 ## Code review
 
 1.  [nit] `.dagger/modules/seawall-checks/main.dang`, `repo`: in a task worktree `.git` is a file that points outside the upload, so `git ls-files` fails in the container and the `docs` and `shellcheck` checks fail. Fail early with a clear message when `.git` is not a directory, or name the limit in the module's doc string.
