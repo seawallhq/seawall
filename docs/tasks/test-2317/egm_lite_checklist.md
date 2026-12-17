@@ -48,7 +48,7 @@ Add `scripts/verify_chain.py`, a verifier of the record that needs only the Pyth
 - [x] `docs/evidence-schema.md` (create): the format for a reviewer who has only the record. The files and their names, the rotation, the line format with the 13 keys in order and the type of each, the kinds and their states, the fingerprint and the chain across files, the empty last file, the anchor file format, how to run `scripts/verify_chain.py` and read its output and exit codes, how to rebuild the sample with `EVIDENCE_BLESS=1`, what the verifier does not check (the canonical encoding), and what the chain cannot show (a removed last line, a removed last file or a record removed as a whole, without an anchor). It links the design section "Record" instead of copying its reasons.
 - [x] [seawall.md](../../designs/seawall.md) "3. `crates/evidence/` (M0)" (modify, rule 18): add the lines for `crates/evidence/tests/sample/` and `scripts/tests/test_verify_chain.sh`. Reword the line of `crates/evidence/tests/chain_tests.rs`: the Rust test writes and verifies the fixed sample, and `scripts/tests/test_verify_chain.sh` runs `scripts/verify_chain.py` on it, so the two together show the byte-for-byte agreement. Link `docs/evidence-schema.md` from the section "Record".
 - [x] Run `shellcheck` on the new test, `python3 scripts/check_docs.py`, and `cargo test -p evidence --locked`, `cargo fmt --all --check` and `cargo clippy --workspace --all-targets --locked -- -D warnings`.
-- [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -69,9 +69,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Every change target is implemented, the targeted checks pass.
-*   Head: the commit "feat: standalone chain verifier and the evidence schema document".
-*   Next step: run `scripts/check.sh` on the clean tree, then diff review round 1.
+*   Step done: build. Every change target is done, and `scripts/check.sh` gave `check.sh: PASS 0acc887ef3cf1482de63913a0900664a4122b30b` on a clean tree.
+*   Head: the commit "docs: build of TEST-2317 done".
+*   Next step: diff review round 1.
 *   Files to read: this checklist, `docs/evidence-schema.md`.
 
 ---
