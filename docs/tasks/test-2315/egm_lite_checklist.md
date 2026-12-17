@@ -59,9 +59,9 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 
 ## Blind-spot risks
 
-*   [⚠️ UNVERIFIED] The scale set `seawall` exists and takes jobs of this repository. The owner registers it outside the repository. Evidence: the `ci` run of the pull request starts on it. When it stays queued, the builder escalates.
-*   [⚠️ UNVERIFIED] The runner image of `seawall` is an Ubuntu 22.04, 24.04 or 26.04 image on `x86_64` with passwordless `sudo`, `apt-get`, `curl`, `git` and `tar`, as the `ai-boostrap` set's image is (`cc` is not in it, so the apt step installs it). `actions/python-versions` has Linux builds of Python 3.15.3 only for Ubuntu 22.04, 24.04 and 26.04, so `actions/setup-python` fails on a Debian image. Evidence: the `ci` run of the pull request.
-*   [⚠️ UNVERIFIED] The network policy of `seawall` lets the runner reach `static.rust-lang.org`, `index.crates.io` and `static.crates.io` (the crates in `Cargo.lock`), `github.com` (releases and the RustSec advisory database that `cargo deny check` fetches), `objects.githubusercontent.com`, `raw.githubusercontent.com` (the version manifests of `actions/setup-node` and `actions/setup-python`), `nodejs.org` and the apt mirrors. Evidence: the `ci` run of the pull request.
+*   [⏳ ACK] The scale set `seawall` exists and takes jobs of this repository. The owner registers it outside the repository. Evidence: the `ci` run of the pull request starts on it. When it stays queued, the builder escalates. Scheduled test: the empirical-test change target, which records the run id of the passing `ci` run on `seawall` as the evidence.
+*   [⏳ ACK] The runner image of `seawall` is an Ubuntu 22.04, 24.04 or 26.04 image on `x86_64` with passwordless `sudo`, `apt-get`, `curl`, `git` and `tar`, as the `ai-boostrap` set's image is (`cc` is not in it, so the apt step installs it). `actions/python-versions` has Linux builds of Python 3.15.3 only for Ubuntu 22.04, 24.04 and 26.04, so `actions/setup-python` fails on a Debian image. Evidence: the `ci` run of the pull request. Scheduled test: the empirical-test change target, which records the run id of the passing `ci` run on `seawall` as the evidence.
+*   [⏳ ACK] The network policy of `seawall` lets the runner reach `static.rust-lang.org`, `index.crates.io` and `static.crates.io` (the crates in `Cargo.lock`), `github.com` (releases and the RustSec advisory database that `cargo deny check` fetches), `objects.githubusercontent.com`, `raw.githubusercontent.com` (the version manifests of `actions/setup-node` and `actions/setup-python`), `nodejs.org` and the apt mirrors. Evidence: the `ci` run of the pull request. Scheduled test: the empirical-test change target, which records the run id of the passing `ci` run on `seawall` as the evidence.
 
 ## Pre-review exclusions
 
@@ -74,10 +74,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite section 3). `scripts/check.sh` passed clean on e31a51534cc905097447c9f276eacea2dbb4119a.
-*   Head: the commit "docs: record the build check of TEST-2315".
-*   Next step: diff review round 1. The empirical `ci` run waits for the push.
-*   Files to read: this checklist, `.github/workflows/ci.yml`, the AGENTS.md and seawall.md diffs.
+*   Step done: triage of diff review round 1 ([✅ LGTM], one P2 fixed in the checklist: blind-spot lines re-tagged `[⏳ ACK]`).
+*   Head: the commit "docs: triage diff review round 1 of TEST-2315". Last reviewed head: 232e5a465003934611a1f87841f09b9a5ea0b91a.
+*   Next step: open the pull request, then the empirical `ci` run on `seawall`, and record its run id in this checklist.
+*   Files to read: this checklist, `diff-review.md`.
 
 ---
 
