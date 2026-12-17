@@ -24,3 +24,36 @@
 *   [6] [P3] PROPOSE FIX (trivial, applied) as a known limit. The command forms have a fixed word count per form, so `apply ssh_disable_password_login 300` is a valid apply of plan id `300` with no guard, and no input rule can tell it from a forgotten plan id. The other fix, a plan id that must start with a letter or `_`, changes `valid_plan_id`, which the merged `inspect` mode and the tool's plan ids share, so it is out of this task. The checklist records the limit under "Pre-review exclusions", and [followups.md](followups.md) holds it for the executor task.
 
 Final verdict: findings 6
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] helper/install.md item: the item drops only the step-4 sentence ("This version of the helper refuses apply, confirm and reverse"). The exit-code list of install.md still says that 64 covers "a mode that is not written yet", and it describes the exit codes of `inspect` only. Fix: in the same item, remove "a mode that is not written yet" from the 64 bullet, and add the exit codes 0, 1, 2 and 64 of `apply`, `confirm` and `reverse` as the helper/seawall-helper item defines them.
+
+[P2] Lock and guard (helper/seawall-helper, "Lock"): a reverse that the timer starts waits at most 60 seconds for the lock and then exits 1. The saved state stays, the timer is gone (RemainAfterElapse=no) and nothing retries, so the step that the guard exists for stays in place. This needs another helper run to hold the lock for over 60 seconds when the timer fires, for example an `apply` of another plan that hangs in `getent` or `usermod` on a slow NSS source. That is unlikely, but this is the one safety net of CUJ 3. Fix: let a reverse started by the timer wait for the lock with no time limit (`confirm` already stops a waiting reverse by stopping its service). Or record the 60-second limit in the section for docs/m0-answers.md as a known limit of the guard, next to the reboot case.
+
+[P2] Saved state (helper/seawall-helper, `apply` step 5 and `reverse`): `reverse` trusts the files `step` and `status` as written. A helper killed during step 5, for example by the SSH session ending, can leave a directory with `step` and no `status` or `table`, and `pending` lists it. Fix: `reverse` checks `step` against the same input rules as `apply` (step type, word count, parameters) and checks the status letter. It exits 2 with one reason line when a check fails. `apply` writes the directory under a temporary name that `valid_plan_id` refuses, such as a leading `.`, and renames it into place only once every file is written.
+
+[P3] Stderr of the write modes: "One line on stderr gives the reason for 1, 2 and 64" holds only if the commands' own stderr (nft, sshd -t, usermod, systemd-run, systemctl) does not reach the caller. The checklist does not say where it goes. Fix: say that the write modes send command stderr to /dev/null, as `run_fact` does, or that it goes to the journal only when the timer runs the reverse.
+
+[P3] ssh_disable_password_login reverse: "puts the copy back" does not say that the owner and mode are kept. The test plan checks the bytes only. Fix: copy with `cp -p` (or record the owner and mode) and check them in the test plan.
+
+[P3] firewall_restrict_port: duplicate or overlapping entries (`10.0.0.1,10.0.0.1` or `10.0.0.0/8,10.1.0.0/16`) pass the input rules. nft can refuse them with "conflicting intervals", which makes `apply` fail at step 7 after the timer was scheduled. The outcome is safe (exit 1, restored), but the checklist does not say so. Fix: either refuse duplicate entries in the input rules and add a refused case, or state that nft's refusal gives exit 1 and add it to the "Failures" item of the test plan.
+
+[P3] `confirm` and `reverse` on a target where `/var/lib/seawall-target` does not exist: the lock file cannot be opened. Fix: say that they then exit 1 with "no applied step for <plan id>" and create nothing.
+
+[P3] scripts/check.sh item: `refused_input.sh` refuses to run as root without `--on-target`, so the `helper-tests` step fails `scripts/check.sh` when the checks run as root, as in a root CI container. Fix: say that this is intended, or have check.sh print SKIP for the step when it runs as root.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX (trivial, applied). The exit-code list of `helper/install.md` still names "a mode that is not written yet" under 64 and covers `inspect` only. The install.md item now also removes that phrase from the 64 bullet and adds the exit codes 0, 1, 2 and 64 of `apply`, `confirm` and `reverse`, as the helper/seawall-helper item defines them.
+*   [2] [P2] PROPOSE FIX (trivial, applied) as a known limit. A reverse that the timer starts and that waits over 60 seconds for the lock exits 1, and with `RemainAfterElapse=no` nothing retries it. The saved state stays, so `pending` lists the plan id and the tool or the operator can reverse it, as in the reboot case. The checklist records the limit under "Pre-review exclusions" and in the section for docs/m0-answers.md. A wait with no time limit for the timer's reverse needs a way for the helper to tell that run from a manual `reverse`, a new input to the closed command forms, so [followups.md](followups.md) holds it.
+*   [3] [P2] PROPOSE FIX (trivial, applied). A helper killed during `apply` step 5 can leave a partial saved state. `apply` step 5 now writes the directory under the temporary name `.<plan id>.new`, which `valid_plan_id` refuses and `pending` does not count, removes a stale one first, and renames it into place once every file is written. `reverse` checks `step` against the input rules of `apply` (step type, word count, parameters) and the status letter of `account_lock`, and exits 2 with one reason line when a check fails.
+*   [4] [P3] PROPOSE FIX (trivial, applied). The write modes send the stderr of the commands they run to `/dev/null`, as `run_fact` does. The one reason line names the command that failed.
+*   [5] [P3] PROPOSE FIX (trivial, applied). The copy of `00-seawall.conf` is made and put back with `cp -p`, so the owner and mode are kept, and the test plan checks the owner and mode as well as the bytes.
+*   [6] [P3] PROPOSE FIX (trivial, applied). Duplicate or overlapping entries pass the input rules. When `nft` refuses them, `apply` step 7 fails: the table is not there, the timer is stopped, the saved state is removed and `apply` exits 1. The "Failures" item of the test plan adds `10.0.0.1,10.0.0.1` and `10.0.0.0/8,10.1.0.0/16`.
+*   [7] [P3] PROPOSE FIX (trivial, applied). `confirm` and `reverse` on a target with no `/var/lib/seawall-target` exit 1 with `no applied step for <plan id>` and create nothing. Only `apply` creates the directory.
+*   [8] [P3] PROPOSE FIX (trivial, applied). The refusal is intended: a case that the helper wrongly accepts would change the machine that runs the checks. The scripts/check.sh item now says that `scripts/check.sh` runs as a normal user and that the `helper-tests` step fails as root by design.
+
+Final verdict: LGTM
