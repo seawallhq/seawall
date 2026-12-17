@@ -126,8 +126,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail; code-review.md ends with the line "Blocking issues: none".
-*   Head: the commit "docs: code-review tail of TEST-2330" on task/test-2330.
-*   Last reviewed head: 1c0d78034892a744c29c62f9b75c843d9a739c71; only records changed after it.
+*   Step done: triage of diff review round 4 (rebase); the round passed with one P3 in followups.md.
+*   Head: the commit "docs: triage of diff review round 4 (rebase) of TEST-2330" on task/test-2330.
+*   Last reviewed head: f27b485cf2b1bb215b2f8dada64e82fde2a7a88f; only records changed after it.
 *   Next: verify.
-*   Read: diff-review.md round 3; code-review.md; spec-review.md.
+*   Read: diff-review.md round 4 (rebase); code-review.md; spec-review.md.

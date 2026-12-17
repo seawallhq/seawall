@@ -17,3 +17,7 @@
 ## Diff review round 3 (fix-diff)
 
 *   [P3] docs/tasks/test-2330/egm_lite_checklist.md, "### range/README.md", better-writing entry: the first sentence still listed `your own` among the replacements of `the user`. Fixed in the triage of round 3 with "(later replaced, see below)".
+
+## Diff review round 4 (rebase)
+
+*   [P3] docs/dagger-pilot.md and README.md line 47: main added them (TEST-2326) after this task's document list was fixed. Run the three writing audits (better-writing, no-ai-slop, humanizer) on `docs/dagger-pilot.md` and the new README.md line, as AGENTS.md rule 18 asks.

@@ -61,3 +61,25 @@ Checked with no finding:
 *   [P3] checklist "### range/README.md", better-writing entry: the first sentence still listed `your own` among the replacements of `the user`: PROPOSE FIX, applied (trivial, records folder only). The first sentence now says the fourth use became `your own`, later replaced by code review finding 4. No file outside the records folder changed.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: f27b485cf2b1bb215b2f8dada64e82fde2a7a88f
+
+[✅ LGTM]
+
+Clean claim checked. I ran `git range-diff --creation-factor=100 76765aeb67b7a5fd34c4007255356f5e414c85d2..3fd6eeda5a5abb47777be5f09af9dcf7232a0b0e c2f6a2eef4c00c3e75bef9ef9c26843820a300bd..f27b485cf2b1bb215b2f8dada64e82fde2a7a88f` in the worktree. Its output matches the range-diff file byte for byte.
+
+- All 10 task commits are paired with `=`. No commit is unpaired, and no pair shows a changed added or removed line, a changed file header or a changed hunk header.
+- Both ranges have 10 commits.
+- The new head f27b485cf2b1bb215b2f8dada64e82fde2a7a88f is the reviewed head and the worktree `HEAD`. The tree is clean. The new base c2f6a2eef4c00c3e75bef9ef9c26843820a300bd is `origin/main` and the merge base of the new head.
+- The old base 76765aeb67b7a5fd34c4007255356f5e414c85d2 is the merge base of the old head.
+- The last reviewed head 1c0d78034892a744c29c62f9b75c843d9a739c71 is an ancestor of the old head 3fd6eeda5a5abb47777be5f09af9dcf7232a0b0e. `git diff --name-only` between them lists only `docs/tasks/test-2330/code-review.md`, `diff-review.md`, `egm_lite_checklist.md` and `followups.md`, all in the records folder. The old head holds no unreviewed code.
+
+[P3] The new base brings in a user-facing document that the audit never saw. Main added `docs/dagger-pilot.md` (TEST-2326) and a README.md line that links to it (README.md:47). The new AGENTS.md rule 18 (AGENTS.md:273-274) counts every Markdown file outside `docs/designs/`, `docs/tasks/`, `.claude/` and `AGENTS.md` as user-facing, so `docs/dagger-pilot.md` is one, but it has no writing audit record. The Macro task fixed its document list on main as of 2026-12-17, so this round does not block on it. Fix: add a follow-up in `docs/tasks/test-2330/followups.md` to audit `docs/dagger-pilot.md` and the new README.md line with the three skills.
+
+### Triage
+
+*   [P3] the new base adds `docs/dagger-pilot.md` and a README.md line that links to it, with no writing audit record: PROPOSE FIX, deferred to followups.md. The Macro task fixes its document list as of main on 2026-12-17, and a fix now would change files outside the records folder after the last reviewed head (rule 5).
+
+Final verdict: LGTM
