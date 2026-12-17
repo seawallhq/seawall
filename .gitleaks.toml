@@ -1,0 +1,10 @@
+# gitleaks configuration: the default rules, minus the Cargo build folder.
+# The build folder is not tracked. The crates that the SSH client pulls, such as ssh-key and russh,
+# keep test keys in their docs, and the built metadata in target/ copies them.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "the Cargo build folder, which git does not track"
+paths = ['''(^|/)target/''']
