@@ -56,10 +56,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, Final verdict: LGTM, two P3 findings in followups.md.
-*   Reviewed head: ad6a5cc99944a068ca03412a325bf6b4f8284772. Head: the commit "docs: triage of TEST-2314 diff review round 1".
-*   Next step: pull request and code review.
-*   Files to read: this checklist, diff-review.md, followups.md.
+*   Step done: code-review tail; code-review.md ends with "Blocking issues: none" (already present, no change).
+*   Head: the commit "docs: code-review tail of TEST-2314".
+*   Next step: merge readiness check by the coordinator.
+*   Files to read: this checklist, code-review.md, followups.md.
 
 ---
 
