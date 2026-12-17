@@ -104,8 +104,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review ## Round 3 (rebase). Verdict LGTM, no findings.
-*   Head: the commit "docs: triage of diff review round 3 (rebase) of TEST-2323" on task/test-2323, after 9244ed2. Last reviewed head: 9244ed2afe942176734024e13fb1dd449e56bf0d.
+*   Step done: triage of diff review ## Round 4 (rebase). Verdict LGTM, no findings.
+*   Head: the commit "docs: triage of diff review round 4 (rebase) of TEST-2323" on task/test-2323, after 217aa0b. Last reviewed head: 217aa0b2e384fd2ffc5ca55fca2e4ab5e45abd3a.
 *   Next: the runner's next step after the rebase round.
 *   Read: docs/tasks/test-2323/diff-review.md.
 
