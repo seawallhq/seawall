@@ -144,8 +144,8 @@ A closed finding means: a check that failed on this target now passes, at this t
 | Account `seawall-write` | System account | Runs the helper to apply and reverse steps | Same |
 | Helper | `/usr/local/sbin/seawall-helper`, owned by root | The only program either account is allowed to run with elevated rights | Same |
 | Permission rule | `/etc/sudoers.d/seawall` | Allows `seawall-read` to run `seawall-helper inspect` and `seawall-write` to run `seawall-helper apply`, `reverse` and `confirm` | Same |
-| Saved states | `/var/lib/seawall-target/` | Prior state for each applied step | `seawall-helper` removes each after a confirmed reverse. Uninstall removes the rest |
-| Timers | Temporary systemd timers | Lock-out guard | Cancelled on confirm or fired |
+| Saved states | `/var/lib/seawall-target/`, with the lock file `.lock` of the write modes | Prior state for each applied step | `seawall-helper reverse` removes each after it restores the state. Uninstall removes the rest |
+| Timers | Transient systemd timers `seawall-reverse-<plan id>.timer`, started with `systemd-run` | Lock-out guard | Unloaded when `confirm` stops them or when they fire |
 
 The operator installs these with their own administrator access. The tool never installs or updates the helper. `seawall scope check` compares the installed helper's checksum with the one shipped with the tool and refuses the target if they differ.
 
@@ -155,27 +155,39 @@ The helper is the trust boundary. It is a single shell script, short enough to r
 
 *   `inspect <fact> [<argument>]`: prints one fact from a fixed list on one line. Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
 *   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step.
-*   `confirm <plan id>`: cancels the scheduled reverse.
-*   `reverse <plan id>`: restores the saved state for that plan.
+*   `confirm <plan id>`: cancels the scheduled reverse. The saved state stays, so that a later `reverse` can restore it.
+*   `reverse <plan id>`: restores the saved state for that plan and removes it.
 
-Parameter rules: a port is a number from 1 to 65535. An address is an IP address or range in standard form. An account name must appear in the check file's list and must not be the two seawall accounts or root. Anything else is refused.
+The command forms of `apply`, one for each step type, each a fixed number of words:
+
+*   `apply ssh_disable_password_login <plan id> [<guard delay>]`
+*   `apply account_lock <name> <plan id> [<guard delay>]`
+*   `apply firewall_restrict_port <port> <allowed addresses> <plan id> [<guard delay>]`
+
+Parameter rules: a port is a decimal from 1 to 65535 with no leading zero. The allowed addresses are 1 to 16 entries separated by commas. Each entry is an IPv4 or IPv6 address with an optional prefix length, in standard form: decimal octets with no leading zero, lower-case IPv6 groups with no leading zero and at most one `::`, and no IPv4 tail. A prefix length of 0 is refused, and so is an entry with host bits set past its prefix. An account name must appear in the helper's closed account list ("Closed lists") and must not be the two seawall accounts or root. The helper runs on the target and cannot read the check file, so the list lives in the helper, whose checksum the tool pins. A guard delay is a number of seconds from 30 to 3600 with no leading zero. Anything else is refused.
 
 The account-list and not-root rules apply to the step parameters of `apply`. `inspect` checks the form of its argument only: an account name matches `^[a-z_][a-z0-9_-]{0,31}$`, a port is a decimal from 1 to 65535 with no leading zero, and a package name matches `^[a-z0-9][a-z0-9+.-]+$`. The helper checks every argument before it runs any command.
 
 Exit codes:
 
 *   0: the mode succeeded. For `inspect`, the fact is on stdout.
-*   1: the helper cannot read the fact: a command failed or printed an unexpected form. One line on stderr gives the reason. The helper never prints a guessed value.
+*   1: for `inspect`, the helper cannot read the fact: a command failed or printed an unexpected form. The helper never prints a guessed value. For `apply`, `confirm` and `reverse`, the mode failed and the target is as before: nothing changed, or the helper restored the saved state. One line on stderr gives the reason.
+*   2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed. The saved state stays for a later `reverse`. One line on stderr gives the reason.
 *   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. One line on stderr gives the reason, and no command runs.
 
 A plan id matches `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`, so it never starts with `-`. The saved state of a plan is the directory `/var/lib/seawall-target/<plan id>`, and its scheduled reverse is the systemd timer `seawall-reverse-<plan id>.timer`.
+
+`apply`, `confirm` and `reverse` take an exclusive lock on `/var/lib/seawall-target/.lock` and wait for it at most 60 seconds, so that a reverse started by the timer never runs at the same time as a `confirm` or a manual `reverse`. `apply` works in this order: it checks the input, refuses a plan id that has a saved state or a loaded timer, checks the precondition of the step type, and writes the prior state into a temporary directory that it then renames to the plan id. With a guard delay, it then schedules the reverse with `systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect`, which runs `seawall-helper reverse <plan id>`. When `systemd-run` fails, the step does not run. Last, `apply` performs the step and checks that it took effect. A step that did not take effect is restored. `RemainAfterElapse=no` and `--collect` unload both transient units once the reverse ran, also when it failed, and the journal keeps its output. `confirm` stops the timer and its service, which also ends a reverse that the timer started and that still waits for the lock.
+
+The firewall step adds the nftables table `inet seawall-<plan id>` to the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes it, and the re-test then finds the open port again. A transient timer does not survive a reboot either: after a reboot inside the guard delay, the saved state stays and `pending` lists the plan id.
 
 A reverse restores a state in which the tool was connected, so a reverse does not use the guard.
 
 ### Closed lists
 
 *   **Facts (inspect),** with the exact values that the helper prints: `ssh_password_login` (`enabled` or `disabled`, and `enabled` when `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, holds globally or in a `Match` block). `account_state <name>` (`absent`, `locked` or `unlocked`). `listening <port>` (`not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked`, for TCP). `package_version <name>` (the installed version or `not-installed`). `helper_checksum` (64 hex digits of SHA-256). `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`). The firewall part reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure. [helper/install.md](../../helper/install.md) lists the facts for the operator.
-*   **Step types:** `ssh_disable_password_login` (reachability-affecting). `account_lock <name>`. `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting).
+*   **Step types:** `ssh_disable_password_login` (reachability-affecting). `account_lock <name>`. `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting). [helper/install.md](../../helper/install.md) gives what each step and its reverse run.
+*   **Accounts that `account_lock` locks:** `admin`, `debian`, `guest`, `pi`, `test`, `ubuntu` and `user`. The helper holds this list, and the check file `default-account-unlocked.toml` uses the same one.
 *   **Health types,** run from the tool's machine: `ssh_reconnect`. `tcp_connect <port>`.
 
 ### Check files

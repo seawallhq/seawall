@@ -1,14 +1,21 @@
 #!/bin/sh
 # seawall-helper: the only program that the Seawall accounts run as root on a target.
 #
-# This version has the read-only mode only:
+# Four modes, each a fixed number of words:
 #   seawall-helper inspect <fact> [<argument>]
-# The modes apply, confirm and reverse are refused until the task that writes them.
+#   seawall-helper apply ssh_disable_password_login <plan id> [<guard delay>]
+#   seawall-helper apply account_lock <name> <plan id> [<guard delay>]
+#   seawall-helper apply firewall_restrict_port <port> <allowed addresses> <plan id> [<guard delay>]
+#   seawall-helper confirm <plan id>
+#   seawall-helper reverse <plan id>
 #
-# Exit codes: 0 the fact was read and its value printed on stdout, 1 the fact cannot be
-# read (one line on stderr), 64 the input was refused (one line on stderr).
+# Exit codes of inspect: 0 the fact was read and its value printed on stdout, 1 the fact
+# cannot be read. Exit codes of apply, confirm and reverse: 0 the mode succeeded, 1 the mode
+# failed and the target is as before, 2 the mode failed and the target can be changed (the
+# saved state stays for a later reverse). Every mode: 64 the input was refused. Exit codes
+# 1, 2 and 64 print one line with the reason on stderr.
 # The design is docs/designs/seawall.md, "The helper" and "Closed lists". helper/install.md
-# lists the facts and their values.
+# lists the facts, the step types and their values.
 #
 # inspect writes no file, creates no temporary file and starts no long-running process.
 # Every argument is checked with shell built-ins before any command runs.
@@ -23,7 +30,12 @@ export PATH LC_ALL
 
 helper_path=/usr/local/sbin/seawall-helper
 state_dir=/var/lib/seawall-target
+lock_file=$state_dir/.lock
 sshd_config=/etc/ssh/sshd_config
+sshd_dropin_dir=/etc/ssh/sshd_config.d
+sshd_dropin=$sshd_dropin_dir/00-seawall.conf
+nl='
+'
 # The exit status of a fact that already printed its reason on stderr.
 reason_given=113
 fact=''
@@ -81,6 +93,206 @@ valid_plan_id() {
 	*[!A-Za-z0-9_-]*) return 1 ;;
 	esac
 	[ "${#1}" -le 64 ]
+}
+
+# A guard delay: a decimal number of seconds from 30 to 3600 with no leading zero.
+valid_delay() {
+	case $1 in
+	[1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9]) ;;
+	*) return 1 ;;
+	esac
+	[ "$1" -ge 30 ] && [ "$1" -le 3600 ]
+}
+
+# An IPv4 octet: a decimal from 0 to 255 with no leading zero.
+valid_octet() {
+	case $1 in
+	[0-9] | [1-9][0-9] | 1[0-9][0-9] | 2[0-4][0-9] | 25[0-5]) return 0 ;;
+	esac
+	return 1
+}
+
+# An IPv6 group: 1 to 4 lower-case hexadecimal digits with no leading zero.
+valid_hextet() {
+	case $1 in
+	0 | [1-9a-f] | [1-9a-f][0-9a-f] | [1-9a-f][0-9a-f][0-9a-f] | [1-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;;
+	esac
+	return 1
+}
+
+# valid_ipv4_entry <entry>: four octets and an optional prefix length from 1 to 32, with no
+# host bit set past the prefix.
+valid_ipv4_entry() {
+	v4_addr=${1%%/*}
+	v4_prefix=32
+	case $1 in
+	*/*) v4_prefix=${1#*/} ;;
+	esac
+	case $v4_prefix in
+	[1-9] | [12][0-9] | 3[0-2]) ;;
+	*) return 1 ;;
+	esac
+	v4_rest=$v4_addr.
+	v4_value=0
+	v4_count=0
+	while [ -n "$v4_rest" ]; do
+		v4_octet=${v4_rest%%.*}
+		v4_rest=${v4_rest#*.}
+		valid_octet "$v4_octet" || return 1
+		v4_value=$((v4_value * 256 + v4_octet))
+		v4_count=$((v4_count + 1))
+		[ "$v4_count" -le 4 ] || return 1
+	done
+	[ "$v4_count" -eq 4 ] || return 1
+	[ $((v4_value % (1 << (32 - v4_prefix)))) -eq 0 ]
+}
+
+# hextets <part>: reads the groups of one side of an IPv6 address, separated by single
+# colons. Sets hx_values (the groups as decimals) and hx_count. An empty part has no group.
+hextets() {
+	hx_values=''
+	hx_count=0
+	[ -n "$1" ] || return 0
+	hx_rest=$1:
+	while [ -n "$hx_rest" ]; do
+		hx_group=${hx_rest%%:*}
+		hx_rest=${hx_rest#*:}
+		valid_hextet "$hx_group" || return 1
+		hx_values="$hx_values $((0x$hx_group))"
+		hx_count=$((hx_count + 1))
+		[ "$hx_count" -le 8 ] || return 1
+	done
+}
+
+# valid_ipv6_entry <entry>: lower-case groups with at most one "::", eight groups without it
+# and at most seven with it, no IPv4 tail, an optional prefix length from 1 to 128, and no
+# host bit set past the prefix.
+valid_ipv6_entry() {
+	v6_addr=${1%%/*}
+	v6_prefix=128
+	case $1 in
+	*/*) v6_prefix=${1#*/} ;;
+	esac
+	case $v6_prefix in
+	[1-9] | [1-9][0-9] | 1[01][0-9] | 12[0-8]) ;;
+	*) return 1 ;;
+	esac
+	case $v6_addr in
+	'' | *[!0-9a-f:]*) return 1 ;;
+	*::*)
+		hextets "${v6_addr%%::*}" || return 1
+		v6_left=$hx_values
+		v6_left_count=$hx_count
+		hextets "${v6_addr#*::}" || return 1
+		[ $((v6_left_count + hx_count)) -le 7 ] || return 1
+		v6_groups=$v6_left
+		v6_zeros=$((8 - v6_left_count - hx_count))
+		while [ "$v6_zeros" -gt 0 ]; do
+			v6_groups="$v6_groups 0"
+			v6_zeros=$((v6_zeros - 1))
+		done
+		v6_groups="$v6_groups$hx_values"
+		;;
+	*)
+		hextets "$v6_addr" || return 1
+		[ "$hx_count" -eq 8 ] || return 1
+		v6_groups=$hx_values
+		;;
+	esac
+	# Group i holds bits 16i to 16i+15. The bits past the prefix must be zero.
+	v6_low=0
+	# The groups are decimals, split on blanks with globbing off.
+	# shellcheck disable=SC2086
+	for v6_group in $v6_groups; do
+		v6_high=$((v6_low + 16))
+		if [ "$v6_prefix" -le "$v6_low" ]; then
+			[ "$v6_group" -eq 0 ] || return 1
+		elif [ "$v6_prefix" -lt "$v6_high" ]; then
+			[ $((v6_group % (1 << (v6_high - v6_prefix)))) -eq 0 ] || return 1
+		fi
+		v6_low=$v6_high
+	done
+}
+
+# valid_addresses <list>: 1 to 16 IPv4 or IPv6 entries separated by commas, with no empty
+# entry. Sets addr4 and addr6 to the entries of each family, joined by ", " for nft.
+valid_addresses() {
+	addr4=''
+	addr6=''
+	[ -n "$1" ] || return 1
+	ad_rest=$1,
+	ad_count=0
+	while [ -n "$ad_rest" ]; do
+		ad_entry=${ad_rest%%,*}
+		ad_rest=${ad_rest#*,}
+		ad_count=$((ad_count + 1))
+		[ "$ad_count" -le 16 ] || return 1
+		case $ad_entry in
+		*:*)
+			valid_ipv6_entry "$ad_entry" || return 1
+			addr6="${addr6:+$addr6, }$ad_entry"
+			;;
+		*)
+			valid_ipv4_entry "$ad_entry" || return 1
+			addr4="${addr4:+$addr4, }$ad_entry"
+			;;
+		esac
+	done
+}
+
+# check_account <name>: sets why and returns 1 when account_lock may not lock the account.
+# The helper runs on the target and cannot read the check file, so the closed account list
+# lives here. checks-library/default-account-unlocked.toml uses the same list.
+check_account() {
+	if ! valid_account_name "$1"; then
+		why="the account name is not valid"
+		return 1
+	fi
+	case $1 in
+	root | seawall-read | seawall-write)
+		why="the account $1 may not be locked"
+		return 1
+		;;
+	admin | debian | guest | pi | test | ubuntu | user) return 0 ;;
+	esac
+	why="the account $1 is not in the helper's account list"
+	return 1
+}
+
+# check_step <step type> <parameter>...: checks a step against the input rules of apply.
+# Sets step_type, step_line (the step type and its parameters, one blank between them),
+# step_account, step_port, addr4 and addr6. Sets why and returns 1 on a broken rule.
+check_step() {
+	why=''
+	step_type=$1
+	shift
+	case $step_type in
+	ssh_disable_password_login)
+		[ "$#" -eq 0 ] || why="ssh_disable_password_login takes no parameter"
+		;;
+	account_lock)
+		if [ "$#" -ne 1 ]; then
+			why="account_lock takes one account name"
+		else
+			check_account "$1" || :
+			step_account=$1
+		fi
+		;;
+	firewall_restrict_port)
+		if [ "$#" -ne 2 ]; then
+			why="firewall_restrict_port takes a port and a list of allowed addresses"
+		elif ! valid_port "$1"; then
+			why="the port is not valid"
+		elif ! valid_addresses "$2"; then
+			why="the list of allowed addresses is not valid"
+		else
+			step_port=$1
+		fi
+		;;
+	*) why="unknown step type" ;;
+	esac
+	[ -z "$why" ] || return 1
+	step_line="$step_type${1:+ $1}${2:+ $2}"
 }
 
 # --- ssh_password_login ----------------------------------------------------------------
@@ -618,13 +830,14 @@ run_fact() {
 	value=$(
 		set -e
 		exec 3>&2 2>/dev/null
+		# The "(" before each pattern lets bash 3.2, the sh of macOS, parse a case inside $( ).
 		case $fact in
-		ssh_password_login) fact_ssh_password_login ;;
-		account_state) fact_account_state "$1" ;;
-		listening) fact_listening "$1" ;;
-		package_version) fact_package_version "$1" ;;
-		helper_checksum) fact_helper_checksum ;;
-		pending) fact_pending ;;
+		(ssh_password_login) fact_ssh_password_login ;;
+		(account_state) fact_account_state "$1" ;;
+		(listening) fact_listening "$1" ;;
+		(package_version) fact_package_version "$1" ;;
+		(helper_checksum) fact_helper_checksum ;;
+		(pending) fact_pending ;;
 		esac
 	)
 	rc=$?
@@ -664,11 +877,447 @@ inspect() {
 	run_fact "$@"
 }
 
+# --- apply, confirm and reverse ---------------------------------------------------------
+
+# The write modes run with stdout and the stderr of the commands they run sent to
+# /dev/null. fd 3 is the helper's own stderr, for the one reason line.
+
+# quit <exit code> <reason>
+quit() {
+	printf 'seawall-helper: %s\n' "$2" >&3
+	exit "$1"
+}
+
+enter_write_mode() {
+	umask 077
+	exec 3>&2 >/dev/null 2>/dev/null
+}
+
+# Takes the exclusive lock of the write modes, so that a reverse started by the timer and a
+# confirm or a manual reverse never run at the same time. The fd stays open until the exit.
+take_lock() {
+	# A failed redirection of exec would end the shell, so the file is opened once before.
+	if ! { true >>"$lock_file"; }; then
+		quit 1 "cannot open $lock_file"
+	fi
+	exec 9>>"$lock_file"
+	flock -w 60 9 || quit 1 "another run of the helper held $lock_file for 60 seconds"
+}
+
+# read_fact <fact> [<argument>]: sets fact_value to the value of an inspect fact, or to ''
+# when the fact cannot be read. Runs the fact as run_fact does, with its reason dropped.
+read_fact() {
+	fact=$1
+	set +e
+	fact_value=$(
+		set -e
+		exec 3>/dev/null 2>/dev/null
+		case $fact in
+		(ssh_password_login) fact_ssh_password_login ;;
+		(listening) fact_listening "$2" ;;
+		esac
+	)
+	rf_rc=$?
+	set -e
+	[ "$rf_rc" -eq 0 ] || fact_value=''
+}
+
+# account_letter <name>: sets letter to the status letter of passwd -S (L, P or NP), or to ''.
+account_letter() {
+	letter=''
+	status_line=$(passwd -S "$1") || return 0
+	letter=$(printf '%s\n' "$status_line" | awk -v name="$1" '
+		NR == 1 && NF >= 2 && $1 == name { s = $2 }
+		END { if (NR == 1 && (s == "L" || s == "P" || s == "NP")) print s }
+	') || letter=''
+}
+
+# timer_loaded <plan id>: 0 when the reverse timer of the plan is loaded.
+timer_loaded() {
+	tl_state=$(systemctl show -p LoadState --value "seawall-reverse-$1.timer") ||
+		quit 1 "systemctl show failed"
+	[ "$tl_state" = loaded ]
+}
+
+# stop_unit <unit>: stops the unit. A unit that is not loaded counts as stopped.
+stop_unit() {
+	systemctl stop "$1" && return 0
+	su_state=$(systemctl show -p LoadState --value "$1") || return 1
+	[ "$su_state" = not-found ]
+}
+
+# table_present <table>: 0 when nft lists the table, 1 when it does not, 2 when nft fails.
+table_present() {
+	tp_tables=$(nft list tables) || return 2
+	case "$nl$tp_tables$nl" in
+	*"${nl}table inet $1$nl"*) return 0 ;;
+	esac
+	return 1
+}
+
+# The prior state, the step and its restore, for each step type. The perform_ and restore_
+# functions set why to the reason of a failure, or to '' on success, and return 0.
+
+save_ssh() {
+	if [ -e "$sshd_dropin" ] || [ -L "$sshd_dropin" ]; then
+		if [ -L "$sshd_dropin" ] || [ ! -f "$sshd_dropin" ]; then
+			why="$sshd_dropin is not a regular file"
+			return 1
+		fi
+		if ! cp -p "$sshd_dropin" "$1/sshd_conf"; then
+			why="cp of $sshd_dropin failed"
+			return 1
+		fi
+	fi
+}
+
+perform_ssh() {
+	why=''
+	ps_new=$sshd_dropin_dir/.00-seawall.conf.new
+	if ! printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' >"$ps_new" ||
+		! chown root:root "$ps_new" || ! chmod 0644 "$ps_new" || ! mv -f "$ps_new" "$sshd_dropin"; then
+		rm -f "$ps_new" || :
+		why="cannot write $sshd_dropin"
+		return 0
+	fi
+	if ! sshd -t; then
+		why="sshd -t refused the configuration"
+		return 0
+	fi
+	read_fact ssh_password_login
+	if [ "$fact_value" != disabled ]; then
+		why="ssh_password_login is ${fact_value:-unreadable} after the step, not disabled"
+		return 0
+	fi
+	if ! systemctl try-reload-or-restart ssh.service; then
+		why="systemctl try-reload-or-restart ssh.service failed"
+	fi
+}
+
+restore_ssh() {
+	why=''
+	if [ -f "$1/sshd_conf" ]; then
+		if ! cp -p "$1/sshd_conf" "$sshd_dropin" || ! cmp -s "$1/sshd_conf" "$sshd_dropin"; then
+			why="cannot put back $sshd_dropin"
+			return 0
+		fi
+	elif ! rm -f "$sshd_dropin" || [ -e "$sshd_dropin" ]; then
+		why="cannot remove $sshd_dropin"
+		return 0
+	fi
+	if ! sshd -t; then
+		why="sshd -t refused the restored configuration"
+		return 0
+	fi
+	if ! systemctl try-reload-or-restart ssh.service; then
+		why="systemctl try-reload-or-restart ssh.service failed"
+	fi
+}
+
+save_account() {
+	account_letter "$step_account"
+	if [ -z "$letter" ]; then
+		why="passwd -S failed or printed an unexpected form"
+		return 1
+	fi
+	if ! printf '%s\n' "$letter" >"$1/status"; then
+		why="cannot write the saved state"
+		return 1
+	fi
+}
+
+perform_account() {
+	why=''
+	if ! usermod -L "$step_account"; then
+		why="usermod -L failed"
+		return 0
+	fi
+	account_letter "$step_account"
+	[ "$letter" = L ] || why="passwd -S does not give L after usermod -L"
+}
+
+# restore_account <saved dir>: the letter of status says how. L changes nothing.
+restore_account() {
+	why=''
+	ra_letter=$(cat "$1/status") || ra_letter=''
+	case $ra_letter in
+	L) ;;
+	P)
+		if ! usermod -U "$step_account"; then
+			why="usermod -U failed"
+			return 0
+		fi
+		;;
+	NP)
+		if ! passwd -d "$step_account"; then
+			why="passwd -d failed"
+			return 0
+		fi
+		;;
+	*)
+		why="the saved status letter is not L, P or NP"
+		return 0
+		;;
+	esac
+	account_letter "$step_account"
+	[ "$letter" = "$ra_letter" ] || why="passwd -S does not give $ra_letter after the restore"
+}
+
+save_firewall() {
+	if ! printf '%s\n' "seawall-$plan_id" >"$1/table"; then
+		why="cannot write the saved state"
+		return 1
+	fi
+}
+
+# The table drops new TCP connections to the port from addresses outside the list, and
+# accepts every other packet. nftables drops a packet that any base chain drops, so the
+# other tables keep their own rules.
+perform_firewall() {
+	why=''
+	pf_table=seawall-$plan_id
+	if [ "$step_port" -eq 1 ]; then
+		pf_other='0, 2-65535'
+	elif [ "$step_port" -eq 65535 ]; then
+		pf_other='0-65534'
+	else
+		pf_other="0-$((step_port - 1)), $((step_port + 1))-65535"
+	fi
+	pf_rules="table inet $pf_table {
+	chain input {
+		type filter hook input priority -10; policy drop;
+		iif \"lo\" accept
+		ct state established,related accept
+		meta l4proto { 0-5, 7-255 } accept
+		tcp dport { $pf_other } accept"
+	if [ -n "$addr4" ]; then
+		pf_rules="$pf_rules
+		tcp dport $step_port ip saddr { $addr4 } accept"
+	fi
+	if [ -n "$addr6" ]; then
+		pf_rules="$pf_rules
+		tcp dport $step_port ip6 saddr { $addr6 } accept"
+	fi
+	pf_rules="$pf_rules
+	}
+}"
+	if ! printf '%s\n' "$pf_rules" | nft -f -; then
+		why="nft -f refused the table"
+		return 0
+	fi
+	if ! nft list table inet "$pf_table"; then
+		why="nft list table found no table $pf_table after the step"
+		return 0
+	fi
+	read_fact listening "$step_port"
+	case $fact_value in
+	'') why="listening $step_port cannot be read after the step" ;;
+	non-local*)
+		[ "$fact_value" = 'non-local firewall=restricted' ] ||
+			why="listening $step_port is $fact_value after the step, not non-local firewall=restricted"
+		;;
+	esac
+}
+
+# A table that is already gone counts as restored.
+restore_firewall() {
+	why=''
+	rf_table=seawall-$plan_id
+	nft delete table inet "$rf_table" || :
+	if table_present "$rf_table"; then
+		why="nft delete table failed"
+	else
+		[ "$?" -eq 1 ] || why="nft list tables failed"
+	fi
+}
+
+# restore <saved dir>: restores the prior state of step_type.
+restore() {
+	case $step_type in
+	ssh_disable_password_login) restore_ssh "$1" ;;
+	account_lock) restore_account "$1" ;;
+	firewall_restrict_port) restore_firewall ;;
+	esac
+}
+
+apply() {
+	[ "$#" -ge 1 ] || refuse "apply needs a step type"
+	case $1 in
+	ssh_disable_password_login) np=0 ;;
+	account_lock) np=1 ;;
+	firewall_restrict_port) np=2 ;;
+	*) refuse "unknown step type" ;;
+	esac
+	if [ "$#" -ne $((np + 2)) ] && [ "$#" -ne $((np + 3)) ]; then
+		refuse "$1 takes $np parameters, a plan id and an optional guard delay"
+	fi
+	case $np in
+	0) check_step "$1" || refuse "$why" ;;
+	1) check_step "$1" "$2" || refuse "$why" ;;
+	2) check_step "$1" "$2" "$3" || refuse "$why" ;;
+	esac
+	shift $((np + 1))
+	plan_id=$1
+	valid_plan_id "$plan_id" || refuse "the plan id is not valid"
+	delay=''
+	if [ "$#" -eq 2 ]; then
+		delay=$2
+		valid_delay "$delay" || refuse "the guard delay is not a number of seconds from 30 to 3600"
+	fi
+
+	enter_write_mode
+	if [ ! -d "$state_dir" ]; then
+		if [ -e "$state_dir" ] || [ -L "$state_dir" ]; then
+			quit 1 "$state_dir is not a directory"
+		fi
+		mkdir -m 0700 "$state_dir" || quit 1 "cannot create $state_dir"
+	fi
+	take_lock
+	saved=$state_dir/$plan_id
+	if [ -e "$saved" ] || [ -L "$saved" ]; then
+		quit 1 "plan $plan_id already has a saved state"
+	fi
+	if timer_loaded "$plan_id"; then
+		quit 1 "plan $plan_id already has a scheduled reverse"
+	fi
+
+	# The precondition of the step type.
+	case $step_type in
+	ssh_disable_password_login)
+		[ -d "$sshd_dropin_dir" ] || quit 1 "$sshd_dropin_dir is not a directory"
+		;;
+	account_lock)
+		if getent passwd "$step_account"; then
+			:
+		else
+			case $? in
+			2) quit 1 "the account $step_account does not exist" ;;
+			*) quit 1 "getent failed" ;;
+			esac
+		fi
+		;;
+	firewall_restrict_port)
+		if table_present "seawall-$plan_id"; then
+			quit 1 "the table inet seawall-$plan_id already exists"
+		else
+			[ "$?" -eq 1 ] || quit 1 "nft list tables failed"
+		fi
+		;;
+	esac
+
+	# The prior state goes into a temporary directory, renamed when complete. Its name
+	# starts with ".", which valid_plan_id refuses and pending does not count.
+	tmp=$state_dir/.$plan_id.new
+	rm -rf "$tmp" || quit 1 "cannot remove $tmp"
+	mkdir -m 0700 "$tmp" || quit 1 "cannot create $tmp"
+	why="cannot write the saved state"
+	if ! printf '%s\n' "$step_line" >"$tmp/step" || ! case $step_type in
+		ssh_disable_password_login) save_ssh "$tmp" ;;
+		account_lock) save_account "$tmp" ;;
+		firewall_restrict_port) save_firewall "$tmp" ;;
+		esac || ! mv "$tmp" "$saved"; then
+		rm -rf "$tmp" || :
+		quit 1 "$why"
+	fi
+
+	# The guard: the reverse is scheduled before the step, so a step never runs without it.
+	if [ -n "$delay" ]; then
+		if ! systemd-run --unit="seawall-reverse-$plan_id" --on-active="${delay}s" \
+			--timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect \
+			"$helper_path" reverse "$plan_id"; then
+			rm -rf "$saved" || :
+			quit 1 "systemd-run failed, so the step did not run"
+		fi
+	fi
+
+	case $step_type in
+	ssh_disable_password_login) perform_ssh ;;
+	account_lock) perform_account ;;
+	firewall_restrict_port) perform_firewall ;;
+	esac
+	[ -n "$why" ] || exit 0
+
+	step_why=$why
+	restore "$saved"
+	if [ -n "$why" ]; then
+		quit 2 "$step_why, and the restore failed: $why. The saved state stays"
+	fi
+	if [ -n "$delay" ] && ! stop_unit "seawall-reverse-$plan_id.timer"; then
+		quit 1 "$step_why. The state is restored, and the saved state stays for the reverse timer"
+	fi
+	rm -rf "$saved" || :
+	quit 1 "$step_why. The state is restored"
+}
+
+# write_mode_plan <mode> <argument>...: checks the one plan id of confirm and reverse, then
+# enters the write mode, takes the lock and sets saved.
+write_mode_plan() {
+	[ "$#" -eq 2 ] || refuse "$1 takes one plan id"
+	plan_id=$2
+	valid_plan_id "$plan_id" || refuse "the plan id is not valid"
+	enter_write_mode
+	# Only apply creates the state directory.
+	[ -d "$state_dir" ] || quit 1 "no applied step for $plan_id"
+	take_lock
+	saved=$state_dir/$plan_id
+	[ -d "$saved" ] || quit 1 "no applied step for $plan_id"
+}
+
+# The saved state stays, so that a later reverse can restore it.
+confirm() {
+	write_mode_plan confirm "$@"
+	stop_unit "seawall-reverse-$plan_id.timer" || quit 2 "cannot stop the reverse timer of $plan_id"
+	# Stopping the service ends a reverse that the timer started and that waits for the lock.
+	stop_unit "seawall-reverse-$plan_id.service" || quit 2 "cannot stop the reverse service of $plan_id"
+	exit 0
+}
+
+# A reverse does not use the guard. When the timer runs it, the output goes to the journal
+# of seawall-reverse-<plan id>.service.
+reverse() {
+	write_mode_plan reverse "$@"
+	if [ ! -f "$saved/step" ] || [ -L "$saved/step" ]; then
+		quit 2 "the saved state of $plan_id has no step file"
+	fi
+	rv_line=$(cat "$saved/step") || quit 2 "cannot read the saved state of $plan_id"
+	case $rv_line in
+	*"$nl"*) quit 2 "the step file of $plan_id has more than one line" ;;
+	esac
+	# The words are checked one by one below, and the line must read back the same.
+	# shellcheck disable=SC2086
+	set -- $rv_line
+	[ "$#" -ge 1 ] && [ "$#" -le 3 ] || quit 2 "the step file of $plan_id breaks the input rules"
+	if ! check_step "$@" || [ "$step_line" != "$rv_line" ]; then
+		quit 2 "the step file of $plan_id breaks the input rules"
+	fi
+	case $step_type in
+	account_lock)
+		rv_status=$(cat "$saved/status") || rv_status=''
+		case $rv_status in
+		L | P | NP) ;;
+		*) quit 2 "the saved status letter of $plan_id is not L, P or NP" ;;
+		esac
+		;;
+	firewall_restrict_port)
+		rv_table=$(cat "$saved/table") || rv_table=''
+		[ "$rv_table" = "seawall-$plan_id" ] || quit 2 "the saved table name of $plan_id is not seawall-$plan_id"
+		;;
+	esac
+	# Also when the timer started this reverse. Its own service is never stopped.
+	stop_unit "seawall-reverse-$plan_id.timer" || quit 2 "cannot stop the reverse timer of $plan_id"
+	restore "$saved"
+	[ -z "$why" ] || quit 2 "$why. The saved state stays"
+	rm -rf "$saved" || quit 2 "the state is restored, but its saved state cannot be removed"
+	exit 0
+}
+
 [ "$#" -ge 1 ] || refuse "no mode"
 mode=$1
 shift
 case $mode in
 inspect) inspect "$@" ;;
-apply | confirm | reverse) refuse "mode not implemented" ;;
+apply) apply "$@" ;;
+confirm) confirm "$@" ;;
+reverse) reverse "$@" ;;
 *) refuse "unknown mode" ;;
 esac
