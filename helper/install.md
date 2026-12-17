@@ -29,7 +29,7 @@ for account in seawall-read seawall-write; do
 done
 ```
 
-The accounts get no password. Debian and Ubuntu set `UsePAM yes` in `/etc/ssh/sshd_config`, and with it `sshd` lets a key log in to an account that has no password.
+The accounts get no password. Debian and Ubuntu set `UsePAM yes` in `/etc/ssh/sshd_config`. With it, `sshd` lets a key log in to an account that has no password.
 
 ## 3. Install the helper
 
@@ -72,10 +72,10 @@ restrict,command="set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGI
 ```
 
 *   `restrict` turns off forwarding, the terminal and the other extras of the key.
-*   `command=` runs the helper whatever command the client sends. The words of the client's command become the helper's arguments. They are split on blanks, with globbing off, and the shell never reads them as commands, so `inspect pending; id` reaches the helper as three words and the helper refuses it.
+*   `command=` runs the helper whatever command the client sends. The words of the client's command become the helper's arguments. They are split on blanks, with globbing off. The shell never reads them as commands. As a result, `inspect pending; id` reaches the helper as three words, and the helper refuses it.
 *   `sudo -n` never asks for a password. It refuses any mode that the rule does not give the account.
 
-`sshd` reads the file only when its owners and modes pass `StrictModes`: `.ssh` mode 0700 and `authorized_keys` mode 0600, both owned by the account, and a home folder that is not group-writable or world-writable. The steps above set them.
+`sshd` reads the file only when its owners and modes pass `StrictModes`. `.ssh` has mode 0700 and `authorized_keys` mode 0600, both owned by the account. The home folder is not group-writable or world-writable. The steps above set them.
 
 ## 6. Check the install
 
@@ -100,7 +100,7 @@ It prints the SHA-256 checksum of the installed helper. It equals `sha256sum hel
 
 `ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
 
-The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise. When the helper is unsure, it reports `allowed`.
+The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. When the helper is unsure, it reports `allowed`.
 
 The exit code tells the result:
 
@@ -128,7 +128,7 @@ The helper checks every word before it runs any command:
 *   A guard delay is a number of seconds from 30 to 3600, with no leading zero.
 *   A port is a decimal from 1 to 65535, with no leading zero.
 *   An account name is one of `admin`, `debian`, `guest`, `pi`, `test`, `ubuntu` and `user`. The helper never locks `root`, `seawall-read` or `seawall-write`.
-*   The allowed addresses are one word: 1 to 16 entries separated by commas. Each entry is an IPv4 or IPv6 address with an optional prefix length, in standard form: decimal octets with no leading zero, lower-case IPv6 groups with no leading zero and at most one `::`, and no IPv4 tail on an IPv6 address. A prefix length of 0 is refused, and so is an entry with host bits set past its prefix, such as `10.0.0.1/8`.
+*   The allowed addresses are one word: 1 to 16 entries separated by commas. Each entry is an IPv4 or IPv6 address with an optional prefix length, in standard form: decimal octets with no leading zero, lower-case IPv6 groups with no leading zero and at most one `::`, and no IPv4 tail on an IPv6 address. The helper refuses a prefix length of 0, and an entry with host bits set past its prefix, such as `10.0.0.1/8`.
 
 What each step type does:
 
@@ -146,7 +146,7 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it.
 *   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock` and wait for it at most 60 seconds.
-*   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it performs the step. When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
+*   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step. When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
 *   A transient timer does not survive a reboot. After a reboot inside the guard delay, the step stays and its saved state lists the plan id in `pending`.
 *   A reverse that the timer starts and that waits more than 60 seconds for the lock exits 1. Nothing retries it, and its saved state stays.
 

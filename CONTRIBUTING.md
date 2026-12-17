@@ -1,5 +1,7 @@
 # Contributing
 
+This file says how a contribution is licensed and how a change gets into the repository.
+
 ## License of a contribution
 
 A contribution is licensed under the Apache License 2.0, as section 5 of [LICENSE](LICENSE) says. There is no separate contributor agreement.
@@ -16,4 +18,4 @@ Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 
 ## Security flaws
 
-A security flaw goes to [SECURITY.md](SECURITY.md), not to a pull request.
+Report a security flaw as [SECURITY.md](SECURITY.md) says. Never open a pull request for it.

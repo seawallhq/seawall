@@ -22,6 +22,13 @@ and its edge paths; YAGNI; lingering [⚠️ UNVERIFIED] or [⏳ ACK] tags; docu
 missing, wrong or out of date after this change. For documentation, check factual consistency
 with the code and the checklist, clarity, and links. Report only material issues.
 
+Writing audit: when the change adds or edits a user-facing document (AGENTS.md rule 18: every
+Markdown file outside docs/designs/, docs/tasks/, .claude/ and AGENTS.md), check that the
+checklist section "## Writing audit" holds an entry for each changed document and each of the
+three skills: better-writing, no-ai-slop and humanizer. Check that the audit's own edits change
+no fact, command, path, version or link. Review the fact changes that the checklist plans as
+usual. Raise a missing audit record as a [P1].
+
 Versions: apply AGENTS.md rule 20 as written. For each direct dependency that the change adds or
 updates (one that a Cargo.toml, a workflow, an image reference or a tool pin names: Rust
 crate, CI action, container or virtual machine image, command-line tool or the Rust toolchain,

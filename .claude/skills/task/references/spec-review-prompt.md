@@ -16,7 +16,9 @@ dependency. Skip the checklist section "## Handoff": it is a note between builde
 
 Rubric: scope containment and YAGNI; external contracts tagged [⚠️ UNVERIFIED] or [⏳ ACK] when
 unverified; edge cases and failure modes; a concrete, runnable test plan; documentation that the
-change makes out of date. Report only material issues.
+change makes out of date; when the checklist adds or edits a user-facing document (AGENTS.md
+rule 18), the plan for the writing audit with the three skills and a "## Writing audit" section.
+Report only material issues.
 
 Versions: apply AGENTS.md rule 20 as written. For each direct dependency that the checklist adds or
 updates (one that a Cargo.toml, a workflow, an image reference or a tool pin names: Rust

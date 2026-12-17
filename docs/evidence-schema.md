@@ -32,7 +32,7 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 
 `v` and `seq` are unsigned 64-bit integers. No object in a line, nested ones included, has a duplicate key. Arrays and objects nest at most 127 deep, the line's own object included, because `serde_json` refuses deeper nesting. Numbers are finite, also an integer too large for 64 bits, and strings hold no lone surrogate code point.
 
-The crate writes every value with `serde_json`: object keys inside `inputs` and `outputs` are sorted, and strings are escaped as JSON requires.
+The crate writes every value with `serde_json`. It sorts the object keys inside `inputs` and `outputs` and escapes strings as JSON requires.
 
 ## Kinds and states
 
@@ -77,7 +77,7 @@ An edited line breaks the chain at the next line, whose `prev` no longer matches
 
 ## What the verifier does not check
 
-The crate's `verify_chain` also rebuilds each line from its fields and compares the bytes, so it checks the whitespace between tokens, the order of the keys inside `inputs` and `outputs` and the escaping of strings. The Python verifier leaves that canonical check out, because Python and `serde_json` print some numbers differently, such as `1e+20` against `1e20`. The fingerprints cover the raw bytes, so an edit of a line still breaks the chain.
+The crate's `verify_chain` also rebuilds each line from its fields and compares the bytes. In this way it checks the whitespace between tokens, the order of the keys inside `inputs` and `outputs` and the escaping of strings. The Python verifier leaves that canonical check out, because Python and `serde_json` print some numbers differently, such as `1e+20` against `1e20`. The fingerprints cover the raw bytes, so an edit of a line still breaks the chain.
 
 ## What the chain cannot show
 

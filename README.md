@@ -1,6 +1,6 @@
 # Seawall
 
-Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use. It applies a reversible fix after a person approves it, and reverses the fix if a health check fails. It re-tests on a timer, and it writes every action to a record that can be verified without the tool. The first slice contains no AI: it calls no model and runs no attack agent.
+Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use. It applies a reversible fix after a person approves it, and reverses the fix if a health check fails. It re-tests on a timer, and it writes every action to a record that anyone can verify without the tool. The first slice contains no AI: it calls no model and runs no attack agent.
 
 ## What the tool claims
 
@@ -36,7 +36,7 @@ The first slice does not address the gap "nobody is on watch when an attacker ar
 
 The tool does nothing yet. The work is at milestone M0, Foundations.
 
-No organisation has been asked whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on.
+So far, nobody asked an organisation whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on.
 
 This file has no install steps. They come with the first milestone that ships something to install.
 
