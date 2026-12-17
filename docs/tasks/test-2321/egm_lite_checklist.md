@@ -82,10 +82,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: fix-diff round 3 passed (LGTM), two P3 in `followups.md`, `Blocking issues: none` in `code-review.md`.
-*   Head: the commit "docs: fix-diff round 3 of TEST-2321", after 435e2ce.
-*   Next step: the scripted rebase onto `origin/main` with `scripts/rebase-clean.sh test-2321 --round 4`.
-*   Files to read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: clean rebase onto caa7475, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2321 onto caa7475" on task/test-2321, after the reviewed head e6229108873a7d7b4578e538cbf7771fe92d38b0.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
 ## Known risks
 

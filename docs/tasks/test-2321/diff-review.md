@@ -67,3 +67,39 @@ Checked and found sound:
 *   [2] [P3] PROPOSE FIX: confirmed. A whole line whose sync and rollback both failed stays in the record after the reopen, so a request answered `record_failed` can still have a record line. The chain stays valid. The note for the Messages bullet of docs/designs/seawall.md goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: e6229108873a7d7b4578e538cbf7771fe92d38b0
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 11 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: bf7a6c78ee6169fb1bcf8940075f0a6e805c6f48
+*   Old head: a7d8219e112958a44ca45f59e0d2ae6c01d34a71
+*   New base: caa7475cf66403b8971228fb9ec12feabc73c004
+*   New head: e6229108873a7d7b4578e538cbf7771fe92d38b0
+*   Last reviewed head: 435e2ce817fd201473d5266ec867f21674458b30
+*   Range-diff file: rebase-clean-test-2321-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  1d14c7f =  1:  e6a594a docs: checklist of TEST-2321
+     2:  7c179fa =  2:  8484001 docs: triage spec review round 1 of TEST-2321
+     3:  e0ad515 =  3:  b790297 docs: triage spec review round 2 of TEST-2321
+     4:  011c3d3 =  4:  7dec0d4 feat: gateway service skeleton of TEST-2321
+     5:  0a1b999 =  5:  8075bf7 docs: build of TEST-2321 checked
+     6:  6d68402 =  6:  03b0100 fix: diff review round 1 of TEST-2321
+     7:  ed9a36e =  7:  2b67607 docs: triage diff review round 2 of TEST-2321
+     8:  25b7f33 =  8:  204e208 docs: code review of TEST-2321
+     9:  3fd70c9 =  9:  f7819ab docs: coordinator decision on code-review finding 1 of TEST-2321
+    10:  435e2ce = 10:  b930d3c fix: code-review findings of TEST-2321
+    11:  a7d8219 = 11:  e622910 docs: fix-diff round 3 of TEST-2321
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM
