@@ -65,7 +65,7 @@ Give the gateway the operation `scope_check`. The gateway reads the scope file, 
 - [x] [seawall.md](../../designs/seawall.md) "Processes on the tool's machine" (modify, rule 18): the gateway bullet names the scope file and the read key arguments. The Messages bullet gives `scope_check` with and without `target`, its response, its refusal reasons and its record lines, and says that a `scope_check` writes one line for each target. It also says that a missing helper or `sudo` rule on the target makes `sudo -n` exit 1, which the record shows as `cannot_read` with the message from `sudo`.
 - [x] [seawall.md](../../designs/seawall.md) "Dependencies" (modify, rule 18, the acceptance criterion for `docs/dependencies.md`): the SSH client row gets `russh` 0.66.2 with `default-features = false` and the feature `ring`, the runtime row `tokio` 1.54.2 with the features `rt`, `net` and `time`, the TOML row checked "Yes" with `toml` 1.2.3 and the features `std`, `parse` and `serde`, the fingerprint row also names the helper checksum, and the JSON row adds `serde` with `derive`. A sentence after the table says that `deny.toml` skips the three duplicate versions and why.
 - [x] [seawall.md](../../designs/seawall.md) "5. `crates/gateway/` (M0 skeleton. M1 checks. M2 fixes)" (modify, rule 18): the `scope.rs` and `read.rs` lines say what they hold, and the `gateway_tests.rs` line says that M0 has "target not in scope" and the host-key and checksum cases.
-- [x] `.gitleaks.toml` (create) and `.gitleaksignore` (create), from the first `scripts/check.sh` run of the build step, which failed at gitleaks: the default rules without the untracked `target/` folder, whose `.rmeta` files copy the test keys in the docs of `ssh-key`, `russh`, `pkcs8` and `pem-rfc7468`. The ignore file holds the fingerprint of one false finding, the cipher name in line 18 of this checklist in commit bbcef8c, under the rule `generic-api-key`. The line now names the ciphers in other words. [AGENTS.md](../../../AGENTS.md) "Build and test" step 5 names both files (rule 18).
+- [x] `.gitleaks.toml` (create) and `.gitleaksignore` (create), from the first `scripts/check.sh` run of the build step, which failed at gitleaks: the default rules without the untracked `target/` folder, whose `.rmeta` files copy the test keys in the docs of `ssh-key`, `russh`, `pkcs8` and `pem-rfc7468`. The ignore file holds the fingerprint of one false finding, the cipher name in line 18 of this checklist in commit bbcef8c, under the rule `generic-api-key`. The line now names the ciphers in other words. [AGENTS.md](../../../AGENTS.md) "Build and test" step 5 names both files (rule 18). Note: the code-review fix replaced `.gitleaksignore` with an `[[allowlists]]` entry in `.gitleaks.toml` that matches the finding by rule, path and text (see "## Code-review fixes").
 - [x] Linux check before the diff review: run `cargo clippy -p gateway --all-targets --locked -- -D warnings` and `cargo test -p gateway --locked` in a `rust:1.100.1` Linux container (Docker), with the worktree mounted and `CARGO_TARGET_DIR` outside the worktree. Record the result and the date under "Checked on 2026-12-17" and replace the `[⚠️ UNVERIFIED]` tag below with the checked fact when both pass.
 - [x] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
@@ -98,10 +98,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes. Finding [1] of code-review.md is fixed (see "## Code-review fixes").
-*   Last reviewed head: 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2. The fixes commit follows it.
-*   Next: fix-diff review round 3 (AGENTS.md rule 16) of `git diff 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2`.
-*   Read: docs/tasks/test-2322/code-review.md, .gitleaks.toml, AGENTS.md "Build and test" step 5.
+*   Step done: triage of diff review round 3 (fix-diff). Final verdict: LGTM, two P3s (one deferred to followups.md, one fixed in the records).
+*   Last reviewed head: 9a18436917a1a9202d3eeb6336b6ec4dc37dca82. Only the records folder changed after it.
+*   Next: code-review tail step (add "Blocking issues: none" to code-review.md), then verify.
+*   Read: docs/tasks/test-2322/diff-review.md "## Round 3 (fix-diff)", docs/tasks/test-2322/code-review.md.
 
 ---
 

@@ -55,3 +55,30 @@ What I checked:
 *   [P3] `read.rs` `inspect` records a call timeout after the command started as `unreachable`. PROPOSE FIX, deferred to `followups.md`: map it to `helper_failed`.
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 9a18436917a1a9202d3eeb6336b6ec4dc37dca82
+
+[✅ LGTM]
+
+Fix-diff round of `git diff 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2` at head 9a18436917a1a9202d3eeb6336b6ec4dc37dca82. Code-review finding [1] is fixed: `.gitleaksignore` is gone, and `.gitleaks.toml` allowlists the cipher-name finding by rule, path and text instead of by commit.
+
+Checked:
+*   With gitleaks 8.30.1 at the head, `gitleaks git --log-opts=HEAD` and `gitleaks dir .` report no leaks.
+*   In a scratch clone, `git rebase --force-rebase` onto the review baseline gave every task commit a new sha, and `gitleaks git --log-opts=HEAD` still reported no leaks. That is the case the code review raised.
+*   With the new `[[allowlists]]` entry removed, `gitleaks git` finds the one `generic-api-key` finding, so the entry is what suppresses it.
+*   A made-up `api_key = "..."` line appended to the checklist, and the same line with `chacha20-poly1305` in front of it in another file, are both still found by `gitleaks dir` (2 leaks), so the entry does not hide other secrets in that file or the cipher name elsewhere.
+*   `scripts/tests/test_check_gitleaks.sh` prints `ok`. `scripts/check_docs.py` reports 0 problems.
+*   AGENTS.md "Build and test" step 5 no longer names `.gitleaksignore`, and no other script or document outside the records still refers to it.
+
+[P3] `.gitleaks.toml` lines 14-21: the cipher-name entry matches only the line of commit `bbcef8c`, which only the task branch holds. After a squash merge, `main` has no commit with that line, so the entry stays on `main` without anything to match. This is the round 2 `.gitleaksignore` follow-up again, in its new form. Fix: say in the entry's comment that it matters only before the merge, or drop it in a later cleanup.
+
+[P3] `docs/tasks/test-2322/followups.md` line 7 still describes `.gitleaksignore` line 3, which this fix removes, and the checklist item for `.gitleaks.toml` and `.gitleaksignore` (line 68) still says that the ignore file holds the fingerprint. Fix: point the follow-up at the new `.gitleaks.toml` entry, and add a note to the checklist item that the code-review fix replaced the ignore file.
+
+### Triage
+
+*   [P3] `.gitleaks.toml` lines 14-21: the cipher-name entry matches only commit `bbcef8c` of the task branch and is dead on `main` after a squash merge. PROPOSE FIX, deferred to `followups.md`, which now points the round 2 follow-up at this entry: the round passed, and a change outside the records folder would need a new round (rule 5).
+*   [P3] `followups.md` line 7 and the checklist item for `.gitleaks.toml` and `.gitleaksignore` still describe the removed ignore file. PROPOSE FIX, fixed in this round in the records folder: the follow-up now names the `.gitleaks.toml` entry, and the checklist item has a note that the code-review fix replaced the ignore file.
+
+Final verdict: LGTM
