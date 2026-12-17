@@ -70,10 +70,10 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 
 ## Blind-spot risks
 
-*   [✅ VERIFIED] GitHub-hosted runners start jobs for `seawallhq/seawall` while it is still private. Evidence: run 50058382769 started and passed (see the empirical-test change target). The M0-C record says that they did not start jobs for the old personal account. It is not known whether the organization has Actions minutes for a private repository. Scheduled test: the empirical-test change target. When the job stays queued or fails to start for billing, the builder escalates, because the acceptance criterion needs a passing run.
+*   [✅ VERIFIED] GitHub-hosted runners start jobs for `seawallhq/seawall` while it is still private. Evidence: run 50058382769 started and passed (see the empirical-test change target). The M0-C record says that they did not start jobs for the old personal account. The run also showed that the organization has Actions minutes for the private repository.
 *   [✅ VERIFIED] GitHub-hosted Linux runners expose `/dev/kvm` to the job, which the design states, with the udev rule that grants the job user access. Source: the GitHub changelog of 2024-04-02, "Hardware accelerated Android virtualization now available" (https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/): the 2-vCPU GitHub-hosted Linux runners can use hardware acceleration, after the udev rule `KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"`. The first range test task proves it with a run. This task adds no range test.
 *   [✅ VERIFIED] The `ubuntu-26.04` image runs the pinned installs unchanged, as run 50058382769 on image version 20261129.15.1 shows: `actions/setup-python` has a Linux build of Python 3.15.3 for Ubuntu 26.04 (`python-3.15.3-linux-26.04-x64.tar.gz` in the versions manifest of `actions/python-versions`, checked on 2026-12-17), `actions/setup-node` installs the generic Linux build of Node.js, the apt step's package names exist on Ubuntu 26.04, and the image's own older shellcheck, jq and Node.js come after the pinned ones on `PATH`, because the install steps add theirs through `GITHUB_PATH`. Scheduled test: the empirical-test change target, whose log shows each pinned version.
-*   [⏳ ACK] Private vulnerability reporting is turned on for the repository. It is a repository setting outside this tree. The owner turns it on with the switch to public, next to the merge queue, as "After the merge" says.
+*   [⏳ ACK] Private vulnerability reporting is turned on for the repository. It is a repository setting outside this tree. The owner turns it on with the switch to public, as "After the merge" says.
 
 ## Pre-review exclusions
 
@@ -154,10 +154,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (findings 1 to 5 and 7, see "Code-review fixes"). Finding 6 stays in `followups.md`.
-*   Head: the commit "fix: code-review fixes of TEST-2328". Last reviewed head: d1bf8906874fbf156ec199374dd737906038cef9.
-*   Next step: the fix-diff round (rule 16) on `git diff d1bf8906874fbf156ec199374dd737906038cef9`.
-*   Files to read: this checklist, `code-review.md`, `diff-review.md`, `followups.md`.
+*   Step done: triage of diff review "## Round 2 (fix-diff)", LGTM. Both P3 findings fixed in this checklist.
+*   Head: the commit "docs: triage of diff review round 2 (fix-diff) of TEST-2328". Last reviewed head: 89417865695c2cb159a9e8c22d2071048bcd25c4.
+*   Next step: the code-review tail (`Blocking issues: none` in `code-review.md`), then verify.
+*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
 
 ---
 

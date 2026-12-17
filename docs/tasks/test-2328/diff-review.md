@@ -24,3 +24,22 @@ Still open in the checklist, and needed before the merge but not a diff finding:
 *   The open items that the reviewer names (the full `scripts/check.sh` on a clean tree, and the `ci` run on `ubuntu-26.04` after the push) are later steps of this task and are not findings.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 89417865695c2cb159a9e8c22d2071048bcd25c4
+
+[✅ LGTM]
+
+Fix-diff round (rule 16) of `git diff d1bf8906874fbf156ec199374dd737906038cef9` at the reviewed head 89417865695c2cb159a9e8c22d2071048bcd25c4. The only change outside the records folder is the one-line wording fix in AGENTS.md "The integration check", which now reads "When it exists, the `integration` workflow runs them on a GitHub-hosted Linux runner". It no longer contradicts the sentence before it. Checked: `gh run view 50058382769` shows event `pull_request`, head 15710c1a0ae072719f7efea1c185f181302a3df3, conclusion `success`, as the empirical-test record says, and `.github/workflows/ci.yml` has not changed since that head. `gh run view 50056743178` shows head d04d0ef and conclusion `failure`, as the privacy record says. The reordered "After the merge" list now turns on the merge queue only after the `scripts/merge.sh` follow-up merges. The guard step for commit 845530f and the rescan before the switch name only the commit, the file and the branch, never a value. The record of the Known risks item names the `ubuntu-26.04` image and its version.
+
+[P3] docs/tasks/test-2328/egm_lite_checklist.md line 76: the `[⏳ ACK]` item says the owner turns on private vulnerability reporting "with the switch to public, next to the merge queue". The reordered "After the merge" list now turns on the merge queue later, after the `scripts/merge.sh` follow-up. Fix: drop "next to the merge queue".
+
+[P3] docs/tasks/test-2328/egm_lite_checklist.md, the first item of "Blind-spot risks": the item is now `[✅ VERIFIED]` but still says "It is not known whether the organization has Actions minutes for a private repository" and "When the job stays queued or fails to start for billing, the builder escalates". Fix: drop those two sentences or put them in the past tense, because run 50058382769 settled them.
+
+### Triage
+
+*   [P3] Checklist line 76, "next to the merge queue" in the `[⏳ ACK]` item: PROPOSE FIX, fixed in this round in the checklist (records folder): the words are dropped.
+*   [P3] Checklist, first item of "Blind-spot risks", the open billing question: PROPOSE FIX, fixed in this round in the checklist (records folder): the two sentences are replaced by one in the past tense that cites run 50058382769.
+
+Final verdict: LGTM
