@@ -24,3 +24,18 @@
 *   [6] [P2] PROPOSE FIX, trivial. `init` with a record that does not verify keeps what it wrote, prints `fingerprint: unknown` and exits 0. A test case added.
 
 Final verdict: findings 1 P1, 5 P2
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Decisions, `scope check`, `bad_response`: the gateway answers every `clean` target with `"reason":null` (crates/gateway/src/main.rs, the `results.push(json!({... "reason": reason ...}))` of `scope_check`, where `reason` is an `Option`), as the design's `"reason":<reason or null>` says. The checklist's rule "a string `reason` when there is one" can be read as "a `reason` key must hold a string", which would turn every clean answer of the real gateway into `bad_response`. Fix: say that `reason` is a string, null or missing, and that each target item may carry a `fingerprint` of 64 lower-case hex. Add a unit-test case of an `ok` true response whose clean target has `"reason":null` and its own `fingerprint`, the exact shape the gateway sends, and use that shape in the fake gateway of the `cli_tests.rs` "all targets `clean`" case.
+
+[P3] Decisions, `scope check` read timeout: the 660 seconds rest on a "design size" of 20 targets, but the scope file has no limit on the number of targets. With a larger scope, the CLI reports `gateway_unreachable` while the gateway goes on checking and writing record lines. Fix: either state the 20-target assumption next to the timeout in the design's section 7, or make the `detail` of a read timeout say that the gateway may still be checking and that `evidence verify` shows the record.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, trivial. Confirmed: the gateway's `scope_check` sends `"reason":null` for a clean target and a `fingerprint` on each item. The `bad_response` decision now accepts a `reason` that is a string, null or missing, and an item `fingerprint` of 64 lower-case hex. A unit case and the `cli_tests.rs` "all targets `clean`" case use that exact shape.
+*   [2] [P3] Deferred to followups.md: the 660-second read timeout rests on 20 targets, while the scope file has no limit.
+
+Final verdict: LGTM
