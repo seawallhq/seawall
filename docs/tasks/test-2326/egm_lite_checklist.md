@@ -74,8 +74,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build, part 1: the Dagger module (Dang SDK) and `dagger.toml` are committed.
-*   Head: the commit "feat: Dagger module for the checks of the TEST-2326 pilot".
+*   Step done: build, part 1: the Dagger module (Dang SDK), its file-list functions and `dagger.toml` are committed.
+*   Head: the commit "feat: file-list functions in the Dagger module of TEST-2326".
 *   Next step: build, part 2: the measurement runs and `docs/dagger-pilot.md`.
 *   Files to read: egm_lite_checklist.md, `.dagger/modules/seawall-checks/main.dang`, `dagger.toml`.
 

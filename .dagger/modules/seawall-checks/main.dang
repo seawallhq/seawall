@@ -69,10 +69,24 @@ type SeawallChecks {
   """
   docs: Void @check {
     gitBase
-      .withExec(["bash", "-c", "git ls-files --cached --others --exclude-standard '*.md' | sed 's/^/docs-file: /'"])
+      .withExec(["bash", "-c", docsList])
       .withExec(["python3", "scripts/check_docs.py"])
       .sync
     null
+  }
+
+  """
+  The Markdown files that the docs check reads, one per line, for the file-list test of the pilot.
+  """
+  docsFiles: String! {
+    gitBase.withExec(["bash", "-c", docsList]).stdout
+  }
+
+  """
+  The files that the shellcheck check reads, one per line, for the file-list test of the pilot.
+  """
+  shellcheckFiles: String! {
+    gitBase.withExec(["bash", "-c", shellcheckList]).stdout
   }
 
   """
@@ -150,6 +164,17 @@ type SeawallChecks {
 
   let sccacheStats: String! {
     "if command -v sccache >/dev/null; then sccache --show-stats; fi"
+  }
+
+  """
+  The same lists as scripts/check.sh and scripts/check_docs.py.
+  """
+  let docsList: String! {
+    "git ls-files --cached --others --exclude-standard '*.md' | while IFS= read -r f; do if [ -f \"$f\" ]; then echo \"docs-file: $f\"; fi; done"
+  }
+
+  let shellcheckList: String! {
+    "git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*' 'helper/seawall-helper' | while IFS= read -r f; do if [ -f \"$f\" ]; then echo \"shellcheck-file: $f\"; fi; done"
   }
 
   let shellcheckScript: String! {
