@@ -22,16 +22,16 @@ M0-D (TEST-2316) merged to `main` as bf7a6c7. The branch starts at 082b878, the 
 
 ## Change targets
 
-- [ ] Verify the owner's research note against the current Dagger docs for `v1.0.0-beta.32` before building on it, and record each finding with its source URL in the comparison:
-    *   [⚠️ UNVERIFIED] No Rust SDK for modules. Module languages are Go, TypeScript, Python or Dang.
-    *   [⚠️ UNVERIFIED] `dagger check` exists and runs the module's check functions, and a single check can be selected by name.
-    *   [⚠️ UNVERIFIED] Cache volumes keep the cargo registry, the `target` directory and an sccache directory between runs.
-    *   [⚠️ UNVERIFIED] "Rerun failed" is a paid Dagger Cloud feature.
-    *   [⚠️ UNVERIFIED] The engine runs as a privileged container.
-    *   [⚠️ UNVERIFIED] KVM inside Dagger is undocumented. This matters for the later range tests, which need hardware virtualization.
+- [x] Verify the owner's research note against the current Dagger docs for `v1.0.0-beta.32` before building on it, and record each finding with its source URL in the comparison:
+    *   Checked: no Rust SDK for modules. Module languages are Dang, Go, TypeScript, Python, Java, PHP, Elixir and Ruby. Rust has a client library only.
+    *   Checked: true. `dagger check --check=<name>` selects one check.
+    *   Checked: true. A volume can be empty on any run.
+    *   Checked: true for CI (`dagger cloud checks rerun`, Cloud Checks only). Locally, selecting a check by name is free.
+    *   Checked: true.
+    *   Checked: true, the docs do not mention KVM. This matters for the later range tests, which need hardware virtualization.
     A claim the docs contradict is written as the docs say, and the plan below follows the docs.
-- [ ] Install the tools on the build machine, outside the repository: the `dagger` CLI `v1.0.0-beta.32` from `dl.dagger.io` (checksum checked against the release's `checksums.txt`), and sccache `v0.21.0` from its GitHub release. Docker 29.10.2 runs the engine. Record the versions, the machine (model, CPU, memory) and the Docker resources in the comparison.
-- [ ] Dagger module (create), at the location that `dagger init` of `v1.0.0-beta.32` gives (`dagger.json` at the repository root and the module source under `.dagger/`, unless the docs say otherwise). SDK: Dang when the `v1.0.0-beta.32` docs document it for modules, because it adds no package manifest or lockfile. Otherwise Go. The module has one function per check, each also exposed as a Dagger check, and runs the same commands as `scripts/check.sh`:
+- [x] Install the tools on the build machine, outside the repository: the `dagger` CLI `v1.0.0-beta.32` from `dl.dagger.io` (checksum checked against the release's `checksums.txt`), and sccache `v0.21.0` from its GitHub release. Docker 29.10.2 runs the engine. Record the versions, the machine (model, CPU, memory) and the Docker resources in the comparison.
+- [x] Dagger module (create), at the location that `dagger init` of `v1.0.0-beta.32` gives (`dagger.json` at the repository root and the module source under `.dagger/`, unless the docs say otherwise). SDK: Dang when the `v1.0.0-beta.32` docs document it for modules, because it adds no package manifest or lockfile. Otherwise Go. The module has one function per check, each also exposed as a Dagger check, and runs the same commands as `scripts/check.sh`:
     *   `fmt`, `clippy`, `test`, `deny`: in the official `rust` image at the toolchain of `rust-toolchain.toml` (1.100.1), pinned by digest (rule 20), with `cargo-deny` at its newest release. The image installs its toolchain with the minimal profile, so the module adds `rustfmt` and `clippy` in a cached `withExec` step before the check commands, and the method says so, so that no check downloads them.
     *   `shellcheck`: the same file list as `scripts/check.sh` (`*.sh`, `.githooks/*`, `helper/seawall-helper`), shellcheck at its newest release.
     *   `docs`: `python3 scripts/check_docs.py` in the official `python` slim image at its newest stable release, pinned by digest (rule 20), with `git` added from its package manager in a cached step. The script lists files with `git ls-files`. In a task worktree `.git` is a file that points outside the worktree, so the measurement runs use a fresh non-worktree clone (see "Measurement runs"), and the module takes that clone's directory with its `.git` directory.
@@ -41,9 +41,9 @@ M0-D (TEST-2316) merged to `main` as bf7a6c7. The branch starts at 082b878, the 
     *   Direct pins (rule 20), each at its newest stable release on the day, images by digest: the rust image, the `python` slim image, cargo-deny, shellcheck, sccache `v0.21.0` in the container, `engineVersion` in `dagger.json`, and, if the SDK falls back to Go, the Go version and the Dagger Go SDK in `go.mod` and `go.sum`. The Dagger `v1.0.0-beta.32` pin is the owner exception above.
     *   gitleaks, the runner stub test and the shell tests are out of the module (task scope). The comparison times them apart, so the subset is compared like for like.
     *   Generated SDK files are ignored in `.gitignore` when `dagger init` does not commit them, so that `scripts/check_docs.py`, gitleaks and shellcheck see no generated files.
-- [ ] Measurement runs. Each of the four setups for a cold run, a warm run and a run after a one-crate edit. All runs, local and Dagger, start from a fresh non-worktree clone of `task/test-2326` (`git clone` into a temporary folder), where `.git` is a directory. The comparison's method says so. The runs are made logged out of Dagger Cloud with `DO_NOT_TRACK=1`.
+- [x] Measurement runs. Each of the four setups for a cold run, a warm run and a run after a one-crate edit. All runs, local and Dagger, start from a fresh non-worktree clone of `task/test-2326` (`git clone` into a temporary folder), where `.git` is a directory. The comparison's method says so. The runs are made logged out of Dagger Cloud with `DO_NOT_TRACK=1`.
     1.  `scripts/check.sh` as it is, and the same Rust, shellcheck and docs steps alone.
-    2.  The same steps with sccache: `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`, local disk cache in a temporary `SCCACHE_DIR`, `sccache --show-stats` after each run for the hit rate. [⚠️ UNVERIFIED] sccache does not cache the clippy-driver output of workspace members. The run settles it from the `sccache --show-stats` output of the clippy step (cache hits or non-cacheable calls), checked against the sccache docs, and the comparison writes what the run shows. The method states that the sccache rows build without incremental compilation, and setup 1 also times its edit run with `CARGO_INCREMENTAL=0`, as one extra row, so that the edit times separate sccache from the loss of incremental compilation.
+    2.  The same steps with sccache: `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`, local disk cache in a temporary `SCCACHE_DIR`, `sccache --show-stats` after each run for the hit rate. Checked: sccache does not cache the clippy-driver output of workspace members reliably. It cached it in the local run and not in the Dagger run. The run settles it from the `sccache --show-stats` output of the clippy step (cache hits or non-cacheable calls), checked against the sccache docs, and the comparison writes what the run shows. The method states that the sccache rows build without incremental compilation, and setup 1 also times its edit run with `CARGO_INCREMENTAL=0`, as one extra row, so that the edit times separate sccache from the loss of incremental compilation.
     3.  Through Dagger with no Rust cache, then with Dagger cache volumes.
     4.  Through Dagger with sccache on a cache volume.
     *   Cold: `cargo clean`, an empty sccache directory, and for the local setups a fresh, empty `CARGO_HOME` in a temporary folder (rustup's toolchains stay in `RUSTUP_HOME`), so the cargo registry, the git index and the cargo-deny advisory database download as in Dagger. The fetch (`cargo fetch --locked`, then `cargo deny fetch`) is timed and reported apart. For Dagger, a stopped and removed engine container with its state volume, so the image pull and engine start are in the time and reported apart.
@@ -52,10 +52,16 @@ M0-D (TEST-2316) merged to `main` as bf7a6c7. The branch starts at 082b878, the 
     *   Each warm and edit run three times, median reported. Each cold run twice, both reported. Wall time with `/usr/bin/time -p`. The `target` directory and the caches live in temporary folders or Dagger volumes, never in a committed path.
     *   Rerun one failed check: break one check on purpose in a throwaway commit on a detached HEAD in the temporary clone, never on `task/test-2326` and never pushed (a `clippy` warning), run all checks, then rerun only `clippy` locally and through Dagger, and record what each needs (a selected check name, Dagger Cloud or not) and its time. The clone is removed after the runs. The "rerun failed" answer for Dagger Cloud comes from its docs, not from a signed-in run.
     *   File lists: the files that the module's `docs` and `shellcheck` checks print are compared by `diff` with the lists of a local run in the clone, and the diff is empty.
-- [ ] `docs/dagger-pilot.md` (create): the comparison. It holds the tool versions and the machine, the method above, one table of times (setup × cold, warm, edit), the sccache hit rates, the rerun-one-check answer with what it needs, the verified research-note findings with sources, and the recommendation (adopt, adopt in part, or stop) with the reason and the combination to adopt. It names the smallest next task. A section "sccache in CI on the homelab store" describes, without changing the homelab repository: the `SCCACHE_*` variables and `RUSTC_WRAPPER` that harnok's runner sets pass to jobs (from the sccache S3 docs: bucket, endpoint, region, path style, key prefix, the credentials from the sealed CI login), the network policy that lets the runner pods reach RustFS on the first node, and the runner set change. These statements are tagged as not checked against the homelab repository, and the document holds no secret value or key name from the sealed file. It states that nothing in the merge gate depends on Dagger or sccache.
-- [ ] `README.md`: add the comparison to the list of documents next to the design and roadmap links (rule 18).
-- [ ] Gate unchanged: `git diff 082b878 -- scripts/check.sh scripts/merge.sh scripts/rebase-clean.sh .githooks scripts/lib .github` is empty, and `AGENTS.md` "Build and test" stays as it is.
-- [ ] Checks: `scripts/check_docs.py`, shellcheck on any shell file the task adds, `dagger functions` loads the module, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] `docs/dagger-pilot.md` (create): the comparison. It holds the tool versions and the machine, the method above, one table of times (setup × cold, warm, edit), the sccache hit rates, the rerun-one-check answer with what it needs, the verified research-note findings with sources, and the recommendation (adopt, adopt in part, or stop) with the reason and the combination to adopt. It names the smallest next task. A section "sccache in CI on the homelab store" describes, without changing the homelab repository: the `SCCACHE_*` variables and `RUSTC_WRAPPER` that harnok's runner sets pass to jobs (from the sccache S3 docs: bucket, endpoint, region, path style, key prefix, the credentials from the sealed CI login), the network policy that lets the runner pods reach RustFS on the first node, and the runner set change. These statements are tagged as not checked against the homelab repository, and the document holds no secret value or key name from the sealed file. It states that nothing in the merge gate depends on Dagger or sccache.
+- [x] `README.md`: add the comparison to the list of documents next to the design and roadmap links (rule 18).
+- [x] Gate unchanged: `git diff 082b878 -- scripts/check.sh scripts/merge.sh scripts/rebase-clean.sh .githooks scripts/lib .github` is empty, and `AGENTS.md` "Build and test" stays as it is.
+- [x] Checks: `scripts/check_docs.py`, shellcheck on any shell file the task adds, `dagger functions` loads the module, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+
+## Build notes
+
+*   Dagger `v1.0.0-beta.32` keeps the workspace in `dagger.toml`, so the module is at `.dagger/modules/seawall-checks/` with `dagger-module.toml`, and `dagger.lock` pins the Dang SDK. `dagger functions` is `dagger api functions` in 1.0, and it lists the module's functions.
+*   The Rust cache mode is selected with `dagger check --env=volumes` or `--env=sccache`, because an `env://` setting failed for an enum argument.
+*   The module adds the functions `docs-files` and `shellcheck-files` for the file-list test, because a warm `dagger check` returns cached results and prints no file list.
 
 ## Deferred empirical tests
 
@@ -74,10 +80,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build, part 1: the Dagger module (Dang SDK), its file-list functions and `dagger.toml` are committed. clippy and test print the sccache statistics in their own exec.
-*   Head: the commit "fix: read the sccache statistics in the same exec in the TEST-2326 module".
-*   Next step: build, part 2: the measurement runs and `docs/dagger-pilot.md`.
-*   Files to read: egm_lite_checklist.md, `.dagger/modules/seawall-checks/main.dang`, `dagger.toml`.
+*   Step done: build (egm-lite section 3). Every change target is done: the module, the measurement runs, `docs/dagger-pilot.md` and the README link.
+*   Head: the commit "docs: Dagger and sccache pilot comparison of TEST-2326".
+*   Next step: diff review round 1 of the diff against the merge base with `origin/main`.
+*   Files to read: egm_lite_checklist.md, `docs/dagger-pilot.md`, `.dagger/modules/seawall-checks/main.dang`, `dagger.toml`.
 
 ---
 
