@@ -98,12 +98,16 @@ Create the program `seawall` in the crate `crates/cli` with the M0 commands of t
 
 Spec review: required
 
+## Contested findings
+
+*   Diff review round 1, [P3] `exchange` in `crates/cli/src/main.rs`: the proposed `line.len() as u64 >= MAX_RESPONSE` is wrong. `line.pop()` runs before the length test whatever the last byte is, so a full read of `MAX_RESPONSE` bytes with no line feed leaves `MAX_RESPONSE - 1` bytes, and only `+ 1 >= MAX_RESPONSE` catches it. A read of `MAX_RESPONSE - 1` bytes and a close already gives the closed-connection error. No change.
+
 ## Handoff
 
-*   Step done: build. Every change target is implemented. The targeted checks and the Linux container check passed.
-*   Head: the commit "feat: seawall command line with init, scope check and the evidence commands (TEST-2323)" on task/test-2323.
-*   Next: diff review round 1 of the task diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2323/egm_lite_checklist.md, crates/cli/src/main.rs, crates/cli/tests/cli_tests.rs.
+*   Step done: triage of diff review round 1. The P1 rollback fix and its test are in. The P3 is contested.
+*   Head: the commit "fix: record each init folder before its owner and mode steps (TEST-2323)" on task/test-2323.
+*   Next: diff review round 2 of the task diff against the merge base with origin/main.
+*   Read: docs/tasks/test-2323/diff-review.md, crates/cli/src/main.rs (`create_dir`), crates/cli/tests/cli_tests.rs.
 
 ---
 

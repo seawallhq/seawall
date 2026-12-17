@@ -325,7 +325,11 @@ fn evidence_export(record: &Path, dir: &Path) -> Outcome {
             None,
         );
     }
-    if let Err(e) = create_dir(dir, Mode::from_bits_truncate(0o700), None) {
+    let mut made = Vec::new();
+    if let Err(e) = create_dir(&mut made, dir, Mode::from_bits_truncate(0o700), None) {
+        if !made.is_empty() {
+            let _ = fs::remove_dir(dir);
+        }
         return Outcome::failure(
             "io_error",
             format!("cannot create {}: {e}", dir.display()),
@@ -697,8 +701,7 @@ fn write_install(
         (exec, "exec", "write", "seawall-write"),
     ] {
         let folder = keys.join(folder);
-        create_dir(&folder, key_dir_mode, Some(owner)).map_err(at(&folder))?;
-        created.push(Created::Dir(folder.clone()));
+        create_dir(created, &folder, key_dir_mode, Some(owner)).map_err(at(&folder))?;
         let mut key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
             .map_err(|e| format!("cannot make the {name} key: {e}"))?;
         key.set_comment(comment);
@@ -780,17 +783,23 @@ fn create_dirs(created: &mut Vec<Created>, dir: &Path, mode: Mode) -> io::Result
         missing.push(ancestor);
     }
     for folder in missing.into_iter().rev() {
-        create_dir(folder, mode, None)?;
-        created.push(Created::Dir(folder.to_path_buf()));
+        create_dir(created, folder, mode, None)?;
         sync_dir(parent_of(folder))?;
     }
     Ok(())
 }
 
-/// Creates one folder, sets its mode with `fchmod` so the umask cannot change it, and its owner
-/// when one is given.
-fn create_dir(dir: &Path, mode: Mode, owner: Option<Owner>) -> io::Result<()> {
+/// Creates one folder, records it, sets its mode with `fchmod` so the umask cannot change it, and
+/// its owner when one is given. The folder is recorded straight after it is made, so a failed
+/// later step leaves it for the rollback.
+fn create_dir(
+    created: &mut Vec<Created>,
+    dir: &Path,
+    mode: Mode,
+    owner: Option<Owner>,
+) -> io::Result<()> {
     DirBuilder::new().mode(0o700).create(dir)?;
+    created.push(Created::Dir(dir.to_path_buf()));
     let f = File::open(dir)?;
     if let Some(owner) = owner {
         fchown(&f, Some(owner.uid), Some(owner.gid))?;

@@ -325,6 +325,27 @@ fn init_rolls_back_when_a_step_fails() {
 }
 
 #[test]
+fn init_rolls_back_a_key_folder_whose_owner_step_fails() {
+    if id_of("-u") == "0" {
+        // Root can give a folder to any user, so the owner step cannot fail this way.
+        return;
+    }
+    let t = Init::new();
+    let mut args = t.args(&[]);
+    let at = args.iter().position(|a| a == "--gateway-user").unwrap();
+    args[at + 1] = "root".into();
+    let out = Command::new(BIN).args(&args).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("io_error"), "{}", stderr(&out));
+    assert!(!t.dir.path("keys/gw").exists());
+    for path in t.files() {
+        assert!(!path.exists(), "{}", path.display());
+    }
+    let out = t.run(&[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
 fn init_with_a_broken_record_still_installs() {
     let t = Init::new();
     let record = t.dir.path("record");
