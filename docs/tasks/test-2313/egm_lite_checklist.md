@@ -28,7 +28,7 @@ Create the Rust workspace that later tasks add crates to. `scripts/check.sh` run
 - [x] `deny.toml` (create): `[licenses]` allows `Apache-2.0` and `MIT` only, with `unused-allowed-license = "allow"` so that an allowed license with no crate yet is not reported. `[bans]` denies multiple versions. `[sources]` denies unknown registries and unknown git sources. `[advisories]` keeps the defaults. Later tasks that add crates add the licenses they need.
 - [x] `LICENSE` (create): the Apache License 2.0 text, unchanged from apache.org.
 - [x] [AGENTS.md](../../../AGENTS.md) "Before you begin" (modify): name the pinned toolchain, Rust 1.100.1, which rustup installs from `rust-toolchain.toml`. Add one sentence: a toolchain update changes both `rust-toolchain.toml` and `rust-version` in `Cargo.toml`. The text "once that file exists" goes.
-- [ ] Run `scripts/check.sh` on a clean tree. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run `scripts/check.sh` on a clean tree. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -48,10 +48,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec, all change targets implemented and their targeted checks pass.
-*   Head: the commit "feat: Cargo workspace, toolchain pin and license checks".
-*   Next step: the full `scripts/check.sh` run, then diff review round 1.
-*   Files to read: this checklist, the diff against the merge base with `origin/main`.
+*   Step done: exec. All change targets are done. `scripts/check.sh` gave `check.sh: PASS 62ff8915aae12941cad3851c7f005939a0d471da`.
+*   Head: the commit "docs: exec handoff of TEST-2313", one records commit after 62ff891.
+*   Next step: diff review round 1, input `diff-round-1.diff` against the merge base with `origin/main`.
+*   Files to read: this checklist, the diff.
 
 ---
 
