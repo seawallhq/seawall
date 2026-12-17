@@ -137,10 +137,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, four P2/P3 findings to followups.md).
-*   Reviewed head: 1c7249dade2bede655b0c7f5c490dd813b7f351e. Head: the commit "docs: triage diff review round 1 of TEST-2319".
-*   Next step: code review.
-*   Files to read: diff-review.md, followups.md.
+*   Step done: code-review tail. code-review.md ends with "Blocking issues: none" (no fixes were needed).
+*   Reviewed head: 1c7249dade2bede655b0c7f5c490dd813b7f351e. Head: the commit "docs: code-review tail of TEST-2319".
+*   Next step: verify.
+*   Files to read: code-review.md, diff-review.md, spec-review.md.
 
 ---
 
