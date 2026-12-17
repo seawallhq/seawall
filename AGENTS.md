@@ -48,7 +48,7 @@ The last line of the output is the result: `check.sh: PASS <sha>` or `check.sh: 
 
 Each milestone of the design adds its checks to `scripts/check.sh` in the same task that adds the code they check.
 
-The workflow `.github/workflows/ci.yml` (workflow `ci`, job `check`) runs `scripts/check.sh` on every pull request from a branch of this repository. A pull request from a fork does not start the job, so fork code never runs on the homelab runner. The job runs on the owner's homelab runner scale set `seawall`, because GitHub-hosted runners do not start jobs for this account. The runner image has none of the tools, so the job first installs the Rust toolchain of `rust-toolchain.toml`, cargo-deny, gitleaks, shellcheck, Node.js, jq and python3, each at a pinned version (rule 20). It then only calls `scripts/check.sh`, so every check also runs on a laptop. The job fails when the result is not a clean PASS: a result with `-dirty` or `tool-skips=` fails it too. It is not the `integration` gate and not a gate file, so `scripts/merge.sh` does not wait for it.
+The workflow `.github/workflows/ci.yml` (workflow `ci`, job `check`) runs `scripts/check.sh` on every pull request and in the merge queue. It runs on the GitHub-hosted runner `ubuntu-26.04`. A pull request from a fork runs the job too. This repository never uses self-hosted runners, because there fork code runs on the owner's network. The job first installs the Rust toolchain of `rust-toolchain.toml`, cargo-deny, gitleaks, shellcheck, Node.js, jq and python3, each at a pinned version (rule 20), so that CI uses the same versions as a laptop, whatever the image ships. It then only calls `scripts/check.sh`, so every check also runs on a laptop. The job fails when the result is not a clean PASS: a result with `-dirty` or `tool-skips=` fails it too. It is not the `integration` gate and not a gate file, so `scripts/merge.sh` does not wait for it.
 
 When to run the checks in a task:
 
@@ -58,7 +58,7 @@ When to run the checks in a task:
 
 ### The integration check
 
-This repository has no `integration` workflow yet. The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. The task that adds the first range test also adds `.github/workflows/integration.yml` and `scripts/check-integration.sh`, and describes them here.
+This repository has no `integration` workflow yet. The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. The `integration` workflow runs them on a GitHub-hosted Linux runner too, as "Test range" in the design says. The task that adds the first range test also adds `.github/workflows/integration.yml` and `scripts/check-integration.sh`, and describes them here.
 
 *   Until `main` has `.github/workflows/integration.yml`, `scripts/merge.sh` requires no `integration` run, and the steps of the `/task` skill that wait for one do not apply.
 *   From then on, `scripts/merge.sh` requires a passing `integration` run on the head commit, as rule 8 says.

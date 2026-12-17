@@ -1,10 +1,11 @@
-# ci: runs scripts/check.sh (build, unit tests and lint) on every pull request.
+# ci: runs scripts/check.sh (build, unit tests and lint) on every pull request and in the merge queue.
 #
-# The job runs on the owner's homelab runner scale set `seawall` (Actions Runner Controller, Docker in a
-# dind sidecar), which the owner registers for this repository outside it. GitHub-hosted runners do not
-# start jobs for this account. The runner image has none of the tools that scripts/check.sh needs, so the
-# job installs each one at a pinned version first, and then only calls the script. Every check therefore
-# also runs on a laptop.
+# The job runs on a GitHub-hosted runner. In a public repository, a pull request from a fork runs this
+# job too, and on a self-hosted runner its code would run on the owner's network. This repository
+# therefore never uses self-hosted runners. On a GitHub-hosted runner, fork code runs in a GitHub virtual
+# machine with a read-only token and no secrets. The job installs each tool that scripts/check.sh needs
+# at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships, and
+# then only calls the script. Every check therefore also runs on a laptop.
 #
 # This workflow is not the `integration` gate and not a gate file (AGENTS.md rule 8): scripts/merge.sh
 # does not wait for it.
@@ -12,12 +13,13 @@ name: ci
 
 on:
   pull_request:
+  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -26,10 +28,7 @@ defaults:
 
 jobs:
   check:
-    # Code from a fork never runs on the homelab runner, even when the repository settings allow fork
-    # workflows: only a pull request from a branch of this repository starts the job.
-    if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: seawall
+    runs-on: ubuntu-26.04
     # A cold Rust build with no cache, plus the tool installs.
     timeout-minutes: 45
     env:
@@ -54,7 +53,8 @@ jobs:
           persist-credentials: false
 
       # cc and libc6-dev link the Rust build. The Node build of actions/setup-node needs libatomic1.
-      # These are packages of the image's distribution, not version pins.
+      # These are packages of the image's distribution, not version pins. When the image has them, the
+      # step installs nothing.
       - name: Install system packages
         run: |
           packages=()
