@@ -138,10 +138,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (rebase), LGTM. Its P3 got a note under "Test plan results".
-*   Last reviewed head: 15c31b471c3a406fd79bcb821c9ee3ee8c0b2179. Only records changed after it.
-*   Next step: verify.
-*   Files to read: docs/tasks/test-2320/diff-review.md, docs/tasks/test-2320/code-review.md, docs/tasks/test-2320/spec-review.md.
+*   Step done: triage of diff review round 4 (rebase): 1 P1 (range node user and address in range/README.md and this checklist), 1 P3. No code changed.
+*   Last reviewed head: b45dc8ec6476edf0d83157230ae21590ccf9f258.
+*   Next step: escalation to the coordinator and the owner: the P1 fix and the decision on the branch history.
+*   Files to read: docs/tasks/test-2320/diff-review.md (Round 4), docs/tasks/test-2320/followups.md.
 
 ---
 

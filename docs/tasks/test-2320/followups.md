@@ -16,3 +16,7 @@ From the code review (reviewed head `085a3cc9b3cd89d11da94719cb9a12f376962add`):
 From diff review round 2 (fix-diff, reviewed head `e44fb2d42398a6397d04852b8b71b4bff406434b`):
 
 6.  [P3] `range/README.md` lines 42 and 53: the refusals of `up.sh` and the `SEAWALL_RANGE_MACHINES` row do not say that a changed machines file must keep the names and ports of `range/scope.toml` (since fix 4, `up.sh` dies on any other copy). The refusals also leave out a zero `SEAWALL_RANGE_LIFETIME` and an `ssh_port` above 65535. Add the scope match to the row and the refusals.
+
+From diff review round 4 (rebase, reviewed head `b45dc8ec6476edf0d83157230ae21590ccf9f258`):
+
+7.  [P3] `range/README.md` lines 71 and 77: the two shell examples hold runs of three spaces, leftovers of removed line continuations. Write each example on one line with single spaces, or use `\` continuations.
