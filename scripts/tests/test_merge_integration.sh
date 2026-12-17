@@ -88,6 +88,10 @@ case "$1 $2" in
         ;;
     esac
     ;;
+  "api graphql")
+    # main has no merge queue (scripts/tests/test_merge_queue.sh covers the queue).
+    echo '{"data":{"repository":{"mergeQueue":null}}}'
+    ;;
   *)
     echo "stand-in gh: unexpected call: $*" >&2
     exit 1

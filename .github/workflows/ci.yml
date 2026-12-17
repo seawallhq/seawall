@@ -8,7 +8,9 @@
 # then only calls the script. Every check therefore also runs on a laptop.
 #
 # This workflow is not the `integration` gate and not a gate file (AGENTS.md rule 8): scripts/merge.sh
-# does not wait for it.
+# does not wait for it before a merge. On the path of GitHub's merge queue, scripts/merge.sh reads the
+# merge_group run of this job (named "check", in this file) on the merge commit after the merge, so
+# renaming the file or the job breaks that check.
 name: ci
 
 on:

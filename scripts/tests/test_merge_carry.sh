@@ -70,6 +70,10 @@ case "$1 $2" in
          conclusion: (if .[2] == "null" then null else .[2] end), run_started_at: .[3]}' |
       jq -s '{total_count: length, workflow_runs: .}'
     ;;
+  "api graphql")
+    # main has no merge queue (scripts/tests/test_merge_queue.sh covers the queue).
+    echo '{"data":{"repository":{"mergeQueue":null}}}'
+    ;;
   *)
     echo "stand-in gh: unexpected call: $*" >&2
     exit 1
