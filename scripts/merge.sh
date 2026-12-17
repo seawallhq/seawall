@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Merges a pull request only when its records and check results are in order.
-# Usage: scripts/merge.sh [--dry-run] <pr-number>
+# Usage: scripts/merge.sh [--dry-run | --check-only] <pr-number>
 # This is the only allowed way to merge (AGENTS.md rule 8). Every refusal prints its reason.
-# --dry-run runs every check and prints the merge command instead of running it.
+# With no option, it runs every check and then merges. When main has GitHub's merge queue, it adds the pull
+# request to the queue, waits until the queue merges or drops it, and only then checks the merged tree.
+# Without the queue, it merges directly with a squash.
+# --dry-run runs every check, finds out whether main has GitHub's merge queue, and prints the merge command
+# instead of running it.
+# --check-only runs the record checks only: every rule but the integration rule, which GitHub's merge queue
+# requires by name. It prints "merge.sh: records hold for PR #<n>" and exits 0, or prints its refusals and
+# exits 1. It never merges. The records workflow (.github/workflows/records.yml) runs this mode.
 set -uo pipefail
 
 orig_args=("$@")
@@ -10,13 +17,19 @@ tmp_base="${TMPDIR:-/tmp}"
 tmp_base="${tmp_base%/}"
 self="$(cd "$(dirname -- "$0")" && pwd)/$(basename -- "$0")"
 
-dry_run=0
-if [ "${1:-}" = "--dry-run" ]; then
-  dry_run=1
-  shift
-fi
+mode=merge
+case "${1:-}" in
+  --dry-run)
+    mode=dry-run
+    shift
+    ;;
+  --check-only)
+    mode=check-only
+    shift
+    ;;
+esac
 if [ $# -ne 1 ] || ! [[ "$1" =~ ^[0-9]+$ ]]; then
-  echo "usage: scripts/merge.sh [--dry-run] <pr-number>" >&2
+  echo "usage: scripts/merge.sh [--dry-run | --check-only] <pr-number>" >&2
   exit 2
 fi
 pr="$1"
@@ -495,8 +508,9 @@ carry() {
 }
 
 # From M3, the integration workflow must pass on the head commit, or on the old head of a chain of clean
-# rebases that ends at the head (the carry above).
-if git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then
+# rebases that ends at the head (the carry above). --check-only skips this rule: GitHub's merge queue requires
+# the integration check by name.
+if [ "$mode" != "check-only" ] && git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then
   integration="$(integration_state)"
   [ -n "$integration" ] || integration="unreadable"
   if [ "$integration" = "SUCCESS" ]; then
@@ -520,24 +534,146 @@ if [ "${#refusals[@]}" -gt 0 ]; then
   exit 1
 fi
 
-merge_cmd=(gh pr merge "$pr" --squash --match-head-commit "$head" --delete-branch=false)
-if [ "$dry_run" = "1" ]; then
-  echo "merge.sh: dry run, all checks passed. Merge command: ${merge_cmd[*]}"
+if [ "$mode" = "check-only" ]; then
+  echo "merge.sh: records hold for PR #$pr"
   exit 0
+fi
+
+# GitHub's merge queue: Repository.mergeQueue(branch:) is null when main has no merge queue. A failed query
+# refuses, so merge.sh never guesses the path.
+[ -n "$pr_host" ] && [ -n "$pr_repo" ] ||
+  refuse_now "cannot tell whether main has a merge queue: no repository in the pull request URL"
+gh_err="$(mktemp "$tmp_base/merge-sh-gh.XXXXXX")" || refuse_now "mktemp failed"
+# shellcheck disable=SC2016 # GraphQL variables, not shell variables.
+queue_query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: "main") { url } } }'
+if ! queue_json="$(gh api graphql --hostname "$pr_host" -f owner="${pr_repo%%/*}" -f name="${pr_repo#*/}" \
+  -f query="$queue_query" 2>"$gh_err" </dev/null)"; then
+  msg="$(gh_error "$gh_err")"
+  rm -f "$gh_err"
+  refuse_now "cannot tell whether main has a merge queue: $msg"
+fi
+rm -f "$gh_err"
+if ! queue="$(jq -er '.data.repository | if has("mergeQueue") then (if .mergeQueue == null then "none" else "queue" end) else error("no mergeQueue field") end' <<<"$queue_json" 2>/dev/null)"; then
+  refuse_now "cannot tell whether main has a merge queue: unexpected answer $(tr '\n' ' ' <<<"$queue_json")"
+fi
+
+if [ "$queue" = "queue" ]; then
+  # With a queue, gh pr merge takes no merge method (the queue sets it, and gh warns about a method flag). It
+  # adds the pull request to the queue, or turns on auto-merge when required checks are still pending. gh
+  # refuses --delete-branch with a queue, and --delete-branch=false keeps the branch.
+  merge_cmd=(gh pr merge "$pr" --match-head-commit "$head" --delete-branch=false)
+  path_note="(merge queue)"
+else
+  merge_cmd=(gh pr merge "$pr" --squash --match-head-commit "$head" --delete-branch=false)
+  path_note="(no merge queue)"
+fi
+if [ "$mode" = "dry-run" ]; then
+  echo "merge.sh: dry run, all checks passed. Merge command: ${merge_cmd[*]} $path_note"
+  exit 0
+fi
+
+poll="${MERGE_SH_QUEUE_POLL:-30}"
+wait_limit="${MERGE_SH_QUEUE_WAIT:-3600}"
+if [ "$queue" = "queue" ] && ! { [[ "$poll" =~ ^[0-9]+$ ]] && [[ "$wait_limit" =~ ^[0-9]+$ ]]; }; then
+  refuse_now "MERGE_SH_QUEUE_POLL and MERGE_SH_QUEUE_WAIT must be whole numbers of seconds"
 fi
 
 "${merge_cmd[@]}" || { echo "ERROR: gh pr merge failed"; exit 1; }
 
-merged="$(gh pr view "$pr" --json state,mergeCommit --jq '.state + " " + (.mergeCommit.oid // "")')" || { echo "ERROR: merge not confirmed"; exit 1; }
-merged_state="${merged%% *}"
-merge_commit="${merged#* }"
-if [ "$merged_state" != "MERGED" ] || [ -z "$merge_commit" ]; then
-  echo "ERROR: merge not confirmed (state $merged_state)"
-  exit 1
+if [ "$queue" = "queue" ]; then
+  echo "merge.sh: PR #$pr added to the merge queue, waiting for the queue to merge it"
+  # shellcheck disable=SC2016 # GraphQL variables, not shell variables.
+  pr_query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state isInMergeQueue autoMergeRequest { enabledAt } mergeCommit { oid } } } }'
+  start=$SECONDS
+  failed_polls=0
+  out_polls=0
+  merge_commit=""
+  while :; do
+    # One line: the state, whether it is in the queue (true or false), auto-merge (auto or none), and the
+    # merge commit or "-".
+    if poll_line="$(gh api graphql --hostname "$pr_host" -f owner="${pr_repo%%/*}" -f name="${pr_repo#*/}" \
+      -F number="$pr" -f query="$pr_query" 2>/dev/null </dev/null |
+      jq -er '.data.repository.pullRequest
+        | "\(.state) \(.isInMergeQueue) \(if .autoMergeRequest then "auto" else "none" end) \(.mergeCommit.oid // "-")"' \
+        2>/dev/null)"; then
+      failed_polls=0
+      read -r p_state p_queued p_auto p_commit <<<"$poll_line"
+      case "$p_state" in
+        MERGED)
+          if [ "$p_commit" != "-" ]; then
+            merge_commit="$p_commit"
+            break
+          fi
+          ;;
+        CLOSED)
+          echo "ERROR: PR #$pr left the merge queue without a merge (state CLOSED)"
+          exit 1
+          ;;
+        OPEN)
+          # GitHub can clear the auto-merge request before isInMergeQueue turns true, so one poll alone is
+          # never a drop.
+          if [ "$p_queued" = "false" ] && [ "$p_auto" = "none" ]; then
+            out_polls=$((out_polls + 1))
+            if [ "$out_polls" -ge 2 ]; then
+              echo "ERROR: PR #$pr left the merge queue without a merge"
+              exit 1
+            fi
+          else
+            out_polls=0
+          fi
+          ;;
+      esac
+    else
+      failed_polls=$((failed_polls + 1))
+      if [ "$failed_polls" -ge 3 ]; then
+        echo "ERROR: merge not confirmed (three failed polls of PR #$pr in a row)"
+        exit 1
+      fi
+    fi
+    if [ $((SECONDS - start)) -ge "$wait_limit" ]; then
+      echo "ERROR: merge queue wait timed out for PR #$pr after $wait_limit seconds"
+      exit 1
+    fi
+    sleep "$poll"
+  done
+else
+  merged="$(gh pr view "$pr" --json state,mergeCommit --jq '.state + " " + (.mergeCommit.oid // "")')" || { echo "ERROR: merge not confirmed"; exit 1; }
+  merged_state="${merged%% *}"
+  merge_commit="${merged#* }"
+  if [ "$merged_state" != "MERGED" ] || [ -z "$merge_commit" ]; then
+    echo "ERROR: merge not confirmed (state $merged_state)"
+    exit 1
+  fi
 fi
+
+# queue_check_run <merge commit>: prints the id of a workflow run that checked the merge commit itself: a
+# successful check run named "check" of the GitHub Actions app on that commit, whose workflow run is a
+# merge_group run of .github/workflows/ci.yml on the same commit. GitHub's merge queue moves main to the merge
+# group commit that its required checks ran on, so that run is scripts/check.sh on the merged tree.
+queue_check_run() {
+  local mc="$1" urls id run
+  urls="$(gh api "repos/$pr_repo/commits/$mc/check-runs?check_name=check&per_page=100" --hostname "$pr_host" \
+    --jq '.check_runs[] | select(.name == "check" and .app.slug == "github-actions" and .status == "completed"
+      and .conclusion == "success" and .head_sha == "'"$mc"'") | .details_url // ""' 2>/dev/null </dev/null)" || return 1
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    run="$(gh api "repos/$pr_repo/actions/runs/$id" --hostname "$pr_host" \
+      --jq '.event + " " + .path + " " + .head_sha' 2>/dev/null </dev/null)" || continue
+    if [ "$run" = "merge_group .github/workflows/ci.yml $mc" ]; then
+      echo "$id"
+      return 0
+    fi
+  done < <(sed -n 's#.*/actions/runs/\([0-9][0-9]*\)\(/.*\)\{0,1\}$#\1#p' <<<"$urls" | sort -u)
+  return 1
+}
+
 git fetch --quiet origin refs/heads/main
-if [ "$(git rev-parse "$merge_commit^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; then
-  echo "ERROR: PR #$pr is merged, but the merged tree differs from the checked tree. Run scripts/check.sh on the new main and tell the owner."
-  exit 1
+if [ "$(git rev-parse --verify --quiet "$merge_commit^{tree}")" != "$(git rev-parse "$head^{tree}")" ]; then
+  if [ "$queue" = "queue" ] && run_id="$(queue_check_run "$merge_commit")"; then
+    echo "merge.sh: merged tree checked by the merge queue (run $run_id)"
+  else
+    echo "ERROR: PR #$pr is merged, but the merged tree differs from the checked tree. Run scripts/check.sh on the new main and tell the owner."
+    exit 1
+  fi
 fi
 echo "merge.sh: merged PR #$pr as $merge_commit"

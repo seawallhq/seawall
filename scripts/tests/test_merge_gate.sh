@@ -47,6 +47,10 @@ case "$1 $2" in
     echo '[{"name":"integration","state":"SUCCESS","bucket":"pass","startedAt":"2026-12-01T10:00:00Z","workflow":"integration","event":"pull_request","link":"https://github.com/o/real/actions/runs/1/job/5"}]'
     ;;
   "api repos/o/real/actions/runs/1") echo ".github/workflows/integration.yml $HEAD_SHA" ;;
+  "api graphql")
+    # main has no merge queue (scripts/tests/test_merge_queue.sh covers the queue).
+    echo '{"data":{"repository":{"mergeQueue":null}}}'
+    ;;
   *)
     echo "stand-in gh: unexpected call: $*" >&2
     exit 1
