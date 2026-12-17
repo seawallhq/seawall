@@ -17,3 +17,28 @@ Reviewed head: 0a1b999f8cfb728895e4e2b15e0b14e9cbaf4523
 *   [3] [P3] PROPOSE FIX: confirmed. Trivial and clearly right, so it is fixed in this round and not in `followups.md`: `answer` sets `time` inside the `Ok(mut writer)` arm, with the writer lock held.
 
 Final verdict: findings 3
+
+## Round 2
+
+Reviewed head: 6d68402821dbc1700f502eb0bd0300c26da12325
+
+[✅ LGTM]
+
+[P2] crates/gateway/src/main.rs lines 35-37, 386-389 and 534-538 (connection cap): the cap of 64 is global, and the socket is mode 0666, so any local user can hold every slot. That includes a user with no role. The read timeout applies to each read, so a peer that sends one byte every 59 seconds keeps its slot forever. A peer that sends nothing can also reconnect at once each time it is closed after 60 seconds. With 64 such connections, every operator and approver connection is dropped before it is read, and the drop writes no record line, so the record does not show the outage either. The "no rate limit" exclusion in the checklist covers record lines from a user with no role. It does not cover lockout of the roles. Fix: read the peer uid in the accept loop, before the cap check, and cap connections for each uid (for example 8), so one user cannot take every slot. Or keep a few slots for callers with a role. Add a test that opens the per-uid limit of idle connections and then expects an answer from a second uid, or at least a unit test of the count for each uid. This can also go to followups.md for the task that adds the rate limit.
+
+[P3] crates/gateway/src/main.rs lines 514-519: `lock_record` and `Writer::open` run before `bind`. So a second gateway started on the socket of a running gateway with another `--record` creates that record folder and its `gateway.lock` (and truncates a torn tail there) before it exits with "socket in use". The test `second_gateway_on_the_same_socket_exits` puts that record in a temporary folder, so it does not see this. The order is what the checklist decides ("opens the record before it binds the socket"), so this is only a note: a connect probe of the socket path before `lock_record` would make the failed start leave nothing behind, and the probe at bind time would still be needed.
+
+Checked and found correct, with no finding:
+- Role map (Known risks, spec round 2 finding 1): `APPROVER_ONLY` is `fix_approve`, `fix_reverse` and `resume` (lines 58-59, 119-124). `role_for` makes a member of both groups an approver. `roles_allow_their_operations`, `refusal_reasons_come_in_order` and the integration case `non_approver_approves` test this. The Roles bullet in docs/designs/seawall.md "Processes on the tool's machine" says the same, and the "Threat model" operator row stays true.
+- The refusal order in `decide`, framing in `read_line` (a line of exactly 64 KiB, a line over 64 KiB, a last line with no line feed, an empty line), the record line fields, the `fingerprint` in the response, `record_failed` with the connection kept open, the time read with the writer lock held, the record lock taken before `Writer::open`, the stale socket check, socket mode 0666, the write timeout, `thread::Builder` spawn with the slot released on failure, and the pause after a failed accept.
+- A parsed request goes into `inputs` as a `serde_json::Value` with `float_roundtrip`, so `verify_chain` rebuilds the same canonical line. A record write that fails on ENOTDIR returns before the write, so the writer does not enter its `failed` state.
+- Versions (AGENTS.md rule 20): `nix` 0.32.0 and `serde_json` 1.0.157 are the newest stable releases on crates.io today. The new indirect packages in Cargo.lock come from Cargo's resolution, so the rule does not cover them.
+- `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings` and `cargo test -p gateway --locked` (18 tests) pass on macOS at the reviewed head.
+- No `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag remains above the legend. The design changes match the code.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX: confirmed. The cap of 64 connections in `main` is global and is checked before the peer user is read, so a local user with no role can hold every slot and lock out the operator and the approver, and the dropped connections write no record line. The round passed, so the fix goes to `followups.md` for the task that adds the rate limit: a cap for each uid, checked in the accept loop, or slots kept for callers with a role, with a test.
+*   [2] [P3] PROPOSE FIX: confirmed as a note. `lock_record` and `Writer::open` run before `bind`, as the checklist "Start" bullet decides, so a second gateway with another `--record` leaves a record folder and its `gateway.lock` behind before it exits with "socket in use". The fix, a connect probe of the socket path before `lock_record`, goes to `followups.md`.
+
+Final verdict: LGTM

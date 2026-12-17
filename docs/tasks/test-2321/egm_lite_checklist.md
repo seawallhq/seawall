@@ -77,10 +77,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, with all three findings fixed in code, test, design and checklist.
-*   Head: the commit "fix: diff review round 1 of TEST-2321", after 0a1b999.
-*   Next step: diff review round 2 of the whole task diff.
-*   Files to read: this checklist, `diff-review.md`, `crates/gateway/`, the design sections above.
+*   Step done: triage of diff review round 2, verdict LGTM, with one P2 and one P3 in `followups.md`.
+*   Head: the commit "docs: triage diff review round 2 of TEST-2321", after 6d68402.
+*   Next step: the step after the passed diff review.
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ## Known risks
 
