@@ -79,8 +79,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review `## Round 3 (rebase)`, LGTM, no findings.
-*   Head: the commit "docs: triage diff review round 3 (rebase) of TEST-2315". Last reviewed head: 71dfde8e3293e3f2987bc3dc0b84f511a10d0824.
+*   Step done: triage of diff review `## Round 4 (rebase)`, LGTM, no findings.
+*   Head: the commit "docs: triage diff review round 4 (rebase) of TEST-2315". Last reviewed head: 2629cc9a91fde02c8c84de039e3dfa49eb008fed.
 *   Next step: verify.
 *   Files to read: this checklist, `spec-review.md`, `diff-review.md`, `code-review.md`.
 
