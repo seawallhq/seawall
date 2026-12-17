@@ -1,7 +1,7 @@
 {
-  "macro_initiative_id": null,
+  "macro_initiative_id": "01a283af-76ae-7cc0-9d43-c82d8031545d",
   "macro_project_id": null,
-  "github_repository": null,
+  "github_repository": "filipeaaoliveira/seawall",
   "worktrees_dir": "../seawall-worktrees",
   "commit_email": "144428646+filipeaaoliveira@users.noreply.github.com"
 }
