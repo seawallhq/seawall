@@ -1,0 +1,590 @@
+//! `seawall-gatewayd`: the gateway service of Seawall.
+//!
+//! It listens on a Unix socket and answers one JSON object per line. It reads the caller's user
+//! from the socket and maps it to the role operator or approver by group. It is the only writer
+//! of the record, and every request writes one record line through the `evidence` crate.
+//!
+//! This is the M0 skeleton: no operation is built yet, so the gateway refuses every request with
+//! a reason, records the refusal and answers with the fingerprint of the new record line.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use evidence::{Event, Kind, Writer};
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
+use nix::unistd::{Group, Uid, User};
+use serde_json::{Value, json};
+
+/// The longest request line, without its line feed.
+const MAX_LINE: usize = 64 * 1024;
+/// The size at which the record starts a new file.
+const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// How long a connection may stay silent before the gateway closes it.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --installation <id> \
+                     [--operators-group <name>] [--approvers-group <name>]";
+
+/// The gateway operations of the design, in its order.
+const OPERATIONS: [&str; 10] = [
+    "scope_check",
+    "check",
+    "status",
+    "fix_plan",
+    "fix_approve",
+    "fix_reverse",
+    "retest",
+    "stop",
+    "resume",
+    "evidence_export",
+];
+
+/// The operations that only an approver can run.
+const APPROVER_ONLY: [&str; 3] = ["fix_approve", "fix_reverse", "resume"];
+
+/// The arguments of the service.
+#[derive(Debug, PartialEq)]
+struct Config {
+    socket: PathBuf,
+    record: PathBuf,
+    installation: String,
+    operators_group: String,
+    approvers_group: String,
+}
+
+/// Parses the arguments after the program name. An unknown, repeated or missing argument is an
+/// error.
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> {
+    let mut socket = None;
+    let mut record = None;
+    let mut installation = None;
+    let mut operators_group = None;
+    let mut approvers_group = None;
+    let mut args = args.into_iter();
+    while let Some(name) = args.next() {
+        let slot = match name.as_str() {
+            "--socket" => &mut socket,
+            "--record" => &mut record,
+            "--installation" => &mut installation,
+            "--operators-group" => &mut operators_group,
+            "--approvers-group" => &mut approvers_group,
+            _ => return Err(format!("unknown argument {name}")),
+        };
+        let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
+        if slot.replace(value).is_some() {
+            return Err(format!("{name} given twice"));
+        }
+    }
+    Ok(Config {
+        socket: socket.ok_or("--socket is required")?.into(),
+        record: record.ok_or("--record is required")?.into(),
+        installation: installation.ok_or("--installation is required")?,
+        operators_group: operators_group.unwrap_or_else(|| "seawall-operators".into()),
+        approvers_group: approvers_group.unwrap_or_else(|| "seawall-approvers".into()),
+    })
+}
+
+/// The role of a caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Operator,
+    Approver,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Role::Operator => "operator",
+            Role::Approver => "approver",
+        }
+    }
+
+    /// Whether this role may run the known operation `op`.
+    fn allows(self, op: &str) -> bool {
+        match self {
+            Role::Approver => true,
+            Role::Operator => !APPROVER_ONLY.contains(&op),
+        }
+    }
+}
+
+/// The role from the group memberships: a member of the approvers group is an approver, also
+/// when it is in the operators group too.
+fn role_for(in_operators: bool, in_approvers: bool) -> Option<Role> {
+    if in_approvers {
+        Some(Role::Approver)
+    } else if in_operators {
+        Some(Role::Operator)
+    } else {
+        None
+    }
+}
+
+/// The caller of one connection, as the record shows it.
+#[derive(Debug, Clone)]
+struct Caller {
+    uid: u32,
+    user: Option<String>,
+    role: Option<Role>,
+}
+
+/// The user id of the process at the other end of the socket.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+    Ok(getsockopt(stream, PeerCredentials)?.uid())
+}
+
+/// The user id of the process at the other end of the socket.
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
+    Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
+}
+
+/// Whether `user` is in the group `group`: the group is the user's primary group, or the user
+/// name is in the group's member list. A group that does not exist has no members.
+fn in_group(user: &User, group: &str) -> bool {
+    match Group::from_name(group) {
+        Ok(Some(g)) => g.gid == user.gid || g.mem.contains(&user.name),
+        Ok(None) => false,
+        Err(e) => {
+            eprintln!("seawall-gatewayd: looking up group {group}: {e}");
+            false
+        }
+    }
+}
+
+/// Looks up the user of `uid` and its role. An unknown user has no role.
+fn identify(uid: u32, config: &Config) -> Caller {
+    let user = match User::from_uid(Uid::from_raw(uid)) {
+        Ok(user) => user,
+        Err(e) => {
+            eprintln!("seawall-gatewayd: looking up uid {uid}: {e}");
+            None
+        }
+    };
+    let role = user.as_ref().and_then(|u| {
+        role_for(
+            in_group(u, &config.operators_group),
+            in_group(u, &config.approvers_group),
+        )
+    });
+    Caller {
+        uid,
+        user: user.map(|u| u.name),
+        role,
+    }
+}
+
+/// One request line read from a connection.
+#[derive(Debug, PartialEq)]
+enum Line {
+    /// A line of at most `MAX_LINE` bytes, without its line feed.
+    Complete(Vec<u8>),
+    /// A line longer than `MAX_LINE`: the first `MAX_LINE + 1` bytes of it.
+    TooLong(Vec<u8>),
+}
+
+/// Reads the next line. It returns `None` at the end of the stream before any byte of a line.
+/// A last line without a line feed counts as a line.
+fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Line>> {
+    let mut line = Vec::new();
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if buf.is_empty() {
+            return Ok((!line.is_empty()).then_some(Line::Complete(line)));
+        }
+        let room = MAX_LINE + 1 - line.len();
+        match buf.iter().take(room).position(|&b| b == b'\n') {
+            Some(i) => {
+                line.extend_from_slice(&buf[..i]);
+                reader.consume(i + 1);
+                return Ok(Some(Line::Complete(line)));
+            }
+            None => {
+                let n = buf.len().min(room);
+                line.extend_from_slice(&buf[..n]);
+                reader.consume(n);
+                if line.len() > MAX_LINE {
+                    return Ok(Some(Line::TooLong(line)));
+                }
+            }
+        }
+    }
+}
+
+/// What the gateway decided about one request.
+#[derive(Debug, PartialEq)]
+struct Decision {
+    /// The refusal reason.
+    reason: &'static str,
+    /// The `op` string of the request, when it has one.
+    action: Option<String>,
+    /// The request as the record keeps it.
+    request: Value,
+}
+
+/// The line as a lossy UTF-8 string, cut to `MAX_LINE` bytes at a character boundary.
+fn lossy(bytes: &[u8]) -> Value {
+    let mut s = String::from_utf8_lossy(bytes).into_owned();
+    if s.len() > MAX_LINE {
+        let mut end = MAX_LINE;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    Value::from(s)
+}
+
+/// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
+/// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. No
+/// operation is built yet, so every request is refused.
+fn decide(line: &Line, role: Option<Role>) -> Decision {
+    let bytes = match line {
+        Line::TooLong(bytes) => {
+            return Decision {
+                reason: "line_too_long",
+                action: None,
+                request: lossy(bytes),
+            };
+        }
+        Line::Complete(bytes) => bytes,
+    };
+    // Not UTF-8 or not JSON: the record keeps the line as a string.
+    let parsed = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let action = parsed
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|o| o.get("op"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let reason = match (role, &action) {
+        (None, _) => "no_role",
+        (_, None) => "malformed_request",
+        (Some(_), Some(op)) if !OPERATIONS.contains(&op.as_str()) => "unknown_operation",
+        (Some(role), Some(op)) if !role.allows(op) => "not_allowed",
+        _ => "not_available",
+    };
+    Decision {
+        reason,
+        action,
+        request: parsed.unwrap_or_else(|| lossy(bytes)),
+    }
+}
+
+/// Seconds since 1970-01-01T00:00:00Z as RFC 3339 in UTC with whole seconds.
+fn rfc3339(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    // Civil date from days since the epoch (Howard Hinnant's `civil_from_days`).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rem / 3_600,
+        rem / 60 % 60,
+        rem % 60
+    )
+}
+
+/// The current time as RFC 3339 in UTC.
+fn now() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    rfc3339(secs)
+}
+
+/// The state that all connections share.
+struct Gateway {
+    config: Config,
+    writer: Mutex<Writer>,
+}
+
+impl Gateway {
+    /// Writes the record line of one request and returns the response.
+    fn answer(&self, caller: &Caller, decision: Decision) -> Value {
+        let event = Event {
+            installation: self.config.installation.clone(),
+            time: now(),
+            corr: None,
+            kind: Kind::Refusal,
+            component: Some("gateway".into()),
+            target: None,
+            action: decision.action,
+            inputs: json!({
+                "caller": {
+                    "uid": caller.uid,
+                    "user": caller.user,
+                    "role": caller.role.map(Role::name),
+                },
+                "request": decision.request,
+            }),
+            outputs: json!({ "reason": decision.reason }),
+            state: None,
+        };
+        // A lock that a panic poisoned may guard a writer in an unknown state, so it is not used.
+        let written = match self.writer.lock() {
+            Ok(mut writer) => writer.append(&event).map_err(|e| e.to_string()),
+            Err(_) => Err("the record writer lock is poisoned".into()),
+        };
+        match written {
+            Ok(fingerprint) => {
+                json!({ "ok": false, "error": decision.reason, "fingerprint": fingerprint })
+            }
+            Err(e) => {
+                eprintln!("seawall-gatewayd: writing the record: {e}");
+                json!({ "ok": false, "error": "record_failed" })
+            }
+        }
+    }
+
+    /// Serves one connection until its end, a read error, the read timeout or a line that is too
+    /// long.
+    fn serve(&self, stream: UnixStream) {
+        let uid = match peer_uid(&stream) {
+            Ok(uid) => uid,
+            Err(e) => {
+                eprintln!("seawall-gatewayd: reading the caller's user from the socket: {e}");
+                return;
+            }
+        };
+        if let Err(e) = stream.set_read_timeout(Some(READ_TIMEOUT)) {
+            eprintln!("seawall-gatewayd: setting the read timeout: {e}");
+            return;
+        }
+        let caller = identify(uid, &self.config);
+        let mut out = &stream;
+        let mut reader = BufReader::new(&stream);
+        // The loop ends at the end of the stream, at a read error such as the timeout, and when
+        // the peer stops reading.
+        while let Ok(Some(line)) = read_line(&mut reader) {
+            let too_long = matches!(line, Line::TooLong(_));
+            let response = self.answer(&caller, decide(&line, caller.role));
+            let mut text = response.to_string();
+            text.push('\n');
+            if out.write_all(text.as_bytes()).is_err() || too_long {
+                break;
+            }
+        }
+    }
+}
+
+/// Prints the error and exits with code 1.
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("seawall-gatewayd: {message}");
+    process::exit(1);
+}
+
+/// Takes the exclusive lock on the record folder, so only one gateway writes it. The lock lasts
+/// as long as the returned value.
+fn lock_record(record: &Path) -> Flock<File> {
+    if let Err(e) = fs::create_dir_all(record) {
+        fail(format_args!("creating {}: {e}", record.display()));
+    }
+    let path = record.join("gateway.lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)
+        .unwrap_or_else(|e| fail(format_args!("opening {}: {e}", path.display())));
+    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+        Ok(lock) => lock,
+        Err((_, Errno::EWOULDBLOCK)) => fail("record in use"),
+        Err((_, e)) => fail(format_args!("locking {}: {e}", path.display())),
+    }
+}
+
+/// Binds the socket. A socket at the path that another process listens on stops the start, and
+/// one that refuses connections is stale and removed. Any other file at the path stops the start.
+fn bind(socket: &Path) -> UnixListener {
+    match fs::symlink_metadata(socket) {
+        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(socket) {
+            Ok(_) => fail("socket in use"),
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+                if let Err(e) = fs::remove_file(socket) {
+                    fail(format_args!(
+                        "removing the stale socket {}: {e}",
+                        socket.display()
+                    ));
+                }
+            }
+            Err(e) => fail(format_args!("connecting to {}: {e}", socket.display())),
+        },
+        Ok(_) => fail(format_args!(
+            "{} exists and is not a socket",
+            socket.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => fail(format_args!("reading {}: {e}", socket.display())),
+    }
+    let listener = UnixListener::bind(socket)
+        .unwrap_or_else(|e| fail(format_args!("binding {}: {e}", socket.display())));
+    // Every local user may connect: the group check in the gateway is the one gate.
+    if let Err(e) = fs::set_permissions(socket, fs::Permissions::from_mode(0o666)) {
+        fail(format_args!(
+            "setting the mode of {}: {e}",
+            socket.display()
+        ));
+    }
+    listener
+}
+
+fn main() {
+    let config = match parse_args(std::env::args().skip(1)) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("seawall-gatewayd: {e}\n{USAGE}");
+            process::exit(2);
+        }
+    };
+    // The lock comes before the open, so a second gateway never truncates a line that the first
+    // one is writing, and the record opens before the socket binds.
+    let _lock = lock_record(&config.record);
+    let writer = Writer::open(&config.record, RECORD_FILE_BYTES)
+        .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
+    let listener = bind(&config.socket);
+    let gateway = Arc::new(Gateway {
+        config,
+        writer: Mutex::new(writer),
+    });
+    for stream in listener.incoming() {
+        match stream {
+            Ok(stream) => {
+                let gateway = Arc::clone(&gateway);
+                thread::spawn(move || gateway.serve(stream));
+            }
+            Err(e) => eprintln!("seawall-gatewayd: accepting a connection: {e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn role_map_covers_each_pair_of_memberships() {
+        assert_eq!(role_for(false, false), None);
+        assert_eq!(role_for(true, false), Some(Role::Operator));
+        assert_eq!(role_for(false, true), Some(Role::Approver));
+        assert_eq!(role_for(true, true), Some(Role::Approver));
+    }
+
+    #[test]
+    fn roles_allow_their_operations() {
+        for op in OPERATIONS {
+            assert!(Role::Approver.allows(op), "{op}");
+            let approver_only = matches!(op, "fix_approve" | "fix_reverse" | "resume");
+            assert_eq!(Role::Operator.allows(op), !approver_only, "{op}");
+        }
+    }
+
+    fn complete(s: &str) -> Line {
+        Line::Complete(s.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn refusal_reasons_come_in_order() {
+        let long = Line::TooLong(vec![b'{'; MAX_LINE + 1]);
+        let op = Some(Role::Operator);
+        let ap = Some(Role::Approver);
+        let cases = [
+            (&long, ap, "line_too_long"),
+            (&complete("not json"), None, "no_role"),
+            (&complete(r#"{"op":"status"}"#), None, "no_role"),
+            (&complete("not json"), op, "malformed_request"),
+            (&complete("[1]"), op, "malformed_request"),
+            (&complete(r#"{"op":1}"#), op, "malformed_request"),
+            (&complete(""), op, "malformed_request"),
+            (&Line::Complete(vec![0xff, b'{']), op, "malformed_request"),
+            (&complete(r#"{"op":"fly"}"#), op, "unknown_operation"),
+            (&complete(r#"{"op":"fly"}"#), ap, "unknown_operation"),
+            (&complete(r#"{"op":"fix_approve"}"#), op, "not_allowed"),
+            (&complete(r#"{"op":"fix_reverse"}"#), op, "not_allowed"),
+            (&complete(r#"{"op":"resume"}"#), op, "not_allowed"),
+            (&complete(r#"{"op":"check"}"#), op, "not_available"),
+            (&complete(r#"{"op":"fix_approve"}"#), ap, "not_available"),
+        ];
+        for (line, role, reason) in cases {
+            assert_eq!(decide(line, role).reason, reason, "{line:?} {role:?}");
+        }
+    }
+
+    #[test]
+    fn decision_keeps_the_request() {
+        let d = decide(&complete(r#"{"op":"status","x":1.5}"#), None);
+        assert_eq!(d.action.as_deref(), Some("status"));
+        assert_eq!(d.request, json!({"op": "status", "x": 1.5}));
+        let d = decide(&complete("not json"), None);
+        assert_eq!(d.action, None);
+        assert_eq!(d.request, json!("not json"));
+        let d = decide(&Line::TooLong(vec![b'a'; MAX_LINE + 1]), None);
+        assert_eq!(d.request.as_str().map(str::len), Some(MAX_LINE));
+    }
+
+    #[test]
+    fn read_line_frames_requests() {
+        let mut input = io::Cursor::new(b"a\n\nb".to_vec());
+        assert_eq!(read_line(&mut input).unwrap(), Some(complete("a")));
+        assert_eq!(read_line(&mut input).unwrap(), Some(complete("")));
+        assert_eq!(read_line(&mut input).unwrap(), Some(complete("b")));
+        assert_eq!(read_line(&mut input).unwrap(), None);
+
+        let mut exact = vec![b'a'; MAX_LINE];
+        exact.push(b'\n');
+        let mut input = BufReader::with_capacity(1000, io::Cursor::new(exact));
+        assert!(
+            matches!(read_line(&mut input).unwrap(), Some(Line::Complete(l)) if l.len() == MAX_LINE)
+        );
+
+        let mut input = BufReader::with_capacity(1000, io::Cursor::new(vec![b'a'; MAX_LINE + 5]));
+        assert!(
+            matches!(read_line(&mut input).unwrap(), Some(Line::TooLong(l)) if l.len() == MAX_LINE + 1)
+        );
+    }
+
+    #[test]
+    fn time_is_rfc3339_utc() {
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+        assert_eq!(rfc3339(951_868_799), "2000-02-29T23:59:59Z");
+        assert_eq!(rfc3339(1_797_508_800), "2026-12-17T12:00:00Z");
+    }
+
+    #[test]
+    fn arguments_parse() {
+        let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        let config = parse_args(args("--socket s --record r --installation i")).unwrap();
+        assert_eq!(config.operators_group, "seawall-operators");
+        assert_eq!(config.approvers_group, "seawall-approvers");
+        assert!(parse_args(args("--socket s --record r")).is_err());
+        assert!(parse_args(args("--socket s --record r --installation i --x y")).is_err());
+        assert!(parse_args(args("--socket s --record r --installation")).is_err());
+        assert!(parse_args(args("--socket s --socket t --record r --installation i")).is_err());
+    }
+}
