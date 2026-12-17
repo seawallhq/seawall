@@ -255,7 +255,8 @@ The merge holds only when the state is `MERGED` and the two trees are equal. On 
 
 ```sh
 gh api "repos/<owner>/<repo>/commits/<mergeCommit oid>/check-runs?check_name=check" \
-  --jq '.check_runs[] | select(.conclusion == "success") | .details_url'
+  --jq '.check_runs[] | select(.name == "check" and .app.slug == "github-actions" and .status == "completed"
+      and .conclusion == "success" and .head_sha == "<mergeCommit oid>") | .details_url'
 gh api "repos/<owner>/<repo>/actions/runs/<run id from the details_url>" \
   --jq '.event + " " + .path + " " + .head_sha'
 ```
@@ -268,10 +269,17 @@ On the path of GitHub's merge queue, `scripts/merge.sh` prints `merge.sh: PR #<n
 
 *   If the output says `REFUSE: ...`, nothing was merged. Fix the cause and run the snippet again.
 *   If the output says `ERROR: gh pr merge failed` or `ERROR: merge not confirmed`, never run `scripts/merge.sh` again. Run the confirmation. If the merge does not hold, ask the user.
-*   If the output says `ERROR: PR #<n> left the merge queue without a merge` or `ERROR: merge queue wait timed out`, never run `scripts/merge.sh` again yet. The pull request can still be in GitHub's merge queue or on auto-merge. Read its state with `gh pr view <pr-number> --json state,isInMergeQueue,autoMergeRequest`, and repeat the confirmation after each wait (see "Waiting") until the state is `MERGED` or the pull request is open, out of GitHub's merge queue and has no auto-merge request. When it merged, check that the merge holds as above. When it is out, read the reason on the pull request's timeline, fix it (a rebase as in section 8, step 4, after a conflict), and merge it again from the ledger queue.
+*   If the output says `ERROR: PR #<n> left the merge queue without a merge` or `ERROR: merge queue wait timed out`, never run `scripts/merge.sh` again yet. The pull request can still be in GitHub's merge queue or on auto-merge. Read its state with the query that the wait loop of `scripts/merge.sh` uses (`gh pr view` has no `isInMergeQueue` field):
+
+    ```sh
+    gh api graphql -f owner=<owner> -f name=<repo> -F number=<pr-number> \
+      -f query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { state isInMergeQueue autoMergeRequest { enabledAt } mergeCommit { oid } } } }'
+    ```
+
+    Repeat the confirmation after each wait (see "Waiting") until the state is `MERGED` or the pull request is open, out of GitHub's merge queue and has no auto-merge request. When it merged, check that the merge holds as above. When it is out, read the reason on the pull request's timeline, fix it (a rebase as in section 8, step 4, after a conflict), and merge it again from the ledger queue.
 *   If the output says `ERROR: ... the merged tree differs from the checked tree`, run `scripts/check.sh` on the new `origin/main` in a clean worktree. Show the user that result and ask what to do. Leave the Macro task status unchanged.
 
-When the merge holds, set the ledger row to `report`, clear its Queue number, start the batch rebase of section 8, step 6, and remove the worktree from the main checkout:
+When the merge holds, set the ledger row to `report`, clear its Queue number, start the batch rebase of section 8, step 6, unless GitHub's merge queue is on (section 8), and remove the worktree from the main checkout:
 
 ```sh
 git worktree remove "<worktrees_dir>/<task-id>"

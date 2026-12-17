@@ -108,7 +108,14 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, three P2/P3 findings to followups.md).
-*   Reviewed head: 1d575fea47f498fa190baa1468fc6876d664a880; this records commit is on top of it.
-*   Next: code review.
-*   Read: docs/tasks/test-2329/diff-review.md, docs/tasks/test-2329/followups.md.
+*   Step done: code-review fixes (findings 1, 4, 5 and 6 of code-review.md); findings 2 and 3 are in followups.md.
+*   Last reviewed head: 1d575fea47f498fa190baa1468fc6876d664a880; this fix commit is on top of it.
+*   Next: diff review round 2 (fix-diff, rule 16) of `git diff 1d575fea47f498fa190baa1468fc6876d664a880`.
+*   Read: docs/tasks/test-2329/code-review.md, docs/tasks/test-2329/egm_lite_checklist.md "## Code-review fixes".
+
+## Code-review fixes
+
+*   Finding 1: `.claude/skills/task/SKILL.md` section 9 reads the queue state with the `gh api graphql` query of the wait loop of `scripts/merge.sh`, since `gh pr view` has no `isInMergeQueue` field.
+*   Finding 4: `.claude/skills/task/SKILL.md` section 9 starts the batch rebase of section 8, step 6, only when GitHub's merge queue is off.
+*   Finding 5: `AGENTS.md` (ci.yml paragraph) and the top comment of `.github/workflows/ci.yml` say that `scripts/merge.sh` reads the job's `merge_group` run on the merge commit on the queue path.
+*   Finding 6: the manual confirmation in `.claude/skills/task/SKILL.md` uses the `select` filter of `queue_check_run` in `scripts/merge.sh`.
