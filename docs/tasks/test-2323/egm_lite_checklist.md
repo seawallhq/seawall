@@ -104,10 +104,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (LGTM, no findings).
-*   Head: the commit "docs: triage of diff review round 2 of TEST-2323" on task/test-2323. Last reviewed head: 474629da44a7ca143e00e9700d7ef40008ad96d6.
-*   Next: open the pull request and run the code review.
-*   Read: docs/tasks/test-2323/diff-review.md, docs/tasks/test-2323/followups.md.
+*   Step done: code-review tail. code-review.md ends with "Blocking issues: none" (no blocking findings, no fixes).
+*   Head: the commit "docs: code-review tail of TEST-2323" on task/test-2323, after 5a10980. Last reviewed head: 474629da44a7ca143e00e9700d7ef40008ad96d6.
+*   Next: the runner's verify step.
+*   Read: docs/tasks/test-2323/code-review.md, docs/tasks/test-2323/diff-review.md.
 
 ---
 
