@@ -108,10 +108,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail; code-review.md ends with `Blocking issues: none`.
-*   Last reviewed head: b56b09e64d83c0d26d72ca02ed64d7e3fd17943a; only records changed after it.
+*   Step done: triage of diff review "## Round 3 (rebase)", LGTM; rebased onto 39735502b2271fca1f1a506c6c9f6753ae25527c.
+*   Last reviewed head: c19cf27ffa8c4b95f23df136c71fe85616eefe9f; only records changed after it.
 *   Next: verify step.
-*   Read: docs/tasks/test-2329/diff-review.md "## Round 2 (fix-diff)", docs/tasks/test-2329/code-review.md.
+*   Read: docs/tasks/test-2329/diff-review.md "## Round 3 (rebase)", docs/tasks/test-2329/code-review.md.
 
 ## Code-review fixes
 
