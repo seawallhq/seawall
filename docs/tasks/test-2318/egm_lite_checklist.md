@@ -83,10 +83,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build of all change targets. Helper, rule and install steps tested in Debian 13 and Ubuntu 24.04 containers.
-*   Head: the commit "feat: helper inspect mode, permission rule and install steps (TEST-2318)".
-*   Next step: diff review round 1 against the review baseline.
-*   Files to read: this checklist (Change targets, Fact commands for docs/m0-answers.md, Known risks).
+*   Step done: triage of diff review round 1 (LGTM, 4 P2 and 2 P3 to followups.md).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2318".
+*   Next step: open the pull request and run the code review.
+*   Files to read: diff-review.md, followups.md, this checklist.
 
 ## Known risks
 
