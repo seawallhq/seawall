@@ -49,7 +49,7 @@ Build the record in the `evidence` crate: the line format with its key order, th
     *   An empty last file: the test creates the next-numbered file empty. `read_all` and `verify_chain` accept it, and a writer opened again continues the chain into that file and the chain verifies.
 - [x] [seawall.md](../../designs/seawall.md) "Dependencies" (modify, rule 18): the `sha2` row and the `serde`, `serde_json` row get "Yes" and their versions (`sha2` 0.11.3, `serde_json` 1.0.157, `serde` 1.0.230 through `serde_json`).
 - [x] [seawall.md](../../designs/seawall.md) "3. `crates/evidence/` (M0)" (modify, rule 18): the `lib.rs` line lists `read_all` and `verify_chain`, and says that the design's `append` is `Writer::append`. The `writer.rs` line names `Writer::open` and `Writer::append`.
-- [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -70,9 +70,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec). All code and design targets are done. `cargo test -p evidence` (14 tests) and clippy pass.
-*   Head: the commit "feat: evidence record with chained writer (TEST-2316)".
-*   Next step: `scripts/check.sh` on a clean tree, then diff review round 1.
+*   Step done: build (exec). Every change target is done. `scripts/check.sh` gave `check.sh: PASS 809ee94584a66a3eb60007f0011ef7f7f5b6a54a`.
+*   Head: the commit "docs: build of TEST-2316 done" (records only after 809ee94).
+*   Next step: diff review round 1.
 *   Files to read: this checklist, `crates/evidence/src/`, `crates/evidence/tests/chain_tests.rs`.
 
 ## Known risks
