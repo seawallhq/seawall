@@ -36,3 +36,24 @@
 *   [10] [P3] PROPOSE FIX: trivial and clearly right. The throwaway clippy-breaking commit lives on a detached HEAD in the temporary clone of finding 2, never on `task/test-2326`, and the clone is removed after the run. `git status` is clean before the final `scripts/check.sh`.
 
 Final verdict: findings 3 P1, 6 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Measurement runs, setup 2 (sccache): the plan sets `CARGO_INCREMENTAL=0` only for the sccache runs, while setup 1 keeps cargo's default incremental build for the dev profile. The edit-run times then mix two effects: sccache, and the loss of incremental compilation for the edited `evidence` crate. Fix: also time setup 1's edit run with `CARGO_INCREMENTAL=0` (one extra row), or state in the comparison's method that the sccache rows build without incremental compilation and that this alone can slow the edit run.
+
+[P2] Measurement runs, setup 2: "sccache does not cache the clippy-driver output of workspace members" is written as a fact but is untagged and unsourced. Fix: tag it [⚠️ UNVERIFIED] next to the research-note claims and settle it from the sccache docs or from the `sccache --show-stats` output of the clippy step (cache hits or non-cacheable calls), then write what the run shows.
+
+[P3] Dagger module, `docs` check: the image "with `python3` and `git`" is not named, so its rule 20 check cannot be judged until the diff. Fix: name the image (for example the official `python` slim image plus `git` from its package manager, or an image that has both) and pin it by digest, as for the `rust` image.
+
+[P3] Dagger module, Rust checks: the official `rust` image installs its toolchain with the minimal profile, and `rust-toolchain.toml` asks for `rustfmt` and `clippy`. If the module does not add them in its own cached step, rustup downloads them inside each check, and the warm and edit times include that download. Fix: add the components in a cached `withExec` before the check commands and say so in the method.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX: trivial and clearly right, so it goes into the checklist instead of `followups.md`. Setup 1 also times its edit run with `CARGO_INCREMENTAL=0`, as one extra row, and the method states that the sccache rows build without incremental compilation.
+*   [2] [P2] PROPOSE FIX: trivial and clearly right. The clippy-driver statement is now tagged `[⚠️ UNVERIFIED]` in the checklist, and the run settles it from the `sccache --show-stats` output of the clippy step, checked against the sccache docs. The comparison writes what the run shows.
+*   [3] [P3] PROPOSE FIX: trivial and clearly right. The `docs` check uses the official `python` slim image at its newest stable release, pinned by digest, with `git` added from its package manager in a cached step. The pin list names it.
+*   [4] [P3] PROPOSE FIX: trivial and clearly right. The module adds `rustfmt` and `clippy` in a cached `withExec` step before the check commands, and the method says so.
+
+Final verdict: LGTM

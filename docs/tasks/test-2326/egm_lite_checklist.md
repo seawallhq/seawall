@@ -32,18 +32,18 @@ M0-D (TEST-2316) merged to `main` as bf7a6c7. The branch starts at 082b878, the 
     A claim the docs contradict is written as the docs say, and the plan below follows the docs.
 - [ ] Install the tools on the build machine, outside the repository: the `dagger` CLI `v1.0.0-beta.32` from `dl.dagger.io` (checksum checked against the release's `checksums.txt`), and sccache `v0.21.0` from its GitHub release. Docker 29.10.2 runs the engine. Record the versions, the machine (model, CPU, memory) and the Docker resources in the comparison.
 - [ ] Dagger module (create), at the location that `dagger init` of `v1.0.0-beta.32` gives (`dagger.json` at the repository root and the module source under `.dagger/`, unless the docs say otherwise). SDK: Dang when the `v1.0.0-beta.32` docs document it for modules, because it adds no package manifest or lockfile. Otherwise Go. The module has one function per check, each also exposed as a Dagger check, and runs the same commands as `scripts/check.sh`:
-    *   `fmt`, `clippy`, `test`, `deny`: in the official `rust` image at the toolchain of `rust-toolchain.toml` (1.100.1), pinned by digest (rule 20), with `rustfmt` and `clippy`, and `cargo-deny` at its newest release.
+    *   `fmt`, `clippy`, `test`, `deny`: in the official `rust` image at the toolchain of `rust-toolchain.toml` (1.100.1), pinned by digest (rule 20), with `cargo-deny` at its newest release. The image installs its toolchain with the minimal profile, so the module adds `rustfmt` and `clippy` in a cached `withExec` step before the check commands, and the method says so, so that no check downloads them.
     *   `shellcheck`: the same file list as `scripts/check.sh` (`*.sh`, `.githooks/*`, `helper/seawall-helper`), shellcheck at its newest release.
-    *   `docs`: `python3 scripts/check_docs.py` in an image with `python3` and `git`. The script lists files with `git ls-files`. In a task worktree `.git` is a file that points outside the worktree, so the measurement runs use a fresh non-worktree clone (see "Measurement runs"), and the module takes that clone's directory with its `.git` directory.
+    *   `docs`: `python3 scripts/check_docs.py` in the official `python` slim image at its newest stable release, pinned by digest (rule 20), with `git` added from its package manager in a cached step. The script lists files with `git ls-files`. In a task worktree `.git` is a file that points outside the worktree, so the measurement runs use a fresh non-worktree clone (see "Measurement runs"), and the module takes that clone's directory with its `.git` directory.
     *   One option selects the Rust cache mode: none, Dagger cache volumes (cargo registry and `target`), or sccache with `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0` and `SCCACHE_DIR` on a cache volume.
     *   The source directory argument excludes `target/` and other build output with Dagger's ignore option, so no local build output is uploaded.
     *   The `docs` and `shellcheck` checks print the files they check, for the file-list test below.
-    *   Direct pins (rule 20), each at its newest stable release on the day, images by digest: the rust image, the image with `python3` and `git`, cargo-deny, shellcheck, sccache `v0.21.0` in the container, `engineVersion` in `dagger.json`, and, if the SDK falls back to Go, the Go version and the Dagger Go SDK in `go.mod` and `go.sum`. The Dagger `v1.0.0-beta.32` pin is the owner exception above.
+    *   Direct pins (rule 20), each at its newest stable release on the day, images by digest: the rust image, the `python` slim image, cargo-deny, shellcheck, sccache `v0.21.0` in the container, `engineVersion` in `dagger.json`, and, if the SDK falls back to Go, the Go version and the Dagger Go SDK in `go.mod` and `go.sum`. The Dagger `v1.0.0-beta.32` pin is the owner exception above.
     *   gitleaks, the runner stub test and the shell tests are out of the module (task scope). The comparison times them apart, so the subset is compared like for like.
     *   Generated SDK files are ignored in `.gitignore` when `dagger init` does not commit them, so that `scripts/check_docs.py`, gitleaks and shellcheck see no generated files.
 - [ ] Measurement runs. Each of the four setups for a cold run, a warm run and a run after a one-crate edit. All runs, local and Dagger, start from a fresh non-worktree clone of `task/test-2326` (`git clone` into a temporary folder), where `.git` is a directory. The comparison's method says so. The runs are made logged out of Dagger Cloud with `DO_NOT_TRACK=1`.
     1.  `scripts/check.sh` as it is, and the same Rust, shellcheck and docs steps alone.
-    2.  The same steps with sccache: `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`, local disk cache in a temporary `SCCACHE_DIR`, `sccache --show-stats` after each run for the hit rate. The comparison notes that sccache does not cache the clippy-driver output of workspace members.
+    2.  The same steps with sccache: `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0`, local disk cache in a temporary `SCCACHE_DIR`, `sccache --show-stats` after each run for the hit rate. [⚠️ UNVERIFIED] sccache does not cache the clippy-driver output of workspace members. The run settles it from the `sccache --show-stats` output of the clippy step (cache hits or non-cacheable calls), checked against the sccache docs, and the comparison writes what the run shows. The method states that the sccache rows build without incremental compilation, and setup 1 also times its edit run with `CARGO_INCREMENTAL=0`, as one extra row, so that the edit times separate sccache from the loss of incremental compilation.
     3.  Through Dagger with no Rust cache, then with Dagger cache volumes.
     4.  Through Dagger with sccache on a cache volume.
     *   Cold: `cargo clean`, an empty sccache directory, and for the local setups a fresh, empty `CARGO_HOME` in a temporary folder (rustup's toolchains stay in `RUSTUP_HOME`), so the cargo registry, the git index and the cargo-deny advisory database download as in Dagger. The fetch (`cargo fetch --locked`, then `cargo deny fetch`) is timed and reported apart. For Dagger, a stopped and removed engine container with its state volume, so the image pull and engine start are in the time and reported apart.
@@ -74,9 +74,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (3 P1, 6 P2, 1 P3, all fixed in this checklist).
-*   Head: the commit "docs: triage spec review round 1 of TEST-2326".
-*   Next step: spec review round 2.
+*   Step done: triage of spec review round 2 (LGTM, with 2 P2 and 2 P3, all fixed in this checklist). The spec review is done.
+*   Head: the commit "docs: triage spec review round 2 of TEST-2326".
+*   Next step: implementation (the Dagger module, the measurement runs, the comparison in docs/).
 *   Files to read: egm_lite_checklist.md, spec-review.md.
 
 ---
