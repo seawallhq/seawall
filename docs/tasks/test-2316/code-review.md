@@ -30,3 +30,5 @@ Evidence: the finding holds against the code at this head.
 * `Writer::open` calls `remove_torn_tail` only on `files.last()` (writer.rs:65). After a crash during that append, file N ends in a partial line. The loop at writer.rs:67-91 skips the empty file N+1, slices `bytes[..len-1]` of file N and passes the partial line to `parse_line`, which returns `Error::Malformed`. `open` then fails on every restart.
 
 Fix to make: when a write into a newly created file fails, remove that file and sync the directory, so the writer never appends to a file that has a higher-numbered file after it. Add a test that forces a failed write after a rotation and checks that no empty file is left and that a following append and `open` work.
+
+Fix: done in `crates/evidence/src/writer.rs`, with two unit tests. See "Code-review fixes" in the checklist.
