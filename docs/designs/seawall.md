@@ -394,7 +394,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `SECURITY.md` (Create): how to report a flaw.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
-*   `.github/workflows/ci.yml` (Create): build, unit tests and lint. Range tests run on the author's machine until a runner with hardware virtualisation is arranged.
+*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests on the owner's homelab runner. Range tests run on the author's machine until a runner with hardware virtualisation is arranged.
 
 #### 2. `helper/` (M0)
 
