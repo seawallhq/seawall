@@ -18,16 +18,16 @@ The files:
 
 ## The range host
 
-The range runs on a Linux host with hardware virtualization. The user needs no root and no sudo.
+The range runs on a Linux host with hardware virtualization. The account that runs the range needs no root and no sudo.
 
-*   `/dev/kvm` readable and writable for the user, for example through the `kvm` group.
+*   `/dev/kvm` readable and writable for that account, for example through the `kvm` group.
 *   QEMU: `/usr/libexec/qemu-kvm` (RHEL and its rebuilds) or `qemu-system-x86_64` on `PATH`, with `qemu-img`.
 *   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`.
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
 *   About 4.5 GiB of free memory: each machine has 1 vCPU and 1 GiB.
 *   About 3 GB of disk in the range folder: 1 GB for the two images and up to 2 GB for a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
 
-The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository: the owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
+The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository. The owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
 
 ## Local settings
 
@@ -52,7 +52,14 @@ range/up.sh
 range/down.sh
 ```
 
-`up.sh` refuses to start, with a one-line reason and exit 1, when `SEAWALL_RANGE_DIR` is not set, when a tool or `/dev/kvm` is missing, when a forward port is in use, or when `<dir>/run/` exists from an earlier run. Then it downloads each image once to `<dir>/images/`, checks its SHA-256, writes the keys and the cloud-init data of the run to `<dir>/run/`, starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
+`up.sh` refuses to start, with a one-line reason and exit 1, in these cases:
+
+*   `SEAWALL_RANGE_DIR` is not set.
+*   A tool or `/dev/kvm` is missing.
+*   A forward port is in use.
+*   `<dir>/run/` exists from an earlier run.
+
+Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It writes the keys and the cloud-init data of the run to `<dir>/run/`. Then it starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
 `down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice.
 
@@ -78,13 +85,13 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 
 ## Reach the machines
 
-Each machine listens on `127.0.0.1` of the range host only, because a planted machine takes password logins. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel with the same port numbers, to `<range user>@<range host>` from the local settings:
+Each machine listens on `127.0.0.1` of the range host only, because a planted machine takes password logins. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
 
 ```sh
 ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202 -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 "$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"
 ```
 
-A test of the tool's own connection uses the keys and the host keys of the run, and nothing of the user's SSH setup:
+A test of the tool's own connection uses the keys and the host keys of the run, and nothing of the SSH setup of the account that runs the range:
 
 ```sh
 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201 seawall-read@127.0.0.1 inspect helper_checksum
@@ -92,14 +99,14 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o
 
 ## How a machine is provisioned
 
-Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine and puts them on a small vfat disk labelled `CIDATA`, with `mkfs.vfat` and `mcopy`, which need no root.
+Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine and puts them on a small vfat disk labelled `CIDATA`. It uses `mkfs.vfat` and `mcopy`, which need no root.
 
 *   The machine gets one ed25519 host key from the run and no other.
 *   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of the helper and the permission rule under `/var/lib/seawall-range/`, and `runcmd` runs the script.
 *   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. It installs the helper as its last command, so a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
-Each machine is one `qemu-kvm` process of the user, with user-mode networking, so the range needs no bridge, no tap device and no root.
+Each machine is one `qemu-kvm` process of the account that runs the range, with user-mode networking, so the range needs no bridge, no tap device and no root.
 
 ## What is planted where
 
@@ -112,12 +119,12 @@ Each planted machine has one weakness for each check file of the design. A clean
 | `management-port-public.toml` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
 | `package-below-fixed.toml` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite |
 
-The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image, it has a security update after the release on both distributions, and it depends only on libraries that the images have.
+The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image. It has a security update after the release on both distributions. It depends only on libraries that the images have.
 
 ## Move a pin
 
 The images and the package versions are pins in `machines.toml`.
 
-*   An image pin is a dated release build, never a daily build. A dated build can leave the mirror, so a failed download in `up.sh` means: move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
+*   An image pin is a dated release build, never a daily build. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
 *   The provision script replaces the apt sources of the image with the snapshot at `apt_snapshot`: `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
 *   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.
