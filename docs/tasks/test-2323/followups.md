@@ -7,3 +7,9 @@
 ## Diff review round 1
 
 *   [P3] `exchange` length test (contested, no change): the reviewer proposed `line.len() as u64 >= MAX_RESPONSE`. The `line.pop()` before the test already removes the last byte, so the current `+ 1 >= MAX_RESPONSE` is right. See "Contested findings" in the checklist.
+
+## Code review
+
+*   [nit] `evidence anchor` removes any existing `<file>.tmp`, also one the operator made (crates/cli/src/main.rs, `write_anchor`). Use a temporary name that only this command makes, or refuse when the file exists.
+*   [nit] An `init` killed part way leaves `<keys>/gw` without `<etc>/installation`, and every rerun refuses with `already_initialised`. Document the cleanup, or name the partial state in the detail.
+*   [nit] A usage error, `--help` or `--version` prints clap's text with no fingerprint line and no JSON object, even with `--json`. Say so in the module doc of crates/cli/src/main.rs and in section 7 of the design.
