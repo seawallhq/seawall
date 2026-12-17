@@ -1,0 +1,50 @@
+# Seawall
+
+Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use. It applies a reversible fix after a person approves it, and reverses the fix if a health check fails. It re-tests on a timer, and it writes every action to a record that can be verified without the tool. The first slice contains no AI: it calls no model and runs no attack agent.
+
+## What the tool claims
+
+The design sets five goals. Each goal makes one claim and has one limit.
+
+| Goal | Claim | Limit |
+| --- | --- | --- |
+| G1 Check | The tool reports four kinds of weakness on each target. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
+| G2 Fix and verify | A reversible fix is applied after approval, health-checked, reversed on failure, and re-tested on a timer. | Package upgrades are reported, not applied. A health check sees only what it tests. |
+| G3 Record | Every intended action is written before it starts, and every result is one of a fixed set of states. | Edits are detectable only against a fingerprint the operator stored off the machine. |
+| G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The attacker can still apply any step type to any target, which can deny service. A flaw in the helper removes this limit. |
+| G5 Tested on the real path | Every milestone check runs through the same components a real target uses. | The range is built by the author. |
+
+The design size is one operator and up to 20 targets per installation.
+
+A closed finding means: a check that failed on this target now passes, at this time, with these recorded inputs. It does not mean the target is secure.
+
+## What the tool does not claim
+
+*   No AI, model call or attack agent in the first slice.
+*   No testing from outside the organisation's network.
+*   No login attempts with guessed or default passwords against a target.
+*   No fix applied without approval.
+*   No package upgrade applied by the tool.
+*   No copies of real servers.
+*   No web interface.
+*   No managed service, console or hosting by the author.
+*   No action on a target that is not in the scope file with a matching host key.
+
+The first slice does not address the gap "nobody is on watch when an attacker arrives".
+
+## State of the project
+
+The tool does nothing yet. The work is at milestone M0, Foundations.
+
+No organisation has been asked whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on.
+
+This file has no install steps. They come with the first milestone that ships something to install.
+
+## Links
+
+*   The design of the first slice: [docs/designs/seawall.md](docs/designs/seawall.md)
+*   The roadmap of the later slices: [docs/designs/roadmap.md](docs/designs/roadmap.md)
+*   The license, Apache-2.0: [LICENSE](LICENSE)
+*   How to report a flaw: [SECURITY.md](SECURITY.md)
+*   The contribution terms: [CONTRIBUTING.md](CONTRIBUTING.md)
+*   The rules for every change: [AGENTS.md](AGENTS.md)

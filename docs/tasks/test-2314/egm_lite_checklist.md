@@ -19,16 +19,16 @@ Write the three root documents: `README.md`, `SECURITY.md` and `CONTRIBUTING.md`
 
 ## Change targets
 
-- [ ] `README.md` (create). Sections, in this order:
+- [x] `README.md` (create). Sections, in this order:
     *   A title and one paragraph from the design's "Overview": a self-hosted tool for an organisation with no security team and one Linux administrator. It checks servers from the inside, applies a reversible fix after a person approves it, reverses it when a health check fails, re-tests on a timer and writes every action to a record that can be verified without the tool. The first slice has no AI.
     *   "What the tool claims": the five goals G1 to G5, each with its claim and its limit, in the words of the design's "Goals" table. The design size: one operator, up to 20 targets. The sentence of "What the tool claims": a closed finding means a check that failed on this target now passes, at this time, with these recorded inputs, and it does not mean the target is secure.
     *   "What the tool does not claim": each item of the design's "Non-Goals", and that the first slice does not address the gap "nobody is on watch when an attacker arrives".
     *   "State of the project": the tool does nothing yet. The work is at milestone M0, Foundations. No organisation has been asked whether it wants the tool, and the demand gate before M1 decides whether work goes on. There are no install steps until a milestone ships something to install.
     *   Links: the design `docs/designs/seawall.md`, the roadmap `docs/designs/roadmap.md`, `LICENSE` (Apache-2.0), `SECURITY.md`, `CONTRIBUTING.md` and `AGENTS.md`.
-- [ ] `SECURITY.md` (create): how to report a flaw in this repository's own code. Report it privately through GitHub private vulnerability reporting (the "Report a vulnerability" button on the repository's Security tab), never in a public issue, pull request or task record. What a report holds: the affected file or component, the steps to reproduce, and the effect. What happens next: the owner decides on the fix, and the fix is not developed in public until it is released. A published flaw in a third-party dependency is public already: report it as a normal issue, and the update runs as a normal task. Which versions get fixes: none is released yet, so fixes go to `main`. The "Report a vulnerability" button is not available yet: it arrives when the repository becomes public. Until then, the reporter opens a public issue that asks for a private contact and holds no detail of the flaw. [⏳ ACK] the reporting channel (see below).
-- [ ] `CONTRIBUTING.md` (create): the contribution terms. A contribution is licensed under the Apache License 2.0, as section 5 of `LICENSE` says, with no separate contributor agreement. A contributor submits only work they have the right to license. Every change follows the process in `AGENTS.md`: it starts from a task, goes through the reviews, and merges only with `scripts/merge.sh`. An outside contributor starts by opening an issue that describes the change. The owner then creates the task and merges the result. Commits use Conventional Commits. A security flaw goes to `SECURITY.md`, not to a pull request.
-- [ ] [AGENTS.md](../../../AGENTS.md) rule 19 (modify): "as `SECURITY.md` says, once that file exists" becomes "as SECURITY.md says", with SECURITY.md as a Markdown link to the root file `SECURITY.md`. No other change to the rule.
-- [ ] Run `scripts/check_docs.py` on the four files. It passes.
+- [x] `SECURITY.md` (create): how to report a flaw in this repository's own code. Report it privately through GitHub private vulnerability reporting (the "Report a vulnerability" button on the repository's Security tab), never in a public issue, pull request or task record. What a report holds: the affected file or component, the steps to reproduce, and the effect. What happens next: the owner decides on the fix, and the fix is not developed in public until it is released. A published flaw in a third-party dependency is public already: report it as a normal issue, and the update runs as a normal task. Which versions get fixes: none is released yet, so fixes go to `main`. The "Report a vulnerability" button is not available yet: it arrives when the repository becomes public. Until then, the reporter opens a public issue that asks for a private contact and holds no detail of the flaw. [⏳ ACK] the reporting channel (see below).
+- [x] `CONTRIBUTING.md` (create): the contribution terms. A contribution is licensed under the Apache License 2.0, as section 5 of `LICENSE` says, with no separate contributor agreement. A contributor submits only work they have the right to license. Every change follows the process in `AGENTS.md`: it starts from a task, goes through the reviews, and merges only with `scripts/merge.sh`. An outside contributor starts by opening an issue that describes the change. The owner then creates the task and merges the result. Commits use Conventional Commits. A security flaw goes to `SECURITY.md`, not to a pull request.
+- [x] [AGENTS.md](../../../AGENTS.md) rule 19 (modify): "as `SECURITY.md` says, once that file exists" becomes "as SECURITY.md says", with SECURITY.md as a Markdown link to the root file `SECURITY.md`. No other change to the rule.
+- [x] Run `scripts/check_docs.py` on the four files. It passes.
 
 ## Test plan
 
@@ -56,10 +56,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1, verdict LGTM. Three findings fixed in this checklist.
-*   Head: the commit "docs: triage of TEST-2314 spec review round 1".
-*   Next step: exec (implement the change targets).
-*   Files to read: this checklist, spec-review.md.
+*   Step done: exec. README.md, SECURITY.md and CONTRIBUTING.md created, AGENTS.md rule 19 links SECURITY.md.
+*   Head: the commit "docs: README, SECURITY and CONTRIBUTING (TEST-2314)".
+*   Next step: diff review round 1.
+*   Files to read: this checklist, README.md, SECURITY.md, CONTRIBUTING.md, AGENTS.md rule 19.
 
 ---
 
