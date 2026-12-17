@@ -15,7 +15,7 @@ Give the gateway the operation `scope_check`. The gateway reads the scope file, 
 
 *   M0-I (TEST-2321) and M0-F (TEST-2318) have merged to `main` (commits 892ff93 and 082b878). The branch starts at 892ff93.
 *   Newest stable releases on crates.io: `russh` 0.66.2 (Apache-2.0, `rust-version` 1.89), `tokio` 1.54.2, `toml` 1.2.3+spec-1.1.0, `serde` 1.0.230, `sha2` 0.11.3, `rand` 0.10.5. `russh-keys` is no longer a separate crate: `russh::keys` re-exports `ssh-key` 0.7.0.
-*   `russh` 0.66.2 needs one crypto back end, `aws-lc-rs` (its default, a C build) or `ring`. The crate uses `default-features = false, features = ["ring"]`. It keeps the Curve25519 key exchange and the ChaCha20-Poly1305 and AES-GCM ciphers through `ring`, and Ed25519 keys, which OpenSSH on Debian 13 and Ubuntu 24.04 offers.
+*   `russh` 0.66.2 needs one crypto back end, `aws-lc-rs` (its default, a C build) or `ring`. The crate uses `default-features = false, features = ["ring", "cipher-aes-gcm"]`. Without `cipher-aes-gcm`, a default feature, the client offers only ChaCha20-Poly1305 (diff review round 1). It keeps the Curve25519 key exchange and the ChaCha20-Poly1305 and AES-GCM ciphers through `ring`, and Ed25519 keys, which OpenSSH on Debian 13 and Ubuntu 24.04 offers.
 *   In a scratch copy of the workspace with the new dependencies, `cargo generate-lockfile` with toolchain 1.100.1 locked 146 packages. `cargo deny check` then failed in two ways, and passed ("advisories ok, bans ok, licenses ok, sources ok") with the `deny.toml` change below:
     *   Licenses that the new crates use: `BSD-3-Clause` (`curve25519-dalek`, `ed25519-dalek` and one more), `ISC`, `Apache-2.0 AND ISC` (`ring`) and `Unicode-3.0` (`unicode-ident`).
     *   Duplicate versions that the new crates bring and that the workspace cannot remove: `getrandom` 0.2.17 (`ring`) beside 0.4.4 (`rand`, `russh`), `nix` 0.31.4 (`russh-cryptovec`) beside 0.32.0 (the gateway), and `syn` 2.0.119 (proc macros of `curve25519-dalek`, `delegate`, `enum_dispatch`) beside 3.0.10. On Windows targets, `ring` and `pageant` add `windows-sys` 0.52.0 and more duplicates. The tool runs on Linux only, so `deny.toml` limits the graph to the Linux and macOS targets.
@@ -45,7 +45,7 @@ Give the gateway the operation `scope_check`. The gateway reads the scope file, 
 
 ## Change targets
 
-- [x] [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml) (modify): add `russh = { version = "0.66.2", default-features = false, features = ["ring"] }`, `tokio = { version = "1.54.2", features = ["rt", "net", "time"] }`, `toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }`, `serde = { version = "1.0.230", features = ["derive"] }` and `sha2 = "0.11.3"`. Dev-dependency `rand = "0.10.5"` for the test keys.
+- [x] [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml) (modify): add `russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"] }`, `tokio = { version = "1.54.2", features = ["rt", "net", "time"] }`, `toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }`, `serde = { version = "1.0.230", features = ["derive"] }` and `sha2 = "0.11.3"`. Dev-dependency `rand = "0.10.5"` for the test keys.
 - [x] `Cargo.lock` (modify): Cargo adds the new packages. The versions that are already locked do not change.
 - [x] [deny.toml](../../../deny.toml) (modify): a `[graph]` `targets` list with `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin` and `aarch64-apple-darwin`. Allow `BSD-3-Clause`, `ISC` and `Unicode-3.0`. A `[bans]` `skip` list for `getrandom@0.2.17`, `nix@0.31.4` and `syn@2.0.119`, each with a `reason` that names the crate that pulls it.
 - [x] `crates/gateway/src/scope.rs` (create): the scope file types and parser, the lookup by name, the host-key comparison and fingerprint, and the expected helper checksum, as the decisions say. Unit tests: a valid file with two targets and the default port, an unknown key, a duplicate name, a bad name, a bad port, a bad `host_key`, a `host_key` of type `ecdsa-sha2-nistp256` (an error that names the type), a file over 1 MiB, an empty file, lookup of a missing name, a pinned key with and without a comment compared with the same key, and the expected checksum is 64 lower-case hex digits.
@@ -93,10 +93,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Every change target is implemented and checked. The Linux container check passed.
-*   Head: the commit "fix: keep the Cargo build folder out of the gitleaks scan (TEST-2322)" on task/test-2322.
-*   Next: diff review round 1 of the task diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2322/egm_lite_checklist.md, crates/gateway/src/scope.rs, crates/gateway/src/read.rs, crates/gateway/src/main.rs.
+*   Step done: triage of diff review round 1. The P1 fix adds `cipher-aes-gcm` to `russh`, and a comment marks the certificate arm in `read.rs`.
+*   Head: the commit "fix: turn on the AES-GCM cipher of russh (TEST-2322)" on task/test-2322.
+*   Next: diff review round 2 of the task diff against the merge base with origin/main.
+*   Read: docs/tasks/test-2322/diff-review.md, crates/gateway/Cargo.toml, docs/designs/seawall.md "Dependencies".
 
 ---
 

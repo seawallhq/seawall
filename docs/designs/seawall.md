@@ -388,7 +388,7 @@ This plan does not meet the implementation-readiness standard, by decision: the 
 
 | Need | Library | Checked that it exists | Version |
 | --- | --- | --- | --- |
-| SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the feature `ring`. It keeps curve25519 key exchange, chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
+| SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the features `ring` and `cipher-aes-gcm`. It keeps curve25519 key exchange, chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
 | Async runtime | `tokio` | Yes, required by `russh` | 1.54.2 with the features `rt`, `net` and `time` |
 | Fingerprint, helper checksum | `sha2` | Yes | 0.11.3 |
 | JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |

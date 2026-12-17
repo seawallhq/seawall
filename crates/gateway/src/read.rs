@@ -201,6 +201,7 @@ impl client::Handler for Pin {
                 }
                 scope::fingerprint(key)
             }
+            // The client sends no certificate types, so this arm fails closed and never runs.
             PublicKeyOrCertificate::Certificate(cert) => cert
                 .public_key()
                 .fingerprint(russh::keys::HashAlg::Sha256)

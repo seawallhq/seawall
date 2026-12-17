@@ -13,7 +13,7 @@ path = "src/main.rs"
 [dependencies]
 evidence = { path = "../evidence" }
 nix = { version = "0.32.0", features = ["fs", "socket", "user"] }
-russh = { version = "0.66.2", default-features = false, features = ["ring"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 sha2 = "0.11.3"
