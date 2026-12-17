@@ -24,8 +24,7 @@ type SeawallChecks {
   """
   clippy: Void @check {
     rust
-      .withExec(["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])
-      .withExec(["sh", "-c", sccacheStats])
+      .withExec(["with-stats", "cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"])
       .sync
     null
   }
@@ -35,8 +34,7 @@ type SeawallChecks {
   """
   test: Void @check {
     rust
-      .withExec(["cargo", "test", "--workspace", "--locked"])
-      .withExec(["sh", "-c", sccacheStats])
+      .withExec(["with-stats", "cargo", "test", "--workspace", "--locked"])
       .sync
     null
   }
@@ -123,6 +121,7 @@ type SeawallChecks {
       .from("rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578")
       .withExec(["rustup", "component", "add", "--toolchain", "1.100.1", "rustfmt", "clippy"])
       .withEnvVariable("CARGO_TERM_COLOR", "never")
+      .withNewFile("/usr/local/bin/with-stats", withStats, permissions: 493)
   }
 
   let rust: Container! {
@@ -163,8 +162,18 @@ type SeawallChecks {
     "apt-get update && apt-get install -y --no-install-recommends ca-certificates git && rm -rf /var/lib/apt/lists/*"
   }
 
-  let sccacheStats: String! {
-    "if command -v sccache >/dev/null; then sccache --show-stats; fi"
+  """
+  Runs a command, then prints the sccache statistics when sccache is installed. The statistics belong
+  to the sccache server that the command started, so they have to be read in the same exec.
+  """
+  let withStats: String! {
+    """
+    #!/bin/sh
+    "$@"
+    rc=$?
+    if command -v sccache >/dev/null; then sccache --show-stats; fi
+    exit $rc
+    """
   }
 
   """

@@ -74,8 +74,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build, part 1: the Dagger module (Dang SDK), its file-list functions and `dagger.toml` are committed. The VOLUMES mode keeps the whole CARGO_HOME on one volume.
-*   Head: the commit "fix: share the cargo home volume in the TEST-2326 module".
+*   Step done: build, part 1: the Dagger module (Dang SDK), its file-list functions and `dagger.toml` are committed. clippy and test print the sccache statistics in their own exec.
+*   Head: the commit "fix: read the sccache statistics in the same exec in the TEST-2326 module".
 *   Next step: build, part 2: the measurement runs and `docs/dagger-pilot.md`.
 *   Files to read: egm_lite_checklist.md, `.dagger/modules/seawall-checks/main.dang`, `dagger.toml`.
 
