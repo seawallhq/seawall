@@ -220,6 +220,10 @@ The fixes get one fix-diff round (rule 16). You decide each contested important 
 
 Tasks in `merge` wait in a queue, ordered by the Queue column of the ledger. Merge one task at a time, so that each merge sees the `main` that the merge before it left.
 
+GitHub's merge queue is on when the owner has turned it on for `main`. `scripts/merge.sh --dry-run` tells you: its merge command ends with `(merge queue)` or `(no merge queue)`. The ledger queue below still orders the merges, one task at a time, and steps 1, 2, 3, 5 and 7 apply on both paths. GitHub's merge queue tests each pull request on top of `main` (AGENTS.md rule 6), so with it on, steps 4 and 6 apply only to a task that GitHub's merge queue dropped or that `scripts/merge.sh` refused, such as a branch that conflicts with `main` or is behind a gate change on `main`.
+
+When the owner turns on GitHub's merge queue, the last `records` run of every open pull request came from a copy of `scripts/merge.sh` on `main` that had no `--check-only`, so it failed. Give each open pull request a new `records` run, with a push or a body edit, before it joins GitHub's merge queue.
+
 1.  The head of the queue is the row with the lowest Queue number among rows in `merge` or `rebase`. The queue skips rows in `gate-approval` and `manual`.
 2.  When the head is in `rebase`, merge nothing. Wait for its runner: end your turn, or wait in one blocking command. A younger row that returns `ready` from its rebase first goes back to `merge` and waits for its turn.
 3.  When the head's newest `integration` run on its head commit is queued or running, first run the copy of `scripts/merge.sh` on `main` with `--dry-run`, with the snippet in AGENTS.md rule 8 and `bash "$f" --dry-run <pr-number>`. When it passes with an `integration: SUCCESS on <old head>, carried across clean rebase` line, the run on the head does not gate the merge. Go on to step 4 (the carry of AGENTS.md rule 8). Otherwise merge nothing, no other task either. Wait for the run in one command, `gh run watch <run id> --exit-status` with a timeout longer than the run, or end your turn. When the run fails, set the row to `manual`. The next number becomes the head.
@@ -247,12 +251,24 @@ git fetch origin main
 git rev-parse "<mergeCommit oid>^{tree}" "<headRefOid>^{tree}"
 ```
 
-The merge holds only when the state is `MERGED` and the two trees are equal.
+The merge holds only when the state is `MERGED` and the two trees are equal. On the path of GitHub's merge queue, it also holds when the state is `MERGED`, the trees differ, and the merge commit has a passing `check` run of event `merge_group` from `.github/workflows/ci.yml` on that same commit:
+
+```sh
+gh api "repos/<owner>/<repo>/commits/<mergeCommit oid>/check-runs?check_name=check" \
+  --jq '.check_runs[] | select(.conclusion == "success") | .details_url'
+gh api "repos/<owner>/<repo>/actions/runs/<run id from the details_url>" \
+  --jq '.event + " " + .path + " " + .head_sha'
+```
+
+The second command must print `merge_group .github/workflows/ci.yml <mergeCommit oid>`.
+
+On the path of GitHub's merge queue, `scripts/merge.sh` prints `merge.sh: PR #<n> added to the merge queue` and then waits for up to an hour. When the command moves to the background, wait for it as the "Waiting" section says, and never run it again. When it accepts a merge commit through the `merge_group` run, it prints `merge.sh: merged tree checked by the merge queue (run <id>)`.
 
 `scripts/merge.sh` prints which run it accepted: `integration: SUCCESS on <head>`, or one line `integration: SUCCESS on <old head>, carried across clean rebase <old head>..<new head>` for each carried rebase. After a carried merge, the run on the merged pull request's own head no longer gates anything. Cancel it with `gh run cancel <run id>` to free the runner. Cancel only that run of this pull request's head, never a run of another branch. Then watch the run on `main` after the merge, as the safety net of section 8, step 3.
 
 *   If the output says `REFUSE: ...`, nothing was merged. Fix the cause and run the snippet again.
 *   If the output says `ERROR: gh pr merge failed` or `ERROR: merge not confirmed`, never run `scripts/merge.sh` again. Run the confirmation. If the merge does not hold, ask the user.
+*   If the output says `ERROR: PR #<n> left the merge queue without a merge` or `ERROR: merge queue wait timed out`, never run `scripts/merge.sh` again yet. The pull request can still be in GitHub's merge queue or on auto-merge. Read its state with `gh pr view <pr-number> --json state,isInMergeQueue,autoMergeRequest`, and repeat the confirmation after each wait (see "Waiting") until the state is `MERGED` or the pull request is open, out of GitHub's merge queue and has no auto-merge request. When it merged, check that the merge holds as above. When it is out, read the reason on the pull request's timeline, fix it (a rebase as in section 8, step 4, after a conflict), and merge it again from the ledger queue.
 *   If the output says `ERROR: ... the merged tree differs from the checked tree`, run `scripts/check.sh` on the new `origin/main` in a clean worktree. Show the user that result and ask what to do. Leave the Macro task status unchanged.
 
 When the merge holds, set the ledger row to `report`, clear its Queue number, start the batch rebase of section 8, step 6, and remove the worktree from the main checkout:

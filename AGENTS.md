@@ -50,6 +50,8 @@ Each milestone of the design adds its checks to `scripts/check.sh` in the same t
 
 The workflow `.github/workflows/ci.yml` (workflow `ci`, job `check`) runs `scripts/check.sh` on every pull request and in the merge queue. It runs on the GitHub-hosted runner `ubuntu-26.04`. A pull request from a fork runs the job too. This repository never uses self-hosted runners, because there fork code runs on the owner's network. The job first installs the Rust toolchain of `rust-toolchain.toml`, cargo-deny, gitleaks, shellcheck, Node.js, jq and python3, each at a pinned version (rule 20), so that CI uses the same versions as a laptop, whatever the image ships. It then only calls `scripts/check.sh`, so every check also runs on a laptop. The job fails when the result is not a clean PASS: a result with `-dirty` or `tool-skips=` fails it too. It is not the `integration` gate and not a gate file, so `scripts/merge.sh` does not wait for it.
 
+The workflow `.github/workflows/records.yml` (workflow `records`, job `records`) runs the record checks of `scripts/merge.sh` with `--check-only`. It runs on every pull request and in GitHub's merge queue, and again when the pull request body changes, because the `check.sh: PASS` line of rule 7 goes into the body after the push. It runs the copy of `scripts/merge.sh` on `main`, as rule 8 says, and checks every item of rule 8 except the `integration` run, which GitHub's merge queue requires by its own name. A pull request whose records do not hold fails the job, so GitHub's merge queue refuses it, also for a merge that does not go through `scripts/merge.sh`. `scripts/merge.sh` stays the gate. The workflow is not a gate file: it runs from the pull request, so a pull request can change it, which is the known gap of rule 8.
+
 When to run the checks in a task:
 
 *   While you iterate, run targeted checks only: the cargo tests and linters of the crates you changed, shellcheck for shell files, `scripts/check_docs.py` for Markdown, and a `node` parse check for the runner workflow.
@@ -132,6 +134,7 @@ Rebase the task branch on `origin/main`. Never merge `main` into it.
 *   After any other rebase (a conflict, a task commit that changed beyond context, a commit after the rebase, or a range-diff file other than the one the round asked for), the round reviews the whole task diff against the new base.
 *   `scripts/merge.sh` accepts the round: it has its `Reviewed head:` line, and nothing outside the records folder changes after it. A round that `scripts/rebase-clean.sh` wrote also lets the old head's passing `integration` run carry to the new head (rule 8).
 *   This round does not count toward the cap of rule 15. The builder escalates a P0 or P1 from this round as in rule 15.
+*   With GitHub's merge queue on `main` (rule 8), the queue tests each pull request's squash on top of `main` and the pull requests ahead of it. So two rebases of the ledger queue of the /task skill are not needed there: the rebase that only catches up with `main` right before a merge (section 8, step 4), and the batch rebase of the other ready tasks after each merge (section 8, step 6). These rebases stay: a rebase after a conflict with `main` or after GitHub's merge queue drops the pull request, a rebase when `main` changed a gate file after the branch started (rule 8 refuses until then), a clean scripted rebase for the integration carry of rule 8, and the final rebase step of the runner.
 
 ### 7. Pull requests
 
@@ -183,9 +186,25 @@ Only the owner writes the `Accepted by: owner` line of the `## Gate changes` sec
 
 The rule covers only the gate files. The integration run also takes the code under test from the pull request: the test files and the Cargo manifests. A change to them can weaken the check too. That is a known gap, and the diff review and the code review cover it.
 
-After the merge, `scripts/merge.sh` compares the merged tree with the checked tree. If it prints `ERROR: ... the merged tree differs`, `main` had commits that the branch did not have, so `scripts/check.sh` never checked the merged tree. Run `scripts/check.sh` on the new `main` and escalate to the owner. Never run `gh pr merge` directly.
+When every check holds, `scripts/merge.sh` asks GitHub whether `main` has GitHub's merge queue. When it cannot tell, it refuses with `REFUSE: cannot tell whether main has a merge queue`. Then it merges in one of two ways:
 
-When more than one task is ready, the coordinator merges them one at a time through the merge queue of the [/task skill](.claude/skills/task/SKILL.md). The oldest ready task goes first. The coordinator never merges a task ahead of a task whose `integration` run is still going, unless `scripts/merge.sh --dry-run` accepts that task through the carry. After each merge, it rebases every other ready task (rule 6).
+*   Without GitHub's merge queue, it merges directly with a squash: `gh pr merge <pr-number> --squash --match-head-commit <head>`.
+*   With GitHub's merge queue, it adds the pull request to the queue: `gh pr merge <pr-number> --match-head-commit <head>`, with no merge method, because the queue sets it. When required checks are still pending, GitHub turns on auto-merge, and the pull request joins the queue once they pass. The script prints `merge.sh: PR #<n> added to the merge queue` and waits until the pull request is merged. It reads the pull request every 30 seconds, for up to an hour (`MERGE_SH_QUEUE_POLL` and `MERGE_SH_QUEUE_WAIT`, in seconds).
+
+The queue path relies on these settings of GitHub's merge queue, which the owner sets: the squash merge method, a group size of one, and the checks `check` and `records` required.
+
+After the merge, `scripts/merge.sh` compares the merged tree with the checked tree. On the queue path, `main` can move while the pull request waits, and GitHub's merge queue tests the squash on top of the new `main`. So when the trees differ there, the script also accepts a merge commit that has a successful `check` run of `.github/workflows/ci.yml` with the event `merge_group` on that same commit. GitHub's merge queue moves `main` to the commit that its required checks tested, so that run is `scripts/check.sh` on the merged tree. The script then prints `merge.sh: merged tree checked by the merge queue (run <id>)`. These lines end a run without a merge that holds:
+
+*   `ERROR: ... the merged tree differs`: `main` had commits that the branch did not have, and no run of `scripts/check.sh` checked the merged tree. Run `scripts/check.sh` on the new `main` and escalate to the owner.
+*   `ERROR: gh pr merge failed` or `ERROR: merge not confirmed`: it is not known whether the merge happened.
+*   `ERROR: PR #<n> left the merge queue without a merge`: the pull request is open and out of GitHub's merge queue with no auto-merge request in two reads in a row, or it was closed.
+*   `ERROR: merge queue wait timed out for PR #<n>`: the hour ran out.
+
+After an `ERROR:` line, the coordinator never runs `scripts/merge.sh` again for the same attempt. It confirms the merge as section 9 of the [/task skill](.claude/skills/task/SKILL.md) says. After a timeout or a drop error, the pull request can still be in GitHub's merge queue or on auto-merge, so the coordinator repeats the confirmation until the state is `MERGED` or the pull request is out of GitHub's merge queue with no auto-merge request. Only then does a dropped pull request go back to the ledger queue for a new attempt, after a rebase when it conflicts with `main` (rule 6).
+
+Never run `gh pr merge` directly, also not to add a pull request to GitHub's merge queue.
+
+When more than one task is ready, the coordinator merges them one at a time through the ledger queue of the [/task skill](.claude/skills/task/SKILL.md). The oldest ready task goes first. The coordinator never merges a task ahead of a task whose `integration` run is still going, unless `scripts/merge.sh --dry-run` accepts that task through the carry. After each merge, it rebases every other ready task (rule 6), unless GitHub's merge queue is on, as rule 6 says.
 
 ### 9. Pushing
 
@@ -284,6 +303,7 @@ Subagents cannot start their own subagents. The per-task runner is a Workflow sc
 ## Enforcement
 
 *   `.githooks/pre-push` runs `scripts/check.sh` (rule 9).
+*   The `records` check (`.github/workflows/records.yml`) is GitHub's merge queue's own copy of the record checks of `scripts/merge.sh` ("Build and test" and rule 8).
 *   `scripts/merge.sh` checks the items in rule 8. It does not count review rounds, read `followups.md` or examine how the branch was updated, apart from the range-diff and the commit counts of a scripted `(rebase)` round and the rule 5 check after the round, which the carry of rule 8 recomputes. The reviewed code of the old head stays a check of the review rounds (rule 6). The coordinator makes sure that those hold.
 *   `.claude/settings.json` runs `.claude/hooks/guard-bash.sh` before every shell command that an agent runs. It is not yet known whether that covers the agents that a Workflow run starts, such as the `/task` runner's builder steps, which push and open pull requests. The first real run of the runner settles it. The pre-push hook and `scripts/merge.sh` hold either way.
 

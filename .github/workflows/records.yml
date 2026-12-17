@@ -1,0 +1,67 @@
+# records: runs the record checks of scripts/merge.sh (scripts/merge.sh --check-only) on every pull request
+# and in GitHub's merge queue, so that the queue itself refuses a pull request whose records do not hold.
+#
+# scripts/merge.sh stays the gate (AGENTS.md rule 8): it runs the same checks from main before it adds a pull
+# request to GitHub's merge queue. This workflow is the queue's own refusal, for a merge that does not go
+# through scripts/merge.sh. The step runs the copy of scripts/merge.sh on main, as rule 8 says, so a pull
+# request cannot change the checks that judge it. The workflow file itself runs from the pull request, so a
+# pull request can change this file. That is the same known gap as for the test files in rule 8, and the diff
+# review and the code review cover it. This file is not a gate file.
+#
+# A pull request body edit re-runs this workflow, because the check.sh PASS line of rule 7 goes into the body
+# after the push. The ci workflow cancels a running check on each new run, so the records job has a
+# workflow and a concurrency group of its own.
+name: records
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  merge_group:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: records-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  records:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      # The pull request head, not the merge ref, which does not exist while the pull request conflicts with
+      # main. The checks run from main's copy of scripts/merge.sh and fetch what they need.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The runner image's gh, jq and git, with no version pin.
+      - name: Run the record checks of scripts/merge.sh on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          pr="$PR_NUMBER"
+          if [ -z "$pr" ]; then
+            # In GitHub's merge queue: refs/heads/gh-readonly-queue/main/pr-<n>-<sha>.
+            re='^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}$'
+            if ! [[ "$QUEUE_REF" =~ $re ]]; then
+              echo "::error::cannot read the pull request number from the merge group ref '$QUEUE_REF'"
+              exit 1
+            fi
+            pr="${BASH_REMATCH[1]}"
+          fi
+          git fetch origin main
+          f="$(mktemp "$RUNNER_TEMP/merge-from-main.XXXXXX")"
+          git show origin/main:scripts/merge.sh >"$f"
+          bash "$f" --check-only "$pr"

@@ -422,6 +422,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests and in the merge queue, on a GitHub-hosted runner. Range tests run where "Test range" says.
+*   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. `scripts/merge.sh` stays the gate.
 
 #### 2. `helper/` (M0)
 
