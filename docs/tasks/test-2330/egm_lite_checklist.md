@@ -69,7 +69,7 @@ Each document was read in full with each skill, in the order better-writing, no-
 
 ### README.md
 
-*   better-writing: two findings, both fixed. Passive voice: `a record that can be verified without the tool` became `a record that anyone can verify without the tool`. Perfect tense: `No organisation has been asked` became `So far, nobody asked an organisation`. The goal table keeps its passive cells, such as `The range is built by the author.`, because it copies the goal table of the design word for word.
+*   better-writing: two findings, both fixed. Passive voice: `a record that can be verified without the tool` became `a record that anyone can verify without the tool`. Perfect tense: `No organisation has been asked` became `So far, nobody asked an organisation`. Code review finding 1 (fixed): `So far` needs the present perfect, so the sentence is now `Nobody has asked an organisation yet whether it wants the tool.` The goal table keeps its passive cells, such as `The range is built by the author.`, because it copies the goal table of the design word for word.
 *   no-ai-slop: detect found no pattern to cut. The line `It does not mean the target is secure.` is a real correction, not a binary-contrast tic, so it stays. The list under "What the tool does not claim" is the scope list of the design and stays.
 *   humanizer: no finding. The four sentences of the opening that start with `It` each carry one goal, and no dash, bold label, triad or closer appears.
 
@@ -94,7 +94,7 @@ Each document was read in full with each skill, in the order better-writing, no-
 
 ### range/README.md
 
-*   better-writing: seven findings, all fixed. Banned person: the four uses of `the user` became `the account that runs the range`, `that account` and `your own`. Sentence length over 20 words: the sentence on the owner's range host, the refusal and start-up sentences of `up.sh` (now a lead-in, a list of the four refusal cases and four sentences), the tunnel sentence, the `CIDATA` sentence and the sentence on `libde265-0` were split.
+*   better-writing: seven findings, all fixed. Banned person: the four uses of `the user` became `the account that runs the range`, `that account` and `your own`. Code review finding 4 (fixed): `your own SSH setup` named the reader instead of the range account, so it is now `the SSH setup of the account that runs the range`. Sentence length over 20 words: the sentence on the owner's range host, the refusal and start-up sentences of `up.sh` (now a lead-in, a list of the four refusal cases and four sentences), the tunnel sentence, the `CIDATA` sentence and the sentence on `libde265-0` were split.
 *   no-ai-slop: one finding, fixed. Colon reveal: ``a failed download in `up.sh` means: move the pin`` became a condition before the command, ``If a download in `up.sh` fails, move the pin``.
 *   humanizer: no further finding.
 
@@ -106,7 +106,7 @@ Each document was read in full with each skill, in the order better-writing, no-
 
 ### Fact check
 
-`rtk bypass git show 76765aeb67b7a5fd34c4007255356f5e414c85d2:<file>` against the working file, for the six documents: the multisets of fenced code blocks, inline code spans, link targets, headings and numbers in prose are the same before and after. No heading changed. Every difference is a wording change inside prose. `scripts/check_docs.py` passes on the six files.
+`rtk bypass git show 76765aeb67b7a5fd34c4007255356f5e414c85d2:<file>` against the working file, for the six documents: the multisets of fenced code blocks, inline code spans, link targets, headings and numbers in prose are the same before and after, with one exception. The lead-in of the round 1 fix in `helper/install.md` adds one `StrictModes` span, so that file has 152 inline code spans instead of 151. The comparison was run again after the code-review fixes, and that span is the only difference. No heading changed. Every difference is a wording change inside prose. `scripts/check_docs.py` passes on the six files.
 
 ---
 
@@ -117,10 +117,17 @@ Each document was read in full with each skill, in the order better-writing, no-
 
 Spec review: required
 
+## Code-review fixes
+
+*   Finding 1, `README.md` line 39: the sentence is now `Nobody has asked an organisation yet whether it wants the tool.`
+*   Finding 4, `range/README.md` line 94: `your own SSH setup` is now `the SSH setup of the account that runs the range`.
+*   Finding 5, this checklist, "Fact check": records the added `StrictModes` span in `helper/install.md`.
+*   Findings 2 and 3 are in `followups.md`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 2 (LGTM; 2 P3 deferred to followups.md).
-*   Head: the commit "docs: triage of diff review round 2 of TEST-2330" on task/test-2330.
+*   Step done: code-review fixes (findings 1, 4 and 5); scripts/check.sh run.
+*   Head: the commit "docs: code-review fixes of TEST-2330" on task/test-2330.
 *   Last reviewed head: dd065cbda98f57d853d1306cc147e475fc1c50bf.
-*   Next: code review.
-*   Read: diff-review.md round 2; followups.md.
+*   Next: fix-diff round 3 (rule 16) on git diff dd065cbda98f57d853d1306cc147e475fc1c50bf.
+*   Read: code-review.md; checklist "## Code-review fixes".

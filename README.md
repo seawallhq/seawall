@@ -36,7 +36,7 @@ The first slice does not address the gap "nobody is on watch when an attacker ar
 
 The tool does nothing yet. The work is at milestone M0, Foundations.
 
-So far, nobody asked an organisation whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on.
+Nobody has asked an organisation yet whether it wants the tool. A demand gate comes before milestone M1, and it decides whether the work goes on.
 
 This file has no install steps. They come with the first milestone that ships something to install.
 

@@ -91,7 +91,7 @@ Each machine listens on `127.0.0.1` of the range host only, because a planted ma
 ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202 -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 "$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"
 ```
 
-A test of the tool's own connection uses the keys and the host keys of the run, and nothing of your own SSH setup:
+A test of the tool's own connection uses the keys and the host keys of the run, and nothing of the SSH setup of the account that runs the range:
 
 ```sh
 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201 seawall-read@127.0.0.1 inspect helper_checksum
