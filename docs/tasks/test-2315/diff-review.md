@@ -17,3 +17,29 @@ I also checked these points and found no problem. `shell: bash` runs with `-eo p
 *   [1] [P2] PROPOSE FIX: the three "Blind-spot risks" lines (the `seawall` scale set, its runner image and its network policy) can have no evidence before the push, and the empirical `ci` run is scheduled as the last change target. That is the `[⏳ ACK]` case of the legend. The checklist now tags the three lines `[⏳ ACK]` and points each one to the empirical-test change target, which records the run id as the evidence. The change is in the records folder only, so it needs no new round (rule 5). Trivial and clearly right, so it is not in `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 220e2108fc13fe5409dde4deb991172b2a7f26e1
+
+[✅ LGTM]
+
+Scope: the fixes of `git diff 232e5a465003934611a1f87841f09b9a5ea0b91a` at head 220e2108fc13fe5409dde4deb991172b2a7f26e1, which are the two code-review fixes in `.github/workflows/ci.yml`, the AGENTS.md "Build and test" paragraph, and the records.
+
+I checked these points and found no problem:
+
+*   Fork guard (`.github/workflows/ci.yml` lines 29-32): `if: github.event.pull_request.head.repo.full_name == github.repository` is at job level, before `runs-on`. A skipped job is never sent to a runner, so fork code does not reach `seawall`. The only trigger is `pull_request`, so `github.event.pull_request` is always set. A pull request from a branch of this repository has the same `full_name`, so it runs as before. The job is not a required gate (`scripts/merge.sh` does not wait for it), so a skipped fork run blocks nothing.
+*   libc6-dev check (`.github/workflows/ci.yml` line 62): `dpkg -s libc6-dev` uses the same pattern as the existing `libatomic1` check and adds the package only when it is missing. When `cc` is also missing, `build-essential` and `libc6-dev` are both installed, which is harmless. The step comment ("cc and libc6-dev link the Rust build") now matches the code. The fix adds no version pin, so rule 20 does not apply.
+*   AGENTS.md "Build and test": the new sentences match the guard ("every pull request from a branch of this repository", and fork pull requests do not start the job).
+*   Records: the checklist's "Code-review fixes" section and the changed "Pre-review exclusions" line match the code. `code-review.md` ends its triage without a `Blocking issues: none` line. That line is written by a later step (rule 3), not by this fix.
+
+[P3] `.github/workflows/ci.yml` line 1: the header comment still says the workflow runs "on every pull request", but now it runs only on pull requests from branches of this repository. Fix: add "from a branch of this repository" to the comment. A change to `ci.yml` would need another fix-diff round, so record this as a follow-up and do not fix it now.
+
+[P3] `docs/tasks/test-2315/egm_lite_checklist.md`, "Change targets", the apt-step bullet: it still names only the `command -v cc` and `dpkg -s libatomic1` checks. The new `dpkg -s libc6-dev` check is described only under "Code-review fixes", and `docs/designs/seawall.md` line 385 still says "on pull requests" with no word about forks. Fix: update the bullet in the records (no new round under rule 5). The design line is accurate enough to leave as it is.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX, deferred: the header comment of `.github/workflows/ci.yml` should say that the workflow runs on pull requests from a branch of this repository. A change to `ci.yml` after the reviewed head would need a new round (rule 5), so the fix goes to `followups.md`.
+*   [2] [P3] PROPOSE FIX: the apt-step bullet of "Change targets" in the checklist now names the `dpkg -s libc6-dev` check too. The change is in the records folder only, so it needs no new round (rule 5). Trivial and clearly right, so it is not in `followups.md`. The design line stays as it is, as the reviewer says.
+
+Final verdict: LGTM

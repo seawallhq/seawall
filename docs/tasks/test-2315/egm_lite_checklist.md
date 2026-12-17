@@ -35,7 +35,7 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 
 - [x] `.github/workflows/ci.yml` (create), with these steps in order:
     *   `actions/checkout` at 3d3c42e5aac5ba805825da76410c181273ba90b1 (v7.0.1), `fetch-depth: 0` so the gitleaks step scans the history that `HEAD` reaches, `persist-credentials: false`.
-    *   An apt step: when `command -v cc` or `dpkg -s libatomic1` shows one missing, it runs `sudo apt-get update` (the image deletes `/var/lib/apt/lists`) and installs the missing ones of `build-essential` (`cc` and `libc6-dev` for the Rust link) and `libatomic1` (the Node build, as in the owner's other repository). These are packages of the image's distribution, not version pins under rule 20, as the target distributions are not.
+    *   An apt step: when `command -v cc`, `dpkg -s libc6-dev` or `dpkg -s libatomic1` shows one missing, it runs `sudo apt-get update` (the image deletes `/var/lib/apt/lists`) and installs the missing ones of `build-essential` (`cc` and `libc6-dev` for the Rust link) and `libatomic1` (the Node build, as in the owner's other repository). These are packages of the image's distribution, not version pins under rule 20, as the target distributions are not.
     *   `actions/setup-node` at 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce (v7.2.0) with `node-version: 26.15.0`.
     *   `actions/setup-python` at 6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 (v7.1.0) with `python-version: 3.15.3`.
     *   rustup-init 1.29.3 for `x86_64-unknown-linux-gnu` from `static.rust-lang.org/rustup/archive/1.29.3/`, checked against its SHA-256, run with `-y --no-modify-path --default-toolchain none`. Then `rustup toolchain install` in the checkout installs 1.100.1 with `rustfmt` and `clippy` from `rust-toolchain.toml`, and `~/.cargo/bin` goes on `GITHUB_PATH`.
@@ -79,10 +79,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (both findings of `code-review.md`, in `ci.yml` and `AGENTS.md`).
-*   Head: the commit "fix: code-review fixes of TEST-2315". Last reviewed head: 232e5a465003934611a1f87841f09b9a5ea0b91a.
-*   Next step: fix-diff review round (rule 16) of `git diff 232e5a465003934611a1f87841f09b9a5ea0b91a`.
-*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
+*   Step done: triage of diff review Round 2 (fix-diff), Final verdict: LGTM. One P3 in `followups.md`.
+*   Head: the commit "docs: triage diff review round 2 (fix-diff) of TEST-2315". Last reviewed head: 220e2108fc13fe5409dde4deb991172b2a7f26e1.
+*   Next step: the code-review tail step (`Blocking issues: none` in `code-review.md`).
+*   Files to read: this checklist, `code-review.md`, `diff-review.md`, `followups.md`.
 
 ---
 
