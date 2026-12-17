@@ -32,3 +32,5 @@ Evidence: the finding holds against the code at this head.
 Fix to make: when a write into a newly created file fails, remove that file and sync the directory, so the writer never appends to a file that has a higher-numbered file after it. Add a test that forces a failed write after a rotation and checks that no empty file is left and that a following append and `open` work.
 
 Fix: done in `crates/evidence/src/writer.rs`, with two unit tests. See "Code-review fixes" in the checklist.
+
+Blocking issues: none

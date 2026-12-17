@@ -76,11 +76,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (fix-diff), LGTM. Its P3 is fixed in this checklist.
-*   Head: the commit "docs: triage diff review round 3 of TEST-2316".
+*   Step done: code-review tail. `code-review.md` ends with `Blocking issues: none`.
+*   Head: the commit "docs: code-review tail of TEST-2316".
 *   Last reviewed head: 40050937db86c372048d4fb9defdeb75d78f7cf9.
-*   Next step: code-review tail step.
-*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
+*   Next step: verify step of the runner.
+*   Files to read: this checklist, `code-review.md`, `spec-review.md`, `diff-review.md`.
 
 ## Known risks
 
