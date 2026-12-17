@@ -69,10 +69,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Every change target is done, and `scripts/check.sh` gave `check.sh: PASS 0acc887ef3cf1482de63913a0900664a4122b30b` on a clean tree.
-*   Head: the commit "docs: build of TEST-2317 done".
-*   Next step: diff review round 1.
-*   Files to read: this checklist, `docs/evidence-schema.md`.
+*   Step done: triage of diff review round 1. The round passed with `Final verdict: LGTM` on reviewed head 012da8c9886bd40792b3ab176539a20ee74887cc.
+*   Head: the commit "docs: triage of TEST-2317 diff review round 1".
+*   The P2 and P3 findings are in `followups.md`. No change outside the records folder.
+*   Next step: push and open the pull request.
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ---
 
