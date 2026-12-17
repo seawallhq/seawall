@@ -71,3 +71,5 @@ Reviewed pull request: #12, head 3c8b1d404771c8a997807f0e35b7b194b45f5c85.
 7.  [nit] `docs/tasks/test-2326/egm_lite_checklist.md` line 34, the change targets name `dagger.json`: follow-up. The targets record the plan that the spec review checked, and the "Build notes" (line 62) record that Dagger 1.0 uses `dagger.toml` and `dagger-module.toml`. The comparison's pin table names `dagger-module.toml` for `engineVersion`. It goes to `followups.md`.
 
 Marked to fix: findings 1, 2 and 4. Contested: none.
+
+Blocking issues: none
