@@ -24,3 +24,27 @@ Reviewed head 1c7249dade2bede655b0c7f5c490dd813b7f351e against the merge base 08
 4.  [P3] a loaded timer left after a failed `systemd-run`: PROPOSE FIX in a later task. Written to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (rebase)
+
+Reviewed head: becb769f08caf2f406e9bc13b3f020bbd14c35e3
+
+[✅ LGTM]
+
+Clean-claim check for this (rebase) round:
+
+- I reran `git range-diff --creation-factor=100 082b878d92f4730432f0af18a188c449019b3939..7803aca68ebb4b67eab800241e47af373e895403 0aa5c3d676f45a8c0ce1ecee5dfbaf929d5736e6..becb769f08caf2f406e9bc13b3f020bbd14c35e3` in the worktree. Its output is the same as the given range-diff file.
+- All 8 task commits are paired as `=`. No commit is unpaired (`<` or `>`), and no pair shows a changed added or removed line or a changed file header line. Both ranges have 8 commits.
+- The new head becb769f08caf2f406e9bc13b3f020bbd14c35e3 is the reviewed head and the worktree `HEAD`. The tree is clean, so no commit was made after the rebase.
+- The new base 0aa5c3d676f45a8c0ce1ecee5dfbaf929d5736e6 is the merge base of the new head and `origin/main`. The old base 082b878d92f4730432f0af18a188c449019b3939 is an ancestor of the new base.
+- The last reviewed head 1c7249dade2bede655b0c7f5c490dd813b7f351e is an ancestor of the old head 7803aca68ebb4b67eab800241e47af373e895403. Between them, `git diff --name-only` lists only files in the records folder: `docs/tasks/test-2319/code-review.md`, `diff-review.md`, `egm_lite_checklist.md` and `followups.md`. The old head holds no unreviewed code.
+
+The rebase is clean, and the range-diff shows no change to review.
+
+[P3] One note on the new base, outside this round's range-diff: `main` added `.github/workflows/ci.yml`, which runs `scripts/check.sh` on a Linux runner for every pull request. That run now also covers the helper tests and the shellcheck of `helper/seawall-helper` that this task adds. The first CI run on this pull request settles whether they pass there. Nothing to change unless it fails.
+
+### Triage
+
+1.  [P3] the new CI workflow on `main` now runs `scripts/check.sh`, with the helper tests and the shellcheck of `helper/seawall-helper`, on a Linux runner: PROPOSE FIX only if that run fails. Nothing to change in this round (rule 5). Written to `followups.md`.
+
+Final verdict: LGTM
