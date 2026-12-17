@@ -47,6 +47,8 @@ The last line of the output is the result: `check.sh: PASS <sha>` or `check.sh: 
 
 Each milestone of the design adds its checks to `scripts/check.sh` in the same task that adds the code they check.
 
+The workflow `.github/workflows/ci.yml` (workflow `ci`, job `check`) runs `scripts/check.sh` on every pull request. It runs on the owner's homelab runner scale set `seawall`, because GitHub-hosted runners do not start jobs for this account. The runner image has none of the tools, so the job first installs the Rust toolchain of `rust-toolchain.toml`, cargo-deny, gitleaks, shellcheck, Node.js, jq and python3, each at a pinned version (rule 20). It then only calls `scripts/check.sh`, so every check also runs on a laptop. The job fails when the result is not a clean PASS: a result with `-dirty` or `tool-skips=` fails it too. It is not the `integration` gate and not a gate file, so `scripts/merge.sh` does not wait for it.
+
 When to run the checks in a task:
 
 *   While you iterate, run targeted checks only: the cargo tests and linters of the crates you changed, shellcheck for shell files, `scripts/check_docs.py` for Markdown, and a `node` parse check for the runner workflow.

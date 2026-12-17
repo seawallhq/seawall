@@ -33,7 +33,7 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 
 ## Change targets
 
-- [ ] `.github/workflows/ci.yml` (create), with these steps in order:
+- [x] `.github/workflows/ci.yml` (create), with these steps in order:
     *   `actions/checkout` at 3d3c42e5aac5ba805825da76410c181273ba90b1 (v7.0.1), `fetch-depth: 0` so the gitleaks step scans the history that `HEAD` reaches, `persist-credentials: false`.
     *   An apt step: when `command -v cc` or `dpkg -s libatomic1` shows one missing, it runs `sudo apt-get update` (the image deletes `/var/lib/apt/lists`) and installs the missing ones of `build-essential` (`cc` and `libc6-dev` for the Rust link) and `libatomic1` (the Node build, as in the owner's other repository). These are packages of the image's distribution, not version pins under rule 20, as the target distributions are not.
     *   `actions/setup-node` at 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce (v7.2.0) with `node-version: 26.15.0`.
@@ -42,9 +42,9 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
     *   cargo-deny 0.22.3 (`x86_64-unknown-linux-musl` archive), gitleaks v8.30.1 (`linux_x64` archive), shellcheck v0.12.0 (`shellcheck-v0.12.0.linux.x86_64.tar.gz`, so no `xz` is needed) and jq 1.8.2 (`jq-linux-amd64`), each from its GitHub release, checked against a SHA-256 recorded in the workflow. For cargo-deny, gitleaks and jq the SHA-256 comes from the release's checksum file (`.sha256`, `gitleaks_8.30.1_checksums.txt`, `sha256sum.txt`). The shellcheck release has no checksum file, so its SHA-256 comes from the asset digest that GitHub publishes for the release (`gh api repos/koalaman/shellcheck/releases/tags/v0.12.0 --jq '.assets[] | select(.name=="shellcheck-v0.12.0.linux.x86_64.tar.gz") | .digest'`), and a comment next to the hash in `ci.yml` names that source.
     *   `scripts/check.sh` with the result check above.
     *   A comment at the top says what the workflow runs, why it runs on `seawall`, that it is not the `integration` gate and not a gate file (rule 8), and that every check also runs on a laptop.
-- [ ] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, acceptance criterion and rule 18): a paragraph on `.github/workflows/ci.yml`: it runs `scripts/check.sh` on every pull request on the runner scale set `seawall`, installs the pinned tools first, fails on a result with `-dirty` or `tool-skips=`, and is not the `integration` gate, so `scripts/merge.sh` does not wait for it.
-- [ ] [seawall.md](../../designs/seawall.md) "1. Repository root (M0)" (modify, rule 18): the `ci.yml` line says that it runs `scripts/check.sh` (build, unit tests and lint) on pull requests on the owner's homelab runner. The sentence on the range tests stays.
-- [ ] Run the targeted checks: `scripts/check_docs.py` for the Markdown, and a YAML parse of `ci.yml` (`python3 -c 'import yaml'` when PyYAML is installed, or `ruby -ryaml`).
+- [x] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, acceptance criterion and rule 18): a paragraph on `.github/workflows/ci.yml`: it runs `scripts/check.sh` on every pull request on the runner scale set `seawall`, installs the pinned tools first, fails on a result with `-dirty` or `tool-skips=`, and is not the `integration` gate, so `scripts/merge.sh` does not wait for it.
+- [x] [seawall.md](../../designs/seawall.md) "1. Repository root (M0)" (modify, rule 18): the `ci.yml` line says that it runs `scripts/check.sh` (build, unit tests and lint) on pull requests on the owner's homelab runner. The sentence on the range tests stays.
+- [x] Run the targeted checks: `scripts/check_docs.py` for the Markdown, and a YAML parse of `ci.yml` (`python3 -c 'import yaml'` when PyYAML is installed, or `ruby -ryaml`).
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 - [ ] Empirical test: after the push, the `ci` run of the pull request on `seawall` passes. Wait for it with `gh run watch <run id> --exit-status`. Record its run id and its measured duration here, in the records only.
 
@@ -74,10 +74,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, with 1 P2 and 2 P3 fixed in this checklist).
-*   Head: the commit "docs: triage spec review round 2 of TEST-2315".
-*   Next step: implement the change targets.
-*   Files to read: this checklist.
+*   Step done: build (egm-lite section 3): `ci.yml`, AGENTS.md "Build and test" and seawall.md "1. Repository root (M0)".
+*   Head: the commit "feat: CI workflow for scripts/check.sh on seawall (TEST-2315)".
+*   Next step: full `scripts/check.sh`, then diff review round 1.
+*   Files to read: this checklist, `.github/workflows/ci.yml`.
 
 ---
 
