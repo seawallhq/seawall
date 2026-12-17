@@ -35,11 +35,11 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 
 - [ ] `.github/workflows/ci.yml` (create), with these steps in order:
     *   `actions/checkout` at 3d3c42e5aac5ba805825da76410c181273ba90b1 (v7.0.1), `fetch-depth: 0` so the gitleaks step scans the history that `HEAD` reaches, `persist-credentials: false`.
-    *   An apt step: when `command -v cc`, `command -v xz` or `dpkg -s libatomic1` shows one missing, it runs `sudo apt-get update` (the image deletes `/var/lib/apt/lists`) and installs the missing ones of `build-essential` (`cc` and `libc6-dev` for the Rust link), `xz-utils` (the shellcheck `.tar.xz`) and `libatomic1` (the Node build, as in the owner's other repository). These are packages of the image's distribution, not version pins under rule 20, as the target distributions are not.
+    *   An apt step: when `command -v cc` or `dpkg -s libatomic1` shows one missing, it runs `sudo apt-get update` (the image deletes `/var/lib/apt/lists`) and installs the missing ones of `build-essential` (`cc` and `libc6-dev` for the Rust link) and `libatomic1` (the Node build, as in the owner's other repository). These are packages of the image's distribution, not version pins under rule 20, as the target distributions are not.
     *   `actions/setup-node` at 8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce (v7.2.0) with `node-version: 26.15.0`.
     *   `actions/setup-python` at 6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 (v7.1.0) with `python-version: 3.15.3`.
     *   rustup-init 1.29.3 for `x86_64-unknown-linux-gnu` from `static.rust-lang.org/rustup/archive/1.29.3/`, checked against its SHA-256, run with `-y --no-modify-path --default-toolchain none`. Then `rustup toolchain install` in the checkout installs 1.100.1 with `rustfmt` and `clippy` from `rust-toolchain.toml`, and `~/.cargo/bin` goes on `GITHUB_PATH`.
-    *   cargo-deny 0.22.3 (`x86_64-unknown-linux-musl` archive), gitleaks v8.30.1 (`linux_x64` archive), shellcheck v0.12.0 (`linux.x86_64` archive) and jq 1.8.2 (`jq-linux-amd64`), each from its GitHub release, checked against the SHA-256 from that release's checksum file, recorded in the workflow.
+    *   cargo-deny 0.22.3 (`x86_64-unknown-linux-musl` archive), gitleaks v8.30.1 (`linux_x64` archive), shellcheck v0.12.0 (`shellcheck-v0.12.0.linux.x86_64.tar.gz`, so no `xz` is needed) and jq 1.8.2 (`jq-linux-amd64`), each from its GitHub release, checked against a SHA-256 recorded in the workflow. For cargo-deny, gitleaks and jq the SHA-256 comes from the release's checksum file (`.sha256`, `gitleaks_8.30.1_checksums.txt`, `sha256sum.txt`). The shellcheck release has no checksum file, so its SHA-256 comes from the asset digest that GitHub publishes for the release (`gh api repos/koalaman/shellcheck/releases/tags/v0.12.0 --jq '.assets[] | select(.name=="shellcheck-v0.12.0.linux.x86_64.tar.gz") | .digest'`), and a comment next to the hash in `ci.yml` names that source.
     *   `scripts/check.sh` with the result check above.
     *   A comment at the top says what the workflow runs, why it runs on `seawall`, that it is not the `integration` gate and not a gate file (rule 8), and that every check also runs on a laptop.
 - [ ] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, acceptance criterion and rule 18): a paragraph on `.github/workflows/ci.yml`: it runs `scripts/check.sh` on every pull request on the runner scale set `seawall`, installs the pinned tools first, fails on a result with `-dirty` or `tool-skips=`, and is not the `integration` gate, so `scripts/merge.sh` does not wait for it.
@@ -60,7 +60,7 @@ Add `.github/workflows/ci.yml`, which runs `scripts/check.sh` on every pull requ
 ## Blind-spot risks
 
 *   [⚠️ UNVERIFIED] The scale set `seawall` exists and takes jobs of this repository. The owner registers it outside the repository. Evidence: the `ci` run of the pull request starts on it. When it stays queued, the builder escalates.
-*   [⚠️ UNVERIFIED] The runner image of `seawall` is a Debian or Ubuntu image on `x86_64` with passwordless `sudo`, `apt-get`, `curl`, `git` and `tar`, as the `ai-boostrap` set's image is (`cc` and `xz` are not in it, so the apt step installs them), and its operating system has builds of Python 3.15.3 in `actions/python-versions`. Evidence: the `ci` run of the pull request.
+*   [⚠️ UNVERIFIED] The runner image of `seawall` is an Ubuntu 22.04, 24.04 or 26.04 image on `x86_64` with passwordless `sudo`, `apt-get`, `curl`, `git` and `tar`, as the `ai-boostrap` set's image is (`cc` is not in it, so the apt step installs it). `actions/python-versions` has Linux builds of Python 3.15.3 only for Ubuntu 22.04, 24.04 and 26.04, so `actions/setup-python` fails on a Debian image. Evidence: the `ci` run of the pull request.
 *   [⚠️ UNVERIFIED] The network policy of `seawall` lets the runner reach `static.rust-lang.org`, `index.crates.io` and `static.crates.io` (the crates in `Cargo.lock`), `github.com` (releases and the RustSec advisory database that `cargo deny check` fetches), `objects.githubusercontent.com`, `raw.githubusercontent.com` (the version manifests of `actions/setup-node` and `actions/setup-python`), `nodejs.org` and the apt mirrors. Evidence: the `ci` run of the pull request.
 
 ## Pre-review exclusions
@@ -74,9 +74,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (findings 5, all fixed in this checklist).
-*   Head: the commit "docs: triage spec review round 1 of TEST-2315".
-*   Next step: spec review round 2.
+*   Step done: triage of spec review round 2 (LGTM, with 1 P2 and 2 P3 fixed in this checklist).
+*   Head: the commit "docs: triage spec review round 2 of TEST-2315".
+*   Next step: implement the change targets.
 *   Files to read: this checklist.
 
 ---

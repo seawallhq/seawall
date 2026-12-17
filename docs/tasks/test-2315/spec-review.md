@@ -21,3 +21,23 @@
 *   [5] [P3] PROPOSE FIX: the test plan now says that on `pull_request` `actions/checkout` checks out the merge commit `refs/pull/<n>/merge`, so the run's log shows `check.sh: PASS <merge sha>`, not the head sha of the pull request. Trivial and clearly right, so it is not in `followups.md`.
 
 Final verdict: findings 5
+
+## Round 2
+
+[✅ LGTM]
+
+Versions checked on 2026-12-17: `actions/checkout` v7.0.1, `actions/setup-node` v7.2.0 and `actions/setup-python` v7.1.0 are the latest releases, and their tags resolve to the commits that the checklist names. rustup 1.29.3 (`release-stable.toml`), cargo-deny 0.22.3, gitleaks v8.30.1, shellcheck v0.12.0, jq 1.8.2, Node.js 26.15.0 (newest LTS line "Lithium"; the 27.0.0 builds are alphas) and Python 3.15.3 (newest stable build in `actions/python-versions`; 3.16.0 is an alpha) are the newest stable releases. The Rust toolchain pin is left alone. No version finding.
+
+[P2] Change targets, the cargo-deny/gitleaks/shellcheck/jq item: "checked against the SHA-256 from that release's checksum file" does not hold for shellcheck. The v0.12.0 release has no checksum file: its assets are only the `.tar.gz`, `.tar.xz` and `.zip` archives. (cargo-deny has `.sha256` files, gitleaks has `gitleaks_8.30.1_checksums.txt` and jq has `sha256sum.txt`.) Without a stated source, the builder can only hash its own download, which trusts that download. Fix: for shellcheck, take the SHA-256 from the asset digest that GitHub publishes for the release (`gh api repos/koalaman/shellcheck/releases/tags/v0.12.0 --jq '.assets[] | select(.name=="shellcheck-v0.12.0.linux.x86_64.tar.gz") | .digest'`). Name that source in the checklist and in a comment next to the hash in `ci.yml`.
+
+[P3] Change targets, the apt step and the shellcheck archive: shellcheck v0.12.0 also ships `shellcheck-v0.12.0.linux.x86_64.tar.gz`. If the job takes the `.tar.gz`, `xz-utils` is no longer needed. Then remove it from the apt step and from the runner-image blind-spot line, so the job depends on one fewer package.
+
+[P3] Blind-spot risks, the runner image: `actions/python-versions` publishes Linux builds of 3.15.3 only for Ubuntu 22.04, 24.04 and 26.04, with no Debian build, so `actions/setup-python` fails on a Debian image. Say "an Ubuntu 22.04, 24.04 or 26.04 image" instead of "a Debian or Ubuntu image", so that a failure in the empirical run points at the right cause.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX: the shellcheck v0.12.0 release has no checksum file, so "the SHA-256 from that release's checksum file" gave no source for it. The checklist now names the source per tool: the checksum files of cargo-deny, gitleaks and jq, and for shellcheck the asset digest that GitHub publishes for the release, read with the `gh api` command of the finding. A comment next to the hash in `ci.yml` names that source. Trivial and clearly right, so it is not in `followups.md`.
+*   [2] [P3] PROPOSE FIX: the checklist now takes `shellcheck-v0.12.0.linux.x86_64.tar.gz`, so the apt step no longer checks `xz` or installs `xz-utils`, and the runner-image blind-spot line no longer names `xz`. Trivial and clearly right, so it is not in `followups.md`.
+*   [3] [P3] PROPOSE FIX: the runner-image blind-spot line now says "an Ubuntu 22.04, 24.04 or 26.04 image" and states that `actions/python-versions` has Linux builds of Python 3.15.3 only for those releases, so `actions/setup-python` fails on a Debian image. Trivial and clearly right, so it is not in `followups.md`.
+
+Final verdict: LGTM
