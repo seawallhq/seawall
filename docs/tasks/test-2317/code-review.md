@@ -75,3 +75,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 6.  **Fix** (nit, trivial): the `_pairs` docstring at line 97 names a surrogate check that the function does not make. One word change.
 7.  **Fix** (nit, trivial): `followups.md` line 5 names `process`; `grep -n "^def " scripts/verify_chain.py` lists no such function, and the `except ValueError` is at line 202 in `verify`. The fix of finding 1 removes that entry anyway.
 8.  **Follow-up** (nit): `.gitattributes` for the sample. The repository has no `.gitattributes`, but the targets are Debian and Ubuntu and no contributor setup uses `core.autocrlf`. A repository-wide line-ending policy is a choice for its own task, so the finding goes to `followups.md`.
+
+Blocking issues: none
