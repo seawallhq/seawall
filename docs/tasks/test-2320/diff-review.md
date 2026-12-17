@@ -142,3 +142,41 @@ The round has no P0 or P1 and two P3 findings.
 2.  [P3] range/README.md and the round 1 reviewer output of spec-review.md name the range node's OS family: recorded in docs/tasks/test-2320/followups.md as item 9. The decision covers the OS release only.
 
 Final verdict: LGTM
+
+## Round 6 (rebase)
+
+Reviewed head: e667a0e6719dc4c8abf5c1e7957c102df69887ed
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 13 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: 3900be8b788faa20978cae9ac949db6db3b5fb45
+*   Old head: b4e6d8e3d66e7a876209545ef61285bd26574968
+*   New base: 3ab0a5f969ea06ecd7f33efba7ad8c6f49034154
+*   New head: e667a0e6719dc4c8abf5c1e7957c102df69887ed
+*   Last reviewed head: e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a
+*   Range-diff file: rebase-clean-test-2320-round-6.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  2eb10ea =  1:  d42b308 docs: checklist of TEST-2320
+     2:  09d09c4 =  2:  7396a3b docs: triage of spec review round 1 of TEST-2320
+     3:  d24a9c4 =  3:  948cba6 docs: triage of spec review round 2 of TEST-2320
+     4:  44edb01 =  4:  dd52374 feat: test range of TEST-2320
+     5:  be0ba81 =  5:  c46ec84 docs: triage of diff review round 1 of TEST-2320
+     6:  ccc04bd =  6:  dadf045 docs: code review of TEST-2320
+     7:  6bb9020 =  7:  abf52dc fix: code-review fixes of TEST-2320
+     8:  f739789 =  8:  ad2a53f docs: triage of diff review round 2 (fix-diff) of TEST-2320
+     9:  26047a0 =  9:  2af4fc1 docs: code-review tail of TEST-2320
+    10:  b45dc8e = 10:  20fd79b docs: triage of diff review round 3 (rebase) of TEST-2320
+    11:  8ed28a8 = 11:  52999c0 docs: triage of diff review round 4 (rebase) of TEST-2320
+    12:  e106ab8 = 12:  a6f9666 fix: keep the range node's address, user and folder out of tracked files in TEST-2320
+    13:  b4e6d8e = 13:  e667a0e docs: diff review round 5 (decision) of TEST-2320
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM

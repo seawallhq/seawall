@@ -153,14 +153,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 5 (decision) recorded: LGTM, two P3 findings to followups.md items 8 and 9.
-*   Last reviewed head: e106ab8c5111e4ee1711ed7ff962ee57f7c8a54a.
-*   Next step: `scripts/check.sh`, push, PR body PASS line, then the scripted rebase onto `origin/main` (round 6).
-*   Files to read: docs/tasks/test-2320/diff-review.md (Round 5), docs/tasks/test-2320/followups.md.
+*   Step done: clean rebase onto 3ab0a5f, checked and recorded by scripts/rebase-clean.sh as round 6 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2320 onto 3ab0a5f" on task/test-2320, after the reviewed head e667a0e6719dc4c8abf5c1e7957c102df69887ed.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 6 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable. Risk accepted and opaque-box empirical test strictly scheduled.
