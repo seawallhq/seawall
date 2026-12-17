@@ -93,10 +93,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1. The P1 fix adds `cipher-aes-gcm` to `russh`, and a comment marks the certificate arm in `read.rs`.
-*   Head: the commit "fix: turn on the AES-GCM cipher of russh (TEST-2322)" on task/test-2322.
-*   Next: diff review round 2 of the task diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2322/diff-review.md, crates/gateway/Cargo.toml, docs/designs/seawall.md "Dependencies".
+*   Step done: triage of diff review round 2. The round passed with `Final verdict: LGTM`. Its four P3 findings are in followups.md.
+*   Last reviewed head: 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2. The records commit "docs: triage diff review round 2 (TEST-2322)" follows it.
+*   Next: the next runner step after a passing diff review (pull request and code review).
+*   Read: docs/tasks/test-2322/diff-review.md, docs/tasks/test-2322/followups.md.
 
 ---
 

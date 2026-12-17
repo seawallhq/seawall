@@ -22,3 +22,36 @@ Checked and fine: the versions of russh 0.66.2, tokio 1.54.2, toml 1.2.3+spec-1.
 *   [P3] Certificate arm in `read.rs` never runs: PROPOSE FIX, applied. A comment says that the client sends no certificate types and that the arm fails closed.
 
 Final verdict: findings 1 P1, 1 P2, 2 P3
+
+## Round 2
+
+Reviewed head: 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2
+
+[✅ LGTM]
+
+Reviewed head: 2ab464548c52a52f8e7b92a0ef99fa545f1d9de2 (diff against the merge base 892ff939036a3b1bd22d2d87879a61a2200578aa).
+
+What I checked:
+
+*   Acceptance criteria. A target that is not in the scope file is refused as `not_in_scope` with a `refusal` line and no connection (`crates/gateway/src/main.rs` `scope_check`). A host key that differs is refused before sign-in, and the record holds both fingerprints (`crates/gateway/src/read.rs` `Pin::check_server_key` and `call`). A helper checksum that differs is refused, and the record holds the expected and the installed value (`main.rs` `check_targets`). The integration tests cover each case against a `russh` server on `127.0.0.1`, and they check the server's connection and command counts.
+*   Rule 20. On crates.io today, the newest stable releases are `russh` 0.66.2, `tokio` 1.54.2, `toml` 1.2.3+spec-1.1.0, `serde` 1.0.230, `sha2` 0.11.3 and `rand` 0.10.5. `Cargo.lock` resolves each crate to that version. No package that the baseline already locked changed version. The "Dependencies" table of `docs/designs/seawall.md` records the versions and features.
+*   The ssh-ed25519-only claim. In `russh` 0.66.2, `Preferred::DEFAULT.key` lists only `Ed25519` when `key-ecdsa` and `key-rsa` are off, as they are with `default-features = false`. So the scope file's restriction to `ssh-ed25519` matches what the client negotiates.
+*   The error mapping in `read::outcome` follows the checklist decisions (exit 0, 1 and 64, other exits, no exit status, empty output and several lines, with `pending` allowed to print several lines). The fact and argument forms match the regexes in `helper/seawall-helper`.
+*   `cargo test -p gateway --locked` (25 unit and 23 integration tests), `cargo fmt --all --check` and `scripts/check_docs.py` pass at the head. I ran them with a target folder outside the worktree.
+
+[P3] `.gitleaksignore` line 3 ignores a finding in commit `bbcef8c`. That commit exists only on the task branch. After a squash merge, `main` never holds it, so the line becomes a dead entry in `main`. Fix: say in its comment that the line only matters before the merge, or drop it in a later cleanup.
+
+[P3] `.gitleaks.toml` line 10 uses the allowlist path pattern `(^|/)target/`. It matches a folder named `target` at any depth, so it would also hide a tracked folder such as `crates/x/src/target/`. Fix: anchor it to the build folder at the root, `^target/`.
+
+[P3] `crates/gateway/src/scope.rs` `parse` records `e.message()` of the TOML error, which leaves out the line and column. An operator who reads a `scope_file_invalid` line cannot see where the file is wrong. Fix: add the line number from `e.span()`.
+
+[P3] `crates/gateway/src/read.rs` `inspect`: a server that sends its exit status but never closes the channel runs into the 30-second call timeout. The call is then recorded as `unreachable` ("no result within 30 seconds"), although sign-in and exec succeeded. `helper_failed` would describe it better. Fix: once the command has started, map the call timeout to `helper_failed`.
+
+### Triage
+
+*   [P3] `.gitleaksignore` line 3 names a commit that only the task branch holds. PROPOSE FIX, deferred to `followups.md`: the round passed, and a change outside the records folder would need a new round (rule 5).
+*   [P3] `.gitleaks.toml` allowlist path `(^|/)target/` matches `target` folders at any depth. PROPOSE FIX, deferred to `followups.md`: anchor it as `^target/`.
+*   [P3] `scope.rs` `parse` records the TOML error without its line. PROPOSE FIX, deferred to `followups.md`: add the line from `e.span()`.
+*   [P3] `read.rs` `inspect` records a call timeout after the command started as `unreachable`. PROPOSE FIX, deferred to `followups.md`: map it to `helper_failed`.
+
+Final verdict: LGTM
