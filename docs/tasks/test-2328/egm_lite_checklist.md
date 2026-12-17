@@ -23,15 +23,15 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 
 - [ ] [.claude/task-config.json](../../../.claude/task-config.json) (modify): `github_repository` becomes `seawallhq/seawall`. `commit_email` stays.
 - [ ] [.github/workflows/ci.yml](../../../.github/workflows/ci.yml) (modify):
-    *   `runs-on: ubuntu-24.04` instead of the self-hosted label `seawall`. A public repository never runs on the owner's self-hosted runners, because there a pull request from a fork runs its code on the owner's network.
+    *   `runs-on: ubuntu-26.04` instead of the self-hosted label `seawall`. A public repository never runs on the owner's self-hosted runners, because there a pull request from a fork runs its code on the owner's network. The runner label names a virtual machine image that this change adds, so rule 20 applies: `ubuntu-26.04` is the newest LTS image of the [runner-images](https://github.com/actions/runner-images) list on 2026-12-17, and `ubuntu-latest` points to it.
     *   The trigger also has `merge_group:`, because the owner turns on the merge queue with this check required, and a required check that does not run on `merge_group` keeps a queued pull request waiting.
     *   The fork guard `if: github.event.pull_request.head.repo.full_name == github.repository` goes. On a GitHub-hosted runner, fork code runs in a GitHub virtual machine with a read-only token and no secrets (`permissions: contents: read`, `persist-credentials: false`). With the guard, the job is skipped on `merge_group`, where `github.event.pull_request` is empty, and a skipped required check counts as passed.
     *   The concurrency group becomes `ci-${{ github.event.pull_request.number || github.ref }}`, so that the runs of different merge groups do not share one group and cancel each other.
     *   The top comment says that the job runs on a GitHub-hosted runner, and why not on a self-hosted one. The comment of the apt step says that the step installs nothing when the image has the packages. The pinned tools and the result check stay unchanged.
-- [ ] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, rule 18): the `ci.yml` paragraph says that the job runs on the GitHub-hosted runner `ubuntu-24.04` for pull requests and the merge queue, that fork pull requests run too, and that the repository never uses self-hosted runners because there fork code runs on the owner's network. "The integration check" says that the `integration` workflow runs the range tests on a GitHub-hosted Linux runner too.
+- [ ] [AGENTS.md](../../../AGENTS.md) "Build and test" (modify, rule 18): the `ci.yml` paragraph says that the job runs on the GitHub-hosted runner `ubuntu-26.04` for pull requests and the merge queue, that fork pull requests run too, and that the repository never uses self-hosted runners because there fork code runs on the owner's network. "The integration check" says that the `integration` workflow runs the range tests on a GitHub-hosted Linux runner too.
 - [ ] [seawall.md](../../designs/seawall.md) (modify, rule 18):
     *   "1. Repository root (M0)": the `ci.yml` line says that it runs `scripts/check.sh` on pull requests and the merge queue on a GitHub-hosted runner.
-    *   "Test range": range tests run in CI on GitHub-hosted Linux runners, which expose `/dev/kvm`. The SSH range on the owner's first node is for local and builder runs only, and CI never reaches it. The section names no host name and no address of the node.
+    *   "Test range": range tests run in CI on GitHub-hosted Linux runners, which expose `/dev/kvm`. The job user can open it only after a udev rule grants access, which the range-test task adds. The SSH range on the owner's first node is for local and builder runs only, and CI never reaches it. The section names no host name and no address of the node.
     *   "Verification Plan": the "Range tests" line says where they run, as "Test range" does.
 - [ ] [SECURITY.md](../../../SECURITY.md) "Report a flaw privately" (modify, follow-ups of TEST-2314): GitHub private vulnerability reporting is the path: the "Report a vulnerability" button on the Security tab of `seawallhq/seawall`. Until the repository is public, a person with access tells the owner directly. The public-issue fallback goes, as does any wording that says the button is not available yet.
 - [ ] [CONTRIBUTING.md](../../../CONTRIBUTING.md) "Process" (modify, follow-up of TEST-2314): an outside proposal is an issue on `seawallhq/seawall`, which anyone can open once the repository is public.
@@ -46,6 +46,12 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
     git log --all -p --text | grep -nE 'ghp_|gho_|ghs_|github_pat_|xox[abp]-|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY'
     ```
 
+    Before the scan, the builder fetches every ref that the public repository serves: `git fetch origin '+refs/heads/*:refs/remotes/origin/*' '+refs/pull/*/head:refs/remotes/origin/pr/*'`. It also fetches, by sha, the `before` commit of every `head_ref_force_pushed` event in `gh api repos/seawallhq/seawall/issues/<n>/timeline` of each pull request, and passes those shas to `gitleaks git` and the `git log -p` searches next to `--all`. The record gives the number of refs and commits scanned.
+
+    The address search also matches the CGNAT and Tailscale range `100.64.0.0/10` (`100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+`) and IPv6 ULA addresses (`\b[fF][dD][0-9a-fA-F]{2}:[0-9a-fA-F:]+`). A second search looks for the owner's real host names and domains, as fixed strings (`grep -nFi -f <list>`). The builder builds the list from the inventory and configuration of the local clone of the homelab repository and keeps it in a file outside the repository. The record names the list only as `<owner host names>`, with its count, never the names. When the builder cannot build the list, the record says the search is incomplete and the builder escalates the gap to the owner.
+
+    The same searches run over what the switch to public also exposes: the titles and bodies of every pull request (`gh pr list --state all --json number,title,body`), their review and issue comments (`gh api repos/seawallhq/seawall/pulls/<n>/comments` and `.../issues/<n>/comments`), and the runner name in the "Set up job" section of the existing `ci` run logs. A finding there also goes to the owner, who decides whether to delete those runs.
+
     Each search also runs over the commit messages (`git log --all --format=%B`). Each hit is judged as a documented placeholder, a test fixture or example, or a finding. The record gives the counts and, per hit, the commit and file, never the leaked value itself. A finding goes to the owner, not into a history rewrite, and the builder escalates it.
 - [ ] Run the targeted checks: `scripts/check_docs.py`, a YAML parse of `ci.yml`, `jq . .claude/task-config.json`, and `git grep -n filipeaaoliveira/seawall -- . ':!docs/tasks'`, which prints nothing.
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
@@ -54,7 +60,7 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 ## Test plan
 
 *   `git grep -n filipeaaoliveira/seawall -- . ':!docs/tasks'` prints nothing.
-*   `grep -n 'runs-on' .github/workflows/ci.yml` shows only `ubuntu-24.04`, and `git grep -n -i -e homelab -e 'runs-on: seawall' -- . ':!docs/tasks'` prints nothing.
+*   `grep -n 'runs-on' .github/workflows/ci.yml` shows only `ubuntu-26.04`, and `git grep -n -i -e homelab -e 'runs-on: seawall' -- . ':!docs/tasks'` prints nothing.
 *   `ci.yml` parses as YAML, every `uses:` still names a 40-character commit sha, and `grep -c 'curl '` still equals `grep -c 'sha256sum -c'`.
 *   `scripts/check_docs.py` passes, and the full `scripts/check.sh` ends with a clean PASS with no tool skips.
 *   The `ci` run of the pull request passes on a GitHub-hosted runner, and its log shows `check.sh: PASS <sha>`.
@@ -63,8 +69,8 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 ## Blind-spot risks
 
 *   [⏳ ACK] GitHub-hosted runners start jobs for `seawallhq/seawall` while it is still private. The M0-C record says that they did not start jobs for the old personal account. It is not known whether the organization has Actions minutes for a private repository. Scheduled test: the empirical-test change target. When the job stays queued or fails to start for billing, the builder escalates, because the acceptance criterion needs a passing run.
-*   [⚠️ UNVERIFIED] GitHub-hosted Linux runners expose `/dev/kvm` to the job, which the design will state. Verification path: in the exec step, the builder cites GitHub's documentation or changelog for hardware acceleration on the standard Linux runners, and records the source here. The first range test task proves it with a run. This task adds no range test.
-*   [⏳ ACK] The `ubuntu-24.04` image runs the pinned installs unchanged: `actions/setup-python` has a Linux build of Python 3.15.3 for Ubuntu 24.04, as the M0-C record says, and the image's own older shellcheck, jq and Node.js come after the pinned ones on `PATH`, because the install steps add theirs through `GITHUB_PATH`. Scheduled test: the empirical-test change target, whose log shows each pinned version.
+*   [⚠️ UNVERIFIED] GitHub-hosted Linux runners expose `/dev/kvm` to the job, which the design will state, with the udev rule that grants the job user access. Verification path: in the exec step, the builder cites GitHub's documentation or changelog for hardware acceleration on the standard Linux runners, and records the source here. The first range test task proves it with a run. This task adds no range test.
+*   [⏳ ACK] The `ubuntu-26.04` image runs the pinned installs unchanged: `actions/setup-python` has a Linux build of Python 3.15.3 for Ubuntu 26.04 (`python-3.15.3-linux-26.04-x64.tar.gz` in the versions manifest of `actions/python-versions`, checked on 2026-12-17), `actions/setup-node` installs the generic Linux build of Node.js, the apt step's package names exist on Ubuntu 26.04, and the image's own older shellcheck, jq and Node.js come after the pinned ones on `PATH`, because the install steps add theirs through `GITHUB_PATH`. Scheduled test: the empirical-test change target, whose log shows each pinned version.
 *   [⏳ ACK] Private vulnerability reporting is turned on for the repository. It is a repository setting outside this tree. The owner turns it on with the switch to public, next to the merge queue, as "After the merge" says.
 
 ## Pre-review exclusions
@@ -79,6 +85,7 @@ The repository moved from `filipeaaoliveira/seawall` to `seawallhq/seawall` on 2
 
 *   Make the repository public, turn on private vulnerability reporting, and turn on the merge queue with the `ci` check `check` required.
 *   Remove the `seawall` runner set from the homelab repository.
+*   Before the merge queue is required on `main`, a follow-up task adapts `scripts/merge.sh` and rule 8: with the queue required, its `gh pr merge --squash --match-head-commit` call queues the pull request instead of merging it, and the merged-tree check runs too early.
 
 ## Privacy check
 
@@ -88,10 +95,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the commit "docs: checklist of TEST-2328".
-*   Next step: spec review round 1.
-*   Files to read: this checklist.
+*   Step done: triage of spec review round 1 (3 P1, 2 P2, 1 P3, all fixed in this checklist).
+*   Head: the commit "docs: triage of spec review round 1 of TEST-2328".
+*   Next step: spec review round 2.
+*   Files to read: this checklist, [spec-review.md](spec-review.md).
 
 ---
 
