@@ -43,3 +43,25 @@ Notes on the checks done (no finding):
 *   [1] [P2] PROPOSE FIX: confirmed. In `failed_write_returns_an_error_and_the_chain_goes_on` (`crates/evidence/tests/chain_tests.rs`), the record directory is replaced by a regular file, so `fs::metadata` in `append` (`crates/evidence/src/writer.rs`) returns an error before `OpenOptions::open` runs. The rollback with `set_len` and the `failed` flag are not reached by any test. The code is correct as read and the acceptance criterion holds, so the fix (a test-only failure hook in `write_line` and a unit test of the rollback) goes to `followups.md`. This round changes nothing outside the records folder.
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 40050937db86c372048d4fb9defdeb75d78f7cf9
+
+[✅ LGTM]
+
+[P3] docs/tasks/test-2316/egm_lite_checklist.md, bullet "Empty last file" (line 29): it still says "a failed write into a new rotation file ... leaves the highest-numbered file empty". After this fix, `Writer::append` removes a file that was empty before a failed append (crates/evidence/src/writer.rs:139-143). An empty last file can now come only from a torn-tail truncation to length 0 in `Writer::open`, from a failed removal (the writer is then marked failed), or from a crash. Fix: reword the bullet to name those causes, and drop "a failed write into a new rotation file".
+
+Notes on the checks done (no finding):
+- The finding from code-review.md is fixed. When `start_len == 0`, the rollback drops the handle, calls `remove_file` and syncs the record directory (writer.rs:139-143). `self.file_no` stays unchanged, so the next append that fits goes into the file that is still the last file. When the removal or the directory sync fails, `failed` is set and every later append returns `Err` (writer.rs:110-114, 148-150). The same path also covers an existing empty last file and the first file of an empty record: the next append's `fs::metadata` sees NotFound, takes length 0 and creates the file again.
+- `Writer::open` (writer.rs:71-74) first removes a torn tail in the last file. When that file is then empty (also after a failed removal that left a partial line), it removes a torn tail in the file before it. That order is right. A file before an empty last file always held complete lines, because rotation needs `current_len > 0`. So the second truncation cannot leave two empty files, and the existing "empty file before the last file" error stays unreachable.
+- Tests: `failed_write_into_a_new_file_removes_it` and `open_removes_a_torn_tail_before_an_empty_last_file` cover the two changes. The `#[cfg(test)]` field and hook are test-only and do not change release builds. Each test uses its own folder under `std::env::temp_dir()` and removes it. The hook fails before `write_all`, so the `set_len` rollback of a non-empty file is still not reached by any test. followups.md already records this as the round 2 P2, so it is not raised again.
+- The checklist "Decisions" bullets on rollback and torn tail, the "Code-review fixes" item, and the `Writer::open` doc comment (writer.rs:49-52) match the code. The design (docs/designs/seawall.md, lines 397-399) describes nothing that this fix changes.
+- No dependency changed, so rule 20 does not apply.
+- At head 40050937db86c372048d4fb9defdeb75d78f7cf9: `cargo test -p evidence --locked` passes (18 tests), `cargo clippy --workspace --all-targets --locked -- -D warnings` reports no issues, and `cargo fmt --all --check` is clean.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX: confirmed. `Writer::append` (`crates/evidence/src/writer.rs`) removes a file that was empty before a failed append, so the "Empty last file" bullet of `egm_lite_checklist.md` no longer matched the code. Trivial and clearly right, so it is fixed in this round and not in `followups.md`: the bullet now names a torn-tail truncation to length 0, a rollback that failed to remove the file, and a crash. The fix is in the records folder only, so no code changed after the reviewed head.
+
+Final verdict: LGTM

@@ -26,7 +26,7 @@ Build the record in the `evidence` crate: the line format with its key order, th
 *   `state` is `null` for a kind with no states. `inputs` and `outputs` are JSON values. Inside them, keys come out in the sorted order of `serde_json`'s default map, which is fixed for the same value.
 *   The writer opens the current file in append mode for each line, records the file length, writes the line with its line feed, calls `sync_data` and closes the file. When the append created the file (the first file of an empty record, or the next file at rotation), the writer also opens the record directory and calls `sync_all` on it, so the new directory entry is on disk too. It returns `Ok` only after these syncs succeed. On any error after the open, including the directory sync, it calls `set_len` back to the recorded length and syncs, then keeps its last fingerprint and `seq`, so the next append retries from the same chain state. When the file was empty before the append, the rollback removes the file and syncs the record directory instead, so the writer never appends to a file that has a higher-numbered file after it (code review, finding 1). When that rollback fails too, the writer is marked failed, and every later `append` returns `Err` until `Writer::open` runs again.
 *   Torn tail: when the last file does not end with a line feed, `Writer::open` truncates it to its last line feed, or to length 0 when it has none, and calls `sync_all` on the file. When the last file is empty, it also removes a torn tail from the file before it. The bytes it removes belong to a line that `append` never acknowledged, so its action never started.
-*   Empty last file: a failed write into a new rotation file, or a rollback or truncation to length 0, leaves the highest-numbered file empty. `Writer::open` takes `seq` and the fingerprint from the last line of the highest-numbered file that has lines, and appends into the empty last file. `verify_chain` and `read_all` accept an empty last file. An empty file before the last file fails as malformed.
+*   Empty last file: the highest-numbered file can be empty after `Writer::open` truncates a torn tail to length 0, after a rollback that failed to remove an empty file (the writer is then marked failed), or after a crash. A failed append into a file that was empty removes that file. `Writer::open` takes `seq` and the fingerprint from the last line of the highest-numbered file that has lines, and appends into the empty last file. `verify_chain` and `read_all` accept an empty last file. An empty file before the last file fails as malformed.
 *   Directory contents: `Writer::open` creates a missing record directory and its missing parents one level at a time, and calls `sync_all` on the parent of each directory it creates. When it creates nothing, it still calls `sync_all` on the parent of the record directory, so a sync that failed in an earlier open is done again. `read_all` and `verify_chain` on a missing directory return an I/O error. On a directory with no files, `read_all` returns no lines, `verify_chain` returns 64 zeros and `Writer::open` starts at `seq` 0 and 64 zeros. Files whose names do not match `evidence-NNNNNN.jsonl` are ignored. The matching files must be numbered from `evidence-000001.jsonl` with no gap. A gap fails as malformed in `read_all`, `verify_chain` and `Writer::open`.
 *   One writer per directory. The crate has no lock and no async code.
 
@@ -76,10 +76,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (finding 1 of `code-review.md`).
-*   Head: the commit "fix: code-review fixes of TEST-2316".
-*   Next step: fix-diff review (rule 16) of `git diff 1756f358bcf43d4cb45c7306019e1c21c2a4acc9`.
-*   Files to read: this checklist, `code-review.md`, `crates/evidence/src/writer.rs`.
+*   Step done: triage of diff review round 3 (fix-diff), LGTM. Its P3 is fixed in this checklist.
+*   Head: the commit "docs: triage diff review round 3 of TEST-2316".
+*   Last reviewed head: 40050937db86c372048d4fb9defdeb75d78f7cf9.
+*   Next step: code-review tail step.
+*   Files to read: this checklist, `code-review.md`, `diff-review.md`.
 
 ## Known risks
 
