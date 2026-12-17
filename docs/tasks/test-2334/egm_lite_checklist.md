@@ -88,7 +88,7 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, two P3 fixed in this checklist).
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2334" on task/test-2334. Last reviewed head: e14573bfe772f4dd6fd34f5d105a3fc6051cbb8b.
-*   Next: code review, after the coordinator decides on the history of 847efa7 and e14573b (see diff-review.md round 1 triage).
+*   Step done: publish. The coordinator decided to push the branch as it is: 847efa7 and e14573b stay, and the owner rewrites the history with git filter-repo after the merge.
+*   Head: the commit "docs: handoff for the publish step of TEST-2334" on task/test-2334. Last reviewed head: e14573bfe772f4dd6fd34f5d105a3fc6051cbb8b.
+*   Next: code review of the pull request.
 *   Read: diff-review.md round 1, this checklist "Text for Macro".
