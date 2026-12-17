@@ -7,7 +7,7 @@ The steps hold for Debian 13 and Ubuntu 24.04 LTS. Run them as root, from a copy
 ## What you need
 
 *   The tool's two public keys: the read key for `seawall-read` and the write key for `seawall-write`.
-*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo`, `systemd`, `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
+*   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo`, `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
 
@@ -47,7 +47,7 @@ install -o root -g root -m 0440 sudoers.d/seawall /etc/sudoers.d/seawall
 visudo -c
 ```
 
-The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows. This version of the helper refuses `apply`, `confirm` and `reverse`.
+The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows.
 
 ## 5. Install the public keys
 
@@ -106,6 +106,62 @@ The exit code tells the result:
 
 *   0: the helper printed the fact.
 *   1: the helper cannot read the fact, for example because a command failed or printed an unexpected form. It prints one line with the reason on stderr and never guesses a value.
-*   64: the helper refused the input: no mode, an unknown mode, a mode that is not written yet, an unknown fact, a wrong number of arguments or an argument that breaks its rule. It prints one line with the reason on stderr and runs no command.
+*   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. It prints one line with the reason on stderr and runs no command.
 
 `ssh_password_login` runs `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the fact exits 1. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
+
+## The step types
+
+`seawall-write` runs the three modes that change the target. Each command has a fixed number of words:
+
+```text
+seawall-helper apply ssh_disable_password_login <plan id> [<guard delay>]
+seawall-helper apply account_lock <name> <plan id> [<guard delay>]
+seawall-helper apply firewall_restrict_port <port> <allowed addresses> <plan id> [<guard delay>]
+seawall-helper confirm <plan id>
+seawall-helper reverse <plan id>
+```
+
+The helper checks every word before it runs any command:
+
+*   A plan id matches `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`.
+*   A guard delay is a number of seconds from 30 to 3600, with no leading zero.
+*   A port is a decimal from 1 to 65535, with no leading zero.
+*   An account name is one of `admin`, `debian`, `guest`, `pi`, `test`, `ubuntu` and `user`. The helper never locks `root`, `seawall-read` or `seawall-write`.
+*   The allowed addresses are one word: 1 to 16 entries separated by commas. Each entry is an IPv4 or IPv6 address with an optional prefix length, in standard form: decimal octets with no leading zero, lower-case IPv6 groups with no leading zero and at most one `::`, and no IPv4 tail on an IPv6 address. A prefix length of 0 is refused, and so is an entry with host bits set past its prefix, such as `10.0.0.1/8`.
+
+What each step type does:
+
+| Step type | The step | The saved prior state | The reverse |
+| --- | --- | --- | --- |
+| `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
+| `account_lock <name>` | Runs `usermod -L <name>` | The status letter of `passwd -S`: `L`, `P` or `NP` | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d` |
+| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet | The table name | Deletes the table |
+
+The firewall step changes the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes the table, and the port is open again. `ufw reload` leaves the table alone.
+
+When a step does not take effect, `apply` restores the prior state and exits 1. A `Match` block that sets `PasswordAuthentication yes` is such a case for `ssh_disable_password_login`.
+
+## The saved states, the lock and the timers
+
+*   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock` and wait for it at most 60 seconds.
+*   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it performs the step. When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
+*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the step stays and its saved state lists the plan id in `pending`.
+*   A reverse that the timer starts and that waits more than 60 seconds for the lock exits 1. Nothing retries it, and its saved state stays.
+
+To list the applied steps and reverse one by hand, run as root:
+
+```sh
+/usr/local/sbin/seawall-helper inspect pending
+/usr/local/sbin/seawall-helper reverse <plan id>
+```
+
+The exit code of `apply`, `confirm` and `reverse` tells the result:
+
+*   0: the mode succeeded. It prints nothing.
+*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state.
+*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`.
+*   64: the helper refused the input, as for `inspect`.
+
+Each exit code but 0 prints one line with the reason on stderr.

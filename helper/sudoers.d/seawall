@@ -3,7 +3,6 @@
 #
 # seawall-read may run only the read-only mode of the helper, and seawall-write only the
 # modes that change the target. The helper checks every argument and refuses what it does
-# not allow, so the wildcards give no more than the helper allows. The helper refuses
-# apply, confirm and reverse until the task that writes them.
+# not allow, so the wildcards give no more than the helper allows.
 seawall-read ALL=(root) NOPASSWD: /usr/local/sbin/seawall-helper inspect *
 seawall-write ALL=(root) NOPASSWD: /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper confirm *, /usr/local/sbin/seawall-helper reverse *

@@ -109,6 +109,15 @@ for test in scripts/tests/*.sh; do
   bash "$test" || fail "shell-tests ($test)"
 done
 
+# The refused-input test of the helper. It refuses to run as root without --on-target,
+# so this step fails when check.sh runs as root.
+if [ -f helper/tests/refused_input.sh ]; then
+  step helper-tests
+  bash helper/tests/refused_input.sh || fail helper-tests
+else
+  skip helper-tests "no helper/tests/refused_input.sh"
+fi
+
 if [ -n "$tool_skips" ]; then
   echo "check.sh: PASS ${result_sha} tool-skips=${tool_skips}"
 else
