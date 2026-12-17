@@ -80,8 +80,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail: `Blocking issues: none` added to `code-review.md`.
-*   Head: the commit "docs: code-review tail of TEST-2326". Last reviewed head: f7dde2a3d410bc69a97e03e014f44b91da5c5cf8.
+*   Step done: triage of diff review round 3 (rebase), LGTM. Two P2 findings are in `followups.md`.
+*   Head: the commit "docs: triage of TEST-2326 diff round 3 (rebase)". Last reviewed head: 5296ca9fbc425d13576645c1f6f7a0a07c360385.
 *   Next step: the verify step.
 *   Files to read: egm_lite_checklist.md, spec-review.md, diff-review.md, code-review.md.
 

@@ -13,6 +13,11 @@ These P2 and P3 findings were left open by the reviews of the task.
 1.  [P3] `docs/dagger-pilot.md`, "sccache hit rates": the setup 4 edit rows do not say whether they come from the first module or from the edit runs after the code-review fix. Add one sentence naming which runs the setup 4 statistics come from.
 2.  [P3] `docs/dagger-pilot.md`, Recommendation bullet: it compares the 2.9-second Dagger edit figure with the 2.9-second local figure as equal, but the Dagger rerun was taken under a higher load (about 8 against 5.6 to 6.0). Add "under a higher load" or a pointer to the bullet below the "Times" table.
 
+## Diff review round 3 (rebase)
+
+1.  [P2] `docs/dagger-pilot.md`, the edit setup: it calls `crates/evidence` "the only crate of the workspace", but `main` now also has `crates/gateway`. Say "the only crate of the workspace when the pilot ran".
+2.  [P2] `docs/dagger-pilot.md`, the list of steps that the module does not port: `main` added a `helper-tests` step to `scripts/check.sh` (`helper/tests/refused_input.sh`), which the module does not port either. Name the step, or say that the list and the times are from the `scripts/check.sh` of the measured base.
+
 ## Code review
 
 1.  [nit] `.dagger/modules/seawall-checks/main.dang`, `repo`: in a task worktree `.git` is a file that points outside the upload, so `git ls-files` fails in the container and the `docs` and `shellcheck` checks fail. Fail early with a clear message when `.git` is not a directory, or name the limit in the module's doc string.
