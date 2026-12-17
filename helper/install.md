@@ -98,7 +98,9 @@ It prints the SHA-256 checksum of the installed helper. It equals `sha256sum hel
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none` |
 
-The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. It is `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise. When the helper is unsure, it reports `allowed`.
+`ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
+
+The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise. When the helper is unsure, it reports `allowed`.
 
 The exit code tells the result:
 

@@ -86,7 +86,9 @@ valid_plan_id() {
 # --- ssh_password_login ----------------------------------------------------------------
 
 # ssh_scan <file> <depth>: reads one sshd configuration file and the files that its
-# Include lines name. Sets ssh_yes=1 when a Match block sets PasswordAuthentication yes.
+# Include lines name. Sets ssh_yes=1 when a Match block sets PasswordAuthentication yes, and
+# ssh_kbd=1 when one sets KbdInteractiveAuthentication (or its old name
+# ChallengeResponseAuthentication) yes.
 # Match state is per file, as in sshd: a Match block ends at the end of its file.
 ssh_scan() {
 	[ "$2" -le 16 ] || cannot "Include lines nest too deep"
@@ -116,11 +118,11 @@ ssh_scan() {
 				}
 				next
 			}
-			if (kw == "passwordauthentication" && inmatch) {
+			if ((kw == "passwordauthentication" || kw == "kbdinteractiveauthentication" || kw == "challengeresponseauthentication") && inmatch) {
 				v = rest
 				sub(/[ \t].*$/, "", v)
 				if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2)
-				if (tolower(v) == "yes") print "Y"
+				if (tolower(v) == "yes") print (kw == "passwordauthentication" ? "Y" : "K")
 			}
 		}
 	' "$1")
@@ -128,6 +130,7 @@ ssh_scan() {
 		case $ssh_record in
 		'') ;;
 		Y) ssh_yes=1 ;;
+		K) ssh_kbd=1 ;;
 		M) cannot "an Include line inside a Match block" ;;
 		"I "*) ssh_include "${ssh_record#I }" "$2" ;;
 		*) cannot "an sshd configuration line has an unexpected form" ;;
@@ -158,21 +161,35 @@ ssh_include() {
 
 fact_ssh_password_login() {
 	sshd_out=$(sshd -T) || cannot "sshd -T failed"
+	# One line "<password> <kbd-interactive> <usepam>", each yes or no, else error.
 	global=$(printf '%s\n' "$sshd_out" | awk '
-		$1 == "passwordauthentication" { v = $2; n++ }
-		END { if (n == 1) print v; else print "error" }
+		$1 == "passwordauthentication" { p = $2; np++ }
+		$1 == "kbdinteractiveauthentication" { k = $2; nk++ }
+		$1 == "usepam" { u = $2; nu++ }
+		END {
+			if (np == 1 && nk == 1 && nu == 1 && p ~ /^(yes|no)$/ && k ~ /^(yes|no)$/ && u ~ /^(yes|no)$/) print p " " k " " u
+			else print "error"
+		}
 	')
 	case $global in
-	yes)
+	'yes '*)
 		echo enabled
 		return 0
 		;;
-	no) ;;
-	*) cannot "sshd -T printed no single passwordauthentication line" ;;
+	'no yes yes')
+		# Keyboard-interactive login through PAM asks for the account password.
+		echo enabled
+		return 0
+		;;
+	'no '*) ;;
+	*) cannot "sshd -T printed no single passwordauthentication, kbdinteractiveauthentication or usepam line" ;;
 	esac
 	ssh_yes=0
+	ssh_kbd=0
 	ssh_scan "$sshd_config" 0
-	if [ "$ssh_yes" -eq 1 ]; then
+	# UsePAM is a global keyword only, so a Match block with keyboard-interactive on lets PAM
+	# check the password when the global usepam is yes.
+	if [ "$ssh_yes" -eq 1 ] || { [ "$ssh_kbd" -eq 1 ] && [ "$global" = 'no no yes' ]; }; then
 		echo enabled
 	else
 		echo disabled
@@ -326,9 +343,23 @@ function all_in(ne, list,   e) {
 	for (e = 1; e <= ne; e++) if (index(" " list " ", " " E[e] " ") == 0) return 0
 	return 1
 }
+# Replaces each quoted string with one token, so that a brace, a comma or a blank inside it
+# does not change how the rule is split. A string of plain name characters, such as "lo"
+# or a chain name, is kept, so that iif, iifname, jump and goto still read their values.
+function quoted(s,   o, q) {
+	o = ""
+	while (match(s, /"[^"]*"/)) {
+		q = substr(s, RSTART, RLENGTH)
+		if (q !~ /^"[A-Za-z0-9_.@\/:-]*"$/) q = "\"q\""
+		o = o substr(s, 1, RSTART - 1) q
+		s = substr(s, RSTART + RLENGTH)
+	}
+	return o s
+}
 function addrule(r,   s, t, n, i, k, d, j, ne, acc, tgt, nm, sa, vm, idx) {
 	s = r
 	gsub(/comment "[^"]*"/, "", s)
+	s = quoted(s)
 	gsub(/\{/, " { ", s)
 	gsub(/\}/, " } ", s)
 	gsub(/,/, " , ", s)
@@ -392,6 +423,7 @@ function fam_state(F,   c, f, st) {
 	st = "allowed"
 	for (c in isinput) {
 		if (!drop[c]) continue
+		if ((cfam[c] SUBSEP ctab[c]) in dormant) continue
 		f = cfam[c]
 		if (F == "4" && f != "ip" && f != "inet") continue
 		if (F == "6" && f != "ip6" && f != "inet") continue
@@ -434,6 +466,13 @@ function fam_state(F,   c, f, st) {
 			cfam[cur] = fam
 			ctab[cur] = tab
 			depth = 2
+			next
+		}
+		# A dormant table filters no packet, so its chains do not count.
+		if (w[1] == "flags") {
+			t = line
+			gsub(/[,;]/, " ", t)
+			if ((" " t " ") ~ / dormant /) dormant[fam SUBSEP tab] = 1
 			next
 		}
 		b = bal(line)
