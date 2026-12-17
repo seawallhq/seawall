@@ -74,10 +74,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, with 2 P2 and 2 P3, all fixed in this checklist). The spec review is done.
-*   Head: the commit "docs: triage spec review round 2 of TEST-2326".
-*   Next step: implementation (the Dagger module, the measurement runs, the comparison in docs/).
-*   Files to read: egm_lite_checklist.md, spec-review.md.
+*   Step done: build, part 1: the Dagger module (Dang SDK) and `dagger.toml` are committed.
+*   Head: the commit "feat: Dagger module for the checks of the TEST-2326 pilot".
+*   Next step: build, part 2: the measurement runs and `docs/dagger-pilot.md`.
+*   Files to read: egm_lite_checklist.md, `.dagger/modules/seawall-checks/main.dang`, `dagger.toml`.
 
 ---
 
