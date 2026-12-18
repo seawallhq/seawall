@@ -8,6 +8,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 pkg="$root/packaging"
 gw="$pkg/seawall-gatewayd.service"
 ex="$pkg/seawall-executord.service"
+rt="$pkg/seawall-retest.service"
+tm="$pkg/seawall-retest.timer"
 
 fail() { echo "test_packaging: FAIL $*"; exit 1; }
 
@@ -85,9 +87,36 @@ done
 [ "$(unit_value "$gw" User)" = seawall-gw ] || fail "the gateway User= is not seawall-gw"
 [ "$(unit_value "$ex" User)" = seawall-exec ] || fail "the executor User= is not seawall-exec"
 
-# sysusers.conf makes both users and the gateway's two role groups.
-for line in '^u seawall-gw ' '^u seawall-exec ' '^g seawall-operators ' '^g seawall-approvers '; do
+# sysusers.conf makes the three users and the gateway's two role groups, and puts the re-test
+# user in the operators group.
+for line in '^u seawall-gw ' '^u seawall-exec ' '^u seawall-retest ' '^g seawall-operators ' \
+  '^g seawall-approvers ' '^m seawall-retest seawall-operators$'; do
   grep -q "$line" "$pkg/sysusers.conf" || fail "sysusers.conf has no line $line"
 done
+
+# The re-test service runs seawall retest as seawall-retest, after the gateway, and waits longer
+# than the read timeout of retest in the command line.
+[ "$(unit_value "$rt" User)" = seawall-retest ] || fail "the retest User= is not seawall-retest"
+[ "$(unit_value "$rt" Type)" = oneshot ] || fail "the retest Type= is not oneshot"
+[ "$(unit_value "$rt" ExecStart)" = "/usr/local/bin/seawall retest" ] ||
+  fail "the retest ExecStart= is not /usr/local/bin/seawall retest"
+[ "$(unit_value "$rt" After)" = seawall-gatewayd.service ] ||
+  fail "the retest After= is not seawall-gatewayd.service"
+read_timeout="$(sed -n '/^pub(crate) const CHECK_LIMITS: Limits = Limits {$/,/^};$/s/^ *read_timeout: Duration::from_secs(\([0-9]*\)),$/\1/p' \
+  "$root/crates/cli/src/commands/check.rs")"
+[ -n "$read_timeout" ] || fail "no read_timeout in the CLI's CHECK_LIMITS, which retest uses"
+grep -qxF '    ask(socket, request, &CHECK_LIMITS, retest_outcome)' "$root/crates/cli/src/commands/retest.rs" ||
+  fail "the CLI's retest does not use CHECK_LIMITS"
+start_timeout="$(unit_value "$rt" TimeoutStartSec)"
+case "$start_timeout" in
+  '' | *[!0-9]*) fail "the retest TimeoutStartSec= is not a number of seconds" ;;
+esac
+[ "$start_timeout" -gt "$read_timeout" ] ||
+  fail "the retest TimeoutStartSec= $start_timeout is not above the read timeout $read_timeout"
+
+# The timer starts the re-test service.
+[ "$(unit_value "$tm" Unit)" = seawall-retest.service ] ||
+  fail "the retest timer does not name seawall-retest.service"
+[ -n "$(unit_value "$tm" OnCalendar)" ] || fail "the retest timer has no OnCalendar="
 
 echo "test_packaging: PASS"

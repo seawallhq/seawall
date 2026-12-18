@@ -1,0 +1,514 @@
+//! `seawall uninstall`: removes the tool's own files from the tool's machine and prints the
+//! commands that remove what the tool places on a target.
+//!
+//! It runs as root. `--root <dir>`, default `/`, goes before every path and to `userdel --root`
+//! and `groupdel --root`, so the tests run in a temporary folder. `--root` is for tests only:
+//! `systemctl` and `chown` still act on the live host. The steps, in order:
+//!
+//! 1.  It reads the record and the scope file, when they exist, before it removes anything: the
+//!     `placed` lines with no `removed` line of the same `target` and `corr`, and the target
+//!     names. A record or a scope file that cannot be read is named in the output and does not
+//!     stop the run.
+//! 2.  `systemctl disable --now` each of the retest timer, the gateway and the executor whose unit
+//!     file exists, then `systemctl stop seawall-retest.service`, so a retest that is running
+//!     keeps no process of `seawall-retest` for `userdel`.
+//! 3.  It removes, when they exist: the four unit files (then `systemctl daemon-reload`),
+//!     `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the three users
+//!     (`userdel`), the groups of their names that `/etc/group` still lists and the two role
+//!     groups (`groupdel`), and the three programs, `seawall` last.
+//! 4.  It keeps the record folder, because the record must stay checkable without the tool (CUJ
+//!     6). Before `userdel` and `groupdel`, while one of the tool's users or groups still exists,
+//!     it gives the folder to root with `chown -R 0:0`, so a user or group that later gets a freed
+//!     id cannot read it. A second run finds no user or group, so it runs no `chown`.
+//! 5.  It prints the commands that remove the items on each target. It reverses nothing: a step
+//!     that stays applied stays.
+//!
+//! A failed command or removal stops the run with `uninstall_failed`, after the lines of what it
+//! removed so far, the `placed` lines, the target names and the target commands. The scope file
+//! may be gone by then, so a second run may not name the targets. A second run goes on from
+//! there, and after a whole run it removes nothing.
+//!
+//! See docs/designs/seawall.md, "What the tool places on a target", "Non-Functional
+//! Requirements" (Uninstall), "CUJ 6: Verify the record without the tool" and "Detailed
+//! Implementation Plan", "7. `crates/cli/`" and "8. `packaging/`".
+
+use std::collections::BTreeSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+
+use nix::unistd::Uid;
+use serde_json::{Map, Value, json};
+
+use crate::output::Outcome;
+use crate::record::RETRY_DELAY;
+
+/// The unit files, in the order of their removal.
+const UNITS: [&str; 4] = [
+    "seawall-retest.timer",
+    "seawall-retest.service",
+    "seawall-gatewayd.service",
+    "seawall-executord.service",
+];
+/// The units that `systemctl disable --now` stops, in order.
+const ENABLED_UNITS: [&str; 3] = [
+    "seawall-retest.timer",
+    "seawall-gatewayd.service",
+    "seawall-executord.service",
+];
+/// The service users, in the order of their removal. Each has a group of its name.
+const USERS: [&str; 3] = ["seawall-retest", "seawall-exec", "seawall-gw"];
+/// The role groups.
+const ROLE_GROUPS: [&str; 2] = ["seawall-operators", "seawall-approvers"];
+/// The programs, in the order of their removal: `seawall` last.
+const PROGRAMS: [&str; 3] = [
+    "/usr/local/bin/seawall-gatewayd",
+    "/usr/local/bin/seawall-executord",
+    "/usr/local/bin/seawall",
+];
+const RECORD: &str = "/var/lib/seawall/record";
+const SCOPE: &str = "/etc/seawall/scope.toml";
+
+/// The commands that remove the items of "What the tool places on a target", the same on every
+/// target. The guard timers stop first, so none fires later and runs a helper that is gone.
+pub(crate) const TARGET_COMMANDS: [&str; 5] = [
+    "systemctl stop 'seawall-reverse-*.timer'",
+    "userdel -r seawall-read",
+    "userdel -r seawall-write",
+    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall",
+    "rm -rf /var/lib/seawall-target",
+];
+
+/// `path`, an absolute path of the live host, under `root`.
+fn under(root: &Path, path: &str) -> PathBuf {
+    root.join(path.trim_start_matches('/'))
+}
+
+/// Whether the run must refuse with `not_root`: on the live host, as a user that is not root.
+fn refuses(root: &Path, euid_is_root: bool) -> bool {
+    root == Path::new("/") && !euid_is_root
+}
+
+/// The names in the first field of a file in the form of `/etc/passwd` or `/etc/group`. A
+/// missing file names nobody.
+fn names(file: &Path) -> io::Result<BTreeSet<String>> {
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(text
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split(':').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// The `placed` lines of the record with no later `removed` line of the same `target` and
+/// `corr`.
+#[derive(Debug, Default)]
+struct Placed(Vec<Value>);
+
+impl Placed {
+    fn line(&mut self, line: Value) {
+        match line.get("kind").and_then(Value::as_str) {
+            Some("placed") => self.0.push(line),
+            Some("removed") => self.0.retain(|p| {
+                p.get("target") != line.get("target") || p.get("corr") != line.get("corr")
+            }),
+            _ => {}
+        }
+    }
+}
+
+/// What step 1 read: the fingerprint and the `placed` lines of the record, or why it could not
+/// read it.
+struct Record {
+    fingerprint: Option<String>,
+    placed: Vec<Value>,
+    error: Option<String>,
+}
+
+/// Reads the record with `read_chain`, once more after a short wait when it fails, since the
+/// gateway can still be in the middle of an append. A missing folder is no record.
+fn read_record(record: &Path) -> Record {
+    if let Err(e) = fs::symlink_metadata(record)
+        && e.kind() == io::ErrorKind::NotFound
+    {
+        return Record {
+            fingerprint: None,
+            placed: Vec::new(),
+            error: None,
+        };
+    }
+    let read = || {
+        let mut placed = Placed::default();
+        evidence::read_chain(record, |line| placed.line(line)).map(|fp| (fp, placed.0))
+    };
+    match read().or_else(|_| {
+        thread::sleep(RETRY_DELAY);
+        read()
+    }) {
+        Ok((fp, placed)) => Record {
+            fingerprint: Some(fp),
+            placed,
+            error: None,
+        },
+        Err(e) => Record {
+            fingerprint: None,
+            placed: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// The target names of the scope file, or why it could not be read. A missing file names none.
+fn scope_targets(scope: &Path) -> (Vec<String>, Option<String>) {
+    if let Err(e) = fs::symlink_metadata(scope)
+        && e.kind() == io::ErrorKind::NotFound
+    {
+        return (Vec::new(), None);
+    }
+    match gateway::scope::load(scope) {
+        Ok(scope) => (scope.targets.into_iter().map(|t| t.name).collect(), None),
+        Err(detail) => (Vec::new(), Some(detail)),
+    }
+}
+
+/// Runs one command and waits for it. Its output is kept, so it never mixes with the output of
+/// `seawall`. A failure is the text of `uninstall_failed`.
+fn command(program: &str, args: &[&OsStr]) -> Result<(), String> {
+    let shown = std::iter::once(program.to_string())
+        .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let out = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{shown}: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(format!("{shown}: {}: {}", out.status, stderr.trim()))
+}
+
+/// One run of the removal steps 2 to 4.
+struct Removal<'a> {
+    root: &'a Path,
+    /// What the run removed, in order: a path, `user <name>` or `group <name>`.
+    removed: Vec<String>,
+}
+
+impl Removal<'_> {
+    fn path(&self, path: &str) -> PathBuf {
+        under(self.root, path)
+    }
+
+    /// Removes a file when it exists. Returns whether it did.
+    fn remove_file(&mut self, path: &Path) -> Result<bool, String> {
+        match fs::remove_file(path) {
+            Ok(()) => {
+                self.removed.push(path.display().to_string());
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Removes a folder and all it holds when it exists.
+    fn remove_dir(&mut self, path: &Path) -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+            Ok(_) => {}
+        }
+        fs::remove_dir_all(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.removed.push(path.display().to_string());
+        Ok(())
+    }
+
+    /// The names that `etc/passwd` or `etc/group` under the root lists.
+    fn names(&self, file: &str) -> Result<BTreeSet<String>, String> {
+        let path = self.path(file);
+        names(&path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Steps 2 to 4. Returns whether the run gave the record folder to root.
+    fn run(&mut self, record: &Path) -> Result<bool, String> {
+        let units = self.path("/etc/systemd/system");
+        for unit in ENABLED_UNITS {
+            if fs::symlink_metadata(units.join(unit)).is_ok() {
+                command(
+                    "systemctl",
+                    &["disable".as_ref(), "--now".as_ref(), unit.as_ref()],
+                )?;
+            }
+        }
+        if fs::symlink_metadata(units.join("seawall-retest.service")).is_ok() {
+            command(
+                "systemctl",
+                &["stop".as_ref(), "seawall-retest.service".as_ref()],
+            )?;
+        }
+        let mut reload = false;
+        for unit in UNITS {
+            reload |= self.remove_file(&units.join(unit))?;
+        }
+        if reload {
+            command("systemctl", &["daemon-reload".as_ref()])?;
+        }
+        self.remove_dir(&self.path("/etc/seawall"))?;
+        self.remove_dir(&self.path("/var/lib/seawall/keys"))?;
+        self.remove_file(&self.path("/etc/sysusers.d/seawall.conf"))?;
+
+        let users = self.names("/etc/passwd")?;
+        let groups = self.names("/etc/group")?;
+        let ids_to_free = USERS.iter().any(|u| users.contains(*u))
+            || USERS
+                .iter()
+                .chain(&ROLE_GROUPS)
+                .any(|g| groups.contains(*g));
+        let owner_root = ids_to_free && fs::symlink_metadata(record).is_ok();
+        if owner_root {
+            command(
+                "chown",
+                &["-R".as_ref(), "0:0".as_ref(), record.as_os_str()],
+            )?;
+        }
+        let root = self.root.as_os_str();
+        for user in USERS.into_iter().filter(|u| users.contains(*u)) {
+            command("userdel", &["--root".as_ref(), root, user.as_ref()])?;
+            self.removed.push(format!("user {user}"));
+        }
+        // `userdel` removes the group of the user's name only when `USERGROUPS_ENAB` is yes.
+        let groups = self.names("/etc/group")?;
+        for group in USERS.iter().chain(&ROLE_GROUPS) {
+            if groups.contains(*group) {
+                command("groupdel", &["--root".as_ref(), root, group.as_ref()])?;
+                self.removed.push(format!("group {group}"));
+            }
+        }
+        for program in PROGRAMS {
+            self.remove_file(&self.path(program))?;
+        }
+        Ok(owner_root)
+    }
+}
+
+/// The text line of a `placed` line: `placed <target> <corr> <outputs>`, with `-` for a
+/// missing `target` or `corr`.
+fn placed_text(line: &Value) -> String {
+    let text = |key: &str| line.get(key).and_then(Value::as_str).unwrap_or("-");
+    let outputs = line.get("outputs").cloned().unwrap_or(Value::Null);
+    format!("placed {} {} {outputs}", text("target"), text("corr"))
+}
+
+/// What the operator still needs after a run, whole or failed: the lines and the JSON fields of
+/// the unreadable record, the `placed` lines, the unreadable scope file, the target names and
+/// the commands to run on each target. A failed run prints them too, because it may have
+/// removed the scope file already, and a second run can no longer name the targets.
+fn target_part(
+    placed: Vec<Value>,
+    record_error: &Option<String>,
+    targets: Vec<String>,
+    scope_error: Option<String>,
+) -> (Vec<String>, Vec<(&'static str, Value)>) {
+    let mut lines = Vec::new();
+    if let Some(error) = record_error {
+        lines.push(format!("record unreadable: {error}"));
+    }
+    lines.extend(placed.iter().map(placed_text));
+    if let Some(detail) = &scope_error {
+        lines.push(format!("scope file unreadable: {detail}"));
+    }
+    lines.extend(targets.iter().map(|name| format!("target: {name}")));
+    lines.extend(
+        TARGET_COMMANDS
+            .iter()
+            .map(|command| format!("on each target: {command}")),
+    );
+    let fields = vec![
+        ("placed", Value::from(placed)),
+        ("targets", json!(targets)),
+        ("target_commands", json!(TARGET_COMMANDS)),
+        ("record_error", json!(record_error)),
+        ("scope_error", json!(scope_error)),
+    ];
+    (lines, fields)
+}
+
+pub(crate) fn uninstall(root: &Path) -> Outcome {
+    if refuses(root, Uid::effective().is_root()) {
+        return Outcome::failure(
+            "not_root",
+            "seawall uninstall changes system files and users: run it as root".into(),
+            None,
+        );
+    }
+    let record_dir = under(root, RECORD);
+    let record = read_record(&record_dir);
+    let (targets, scope_error) = scope_targets(&under(root, SCOPE));
+    let mut removal = Removal {
+        root,
+        removed: Vec::new(),
+    };
+    let result = removal.run(&record_dir);
+    let removed_lines: Vec<String> = removal
+        .removed
+        .iter()
+        .map(|item| format!("removed {item}"))
+        .collect();
+    let removed = Value::from(removal.removed.clone());
+    let owner_root = match result {
+        Ok(owner_root) => owner_root,
+        Err(detail) => {
+            let (target_lines, target_json) =
+                target_part(record.placed, &record.error, targets, scope_error);
+            let mut outcome = Outcome::failure("uninstall_failed", detail, record.fingerprint);
+            outcome.json.insert("removed".into(), removed);
+            for (key, value) in target_json {
+                outcome.json.insert(key.into(), value);
+            }
+            outcome.lines = removed_lines;
+            outcome.lines.extend(target_lines);
+            return outcome;
+        }
+    };
+
+    let mut lines = removed_lines;
+    if lines.is_empty() {
+        lines.push("nothing to remove".into());
+    }
+    let kept = record_dir.display().to_string();
+    lines.push(if owner_root {
+        format!("kept {kept} owner root")
+    } else {
+        format!("kept {kept}")
+    });
+    lines.push(format!(
+        "the record stays so that it can be checked without the tool: copy it off this \
+         machine first, then remove it by hand with rm -rf {kept}"
+    ));
+    let (target_lines, target_json) =
+        target_part(record.placed, &record.error, targets, scope_error);
+    lines.extend(target_lines);
+
+    let mut kept_json = Map::new();
+    kept_json.insert("path".into(), Value::from(kept));
+    kept_json.insert("owner_root".into(), Value::Bool(owner_root));
+    let mut fields = vec![("removed", removed), ("kept", Value::Object(kept_json))];
+    fields.extend(target_json);
+    Outcome::success(fields, lines, record.fingerprint)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn paths_go_under_the_root() {
+        assert_eq!(
+            under(Path::new("/"), "/etc/seawall"),
+            PathBuf::from("/etc/seawall")
+        );
+        assert_eq!(
+            under(Path::new("/tmp/t"), "/var/lib/seawall/record"),
+            PathBuf::from("/tmp/t/var/lib/seawall/record")
+        );
+        assert_eq!(
+            under(Path::new("t"), "/usr/local/bin/seawall"),
+            PathBuf::from("t/usr/local/bin/seawall")
+        );
+    }
+
+    #[test]
+    fn only_the_live_host_needs_root() {
+        assert!(refuses(Path::new("/"), false));
+        assert!(!refuses(Path::new("/"), true));
+        assert!(!refuses(Path::new("/tmp/t"), false));
+    }
+
+    fn temp_file(text: &str) -> PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("uninstall-{}-{n}", std::process::id()));
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn users_and_groups_come_from_the_first_field() {
+        let passwd = temp_file(
+            "root:x:0:0:root:/root:/bin/sh
+# a comment
+
+seawall-gw:x:990:990::/var/lib/seawall:/usr/sbin/nologin
+",
+        );
+        let group = temp_file(
+            "root:x:0:
+seawall-operators:x:991:alice,bob
+",
+        );
+        assert_eq!(
+            names(&passwd).unwrap(),
+            BTreeSet::from(["root".to_string(), "seawall-gw".to_string()])
+        );
+        assert_eq!(
+            names(&group).unwrap(),
+            BTreeSet::from(["root".to_string(), "seawall-operators".to_string()])
+        );
+        // A user named only in a member list is no group.
+        assert!(!names(&group).unwrap().contains("alice"));
+        let _ = fs::remove_file(&passwd);
+        let _ = fs::remove_file(&group);
+        assert_eq!(names(&passwd).unwrap(), BTreeSet::new());
+    }
+
+    fn line(kind: &str, target: &str, corr: &str) -> Value {
+        json!({ "kind": kind, "target": target, "corr": corr, "outputs": { "path": corr } })
+    }
+
+    #[test]
+    fn placed_lines_without_a_removed_line_are_listed() {
+        let mut placed = Placed::default();
+        for l in [
+            line("placed", "web-1", "p1"),
+            line("placed", "web-1", "p2"),
+            line("placed", "db-1", "p1"),
+            line("check", "web-1", "p3"),
+            line("removed", "web-1", "p1"),
+            // A removed line of another target or corr removes nothing.
+            line("removed", "web-2", "p2"),
+            line("removed", "db-1", "p9"),
+            // A line placed again after its removal is listed.
+            line("removed", "db-1", "p4"),
+            line("placed", "db-1", "p4"),
+        ] {
+            placed.line(l);
+        }
+        assert_eq!(
+            placed.0,
+            [
+                line("placed", "web-1", "p2"),
+                line("placed", "db-1", "p1"),
+                line("placed", "db-1", "p4"),
+            ]
+        );
+        assert_eq!(
+            placed_text(&placed.0[0]),
+            r#"placed web-1 p2 {"path":"p2"}"#
+        );
+        assert_eq!(placed_text(&json!({ "kind": "placed" })), "placed - - null");
+    }
+}

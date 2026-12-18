@@ -24,12 +24,16 @@ struct Latest(BTreeMap<(String, String), CheckState>);
 
 impl Latest {
     /// Keeps the line when it is the result of one check file on one target: kind `check`,
-    /// component `gateway`, action `check`, a string `target` and a string `outputs.check`. A
+    /// component `gateway`, action `check` or `retest`, a string `target` and a string
+    /// `outputs.check`. Lines with action `fix_plan` do not count. A
     /// later line of the same pair replaces the earlier one. A reason that is not a string counts
     /// as null.
     fn add(&mut self, line: &Value) {
         let is = |key: &str, want: &str| line.get(key).and_then(Value::as_str) == Some(want);
-        if !(is("kind", "check") && is("component", "gateway") && is("action", "check")) {
+        if !(is("kind", "check")
+            && is("component", "gateway")
+            && (is("action", "check") || is("action", "retest")))
+        {
             return;
         }
         let (Some(target), Some(check), Some(state)) = (
@@ -223,6 +227,28 @@ mod tests {
             serde_json::json!({"target": "web-1", "check": "open-port", "state": "clean", "reason": null, "seq": 10, "time": "2026-12-18T00:00:10Z"})
         );
         assert_eq!(json["checks"][1]["reason"], "read_failed");
+    }
+
+    #[test]
+    fn status_counts_retest_lines_and_not_fix_plan_lines() {
+        let mut latest = Latest::default();
+        latest.add(&checked(
+            1,
+            "web-1",
+            "ssh-password-login",
+            "clean",
+            Value::Null,
+        ));
+        let mut planned = checked(2, "web-1", "ssh-password-login", "finding", Value::Null);
+        planned["action"] = Value::from("fix_plan");
+        latest.add(&planned);
+        assert_eq!(latest.0.values().next().unwrap().state, "clean");
+        let mut retested = checked(3, "web-1", "ssh-password-login", "finding", Value::Null);
+        retested["action"] = Value::from("retest");
+        latest.add(&retested);
+        let o = latest.outcome(FP.to_string());
+        assert_eq!(o.lines, ["web-1 ssh-password-login finding"]);
+        assert_eq!(o.code, 1);
     }
 
     #[test]

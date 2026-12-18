@@ -1,0 +1,29 @@
+# The Seawall re-test service. Install as /etc/systemd/system/seawall-retest.service, with
+# seawall-retest.timer, which starts it. It runs seawall retest as the user seawall-retest, a
+# member of seawall-operators, so the gateway gives it the operator role. A failed run means that
+# a finding is open, has returned or is human-only: seawall status tells which.
+[Unit]
+Description=Seawall re-test of closed findings
+Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
+After=seawall-gatewayd.service
+
+[Service]
+Type=oneshot
+User=seawall-retest
+Group=seawall-retest
+UMask=0077
+ExecStart=/usr/local/bin/seawall retest
+# The read timeout of seawall retest, 7260 seconds, plus a minute.
+TimeoutStartSec=7320
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=

@@ -4,7 +4,7 @@
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
 //! of the record, and every request writes one or more record lines through the `evidence` crate.
 //!
-//! Seven operations are built so far. `scope_check` reads the scope file, connects to each
+//! Eight operations are built so far. `scope_check` reads the scope file, connects to each
 //! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
 //! compares the checksum of the installed helper with the helper that ships with the tool.
 //! `check` runs the same gate on each target, then runs the built-in check files on each target
@@ -13,7 +13,9 @@
 //! `fix_approve` sends an approved plan to the executor and runs its health checks, and
 //! `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
 //! plans and finish no further steps of running ones, and `resume`, by an approver, clears it.
-//! Each writes one `control` line. The gateway refuses every other operation with a reason,
+//! Each writes one `control` line. `retest` reads the record and runs the gate and the check
+//! files behind closed findings and open human-only findings again, with action `retest`
+//! (`retest.rs`). The gateway refuses every other operation with a reason,
 //! records the refusal and answers with the fingerprint of the new record line.
 //!
 //! At start, after it locks and opens the record and before it binds the socket, the gateway
@@ -25,6 +27,7 @@ mod check_flow;
 mod fix_flow;
 mod health;
 mod recover;
+mod retest;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -95,9 +98,10 @@ struct Config {
     socket: PathBuf,
     record: PathBuf,
     installation: String,
-    /// The scope file, read at each `scope_check` and `check` request.
+    /// The scope file, read at each `scope_check`, `check` and `retest` request.
     scope: PathBuf,
-    /// The private key of `seawall-read`, read at each `scope_check` and `check` request.
+    /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
+    /// request.
     read_key: PathBuf,
     operators_group: String,
     approvers_group: String,
@@ -311,6 +315,8 @@ enum Verdict {
     Stop,
     /// Run `resume`.
     Resume,
+    /// Run `retest`.
+    Retest,
 }
 
 /// What the gateway decided about one request.
@@ -340,8 +346,8 @@ fn lossy(bytes: &[u8]) -> Value {
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
 /// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`, and
 /// so is a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
-/// string or `null`, and a `fix_approve` or `fix_reverse` without a `plan_id` string. `stop`
-/// and `resume` take no field, and other fields are ignored. Every other operation is not built
+/// string or `null`, and a `fix_approve` or `fix_reverse` without a `plan_id` string. `stop`,
+/// `resume` and `retest` take no field, and other fields are ignored. Every other operation is not built
 /// yet, so it is refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
@@ -409,6 +415,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         }
         (Some(_), Some(op)) if op == "stop" => Verdict::Stop,
         (Some(_), Some(op)) if op == "resume" => Verdict::Resume,
+        (Some(_), Some(op)) if op == "retest" => Verdict::Retest,
         _ => Verdict::Refuse("not_available"),
     };
     Decision {
@@ -633,6 +640,7 @@ impl Gateway {
             Verdict::FixReverse(id) => Fix::new(self, caller, "fix_reverse", &request).reverse(&id),
             Verdict::Stop => self.control(caller, &request, "stop", true),
             Verdict::Resume => self.control(caller, &request, "resume", false),
+            Verdict::Retest => self.retest(caller, &request),
         }
     }
 
@@ -700,14 +708,7 @@ impl Gateway {
             state: entry.state,
         };
         let written = {
-            let mut record = self.record.lock().unwrap_or_else(|poisoned| {
-                // A panic with the lock held may have left the writer in an unknown state, so
-                // the writer is dropped and the record is opened again.
-                self.record.clear_poison();
-                let mut record = poisoned.into_inner();
-                *record = None;
-                record
-            });
+            let mut record = self.lock_record();
             self.append(&mut record, &mut event)
         };
         match written {
@@ -855,26 +856,110 @@ impl Gateway {
         if targets.is_empty() {
             return self.no_target(caller, action, request, "lines");
         }
+        let runs: Vec<(scope::Target, Vec<&CheckFile>)> = targets
+            .into_iter()
+            .map(|target| (target, self.checks.iter().collect()))
+            .collect();
         with_ssh(&self.config.read_key, |ssh| {
-            self.check_files(caller, request, &targets, ssh)
+            self.check_files(caller, "check", request, &runs, ssh)
         })
     }
 
-    /// Runs the gate of each target, one after the other, and the check files on each target
+    /// Runs `retest`: it reads the record with the writer lock held, picks the closed pairs and
+    /// the open human-only pairs (`retest.rs`), loads the scope file, and runs the gate and the
+    /// picked check files of each target in scope-file order, as `check` does, with action
+    /// `retest`. A target that the scope file does not hold goes to `skipped`, and a pair
+    /// whose check id names no built-in check file goes to `skipped_checks`.
+    fn retest(&self, caller: &Caller, request: &Value) -> Value {
+        let action = Some("retest");
+        let mut scanner = retest::Scanner::default();
+        if let Err(e) = self.read_record(|line| scanner.line(&line)) {
+            let reason = "record_unreadable";
+            let outputs = json!({ "reason": reason, "detail": e.to_string() });
+            return self.refuse(caller, action, request, None, reason, outputs);
+        }
+        let mut selection = scanner.finish(&self.checks);
+        let targets = match self.targets(caller, action, request, None) {
+            Ok(targets) => targets,
+            Err(response) => return response,
+        };
+        let mut runs = Vec::new();
+        for target in targets {
+            if let Some(ids) = selection.run.remove(&target.name) {
+                let files = self.checks.iter().filter(|f| ids.contains(&f.id)).collect();
+                runs.push((target, files));
+            }
+        }
+        // What is left names targets that the scope file does not hold.
+        let skipped: Vec<String> = selection.run.into_keys().collect();
+        let skipped_checks: Vec<Value> = selection
+            .skipped_checks
+            .iter()
+            .map(|(target, check)| json!({ "target": target, "check": check }))
+            .collect();
+        let mut response = if runs.is_empty() {
+            let entry = Entry {
+                kind: Kind::Check,
+                target: None,
+                outputs: json!({
+                    "targets": 0,
+                    "skipped": skipped,
+                    "skipped_checks": skipped_checks,
+                }),
+                state: Some(State::Clean),
+            };
+            match self.write(caller, action, request, entry) {
+                Some(fingerprint) => json!({ "ok": true, "lines": [], "fingerprint": fingerprint }),
+                None => return record_failed(),
+            }
+        } else {
+            let response = with_ssh(&self.config.read_key, |ssh| {
+                self.check_files(caller, "retest", request, &runs, ssh)
+            });
+            if response["ok"] != true {
+                return response;
+            }
+            response
+        };
+        response["skipped"] = json!(skipped);
+        response["skipped_checks"] = json!(skipped_checks);
+        response
+    }
+
+    /// Reads the whole record with `evidence::read_chain` while it holds the writer lock, so no
+    /// append runs in the middle of the read.
+    fn read_record(&self, f: impl FnMut(Value)) -> Result<String, evidence::Error> {
+        let _record = self.lock_record();
+        evidence::read_chain(&self.config.record, f)
+    }
+
+    /// The writer lock. A poisoned lock drops the writer, so the next append opens the record
+    /// again: a panic with the lock held may have left the writer in an unknown state.
+    fn lock_record(&self) -> std::sync::MutexGuard<'_, Option<Writer>> {
+        self.record.lock().unwrap_or_else(|poisoned| {
+            self.record.clear_poison();
+            let mut record = poisoned.into_inner();
+            *record = None;
+            record
+        })
+    }
+
+    /// Runs the gate of each target, one after the other, and its check files on each target
     /// that passed it. It writes a line for a target stopped at the gate, and one line for each
-    /// check file on a target that passed. A failed record write ends the request before any
-    /// further read.
+    /// check file on a target that passed, with this action. A failed record write ends the
+    /// request before any further read.
     fn check_files(
         &self,
         caller: &Caller,
+        action: &str,
         request: &Value,
-        targets: &[scope::Target],
+        runs: &[(scope::Target, Vec<&CheckFile>)],
         ssh: &Ssh,
     ) -> Value {
-        let action = Some("check");
+        let action = Some(action);
         let mut lines = Vec::new();
         let mut last = None;
-        for target in targets {
+        for (target, files) in runs {
             if let Gate::Stopped {
                 entry,
                 state,
@@ -902,8 +987,8 @@ impl Gateway {
             let read = |fact: &str, argument: Option<&str>| {
                 runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
             };
-            let mut run = check_flow::Run::new(&self.checks, read);
-            for file in &self.checks {
+            let mut run = check_flow::Run::new(files.iter().copied(), read);
+            for file in files {
                 let line = run.check(file);
                 let state = match line.state {
                     "finding" => State::Finding,
@@ -1654,7 +1739,11 @@ mod tests {
             (&complete(r#"{"op":"fix_approve"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"fix_reverse"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"resume"}"#), op, "not_allowed"),
-            (&complete(r#"{"op":"retest"}"#), op, "not_available"),
+            (
+                &complete(r#"{"op":"evidence_export"}"#),
+                op,
+                "not_available",
+            ),
             (
                 &complete(r#"{"op":"fix_approve"}"#),
                 ap,
@@ -1788,6 +1877,29 @@ mod tests {
         assert_eq!(
             decide(&complete(r#"{"op":"fix_reverse","plan_id":"p1"}"#), ap).verdict,
             Verdict::FixReverse("p1".into())
+        );
+    }
+
+    #[test]
+    fn retest_runs_for_both_roles() {
+        for role in [Role::Operator, Role::Approver] {
+            assert_eq!(
+                decide(&complete(r#"{"op":"retest"}"#), Some(role)).verdict,
+                Verdict::Retest
+            );
+        }
+        // Other fields are ignored.
+        assert_eq!(
+            decide(
+                &complete(r#"{"op":"retest","target":5}"#),
+                Some(Role::Operator)
+            )
+            .verdict,
+            Verdict::Retest
+        );
+        assert_eq!(
+            decide(&complete(r#"{"op":"retest"}"#), None).verdict,
+            Verdict::Refuse("no_role")
         );
     }
 

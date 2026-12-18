@@ -3,14 +3,16 @@
 //! The M0 commands are `init`, `scope check`, `evidence verify`, `evidence export <dir>` and
 //! `evidence anchor <file>`. The M1 commands are `check`, which asks the gateway to run the check
 //! files, and `status`, which reads the latest state of each check from the record. The M2
-//! commands are `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`. Every command
-//! accepts `--json` and ends by printing the latest fingerprint: `fingerprint: <64 hex>` as the
-//! last line of standard output, or `fingerprint: unknown` when the command did not learn it.
-//! With `--json`, standard output is one JSON object on one line with `ok`, `error`, `detail`,
-//! the fields of the command and `fingerprint`.
+//! commands are `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`, `retest`, which
+//! asks the gateway to run the checks behind closed findings again, and `uninstall`, which
+//! removes the tool's own files. Every command accepts `--json` and ends by printing the latest
+//! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
+//! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
+//! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
+//! `fingerprint`.
 //!
-//! Exit codes: 0 when the command did what it asked and, for `scope check`, `check` and
-//! `status`, every result is `clean`. `commands/fix.rs` and `commands/control.rs` give the exit 0
+//! Exit codes: 0 when the command did what it asked and, for `scope check`, `check`, `retest`
+//! and `status`, every result is `clean`. `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the M2 commands. 1 for any other result. 2 for a usage error.
 //!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
@@ -106,6 +108,21 @@ enum Command {
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
+    },
+    /// Ask the gateway to run the checks behind closed findings and open human-only findings
+    /// again.
+    Retest {
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Remove the tool's own files from this machine, as root, and print the commands that
+    /// remove what the tool placed on each target. The record stays.
+    Uninstall {
+        /// A folder put before every path, for tests only: systemctl and chown still act on
+        /// this machine.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
     },
 }
 
@@ -217,6 +234,8 @@ fn main() -> ExitCode {
         },
         Command::Stop { socket } => commands::control::stop(&socket),
         Command::Resume { socket } => commands::control::resume(&socket),
+        Command::Retest { socket } => commands::retest::retest(&socket),
+        Command::Uninstall { root } => commands::uninstall::uninstall(&root),
     };
     outcome.print(cli.json);
     ExitCode::from(outcome.code)
@@ -232,7 +251,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 14] = [
+        let commands: [&[&str]; 17] = [
             &["init"],
             &["scope", "check", "web-1"],
             &["check"],
@@ -247,6 +266,9 @@ mod tests {
             &["fix", "reverse", "p0123456789abcdef"],
             &["stop"],
             &["resume"],
+            &["retest"],
+            &["uninstall"],
+            &["uninstall", "--root", "t"],
         ];
         for words in commands {
             let mut before = vec!["--json"];
@@ -280,6 +302,10 @@ mod tests {
             &["fix", "approve", "p1", "p2"],
             &["stop", "now"],
             &["resume", "now"],
+            &["retest", "now"],
+            &["retest", "--target", "web-1"],
+            &["uninstall", "now"],
+            &["uninstall", "--root"],
             &[],
         ] {
             let err = parse(args).expect_err(&format!("{args:?}"));
@@ -372,6 +398,28 @@ mod tests {
             parse(&["resume"]).unwrap().command,
             Command::Resume { .. }
         ));
+    }
+
+    #[test]
+    fn retest_and_uninstall_parse() {
+        let Command::Retest { socket } = parse(&["retest"]).unwrap().command else {
+            panic!("not retest");
+        };
+        assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+        let Command::Retest { socket } = parse(&["retest", "--socket", "gw.sock"]).unwrap().command
+        else {
+            panic!("not retest");
+        };
+        assert_eq!(socket, PathBuf::from("gw.sock"));
+        let Command::Uninstall { root } = parse(&["uninstall"]).unwrap().command else {
+            panic!("not uninstall");
+        };
+        assert_eq!(root, PathBuf::from("/"));
+        let Command::Uninstall { root } = parse(&["uninstall", "--root", "t"]).unwrap().command
+        else {
+            panic!("not uninstall");
+        };
+        assert_eq!(root, PathBuf::from("t"));
     }
 
     #[test]
