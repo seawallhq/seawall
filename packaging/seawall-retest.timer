@@ -1,0 +1,14 @@
+# The Seawall re-test timer. Install as /etc/systemd/system/seawall-retest.timer and enable it.
+# It starts seawall-retest.service once a day.
+[Unit]
+Description=Daily Seawall re-test of closed findings
+Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=seawall-retest.service
+
+[Install]
+WantedBy=timers.target

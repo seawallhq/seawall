@@ -1508,3 +1508,689 @@ fn resume_and_its_refusal() {
     assert_eq!(stderr(&out), "seawall: resume refused: not_allowed\n");
     assert_eq!(last_line(&out), format!("fingerprint: {FP}"));
 }
+
+// ---- retest ----
+
+fn retest_response(lines: Vec<Value>, skipped: Value, skipped_checks: Value) -> String {
+    json!({
+        "ok": true,
+        "lines": lines,
+        "skipped": skipped,
+        "skipped_checks": skipped_checks,
+        "fingerprint": FP2,
+    })
+    .to_string()
+}
+
+#[test]
+fn retest_all_clean() {
+    let response = retest_response(
+        vec![check_entry(
+            "web-1",
+            Some("ssh-password-login"),
+            "clean",
+            None,
+        )],
+        json!([]),
+        json!([]),
+    );
+    let (out, request) = ask_gateway(&["retest"], response.clone(), &[]);
+    assert_eq!(request, json!({"op": "retest"}));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 ssh-password-login clean\nfingerprint: {FP2}\n")
+    );
+    let (out, _) = ask_gateway(&["--json", "retest"], response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_of(&out), as_printed(&response));
+
+    // No closed finding: no entry, exit 0.
+    let response = retest_response(vec![], json!([]), json!([]));
+    let (out, _) = ask_gateway(&["retest"], response, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(stdout(&out), format!("fingerprint: {FP2}\n"));
+}
+
+#[test]
+fn retest_with_a_returned_finding() {
+    let response = retest_response(
+        vec![
+            check_entry("web-1", Some("ssh-password-login"), "finding", None),
+            check_entry("db-1", None, "check_failed", Some("unreachable")),
+        ],
+        json!([]),
+        json!([]),
+    );
+    let (out, request) = ask_gateway(&["retest"], response.clone(), &[]);
+    assert_eq!(request, json!({"op": "retest"}));
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 ssh-password-login finding\ndb-1 - check_failed unreachable\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(stderr(&out), "");
+    let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out), as_printed(&response));
+}
+
+#[test]
+fn retest_with_only_a_human_only_finding() {
+    let response = retest_response(
+        vec![check_entry(
+            "web-1",
+            Some("package-below-fixed"),
+            "finding",
+            None,
+        )],
+        json!([]),
+        json!([]),
+    );
+    let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 package-below-fixed finding\nfingerprint: {FP2}\n")
+    );
+    let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out), as_printed(&response));
+}
+
+#[test]
+fn retest_with_skipped_targets_and_checks() {
+    let response = retest_response(
+        vec![check_entry(
+            "web-1",
+            Some("ssh-password-login"),
+            "clean",
+            None,
+        )],
+        json!(["web-9"]),
+        json!([{"target": "web-1", "check": "removed-check"}]),
+    );
+    let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 ssh-password-login clean\nskipped: web-9\nskipped check: web-1 removed-check\nfingerprint: {FP2}\n"
+        )
+    );
+    let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_of(&out), as_printed(&response));
+}
+
+#[test]
+fn retest_refused() {
+    let response = format!(r#"{{"ok":false,"error":"scope_file_invalid","fingerprint":"{FP}"}}"#);
+    let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "seawall: retest refused: scope_file_invalid\n"
+    );
+    assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+    let (out, _) = ask_gateway(&["retest"], response, &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "scope_file_invalid");
+    assert_eq!(json["detail"], Value::Null);
+    assert_eq!(json["fingerprint"], FP);
+
+    let (out, _) = ask_gateway(
+        &["retest"],
+        r#"{"ok":false,"error":"record_failed"}"#.into(),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "seawall: retest refused: record_failed\n");
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+}
+
+#[test]
+fn retest_with_no_gateway() {
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    let out = run(&["retest", "--socket", socket.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("gateway_unreachable"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+    let out = run(&["retest", "--json", "--socket", socket.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "gateway_unreachable");
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
+#[test]
+fn retest_bad_response() {
+    let clean = vec![check_entry(
+        "web-1",
+        Some("ssh-password-login"),
+        "clean",
+        None,
+    )];
+    for response in [
+        "not json".to_string(),
+        json!({"ok": true, "lines": clean, "fingerprint": FP2}).to_string(),
+        retest_response(clean.clone(), json!([1]), json!([])),
+        retest_response(clean.clone(), json!([]), json!([{"target": "web-1"}])),
+        retest_response(clean.clone(), json!([]), json!(["web-1"])),
+        json!({"ok": true, "skipped": [], "skipped_checks": [], "fingerprint": FP2}).to_string(),
+    ] {
+        let (out, _) = ask_gateway(&["retest"], response.clone(), &[]);
+        assert_eq!(out.status.code(), Some(1), "{response}");
+        assert!(stderr(&out).contains("bad_response"), "{}", stderr(&out));
+        assert_eq!(last_line(&out), "fingerprint: unknown");
+        let (out, _) = ask_gateway(&["retest"], response.clone(), &["--json"]);
+        let json = json_of(&out);
+        assert_eq!(json["error"], "bad_response", "{response}");
+        assert_eq!(json["fingerprint"], Value::Null);
+    }
+}
+
+#[test]
+fn status_counts_a_retest_line() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let mut writer = Writer::open(&record, 1 << 20).unwrap();
+    writer
+        .append(&check_event(
+            "web-1",
+            "ssh-password-login",
+            State::Finding,
+            None,
+        ))
+        .unwrap();
+    writer
+        .append(&check_event(
+            "web-1",
+            "ssh-password-login",
+            State::Clean,
+            None,
+        ))
+        .unwrap();
+    let mut retest = check_event("web-1", "ssh-password-login", State::Finding, None);
+    retest.action = Some("retest".into());
+    let fp = writer.append(&retest).unwrap();
+    let out = status(&record, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 ssh-password-login finding\nfingerprint: {fp}\n")
+    );
+    let json = json_of(&status(&record, &["--json"]));
+    assert_eq!(json["checks"][0]["state"], "finding");
+    assert_eq!(json["checks"][0]["seq"], 3);
+}
+
+// ---- uninstall ----
+
+/// A stub of a system command that logs its name and arguments to `$STUB_LOG`, one line per
+/// call, and fails when `$STUB_FAIL` names it. The stub `userdel` removes the user from the fake
+/// `etc/passwd` under its `--root`, and its group from `etc/group` when `$USERGROUPS` is `yes`.
+/// The stub `groupdel` removes the group from `etc/group`. The stub `chown` changes nothing.
+const STUB: &str = r#"#!/bin/sh
+name=$(basename "$0")
+printf '%s' "$name" >> "$STUB_LOG"
+for a in "$@"; do printf ' %s' "$a" >> "$STUB_LOG"; done
+echo >> "$STUB_LOG"
+if [ "${STUB_FAIL:-}" = "$name" ]; then
+  echo "$name: stub failure" >&2
+  exit 1
+fi
+drop() {
+  grep -v "^$2:" "$1" > "$1.new"
+  mv "$1.new" "$1"
+}
+case "$name" in
+  userdel)
+    drop "$2/etc/passwd" "$3"
+    if [ "${USERGROUPS:-}" = yes ]; then drop "$2/etc/group" "$3"; fi
+    ;;
+  groupdel) drop "$2/etc/group" "$3" ;;
+esac
+exit 0
+"#;
+
+/// The items of an installation under a temporary root, with stubs first on `PATH`.
+struct Installed {
+    /// Removed on drop.
+    _dir: TempDir,
+    root: PathBuf,
+    stubs: PathBuf,
+    log: PathBuf,
+}
+
+const UNITS: [&str; 4] = [
+    "etc/systemd/system/seawall-retest.timer",
+    "etc/systemd/system/seawall-retest.service",
+    "etc/systemd/system/seawall-gatewayd.service",
+    "etc/systemd/system/seawall-executord.service",
+];
+const PROGRAMS: [&str; 3] = [
+    "usr/local/bin/seawall-gatewayd",
+    "usr/local/bin/seawall-executord",
+    "usr/local/bin/seawall",
+];
+const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh
+seawall-gw:x:990:990:Seawall gateway:/var/lib/seawall:/usr/sbin/nologin
+seawall-exec:x:991:991:Seawall executor:/var/lib/seawall:/usr/sbin/nologin
+seawall-retest:x:992:992:Seawall re-test:/var/lib/seawall:/usr/sbin/nologin
+alice:x:1000:1000::/home/alice:/bin/sh
+";
+const GROUP: &str = "root:x:0:
+seawall-gw:x:990:
+seawall-exec:x:991:
+seawall-retest:x:992:
+seawall-operators:x:993:alice,seawall-retest
+seawall-approvers:x:994:alice
+alice:x:1000:
+";
+
+impl Installed {
+    fn new() -> Installed {
+        let dir = TempDir::new();
+        let root = dir.path("root");
+        let stubs = dir.path("stubs");
+        fs::create_dir_all(&stubs).unwrap();
+        for name in ["systemctl", "chown", "userdel", "groupdel"] {
+            let path = stubs.join(name);
+            fs::write(&path, STUB).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let log = dir.path("log");
+        fs::write(&log, "").unwrap();
+        let t = Installed {
+            _dir: dir,
+            root,
+            stubs,
+            log,
+        };
+        for file in UNITS.iter().chain(&PROGRAMS).chain(&[
+            "etc/seawall/installation",
+            "etc/seawall/config.toml",
+            "var/lib/seawall/keys/gw/read",
+            "var/lib/seawall/keys/exec/write",
+            "var/lib/seawall/keys/read.pub",
+            "etc/sysusers.d/seawall.conf",
+        ]) {
+            t.write(file, "x\n");
+        }
+        t.write("etc/passwd", PASSWD);
+        t.write("etc/group", GROUP);
+        t.write(
+            "etc/seawall/scope.toml",
+            "[[target]]\nname = \"web-1\"\nhost = \"192.0.2.10\"\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\"\n\n[[target]]\nname = \"db-1\"\nhost = \"192.0.2.11\"\nhost_key = \"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\"\n",
+        );
+        t
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.path(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// Writes a record with two `placed` lines and the `removed` line of one, and returns its
+    /// fingerprint.
+    fn record(&self) -> String {
+        let mut writer = Writer::open(self.path("var/lib/seawall/record"), 1 << 20).unwrap();
+        let mut fp = String::new();
+        for (kind, corr) in [
+            (Kind::Placed, "p1"),
+            (Kind::Placed, "p2"),
+            (Kind::Removed, "p1"),
+        ] {
+            let mut event = event(1);
+            event.kind = kind;
+            event.corr = Some(corr.into());
+            event.action = Some("apply".into());
+            event.outputs = json!({"saved_state": corr});
+            event.state = None;
+            fp = writer.append(&event).unwrap();
+        }
+        fp
+    }
+
+    /// Runs `seawall uninstall --root <root>` with the stubs first on `PATH`.
+    fn run(&self, extra: &[&str], env: &[(&str, &str)]) -> Output {
+        let path = format!(
+            "{}:{}",
+            self.stubs.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let mut command = Command::new(BIN);
+        command
+            .arg("uninstall")
+            .arg("--root")
+            .arg(&self.root)
+            .args(extra)
+            .env("PATH", path)
+            .env("STUB_LOG", &self.log)
+            .env_remove("STUB_FAIL")
+            .env_remove("USERGROUPS");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        command.output().unwrap()
+    }
+
+    /// The logged commands since the last call, with the root shown as `<root>`.
+    fn commands(&self) -> Vec<String> {
+        let text = fs::read_to_string(&self.log).unwrap();
+        fs::write(&self.log, "").unwrap();
+        let root = self.root.display().to_string();
+        text.lines().map(|l| l.replace(&root, "<root>")).collect()
+    }
+
+    /// The output lines with the root shown as `<root>`.
+    fn lines(&self, out: &Output) -> Vec<String> {
+        let root = self.root.display().to_string();
+        stdout(out)
+            .lines()
+            .map(|l| l.replace(&root, "<root>"))
+            .collect()
+    }
+}
+
+/// The lines after the removed items: the kept record, the target names and the target
+/// commands, without the fingerprint line.
+fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<String> {
+    let mut lines = vec![if owner_root {
+        "kept <root>/var/lib/seawall/record owner root".to_string()
+    } else {
+        "kept <root>/var/lib/seawall/record".to_string()
+    }];
+    lines.push(
+        "the record stays so that it can be checked without the tool: copy it off this machine \
+         first, then remove it by hand with rm -rf <root>/var/lib/seawall/record"
+            .into(),
+    );
+    lines.extend(placed.iter().map(|p| p.to_string()));
+    lines.extend(targets.iter().map(|t| format!("target: {t}")));
+    lines.extend(
+        [
+            "systemctl stop 'seawall-reverse-*.timer'",
+            "userdel -r seawall-read",
+            "userdel -r seawall-write",
+            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall",
+            "rm -rf /var/lib/seawall-target",
+        ]
+        .iter()
+        .map(|c| format!("on each target: {c}")),
+    );
+    lines
+}
+
+#[test]
+fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
+    let t = Installed::new();
+    let fp = t.record();
+    let out = t.run(&[], &[("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let mut expected: Vec<String> = UNITS
+        .iter()
+        .chain(&[
+            "etc/seawall",
+            "var/lib/seawall/keys",
+            "etc/sysusers.d/seawall.conf",
+        ])
+        .map(|p| format!("removed <root>/{p}"))
+        .collect();
+    expected.extend(
+        [
+            "removed user seawall-retest",
+            "removed user seawall-exec",
+            "removed user seawall-gw",
+            "removed group seawall-operators",
+            "removed group seawall-approvers",
+        ]
+        .map(String::from),
+    );
+    expected.extend(PROGRAMS.iter().map(|p| format!("removed <root>/{p}")));
+    expected.extend(uninstall_tail(
+        true,
+        &[r#"placed web-1 p2 {"saved_state":"p2"}"#],
+        &["web-1", "db-1"],
+    ));
+    expected.push(format!("fingerprint: {fp}"));
+    assert_eq!(t.lines(&out), expected);
+    assert_eq!(
+        t.commands(),
+        [
+            "systemctl disable --now seawall-retest.timer",
+            "systemctl disable --now seawall-gatewayd.service",
+            "systemctl disable --now seawall-executord.service",
+            "systemctl stop seawall-retest.service",
+            "systemctl daemon-reload",
+            "chown -R 0:0 <root>/var/lib/seawall/record",
+            "userdel --root <root> seawall-retest",
+            "userdel --root <root> seawall-exec",
+            "userdel --root <root> seawall-gw",
+            "groupdel --root <root> seawall-operators",
+            "groupdel --root <root> seawall-approvers",
+        ]
+    );
+    for item in UNITS.iter().chain(&PROGRAMS).chain(&[
+        "etc/seawall",
+        "var/lib/seawall/keys",
+        "etc/sysusers.d/seawall.conf",
+    ]) {
+        assert!(fs::symlink_metadata(t.path(item)).is_err(), "{item}");
+    }
+    // The record stays, and so do the other users and groups.
+    assert_eq!(
+        evidence::verify_chain(t.path("var/lib/seawall/record")).unwrap(),
+        fp
+    );
+    assert_eq!(
+        fs::read_to_string(t.path("etc/passwd")).unwrap(),
+        "root:x:0:0:root:/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n"
+    );
+    assert_eq!(
+        fs::read_to_string(t.path("etc/group")).unwrap(),
+        "root:x:0:\nalice:x:1000:\n"
+    );
+
+    // The second run removes nothing and runs no command.
+    let out = t.run(&[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let mut expected = vec!["nothing to remove".to_string()];
+    expected.extend(uninstall_tail(
+        false,
+        &[r#"placed web-1 p2 {"saved_state":"p2"}"#],
+        &[],
+    ));
+    expected.push(format!("fingerprint: {fp}"));
+    assert_eq!(t.lines(&out), expected);
+    assert!(t.commands().is_empty());
+
+    let out = t.run(&["--json"], &[]);
+    let json = json_of(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["error"], Value::Null);
+    assert_eq!(json["removed"], json!([]));
+    assert_eq!(
+        json["kept"],
+        json!({"path": t.path("var/lib/seawall/record").display().to_string(), "owner_root": false})
+    );
+    assert_eq!(json["placed"].as_array().unwrap().len(), 1);
+    assert_eq!(json["placed"][0]["corr"], "p2");
+    assert_eq!(json["placed"][0]["kind"], "placed");
+    assert_eq!(json["targets"], json!([]));
+    assert_eq!(
+        json["target_commands"][0],
+        "systemctl stop 'seawall-reverse-*.timer'"
+    );
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 5);
+    assert_eq!(json["fingerprint"], fp);
+}
+
+#[test]
+fn uninstall_json_lists_the_removed_items() {
+    let t = Installed::new();
+    t.record();
+    let out = t.run(&["--json"], &[("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let json = json_of(&out);
+    let removed = json["removed"].as_array().unwrap();
+    assert_eq!(removed.len(), 15);
+    assert_eq!(removed[0], t.path(UNITS[0]).display().to_string());
+    assert_eq!(removed[7], "user seawall-retest");
+    assert_eq!(removed[14], t.path(PROGRAMS[2]).display().to_string());
+    assert_eq!(json["kept"]["owner_root"], true);
+    assert_eq!(json["targets"], json!(["web-1", "db-1"]));
+    assert_eq!(json["scope_error"], Value::Null);
+    assert_eq!(json["record_error"], Value::Null);
+}
+
+#[test]
+fn uninstall_removes_a_group_that_userdel_left() {
+    let t = Installed::new();
+    let out = t.run(&[], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let lines = t.lines(&out);
+    let groups: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.starts_with("removed group"))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            "removed group seawall-retest",
+            "removed group seawall-exec",
+            "removed group seawall-gw",
+            "removed group seawall-operators",
+            "removed group seawall-approvers",
+        ]
+    );
+    assert!(
+        t.commands()
+            .contains(&"groupdel --root <root> seawall-gw".to_string())
+    );
+    assert_eq!(
+        fs::read_to_string(t.path("etc/group")).unwrap(),
+        "root:x:0:\nalice:x:1000:\n"
+    );
+}
+
+#[test]
+fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
+    let t = Installed::new();
+    let fp = t.record();
+    let out = t.run(&[], &[("STUB_FAIL", "userdel"), ("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(1));
+    let mut expected: Vec<String> = UNITS
+        .iter()
+        .chain(&[
+            "etc/seawall",
+            "var/lib/seawall/keys",
+            "etc/sysusers.d/seawall.conf",
+        ])
+        .map(|p| format!("removed <root>/{p}"))
+        .collect();
+    expected.push(format!("fingerprint: {fp}"));
+    assert_eq!(t.lines(&out), expected);
+    let err = stderr(&out);
+    assert!(
+        err.starts_with("seawall: uninstall_failed: userdel --root "),
+        "{err}"
+    );
+    assert!(err.contains("seawall-retest"), "{err}");
+    assert!(err.contains("userdel: stub failure"), "{err}");
+    let logged = t.commands();
+    assert_eq!(
+        logged.last().unwrap(),
+        "userdel --root <root> seawall-retest"
+    );
+
+    let out = t.run(&["--json"], &[("STUB_FAIL", "userdel")]);
+    let json = json_of(&out);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"], "uninstall_failed");
+    assert!(json["detail"].as_str().unwrap().contains("userdel"));
+    assert_eq!(json["removed"], json!([]));
+    assert_eq!(json["fingerprint"], fp);
+    t.commands();
+
+    // The next run goes on from there.
+    let out = t.run(&[], &[("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let lines = t.lines(&out);
+    assert_eq!(lines[0], "removed user seawall-retest");
+    assert_eq!(lines[7], "removed <root>/usr/local/bin/seawall");
+    assert_eq!(lines[8], "kept <root>/var/lib/seawall/record owner root");
+    assert_eq!(
+        t.commands(),
+        [
+            "chown -R 0:0 <root>/var/lib/seawall/record",
+            "userdel --root <root> seawall-retest",
+            "userdel --root <root> seawall-exec",
+            "userdel --root <root> seawall-gw",
+            "groupdel --root <root> seawall-operators",
+            "groupdel --root <root> seawall-approvers",
+        ]
+    );
+}
+
+#[test]
+fn uninstall_with_no_scope_file_and_no_record() {
+    let t = Installed::new();
+    fs::remove_file(t.path("etc/seawall/scope.toml")).unwrap();
+    let out = t.run(&[], &[("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let lines = t.lines(&out);
+    // No record folder: nothing to give to root.
+    assert!(
+        lines.contains(&"kept <root>/var/lib/seawall/record".to_string()),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("target:") || l.starts_with("placed"))
+    );
+    assert_eq!(lines.last().unwrap(), "fingerprint: unknown");
+    assert!(!t.commands().iter().any(|c| c.starts_with("chown")));
+}
+
+#[test]
+fn uninstall_names_a_record_and_a_scope_file_that_cannot_be_read() {
+    let t = Installed::new();
+    t.record();
+    break_record(&t.path("var/lib/seawall/record"));
+    t.write("etc/seawall/scope.toml", "not toml [[");
+    let out = t.run(&[], &[("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let lines = t.lines(&out);
+    assert!(
+        lines.iter().any(|l| l.starts_with("record unreadable: ")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("scope file unreadable: ")),
+        "{lines:?}"
+    );
+    assert!(lines.contains(&"removed <root>/usr/local/bin/seawall".to_string()));
+    assert_eq!(lines.last().unwrap(), "fingerprint: unknown");
+    let json = json_of(&t.run(&["--json"], &[]));
+    assert!(json["record_error"].is_string());
+    assert_eq!(json["fingerprint"], Value::Null);
+}

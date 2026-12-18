@@ -256,7 +256,7 @@ fn one_connection_carries_two_requests() {
     // Both requests go out before either response is read.
     client
         .stream
-        .write_all(b"{\"op\":\"status\"}\n{\"op\":\"retest\"}\n")
+        .write_all(b"{\"op\":\"status\"}\n{\"op\":\"evidence_export\"}\n")
         .unwrap();
     let first = client.read_response();
     let second = client.read_response();
@@ -1172,14 +1172,14 @@ fn non_approver_approves() {
     let id = plan_id(&mut client);
     refused(&client.send(&approve(&id)), "not_allowed");
     refused(&client.send(&reverse(&id)), "not_allowed");
-    refused(&client.send(r#"{"op":"retest"}"#), "not_available");
+    refused(&client.send(r#"{"op":"evidence_export"}"#), "not_available");
     assert!(executor.requests().is_empty());
     let lines = gw.records();
     assert_eq!(lines.len(), 4);
     let actions: Vec<&Value> = lines.iter().map(|l| &l["action"]).collect();
     assert_eq!(
         actions,
-        ["fix_plan", "fix_approve", "fix_reverse", "retest"]
+        ["fix_plan", "fix_approve", "fix_reverse", "evidence_export"]
     );
     assert_eq!(lines[0]["kind"], "check");
     assert_eq!(lines[0]["corr"], id.as_str());
@@ -1577,4 +1577,318 @@ fn an_unfinished_action_is_found_at_start() {
         }
         evidence::verify_chain(&gw.record).unwrap();
     }
+}
+
+// --- retest ------------------------------------------------------------------------------------
+
+const RETEST: &str = r#"{"op":"retest"}"#;
+
+/// Writes one `check` line of `check` on `target` for each state into the record of the folder,
+/// as earlier runs of `check` leave them.
+fn checked_record(dir: &TempDir, lines: &[(&str, &str, evidence::State)]) {
+    let record = dir.path("record");
+    fs::create_dir_all(&record).unwrap();
+    let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
+    for (target, check, state) in lines {
+        let event = evidence::Event {
+            installation: "test-install".into(),
+            time: "2026-12-18T09:00:00Z".into(),
+            corr: None,
+            kind: evidence::Kind::Check,
+            component: Some("gateway".into()),
+            target: Some(target.to_string()),
+            action: Some("check".into()),
+            inputs: json!({}),
+            outputs: json!({ "check": check, "reason": null, "results": [] }),
+            state: Some(*state),
+        };
+        writer.append(&event).unwrap();
+    }
+}
+
+/// A finding and then a clean line of `check` on `target`: a closed pair.
+fn closed(
+    target: &'static str,
+    check: &'static str,
+) -> [(&'static str, &'static str, evidence::State); 2] {
+    [
+        (target, check, evidence::State::Finding),
+        (target, check, evidence::State::Clean),
+    ]
+}
+
+/// Asserts a `retest` response whose entries match the record lines from line `from` on, one
+/// for one, with action `retest`, and returns those lines.
+fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
+    assert_eq!(response["ok"], true, "{response}");
+    let entries = response["lines"].as_array().unwrap();
+    let lines = gw.records()[from..].to_vec();
+    assert_eq!(entries.len(), lines.len(), "{response}");
+    for (entry, line) in entries.iter().zip(&lines) {
+        assert_eq!(line["action"], "retest");
+        assert_eq!(line["component"], "gateway");
+        assert_eq!(line["inputs"]["request"], json!({ "op": "retest" }));
+        assert_eq!(entry["target"], line["target"]);
+        if line["kind"] == "refusal" {
+            assert_eq!(entry["state"], "refused");
+            assert_eq!(entry["check"], Value::Null);
+        } else {
+            assert_eq!(entry["state"], line["state"], "{response}");
+            assert_eq!(entry["check"], line["outputs"]["check"]);
+            assert_eq!(entry["results"], line["outputs"]["results"]);
+        }
+        assert_eq!(entry["reason"], line["outputs"]["reason"]);
+    }
+    let last = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(response["fingerprint"], last);
+    lines
+}
+
+/// CUJ 5: a weakness that returns after a fix is reported again, and only its check file runs.
+#[test]
+fn retest_reports_a_weakness_that_returns() {
+    let (gw, server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
+    let mut client = gw.connect();
+    let response = client.send(r#"{"op":"check"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_check_lines(&lines, ["clean", "clean", "clean", "finding"]);
+
+    // The weakness is gone: the pair is closed.
+    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    let response = client.send(r#"{"op":"check"}"#);
+    assert_eq!(response["lines"][3]["state"], "clean", "{response}");
+
+    // The weakness is back: retest runs the one check file and reports the finding.
+    server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
+    let from = gw.records().len();
+    let seen = server.commands().len();
+    let response = client.send(RETEST);
+    let lines = retest_lines(&gw, &response, from);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["target"], "web-1");
+    assert_eq!(lines[0]["state"], "finding");
+    assert_eq!(lines[0]["outputs"]["check"], "ssh-password-login");
+    assert_eq!(lines[0]["inputs"]["caller"]["role"], "operator");
+    assert_eq!(response["skipped"], json!([]));
+    assert_eq!(response["skipped_checks"], json!([]));
+    assert_eq!(
+        server.commands()[seen..],
+        ["inspect helper_checksum", "inspect ssh_password_login"]
+    );
+
+    // The pair stays closed, so the next retest runs it again.
+    let from = gw.records().len();
+    let response = client.send(RETEST);
+    let lines = retest_lines(&gw, &response, from);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["state"], "finding");
+}
+
+#[test]
+fn retest_with_no_closed_finding_writes_one_line() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let mut client = gw.connect();
+    // An open finding of a reversible check file is not closed.
+    check_lines(&gw, &client.send(r#"{"op":"check"}"#));
+    let from = gw.records().len();
+    let connections = server.connections();
+    let response = client.send(RETEST);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["lines"], json!([]));
+    assert_eq!(response["skipped"], json!([]));
+    assert_eq!(response["skipped_checks"], json!([]));
+    let lines = gw.records()[from..].to_vec();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["action"], "retest");
+    assert_eq!(lines[0]["target"], Value::Null);
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(lines[0]["inputs"]["caller"]["role"], "approver");
+    assert_eq!(
+        lines[0]["outputs"],
+        json!({ "targets": 0, "skipped": [], "skipped_checks": [] })
+    );
+    assert_eq!(
+        evidence::verify_chain(&gw.record).unwrap(),
+        response["fingerprint"]
+    );
+    assert_eq!(server.connections(), connections);
+}
+
+/// CUJ 4: retest reports an open package finding until the version changes, then `clean`.
+#[test]
+fn retest_reports_a_package_finding_until_it_is_fixed() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.0.15-1+deb13u2",
+    );
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let lines = check_lines(&gw, &client.send(r#"{"op":"check"}"#));
+    assert_check_lines(&lines, ["clean", "clean", "finding", "clean"]);
+    let package = [
+        "inspect helper_checksum",
+        "inspect os_release",
+        "inspect package_version libde265-0",
+    ];
+
+    let from = gw.records().len();
+    let seen = server.commands().len();
+    let response = client.send(RETEST);
+    let lines = retest_lines(&gw, &response, from);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["state"], "finding");
+    assert_eq!(lines[0]["outputs"]["check"], "package-below-fixed");
+    assert_eq!(lines[0]["outputs"]["os_release"], "debian 13");
+    assert_eq!(server.commands()[seen..], package);
+
+    // A person upgrades the package: the next retest writes the clean line.
+    server.set_reply(
+        "inspect package_version libde265-0",
+        Reply::value("1.1.3-0+deb13u1"),
+    );
+    let from = gw.records().len();
+    let seen = server.commands().len();
+    let response = client.send(RETEST);
+    let lines = retest_lines(&gw, &response, from);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(lines[0]["outputs"]["check"], "package-below-fixed");
+    assert_eq!(server.commands()[seen..], package);
+}
+
+#[test]
+fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut lines = Vec::new();
+    lines.extend(closed("web-9", "ssh-password-login"));
+    lines.extend(closed("web-1", "removed-check"));
+    lines.extend(closed("web-1", "ssh-password-login"));
+    checked_record(&dir, &lines);
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let response = gw.connect().send(RETEST);
+    let lines = retest_lines(&gw, &response, 6);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["target"], "web-1");
+    assert_eq!(lines[0]["outputs"]["check"], "ssh-password-login");
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(response["skipped"], json!(["web-9"]));
+    assert_eq!(
+        response["skipped_checks"],
+        json!([{ "target": "web-1", "check": "removed-check" }])
+    );
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect ssh_password_login"]
+    );
+
+    // With nothing left to run, the one line of no target names what was skipped.
+    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut lines = Vec::new();
+    lines.extend(closed("web-9", "ssh-password-login"));
+    lines.extend(closed("web-1", "removed-check"));
+    checked_record(&dir, &lines);
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let connections = server.connections();
+    let response = gw.connect().send(RETEST);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["lines"], json!([]));
+    assert_eq!(response["skipped"], json!(["web-9"]));
+    let skipped_checks = json!([{ "target": "web-1", "check": "removed-check" }]);
+    assert_eq!(response["skipped_checks"], skipped_checks);
+    let line = &gw.records()[4];
+    assert_eq!(line["action"], "retest");
+    assert_eq!(
+        line["outputs"],
+        json!({ "targets": 0, "skipped": ["web-9"], "skipped_checks": skipped_checks })
+    );
+    assert_eq!(server.connections(), connections);
+}
+
+#[test]
+fn retest_of_a_target_that_fails_the_gate() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let other = random_key();
+    let dir = prepare(
+        Some(&server.target("web-1", other.public_key())),
+        Some(&key),
+    );
+    checked_record(&dir, &closed("web-1", "ssh-password-login"));
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let response = gw.connect().send(RETEST);
+    let lines = retest_lines(&gw, &response, 2);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(lines[0]["outputs"]["reason"], "host_key_mismatch");
+    assert_eq!(response["lines"][0]["reason"], "host_key_mismatch");
+    assert!(server.commands().is_empty());
+}
+
+#[test]
+fn retest_with_an_invalid_scope_file() {
+    let key = random_key();
+    let dir = prepare(Some("[[target]]\nname = 5\n"), Some(&key));
+    checked_record(&dir, &closed("web-1", "ssh-password-login"));
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let fp = refused(&gw.connect().send(RETEST), "scope_file_invalid");
+    let lines = gw.records();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[2]["kind"], "refusal");
+    assert_eq!(lines[2]["action"], "retest");
+    assert_eq!(lines[2]["outputs"]["reason"], "scope_file_invalid");
+    assert!(lines[2]["outputs"]["detail"].is_string());
+    assert_eq!(evidence::verify_chain(&gw.record).unwrap(), fp);
+}
+
+#[test]
+fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("enabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    checked_record(&dir, &closed("web-1", "ssh-password-login"));
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let mut client = gw.connect();
+    controlled(&client.send(STOP), true);
+    let response = client.send(RETEST);
+    let lines = retest_lines(&gw, &response, 3);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["state"], "finding");
+
+    // An edit of an earlier line breaks the chain: retest reads nothing and runs nothing.
+    let file = gw.record.join("evidence-000001.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    let edited = text.replacen("2026-12-18T09:00:00Z", "2026-12-18T09:00:01Z", 1);
+    assert_ne!(text, edited);
+    fs::write(&file, edited).unwrap();
+    let seen = server.commands().len();
+    let response = client.send(RETEST);
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"], "record_unreadable");
+    let lines = evidence::read_all(&gw.record).unwrap();
+    let last = lines.last().unwrap();
+    assert_eq!(last["kind"], "refusal");
+    assert_eq!(last["action"], "retest");
+    assert_eq!(last["outputs"]["reason"], "record_unreadable");
+    assert!(last["outputs"]["detail"].is_string());
+    assert_eq!(server.commands().len(), seen);
 }

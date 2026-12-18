@@ -13,7 +13,7 @@ use crate::output::Outcome;
 
 /// `check`: 20 targets at the gateway's bound of 360 seconds each, plus a minute. The size is 20
 /// targets × 12 reads × 64 KiB of `detail`, 15 MiB, plus room for the JSON.
-const CHECK_LIMITS: Limits = Limits {
+pub(crate) const CHECK_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(7260),
     max_response: 16 * 1024 * 1024,
     timeout_hint: "The gateway can still be checking: seawall status shows the states that the \

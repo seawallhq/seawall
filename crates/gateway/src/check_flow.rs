@@ -100,13 +100,16 @@ where
 {
     /// Starts the run. It reads `os_release` once when one of the files has the fact
     /// `package_version`, and not otherwise.
-    pub fn new(files: &[CheckFile], read: R) -> Self {
+    pub fn new<'a>(files: impl IntoIterator<Item = &'a CheckFile>, read: R) -> Self {
         let mut run = Run {
             read,
             cut: None,
             os_release: None,
         };
-        if files.iter().any(|f| f.detect.fact == Fact::PackageVersion) {
+        if files
+            .into_iter()
+            .any(|f| f.detect.fact == Fact::PackageVersion)
+        {
             run.os_release = Some(run.read("os_release", None));
         }
         run
