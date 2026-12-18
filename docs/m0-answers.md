@@ -95,7 +95,7 @@ The tool of M0 is the gateway, which runs `scope_check` over SSH, and the comman
 
 The figures come from the range run of TEST-2325. The gateway ran in a `rust:1.100.1` container on `aarch64` Linux, built with `cargo build --release --locked` and the workspace's default release profile. An `x86_64` build can differ.
 
-*   Peak resident memory of `seawall-gatewayd` (`VmHWM`) after a `scope_check` of the four range targets and three more checks: 4156 kB.
+*   Peak resident memory of `seawall-gatewayd` (`VmHWM`) after a `scope_check` of the four range targets and four more checks: 4156 kB.
 *   Release binaries: `seawall-gatewayd` 3432856 bytes, `seawall` 1627600 bytes.
 *   Record: 11 lines in 5785 bytes, about 530 bytes for each line.
 

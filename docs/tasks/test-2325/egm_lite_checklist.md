@@ -104,6 +104,10 @@ Each document went through the better-writing, no-ai-slop and humanizer skills, 
     *   better-writing: the opening sentence (34 words) was split, and a semicolon in the `nix` row became "and".
     *   no-ai-slop: no finding.
     *   humanizer: no finding.
+*   `docs/m0-answers.md`, code-review fix ("three more checks" became "four more checks" in the first bullet of "The smallest machine that runs the tool"):
+    *   better-writing: no finding. The bullet has 20 words, under the 22-word limit of a concept page.
+    *   no-ai-slop: no finding. The colon labels a figure.
+    *   humanizer: no finding.
 *   `README.md` (three link lines), `range/README.md` (one table cell) and the four lines added to `docs/designs/seawall.md`: no finding in any of the three skills.
 
 ## Pre-review exclusions
@@ -115,14 +119,19 @@ Each document went through the better-writing, no-ai-slop and humanizer skills, 
 *   The follow-ups of earlier tasks stay with their own records. `docs/threat-model.md` and `docs/m0-answers.md` name the limits they describe, and do not fix them.
 *   Packaging (`packaging/`, `docs/install.md`) is another M0 task. The smallest machine figure covers the binaries and the gateway process, not the installed package.
 
+## Code-review fixes
+
+*   [nit] `docs/m0-answers.md` line 98: "three more checks" became "four more checks". This settles the [P3] entry of diff review round 1 in `followups.md`.
+*   [nit] `docs/threat-model.md` line 54, record file mode: not fixed here. It stays a follow-up in `followups.md`, as the triage in `code-review.md` says.
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, one P2 and one P3 to followups.md).
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2325" on task/test-2325. Reviewed head: aff9d610e80524fc4375b59f45f8d1ad698a4e80.
-*   Next: code review.
-*   Read: docs/tasks/test-2325/diff-review.md, docs/tasks/test-2325/followups.md.
+*   Step done: code-review fixes (one nit fixed in docs/m0-answers.md, listed under "## Code-review fixes").
+*   Head: the commit "docs: code-review fixes of TEST-2325" on task/test-2325. Last reviewed head: aff9d610e80524fc4375b59f45f8d1ad698a4e80.
+*   Next: fix-diff review round (rule 16) of git diff aff9d610e80524fc4375b59f45f8d1ad698a4e80.
+*   Read: docs/tasks/test-2325/code-review.md, docs/tasks/test-2325/diff-review.md.
 
 ---
 
