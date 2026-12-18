@@ -27,11 +27,11 @@ M2 has closed: its last task, M2-G (TEST-2350), is on `main` at 572dee0, the rev
 
 ## Change targets
 
-- [ ] `docs/check-library-answers.md` (create): the start check with full shas, A14, and A6 and A7 with the commands and output of the macOS trial and the runner trial.
-- [ ] `.github/workflows/trial-a6-a7.yml` (create, then delete before the diff review): the runner trial of A6 and A7, as the decisions say. Its run URL goes in the document.
-- [ ] Trial build on macOS in the scratchpad, outside the repository, as the decisions say. Commands and output go in the document.
-- [ ] Writing audit (rule 18) of `docs/check-library-answers.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next runs. Findings, or "no finding", per skill under "## Writing audit".
-- [ ] Checks: `scripts/check_docs.py`, `git diff --stat 572dee0 -- .github/` empty at the end, and `scripts/check.sh` before the diff review.
+- [x] `docs/check-library-answers.md` (create): the start check with full shas, A14, and A6 and A7 with the commands and output of the macOS trial and the runner trial.
+- [x] `.github/workflows/trial-a6-a7.yml` (create, then delete before the diff review): the runner trial of A6 and A7, as the decisions say. Its run URL goes in the document.
+- [x] Trial build on macOS in the scratchpad, outside the repository, as the decisions say. Commands and output go in the document.
+- [x] Writing audit (rule 18) of `docs/check-library-answers.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next runs. Findings, or "no finding", per skill under "## Writing audit".
+- [x] Checks: `scripts/check_docs.py`, `git diff --stat 572dee0 -- .github/` empty at the end, and `scripts/check.sh` before the diff review.
 
 ## Test plan
 
@@ -48,16 +48,20 @@ M2 has closed: its last task, M2-G (TEST-2350), is on `main` at 572dee0, the rev
 
 ## Writing audit
 
-To be filled after the document is written.
+`docs/check-library-answers.md`:
+
+*   better-writing (concept class): four findings, all fixed. A 28-word sentence on the trial test split in two. "now" in the start-check table became "moved to". The passive "the targets were added with" became active. A 24-word sentence in A7 split in two.
+*   no-ai-slop, detect mode: one finding, interpretive metadiscourse with a colon reveal, "That is expected: the trial does not set ...". Edit: the lead-in removed, the sentence states the cause. No other pattern.
+*   humanizer: no finding. The page is plain reference prose, and no passage needed a change.
 
 Spec review: not required
 
 ## Handoff
 
-*   Step done: exec in progress: macOS trial done (A6 holds on macOS), temporary workflow `.github/workflows/trial-a6-a7.yml` committed.
-*   Head: the commit "ci: temporary trial of A6 and A7" on task/test-2355.
-*   Next: push, wait for the trial run, write docs/check-library-answers.md, delete the workflow.
-*   Read: this checklist, "Decisions" and "Change targets".
+*   Step done: build (exec). The answers document is written, the trial workflow ran (run 50412638081) and is deleted, the writing audit is recorded.
+*   Head: the commit "docs: check library answers, start check, A6, A7 and A14 (TEST-2355)" on task/test-2355.
+*   Next: diff review round 1 of the diff against the merge base with origin/main.
+*   Read: this checklist, "Decisions" and "Writing audit", and docs/check-library-answers.md.
 
 ---
 

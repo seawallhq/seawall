@@ -1,0 +1,117 @@
+# Check library answers
+
+This page records the answers of the check library's assumptions, from the design [docs/designs/check_library.md](designs/check_library.md), section [Assumptions](designs/check_library.md#assumptions). Each answer says whether the assumption holds and gives the commands and output behind it. CL0 task 1 (TEST-2355) wrote the first answers on 2026-12-18 (UTC), from these runs:
+
+*   The start check: `git log` on `main` at `572dee0b02255b64f5799dab60a32ae0f26428dc`.
+*   A trial build on the build machine, an Apple silicon Mac (`Darwin arm64`, macOS 27.2.1).
+*   A trial run on the GitHub-hosted runner `ubuntu-26.04`, image version `20261214.36.1`: [run 50412638081](https://github.com/seawallhq/seawall/actions/runs/50412638081) of a temporary workflow on the task branch. The task deleted the workflow before its review, so it never reached `main`.
+
+The helper crate does not exist yet, so both trials build a throwaway crate in place of the helper. Its `main` prints `trial <arch>`. Its one integration test starts the built binary as a child process and checks that line, as `tests/binary.rs` of the helper will. The crate uses the pinned toolchain, Rust 1.100.1, and the settings of "Reproducible builds" in the design:
+
+*   The release profile has `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`.
+*   `RUSTFLAGS` is `-C target-feature=+crt-static -C linker=rust-lld`.
+
+Each later milestone adds the answers it settles to this page (rule AN1 of the design).
+
+## Start check
+
+CL0 relies on these M2 deliverables. Each one is on `main`. For a file, the commit is the one that added it (`git log --diff-filter=A`). For a command, the commit is the merge commit of the task that added it.
+
+| Deliverable | Path | Commit | Task |
+| --- | --- | --- | --- |
+| Gateway recovery at start | `crates/gateway/src/recover.rs` | `5653113078c5cde562f3dbc355f1861df80781bc` | TEST-2347 |
+| `stop` and `resume` in the gateway | `crates/gateway/src/main.rs` | `5653113078c5cde562f3dbc355f1861df80781bc` | TEST-2347 |
+| `seawall stop` and `seawall resume` | `crates/cli/src/fix.rs`, moved to `crates/cli/src/commands/control.rs` | `52712fab4eaf93bc550238860ac9f2707b08fad4` | TEST-2348 |
+| The retest service | `packaging/seawall-retest.service` | `86cfa6cb1caaee50e31832b1962dce039a2f2140` | TEST-2349 |
+| The retest timer | `packaging/seawall-retest.timer` | `86cfa6cb1caaee50e31832b1962dce039a2f2140` | TEST-2349 |
+| `seawall uninstall` | `crates/cli/src/commands/uninstall.rs` | `86cfa6cb1caaee50e31832b1962dce039a2f2140` | TEST-2349 |
+| M2's range test | `range/test-m2.sh` | `572dee0b02255b64f5799dab60a32ae0f26428dc` | TEST-2350 |
+| M1's range test | `range/test-m1.sh` | `e1616e6d5eb59314c4d40113ce92d1410be2f7cf` | TEST-2341 |
+
+`git merge-base --is-ancestor <commit> origin/main` exits 0 for each commit, and `git show --stat <commit>` lists the path of its row. No deliverable is missing, so CL0 can start.
+
+## A14
+
+A14 holds. M2's range test is `range/test-m2.sh`, and it comes after M1's `range/test-m1.sh`:
+
+```text
+$ git log origin/main --diff-filter=A --format='%H %s' -- range/test-m2.sh
+572dee0b02255b64f5799dab60a32ae0f26428dc M2-G: M2 range test and pass condition (TEST-2350) (#41)
+$ git log origin/main --diff-filter=A --format='%H %s' -- range/test-m1.sh
+e1616e6d5eb59314c4d40113ce92d1410be2f7cf M1-E: M1 range test and the integration workflow (TEST-2341) (#31)
+```
+
+The three designs use that name, so no document needs a change.
+
+## A6
+
+A6 holds on macOS and on Linux. `rust-lld` and the self-contained musl of Rust 1.100.1 link a static binary for both musl targets. On `x86_64`, the binary is a static PIE: `file` says `static-pie linked`. A static PIE loads no shared library, the same as a plain static binary.
+
+So the `helper-build` step of `scripts/check.sh` can run the same on both systems. It does not need the `cargo check` branch of "macOS and A6" in the design.
+
+On macOS, `rustup target add --toolchain 1.100.1 x86_64-unknown-linux-musl aarch64-unknown-linux-musl` added the targets. Then `cargo build --release --target <triple>` ran for each target and exited 0:
+
+```text
+$ RUSTFLAGS="-C target-feature=+crt-static -C linker=rust-lld" cargo build --release --target x86_64-unknown-linux-musl
+    Finished `release` profile [optimized] target(s) in 1.34s
+$ RUSTFLAGS="-C target-feature=+crt-static -C linker=rust-lld" cargo build --release --target aarch64-unknown-linux-musl
+    Finished `release` profile [optimized] target(s) in 1.23s
+$ file target/x86_64-unknown-linux-musl/release/trial
+target/x86_64-unknown-linux-musl/release/trial: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, stripped
+$ file target/aarch64-unknown-linux-musl/release/trial
+target/aarch64-unknown-linux-musl/release/trial: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, stripped
+```
+
+On the runner, the workflow installed rustup 1.29.4 at the checksum that `.github/workflows/integration.yml` pins, and the toolchain with both targets. It ran the same two builds with the same `RUSTFLAGS`. Both exited 0:
+
+```text
+== x86_64-unknown-linux-musl
+    Finished `release` profile [optimized] target(s) in 1.71s
+target/x86_64-unknown-linux-musl/release/trial: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, stripped
+4911216237aebeef8d3350a4c2df14cbde1d668381c800977919b1648d896bb7  target/x86_64-unknown-linux-musl/release/trial
+== aarch64-unknown-linux-musl
+    Finished `release` profile [optimized] target(s) in 1.73s
+target/aarch64-unknown-linux-musl/release/trial: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, stripped
+e50998a2bb5797779135d44c572249f0bc574a4a604487f3d7be137e452bafb4  target/aarch64-unknown-linux-musl/release/trial
+```
+
+The `x86_64` binary ran on the runner and printed `trial x86_64`.
+
+The trial builds have different SHA-256 sums on macOS and on the runner. The trial does not set the `--remap-path-prefix` flags of "Reproducible builds", so its bytes hold the build folders. The byte comparison of `helper-build --check` in two folders is CL0 task 11, with the real helper.
+
+## A7
+
+A7 holds. `qemu-aarch64` from the runner's packages ran the aarch64 test. The binfmt entry let the test start the aarch64 binary as a child process.
+
+The workflow installed `qemu-user` and `qemu-user-binfmt` with `apt-get install`. It printed their versions and the binfmt entries after the install:
+
+```text
+$ dpkg-query -W qemu-user qemu-user-binfmt
+qemu-user	1:10.2.1+ds-1ubuntu3.4
+qemu-user-binfmt	1:10.2.1+ds-1ubuntu3.4
+$ qemu-aarch64 --version
+qemu-aarch64 version 10.2.1 (Debian 1:10.2.1+ds-1ubuntu3.4)
+$ ls /proc/sys/fs/binfmt_misc/
+llvm-20-runtime.binfmt
+llvm-21-runtime.binfmt
+llvm-22-runtime.binfmt
+python3.14
+qemu-aarch64
+qemu-aarch64_be
+...
+```
+
+The list goes on with the entries of the other QEMU architectures.
+
+Then it ran the test with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64` and the same `RUSTFLAGS` as the builds:
+
+```text
+$ cargo test --release --target aarch64-unknown-linux-musl
+     Running tests/binary.rs (...)
+test the_binary_runs ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+$ target/aarch64-unknown-linux-musl/release/trial
+trial aarch64
+```
+
+The last command ran without a runner variable, so binfmt started it through `qemu-aarch64`. The test of the real helper under `qemu-aarch64` in the `integration` job is CL0 task 11.
