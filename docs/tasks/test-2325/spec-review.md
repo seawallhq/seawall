@@ -18,3 +18,23 @@
 *   [4] [P3] PROPOSE FIX, trivial: range run step 3 now says that the run edits the scope file in place with no restart of the gateway.
 
 Final verdict: findings 1 P1, 2 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+The round 1 fix holds: `10-seawall-range.conf` sorts after the helper's `00-seawall.conf` and before `50-cloud-init.conf` and `60-cloudimg-settings.conf`, so `apply ssh_disable_password_login` can take effect on the planted machines and its reverse brings back `enabled`. The planted `ssh_pwauth: true` from `range/up.sh` (`50-cloud-init.conf`) sorts after `00-seawall.conf` too. The `address` to `host` rename matches `RawTarget` in `crates/gateway/src/scope.rs`, and nothing else in `range/` or `scripts/` reads the old key. The step 5 and 6 commands match the word counts, the argument rules, the exit codes and the guard rules of `helper/install.md` and `helper/sudoers.d/seawall`. The six questions, the M0 pass condition and the three files of design section "10. `docs/`" each have a change target and a test.
+
+[P2] Change targets, range run steps 3 and 4: the plan does not give the command line the run's paths, or say which user reads the record. `seawall scope check` defaults to `--socket /run/seawall/gateway.sock`, and `seawall evidence verify` and `evidence export` default to `--record /var/lib/seawall/record` (`crates/cli/src/main.rs`). The run starts the gateway with a socket and a record in a scratch folder. The gateway creates its record files with mode 0600 (for example `gateway.lock` in `crates/gateway/src/main.rs`), so the operator user who runs `scope check` cannot run `evidence verify` on a record that another user owns. Fix: in steps 3 and 4, pass `--socket <scratch>/gateway.sock` and `--record <scratch>/record`, and run the `evidence` commands as the user that runs `seawall-gatewayd`. Record that user in the run section, because the design gives the record to `seawall-gw`.
+
+[P3] Change targets, range run step 5: "the planted values of range/README.md" covers four of the six facts. The README gives no value for `helper_checksum` or `pending`. Fix: say that `helper_checksum` must equal `sha256sum helper/seawall-helper` at the tool's commit, which is also the checksum that the gateway compares in step 3. `pending` is already named as `none`.
+
+[P3] Change targets, writing audit: the list leaves out the lines that the task adds to `docs/designs/seawall.md` (Q1, "Questions that M0 answers", "Threat model", "Dependencies"). Rule 18 covers design documents too. Fix: add the changed lines of `docs/designs/seawall.md` to the audit list, or say why the one-line links are left out.
+
+### Triage
+
+*   [P2] range run steps 3 and 4, paths and record user: PROPOSE FIX, applied in the checklist. `Decisions the design leaves open` adds a container user `seawall-gw` that runs `seawall-gatewayd` and owns the record. Step 3 passes `--socket <scratch>/gateway.sock` and `--record <scratch>/record` to the gateway and `--socket` to each `seawall` command. Step 4 runs the `evidence` commands as `seawall-gw` with `--record <scratch>/record`.
+*   [P3] range run step 5, `helper_checksum`: PROPOSE FIX, applied in the checklist. Step 5 says that `helper_checksum` equals `sha256sum helper/seawall-helper` at the tool's commit, the checksum that the gateway compares in step 3.
+*   [P3] writing audit list: PROPOSE FIX, applied in the checklist. The audit list now includes the lines that the task adds to `docs/designs/seawall.md`.
+
+Final verdict: LGTM
