@@ -43,6 +43,7 @@ None open. The branch starts at 42bf95b (TEST-2339), the head of `main`. No gate
 *   `[⏳ ACK]` GitHub reports a job skipped by its `if:` as skipped, which a required check accepts as passing. Checked by the first deferred test (skipped while a draft, passing after ready).
 *   `[⏳ ACK]` `pull_request` accepts the `ready_for_review` activity type, and `github.event.pull_request.draft` holds the draft state in the `opened`, `synchronize`, `edited` and `ready_for_review` payloads. Checked by the first deferred test: the draft runs skip and the `ready_for_review` run runs.
 *   `[⏳ ACK]` A draft cannot join GitHub's merge queue, and the `merge_group` run still runs the checks, so the skip opens no merge path. Checked by the first deferred test: the coordinator tries `scripts/merge.sh` while the pull request is a draft (it refuses) and reads the merge queue state.
+*   `[⏳ ACK]` The built-in `code-review` skill reviews a draft pull request. Its text is not on disk, so this is not verified. The `code-review` command of the `claude-plugins-official` code-review plugin, a different command, stops on a draft. The code-review step prompt says: when the skill declines or stops because the pull request is a draft, return outcome `unavailable` and change nothing, so the run escalates `code-review` and never marks the pull request ready without a review. The stub test checks that line. Checked by the first code review that runs on a draft pull request: `code-review.md` holds a review of the diff.
 *   `[⏳ ACK]` Ordering: the publish after the code review edits the body while the pull request is a draft (a skipped `edited` run), then runs `gh pr ready` (a `ready_for_review` run), in the same `records-<n>` group with `cancel-in-progress: true`. Events usually arrive in order. When the skipped run comes last, it cancels the real run and leaves the check skipped. The `merge_group` run still refuses bad records. Checked by the first deferred test: the `records` check of the ready head shows a real run.
 
 ## Pre-review exclusions
@@ -60,6 +61,11 @@ None open. The branch starts at 42bf95b (TEST-2339), the head of `main`. No gate
 *   `scripts/README.md`, no-ai-slop: no finding.
 *   `scripts/README.md`, humanizer: no finding.
 
+## Diff-review fixes
+
+*   [x] Round 1, P1: the code-review step prompt of [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) tells the agent to return `unavailable` when the skill declines a draft. The stub test asserts the line. [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) section 7, item 1, says the same for the manual flow. A `[⏳ ACK]` deferred test records the open fact.
+*   Round 1, P2: the ordering risk of `records.yml` goes to [followups.md](followups.md).
+
 ## Contested findings
 
 None yet.
@@ -72,10 +78,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite 3), every change target done, targeted checks pass.
-*   Head: the build commit on task/test-2343.
-*   Next step: diff review round 1 (egm-lite 4).
-*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md, the round 1 diff.
+*   Step done: triage of diff review round 1 (2 findings: P1 fixed, P2 to followups.md).
+*   Head: the triage commit on task/test-2343.
+*   Next step: diff review round 2 of the diff against the merge base.
+*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md, docs/tasks/test-2343/diff-review.md, the round 2 diff.
 
 ---
 

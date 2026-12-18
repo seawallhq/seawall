@@ -212,7 +212,7 @@ Only this code-review step creates `code-review.md`, or in the manual flow your 
 
 In the manual flow, when `code-review.md` does not exist yet, run the review yourself:
 
-1.  Run `code-review medium <pr-number>`. When the skill returns no review text, follow its instructions yourself at level medium, without subagents, and add the forked-run note at the top of `code-review.md`.
+1.  Run `code-review medium <pr-number>`. When the skill returns no review text, follow its instructions yourself at level medium, without subagents, and add the forked-run note at the top of `code-review.md`. The pull request is a draft on purpose until this review is recorded. When the skill declines to review it, or stops because it is a draft, change nothing and tell the user.
 2.  Save the full output verbatim in `code-review.md`. Replace local absolute paths as AGENTS.md rule 4 says.
 3.  Under the output, triage each finding: fix or contest, with evidence. Send the findings to fix to the builder.
 4.  When nothing blocking remains, end the file with the line `Blocking issues: none`.

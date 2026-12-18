@@ -306,6 +306,7 @@ flow('code review: a forked skill run is followed by its instructions under a no
   assert.ok(p.includes('If the Skill tool result holds no review text'), 'no forked-skill line in the code-review prompt')
   assert.ok(p.includes('the skill ran forked and returned no text, and the output comes from its instructions run again at level medium'), 'no note in the code-review prompt')
   assert.ok(p.includes('When you cannot read the skill\'s instructions, return outcome "unavailable"'))
+  assert.ok(p.includes('The pull request is a draft on purpose until this review is recorded. If the skill declines to review it, or stops because it is a draft, return outcome "unavailable" and change nothing.'), 'no draft line in the code-review prompt')
   const c = o.prompt('code-review-count')
   assert.ok(c.includes('count it as the code-review skill output'), 'the count prompt does not accept the output under the note')
   assert.ok(c.includes('to_fix_ids and contested_important_ids'))
