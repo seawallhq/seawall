@@ -81,11 +81,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1: LGTM, the P2 and the P3 in followups.md.
-*   Reviewed head: the build commit 7b47ee3. Only the records folder changed after it.
-*   Head: the triage commit on task/test-2353.
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2353/diff-review.md, docs/tasks/test-2353/followups.md.
+*   Step done: code-review tail. code-review.md already ends with the line "Blocking issues: none".
+*   The diff review covered the build commit 7b47ee3. Only the records folder changed after it.
+*   Head: the code-review tail commit on task/test-2353, on top of 8a133c0.
+*   Next step: the pull request is ready to merge.
+*   Files to read: docs/tasks/test-2353/code-review.md, docs/tasks/test-2353/followups.md.
 
 ---
 
