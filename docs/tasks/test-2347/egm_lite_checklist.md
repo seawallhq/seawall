@@ -91,10 +91,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite exec). Every checklist item is implemented and checked off. Targeted checks pass.
-*   Head: this commit (`git log -1` on task/test-2347).
-*   Next step: diff review round 1, input the diff against the merge base of HEAD and origin/main.
-*   Files to read: docs/tasks/test-2347/egm_lite_checklist.md, crates/gateway/src/recover.rs, crates/gateway/src/fix_flow.rs, crates/gateway/src/main.rs.
+*   Step done: triage of diff review round 1. Final verdict: LGTM. Two P3 findings are in followups.md.
+*   Reviewed head: e61e66cb0937fffa81d94440cde9495e32358ebe. This commit changes only docs/tasks/test-2347/.
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2347/diff-review.md, docs/tasks/test-2347/followups.md.
 
 ## Known risks
 
