@@ -48,10 +48,10 @@ README.md, section "State of the project" (the changed text):
 
 ## Handoff
 
-*   Step done: build. README.md "State of the project" rewritten, writing audit recorded, `scripts/check_docs.py` passes. `scripts/check.sh` passed on c3a2914. The next commit changes only this checklist.
-*   Head: the commit "docs: record the check of TEST-2336", after c3a2914.
-*   Next step: diff review of round 1 (the diff against the merge base with `origin/main`).
-*   Files to read: this checklist, README.md "State of the project".
+*   Step done: triage of diff review round 1 (LGTM, one P3 to `followups.md`). Records only, no change outside the records folder.
+*   Reviewed head: 733927feeaf914ec50f482400ab7429a378ccb3a. Head: the commit "docs: triage diff review round 1 of TEST-2336".
+*   Next step: the next step of the runner after a passed diff review (pull request).
+*   Files to read: this checklist, `diff-review.md`, `followups.md`.
 
 ---
 
