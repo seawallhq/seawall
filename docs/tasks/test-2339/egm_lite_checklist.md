@@ -90,10 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, two P3 in followups.md, one checklist fix).
-*   Head: the triage commit (`git log -1` on task/test-2339), after the reviewed head ce063a7588f555a23cd25404b0be5baf521c2d0f.
-*   Next step: the pull request and the code review.
-*   Files to read: docs/tasks/test-2339/diff-review.md, docs/tasks/test-2339/followups.md.
+*   Step done: code-review tail. code-review.md already ends with `Blocking issues: none` (code review 854f7e9, no findings).
+*   Head: this commit (`git log -1` on task/test-2339).
+*   Next step: verify.
+*   Files to read: docs/tasks/test-2339/code-review.md.
 
 ---
 
