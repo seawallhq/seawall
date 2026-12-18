@@ -26,26 +26,29 @@ The pilot of TEST-2326 ([docs/dagger-pilot.md](../../dagger-pilot.md)) recommend
     *   Triggers: add `push` with `branches: [main]`, so that `main` holds a cache that every pull request can restore. The `merge_group` and `pull_request` triggers stay. `scripts/merge.sh` filters the check runs of the merge commit by event `merge_group`, so a `push` run on the same commit does not change what it accepts. The `concurrency` group of a push is `ci-refs/heads/main`.
     *   A step "Install sccache", after "Install jq": `mozilla-actions/sccache-action` pinned by the commit sha of its newest release, with a `# v<version>` comment, and `version: v0.21.0`. The action puts sccache on `PATH` and exports `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`, which the GHA backend needs and which a `run:` step does not get by itself.
     *   The step "Run scripts/check.sh" gets `env:` `SCCACHE_GHA_ENABLED: "true"`, `RUSTC_WRAPPER: sccache` and `CARGO_INCREMENTAL: "0"`, and `SCCACHE_IGNORE_SERVER_IO_ERROR: "1"` when the sccache docs give it the meaning "compile locally when the store fails". Only that step gets them, so the install steps never call sccache.
-    *   A step "sccache statistics" with `if: always()`, after the check step: `sccache --show-stats`. Its output is the hit rate that the pilot page records.
+    *   A step "sccache statistics" with `if: always()`, after the check step: `sccache --show-stats`. Its output is the hit rate that `ci-times.md` records. Exec first reads the action's source at the pinned sha: when the action already prints the statistics in its post step, this step is left out and `ci-times.md` takes them from that post step.
     *   The top comment says that the job caches Rust compile output in the GitHub Actions cache through sccache, why `main` runs the job on push, and that a cache miss or a cache failure changes the time only, never the result. The comment above `timeout-minutes` stays true for a cold cache.
 - [ ] [docs/dagger-pilot.md](../../dagger-pilot.md) (modify, rule 18):
     *   The opening: the owner accepted the recommendation, and TEST-2333 removed the Dagger files. They stay in the history at commit f849ffc.
     *   "Recommendation": keep the pilot's text, and add one paragraph on what changed after it. CI moved to GitHub-hosted runners (TEST-2328), so sccache uses the GitHub Actions cache instead of the homelab store, and the `workflow_dispatch` measurement on harnok's runner set is not needed.
-    *   Replace "sccache in CI on the homelab store" with a section "sccache in CI" that says how `ci.yml` sets it up, and a table of CI times: before (the job time and the `scripts/check.sh` step time of the last five `pull_request` runs of `ci` before this task, from `gh run view --json jobs`) and after (the first run of this pull request with an empty cache, and a rerun of the same commit with `gh run rerun`, with the `sccache --show-stats` output of each). The paragraph on Dagger on harnok's runners goes.
+    *   Replace "sccache in CI on the homelab store" with a section "sccache in CI" that says how `ci.yml` sets it up, and a table of CI times before this task (the job time and the `scripts/check.sh` step time of the last five `pull_request` runs of `ci` before this task, from `gh run view --json jobs`). For the times after, it links `docs/tasks/test-2333/ci-times.md` in the records folder of TEST-2333: the runs with sccache exist only after the pull request is open, which is after the last diff round, so the pilot page never changes after the first `ci` run (rule 5). The paragraph on Dagger on harnok's runners goes.
     *   "Method": the pin table and the module paragraph say that the module was removed, so no reader looks for `.dagger/` in the tree.
+- [ ] `docs/tasks/test-2333/ci-times.md` (create at exec, records folder): the same "before" table as the pilot page, and an "after" table that is empty until the empirical test below fills it. It exists at the diff review, so the pilot page's link to it resolves.
 - [ ] [AGENTS.md](../../../AGENTS.md) "Build and test", the `ci.yml` paragraph (modify, rule 18): the job also runs on each push to `main`, installs sccache at a pinned version, and caches Rust compile output in the GitHub Actions cache. A cache miss changes only the time.
 - [ ] [seawall.md](../../designs/seawall.md) "1. Repository root (M0)", the `ci.yml` line (modify, rule 18): "on pull requests, in the merge queue and on pushes to `main`", with sccache on the GitHub Actions cache.
+- [ ] [scripts/tests/test_merge_queue.sh](../../../scripts/tests/test_merge_queue.sh) (modify): add the case `check github-actions success 77|push .github/workflows/ci.yml MC|refuse`, next to the `merge_group` cases, so that a `push` run of `ci` on the merge commit is shown not to satisfy `scripts/merge.sh`. `scripts/merge.sh` does not change.
 - [ ] Rule 20 at exec: the newest stable sccache and `mozilla-actions/sccache-action` releases on the day, at their release pages. The action is pinned by the commit sha of its release tag.
-- [ ] Writing audit at exec for `docs/dagger-pilot.md` (the only changed user-facing document): better-writing, no-ai-slop and humanizer in that order, recorded under "## Writing audit".
+- [ ] Writing audit at exec for `docs/dagger-pilot.md`, the changed `ci.yml` paragraph of `AGENTS.md` and the changed `ci.yml` line of `docs/designs/seawall.md`: better-writing, no-ai-slop and humanizer in that order, recorded per document under "## Writing audit".
 - [ ] Targeted checks while iterating: a YAML parse of `ci.yml`, `actionlint` when it is installed, `scripts/check_docs.py`, and `git grep -i dagger` outside `docs/` printing nothing.
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
-- [ ] Empirical test after the push: the first `ci` run of this pull request (cold cache, writes the cache) and one `gh run rerun` of it (warm cache). Both pass, and the rerun's statistics show cache hits. Record both run ids, times and statistics in the pilot page and here.
+- [ ] Empirical test after the push: the first `ci` run of this pull request (cold cache, writes the cache) and one `gh run rerun` of it (warm cache). Both pass, and the rerun's statistics show cache hits. Record both run ids, times and statistics in `docs/tasks/test-2333/ci-times.md` only, never in the pilot page or another file outside the records folder.
 
 ## Test plan
 
 *   `ci.yml` parses as YAML, every `uses:` names a 40-character commit sha, and no `${{ }}` expression appears inside a `run:` block.
 *   The `ci` run of the pull request passes with a cold cache, and its rerun passes with cache hits (the empirical test above).
 *   With sccache, a clippy warning still fails `scripts/check.sh` on a warm cache: checked locally at exec with sccache `v0.21.0` on a local disk cache, with a temporary warning in `crates/evidence`, then reverted.
+*   `scripts/tests/test_merge_queue.sh` passes with the new `push` case.
 *   `scripts/check_docs.py` passes, and the full `scripts/check.sh` ends with a clean PASS with no tool skips.
 
 ## Blind-spot risks
@@ -80,7 +83,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist written (spec review required: `ci.yml`, the Dagger files and `[⚠️ UNVERIFIED]` tags).
-*   Head: the commit "docs: checklist of TEST-2333" on top of 3dab3c16ce52301c34e0f825c9ffebc016ad9d83.
-*   Next: spec review round 1.
-*   Read: docs/tasks/test-2333/egm_lite_checklist.md.
+*   Step done: triage of spec review round 1 (1 P1, 2 P2, 1 P3, all fixed in this checklist).
+*   Head: the commit "docs: triage of spec review round 1 of TEST-2333".
+*   Next: spec review round 2.
+*   Read: docs/tasks/test-2333/egm_lite_checklist.md, docs/tasks/test-2333/spec-review.md.
