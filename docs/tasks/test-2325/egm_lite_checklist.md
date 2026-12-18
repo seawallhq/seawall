@@ -128,10 +128,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
-*   Head: the commit "docs: code-review tail of TEST-2325" on task/test-2325. Last reviewed head: 5fc7b89cd16eb3b6330d2b54a9508e9d0ad65887.
+*   Step done: triage of diff review round 3 (rebase), Final verdict: LGTM. The [P2] on llms.txt went to followups.md.
+*   Head: the commit "docs: triage of diff review round 3 (rebase) of TEST-2325" on task/test-2325. Last reviewed head: c69b3ac7d60c7d9dfbff2bd5d64313816dd4d05d.
 *   Next: verify.
-*   Read: docs/tasks/test-2325/code-review.md, docs/tasks/test-2325/diff-review.md.
+*   Read: docs/tasks/test-2325/diff-review.md, docs/tasks/test-2325/followups.md.
 
 ---
 

@@ -32,3 +32,21 @@ Fix-diff round of `git diff aff9d610e80524fc4375b59f45f8d1ad698a4e80` at the rev
 None: the round raised no findings.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: c69b3ac7d60c7d9dfbff2bd5d64313816dd4d05d
+
+[✅ LGTM]
+
+Clean claim checked. I ran the same git range-diff (--creation-factor=100, 3dab3c16ce52..a25b41ee6fe9 against 1373cb4b7065..c69b3ac7d60c) in the worktree, and its output is byte-for-byte the same as the round's range-diff file. All 10 task commits are paired. Nine show "=". Pair 5 (aff9d61 ! a6625a7) shows only a changed hunk header in README.md (`@@ README.md: This file has no install steps...` became `@@ README.md: Later slices are planned outside this repository.`). It has no changed added or removed line and no changed file header. The new head c69b3ac7d60c is HEAD of the worktree and is the reviewed head. The last reviewed head 5fc7b89cd16e is an ancestor of the old head a25b41ee6fe9. Between them, git diff --name-only lists only docs/tasks/test-2325/code-review.md, docs/tasks/test-2325/diff-review.md and docs/tasks/test-2325/egm_lite_checklist.md, which are all in the records folder.
+
+The moved hunk at the new head: README.md, lines 43-51. The three new links (docs/m0-answers.md, docs/threat-model.md, docs/dependencies.md) sit in the "## Links" list, after the design link. This is consistent with the new main. The install paragraph and the docs/agents.md and llms.txt links that main added are still there, and none is duplicated.
+
+[P2] llms.txt:1 - The new main added llms.txt as "the index of the documents, for agents" (CLAUDE.md and README.md point to it). It does not list the three documents that this task adds: docs/m0-answers.md, docs/threat-model.md and docs/dependencies.md. The range-diff cannot show this gap, and no AGENTS.md rule requires the entry, so it does not block. Fix: add one line for each document to llms.txt, here or in a follow-up.
+
+### Triage
+
+*   [P2] llms.txt, the three new documents: PROPOSE FIX, deferred. The finding holds: `grep` finds no line for docs/m0-answers.md, docs/threat-model.md or docs/dependencies.md in llms.txt at the reviewed head. The round passed and rule 5 bars a change outside the records folder after the reviewed head, so the fix goes to followups.md.
+
+Final verdict: LGTM
