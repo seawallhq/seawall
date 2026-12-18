@@ -261,6 +261,9 @@ for m in $machines; do
   {
     echo '#cloud-config'
     echo "ssh_pwauth: $pwauth"
+    # No default account: the images would create debian or ubuntu, an unlocked account of the
+    # list of default-account-unlocked.toml, and the clean machines must have none.
+    echo 'users: []'
     echo 'ssh_deletekeys: true'
     echo 'ssh_genkeytypes: []'
     echo 'ssh_keys:'

@@ -119,10 +119,12 @@ mkdir "$scratch/bin"
 
 case_name=build
 
-# copy_tree <folder>: a scratch copy of this tree, without the build folder and git.
+# copy_tree <folder>: a scratch copy of this tree, without the build folder and git. The copy
+# gets new modification times (tar -m), so that Cargo builds its crates again: the build folder
+# is shared, and Cargo judges a file by its time.
 copy_tree() {
   mkdir "$1"
-  tar -C "$repo" --exclude=./target --exclude=./.git -cf - . | tar -C "$1" -xf -
+  tar -C "$repo" --exclude=./target --exclude=./.git -cf - . | tar -C "$1" -xmf -
 }
 
 # build <tree> <gateway name>: builds the gateway and the command line of <tree> and copies the
@@ -147,6 +149,11 @@ mv "$checks_file.new" "$checks_file"
 grep -qx '\[detect\.below\.seawall-range-broken\]' "$checks_file" ||
   fail "the changed copy of package-below-fixed.toml does not name seawall-range-broken"
 build "$scratch/tree-broken" gateway-broken
+for changed in gateway-helper gateway-broken; do
+  if cmp -s "$scratch/bin/gateway-main" "$scratch/bin/$changed"; then
+    fail "the $changed build is the same binary as the gateway of this tree"
+  fi
+done
 rm -rf "$scratch/tree-helper" "$scratch/tree-broken"
 ok
 
