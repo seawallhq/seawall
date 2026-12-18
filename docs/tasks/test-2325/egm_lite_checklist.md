@@ -78,10 +78,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 1 P2, 2 P3, all fixed in this checklist).
-*   Head: the commit "docs: triage of spec review round 2 of TEST-2325" on task/test-2325, after 8497759.
-*   Next: implementation of the change targets, starting with the range run.
-*   Read: docs/tasks/test-2325/egm_lite_checklist.md, docs/tasks/test-2325/spec-review.md "## Round 2" "### Triage".
+*   Step done: build, part 1: the key rename in `range/scope.toml` and the drop-in rename in `range/provision.sh` and `range/README.md`.
+*   Head: the commit "fix: range scope key and sshd drop-in order for TEST-2325" on task/test-2325.
+*   Next: the range run, then the three documents, the design and README links, the writing audit and `scripts/check.sh`.
+*   Read: docs/tasks/test-2325/egm_lite_checklist.md.
 
 ---
 
