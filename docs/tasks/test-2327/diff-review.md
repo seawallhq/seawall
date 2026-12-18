@@ -1,0 +1,36 @@
+# Diff review: TEST-2327
+
+## Round 1
+
+Reviewed head: b5e3b1673ef71e6c31307fead4a6e9af227b41f6
+
+[✅ LGTM]
+
+Reviewed head: b5e3b1673ef71e6c31307fead4a6e9af227b41f6, against the merge base 3dab3c16ce52301c34e0f825c9ffebc016ad9d83.
+
+Each of the nine follow-ups of the Macro task maps to a change target, and the diff carries each one out as the checklist describes:
+
+- Follow-up 1, `package_version` states: `helper/seawall-helper` (`fact_package_version`, the awk block near line 795) counts `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked`, skips `not-installed` and `config-files`, and exits 1 for any other state. I checked this with a stub `dpkg-query` that printed `unpacked`, `config-files`, `half-installed`, two installed lines with different versions, `triggers-pending` with a `not-installed` line, and an unknown state. Each input gave the result that the checklist, the design's "Closed lists" and the `helper/install.md` fact table describe.
+- Follow-up 2, tags: the UNVERIFIED and ACK tags are gone from `docs/tasks/test-2318/egm_lite_checklist.md`, and each is replaced by a pointer to its evidence. Only the `nftables` default-install tag stays, as the checklist intends.
+- Follow-up 3, placed items: "What the tool places on a target" has rows for the home folders and the key files, and the "Uninstall" bullet names them too. They match `helper/install.md`, which uses `useradd --create-home --home-dir /var/lib/<account>` and the same `authorized_keys` options.
+- Follow-up 4, `apt-get update`: step 1 of `helper/install.md` now runs it.
+- Follow-up 5, the marker exit status: `cannot` now writes its reason line to fd 3, which points at the captured stdout. `fact_reason` finds that line, and `run_fact` and `read_fact` treat it as the failure. In write mode, fd 3 is stderr outside the subshell (`enter_write_mode`), and the subshell changes it only for itself. So `quit` is not affected. The value `seawall-helper:` cannot occur as a real fact value.
+- Nit 1, `ct state vmap`: `ctvmap` and `addrule` handle it. With stub `ss` and `nft`, `ct state vmap { invalid : drop, established : accept, related : accept }` gives `blocked`, and a map with `new : accept` gives `allowed`.
+- Nit 2, sudo rule: `helper/sudoers.d/seawall` adds a rule for each mode word alone. A sudoers command with arguments must match them exactly, so these rules admit only the bare mode word.
+- Nit 3, address family: the `rf` family and the `walk(c, F, ...)` change handle it. With the stubs, an `ip6 saddr` accept gives `blocked` on an IPv4-only listener and `restricted` on a dual-stack one. `ip6 nexthdr tcp accept` on a dual-stack listener gives `allowed`, and `ip daddr` gives `allowed`. All of these match the design.
+- Follow-up 9, Ubuntu evidence: it is recorded in the checklist section "Fact commands for docs/m0-answers.md".
+
+`perform_firewall` now also accepts `non-local firewall=blocked` after the step. Before this change, an IPv6-only list gave `restricted` there, so no case that passed before now fails, and the lock-out risk is the same as before. The design and `helper/install.md` say the same in both places.
+
+Checks run at the head: `shellcheck helper/seawall-helper` passes, `scripts/check_docs.py` reports 0 problems, and `helper/tests/refused_input.sh` reports PASS for 324 cases.
+
+[P2] `helper/seawall-helper` (`ctvmap` and `hfield` near lines 573-597, the `walk` family test near line 659, and the `fact_package_version` awk near lines 798-808): the new parser and state logic is checked only by manual container runs recorded in the checklist. No repeatable test covers it, and `helper/tests/refused_input.sh` tests only refused input. A later change to `nft_awk` could break the vmap or family rules without notice. Fix (follow-up): add a shell test under `helper/tests/` that runs the helper with stub `ss`, `nft` and `dpkg-query` on a temporary `PATH` copy, using the cases of the checklist section "Fact commands for docs/m0-answers.md" (vmap forms, `ip`/`ip6` lists on `0.0.0.0`, `[::]` and `*` listeners, and the dpkg states), and run it from `scripts/check.sh` step 9.
+
+[P3] `helper/seawall-helper` `perform_firewall` (near line 1183): the step never reads `listening` before it runs. So a port that another ruleset already shows as `blocked` or `restricted` passes the check after the step even when the step's own table has no effect. Accepting `blocked` makes this gap slightly wider than it was with `restricted` alone. This is a known limit that predates this task. Fix (follow-up, optional): record the `listening` value before the step and require a change from `allowed`, or state the limit in "The helper".
+
+### Triage
+
+*   [P2] No repeatable test for the `ctvmap`, family and `fact_package_version` logic: PROPOSE FIX as a follow-up. A stub-based shell test under `helper/tests/` is a new test file outside this task's change targets, and the round passed, so this step changes nothing outside the records folder (rule 5). Recorded in followups.md.
+*   [P3] `perform_firewall` does not read `listening` before the step: PROPOSE FIX as a follow-up. The gap predates this task, as the reviewer says. Recorded in followups.md.
+
+Final verdict: LGTM

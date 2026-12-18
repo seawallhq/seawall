@@ -95,10 +95,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec of every change target, container tests recorded in "Fact commands for docs/m0-answers.md").
-*   Head: the commit "fix: helper inspect follow-ups of M0-F (TEST-2327)".
-*   Next step: diff review round 1.
-*   Files to read: egm_lite_checklist.md, spec-review.md.
+*   Step done: triage of diff review round 1 (LGTM, reviewed head b5e3b1673ef71e6c31307fead4a6e9af227b41f6, P2 and P3 in followups.md).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2327".
+*   Next step: code review.
+*   Files to read: egm_lite_checklist.md, diff-review.md, followups.md.
 
 ---
 
