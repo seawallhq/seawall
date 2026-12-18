@@ -74,7 +74,7 @@ systemctl status seawall-gatewayd.service
 
 The unit reads the installation identifier from `/etc/seawall/installation`. Before `seawall init` has run, the start fails, and `systemctl status` names the missing file.
 
-Never install or enable `packaging/seawall-executord.service` before M2. Its program, `seawall-executord`, comes with that milestone.
+Never install or enable `packaging/seawall-executord.service` before M2 ships the fix flow of the gateway. Until then nothing calls `seawall-executord`, and its arguments can change.
 
 ## 7. Give people their roles
 

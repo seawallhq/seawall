@@ -80,13 +80,18 @@ The M1 milestone: its last task, M1-E (TEST-2341), merged to `main` as e1616e6, 
 
 Spec review: required
 
+## Code-review fixes
+
+*   Finding 1 of `code-review.md` (nit): docs/install.md section 6 now gives the reason of the comment in `packaging/seawall-executord.service`: never install or enable the unit before M2 ships the fix flow of the gateway, since nothing calls `seawall-executord` until then and its arguments can change. This closes the P3 item on docs/install.md in followups.md.
+*   Finding 2 of `code-review.md` (nit): follow-up in followups.md, no change.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (passed, LGTM). P2 fixed in the records, P3 in followups.md.
+*   Step done: code-review fixes (finding 1 fixed in docs/install.md).
 *   Reviewed head of round 1: 0e60c0af1ea52cd5456267378538918a63f9bbe6.
 *   Head: this commit (`git log -1` on task/test-2344).
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2344/diff-review.md, docs/tasks/test-2344/followups.md.
+*   Next step: fix-diff review round 2 on `git diff 0e60c0af1ea52cd5456267378538918a63f9bbe6`.
+*   Files to read: docs/tasks/test-2344/code-review.md, "## Code-review fixes" above.
 
 ## Writing audit
 
@@ -103,6 +108,7 @@ The audit covers the text that this task added or changed in each document. `scr
 | `docs/agents.md` | No finding. | No finding. | No finding. |
 | `docs/dependencies.md` | No finding: table cells only. | No finding. | No finding. |
 | `README.md` | No finding. | No finding. | No finding. |
+| `docs/install.md` | Code-review fix of the executor sentence in section 6: "Do not" became "Never" (a prohibition), and the reason names the fix flow of the gateway. Both sentences are under 20 words. | No finding. | No finding. |
 
 ## Known risks
 
