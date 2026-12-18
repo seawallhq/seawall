@@ -82,6 +82,7 @@ M2-C (TEST-2346, the fix flow, commit 3f92b2a) is on `main`. The branch starts a
     *   better-writing: one banned modal (check_docs) and six sentences over the limit (the page intro, the second `stopped` check of `fix_approve`, the outcome-after-an-ok-apply bullet, the read of `pending` per target, the read-failure table cell, the `reverse_failed` restore). The modal became the simple present, and each long sentence was split or shortened.
     *   no-ai-slop: detect found one binary contrast, "ends `unknown` ... and not `reverse_failed`" in "The fix_reverse operation". Edit: the sentence now states only what happens, "leaves the plan `unknown`".
     *   humanizer: no finding.
+    *   Code-review fix (the resume write failure sentence): better-writing found the new 14-word sentence within the limit, with no banned modal. no-ai-slop detect found no pattern. humanizer found no finding. No further edit.
 *   docs/evidence-schema.md
     *   better-writing: two banned modals (check_docs) and one sentence over the limit in "Recovered outcome lines". The modals became "the read failed", and the sentence was split.
     *   no-ai-slop: detect found no pattern in the new text. No edit.
@@ -89,12 +90,17 @@ M2-C (TEST-2346, the fix flow, commit 3f92b2a) is on `main`. The branch starts a
 
 Spec review: required
 
+## Code-review fixes
+
+*   [nit] docs/agents.md, "The resume operation": a failed resume write said "the gateway stays stopped". It now says "the response is `record_failed` and the stop state does not change", as `Gateway::control` and the design do. Fixed.
+*   [nit] crates/gateway/src/recover.rs:261, an unparsed `reverse_failed` plan: a follow-up in followups.md, not fixed here.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1. Final verdict: LGTM. Two P3 findings are in followups.md.
-*   Reviewed head: e61e66cb0937fffa81d94440cde9495e32358ebe. This commit changes only docs/tasks/test-2347/.
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2347/diff-review.md, docs/tasks/test-2347/followups.md.
+*   Step done: code-review fixes. The one finding marked to fix (docs/agents.md resume sentence) is fixed.
+*   Last reviewed head: e61e66cb0937fffa81d94440cde9495e32358ebe. The fixes diff is in diff-round-2.diff of the runner scratchpad.
+*   Next step: diff review round 2 of the code-review fixes.
+*   Files to read: docs/tasks/test-2347/code-review.md, "## Code-review fixes" in this checklist.
 
 ## Known risks
 

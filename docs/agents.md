@@ -459,7 +459,7 @@ The stop lasts over a restart: at start, the last `control` line of the record d
 
 ### The resume operation
 
-`{"op":"resume"}` clears the stop. Only an approver can run it. An agent never runs it, and an operator gets `not_allowed`. It takes no field. The gateway writes one `control` line, action `resume`, with `outputs` `{"stopped":false,"was_stopped":<true or false>}`, and answers `{"ok":true,"stopped":false,"fingerprint":"<fp>"}`. A resume of a gateway that is not stopped is answered `ok` and recorded too. When the write fails, the response is `record_failed` and the gateway stays stopped.
+`{"op":"resume"}` clears the stop. Only an approver can run it. An agent never runs it, and an operator gets `not_allowed`. It takes no field. The gateway writes one `control` line, action `resume`, with `outputs` `{"stopped":false,"was_stopped":<true or false>}`, and answers `{"ok":true,"stopped":false,"fingerprint":"<fp>"}`. A resume of a gateway that is not stopped is answered `ok` and recorded too. When the write fails, the response is `record_failed` and the stop state does not change.
 
 ### Recovery at start
 
