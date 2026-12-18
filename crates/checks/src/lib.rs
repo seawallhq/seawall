@@ -17,13 +17,14 @@ use std::path::Path;
 use serde::Deserialize;
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 6] = [
+pub const FACTS: [&str; 7] = [
     "ssh_password_login",
     "account_state",
     "listening",
     "package_version",
     "helper_checksum",
     "pending",
+    "os_release",
 ];
 
 /// The step types of the helper's `apply`, in the order of "Closed lists".
@@ -42,7 +43,8 @@ pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubun
 /// The accounts that `account_lock` never locks, whatever a list says.
 const NEVER_LOCKED: [&str; 3] = ["root", "seawall-read", "seawall-write"];
 
-/// The most arguments of one check file, and the most fixed versions of `detect.below`.
+/// The most arguments of one check file, the most packages of `detect.below`, and the most
+/// distributions of one package.
 const MAX_ARGUMENTS: usize = 64;
 
 /// The values that `listening` prints.
@@ -73,7 +75,9 @@ pub enum FormatError {
     /// `detect.finding` is missing, extra, a value that the fact cannot print, or a value that
     /// `fix.step` does not repair.
     BadFinding(String),
-    /// `detect.below` is missing, extra or holds a fixed version that is not a Debian version.
+    /// `detect.below` is missing, extra, not a table from package to a table from distribution
+    /// to fixed version, has a distribution key that `os_release` cannot print, or holds a fixed
+    /// version that is not a Debian version.
     BadFixedVersion(String),
     /// `fix.step` is not in [`STEP_TYPES`].
     UnknownStep(String),
@@ -142,16 +146,19 @@ pub enum Fact {
     HelperChecksum,
     /// `pending`
     Pending,
+    /// `os_release`
+    OsRelease,
 }
 
 impl Fact {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
         Self::PackageVersion,
         Self::HelperChecksum,
         Self::Pending,
+        Self::OsRelease,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -177,7 +184,9 @@ impl Fact {
             Self::AccountState => valid_account_name(argument),
             Self::Listening => valid_port(argument),
             Self::PackageVersion => valid_package_name(argument),
-            Self::SshPasswordLogin | Self::HelperChecksum | Self::Pending => false,
+            Self::SshPasswordLogin | Self::HelperChecksum | Self::Pending | Self::OsRelease => {
+                false
+            }
         }
     }
 
@@ -201,6 +210,7 @@ impl Fact {
                     lines.iter().all(|l| valid_plan_id(l)) && lines.windows(2).all(|w| w[0] < w[1])
                 }
             }
+            Self::OsRelease => valid_distribution(value),
         }
     }
 
@@ -299,9 +309,10 @@ impl Health {
 pub enum Finding {
     /// The value that counts as a finding, for every fact but `package_version`.
     Value(String),
-    /// For `package_version`: the fixed version of each package. A package is a finding when its
-    /// installed version is below it.
-    Below(BTreeMap<String, String>),
+    /// For `package_version`: for each package, its fixed version for each distribution, keyed
+    /// by the value of `os_release` (`<id> <version>`). A package is a finding when its
+    /// installed version is below the fixed version for the target's distribution.
+    Below(BTreeMap<String, BTreeMap<String, String>>),
 }
 
 /// The `detect` table of a check file.
@@ -341,23 +352,83 @@ pub struct CheckFile {
 }
 
 /// The state of one fact read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     /// The value is not a finding.
     Clean,
     /// The value is a finding.
     Finding,
-    /// The read failed, or gave a value that the fact cannot print.
-    CheckFailed,
+    /// The state cannot be known, for the reason given.
+    CheckFailed(CheckFailed),
 }
 
 impl State {
     /// The name of the state in the record: `clean`, `finding` or `check_failed`.
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
             Self::Clean => "clean",
             Self::Finding => "finding",
-            Self::CheckFailed => "check_failed",
+            Self::CheckFailed(_) => "check_failed",
+        }
+    }
+}
+
+/// Why a state is `check_failed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckFailed {
+    /// The read of the fact failed.
+    ReadFailed,
+    /// The helper printed a value that the fact cannot print.
+    UnexpectedValue,
+    /// The argument of the read is not one that the file lists, or the fact takes none.
+    ArgumentNotInFile,
+    /// For `package_version`: the read of `os_release` on the target is missing, failed, or
+    /// gave a value that `os_release` cannot print.
+    NoDistribution,
+    /// For `package_version`: the file has no fixed version of the package for the target's
+    /// distribution.
+    UnknownDistribution {
+        /// The value of `os_release` on the target.
+        distribution: String,
+        /// The package of the read.
+        package: String,
+    },
+}
+
+impl CheckFailed {
+    /// The name of the reason: `read_failed`, `unexpected_value`, `argument_not_in_file`,
+    /// `no_distribution` or `unknown_distribution`.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::ReadFailed => "read_failed",
+            Self::UnexpectedValue => "unexpected_value",
+            Self::ArgumentNotInFile => "argument_not_in_file",
+            Self::NoDistribution => "no_distribution",
+            Self::UnknownDistribution { .. } => "unknown_distribution",
+        }
+    }
+}
+
+impl fmt::Display for CheckFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadFailed => f.write_str("the read of the fact failed"),
+            Self::UnexpectedValue => {
+                f.write_str("the helper printed a value that the fact cannot print")
+            }
+            Self::ArgumentNotInFile => {
+                f.write_str("the argument of the read is not one that the check file lists")
+            }
+            Self::NoDistribution => f.write_str(
+                "the distribution of the target is not known: os_release was not read or has another form",
+            ),
+            Self::UnknownDistribution {
+                distribution,
+                package,
+            } => write!(
+                f,
+                "the check file has no fixed version of {package} for the distribution {distribution}"
+            ),
         }
     }
 }
@@ -406,7 +477,7 @@ struct RawDetect {
     fact: String,
     arguments: Option<Vec<String>>,
     finding: Option<String>,
-    below: Option<BTreeMap<String, String>>,
+    below: Option<toml::Table>,
 }
 
 #[derive(Deserialize)]
@@ -497,22 +568,19 @@ fn check_detect(raw: RawDetect) -> Result<Detect, FormatError> {
                 "detect.below: needs 1 to {MAX_ARGUMENTS} packages"
             )));
         }
-        for (package, version) in &below {
-            if !valid_package_name(package) {
+        let mut fixed = BTreeMap::new();
+        for (package, entries) in below {
+            if !valid_package_name(&package) {
                 return Err(FormatError::BadArgument(format!(
                     "detect.below: {package:?} is not a valid package name"
                 )));
             }
-            if !valid_debian_version(version) {
-                return Err(FormatError::BadFixedVersion(format!(
-                    "detect.below: {version:?} for {package} is not a Debian version"
-                )));
-            }
+            fixed.insert(package.clone(), check_distributions(&package, entries)?);
         }
         return Ok(Detect {
             fact,
-            arguments: below.keys().cloned().collect(),
-            finding: Finding::Below(below),
+            arguments: fixed.keys().cloned().collect(),
+            finding: Finding::Below(fixed),
         });
     }
     if raw.below.is_some() {
@@ -575,6 +643,43 @@ fn check_detect(raw: RawDetect) -> Result<Detect, FormatError> {
         arguments,
         finding: Finding::Value(finding),
     })
+}
+
+/// Checks the table of one package of `detect.below`: 1 to 64 entries from a distribution, a
+/// value that `os_release` can print, to a fixed version, a Debian version.
+fn check_distributions(
+    package: &str,
+    entries: toml::Value,
+) -> Result<BTreeMap<String, String>, FormatError> {
+    let toml::Value::Table(entries) = entries else {
+        return Err(FormatError::BadFixedVersion(format!(
+            "detect.below.{package}: needs a table from distribution to fixed version, such as \"debian 13\" = \"<version>\""
+        )));
+    };
+    if entries.is_empty() || entries.len() > MAX_ARGUMENTS {
+        return Err(FormatError::BadFixedVersion(format!(
+            "detect.below.{package}: needs 1 to {MAX_ARGUMENTS} distributions"
+        )));
+    }
+    let mut fixed = BTreeMap::new();
+    for (distribution, version) in entries {
+        if !valid_distribution(&distribution) {
+            return Err(FormatError::BadFixedVersion(format!(
+                "detect.below.{package}: {distribution:?} is not a distribution of the form \"<id> <version>\" that os_release prints"
+            )));
+        }
+        let Some(version) = version.as_str().filter(|v| valid_debian_version(v)) else {
+            let shown = version.as_str().map_or_else(
+                || "a value that is not a string".to_string(),
+                |v| format!("{v:?}"),
+            );
+            return Err(FormatError::BadFixedVersion(format!(
+                "detect.below.{package}: {shown} for {distribution:?} is not a Debian version"
+            )));
+        };
+        fixed.insert(distribution, version.to_string());
+    }
+    Ok(fixed)
 }
 
 fn check_fix(raw: RawFix, detect: &Detect) -> Result<Fix, FormatError> {
@@ -678,14 +783,25 @@ impl CheckFile {
     }
 
     /// The state of one fact read: the read of the file's fact with this argument, and its
-    /// value or the failure of the read.
-    pub fn state(&self, argument: Option<&str>, value: Result<&str, ReadFailed>) -> State {
+    /// value or the failure of the read. `os_release` is the read of `os_release` on the same
+    /// target, which only a `package_version` file uses: its fixed versions are per
+    /// distribution. A target whose distribution is unread or has no entry is `check_failed`,
+    /// never `clean`.
+    pub fn state(
+        &self,
+        os_release: Option<Result<&str, ReadFailed>>,
+        argument: Option<&str>,
+        value: Result<&str, ReadFailed>,
+    ) -> State {
         let Ok(value) = value else {
-            return State::CheckFailed;
+            return State::CheckFailed(CheckFailed::ReadFailed);
         };
+        if !self.fits(argument) {
+            return State::CheckFailed(CheckFailed::ArgumentNotInFile);
+        }
         // The helper never guesses: a value that the fact cannot print means a failed read.
-        if !self.fits(argument) || !self.detect.fact.can_print(value) {
-            return State::CheckFailed;
+        if !self.detect.fact.can_print(value) {
+            return State::CheckFailed(CheckFailed::UnexpectedValue);
         }
         let finding = match &self.detect.finding {
             // `pending` prints one plan id per line: a plan id finding matches any line.
@@ -694,12 +810,20 @@ impl CheckFile {
             }
             Finding::Value(finding) => value == finding,
             Finding::Below(below) => {
-                let fixed = argument.and_then(|a| below.get(a));
-                match fixed {
-                    None => return State::CheckFailed,
-                    Some(_) if value == "not-installed" => false,
-                    Some(fixed) => compare_debian_versions(value, fixed) == Ordering::Less,
-                }
+                let Some((package, fixed)) = argument.and_then(|a| below.get_key_value(a)) else {
+                    return State::CheckFailed(CheckFailed::ArgumentNotInFile);
+                };
+                let distribution = match os_release {
+                    Some(Ok(d)) if valid_distribution(d) => d,
+                    _ => return State::CheckFailed(CheckFailed::NoDistribution),
+                };
+                let Some(fixed) = fixed.get(distribution) else {
+                    return State::CheckFailed(CheckFailed::UnknownDistribution {
+                        distribution: distribution.to_string(),
+                        package: package.clone(),
+                    });
+                };
+                value != "not-installed" && compare_debian_versions(value, fixed) == Ordering::Less
             }
         };
         if finding {
@@ -777,6 +901,19 @@ fn valid_package_name(s: &str) -> bool {
         && b.iter().all(|&c| {
             c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'+' || c == b'.' || c == b'-'
         })
+}
+
+/// A value of `os_release`, also a distribution key of `detect.below`: `<id> <version>`, two
+/// parts of `^[a-z0-9._-]+$` separated by one space.
+fn valid_distribution(s: &str) -> bool {
+    let part = |p: &str| {
+        !p.is_empty()
+            && p.bytes().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+            })
+    };
+    s.split_once(' ')
+        .is_some_and(|(id, version)| part(id) && part(version))
 }
 
 /// A plan id: `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`.
@@ -1145,6 +1282,29 @@ mod tests {
         }
         for id in ["p1", "A_1-b", "_", "none"] {
             assert!(valid_plan_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn distribution_forms() {
+        for ok in ["debian 13", "ubuntu 24.04", "opensuse-leap 15.6", "a_b 1"] {
+            assert!(valid_distribution(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            "debian",
+            "debian13",
+            " debian 13",
+            "debian 13 ",
+            "debian  13",
+            "Debian 13",
+            "debian 13 trixie",
+            "debian\t13",
+            "debian 1/3",
+            "debian ",
+            " 13",
+        ] {
+            assert!(!valid_distribution(bad), "{bad:?}");
         }
     }
 

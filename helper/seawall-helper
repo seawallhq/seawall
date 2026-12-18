@@ -35,6 +35,7 @@ helper_path=/usr/local/sbin/seawall-helper
 state_dir=/var/lib/seawall-target
 lock_file=$state_dir/.lock
 sshd_config=/etc/ssh/sshd_config
+os_release_file=/etc/os-release
 sshd_dropin_dir=/etc/ssh/sshd_config.d
 sshd_dropin=$sshd_dropin_dir/00-seawall.conf
 nl='
@@ -875,6 +876,66 @@ EOF
 	fi
 }
 
+# --- os_release ------------------------------------------------------------------------
+
+# Prints "<id> <version>" from the ID and VERSION_ID lines of os-release(5), or
+# "error: <reason>". It matches each key whole, so ID_LIKE and other keys are skipped, and it
+# skips comment lines and blank lines. One pair of matching double or single quotes (\047)
+# around a value is removed. Each value must match ^[a-z0-9._-]+$. POSIX awk only, so that
+# mawk on a target and BSD awk on a build machine run the same program.
+# shellcheck disable=SC2016 # an awk program, not shell
+os_release_awk='
+function unquote(v,   q, n) {
+	q = substr(v, 1, 1)
+	n = length(v)
+	if (n >= 2 && (q == "\"" || q == "\047") && substr(v, n, 1) == q)
+		return substr(v, 2, n - 2)
+	return v
+}
+/^[ \t]*#/ || /^[ \t]*$/ { next }
+index($0, "ID=") == 1 {
+	ids++
+	id = unquote(substr($0, 4))
+	if (id !~ /^[a-z0-9._-]+$/) bad = 1
+	next
+}
+index($0, "VERSION_ID=") == 1 {
+	versions++
+	version = unquote(substr($0, 12))
+	if (version !~ /^[a-z0-9._-]+$/) bad = 1
+	next
+}
+END {
+	if (ids == 0) print "error: no ID line"
+	else if (versions == 0) print "error: no VERSION_ID line"
+	else if (ids > 1 || versions > 1) print "error: ID or VERSION_ID appears more than once"
+	else if (bad) print "error: ID or VERSION_ID is not of the form ^[a-z0-9._-]+$"
+	else print id " " version
+}
+'
+
+# Reads only /etc/os-release, with no fallback to /usr/lib/os-release: on Debian and Ubuntu
+# the first is a link to the second. Debian testing and unstable have no VERSION_ID, so the
+# fact cannot be read there. The helper never guesses.
+fact_os_release() {
+	if [ ! -f "$os_release_file" ] || [ ! -r "$os_release_file" ]; then
+		cannot "$os_release_file is missing or unreadable"
+	fi
+	release=$(awk "$os_release_awk" "$os_release_file") || cannot "awk failed"
+	case $release in
+	'error: '*) cannot "$os_release_file: ${release#error: }" ;;
+	esac
+	release_id=${release%% *}
+	release_version=${release#"$release_id" }
+	for part in "$release_id" "$release_version"; do
+		case $part in
+		'' | *[!a-z0-9._-]*) cannot "awk printed an unexpected form" ;;
+		esac
+	done
+	[ "$release" = "$release_id $release_version" ] || cannot "awk printed an unexpected form"
+	echo "$release"
+}
+
 # --- modes -----------------------------------------------------------------------------
 
 # fact_reason <captured output>: sets reason to the first line with the prefix
@@ -910,6 +971,7 @@ run_fact() {
 		(package_version) fact_package_version "$1" ;;
 		(helper_checksum) fact_helper_checksum ;;
 		(pending) fact_pending ;;
+		(os_release) fact_os_release ;;
 		esac
 	)
 	rc=$?
@@ -932,7 +994,7 @@ inspect() {
 	fact=$1
 	shift
 	case $fact in
-	ssh_password_login | helper_checksum | pending)
+	ssh_password_login | helper_checksum | pending | os_release)
 		[ "$#" -eq 0 ] || refuse "$fact takes no argument"
 		;;
 	account_state)

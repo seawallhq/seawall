@@ -24,13 +24,14 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
 /// The facts of the closed list, as the helper names them.
-pub const FACTS: [&str; 6] = [
+pub const FACTS: [&str; 7] = [
     "ssh_password_login",
     "account_state",
     "listening",
     "package_version",
     "helper_checksum",
     "pending",
+    "os_release",
 ];
 
 /// Why a call gave no value.
@@ -117,7 +118,7 @@ pub fn command(fact: &str, argument: Option<&str>) -> Result<String, ReadError> 
         return Err(ReadError::InvalidFact(format!("unknown fact {fact:?}")));
     }
     let check: Option<fn(&str) -> bool> = match fact {
-        "ssh_password_login" | "helper_checksum" | "pending" => None,
+        "ssh_password_login" | "helper_checksum" | "pending" | "os_release" => None,
         "account_state" => Some(valid_account_name),
         "listening" => Some(valid_port),
         "package_version" => Some(valid_package_name),
@@ -326,7 +327,12 @@ mod tests {
 
     #[test]
     fn each_fact_with_and_without_its_argument() {
-        for fact in ["ssh_password_login", "helper_checksum", "pending"] {
+        for fact in [
+            "ssh_password_login",
+            "helper_checksum",
+            "pending",
+            "os_release",
+        ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
         }
@@ -342,7 +348,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 6);
+        assert_eq!(FACTS.len(), 7);
         for fact in FACTS {
             let ok = ["root", "22", "libc6"]
                 .iter()
