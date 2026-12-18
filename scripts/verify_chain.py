@@ -49,6 +49,7 @@ STATES = {
     "approval": {None},
     "placed": {None},
     "removed": {None},
+    "control": {None},
 }
 FILE_NAME = re.compile(r"\Aevidence-([0-9]+)\.jsonl\Z")
 FINGERPRINT = re.compile(r"\A[0-9a-f]{64}\Z")
