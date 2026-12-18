@@ -1,0 +1,3 @@
+# Follow-ups: TEST-2345
+
+*   [P2] From spec review round 1: the guard delay of a reachability-affecting step can be as short as 30 seconds (docs/designs/seawall.md, the parameter rules), and the health checks of `management-port-public.toml` take up to 30 seconds together (`ssh_reconnect` 20, `tcp_connect` 10). When they run longer than the guard delay allows, the target reverses the step before the tool can confirm it. Fix: in the fix_flow task, keep the sum of the health limits of a step, plus the time of the apply and the confirm, under the plan's guard delay, or derive the limits from it, and say so in the design.
