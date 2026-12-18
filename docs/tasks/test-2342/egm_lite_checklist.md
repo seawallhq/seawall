@@ -17,8 +17,8 @@ None open. TEST-2335, the last task that changed `helper/seawall-helper`, merged
 
 ## Change targets
 
-- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `fact_account_state`: after `passwd -S`, read field 8 of `getent shadow <name>` (days since 1970-01-01, or empty for never). The account is expired when the field is a decimal of 1 or more and today's day number, `$(( $(date +%s) / 86400 ))`, is equal or greater, as `pam_unix` counts it. An empty field and `0` count as not expired (shadow(5) says `0` can mean "never"). The fact prints `locked` only for letter `L` and expired, `unlocked` for `L` not expired, `P` or `NP`, and `absent` as before. A failed `getent shadow`, or a field that is not empty and not all digits, exits 1 ("cannot read the expiry date"). `inspect` still writes no file and starts no long-running process.
-- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), a helper function `account_expiry <name>` that sets `expiry` to field 8 of `getent shadow`, or fails on a failed read or a field that is not empty and not all digits. `fact_account_state`, `save_account`, `perform_account` and `restore_account` use it, so the field is read one way.
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `fact_account_state`: after `passwd -S`, read field 8 of `getent shadow <name>` (days since 1970-01-01, or empty for never). The account is expired when the field is a decimal of 1 or more and today's day number, `$(( $(date +%s) / 86400 ))`, is equal or greater. An empty field and `0` count as not expired. `pam_unix` refuses a login for `0`, but shadow(5) says `0` can mean "never", so the fact reads `0` as "never" on purpose: it errs toward a finding. The helper comment and the `account_state` text of helper/install.md say so. The fact prints `locked` only for letter `L` and expired, `unlocked` for `L` not expired, `P` or `NP`, and `absent` as before. A failed `getent shadow`, or a field that is not empty and not all digits, or a field of more than 9 digits, exits 1 ("cannot read the expiry date"). An account with no `/etc/shadow` line makes `getent shadow` exit 2, so it exits 1 too, and the helper comment names this case. `inspect` still writes no file and starts no long-running process.
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), a helper function `account_expiry <name>` that sets `expiry` to field 8 of `getent shadow`, or fails on a failed read, a field that is not empty and not all digits, or a field of more than 9 digits (a date after the year 4700, which `[ -ge ]` in dash refuses as "Illegal number"). `fact_account_state`, `save_account`, `perform_account` and `restore_account` use it, so the field is read one way.
 - [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `save_account`: also writes the file `expire` into the saved state, one line with the prior field 8 as it was (an empty line for "never"). A failed read refuses the apply with exit 1 and the target as before, as a failed `passwd -S` does now.
 - [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `perform_account`: runs `usermod -L -e 1 <name>` (one shadow write for both), then checks that `passwd -S` gives `L` and field 8 is `1`. Either failing sets `why`, and `apply` restores the saved state as for every step that did not take effect.
 - [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `restore_account`: restores the letter as now, then the expiry: `chage -E -1 <name>` for an empty saved value, `chage -E <days> <name>` otherwise. It then checks that `passwd -S` gives the saved letter and field 8 equals the saved value exactly. A failed command or check sets `why` ("chage -E failed", "the expiry date is not <value> after the restore"). [⚠️ UNVERIFIED] that `chage -E -1` leaves field 8 empty, that `chage -E <days>` writes the number as given, and that `usermod -e 1` writes `1`, with shadow 1:4.17.4 (Debian 13) and 1:4.13 (Ubuntu 24.04): checked in the containers before the code depends on it (see "Test plan").
@@ -43,16 +43,16 @@ Containers: throwaway `debian:13` and `ubuntu:24.04` containers with systemd as 
 *   Apply and reverse from "never": `test` with letter `P` and no expiry. `inspect account_state test` gives `unlocked`. `apply account_lock test p1` exits 0. Then a key login as `test` fails, a password login fails, and `account_state` gives `locked`. `reverse p1` exits 0. Then both logins succeed, `passwd -S` gives `P`, field 8 is empty, and `account_state` gives `unlocked`.
 *   A prior expiry date: the same with `chage -E <today + 100> test` first. After `reverse`, field 8 is that number again.
 *   A prior letter `NP` (`passwd -d test`) and `L` with no expiry: after `reverse`, the letter and field 8 are as before. The half-locked account (`L`, no expiry) gives `unlocked` before the apply.
-*   The fact: `L` with field 8 `0` gives `unlocked`. `L` with a past date gives `locked`. `L` with a future date gives `unlocked`. `P` with field 8 `1` gives `unlocked`. A field 8 of `abc` (written with `vipw -s` on the copy) makes `inspect` exit 1.
+*   The fact: `L` with field 8 `0` gives `unlocked`. `L` with a past date gives `locked`. `L` with a future date gives `unlocked`. `P` with field 8 `1` gives `unlocked`. A field 8 of `abc`, or of `9999999999` (10 digits), written with `vipw -s` on the copy, makes `inspect` exit 1.
 *   The timer: `apply account_lock test p2 30` with no `confirm`: after 45 seconds the timer's reverse has restored the letter and the expiry date, and `pending` gives `none`.
-*   Failures: with a wrapper at `/usr/bin/chage` (restored after) that exits 1, `reverse p3` exits 2, keeps the saved state and leaves `reverse-failed`. A saved `expire` file with `x`, or removed, makes `reverse` exit 2 with "the saved expiry date of p3 is not valid" before any change. With a wrapper at `/usr/sbin/usermod` that runs `usermod -L` only, `apply` exits 1 with the target as before.
+*   Failures: with a wrapper at `/usr/bin/chage` (restored after) that exits 1, `reverse p3` exits 2, keeps the saved state and leaves `reverse-failed`. A saved `expire` file with `x`, or removed, makes `reverse` exit 2 with "the saved expiry date of p3 is not valid" before any change. With a wrapper at `/usr/sbin/usermod` that drops only the words `-e 1` and passes every other argument to the real `usermod`, `apply` exits 1, and `passwd -S` and field 8 are as before.
 *   `helper/tests/refused_input.sh --on-target` passes in both containers.
 
 Range: the acceptance criterion asks for both distributions of the range. The values come from the range settings file and never go into a record. Write `<range host>`, `<range user>` and `<range dir>`. The run follows [range/README.md](../../../range/README.md): `up.sh`, the tests, then `down.sh`, always. On the planted Debian 13 machine and the planted Ubuntu 24.04 machine, the account `guest` has the run's random password:
 
-*   As `guest`, over its password login, put a key made for this run into its own `authorized_keys`, and read `chage -l guest` for the prior expiry date.
+*   As `guest`, over its password login, put a key made for this run into its own `authorized_keys`, and read `chage -l guest` for the prior expiry date and `passwd -S guest` for the prior letter.
 *   `apply account_lock guest <plan id>` as `seawall-write` exits 0. A key login and a password login as `guest` both fail, and `inspect account_state guest` gives `locked`.
-*   `reverse <plan id>` exits 0. Both logins succeed again, `chage -l guest` gives the prior expiry date, and `account_state` gives `unlocked`.
+*   `reverse <plan id>` exits 0. Both logins succeed again, `chage -l guest` gives the prior expiry date, `passwd -S guest` gives the prior letter, and `account_state` gives `unlocked`.
 
 ## Test results
 
@@ -77,9 +77,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist, commit on top of d3b1699.
-*   Next step: spec review round 1 of this checklist.
-*   Files to read: docs/tasks/test-2342/egm_lite_checklist.md.
+*   Step done: triage of spec review round 1 (LGTM, five P2/P3 fixes applied to the checklist).
+*   Next step: exec of the checklist.
+*   Files to read: docs/tasks/test-2342/egm_lite_checklist.md, docs/tasks/test-2342/spec-review.md.
 
 ---
 
