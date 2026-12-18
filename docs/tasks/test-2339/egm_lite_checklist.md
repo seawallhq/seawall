@@ -20,7 +20,7 @@ M1-B (TEST-2338, the check library and `os_release`) merged to `main` as cc5cf23
 *   Request: `{"op":"check"}` checks every target of the scope file, one after the other in file order. `{"op":"check","target":"<name>"}` checks one. A `target` that is not a string, `null` included, is `malformed_request`, as for `scope_check`. Operators and approvers can run it, as today.
 *   Check files: the gateway builds in the four files of `checks-library/` with `include_str!` and parses them with `checks::parse`. They are "the tool's own check files" of the design's Decisions table, like the helper whose checksum is built in, so the gateway takes no new argument and `packaging/` does not change. A unit test asserts that the built-in list names exactly the `*.toml` files of `checks-library/`, that each parses and that its `id` equals its file name. The files run in file-name order.
 *   Refusals before any connection, each one `refusal` line and `{"ok":false,"error":<reason>,"fingerprint":<fp>}`: `scope_file_invalid` and `not_in_scope`, as for `scope_check`. The record lines have component `gateway` and action `check`.
-*   A scope file with no target writes one `check` line with state `clean` and `outputs` `{"targets":0}`, and gives `"results":[]`, as `scope_check` does.
+*   A scope file with no target writes one `check` line with state `clean` and `outputs` `{"targets":0}`, and gives `"lines":[]`, as `scope_check` does.
 *   The gate, per target: the gateway reads `helper_checksum` with the pinned host key, as `scope_check` does, and writes no line when both match. The per-target logic of `scope_check` moves into one function that both operations call, so the two never differ:
     *   A host key that differs gives one `refusal` line with `host_key_mismatch` and both fingerprints. A helper checksum that differs gives one `refusal` line with `helper_checksum_mismatch`, the expected and the installed checksum. The target gets no further read and no check line.
     *   A gate read that fails (`read_key_invalid`, `unreachable`, `cannot_read`, `helper_refused`, `helper_failed`) gives one `check` line with state `check_failed`, `outputs` `{"reason":<reason>,"detail":<text>}` and no `check` key. No check file runs on that target.
@@ -90,11 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec of the checklist (all items done, writing audit recorded).
-*   Head: the exec commit (`git log -1` on task/test-2339).
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2339/egm_lite_checklist.md, the diff against the merge base with origin/main.
-*   The empty-scope response of `check` is `"lines":[]`, matching its response form, in place of the checklist's `"results":[]`.
+*   Step done: triage of diff review round 1 (LGTM, two P3 in followups.md, one checklist fix).
+*   Head: the triage commit (`git log -1` on task/test-2339), after the reviewed head ce063a7588f555a23cd25404b0be5baf521c2d0f.
+*   Next step: the pull request and the code review.
+*   Files to read: docs/tasks/test-2339/diff-review.md, docs/tasks/test-2339/followups.md.
 
 ---
 
