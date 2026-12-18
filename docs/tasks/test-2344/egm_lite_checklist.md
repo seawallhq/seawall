@@ -68,8 +68,8 @@ The M1 milestone: its last task, M1-E (TEST-2341), merged to `main` as e1616e6, 
 
 ## Unverified blind spots
 
-*   [⚠️ UNVERIFIED] `sudo` matches the exact entry `/usr/local/sbin/seawall-helper inspect helper_checksum` for `seawall-write` and still refuses `inspect` with any other argument for that account. `visudo -cf` checks only the syntax. Evidence needed: sudoers(5) on the command-line match of an entry with arguments, and a run on the range of `seawall-write` with `inspect helper_checksum` (exit 0) and `inspect pending` (sudo exit 1). The range run with the executor is a later M2 task. This task records the check from the manual page and a local `sudo` where one exists. Build result: `visudo -cf helper/sudoers.d/seawall` on macOS parsed the new rule OK. sudoers(5): a command with arguments in a rule matches only those exact arguments, so `inspect pending` matches no entry of `seawall-write`. No root run was possible here.
-*   [⚠️ UNVERIFIED] `systemd`'s `RuntimeDirectoryMode=0755` with the socket at 0666 lets `seawall-gw` connect and the peer uid check refuses every other user. The unit test covers the uid check, and the unit itself runs only on the range in a later M2 task.
+*   [⏳ ACK] `sudo` matches the exact entry `/usr/local/sbin/seawall-helper inspect helper_checksum` for `seawall-write` and still refuses `inspect` with any other argument for that account. `visudo -cf` checks only the syntax. Evidence needed: sudoers(5) on the command-line match of an entry with arguments, and a run on the range of `seawall-write` with `inspect helper_checksum` (exit 0) and `inspect pending` (sudo exit 1). The range run with the executor is a later M2 task. This task records the check from the manual page and a local `sudo` where one exists. Build result: `visudo -cf helper/sudoers.d/seawall` on macOS parsed the new rule OK. sudoers(5): a command with arguments in a rule matches only those exact arguments, so `inspect pending` matches no entry of `seawall-write`. No root run was possible here. Deferred test: the M2 range test task runs the range check (diff review round 1, followups.md).
+*   [⏳ ACK] `systemd`'s `RuntimeDirectoryMode=0755` with the socket at 0666 lets `seawall-gw` connect and the peer uid check refuses every other user. The unit test covers the uid check, and the unit itself runs only on the range in a later M2 task. Deferred test: the M2 range test task connects as `seawall-gw` and as another user on the range (diff review round 1, followups.md).
 
 ## Pre-review exclusions
 
@@ -82,10 +82,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec): every change target done, targeted checks pass.
+*   Step done: triage of diff review round 1 (passed, LGTM). P2 fixed in the records, P3 in followups.md.
+*   Reviewed head of round 1: 0e60c0af1ea52cd5456267378538918a63f9bbe6.
 *   Head: this commit (`git log -1` on task/test-2344).
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2344/egm_lite_checklist.md.
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2344/diff-review.md, docs/tasks/test-2344/followups.md.
 
 ## Writing audit
 

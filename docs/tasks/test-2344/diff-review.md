@@ -1,0 +1,20 @@
+# Diff review: TEST-2344
+
+## Round 1
+
+Reviewed head: 0e60c0af1ea52cd5456267378538918a63f9bbe6
+
+[✅ LGTM]
+
+Checked against the checklist, the Macro task and the design sections it names, at head 0e60c0af1ea52cd5456267378538918a63f9bbe6. `cargo test -p gateway -p executor --locked`, `cargo fmt --all --check`, `cargo clippy -p gateway -p executor --all-targets --locked -- -D warnings`, `scripts/check_docs.py` and `scripts/tests/test_packaging.sh` pass locally. The gate matches the gateway's `gate` in crates/gateway/src/main.rs: the same pin, the same exact comparison with `scope::expected_helper_checksum()`, the 10-second connect, the 30-second call and the 64 KiB limit, and `read_failed` keeps the mapping that `inspect` had before. The request order, the word forms, the mode exit mapping and the responses match the design bullet and the unit and integration tests. No new external crate: Cargo.lock only adds the `executor` package, and the pins are the gateway's, which are the newest stable releases today. Every user-facing document that changed has a writing audit row.
+
+[P2] docs/tasks/test-2344/egm_lite_checklist.md, "## Unverified blind spots" (both bullets): two `[⚠️ UNVERIFIED]` tags are still open above the legend. The first bullet already records its evidence: sudoers(5) says that a command with arguments matches only those exact arguments, and `visudo -cf` parsed the rule. Its live check (exit 0 for `inspect helper_checksum` and sudo exit 1 for `inspect pending` as `seawall-write`) is left to the later M2 range task. The second bullet (`RuntimeDirectoryMode=0755` with a 0666 socket) is also left to that range task. Fix: change both to `[⏳ ACK]`, name the M2 range task that runs the empirical check, and add that check to that task in followups.md, so that the tags do not linger into the fix-flow tasks.
+
+[P3] docs/install.md, line 77: "Never install or enable `packaging/seawall-executord.service` before M2. Its program, `seawall-executord`, comes with that milestone." The program now exists in the code, and the comment in packaging/seawall-executord.service now gives the reason as "before milestone M2 ships the fix flow of the gateway: until then nothing calls the executor". Fix: give the same reason in docs/install.md (wait for the fix flow of M2, since nothing calls the executor yet), and add the file to the writing audit.
+
+### Triage
+
+*   [1] [P2] open `[⚠️ UNVERIFIED]` tags: PROPOSE FIX, applied in this round in the records folder. Both bullets of "## Unverified blind spots" in `egm_lite_checklist.md` are now `[⏳ ACK]` and name the M2 range test task, which runs on the range with the fix flow. `followups.md` adds both empirical checks to that task.
+*   [2] [P3] docs/install.md line 77 gives the old reason: PROPOSE FIX, deferred to `followups.md`. The fix is outside the records folder, and the round passed, so a change after the reviewed head would need a new round (rule 5).
+
+Final verdict: LGTM
