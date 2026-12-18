@@ -30,11 +30,11 @@ M2-E (TEST-2348, the command line's `fix`, `stop` and `resume`) is on `main` at 
     *   `commands/check.rs`: `check`: `CHECK_LIMITS`, `check`, `check_outcome`, `check_line` and `check_check_item`, with the `check_*` and `bad_check_responses` tests. `commands/fix.rs` uses `check_line` and `check_check_item` from here, for the lines of `fix_plan`.
     *   `commands/status.rs`: `status`: `CheckState`, `Latest` and `status`, with the `status_*` tests and their helpers `record_line` and `checked`.
     *   `commands/fix.rs`: `fix plan`, `fix approve` and `fix reverse` from `fix.rs`: their limits and hints, the fix card, `Run` and the form checks, with every test of `fix.rs` except `stop_and_resume`.
-    *   `commands/control.rs`: `stop` and `resume` from `fix.rs`: `CONTROL_LIMITS`, `stop`, `resume` and `control_outcome`, with the test `stop_and_resume`. The test helper `bad_response` of `fix.rs`, which both test modules use, is copied into the test module of `control.rs` (five lines) rather than shared from non-test code.
+    *   `commands/control.rs`: `stop` and `resume` from `fix.rs`: `CONTROL_LIMITS`, `stop`, `resume` and `control_outcome`, with the test `stop_and_resume`. `MAX_RESPONSE` and `REQUEST_HINT` stay in `commands/fix.rs` as `pub(crate)`, and `control.rs` uses `super::fix::{MAX_RESPONSE, REQUEST_HINT}`: no copy of a limit. The move check accepts that visibility edit. The test helper `bad_response` of `fix.rs`, which both test modules use, is copied into the test module of `control.rs` (five lines) rather than shared from non-test code.
     *   `src/fix.rs` is removed.
-*   **Unit tests move with the code they test.** Each test module keeps its test names and assertions. A test helper used by tests in two modules goes with each (`bad_response` above, and the `outcome` and `FP` helpers of `main.rs` where scope and check tests both use them). The count of `#[test]` functions stays 35 (21 in `main.rs`, 14 in `fix.rs` at the baseline).
+*   **Unit tests move with the code they test.** Each test module keeps its test names and assertions. A test helper used by tests in two modules goes with each (`bad_response` above, the `outcome` helper of `main.rs` where scope and check tests both use it, and the `FP` constant, copied into the test modules of `scope.rs`, `check.rs`, `status.rs`, `commands/fix.rs` and `control.rs`). The count of `#[test]` functions stays 35 (21 in `main.rs`, 14 in `fix.rs` at the baseline).
 *   **Doc comments.** Each new module starts with a `//!` comment that says what it owns, in one to three sentences. The module comment of `main.rs` keeps the text on `--json`, the fingerprint line and the exit codes, and names the modules instead of "in `fix.rs`". The module comment of `fix.rs` is split between `commands/fix.rs` and `commands/control.rs`, each with its own exit-0 rule.
-*   **Size.** No module above about 400 lines, counted with its tests. The expected sizes: `main.rs` about 330 (the clap types and the parser tests), `init.rs` about 300, `gateway.rs` about 250, `status.rs` about 230, `evidence.rs` about 150, `scope.rs` and `check.rs` about 150 each, `output.rs` about 90, `record.rs` about 40, `control.rs` about 80. `commands/fix.rs` will be about 760 lines: about 380 lines of code (the fix card, three step types, two health types, the plan and run form checks) and about 380 lines of the tests that move with it. Its code alone is under 400. A split of the fix card from `fix approve` and `fix reverse` puts one command group in two files, against the file list of the task, so the file stays one module and the builder records its final line counts (code and tests) here after the move.
+*   **Size.** No module above about 400 lines, counted with its tests. The expected sizes: `main.rs` about 390 (the clap types and the parser tests, recorded after the move, with a reason if over about 400), `init.rs` about 300, `gateway.rs` about 250, `status.rs` about 230, `evidence.rs` about 150, `scope.rs` and `check.rs` about 150 each, `output.rs` about 90, `record.rs` about 40, `control.rs` about 80. `commands/fix.rs` will be about 760 lines: about 380 lines of code (the fix card, three step types, two health types, the plan and run form checks) and about 380 lines of the tests that move with it. Its code alone is under 400. A split of the fix card from `fix approve` and `fix reverse` puts one command group in two files, against the file list of the task, so the file stays one module and the builder records its final line counts (code and tests) here after the move.
 *   **Integration tests.** [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) runs the `seawall` binary and is not changed at all: `git diff 52712fa -- crates/cli/tests/` is empty at the end.
 
 ## Change targets
@@ -74,10 +74,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist, committed on top of 52712fa.
-*   Head: the checklist commit on task/test-2353.
-*   Next step: spec review (rule 3: more than two production code files change).
-*   Files to read: docs/tasks/test-2353/egm_lite_checklist.md.
+*   Step done: triage of spec review round 1 (LGTM, three trivial fixes in the checklist).
+*   Head: the records commit of the triage on task/test-2353.
+*   Next step: build (exec) the move as the checklist says.
+*   Files to read: docs/tasks/test-2353/egm_lite_checklist.md, docs/tasks/test-2353/spec-review.md.
 
 ---
 
