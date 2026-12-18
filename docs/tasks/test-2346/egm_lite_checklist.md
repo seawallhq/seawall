@@ -113,13 +113,13 @@ Spec review: required
 
 ## Code-review fixes
 
-*   [x] Code review finding 1 (important, executor over its connection limit): the gateway runs at most 8 plans at once (`MAX_RUNNING` in `fix_flow.rs`); `start_approve` and `start_reverse` refuse a ninth with `executor_busy` and leave the plan as it was. The executor answers a connection over its limit with `busy` before it closes it, and the gateway maps `busy` to not changed. Tests: `at_most_eight_plans_run_at_once` (gateway unit) and `a_connection_over_the_limit_gets_busy` (executor). Docs: docs/designs/seawall.md (executor framing, `fix_approve` and `fix_reverse` refusals, state map) and docs/agents.md (`executor_busy` rows, `busy` in the state map).
+*   [x] Code review finding 1 (important, executor over its connection limit): the gateway runs at most 8 plans at once (`MAX_RUNNING` in `fix_flow.rs`). `start_approve` and `start_reverse` refuse a ninth with `executor_busy` and leave the plan as it was. The executor answers a connection over its limit with `busy` before it closes it, and the gateway maps `busy` to not changed. Tests: `at_most_eight_plans_run_at_once` (gateway unit) and `a_connection_over_the_limit_gets_busy` (executor). Docs: docs/designs/seawall.md (executor framing, `fix_approve` and `fix_reverse` refusals, state map) and docs/agents.md (`executor_busy` rows, `busy` in the state map).
 
 ## Handoff
 
 *   Step done: code-review fixes (finding 1, executor limit).
 *   Head: this commit (`git log -1` on task/test-2346).
-*   Next step: diff review round 3 of /private/tmp/claude-501/s/785841251112/scratchpad/task-runner/test-2346/diff-round-3.diff.
+*   Next step: diff review round 3 of the fixes since 86999898c920ddc14fd2fe89f9c94485d87e81d0.
 *   Files to read: docs/tasks/test-2346/code-review.md, the "## Code-review fixes" section of this checklist.
 
 ---
