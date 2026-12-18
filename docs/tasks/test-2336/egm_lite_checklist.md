@@ -48,9 +48,9 @@ README.md, section "State of the project" (the changed text):
 
 ## Handoff
 
-*   Step done: code-review tail. `code-review.md` already ends with "Blocking issues: none". Nothing was added to it.
-*   Head: the commit "docs: code-review tail of TEST-2336" (parent 0aab9ba).
-*   Next step: the next step of the runner after the code review (ready to merge).
+*   Step done: publish. Records committed, scripts/check.sh run, branch pushed, the check.sh line of PR #23 updated.
+*   Head: the commit "docs: publish handoff of TEST-2336" (parent 095b9f2).
+*   Next step: merge by the coordinator.
 *   Files to read: this checklist, `code-review.md`, `followups.md`.
 
 ---
