@@ -20,9 +20,9 @@ Fix the one contradiction that the M0 drift check found on `main`: [README.md](.
 
 ## Change targets
 
-- [ ] [README.md](../../../README.md) "State of the project" (modify): replace "The tool does nothing yet." with what M0 delivers: setup (`seawall init`), scope checks (`seawall scope check`, the host key and helper checksum of each target, through the gateway), the verifiable record (`seawall evidence verify`, `export` and `anchor`), and the helper's `inspect`, `apply`, `confirm` and `reverse` on a target. Say that the tool does not yet check or fix weaknesses itself: that is M1 (checks) and M2 (fixes) work. Keep the milestone line, the line on later slices and the install links. No other section changes.
-- [ ] Writing audit (rule 18) of the changed text of README.md: the better-writing, no-ai-slop (detect mode first, then edit) and humanizer skills in full, in that order, each started by name. The findings and what changed go under "## Writing audit" in this checklist.
-- [ ] Targeted check: `scripts/check_docs.py`.
+- [x] [README.md](../../../README.md) "State of the project" (modify): replace "The tool does nothing yet." with what M0 delivers: setup (`seawall init`), scope checks (`seawall scope check`, the host key and helper checksum of each target, through the gateway), the verifiable record (`seawall evidence verify`, `export` and `anchor`), and the helper's `inspect`, `apply`, `confirm` and `reverse` on a target. Say that the tool does not yet check or fix weaknesses itself: that is M1 (checks) and M2 (fixes) work. Keep the milestone line, the line on later slices and the install links. No other section changes.
+- [x] Writing audit (rule 18) of the changed text of README.md: the better-writing, no-ai-slop (detect mode first, then edit) and humanizer skills in full, in that order, each started by name. The findings and what changed go under "## Writing audit" in this checklist.
+- [x] Targeted check: `scripts/check_docs.py`.
 - [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
@@ -38,12 +38,20 @@ Fix the one contradiction that the M0 drift check found on `main`: [README.md](.
 
 Spec review: not required
 
+## Writing audit
+
+README.md, section "State of the project" (the changed text):
+
+*   better-writing: two sentences over the concept limit of 22 words, the `scope check` item and the `evidence` item with three facts in one sentence. Split each into one fact per sentence. "a file to keep off the machine" became "a file that you keep off the machine".
+*   no-ai-slop (detect, then edit): no finding. The colon labels of the list name the M0 parts, and the closing sentences state the M1 and M2 split as facts.
+*   humanizer: no finding. The labels help the reader match each item to the design, and the three `seawall evidence` sentences start with the command they describe.
+
 ## Handoff
 
-*   Step done: checklist. Spec review not required (one Markdown file, no production code, no tags).
-*   Head: the commit that adds this checklist.
-*   Next step: exec of the change targets, then the writing audit, then `scripts/check.sh`.
-*   Files to read: this checklist, README.md "State of the project", design "Milestones" and "7. `crates/cli/` (M0 to M2)".
+*   Step done: build. README.md "State of the project" rewritten, writing audit recorded, `scripts/check_docs.py` passes.
+*   Head: the commit "docs: say what M0 delivers in README.md (TEST-2336)".
+*   Next step: diff review of round 1 (the diff against the merge base with `origin/main`).
+*   Files to read: this checklist, README.md "State of the project".
 
 ---
 
