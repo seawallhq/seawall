@@ -40,3 +40,22 @@ Reviewed the fixes since aab0d6e33b61efa78eaf32564d03fa9609c2b366 at head 970e4d
 1.  [P3] The reverse cell of the `account_lock` row in helper/install.md does not say what the reverse does with a saved state from the earlier helper: PROPOSE FIX, as a follow-up. The finding holds: `restore_account` in helper/seawall-helper leaves field 8 as it is when the saved state has no `expire` file, and the cell says only that `chage -E` runs. It matters only to an operator who upgrades the helper with a pending plan. The round passed, and a change outside the records folder now needs a new round (rule 5), so the fix goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: c7e928c13839c3f5aa9e696eec175b3edc31db3b
+
+[✅ LGTM]
+
+Rebase round, whole task diff against the new origin/main (merge base cc5cf231, git diff of the diff file matches `git diff $(git merge-base HEAD origin/main)` byte for byte, reviewed head c7e928c). The helper changes merged cleanly with the `os_release` fact of origin/main: `shellcheck helper/seawall-helper helper/tests/refused_input.sh` and `dash -n helper/seawall-helper` pass at the head, and the runner's check.sh log ends with `check.sh: PASS c7e928c13839c3f5aa9e696eec175b3edc31db3b` (`refused_input: PASS 356 cases`). The range-diff shows only context changes from origin/main in the design and helper/install.md hunks, and every other task commit pairs as "=". `fact_account_state`, `account_expiry`, `save_account`, `perform_account`, `restore_account` and the `reverse` pre-check match the checklist, the task requirements and the design, and the docs (docs/designs/seawall.md "The helper", "Closed lists", "Check files"; helper/install.md; docs/threat-model.md; docs/m0-answers.md; docs/dependencies.md) agree with the code.
+
+[P2] docs/tasks/test-2342/egm_lite_checklist.md, "Pre-review exclusions", third bullet: "The check file `default-account-unlocked.toml` does not exist yet (`checks-library/` is a later task)". After the rebase it is false: origin/main (cc5cf23) added checks-library/default-account-unlocked.toml, checks-library/README.md and crates/checks/tests/library_tests.rs. The file needs no change, because it keys on the fact value `unlocked`, which this change keeps. Fix: reword the bullet to say that the check file exists since cc5cf23 and needs no change, because `finding = "unlocked"` still holds. Also update the "Review baseline:" line (still d3b1699) and the "Dependency" text to the new base.
+
+[P2] checks-library/README.md line 8 ("finds an unlocked account from the helper's account list ... the fix locks the account") and the comment on line 1 of checks-library/default-account-unlocked.toml ("A default account exists and is unlocked"): both are still true under the fact's new meaning. Still, these are the user-facing descriptions of the check whose meaning this task changes (AGENTS.md rule 18), and they do not say that a password-locked account with no expiry date is still a finding. Fix (optional): after "unlocked account", add "(not both password-locked and expired)" in the README line, and say "the fix locks the password and expires the account". If the README changes, add a "Writing audit" entry for it.
+
+### Triage
+
+1.  [P2] The "Pre-review exclusions" bullet on `default-account-unlocked.toml`, the "Review baseline:" line and the "Dependency" text of the checklist are stale after the rebase: PROPOSE FIX, fixed in this round in the records folder. The finding holds: origin/main cc5cf231 (TEST-2338) added `checks-library/default-account-unlocked.toml`, whose `[detect]` keys on `finding = "unlocked"`, a value this change keeps, so the file needs no change. The bullet now says so, "Review baseline:" is the new merge base cc5cf231b1984440f24c47e57599e648ff27bc04, and "Dependency" names the rebase onto it.
+2.  [P2] `checks-library/README.md` and the comment on line 1 of `checks-library/default-account-unlocked.toml` do not say that a password-locked account with no expiry date is still a finding: PROPOSE FIX, as a follow-up. The finding holds, and the reviewer marks the fix optional: both texts stay true under the new meaning of `unlocked`. The round passed, and a change outside the records folder now needs a new round (rule 5), so the fix goes to `followups.md`.
+
+Final verdict: LGTM

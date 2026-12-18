@@ -3,7 +3,7 @@
 Macro task: 01a289c6-dcd0-7af1-90ea-0f9c4c19b58b
 Task id: test-2342
 Branch: task/test-2342
-Review baseline: d3b169910cef88c4b49f026eec983b5ec978a9aa
+Review baseline: cc5cf231b1984440f24c47e57599e648ff27bc04
 Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "The helper", "Closed lists" and "Check files"
 AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 3, `crates/checks/tests/format_tests.rs` reads the "Closed lists" bullets, step 6, shellcheck on `helper/seawall-helper`, step 10, `helper/tests/refused_input.sh`), rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change), "Lessons from earlier repositories" (tests stay away from real servers and user keys)
 
@@ -13,7 +13,7 @@ Make `account_lock` block every login to the account, not only password logins. 
 
 ## Dependency
 
-None open. TEST-2335, the last task that changed `helper/seawall-helper`, merged as d3b1699, the review baseline, where the branch starts. M1-B also changes `helper/seawall-helper`. Whichever merges second rebases (rule 6).
+None open. TEST-2335, the last task that changed `helper/seawall-helper`, merged as d3b1699, where the branch started. The branch is rebased onto cc5cf23 (TEST-2338, check library), the review baseline. M1-B also changes `helper/seawall-helper`. Whichever merges second rebases (rule 6).
 
 ## Change targets
 
@@ -90,7 +90,7 @@ The audit covers the changed passages of each document. Nothing in the unchanged
 
 *   An SSH session that is open when the step runs stays open. The step blocks new logins only, as `usermod -L` did before. Ending sessions is not in the Macro task.
 *   No change to `crates/checks`: the values of `account_state` stay `absent`, `locked` and `unlocked`, and `account_lock` still repairs `unlocked`.
-*   The check file `default-account-unlocked.toml` does not exist yet (`checks-library/` is a later task), so only the fact changes here.
+*   The check file `checks-library/default-account-unlocked.toml` exists since cc5cf23 and needs no change, because its `finding = "unlocked"` still holds: only the fact changes here.
 
 ## Code-review fixes
 
@@ -104,9 +104,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added to code-review.md (finding [1] fixed in 970e4de).
-*   Last reviewed head: 970e4de79c142216837889885efbeb228246e573.
-*   Next step: verify.
+*   Step done: triage of diff review round 3 (rebase), finding 1 fixed in the checklist, finding 2 to followups.md.
+*   Last reviewed head: c7e928c13839c3f5aa9e696eec175b3edc31db3b.
+*   Next step: next runner step after the rebase round.
 *   Files to read: docs/tasks/test-2342/code-review.md, docs/tasks/test-2342/spec-review.md, docs/tasks/test-2342/diff-review.md.
 
 ---
