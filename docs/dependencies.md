@@ -52,4 +52,6 @@ The helper uses these tools on a target. [helper/install.md](../helper/install.m
 
 [range/README.md](../range/README.md) lists what the range host needs. The range run of 2026-12-18 used QEMU 10.1.0, the UEFI firmware OVMF from edk2 20260221, dosfstools 4.2 and mtools 4.0.43.
 
+The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`, with the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution.
+
 The two cloud images and the apt snapshot of the range are pins in [range/machines.toml](../range/machines.toml), which says how to move them.
