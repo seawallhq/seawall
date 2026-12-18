@@ -85,14 +85,8 @@ Accepted by: coordinator
 
 ## Handoff
 
-*   Step done: diff review round 3 (decision) on 45026d5, `[✅ LGTM]`, triaged. Its two P3 findings are in followups.md. code-review.md ends with "Blocking issues: none".
-*   Head: the commit "docs: diff review round 3 (decision) (TEST-2352)" on top of 45026d5.
-*   Next step: the coordinator's merge with scripts/merge.sh.
-*   Files to read: docs/tasks/test-2352/diff-review.md, docs/tasks/test-2352/code-review.md, docs/tasks/test-2352/followups.md.
+*   Step done: clean rebase onto 52712fa, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2352 onto 52712fa" on task/test-2352, after the reviewed head b753665dc5e8230b19beafdc23bc2155192b8bd2.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.

@@ -61,3 +61,36 @@ No P0 or P1 is open. The round passes with `[✅ LGTM]`. Its two P3 findings go 
 *   [2] [P3] docs/designs/domain_assessment.md line 1747 (the `AGENTS.md` (Modify) entry still names the first paragraph's list of designs): follow-up.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: b753665dc5e8230b19beafdc23bc2155192b8bd2
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 8 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: 5653113078c5cde562f3dbc355f1861df80781bc
+*   Old head: c184e4ab1af0f3a72bb1edb6494154f6b0505d3f
+*   New base: 52712fab4eaf93bc550238860ac9f2707b08fad4
+*   New head: b753665dc5e8230b19beafdc23bc2155192b8bd2
+*   Last reviewed head: 45026d59f5500416ad113e328b0c77c277c51adb
+*   Range-diff file: rebase-clean-test-2352-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+    1:  d8e8089 = 1:  a6a4547 docs: checklist for the designs of the next slices (TEST-2352)
+    2:  54585b1 = 2:  ef2ae71 docs: designs of the check library, domain assessment and models (TEST-2352)
+    3:  c7a0cc6 = 3:  d512ee3 docs: diff review round 1 and its triage (TEST-2352)
+    4:  dccc2e4 = 4:  8d93be0 docs: code review of pull request 38 and its triage (TEST-2352)
+    5:  e7699da = 5:  2c2cfbb docs: code-review fixes (TEST-2352)
+    6:  c285266 = 6:  f594369 docs: diff review round 2 and its triage (TEST-2352)
+    7:  45026d5 = 7:  4b52726 docs: coordinator decision fixes after the fix-diff round (TEST-2352)
+    8:  c184e4a = 8:  b753665 docs: diff review round 3 (decision) (TEST-2352)
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM
