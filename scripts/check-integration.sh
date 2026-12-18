@@ -8,11 +8,15 @@
 #
 # Step 1 lists the files that changed from the merge base of <base sha> and HEAD to HEAD. When
 # every one is on a light path (any *.md file, docs/ and .claude/), the change cannot touch the
-# range, so the script prints "check-integration.sh: PASS light" and exits 0. A missing base, an
+# range, so the script prints "check-integration.sh: PASS light" and exits 0. A renamed file
+# counts as the deletion of its old path and the addition of its new path. A missing base, an
 # all-zero base (the push of a new branch) or a failed git command counts as heavy.
 #
 # Step 2 runs the range: range/up.sh, range/test-m1.sh <dir>/run, and range/down.sh from a trap
-# on every exit. SEAWALL_RANGE_DIR comes from the environment. On a failure it prints the last
+# on every exit after up.sh succeeded or was interrupted. A failed up.sh runs down.sh itself once
+# it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
+# before the run, another range may be live there: the script then stops at once with
+# "FAIL setup" and touches nothing in <dir>. On a failure it prints the last
 # 50 lines of each console log of the run: from <dir>/logs/ after down.sh, which empties that
 # folder and copies in the logs of this run, or from <dir>/run/ when down.sh failed.
 #
@@ -39,7 +43,9 @@ changed_files() {
   [ -n "$base" ] || return 1
   [[ $base =~ ^0+$ ]] && return 1
   merge_base=$(git merge-base "$base" HEAD 2>/dev/null) || return 1
-  git diff --name-only "$merge_base" HEAD
+  # --no-renames: with rename detection, a rename lists only its new path, and a heavy file
+  # moved to a light path would pass for a light change.
+  git diff --no-renames --name-only "$merge_base" HEAD
 }
 
 light=0
@@ -74,6 +80,11 @@ if [ -z "$dir" ]; then
   exit 1
 fi
 export SEAWALL_RANGE_DIR=$dir
+if [ -e "$dir/run" ]; then
+  echo "check-integration.sh: $dir/run exists: another range may run there; run range/down.sh first" >&2
+  echo "check-integration.sh: FAIL setup"
+  exit 1
+fi
 
 failed=""
 
@@ -81,7 +92,10 @@ failed=""
 finish() {
   local down_ok=1 f logs
   trap - EXIT HUP INT TERM
-  "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
+  # A failed up.sh has already run down.sh on its own <dir>/run/, if it created one.
+  if [ "$failed" != up ]; then
+    "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
+  fi
   if [ -n "$failed" ]; then
     if [ "$down_ok" = 1 ]; then
       logs=$dir/logs

@@ -108,12 +108,18 @@ Spec review: required
     *   no-ai-slop: no finding.
     *   humanizer: no finding.
 
+## Code-review fixes
+
+*   Finding 1 (renames hide the source path): `scripts/check-integration.sh` step 1 runs `git diff --no-renames --name-only`. `scripts/tests/test_check_integration.sh` adds two cases: a rename of a heavy file to `docs/` and to `*.md`. Both fail without the fix and pass with it.
+*   Finding 2 (a failed `up.sh` stops another live range): `scripts/check-integration.sh` prints `FAIL setup` and exits before the trap and the `rm -rf` of the logs when `<dir>/run` exists, and `finish` skips `down.sh` when `failed=up`. The test now expects `up ;` alone for a failed `up.sh`, and adds a case where an existing `<dir>/run/` calls no stub and stays unchanged.
+*   AGENTS.md "The integration check" describes both changes. Both files changed are gate files (rule 8): the owner's approval covers them with the rest of the change.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, reviewed head a335ba3d64b7998e7d1d43dfd46dfebb7d02bdd9).
+*   Step done: code-review fixes (2 findings of code-review.md fixed).
 *   Head: the commit that adds this handoff.
-*   Next step: open the pull request, then the CI run, the package versions in docs/dependencies.md and "## CI run".
-*   Files to read: this checklist, diff-review.md, followups.md.
+*   Next step: diff review round 2 of the fixes since a335ba3d64b7998e7d1d43dfd46dfebb7d02bdd9.
+*   Files to read: this checklist "## Code-review fixes", code-review.md.
 
 ---
 

@@ -2,8 +2,9 @@
 # Tests scripts/check-integration.sh in a temporary repository with stub range/up.sh,
 # range/test-m1.sh and range/down.sh that record their calls, so it starts no virtual machine.
 # Step 1: a change of Markdown files, docs/ or .claude/ only is light and calls no stub; any other
-# change, an all-zero base, an unknown base and a missing base are heavy. Step 2: the stubs run in
-# order, and down.sh runs also after a failed test-m1.sh. The light and heavy cases run once more
+# change, a rename of a heavy file to a light path, an all-zero base, an unknown base and a
+# missing base are heavy. Step 2: the stubs run in order, down.sh runs also after a failed
+# test-m1.sh, a failed up.sh calls no other stub, and an existing <dir>/run/ calls no stub. The light and heavy cases run once more
 # with GIT_DIR set to another repository, as inside a git hook.
 set -uo pipefail
 
@@ -32,6 +33,8 @@ EOF
   chmod +x "$work/range/$stub.sh"
 done
 echo "readme" >"$work/README.md"
+# A file large enough that git's rename detection pairs its old and new paths.
+seq 1 50 >"$work/src/keep.rs"
 git -C "$work" add -A && git -C "$work" commit -qm base || exit 1
 base_sha="$(git -C "$work" rev-parse HEAD)"
 
@@ -90,10 +93,28 @@ expect "an all-zero base is heavy" 0000000000000000000000000000000000000000 0 "c
 expect "an unknown base is heavy" 1234567890abcdef1234567890abcdef12345678 0 "check-integration.sh: PASS range" "$range_calls"
 expect "a missing base is heavy" "" 0 "check-integration.sh: PASS range" "$range_calls"
 
+# rename <from> <to>: a new commit on top of the base that renames one file.
+rename() {
+  git -C "$work" checkout -q --detach "$base_sha" || exit 1
+  mkdir -p "$work/$(dirname "$2")"
+  git -C "$work" mv "$1" "$2" && git -C "$work" commit -qm rename || exit 1
+}
+rename src/keep.rs docs/keep.rs
+expect "a rename of a heavy file to docs/ is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+rename src/keep.rs src/keep.md
+expect "a rename of a heavy file to *.md is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+
 change src/lib.rs
 expect "a failing test-m1.sh still calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m1" "$range_calls" STUB_FAIL=test-m1
-expect "a failing up.sh calls down.sh and no test" "$base_sha" 1 "check-integration.sh: FAIL up" "up ;down ;" STUB_FAIL=up
+expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
+mkdir -p "$tmp/range-dir/run/keep" && echo "log" >"$tmp/range-dir/run/keep/x.console"
+expect "an existing <dir>/run/ fails setup and calls no stub" "$base_sha" 1 "check-integration.sh: FAIL setup" ""
+if [ ! -f "$tmp/range-dir/run/keep/x.console" ]; then
+  echo "FAIL: an existing <dir>/run/ was changed"
+  failures=$((failures + 1))
+fi
+rm -rf "$tmp/range-dir/run"
 
 change README.md
 expect "light with GIT_DIR set to another repository" "$base_sha" 0 "check-integration.sh: PASS light" "" \
