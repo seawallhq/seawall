@@ -117,10 +117,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (finding 1, executor limit).
+*   Step done: triage of diff review round 3 (fix-diff), Final verdict: LGTM, reviewed head 7ce81222337598c7a66e3c83a59d4ea160a0c75a.
 *   Head: this commit (`git log -1` on task/test-2346).
-*   Next step: diff review round 3 of the fixes since 86999898c920ddc14fd2fe89f9c94485d87e81d0.
-*   Files to read: docs/tasks/test-2346/code-review.md, the "## Code-review fixes" section of this checklist.
+*   Next step: the code-review tail step.
+*   Files to read: docs/tasks/test-2346/diff-review.md (## Round 3 (fix-diff)), docs/tasks/test-2346/code-review.md, docs/tasks/test-2346/followups.md.
 
 ---
 

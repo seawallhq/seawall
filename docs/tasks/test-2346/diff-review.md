@@ -33,3 +33,22 @@ Notes (no finding): checked fix_flow.rs (plan table, reservation, expiry, busy r
 *   [P3] crates/gateway/README.md, the tests/gateway_tests.rs line leaves out the `fix_plan` refusals: PROPOSE FIX, deferred to followups.md. Evidence: `fn fix_plan_refusals` is at crates/gateway/tests/gateway_tests.rs:1319, and the README line names every other fix case but not this one. The round passed, so the fix waits for a later change (rule 5).
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 7ce81222337598c7a66e3c83a59d4ea160a0c75a
+
+[✅ LGTM]
+
+[P2] crates/gateway/src/fix_flow.rs:241-258 and crates/executor/src/main.rs:671-682 (slot release lags the gateway's count). `room_to_run` counts plans in state running, and a plan leaves that state in `set_state` right after its last `SocketExecutor::send` returns. The executor gives its slot back only when its `serve` thread reads EOF on that connection and drops `Slot`, which happens after the gateway has dropped the stream. So for a short window the gateway can count 7 runs while the executor still counts 8 connections. The same window exists inside one run between the apply connection and the `confirm` or `reverse` connection of the same plan. A new connection in that window gets `busy`. For an apply this is safe (`failed`, target as before). For a `confirm` it ends a healthy plan `unknown` and the guard timer reverses it, and for the reverse after a failed health check it ends `unknown`. The window is small (the new run first writes two record lines, and the health checks sit between apply and confirm), so this is not a blocker, but the design's sentence "Each run holds at most one executor connection at a time, so the gateway stays within the executor's limit of 8" (docs/designs/seawall.md:278) overstates the guarantee. Fix: since `busy` comes before any request is read and is safe to repeat, have `SocketExecutor::send` retry a `busy` response a few times after a short pause (for example 3 tries, 100 ms apart) before it returns it. Add a test with a fake executor that answers `busy` once.
+
+[P3] crates/gateway/src/fix_flow.rs:1092-1118 (`at_most_eight_plans_run_at_once`). The test covers the table limit only. No test shows the end-to-end path where the executor answers `busy` to `apply` and the plan ends `failed` with the target free, though `executor_replies_map_to_effects` covers the mapping. Fix: optional. Add one fake-executor case in `approve` tests that answers `{"ok":false,"error":"busy","detail":null}` to the apply and asserts plan state `failed` and outcome state `failed`.
+
+Notes (no finding): checked the `busy` answer of the executor (`refuse_busy` writes the refusal before any request is read, after the uid check, with the 1-second write timeout of `refuse_caller`), `NOT_CHANGED` and its length, `start_approve` and `start_reverse` (the first `pending` or `reversible` call keeps `unknown_plan`, `plan_expired` and `plan_not_pending` before `executor_busy`, and a refusal leaves the plan state as it was), that `SocketExecutor` is the only executor client in the gateway and is used only by `fix_approve` and `fix_reverse` after the move to running, the main.rs refusal path (the generic `refused(reason)` writes the `executor_busy` refusal line with `corr` the plan id), and docs/agents.md and docs/designs/seawall.md against the code. `cargo test -p gateway -p executor --locked` passes at the reviewed head (gateway 13 + 56 + 37, executor 11 + 14). The change adds no dependency. The checklist's writing audit records the docs/agents.md edit with the three skills.
+
+### Triage
+
+*   [P2] The executor frees a slot after the gateway's count of running plans drops, so a `confirm` or a reverse can get `busy` in a short window: PROPOSE FIX, deferred to followups.md. Evidence: `room_to_run` (crates/gateway/src/fix_flow.rs:253) counts plans in state running, and the executor's `Slot` (crates/executor/src/main.rs:586-588) is given back only on drop after EOF. The sentence at docs/designs/seawall.md:278 says the gateway stays within the limit. The round passed, so the retry of `busy` in `SocketExecutor::send`, its test and the design sentence wait for a later change (rule 5).
+*   [P3] No end-to-end test of an apply answered `busy`: PROPOSE FIX, deferred to followups.md. Evidence: `at_most_eight_plans_run_at_once` (crates/gateway/src/fix_flow.rs:1093) covers the table limit only. The round passed (rule 5).
+
+Final verdict: LGTM
