@@ -46,9 +46,11 @@ M1, Checks, has started. These parts are in the code:
 *   Checks: `seawall check` asks the gateway to run the four check files against each target and prints the state of each check. `seawall status` prints the latest state of each check and target from the record.
 *   The M1 range test: `range/test-m1.sh` checks the M1 pass condition on the test range. It runs in CI on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`. It passed on the owner's range.
 
-M2, Fixes, has started. The executor service `seawall-executord` is in the code. It runs the helper's modes on a target, and the gateway does not call it yet.
+M2, Fixes, has started. These parts are in the code:
 
-The tool does not yet fix targets. The fixes are M2 work.
+*   Fixes: `seawall fix plan` plans the fix of one finding and prints the fix card. `seawall fix approve` applies the plan through the executor service `seawall-executord`, runs its health checks and reverses the step when one fails. `seawall fix reverse` restores the state from before the step. `seawall stop` and `seawall resume` stop and resume the gateway.
+*   Re-test and uninstall: `seawall retest` runs the checks behind closed findings and open human-only findings again. `seawall uninstall` removes the tool's own files from its machine.
+*   The M2 range test: `range/test-m2.sh` checks the M2 pass condition on the test range. It runs in CI next to the M1 range test. The record of its CI run is in [docs/runs/m2/](docs/runs/m2/README.md). It passed on the owner's range.
 
 The designs of the next slices are in `docs/designs/`, in the order they are built. The check library comes first, after M2 closes: [docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md). Domain assessment comes second ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation third ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)).
 

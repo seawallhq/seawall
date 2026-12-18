@@ -12,8 +12,10 @@
 # counts as the deletion of its old path and the addition of its new path. A missing base, an
 # all-zero base (the push of a new branch) or a failed git command counts as heavy.
 #
-# Step 2 runs the range: range/up.sh, range/test-m1.sh <dir>/run, and range/down.sh from a trap
-# on every exit after up.sh succeeded or was interrupted. A failed up.sh runs down.sh itself once
+# Step 2 runs the range: range/up.sh, range/test-m1.sh <dir>/run, range/test-m2.sh <dir>/run
+# <dir>/m2-record, and range/down.sh from a trap on every exit after up.sh succeeded or was
+# interrupted. test-m2.sh copies the checked export of its record to <dir>/m2-record, which the
+# workflow uploads; the script removes that folder of an earlier run before up.sh. A failed up.sh runs down.sh itself once
 # it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
 # before the run, another range may be live there: the script then stops at once with
 # "FAIL setup" and touches nothing in <dir>. On a failure it prints the last
@@ -118,7 +120,9 @@ trap 'failed=${failed:-interrupted}; exit 1' HUP INT TERM
 
 # The logs of an earlier run would pass for the logs of this one when up.sh fails before it
 # starts a machine.
-rm -rf "$dir/logs"
+# The same holds for the record of an earlier M2 test.
+rm -rf "$dir/logs" "$dir/m2-record"
 "$root/range/up.sh" || { failed=up; exit 1; }
 "$root/range/test-m1.sh" "$dir/run" || { failed=test-m1; exit 1; }
+"$root/range/test-m2.sh" "$dir/run" "$dir/m2-record" || { failed=test-m2; exit 1; }
 exit 0

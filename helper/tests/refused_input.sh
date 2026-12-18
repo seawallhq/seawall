@@ -2,7 +2,11 @@
 # Checks that the helper refuses every case of the refused-input list of the design
 # (docs/designs/seawall.md, "2. `helper/` (M0)") and of the input rules of helper/install.md.
 #
-# Usage: bash helper/tests/refused_input.sh [--on-target] [<helper path>]
+# Usage: bash helper/tests/refused_input.sh [--on-target] [--list] [<helper path>]
+#
+# With --list, the test runs nothing: it prints each refused case on one line, as the printf %q
+# form of its words, and no accepted case. The case with no words is an empty line, and the case
+# of one empty word is ''. range/test-m2.sh sends these cases to the range machines over SSH.
 #
 # Each case runs the helper with sh and must exit 64, print nothing on stdout and one line on
 # stderr. The last line is "refused_input: PASS <n> cases" (exit 0) or
@@ -17,21 +21,26 @@
 set -uo pipefail
 
 on_target=0
-if [ "${1:-}" = --on-target ]; then
-  on_target=1
+list=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --on-target) on_target=1 ;;
+    --list) list=1 ;;
+    *) break ;;
+  esac
   shift
-fi
+done
 if [ "$#" -gt 1 ]; then
-  echo "usage: refused_input.sh [--on-target] [<helper path>]" >&2
+  echo "usage: refused_input.sh [--on-target] [--list] [<helper path>]" >&2
   exit 2
 fi
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 2
 helper="${1:-$root/helper/seawall-helper}"
-if [ "$(id -u)" -eq 0 ] && [ "$on_target" -eq 0 ]; then
+if [ "$(id -u)" -eq 0 ] && [ "$on_target" -eq 0 ] && [ "$list" -eq 0 ]; then
   echo "refused_input: refusing to run as root without --on-target" >&2
   exit 2
 fi
-if [ ! -f "$helper" ]; then
+if [ "$list" -eq 0 ] && [ ! -f "$helper" ]; then
   echo "refused_input: no helper at $helper" >&2
   exit 2
 fi
@@ -44,7 +53,14 @@ failed=0
 
 # refused <argument>...: the helper must exit 64 with no stdout and one line on stderr.
 refused() {
-  local rc lines
+  local rc lines word line=""
+  if [ "$list" -eq 1 ]; then
+    for word in "$@"; do
+      line="$line${line:+ }$(printf '%q' "$word")"
+    done
+    printf '%s\n' "$line"
+    return
+  fi
   total=$((total + 1))
   sh "$helper" "$@" >"$scratch/out" 2>"$scratch/err" </dev/null
   rc=$?
@@ -59,6 +75,7 @@ refused() {
 # accepted <argument>...: a valid input that must pass the input rules (exit other than 64).
 accepted() {
   local rc
+  [ "$list" -eq 0 ] || return 0
   total=$((total + 1))
   sh "$helper" "$@" >/dev/null 2>&1 </dev/null
   rc=$?
@@ -207,6 +224,9 @@ if [ "$on_target" -eq 0 ]; then
   accepted reverse "${long_id%a}"
 fi
 
+if [ "$list" -eq 1 ]; then
+  exit 0
+fi
 if [ "$failed" -eq 0 ]; then
   echo "refused_input: PASS $total cases"
   exit 0

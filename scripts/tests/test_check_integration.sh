@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Tests scripts/check-integration.sh in a temporary repository with stub range/up.sh,
-# range/test-m1.sh and range/down.sh that record their calls, so it starts no virtual machine.
-# Step 1: a change of Markdown files, docs/ or .claude/ only is light and calls no stub; any other
-# change, a rename of a heavy file to a light path, an all-zero base, an unknown base and a
-# missing base are heavy. Step 2: the stubs run in order, down.sh runs also after a failed
-# test-m1.sh, a failed up.sh calls no other stub, and an existing <dir>/run/ calls no stub. The light and heavy cases run once more
-# with GIT_DIR set to another repository, as inside a git hook.
+# range/test-m1.sh, range/test-m2.sh and range/down.sh that record their calls, so it starts no
+# virtual machine. Step 1: a change of Markdown files, docs/ or .claude/ only is light and calls no
+# stub; any other change, a rename of a heavy file to a light path, an all-zero base, an unknown
+# base and a missing base are heavy. Step 2: the stubs run in order, a failed test-m1.sh calls
+# down.sh and not test-m2.sh, a failed test-m2.sh calls down.sh, a failed up.sh calls no other
+# stub, and an existing <dir>/run/ calls no stub. An <dir>/m2-record/ of an earlier run is removed
+# before up.sh. The light and heavy cases run once more with GIT_DIR set to another repository,
+# as inside a git hook.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -24,7 +26,7 @@ git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts/lib" "$work/range" "$work/docs" "$work/.claude" "$work/src"
 cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
-for stub in up down test-m1; do
+for stub in up down test-m1 test-m2; do
   cat >"$work/range/$stub.sh" <<EOF
 #!/usr/bin/env bash
 echo "$stub \$*" >>"\$STUB_CALLS"
@@ -72,7 +74,7 @@ expect() {
   fi
 }
 
-range_calls="up ;test-m1 $tmp/range-dir/run;down ;"
+range_calls="up ;test-m1 $tmp/range-dir/run;test-m2 $tmp/range-dir/run $tmp/range-dir/m2-record;down ;"
 
 change README.md docs/guide.md
 expect "a Markdown-only change is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
@@ -105,9 +107,17 @@ rename src/keep.rs src/keep.md
 expect "a rename of a heavy file to *.md is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
 
 change src/lib.rs
-expect "a failing test-m1.sh still calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m1" "$range_calls" STUB_FAIL=test-m1
+expect "a failing test-m1.sh calls down.sh and not test-m2.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m1" \
+  "up ;test-m1 $tmp/range-dir/run;down ;" STUB_FAIL=test-m1
+expect "a failing test-m2.sh still calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m2" "$range_calls" STUB_FAIL=test-m2
 expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
+mkdir -p "$tmp/range-dir/m2-record" && echo "old" >"$tmp/range-dir/m2-record/old.jsonl"
+expect "an earlier <dir>/m2-record/ is removed" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+if [ -e "$tmp/range-dir/m2-record" ]; then
+  echo "FAIL: an earlier <dir>/m2-record/ was kept"
+  failures=$((failures + 1))
+fi
 mkdir -p "$tmp/range-dir/run/keep" && echo "log" >"$tmp/range-dir/run/keep/x.console"
 expect "an existing <dir>/run/ fails setup and calls no stub" "$base_sha" 1 "check-integration.sh: FAIL setup" ""
 if [ ! -f "$tmp/range-dir/run/keep/x.console" ]; then
