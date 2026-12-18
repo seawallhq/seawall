@@ -26,7 +26,7 @@ The pilot of TEST-2326 ([docs/dagger-pilot.md](../../dagger-pilot.md)) recommend
     *   Triggers: add `push` with `branches: [main]`, so that `main` holds a cache that every pull request can restore. The `merge_group` and `pull_request` triggers stay. `scripts/merge.sh` filters the check runs of the merge commit by event `merge_group`, so a `push` run on the same commit does not change what it accepts. The `concurrency` group of a push is `ci-refs/heads/main`.
     *   A step "Install sccache", after "Install jq": `mozilla-actions/sccache-action` pinned by the commit sha of its newest release, with a `# v<version>` comment, and `version: v0.21.0`. The action puts sccache on `PATH` and exports `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`, which the GHA backend needs and which a `run:` step does not get by itself.
     *   The step "Run scripts/check.sh" gets `env:` `SCCACHE_GHA_ENABLED: "true"`, `RUSTC_WRAPPER: sccache` and `CARGO_INCREMENTAL: "0"`, and `SCCACHE_IGNORE_SERVER_IO_ERROR: "1"` when the sccache docs give it the meaning "compile locally when the store fails". Only that step gets them, so the install steps never call sccache.
-    *   A step "sccache statistics" with `if: always()`, after the check step: `sccache --show-stats`. Its output is the hit rate that `ci-times.md` records. Exec first reads the action's source at the pinned sha: when the action already prints the statistics in its post step, this step is left out and `ci-times.md` takes them from that post step.
+    *   The step "Run scripts/check.sh" ends with `sccache --show-stats`, also when `scripts/check.sh` fails, and then exits with the status of `scripts/check.sh`. The statistics come from the server that the check started, and their hit rate is what `ci-times.md` records. No separate statistics step: in a later step, `sccache --show-stats` starts a new server when the old one has stopped, and prints zeros. When the action also prints statistics in its post step, that is a second source only.
     *   The top comment says that the job caches Rust compile output in the GitHub Actions cache through sccache, why `main` runs the job on push, and that a cache miss or a cache failure changes the time only, never the result. The comment above `timeout-minutes` stays true for a cold cache.
 - [ ] [docs/dagger-pilot.md](../../dagger-pilot.md) (modify, rule 18):
     *   The opening: the owner accepted the recommendation, and TEST-2333 removed the Dagger files. They stay in the history at commit f849ffc.
@@ -41,7 +41,7 @@ The pilot of TEST-2326 ([docs/dagger-pilot.md](../../dagger-pilot.md)) recommend
 - [ ] Writing audit at exec for `docs/dagger-pilot.md`, the changed `ci.yml` paragraph of `AGENTS.md` and the changed `ci.yml` line of `docs/designs/seawall.md`: better-writing, no-ai-slop and humanizer in that order, recorded per document under "## Writing audit".
 - [ ] Targeted checks while iterating: a YAML parse of `ci.yml`, `actionlint` when it is installed, `scripts/check_docs.py`, and `git grep -i dagger` outside `docs/` printing nothing.
 - [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
-- [ ] Empirical test after the push: the first `ci` run of this pull request (cold cache, writes the cache) and one `gh run rerun` of it (warm cache). Both pass, and the rerun's statistics show cache hits. Record both run ids, times and statistics in `docs/tasks/test-2333/ci-times.md` only, never in the pilot page or another file outside the records folder.
+- [ ] Empirical test after the push: the first `ci` run of this pull request (cold cache, writes the cache) and one `gh run rerun` of it (warm cache). Both pass, and the rerun's statistics show cache hits. Record both run ids, times and statistics in `docs/tasks/test-2333/ci-times.md` only, never in the pilot page or another file outside the records folder. Owner and order: the coordinator, after the runner returns `ready` and before `scripts/merge.sh`, waits for the first `ci` run with `gh run watch <id> --exit-status`, reruns it and waits again, then commits `ci-times.md` alone (records folder, no review round), runs `scripts/check.sh` on the clean tree, pushes and updates the `check.sh: PASS` line of the pull request body (rule 7). The records commit is pushed only after the rerun has finished: `concurrency` cancels a run in progress.
 
 ## Test plan
 
@@ -56,7 +56,7 @@ The pilot of TEST-2326 ([docs/dagger-pilot.md](../../dagger-pilot.md)) recommend
 *   [⚠️ UNVERIFIED] The GHA backend reads `SCCACHE_GHA_ENABLED`, `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`, and `mozilla-actions/sccache-action` exports the two `ACTIONS_*` variables for later steps. Verification at exec: `docs/GHA.md` of sccache `v0.21.0` and the action's source at the pinned sha.
 *   [⚠️ UNVERIFIED] `SCCACHE_IGNORE_SERVER_IO_ERROR=1` makes sccache compile locally when the store fails, instead of failing the build. Verification at exec: the sccache `v0.21.0` docs. When the docs do not say so, the variable is left out and the risk is recorded here.
 *   [⚠️ UNVERIFIED] sccache replays the compiler's warnings on a cache hit, so `cargo clippy -- -D warnings` still fails on a warm cache. Verification at exec: the local test in the test plan.
-*   [⚠️ UNVERIFIED] Whether `mozilla-actions/sccache-action` checks the checksum of the sccache binary it downloads. Verification at exec: its source. When it does not, the checklist records the gap. The other tools of `ci.yml` are checked by SHA-256.
+*   [⚠️ UNVERIFIED] Whether `mozilla-actions/sccache-action` checks the checksum of the sccache binary it downloads. Verification at exec: its source. When it does not, the checklist records the gap, and the `ci.yml` top comment says that sccache is the one tool not checked by SHA-256 (the alternative install is in `followups.md`). The other tools of `ci.yml` are checked by SHA-256.
 *   [⏳ ACK] A pull request from a fork writes only to its own ref's cache scope, so it cannot change the cache that `main` and other pull requests read. Verification at exec: GitHub's cache documentation ("Restrictions for accessing a cache").
 *   [⏳ ACK] A `push` run on `main` writes the cache that the next pull request restores. The first pull request after this task merges shows it. The coordinator records its `ci` time in the Macro report.
 
@@ -83,7 +83,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (1 P1, 2 P2, 1 P3, all fixed in this checklist).
-*   Head: the commit "docs: triage of spec review round 1 of TEST-2333".
-*   Next: spec review round 2.
-*   Read: docs/tasks/test-2333/egm_lite_checklist.md, docs/tasks/test-2333/spec-review.md.
+*   Step done: triage of spec review round 2 (LGTM; 2 P2 fixed in this checklist, 1 P2 partly fixed, 1 P2 and 1 P3 in followups.md).
+*   Head: the commit "docs: triage of spec review round 2 of TEST-2333".
+*   Next: exec of the change targets.
+*   Read: docs/tasks/test-2333/egm_lite_checklist.md, docs/tasks/test-2333/followups.md.

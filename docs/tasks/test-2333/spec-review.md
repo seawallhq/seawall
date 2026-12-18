@@ -18,3 +18,24 @@
 *   [4] [P3] PROPOSE FIX (trivial). A new change target adds the case `check github-actions success 77|push .github/workflows/ci.yml MC|refuse` to `scripts/tests/test_merge_queue.sh`, next to the `merge_group` cases. `scripts/merge.sh` does not change.
 
 Final verdict: findings 1 P1, 2 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Change target "Empirical test after the push": the checklist does not name the step or the agent that runs it. The runner's `publish` step (`.claude/workflows/task-runner.js`) pushes and opens the pull request with fixed instructions, and no runner step waits for a `ci` run, reruns it and commits a records file. Without an owner, `docs/tasks/test-2333/ci-times.md` can reach the merge with an empty "after" table, and the Macro task's "record the CI times before and after" is then not met. Fix: name the owner and the order. For example, the coordinator, after the runner returns `ready` and before `scripts/merge.sh`, waits for the first `ci` run with `gh run watch <id> --exit-status`, then reruns it and waits again, then commits `ci-times.md` alone (records folder, no review round), runs `scripts/check.sh` on the clean tree, pushes and updates the `check.sh: PASS` line of the pull request body (rule 7). Push the records commit only after the rerun has finished: `concurrency` uses `ci-<pr number>` with `cancel-in-progress: true`, so a push during the rerun cancels it.
+
+[P2] Change target `.github/workflows/ci.yml`, step "sccache statistics": the step has no sccache variables and runs after the check step, so `sccache --show-stats` reads the server that the check step started only while that server is still alive. When the server has stopped, the command starts a new local server and prints zeros, and `ci-times.md` would record a false hit rate. Fix: run `sccache --show-stats` at the end of the "Run scripts/check.sh" step (also on failure, before its `exit`), or note in `ci-times.md` that a stats output with zero compile requests is not a measurement.
+
+[P2] Blind-spot risk "checksum of the sccache binary": when the action does not check the checksum, recording the gap leaves sccache as the one tool in `ci.yml` that is not checked by SHA-256, against the top comment and the AGENTS.md `ci.yml` paragraph. Fix: in that case, consider installing sccache like the other tools (`curl` plus `sha256sum -c` with an `SCCACHE_SHA256` env value next to the other pins) and keep the action only for exporting the `ACTIONS_*` variables, or say why the gap is accepted in the `ci.yml` comment as well as in the checklist.
+
+[P3] Change target `scripts/tests/test_merge_queue.sh`: the new case puts a `push` run where the `merge_group` run would be, so it shows that a lone `push` run is refused. The real case after this task is a merge commit with both runs. When the stub can return two check runs, a case with a `push` run listed first and a `merge_group` run second (accept) would cover the loop in `queue_check_run` of `scripts/merge.sh`.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX (trivial). The change target "Empirical test after the push" now names the owner and the order: the coordinator, after the runner returns `ready` and before `scripts/merge.sh`, waits for the first `ci` run with `gh run watch <id> --exit-status`, reruns it and waits again, then commits `ci-times.md` alone (records folder, no review round), runs `scripts/check.sh` on the clean tree, pushes and updates the `check.sh: PASS` line of the pull request body (rule 7). The records commit is pushed only after the rerun has finished, because `concurrency` cancels a run in progress.
+*   [2] [P2] PROPOSE FIX (trivial). The `ci.yml` target now runs `sccache --show-stats` at the end of the "Run scripts/check.sh" step, also when `scripts/check.sh` fails, before the step exits with its status. The separate step "sccache statistics" goes. The action's post-step statistics, when it prints them, are a second source only.
+*   [3] [P2] PROPOSE FIX for the trivial part, the rest to `followups.md`. When the action does not check the checksum of the sccache binary, the `ci.yml` top comment says so too, next to the record in this checklist, so the comment about SHA-256 checks stays true. Installing sccache by `curl` and `sha256sum -c` and keeping the action only for the `ACTIONS_*` variables changes the install design, so it goes to `followups.md`.
+*   [4] [P3] Not fixed here: it depends on whether the `gh` stub of `scripts/tests/test_merge_queue.sh` can return two check runs for one commit. Recorded in `followups.md`.
+
+Final verdict: LGTM
