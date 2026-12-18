@@ -116,10 +116,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff) of c1f7fcf58fe4d7a1b376222475ffea0f743c8c24, LGTM, 2 P3 (1 fixed in the checklist, 1 in followups.md).
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md (both findings fixed in c1f7fcf).
 *   Head: the commit that adds this handoff.
-*   Next step: code-review tail step.
-*   Files to read: diff-review.md "## Round 2 (fix-diff)", code-review.md, followups.md.
+*   Next step: the runner's step after the code-review tail.
+*   Files to read: code-review.md, followups.md.
 
 ---
 

@@ -36,3 +36,5 @@ Confirmed. `git diff` is a porcelain command, and since git 2.9 it detects renam
 Confirmed. `range/up.sh` dies at its first checks when `$dir/run` exists ("exists from an earlier run, live or not: run range/down.sh first"), before it creates anything. `check-integration.sh` then sets `failed=up` and exits. The EXIT trap `finish` runs `range/down.sh` without conditions, and down.sh stops every machine listed in the pid files of `$dir/run` and deletes that folder. Line 107 has already removed `$dir/logs` before `up.sh` ran. A live range in the same `SEAWALL_RANGE_DIR` (a manual `up.sh`, or another task's test on the range host) is therefore stopped, and its run files and logs are lost. On a fresh CI runner `run/` never exists, so the risk is on the range host. Fix: before the trap and the `rm -rf`, fail with `FAIL setup` when `$dir/run` exists, and skip `down.sh` in `finish` when `failed=up`, because up.sh already runs down.sh on its own failures after it created `run/`.
 
 Findings marked to fix: 2. Contested: 0.
+
+Blocking issues: none
