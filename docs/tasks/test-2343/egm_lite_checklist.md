@@ -78,10 +78,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ends with `Blocking issues: none`, so no line was added.
-*   Head: the code-review tail commit on task/test-2343, after 6d5119a (code review of pull request 30).
+*   Step done: triage of diff review round 3 (rebase), Final verdict: LGTM, no findings.
+*   Reviewed head: be7f451 (rebased on main). This step changed only the records folder.
 *   Next step: verify, then push and mark pull request 30 ready.
-*   Files to read: docs/tasks/test-2343/code-review.md, docs/tasks/test-2343/egm_lite_checklist.md.
+*   Files to read: docs/tasks/test-2343/diff-review.md, docs/tasks/test-2343/code-review.md, docs/tasks/test-2343/egm_lite_checklist.md.
 
 ---
 
