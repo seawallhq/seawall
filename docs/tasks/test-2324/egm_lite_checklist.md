@@ -90,10 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (triage items 1 and 4).
-*   Head: the commit "fix: code-review fixes of TEST-2324" on task/test-2324. Last reviewed head: 70a502cf51d2c0a432449cb66d945f47f681c839.
-*   Next: fix-diff review round 2 of `git diff 70a502cf51d2c0a432449cb66d945f47f681c839`.
-*   Read: docs/tasks/test-2324/egm_lite_checklist.md ("## Code-review fixes"), docs/tasks/test-2324/code-review.md.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM with no findings.
+*   Last reviewed head: 34f3d6d92532e89c01f3bb326d3e091659be1632.
+*   Next: the code-review tail step (Blocking issues: none), then verify.
+*   Read: docs/tasks/test-2324/diff-review.md ("## Round 2 (fix-diff)"), docs/tasks/test-2324/code-review.md.
 
 ---
 

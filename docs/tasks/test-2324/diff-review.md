@@ -18,3 +18,23 @@ Reviewed head 70a502cf51d2c0a432449cb66d945f47f681c839 against the checklist, th
 2.  [P3] `read -r id` fails on an identifier file with no final line feed. PROPOSE FIX, deferred: written to followups.md. `seawall init` always writes the line feed, so only a hand-written file is affected.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 34f3d6d92532e89c01f3bb326d3e091659be1632
+
+[✅ LGTM]
+
+Fix-diff round of `git diff 70a502cf51d2c0a432449cb66d945f47f681c839` at head 34f3d6d92532e89c01f3bb326d3e091659be1632. Only the fixes were reviewed: the AGENTS.md line, the two changes to scripts/tests/test_packaging.sh, and the records.
+
+Code-review triage item 1 (tomllib needs Python 3.11): scripts/tests/test_packaging.sh lines 17-19 now run `python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'` before the tomllib heredoc. `sys.exit(True)` exits 1 and `sys.exit(False)` exits 0, so the guard is correct. A missing python3 also falls into the `fail` branch with the shell's error text in the message. I ran the test with `PATH=/usr/bin:/bin` (macOS python3 3.9.6): it prints `test_packaging: FAIL python3 is Python 3.9.6, and this test needs Python 3.11 or later for tomllib` and exits 1. With Python 3.15.3 it prints `test_packaging: PASS`. CI pins Python 3.15.3 in .github/workflows/ci.yml, which meets the new minimum. AGENTS.md "Before you begin" now names Python 3.11 or later, consistent with the test. docs/evidence-schema.md still says the verifier needs Python 3.9 or newer; that statement is about scripts/verify_chain.py alone and stays true.
+
+Code-review triage item 4 (`--read-key` pattern): the pattern now ends in `'`, and packaging/seawall-gatewayd.service line 20 ends its ExecStart= with `--read-key /var/lib/seawall/keys/gw/read'`, so the test passes and a longer key path such as `gw/read.old` no longer matches.
+
+Records: code-review.md, followups.md and the checklist's "## Code-review fixes" section match the change. Items 2 and 3 are deferred to followups.md as nits. shellcheck on the test is clean, and scripts/check_docs.py reports 0 problems.
+
+### Triage
+
+None: the round raised no findings.
+
+Final verdict: LGTM
