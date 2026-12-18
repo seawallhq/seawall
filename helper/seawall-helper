@@ -36,8 +36,6 @@ sshd_dropin_dir=/etc/ssh/sshd_config.d
 sshd_dropin=$sshd_dropin_dir/00-seawall.conf
 nl='
 '
-# The exit status of a fact that already printed its reason on stderr.
-reason_given=113
 fact=''
 
 refuse() {
@@ -45,10 +43,14 @@ refuse() {
 	exit 64
 }
 
-# cannot <reason>: the fact cannot be read. Runs inside run_fact, where fd 3 is stderr.
+# cannot <reason>: the fact cannot be read. Runs inside the fact subshell of run_fact and
+# read_fact, where fd 3 is the subshell's captured stdout. The reason is a line with the
+# prefix "seawall-helper:", which no fact value has, and not an exit status, because a
+# command that ends the subshell through errexit can return any status. fd 3 is inherited,
+# so the line reaches the capture also from a nested command substitution.
 cannot() {
 	printf 'seawall-helper: cannot read %s: %s\n' "$fact" "$1" >&3
-	exit "$reason_given"
+	exit 1
 }
 
 # An account name: ^[a-z_][a-z0-9_-]{0,31}$
@@ -568,7 +570,32 @@ function quoted(s,   o, q) {
 	}
 	return o s
 }
-function addrule(r,   s, t, n, i, k, d, j, ne, acc, tgt, nm, sa, vm, idx) {
+# 1 when the verdict map at t[j] ("vmap") of a ct state match can accept a packet of a new
+# connection: a literal map whose keys that map to accept are only established and related,
+# with no other verdict than accept, drop, continue or return, gives 0. Any other form, such
+# as a named map, a jump or goto value or a key form it cannot read, gives 1.
+function ctvmap(t, n, j,   k, v) {
+	if (j + 1 > n || t[j + 1] != "{") return 1
+	j += 2
+	while (j + 2 <= n) {
+		k = t[j]; v = t[j + 2]
+		if (t[j + 1] != ":" || k !~ /^[a-z]+$/) return 1
+		if (v == "accept") { if (k != "established" && k != "related") return 1 }
+		else if (v !~ /^(drop|continue|return)$/) return 1
+		j += 3
+		if (j > n) return 1
+		if (t[j] == "}") return 0
+		if (t[j] != ",") return 1
+		j++
+	}
+	return 1
+}
+# The fields of the ip and ip6 headers. A match on one of them limits a rule to IPv4 (ip)
+# or IPv6 (ip6).
+function hfield(f) {
+	return f ~ /^(saddr|daddr|protocol|version|hdrlength|dscp|ecn|length|id|frag-off|ttl|checksum|nexthdr|flowlabel|hoplimit)$/
+}
+function addrule(r,   s, t, n, i, k, d, j, ne, acc, tgt, nm, sa, vm, idx, f4, f6) {
 	s = r
 	gsub(/comment "[^"]*"/, "", s)
 	s = quoted(s)
@@ -578,13 +605,20 @@ function addrule(r,   s, t, n, i, k, d, j, ne, acc, tgt, nm, sa, vm, idx) {
 	sub(/^[ \t]+/, "", s)
 	sub(/[ \t]+$/, "", s)
 	n = split(s, t, /[ \t]+/)
-	d = 0; acc = 0; tgt = ""; nm = 0; sa = 0; vm = 0
+	d = 0; acc = 0; tgt = ""; nm = 0; sa = 0; vm = 0; f4 = 0; f6 = 0
 	for (i = 1; i <= n; i++) {
 		k = t[i]
 		if (k == "{") { d++; continue }
 		if (k == "}") { d--; continue }
-		if (k == "vmap") { vm = 1; continue }
+		if (k == "vmap") {
+			# A ct state verdict map that accepts only established and related packets
+			# matches no new connection, as "ct state established,related accept" does not.
+			if (!(d == 0 && i > 2 && t[i - 2] == "ct" && t[i - 1] == "state" && !ctvmap(t, n, i))) vm = 1
+			continue
+		}
 		if (d > 0) continue
+		if (k == "ip" && hfield(t[i + 1])) f4 = 1
+		else if (k == "ip6" && hfield(t[i + 1])) f6 = 1
 		if (k == "accept") acc = 1
 		else if ((k == "jump" || k == "goto") && i < n) tgt = unq(t[i + 1])
 		else if (k == "tcp" && t[i + 1] == "dport") {
@@ -609,23 +643,27 @@ function addrule(r,   s, t, n, i, k, d, j, ne, acc, tgt, nm, sa, vm, idx) {
 	idx = ++nr[cur]
 	rn[cur, idx] = nm
 	rs[cur, idx] = sa
+	# The family of the rule: 4 or 6 when an ip or ip6 header match limits it, 0 when none
+	# does, and 3 when it has both, which no packet matches.
+	rf[cur, idx] = f4 ? (f6 ? 3 : 4) : (f6 ? 6 : 0)
 	rk[cur, idx] = 0
 	if (vm || acc) rk[cur, idx] = 1
 	else if (tgt != "") { rk[cur, idx] = 2; rt[cur, idx] = tgt }
 }
-# Walks chain c with the matches of the jump path: nm (does not match the port) and sa
-# (carries a source-address match). Sets fany (a counted rule matches) and fopen (one with
-# no source-address match does).
-function walk(c, nm, sa, d,   i, m, s, key) {
+# Walks chain c for family F with the matches of the jump path: nm (does not match the
+# port) and sa (carries a source-address match). A rule limited to the other family, or to
+# both, does not match, and nor does a jump path through it. Sets fany (a counted rule
+# matches) and fopen (one with no source-address match does).
+function walk(c, F, nm, sa, d,   i, m, s, key) {
 	if (d > 16) { fany = 1; fopen = 1; return }
 	for (i = 1; i <= nr[c]; i++) {
-		m = nm || rn[c, i]
+		m = nm || rn[c, i] || (rf[c, i] != 0 && rf[c, i] != F + 0)
 		s = sa || rs[c, i]
 		if (m) continue
 		if (rk[c, i] == 1) { fany = 1; if (!s) fopen = 1 }
 		else if (rk[c, i] == 2) {
 			key = cfam[c] SUBSEP ctab[c] SUBSEP rt[c, i]
-			if (key in chain) walk(key, m, s, d + 1)
+			if (key in chain) walk(key, F, m, s, d + 1)
 			else { fany = 1; fopen = 1 }
 		}
 	}
@@ -641,7 +679,7 @@ function fam_state(F,   c, f, st) {
 		if (F == "6" && f != "ip6" && f != "inet") continue
 		fany = 0
 		fopen = 0
-		walk(c, 0, 0, 0)
+		walk(c, F, 0, 0, 0)
 		if (!fany) return "blocked"
 		if (!fopen) st = "restricted"
 	}
@@ -753,11 +791,23 @@ fact_package_version() {
 		*) cannot "dpkg-query failed" ;;
 		esac
 	fi
+	# One line per architecture. These states have the package's files on disk, so they
+	# count as installed: installed, triggers-pending, triggers-awaited, half-configured and
+	# unpacked. not-installed and config-files lines are skipped. Any other state, such as
+	# half-installed, cannot be read.
 	version=$(printf '%s\n' "$dpkg_out" | awk '
-		$1 == "installed" { if (NF != 2 || (v != "" && v != $2)) { bad = 1; exit } v = $2 }
-		END { if (bad) print "error"; else if (v == "") print "not-installed"; else print v }
+		NF == 0 { next }
+		$1 ~ /^(installed|triggers-pending|triggers-awaited|half-configured|unpacked)$/ {
+			if (NF != 2 || (v != "" && v != $2)) { bad = 1; exit }
+			v = $2
+			next
+		}
+		$1 == "not-installed" || $1 == "config-files" { next }
+		{ state = 1; exit }
+		END { if (state) print "state"; else if (bad) print "error"; else if (v == "") print "not-installed"; else print v }
 	')
 	case $version in
+	state) cannot "the package is in a state other than installed, not installed or config files" ;;
 	error | *[!A-Za-z0-9.+~:-]*) cannot "the installed versions differ or have an unexpected form" ;;
 	esac
 	echo "$version"
@@ -822,14 +872,31 @@ EOF
 
 # --- modes -----------------------------------------------------------------------------
 
+# fact_reason <captured output>: sets reason to the first line with the prefix
+# "seawall-helper:", the line that cannot writes, or to '' when there is none.
+fact_reason() {
+	reason=''
+	while IFS= read -r fr_line; do
+		case $fr_line in
+		'seawall-helper:'*)
+			reason=$fr_line
+			return 0
+			;;
+		esac
+	done <<EOF
+$1
+EOF
+}
+
 # run_fact [<argument>]: runs the fact named in $fact in a subshell with errexit on and the
 # commands' own stderr off. Any failure inside gives one reason on stderr and exit 1, never
-# the failing command's own exit status. The value is printed only when the fact succeeded.
+# the failing command's own exit status. The value is printed only when the subshell exited
+# 0 and its output holds no reason line of cannot.
 run_fact() {
 	set +e
 	value=$(
 		set -e
-		exec 3>&2 2>/dev/null
+		exec 3>&1 2>/dev/null
 		# The "(" before each pattern lets bash 3.2, the sh of macOS, parse a case inside $( ).
 		case $fact in
 		(ssh_password_login) fact_ssh_password_login ;;
@@ -842,11 +909,14 @@ run_fact() {
 	)
 	rc=$?
 	set -e
-	if [ "$rc" -eq 0 ] && [ -n "$value" ]; then
+	fact_reason "$value"
+	if [ "$rc" -eq 0 ] && [ -n "$value" ] && [ -z "$reason" ]; then
 		printf '%s\n' "$value"
 		exit 0
 	fi
-	if [ "$rc" -ne "$reason_given" ]; then
+	if [ -n "$reason" ]; then
+		printf '%s\n' "$reason" >&2
+	else
 		printf 'seawall-helper: cannot read %s: a command failed\n' "$fact" >&2
 	fi
 	exit 1
@@ -911,7 +981,7 @@ read_fact() {
 	set +e
 	fact_value=$(
 		set -e
-		exec 3>/dev/null 2>/dev/null
+		exec 3>&1 2>/dev/null
 		case $fact in
 		(ssh_password_login) fact_ssh_password_login ;;
 		(listening) fact_listening "$2" ;;
@@ -919,7 +989,8 @@ read_fact() {
 	)
 	rf_rc=$?
 	set -e
-	[ "$rf_rc" -eq 0 ] || fact_value=''
+	fact_reason "$fact_value"
+	[ "$rf_rc" -eq 0 ] && [ -z "$reason" ] || fact_value=''
 }
 
 # account_letter <name>: sets letter to the status letter of passwd -S (L, P or NP), or to ''.
@@ -1112,9 +1183,11 @@ perform_firewall() {
 	read_fact listening "$step_port"
 	case $fact_value in
 	'') why="listening $step_port cannot be read after the step" ;;
+	# blocked: the list holds no entry of any family that the listener serves, so no served
+	# family has a counted accept under the table's policy drop chain.
+	'non-local firewall=restricted' | 'non-local firewall=blocked') ;;
 	non-local*)
-		[ "$fact_value" = 'non-local firewall=restricted' ] ||
-			why="listening $step_port is $fact_value after the step, not non-local firewall=restricted"
+		why="listening $step_port is $fact_value after the step, not non-local firewall=restricted or blocked"
 		;;
 	esac
 }

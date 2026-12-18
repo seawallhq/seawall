@@ -1,0 +1,39 @@
+# Spec review: TEST-2327
+
+## Round 1
+
+[P1] Change target "nft_awk, address family" and the test plan: the family rule changes the result of `apply firewall_restrict_port`, and the checklist does not say how. `perform_firewall` (helper/seawall-helper, lines 1112-1119) accepts the step only when `listening <port>` reads `non-local firewall=restricted`. Today an `ip6 saddr` accept also counts for IPv4, so an IPv6-only allowed list on a port that listens only on `0.0.0.0` reads `restricted`. With the new rule, IPv4 has no counted accept under the table's `policy drop` chain and reads `blocked`, so the whole fact is `blocked`. The step then fails with "is non-local firewall=blocked, not non-local firewall=restricted" and restores the table. The same holds for an IPv4-only list on an IPv6-only listener. M0-G (docs/tasks/test-2319/egm_lite_checklist.md, test plan and results) treats "an IPv6-only list leaves IPv4 connections to the port dropped" as a success. The test plan here says the M0-G apply cases "give the same results", but none of them uses a listener of one family with a list of the other, so the regression goes untested. Fix: decide the intended outcome. Either the post-step check also accepts `blocked` when the list holds no entry of a family that the listener serves, or the step refuses that case up front with exit 1. Write the decision in the change target, add an apply case for each family to the test plan, and update the firewall step text in `helper/install.md` and the design if the accepted results change.
+
+[P2] Change target for docs/tasks/test-2318/egm_lite_checklist.md: the plan replaces the UNVERIFIED tag on "the `nftables` default install" with a pointer to the evidence. That checklist's "Fact commands" section says the opposite: "whether `nftables` is installed by default on a server install stays open. Step 1 of `helper/install.md` installs it either way." A pointer would claim evidence that does not exist. Fix: leave that tag as it is (it is not in the follow-up's list), or replace it with a note that the question stays open and step 1 installs the package.
+
+[P2] Change target for docs/designs/seawall.md, "What the tool places on a target": the new rows for `/var/lib/seawall-read`, `/var/lib/seawall-write` and their `authorized_keys` files say they are removed by the same uninstall commands, but the design's "Uninstall" bullet (around line 345) says `seawall uninstall` prints the commands that remove "the helper, rule, accounts and saved states" only. Fix: add the home folders and the key files to that bullet too, or say there that the account removal also removes the home folder (for example `userdel -r`), so that the table and the bullet agree (rule 18).
+
+[P2] Change target for helper/sudoers.d/seawall: it says that after the change a mode with no further word gets exit 64 "as every other refused input does". That is not true over SSH: with no mode at all (an empty `SSH_ORIGINAL_COMMAND`), an unknown mode, or a mode of the other account, sudo still refuses with exit 1 and "sudo: a password is required", as the M0-F record shows. Fix: in the sudoers comment, `helper/install.md` step 4 and the design's permission-rule row, name the inputs that still get sudo's refusal (no mode, an unknown mode, the other account's modes), and add "no mode" and an unknown mode over SSH to the sudo case of the test plan, expecting exit 1.
+
+### Triage
+
+*   [1] [P1] PROPOSE FIX. Confirmed: `perform_firewall` (helper/seawall-helper, lines 1112-1119) accepts only `non-local firewall=restricted`, and `listening` prints `blocked` when every family the listener serves is `blocked`. Decision: the post-step check accepts `non-local firewall=restricted` or `non-local firewall=blocked`. Both mean that no address outside the list can open a connection to the port, which is the goal of the step. `blocked` is the right result when the list holds no entry of a family that the listener serves, as M0-G's "an IPv6-only list leaves IPv4 connections to the port dropped" expects. `allowed` and an unreadable fact still restore the table. The checklist gets a change target for `perform_firewall`, apply cases for an IPv6-only list on an IPv4-only listener and an IPv4-only list on an IPv6-only listener, and the `helper/install.md` step row and the design's step-type text say which results the check accepts.
+*   [2] [P2] PROPOSE FIX, trivial. Confirmed: docs/tasks/test-2318/egm_lite_checklist.md line 70 says the `nftables` default install stays open. The change target leaves that tag as it is and no longer lists it.
+*   [3] [P2] PROPOSE FIX, trivial. Confirmed: the "Uninstall" bullet of the design (line 345) names "the helper, rule, accounts and saved states" only. The design change target adds the home folders and their key files to that bullet.
+*   [4] [P2] PROPOSE FIX, trivial. Confirmed: with no mode word, an unknown mode or the other account's modes, no sudoers rule matches, so sudo refuses with exit 1. The sudoers change target, the `helper/install.md` change target and the design change target name those inputs, and the sudo case of the test plan adds "no mode" and an unknown mode over SSH, expecting exit 1.
+
+No finding goes to followups.md: each fix is a checklist edit.
+
+Final verdict: findings 1 P1, 3 P2
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Change target for helper/install.md (rule 18): the plan updates the `package_version` row, the `firewall_restrict_port` row and step 4, but not the paragraph under the fact table (helper/install.md, line 108) that explains the firewall part of `listening`: "It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match." After the family change, an `ip6 saddr ... tcp dport 22 accept` rule in an `inet` drop chain gives `blocked` for a `0.0.0.0:22` listener, although the chain has an accept rule for the port, and after the verdict-map change a `ct state vmap` that accepts only `established` and `related` no longer counts. The paragraph then contradicts the helper, while the design gets the new text. Fix: add that paragraph to the install.md change target, with the same two sentences that the design gets (a `ct state` verdict map that accepts only `established` and `related` does not count, and a rule limited to one address family counts only for that family), and include it in the writing audit.
+
+[P3] Test plan, `cannot` and `run_fact`: the stub `sha256sum` that exits 113 does not exercise the fix. `fact_helper_checksum` runs `sum=$(sha256sum ...) || cannot "sha256sum failed"`, so the current helper already prints a reason for that case and the test passes before and after the change. The defect of follow-up 5 is a command whose own exit status 113 reaches `run_fact` through `set -e` with no `cannot` call, which the current code reads as "reason already given" and so prints no reason. Fix: stub a command whose status ends the fact subshell through errexit, for example an `awk` wrapper that exits 113 for `listening` or `package_version`, and expect exit 1 with the generic "a command failed" reason on stderr.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, trivial. Confirmed: helper/install.md line 108 says `blocked` when an input chain with `policy drop` has no accept rule for the port, with no word on verdict maps or address families. The `helper/install.md` change target adds the two sentences that the design gets to that paragraph, and the writing audit covers it.
+*   [2] [P3] PROPOSE FIX, trivial. Confirmed: `fact_helper_checksum` (helper/seawall-helper, line 769) calls `cannot` when `sha256sum` fails, so that stub passes before and after the change. The test plan now stubs `awk` (called with no `||` at lines 721, 731 and 756) to exit 113, and expects exit 1 with the generic "a command failed" reason.
+
+No finding goes to followups.md: each fix is a checklist edit.
+
+Final verdict: LGTM
