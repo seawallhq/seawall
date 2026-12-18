@@ -4,10 +4,10 @@ This crate is the library of the record: it writes record lines, reads them back
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): the entry point, with `read_all`, `record_files` and `verify_chain`.
+*   [src/lib.rs](src/lib.rs): the entry point, with `read_all`, `record_files`, `verify_chain` and `read_chain`, which checks the chain and reads the lines in one pass.
 *   [src/event.rs](src/event.rs): the kinds, the states and the key order of a line.
 *   [src/writer.rs](src/writer.rs): `Writer::open` and `Writer::append`, which write, flush and start a new file by size.
-*   [tests/chain_tests.rs](tests/chain_tests.rs): an edited line, a removed line, swapped lines, a chain across two files and the fixed sample.
+*   [tests/chain_tests.rs](tests/chain_tests.rs): an edited line, a removed line, swapped lines, a chain across two files, the fixed sample and `read_chain` against `read_all` and `verify_chain`.
 *   [tests/sample/](tests/sample/): the fixed sample, a record of seven lines in two files, and its last fingerprint in `last-fingerprint`.
 
 The gateway is the only writer of the record. The command line reads it.

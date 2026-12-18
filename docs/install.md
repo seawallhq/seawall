@@ -98,6 +98,14 @@ seawall scope check
 
 It prints each target with its state. A target is `clean` when its host key matches the scope file. Its helper must also match the helper that ships with the tool.
 
+Then run the checks:
+
+```sh
+seawall check
+```
+
+It prints one line for each check on each target, with its state, such as `clean` or `finding`.
+
 ## Layout
 
 | Path | Owner and mode | What it holds |

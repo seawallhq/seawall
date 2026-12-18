@@ -1,15 +1,17 @@
 //! `seawall`: the command line of Seawall.
 //!
 //! The M0 commands are `init`, `scope check`, `evidence verify`, `evidence export <dir>` and
-//! `evidence anchor <file>`. Every command accepts `--json` and ends by printing the latest
+//! `evidence anchor <file>`. The M1 commands are `check`, which asks the gateway to run the check
+//! files, and `status`, which reads the latest state of each check from the record. Every command accepts `--json` and ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
 //! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
 //! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
 //! `fingerprint`.
 //!
-//! Exit codes: 0 when the command did what it asked and, for `scope check`, every target is
-//! `clean`. 1 for any other result. 2 for a usage error.
+//! Exit codes: 0 when the command did what it asked and, for `scope check`, `check` and
+//! `status`, every result is `clean`. 1 for any other result. 2 for a usage error.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -34,13 +36,34 @@ const DEFAULT_KEYS: &str = "/var/lib/seawall/keys";
 const DEFAULT_GATEWAY_USER: &str = "seawall-gw";
 const DEFAULT_EXECUTOR_USER: &str = "seawall-exec";
 
-/// The longest response line that `scope check` reads, line feed included.
-const MAX_RESPONSE: u64 = 1024 * 1024;
-/// The write timeout of `scope check`.
+/// The write timeout of a request to the gateway.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
-/// The read timeout of `scope check`: 20 targets, the design size, at the gateway's bound of 30
-/// seconds each, plus a minute.
-const READ_TIMEOUT: Duration = Duration::from_secs(660);
+
+/// What a command waits for and takes from the gateway.
+struct Limits {
+    /// The read timeout of the response.
+    read_timeout: Duration,
+    /// The longest response line, line feed included.
+    max_response: u64,
+    /// Where to look after a timeout, for the text of `gateway_unreachable`.
+    timeout_hint: &'static str,
+}
+
+/// `scope check`: 20 targets, the design size, at the gateway's bound of 30 seconds each, plus a
+/// minute, and 1 MiB.
+const SCOPE_CHECK_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(660),
+    max_response: 1024 * 1024,
+    timeout_hint: "seawall evidence verify shows the record",
+};
+
+/// `check`: 20 targets at the gateway's bound of 360 seconds each, plus a minute. The size is 20
+/// targets × 12 reads × 64 KiB of `detail`, 15 MiB, plus room for the JSON.
+const CHECK_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(7260),
+    max_response: 16 * 1024 * 1024,
+    timeout_hint: "seawall status shows the states that the gateway has written so far",
+};
 /// The wait before the one retry of a record read that failed.
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
@@ -84,6 +107,21 @@ enum Command {
     Evidence {
         #[command(subcommand)]
         command: EvidenceCommand,
+    },
+    /// Ask the gateway to run the check files against each target, or the one named.
+    Check {
+        /// The name of one target. Without it, every target of the scope file.
+        #[arg(long)]
+        target: Option<String>,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Print the latest state of each check and target from the record.
+    Status {
+        /// The record folder.
+        #[arg(long, default_value = DEFAULT_RECORD)]
+        record: PathBuf,
     },
 }
 
@@ -228,6 +266,8 @@ fn main() -> ExitCode {
             EvidenceCommand::Export { dir, record } => evidence_export(&record, &dir),
             EvidenceCommand::Anchor { file, record } => evidence_anchor(&record, &file),
         },
+        Command::Check { target, socket } => check(&socket, target.as_deref()),
+        Command::Status { record } => status(&record),
     };
     outcome.print(cli.json);
     ExitCode::from(outcome.code)
@@ -400,11 +440,34 @@ fn scope_check(socket: &Path, target: Option<&str>) -> Outcome {
     if let Some(name) = target {
         request.insert("target".into(), Value::from(name));
     }
-    match exchange(socket, &Value::Object(request).to_string()) {
-        Ok(Response::Line(line)) => scope_outcome(&line),
+    ask(socket, request, &SCOPE_CHECK_LIMITS, scope_outcome)
+}
+
+// ---- check ----
+
+fn check(socket: &Path, target: Option<&str>) -> Outcome {
+    let mut request = Map::new();
+    request.insert("op".into(), Value::from("check"));
+    if let Some(name) = target {
+        request.insert("target".into(), Value::from(name));
+    }
+    ask(socket, request, &CHECK_LIMITS, check_outcome)
+}
+
+// ---- scope check and check ----
+
+/// Sends the request and turns the response line into an outcome with `outcome`.
+fn ask(
+    socket: &Path,
+    request: Map<String, Value>,
+    limits: &Limits,
+    outcome: fn(&[u8]) -> Outcome,
+) -> Outcome {
+    match exchange(socket, &Value::Object(request).to_string(), limits) {
+        Ok(Response::Line(line)) => outcome(&line),
         Ok(Response::TooLong) => Outcome::failure(
             "bad_response",
-            format!("the response is longer than {MAX_RESPONSE} bytes"),
+            format!("the response is longer than {} bytes", limits.max_response),
             None,
         ),
         Err(e) => Outcome::failure("gateway_unreachable", e, None),
@@ -414,19 +477,19 @@ fn scope_check(socket: &Path, target: Option<&str>) -> Outcome {
 enum Response {
     /// The response line without its line feed.
     Line(Vec<u8>),
-    /// A response over `MAX_RESPONSE`.
+    /// A response over the size limit.
     TooLong,
 }
 
 /// Sends one request line and reads one response line. An error is the text for
 /// `gateway_unreachable`.
-fn exchange(socket: &Path, request: &str) -> Result<Response, String> {
+fn exchange(socket: &Path, request: &str, limits: &Limits) -> Result<Response, String> {
     let stream = UnixStream::connect(socket)
         .map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
     let io_err = |e: io::Error| match e.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => format!(
-            "no answer in time: {e}. The gateway can still be checking: \
-             seawall evidence verify shows the record"
+            "no answer in time: {e}. The gateway can still be checking: {}",
+            limits.timeout_hint
         ),
         _ => format!("the connection failed: {e}"),
     };
@@ -434,17 +497,17 @@ fn exchange(socket: &Path, request: &str) -> Result<Response, String> {
         .set_write_timeout(Some(WRITE_TIMEOUT))
         .map_err(io_err)?;
     stream
-        .set_read_timeout(Some(READ_TIMEOUT))
+        .set_read_timeout(Some(limits.read_timeout))
         .map_err(io_err)?;
     (&stream)
         .write_all(format!("{request}\n").as_bytes())
         .map_err(io_err)?;
-    let mut reader = BufReader::new((&stream).take(MAX_RESPONSE));
+    let mut reader = BufReader::new((&stream).take(limits.max_response));
     let mut line = Vec::new();
     reader.read_until(b'\n', &mut line).map_err(io_err)?;
     if line.pop() == Some(b'\n') {
         Ok(Response::Line(line))
-    } else if line.len() as u64 + 1 >= MAX_RESPONSE {
+    } else if line.len() as u64 + 1 >= limits.max_response {
         Ok(Response::TooLong)
     } else {
         Err("the gateway closed the connection before it answered".into())
@@ -453,50 +516,65 @@ fn exchange(socket: &Path, request: &str) -> Result<Response, String> {
 
 /// The outcome of a `scope_check` response line.
 fn scope_outcome(line: &[u8]) -> Outcome {
-    let response = match parse_scope_response(line) {
+    let response = match parse_response(line, "targets", check_scope_item) {
         Ok(response) => response,
         Err(detail) => return Outcome::failure("bad_response", detail, None),
     };
-    let fingerprint = response
-        .get("fingerprint")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    if response.get("ok") == Some(&Value::Bool(false)) {
-        let error = response
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        return Outcome {
-            json: response,
-            lines: Vec::new(),
-            error_text: Some(format!("scope check refused: {error}")),
-            fingerprint,
-            code: 1,
-        };
+    if let Some(outcome) = refusal(&response, "scope check") {
+        return outcome;
     }
     let mut lines = Vec::new();
     let mut all_clean = true;
-    for item in response
-        .get("targets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let name = item
-            .get("target")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let state = item
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+    for item in entries(&response, "targets") {
+        let name = str_of(item.get("target"));
+        let state = str_of(item.get("state"));
         all_clean &= state == "clean";
-        match item.get("reason").and_then(Value::as_str) {
-            Some(reason) => lines.push(format!("{name} {state} {reason}")),
-            None => lines.push(format!("{name} {state}")),
-        }
+        lines.push(with_reason(format!("{name} {state}"), item));
     }
+    gateway_outcome(response, lines, all_clean)
+}
+
+/// The outcome of a `check` response line.
+fn check_outcome(line: &[u8]) -> Outcome {
+    let response = match parse_response(line, "lines", check_check_item) {
+        Ok(response) => response,
+        Err(detail) => return Outcome::failure("bad_response", detail, None),
+    };
+    if let Some(outcome) = refusal(&response, "check") {
+        return outcome;
+    }
+    let mut lines = Vec::new();
+    let mut all_clean = true;
+    for item in entries(&response, "lines") {
+        let name = str_of(item.get("target"));
+        // A gate entry has no check id. `-` keeps four columns and is never a check id.
+        let check = item.get("check").and_then(Value::as_str).unwrap_or("-");
+        let state = str_of(item.get("state"));
+        all_clean &= state == "clean";
+        lines.push(with_reason(format!("{name} {check} {state}"), item));
+    }
+    gateway_outcome(response, lines, all_clean)
+}
+
+/// The outcome of a refusal of the gateway, or `None` when `ok` is true.
+fn refusal(response: &Map<String, Value>, command: &str) -> Option<Outcome> {
+    if response.get("ok") != Some(&Value::Bool(false)) {
+        return None;
+    }
+    let error = str_of(response.get("error"));
+    Some(Outcome {
+        json: response.clone(),
+        lines: Vec::new(),
+        error_text: Some(format!("{command} refused: {error}")),
+        fingerprint: response_fingerprint(response),
+        code: 1,
+    })
+}
+
+/// The outcome of an accepted response: the response is the JSON, and the exit code is 0 only
+/// when every entry is `clean`.
+fn gateway_outcome(response: Map<String, Value>, lines: Vec<String>, all_clean: bool) -> Outcome {
+    let fingerprint = response_fingerprint(&response);
     Outcome {
         json: response,
         lines,
@@ -506,9 +584,44 @@ fn scope_outcome(line: &[u8]) -> Outcome {
     }
 }
 
-/// Parses a `scope_check` response and checks its form. An error is the text for
+fn response_fingerprint(response: &Map<String, Value>) -> Option<String> {
+    response
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
+/// The entries of the array `list` of a response.
+fn entries<'a>(response: &'a Map<String, Value>, list: &str) -> impl Iterator<Item = &'a Value> {
+    response
+        .get(list)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// The value as a string, or "" when it is missing or not a string.
+fn str_of(value: Option<&Value>) -> &str {
+    value.and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The text line, with ` <reason>` added when the entry has a string reason.
+fn with_reason(text: String, item: &Value) -> String {
+    match item.get("reason").and_then(Value::as_str) {
+        Some(reason) => format!("{text} {reason}"),
+        None => text,
+    }
+}
+
+/// Parses a gateway response and checks its form: a bool `ok`, a `fingerprint` of 64 lower-case
+/// hex when there is one, a string `error` in a refusal, and in an accepted response a
+/// `fingerprint` and an array `list` whose entries pass `check_item`. An error is the text for
 /// `bad_response`.
-fn parse_scope_response(line: &[u8]) -> Result<Map<String, Value>, String> {
+fn parse_response(
+    line: &[u8],
+    list: &str,
+    check_item: fn(&Value) -> Result<(), String>,
+) -> Result<Map<String, Value>, String> {
     let value: Value =
         serde_json::from_slice(line).map_err(|e| format!("the response is not JSON: {e}"))?;
     let Value::Object(map) = value else {
@@ -531,32 +644,62 @@ fn parse_scope_response(line: &[u8]) -> Result<Map<String, Value>, String> {
     if !map.contains_key("fingerprint") {
         return Err("the response has no fingerprint".into());
     }
-    let Some(targets) = map.get("targets").and_then(Value::as_array) else {
-        return Err("the response has no targets array".into());
+    let Some(items) = map.get(list).and_then(Value::as_array) else {
+        return Err(format!("the response has no {list} array"));
     };
-    for item in targets {
-        let Value::Object(item) = item else {
-            return Err("a target is not a JSON object".into());
-        };
-        if !item.get("target").is_some_and(Value::is_string)
-            || !item.get("state").is_some_and(Value::is_string)
-        {
-            return Err("a target has no string target or state".into());
-        }
-        if item
-            .get("reason")
-            .is_some_and(|r| !r.is_string() && !r.is_null())
-        {
-            return Err("a target's reason is not a string or null".into());
-        }
-        if item
-            .get("fingerprint")
-            .is_some_and(|fp| !is_fingerprint(fp))
-        {
-            return Err("a target's fingerprint is not 64 lower-case hex".into());
-        }
+    for item in items {
+        check_item(item)?;
     }
     Ok(map)
+}
+
+/// True when the field `key` is missing, a string or null.
+fn string_or_null(item: &Map<String, Value>, key: &str) -> bool {
+    item.get(key).is_none_or(|v| v.is_string() || v.is_null())
+}
+
+/// An entry of `targets` in a `scope_check` response.
+fn check_scope_item(item: &Value) -> Result<(), String> {
+    let Value::Object(item) = item else {
+        return Err("a target is not a JSON object".into());
+    };
+    if !item.get("target").is_some_and(Value::is_string)
+        || !item.get("state").is_some_and(Value::is_string)
+    {
+        return Err("a target has no string target or state".into());
+    }
+    if !string_or_null(item, "reason") {
+        return Err("a target's reason is not a string or null".into());
+    }
+    if item
+        .get("fingerprint")
+        .is_some_and(|fp| !is_fingerprint(fp))
+    {
+        return Err("a target's fingerprint is not 64 lower-case hex".into());
+    }
+    Ok(())
+}
+
+/// An entry of `lines` in a `check` response. `results` is passed through and not checked.
+fn check_check_item(item: &Value) -> Result<(), String> {
+    let Value::Object(item) = item else {
+        return Err("a line is not a JSON object".into());
+    };
+    if !item.get("target").is_some_and(Value::is_string)
+        || !item.get("state").is_some_and(Value::is_string)
+    {
+        return Err("a line has no string target or state".into());
+    }
+    if !item
+        .get("check")
+        .is_some_and(|c| c.is_string() || c.is_null())
+    {
+        return Err("a line's check is not a string or null".into());
+    }
+    if !string_or_null(item, "reason") {
+        return Err("a line's reason is not a string or null".into());
+    }
+    Ok(())
 }
 
 fn is_fingerprint(value: &Value) -> bool {
@@ -565,6 +708,103 @@ fn is_fingerprint(value: &Value) -> bool {
             && s.bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     })
+}
+
+// ---- status ----
+
+/// The latest state of one check on one target, from its record line.
+#[derive(Debug, PartialEq)]
+struct CheckState {
+    state: String,
+    reason: Option<String>,
+    seq: Value,
+    time: Value,
+}
+
+/// The latest line of each pair of target and check id, sorted by target and then check id.
+#[derive(Debug, Default)]
+struct Latest(BTreeMap<(String, String), CheckState>);
+
+impl Latest {
+    /// Keeps the line when it is the result of one check file on one target: kind `check`,
+    /// component `gateway`, action `check`, a string `target` and a string `outputs.check`. A
+    /// later line of the same pair replaces the earlier one. A reason that is not a string counts
+    /// as null.
+    fn add(&mut self, line: &Value) {
+        let is = |key: &str, want: &str| line.get(key).and_then(Value::as_str) == Some(want);
+        if !(is("kind", "check") && is("component", "gateway") && is("action", "check")) {
+            return;
+        }
+        let (Some(target), Some(check), Some(state)) = (
+            line.get("target").and_then(Value::as_str),
+            line.pointer("/outputs/check").and_then(Value::as_str),
+            line.get("state").and_then(Value::as_str),
+        ) else {
+            return;
+        };
+        self.0.insert(
+            (target.to_string(), check.to_string()),
+            CheckState {
+                state: state.to_string(),
+                reason: line
+                    .pointer("/outputs/reason")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                seq: line.get("seq").cloned().unwrap_or(Value::Null),
+                time: line.get("time").cloned().unwrap_or(Value::Null),
+            },
+        );
+    }
+
+    /// The outcome: one line per pair, exit 0 when every pair is `clean`.
+    fn outcome(self, fingerprint: String) -> Outcome {
+        let mut lines = Vec::new();
+        let mut checks = Vec::new();
+        let mut all_clean = true;
+        for ((target, check), entry) in self.0 {
+            all_clean &= entry.state == "clean";
+            let text = format!("{target} {check} {}", entry.state);
+            lines.push(match &entry.reason {
+                Some(reason) => format!("{text} {reason}"),
+                None => text,
+            });
+            let mut item = Map::new();
+            item.insert("target".into(), Value::from(target));
+            item.insert("check".into(), Value::from(check));
+            item.insert("state".into(), Value::from(entry.state));
+            item.insert(
+                "reason".into(),
+                entry.reason.map_or(Value::Null, Value::from),
+            );
+            item.insert("seq".into(), entry.seq);
+            item.insert("time".into(), entry.time);
+            checks.push(Value::Object(item));
+        }
+        let mut outcome = Outcome::success(
+            vec![("checks", Value::from(checks))],
+            lines,
+            Some(fingerprint),
+        );
+        outcome.code = if all_clean { 0 } else { 1 };
+        outcome
+    }
+}
+
+/// Reads the record in one pass with `read_chain`, once more after a short wait when it fails,
+/// and prints the latest state of each check and target.
+fn status(record: &Path) -> Outcome {
+    let read = || {
+        let mut latest = Latest::default();
+        evidence::read_chain(record, |line| latest.add(&line)).map(|fp| (latest, fp))
+    };
+    let result = read().or_else(|_| {
+        thread::sleep(RETRY_DELAY);
+        read()
+    });
+    match result {
+        Ok((latest, fp)) => latest.outcome(fp),
+        Err(e) => record_failure(&e),
+    }
 }
 
 // ---- init ----
@@ -854,9 +1094,12 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 5] = [
+        let commands: [&[&str]; 8] = [
             &["init"],
             &["scope", "check", "web-1"],
+            &["check"],
+            &["check", "--target", "web-1"],
+            &["status"],
             &["evidence", "verify"],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
@@ -881,6 +1124,9 @@ mod tests {
             &["evidence", "export"],
             &["evidence", "anchor"],
             &["scope"],
+            &["check", "web-1"],
+            &["check", "--target"],
+            &["status", "web-1"],
             &[],
         ] {
             let err = parse(args).expect_err(&format!("{args:?}"));
@@ -899,6 +1145,28 @@ mod tests {
         };
         assert_eq!(target, None);
         assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+    }
+
+    #[test]
+    fn check_parses_with_and_without_target() {
+        let Command::Check { target, socket } = parse(&["check"]).unwrap().command else {
+            panic!("not check");
+        };
+        assert_eq!(target, None);
+        assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+        let Command::Check { target, .. } = parse(&["check", "--target", "web-1"]).unwrap().command
+        else {
+            panic!("not check");
+        };
+        assert_eq!(target.as_deref(), Some("web-1"));
+    }
+
+    #[test]
+    fn status_defaults() {
+        let Command::Status { record } = parse(&["status"]).unwrap().command else {
+            panic!("not status");
+        };
+        assert_eq!(record, PathBuf::from(DEFAULT_RECORD));
     }
 
     #[test]
@@ -1016,5 +1284,233 @@ mod tests {
             let json: Value = serde_json::from_str(&o.json_line()).unwrap();
             assert_eq!(json["fingerprint"], Value::Null, "{line}");
         }
+    }
+
+    fn check_line(item: &str) -> Outcome {
+        check_outcome(format!(r#"{{"ok":true,"lines":[{item}],"fingerprint":"{FP}"}}"#).as_bytes())
+    }
+
+    #[test]
+    fn check_response_with_a_finding_and_a_gate_entry() {
+        let o = check_outcome(
+            format!(
+                r#"{{"ok":true,"lines":[{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}},{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}}],"fingerprint":"{FP}"}}"#
+            )
+            .as_bytes(),
+        );
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.lines,
+            [
+                "web-1 ssh-password-login finding",
+                "web-1 open-port check_failed read_failed",
+                "db-1 - refused host_key_mismatch",
+            ]
+        );
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        assert_eq!(o.error_text, None);
+        assert_eq!(o.json["lines"][1]["results"][0]["argument"], Value::Null);
+    }
+
+    #[test]
+    fn check_response_all_clean() {
+        let o = check_line(&format!(
+            r#"{{"target":"web-1","check":"open-port","state":"clean","reason":null,"results":[],"fingerprint":"{FP}"}}"#
+        ));
+        assert_eq!(o.code, 0);
+        assert_eq!(o.lines, ["web-1 open-port clean"]);
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert_eq!(json["error"], Value::Null);
+        assert_eq!(json["detail"], Value::Null);
+        assert_eq!(json["fingerprint"], FP);
+    }
+
+    #[test]
+    fn check_response_with_no_line() {
+        let o =
+            check_outcome(format!(r#"{{"ok":true,"lines":[],"fingerprint":"{FP}"}}"#).as_bytes());
+        assert_eq!(o.code, 0);
+        assert!(o.lines.is_empty());
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+    }
+
+    #[test]
+    fn check_refusals() {
+        let o = check_outcome(
+            format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#).as_bytes(),
+        );
+        assert_eq!(o.code, 1);
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        assert_eq!(o.error_text.as_deref(), Some("check refused: not_in_scope"));
+
+        let o = check_outcome(br#"{"ok":false,"error":"record_failed"}"#);
+        assert_eq!(o.code, 1);
+        assert_eq!(o.fingerprint, None);
+        assert_eq!(
+            o.json_line(),
+            r#"{"detail":null,"error":"record_failed","fingerprint":null,"ok":false}"#
+        );
+    }
+
+    #[test]
+    fn bad_check_responses() {
+        for line in [
+            r#"{"ok":true,"lines":[]}"#.to_string(),
+            format!(r#"{{"ok":true,"targets":[],"fingerprint":"{FP}"}}"#),
+            format!(r#"{{"ok":true,"lines":{{}},"fingerprint":"{FP}"}}"#),
+            r#"{"ok":false}"#.into(),
+        ]
+        .into_iter()
+        .chain(
+            [
+                r#""web-1""#,
+                r#"{"check":"a","state":"clean"}"#,
+                r#"{"target":"web-1","check":"a"}"#,
+                r#"{"target":"web-1","state":"clean"}"#,
+                r#"{"target":"web-1","check":1,"state":"clean"}"#,
+                r#"{"target":2,"check":"a","state":"clean"}"#,
+                r#"{"target":"web-1","check":"a","state":"clean","reason":3}"#,
+            ]
+            .map(|item| format!(r#"{{"ok":true,"lines":[{item}],"fingerprint":"{FP}"}}"#)),
+        ) {
+            let o = check_outcome(line.as_bytes());
+            assert_eq!(o.code, 1, "{line}");
+            assert_eq!(o.json["error"], "bad_response", "{line}");
+            assert_eq!(o.fingerprint, None, "{line}");
+        }
+    }
+
+    /// A record line as `read_chain` passes it, with the fields that `status` reads.
+    fn record_line(seq: u64, kind: &str, action: &str, target: Value, outputs: Value) -> Value {
+        let state = if kind == "refusal" {
+            Value::Null
+        } else {
+            outputs
+                .get("state")
+                .cloned()
+                .unwrap_or(Value::from("clean"))
+        };
+        serde_json::json!({
+            "seq": seq,
+            "time": format!("2026-12-18T00:00:{seq:02}Z"),
+            "kind": kind,
+            "component": "gateway",
+            "target": target,
+            "action": action,
+            "outputs": outputs,
+            "state": state,
+        })
+    }
+
+    fn checked(seq: u64, target: &str, check: &str, state: &str, reason: Value) -> Value {
+        let mut line = record_line(
+            seq,
+            "check",
+            "check",
+            Value::from(target),
+            serde_json::json!({"check": check, "reason": reason, "results": []}),
+        );
+        line["state"] = Value::from(state);
+        line
+    }
+
+    #[test]
+    fn status_keeps_the_latest_line_of_each_pair_in_sorted_order() {
+        let lines = [
+            checked(1, "web-1", "open-port", "finding", Value::Null),
+            checked(2, "db-1", "open-port", "clean", Value::Null),
+            checked(
+                3,
+                "web-1",
+                "account-lock",
+                "check_failed",
+                Value::from("read_failed"),
+            ),
+            // Lines that do not count.
+            record_line(
+                4,
+                "check",
+                "scope_check",
+                Value::from("web-1"),
+                serde_json::json!({"host_key": "x"}),
+            ),
+            record_line(
+                5,
+                "check",
+                "check",
+                Value::from("web-1"),
+                serde_json::json!({"reason": "unreachable", "detail": "x"}),
+            ),
+            record_line(
+                6,
+                "check",
+                "check",
+                Value::Null,
+                serde_json::json!({"targets": 0}),
+            ),
+            record_line(
+                7,
+                "refusal",
+                "check",
+                Value::from("web-1"),
+                serde_json::json!({"reason": "host_key_mismatch"}),
+            ),
+            record_line(
+                8,
+                "check",
+                "check",
+                Value::from(1),
+                serde_json::json!({"check": "open-port"}),
+            ),
+            {
+                let mut l = checked(9, "web-1", "open-port", "clean", Value::Null);
+                l["component"] = Value::from("helper");
+                l
+            },
+            // The later run changes the state, and a reason that is not a string counts as null.
+            checked(10, "web-1", "open-port", "clean", Value::from(5)),
+        ];
+        let mut latest = Latest::default();
+        for line in &lines {
+            latest.add(line);
+        }
+        let o = latest.outcome(FP.to_string());
+        assert_eq!(
+            o.lines,
+            [
+                "db-1 open-port clean",
+                "web-1 account-lock check_failed read_failed",
+                "web-1 open-port clean",
+            ]
+        );
+        assert_eq!(o.code, 1);
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert_eq!(json["ok"], true);
+        assert_eq!(json["error"], Value::Null);
+        assert_eq!(json["fingerprint"], FP);
+        assert_eq!(
+            json["checks"][2],
+            serde_json::json!({"target": "web-1", "check": "open-port", "state": "clean", "reason": null, "seq": 10, "time": "2026-12-18T00:00:10Z"})
+        );
+        assert_eq!(json["checks"][1]["reason"], "read_failed");
+    }
+
+    #[test]
+    fn status_exit_code() {
+        for (state, code) in [
+            ("clean", 0),
+            ("finding", 1),
+            ("check_failed", 1),
+            ("not_checked", 1),
+        ] {
+            let mut latest = Latest::default();
+            latest.add(&checked(1, "web-1", "a", "clean", Value::Null));
+            latest.add(&checked(2, "web-2", "a", state, Value::Null));
+            assert_eq!(latest.outcome(FP.to_string()).code, code, "{state}");
+        }
+        let o = Latest::default().outcome(FP.to_string());
+        assert_eq!(o.code, 0);
+        assert!(o.lines.is_empty());
+        assert_eq!(o.json["checks"], serde_json::json!([]));
     }
 }

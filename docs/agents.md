@@ -1,6 +1,6 @@
 # Drive Seawall as an agent
 
-This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0 and the M1 operation `check`. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
+This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0, the M1 operation `check` and the M1 commands `seawall check` and `seawall status`. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
 
@@ -12,21 +12,23 @@ An agent acts for the operator, the person who installs and runs the tool. Give 
 *   Leave the scope file to the person. It names the targets that the tool can reach.
 *   Leave the anchor file to the person. It is only worth something off the machine, out of the agent's reach.
 
-An agent in the operators group can run `scope_check` and `check`, which are built, and the operations `status`, `fix_plan`, `retest`, `stop` and `evidence_export`, which the gateway refuses with `not_available` for now. The commands `init`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them.
+An agent in the operators group can run `scope_check` and `check`, which are built, and the operations `status`, `fix_plan`, `retest`, `stop` and `evidence_export`, which the gateway refuses with `not_available` for now. The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them. The gateway operation `status` stays `not_available`, and the command `seawall status` reads the record itself.
 
 ## The command line
 
-The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src/main.rs). It has five commands:
+The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src/main.rs). It has seven commands:
 
 | Command | What it does |
 | --- | --- |
 | `seawall init` | Creates the installation identifier and the two SSH key pairs |
 | `seawall scope check` | Asks the gateway to check each target, or one |
+| `seawall check` | Asks the gateway to run the check files against each target, or one |
+| `seawall status` | Prints the latest state of each check and target from the record |
 | `seawall evidence verify` | Checks the chain of the record |
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
 
-M0 has no other command. The commands of M1 and M2 in the design, such as `check`, `status` and `fix plan`, are not in the code.
+There is no other command. The commands of M2 in the design, such as `fix plan`, `retest` and `stop`, are not in the code.
 
 ### Output and exit codes
 
@@ -37,19 +39,19 @@ Every command accepts the global flag `--json`, before or after the command word
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`. For `check` and `status`, every result is `clean`. |
 | 1 | Any other result. `error` gives the reason. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
 A usage error comes from the argument parser. It prints text on standard error, also with `--json`. `seawall --help`, and `--help` after any command words, prints the usage and exits 0.
 
-The reasons of the record, which every command that reads the record can give:
+The reasons of the record, which every command that reads the record can give, `status` included:
 
 *   `record_io`: a record file cannot be read.
 *   `record_malformed`: a line is not in the record format.
 *   `record_broken`: the chain breaks at a line. The detail names the file and the line.
 
-The evidence commands and the fingerprint of `init` read the record folder themselves. When the first check fails, they check once more after 100 ms, because the gateway can be in the middle of an append.
+`status`, the evidence commands and the fingerprint of `init` read the record folder themselves. When the first check fails, they check once more after 100 ms, because the gateway can be in the middle of an append.
 
 ### seawall init
 
@@ -110,6 +112,61 @@ The text output has one line for each target, `<name> <state>` or `<name> <state
 | `bad_response` | 1 | The response is not of the gateway's form. |
 
 After a timeout, the gateway can still be checking. `seawall evidence verify` shows the record, and the record shows what the gateway did.
+
+### seawall check
+
+```text
+seawall check [--target <name>] [--socket <path>]
+```
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `--target <name>` | Every target | The name of one target of the scope file |
+| `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
+
+The command sends one `check` request to the gateway, `{"op":"check"}` or `{"op":"check","target":"<name>"}`, and reads one response line. The write has a timeout of 60 seconds. The read has a timeout of 7260 seconds: 20 targets at the gateway's bound of 360 seconds each, plus a minute. A response line over 16 MiB, line feed included, is `bad_response`. That limit holds 20 targets with 12 reads each and 64 KiB of `detail` in each read, plus the JSON around them.
+
+The text output has one line for each entry of `lines`, in response order: `<target> <check> <state>` or `<target> <check> <state> <reason>`. A gate entry has no check id, so its line has `-` in its place. The last line is the fingerprint of the response. The states and reasons are in "The check operation". With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null. The command checks `target`, `check`, `state` and `reason` of each entry and passes `results` through unchecked.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | Every entry is `clean`, or the scope file has no target. |
+| None | 1 | At least one entry is `finding`, `check_failed` or `refused`. |
+| A refusal reason of the gateway | 1 | The gateway refused the request. Standard error has `seawall: check refused: <reason>`. A refusal with no fingerprint, such as `record_failed`, prints `fingerprint: unknown`, and null with `--json`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. |
+
+After a timeout, the gateway can still be checking. `seawall status` shows the states that the gateway has written so far.
+
+### seawall status
+
+```text
+seawall status [--record <dir>]
+```
+
+`--record` is the record folder, by default `/var/lib/seawall/record`. The command reads the record itself and does not use the socket. It checks the chain and reads the lines in one pass, so the fingerprint covers exactly the lines it read. When the first read fails, it reads once more after 100 ms.
+
+It keeps the record lines of the `check` operation that hold the result of one check file on one target. Such a line has kind `check`, component `gateway`, action `check`, a string `target` and a string `outputs.check`. The latest such line, in record order, gives the state of each pair of target and check. Gate lines, `scope_check` lines and refusals do not count. `seawall check` and `seawall scope check` show those.
+
+The text output has one line for each pair, sorted by target name and then check id. Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason. The last line is the last fingerprint of the record, or 64 zeros for an empty record. The status does not read the scope file, so a target that has left it keeps its last state.
+
+With `--json`:
+
+```json
+{"ok":true,"error":null,"detail":null,"checks":[{"target":"<name>","check":"<id>","state":"<state>","reason":"<reason or null>","seq":<seq>,"time":"<time>"}],"fingerprint":"<fp>"}
+```
+
+`seq` and `time` name the record line of the state. A record that does not verify gives this form, with no `checks`:
+
+```json
+{"ok":false,"error":"record_broken","detail":"<text>","fingerprint":null}
+```
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | Every pair is `clean`, or there is none because no `check` has run. |
+| None | 1 | At least one pair is `finding`, `check_failed` or `not_checked`. |
+| A reason of the record | 1 | The record does not verify. The command prints no state. |
 
 ### seawall evidence verify
 
@@ -178,7 +235,7 @@ A request has the field `op`, the name of the operation, and the arguments of th
 | --- | --- | --- | --- |
 | `scope_check` | Yes | Yes | Built |
 | `check` | Yes | Yes | Built |
-| `status` | Yes | Yes | `not_available` |
+| `status` | Yes | Yes | `not_available`: `seawall status` reads the record itself |
 | `fix_plan` | Yes | Yes | `not_available` |
 | `fix_approve` | No: `not_allowed` | Yes | `not_available` |
 | `fix_reverse` | No: `not_allowed` | Yes | `not_available` |

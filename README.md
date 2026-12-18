@@ -41,7 +41,11 @@ The work is at milestone M0, Foundations. M0 delivers these parts:
 *   The verifiable record: `seawall evidence verify` checks the chain of the record. `seawall evidence export` copies the record and checks the copy. `seawall evidence anchor` writes the last fingerprint to a file that you keep off the machine.
 *   The helper's four modes on a target: `inspect`, `apply`, `confirm` and `reverse`.
 
-The tool does not yet check targets for weaknesses or fix them. The checks are M1 work, and the fixes are M2 work.
+M1, Checks, has started. These parts are in the code:
+
+*   Checks: `seawall check` asks the gateway to run the four check files against each target and prints the state of each check. `seawall status` prints the latest state of each check and target from the record.
+
+The tool does not yet fix targets. The fixes are M2 work.
 
 Later slices are planned outside this repository.
 
