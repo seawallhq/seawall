@@ -62,9 +62,9 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: code-review fixes (the [nit] on the `scripts/merge.sh` header comment).
-*   Last reviewed head: `4449e4463db88af43c47ec8099cba9648e4b11db`. The fix commit follows it.
-*   Next: the fix-diff round of rule 16 on `git diff 4449e4463db88af43c47ec8099cba9648e4b11db`.
+*   Step done: triage of diff review Round 2 (fix-diff), LGTM. The P3 on followups.md is fixed in the records.
+*   Last reviewed head: `0ffa02352e2be64ca419d2f2653a086c94531a94`. Only records change after it.
+*   Next: the code-review tail step (`Blocking issues: none` in code-review.md), then verify.
 *   Read: this checklist, [code-review.md](code-review.md), [diff-review.md](diff-review.md).
 
 ## Code-review fixes
