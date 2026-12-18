@@ -1,0 +1,87 @@
+# Checklist: M2 close, documentation drift
+
+Macro task: 01a28b85-1e1a-736c-93d3-39a6ca1fab99
+Task id: test-2354
+Branch: task/test-2354
+Review baseline: 572dee0b02255b64f5799dab60a32ae0f26428dc
+Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "CUJ 4: A human-only finding", "Check files" (the class table: human-only is advice only), "Processes on the tool's machine" (the gateway service bullet, `scope_check`, `fix_plan`, `fix_approve`, the command line bullets of `fix plan`), "The helper" (`inspect`), "Milestones" (M2), "Verification Plan" (Build, Helper), and [check_library.md](../../designs/check_library.md) CL0 (the Rust helper port)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M2 has merged, `main` at 572dee0), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), "Lessons from earlier repositories" (tests stay away from real servers, real system files and the user's SSH keys)
+
+## Goal
+
+Fix the 15 contradictions that the M2 milestone close found between [docs/designs/seawall.md](../../designs/seawall.md), the READMEs and the code on `main`. Item 1 changes the code: a `fix_plan` of a human-only finding answers `not_reversible` with the finding's detail, and `seawall fix plan` prints it as advice, as CUJ 4 promises. Items 2 to 15 correct the documents to the code.
+
+## Dependency
+
+None. M2 (TEST-2345 to TEST-2350, TEST-2353) is on `main`. The branch starts at 572dee0, the review baseline.
+
+## Decisions (item 1)
+
+*   **Where the refusal moves.** Today `not_reversible` is refused before any connection ([crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) `plan`, around line 1172), so the gateway knows no installed version. To give the detail, a `fix_plan` of a human-only file runs the gate and the one check file on the target, as for a reversible file. The refusals before any connection stay, in their order: `stopped`, `config_invalid`, `scope_file_invalid`, `not_in_scope`, `unknown_check`, then `argument_not_in_file` for a human-only file whose argument the file does not list (for `package_version`, a package that is not a key of `detect.below`, or a null argument). `not_reversible` is no longer a refusal before any connection.
+*   **No reservation and no plan id for a human-only file.** A human-only finding never becomes a plan, so the gateway does not reserve the target, gives no `target_busy` and reads no plan id. The gate and the check run as a read-only `check` of one file does, with no lock held. The check line has action `fix_plan` and `corr` null, as a `not_a_finding` check line has today.
+*   **The response.** When the result for the argument is `finding`, the gateway writes one `refusal` line, action `fix_plan`, reason `not_reversible`, with `detail` in its `outputs`, and answers `{"ok":false,"error":"not_reversible","detail":<text>,"lines":[...],"fingerprint":<fp of the refusal line>}`, `lines` in the form of `check`. Otherwise (a gate refusal, a failed gate, `clean` or `check_failed`) the answer is `not_a_finding` as for a reversible file. The check line with state `finding` and action `fix_plan` opens a human-only pair for `retest`, as a `check` line does ([docs/agents.md](../../agents.md) around line 687): that stays true and is correct.
+*   **The detail text.** For a `package_version` file: `<package> <installed version> is installed, and <fixed version> fixes it on <distribution>`, with the fixed version from `detect.below` for the `os_release` of the line. For a human-only file of any other fact (none is built in today, and the check library adds some): `<fact> [<argument>] is <value>`. One function in the gateway builds it from the check file and the check line, with unit tests for both forms.
+*   **The command line.** `seawall fix plan` on `not_reversible` prints the check lines of `lines`, then `advice: <detail>`, then `a person must fix this: seawall applies no fix for a human-only check`, then the fingerprint line, and `seawall: fix plan refused: not_reversible` on standard error, exit 1, as `not_a_finding` is printed today ([crates/cli/src/commands/fix.rs](../../../crates/cli/src/commands/fix.rs) `plan_outcome`, around line 85). A `not_reversible` response with no string `detail` (an older gateway) prints no `advice:` line. With `--json`, the output is the response with `target` added, as for every refusal.
+*   **The record.** A human-only `fix_plan` now writes two lines where it wrote one (the check line and the refusal). [docs/evidence-schema.md](../../evidence-schema.md) changes only if it lists the lines of `fix_plan`, which the builder checks with grep.
+
+## Change targets
+
+- [ ] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): item 1, `plan` as in the decisions above, and the detail function (here or in [crates/gateway/src/check_flow.rs](../../../crates/gateway/src/check_flow.rs), next to the state of `package_version`, which holds the fixed version).
+- [ ] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): `fix_plan_refusals` loses its `not_reversible` case and keeps `server.connections() == 0`. New tests with the fake SSH server of the file: `package-below-fixed` with `libde265-0` below its fixed version gives `not_reversible` with the detail text, a check line with action `fix_plan` and state `finding`, a `refusal` line with the detail, no plan and a free target (a reversible `fix_plan` of the same target right after is not `target_busy`). The same request with a version at or above the fixed one gives `not_a_finding`. An argument the file does not list gives `argument_not_in_file` with no connection.
+- [ ] [crates/cli/src/commands/fix.rs](../../../crates/cli/src/commands/fix.rs) (modify): item 1, the `not_reversible` output as in the decisions above. The check of the response form accepts `lines` on a `not_reversible` response.
+- [ ] [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) (modify): a fake gateway answers `not_reversible` with `lines` and `detail`: the output has the check line, the `advice:` line, the sentence and the fingerprint, standard error has the refusal, exit 1. A case with no `detail` prints no `advice:` line. A `--json` case.
+- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify):
+    *   Item 1: CUJ 4 stays as it is, and "Processes on the tool's machine" `fix_plan` (the refusal order, the human-only path and its response) and the command line bullet of `fix plan` (the `not_reversible` output) say what the decisions above say.
+    *   Item 2: the gateway service bullet: the scope file and the read key are read at `scope_check`, `check`, `retest`, `fix_plan`, `fix_approve` and `fix_reverse`, and at start when the record leaves plans open (recovery). The builder checks each read in the code (`scope::load`, `read::load_key` in [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) and [crates/gateway/src/recover.rs](../../../crates/gateway/src/recover.rs)) and writes only what the code does.
+    *   Item 4: `fix_approve`: `plan_not_pending` before `plan_expired`, the order of `pending` in [crates/gateway/src/fix_flow.rs](../../../crates/gateway/src/fix_flow.rs) (around line 354).
+    *   Item 5: `fix_approve`: no `executor_busy` check before the move. The move to running (`start_approve`, fix_flow.rs around line 422) checks again that the plan is pending and not expired, then `stopped`, then `executor_busy` (8 plans run now). The refusals before it are `stopped`, `unknown_plan`, `plan_not_pending`, `plan_expired`, `scope_file_invalid`, `not_in_scope` and `read_key_invalid`, as `approve` in main.rs runs them.
+    *   Item 6: "The helper", `inspect`: one fact on one line, except `pending`, which prints one plan id per line, or `none`.
+    *   Item 7: `scope_check`: a helper checksum output of the wrong form is `helper_checksum_mismatch`, because the gate compares the output with the expected checksum (gateway main.rs around line 559). The builder checks the executor's gate (crates/executor/src/main.rs around line 443) and says the same of it where the design describes it. `helper_failed` keeps output over 64 KiB and the exits it names.
+    *   Item 8: "Milestones" (M2): the range test sends each refused-input case that SSH can carry, and the cases it cannot carry (no words, an empty word, a blank inside a word) run only in `scripts/check.sh` step 10.
+    *   Item 9: "Verification Plan" (Helper): `helper/tests/refused_input.sh` runs on the build machine in `scripts/check.sh`, and `range/test-m2.sh` sends its cases to both distributions over SSH. The Rust helper port (CL0 in [check_library.md](../../designs/check_library.md)) replaces this test.
+    *   Item 10: "Verification Plan" (Build): no `cargo build` step. `cargo clippy --workspace --all-targets --locked` and `cargo test --workspace --locked` in `scripts/check.sh` build the code.
+- [ ] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify): item 3, the "Run" rows of `--scope` and `--read-key` with the reads of item 2. Item 1 where the README describes `fix_plan`, if it does.
+- [ ] [docs/agents.md](../../agents.md) (modify): item 1, "The fix_plan operation" (the refusals before any connection, the `not_reversible` row of its table, the human-only path and its response) and the refusal table of `seawall fix plan` (around line 280) with the new output.
+- [ ] [crates/cli/README.md](../../../crates/cli/README.md) (modify): item 1, the `not_reversible` case in the list of the M2 test cases, and the output of `fix plan` if the README gives it.
+- [ ] [helper/install.md](../../../helper/install.md) (modify): item 6, "The facts" (around lines 106 and 115): one fact on one line, except `pending`.
+- [ ] [README.md](../../../README.md) (modify): item 11, "State of the project": M2, Fix and verify, is complete, and the next slice is the check library ([docs/designs/check_library.md](../../designs/check_library.md)). Item 12: the name "Fix and verify". Item 13: `seawall stop` makes the gateway refuse new plans while it keeps running, and `seawall resume` lifts that.
+- [ ] [llms.txt](../../../llms.txt) (modify): item 11, line 5: M2 is complete, and the next slice is the check library.
+- [ ] [crates/executor/README.md](../../../crates/executor/README.md) (modify): item 14, line 5: the gateway calls the executor from `fix_approve` and `fix_reverse`.
+- [ ] [range/README.md](../../../range/README.md) (modify): item 15: a range run writes the private keys `read_key` and `write_key` and the guest password into `<dir>/run/`, `down.sh` deletes the folder, and it is never committed. The range folder comes from `SEAWALL_RANGE_DIR` and is outside the repository. The builder checks [scripts/check-integration.sh](../../../scripts/check-integration.sh) and [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) for where CI puts `<dir>`. If it can be inside the worktree, [.gitignore](../../../.gitignore) gets an entry for it, else the README says why no entry is needed.
+- [ ] Writing audit (rule 18) of each changed user-facing document: README.md, crates/gateway/README.md, crates/cli/README.md, crates/executor/README.md, docs/agents.md, helper/install.md, range/README.md (and docs/evidence-schema.md if it changes): better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, with the fixes of each skill in before the next runs. Findings, or "no finding", for each document and skill under "## Writing audit". llms.txt is not Markdown and has no audit.
+- [ ] Checks while iterating: `cargo test -p` and `cargo clippy` of the gateway and the CLI crates, `scripts/check_docs.py`. Then `scripts/check.sh` before the diff review.
+
+## Test plan
+
+*   Gateway integration tests (crates/gateway/tests/gateway_tests.rs) for the human-only `fix_plan`: finding gives `not_reversible` with the detail and the lines, at or above the fixed version gives `not_a_finding`, an unlisted argument gives `argument_not_in_file` with no connection, and the target stays free.
+*   Unit tests of the detail function for a `package_version` file and for another fact.
+*   CLI tests (crates/cli/tests/cli_tests.rs) for the `not_reversible` output with and without `detail`, and with `--json`.
+*   `scripts/check.sh` passes clean. The `integration` job runs the range tests on the pull request, because the change touches crates. `range/test-m2.sh` does not call `fix plan` on `package-below-fixed`, so it needs no change.
+
+## Pre-review exclusions
+
+*   CUJ 4's text does not change: the code now does what it says.
+*   No new refusal reason and no new operation. `not_reversible` keeps its name and gains `detail` and `lines`.
+*   The drift report of 2026-12-19 is kept outside the repository. The Macro task lists its 15 items, and this checklist is the record of them.
+*   No change to the helper, the executor code or `range/test-m2.sh`.
+*   No new dependency.
+
+## Known blind spots
+
+*   None open. The line numbers of the Macro task are from the drift report: the builder finds each place by grep and corrects the text to the code it reads, not to the report.
+
+---
+
+### 🔍 Assumption Lifecycle Legend:
+
+*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
+*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
+
+Spec review: required
+
+## Handoff
+
+*   Step done: checklist.
+*   Head: the commit that adds this checklist (`docs: checklist of the M2 documentation drift fixes (TEST-2354)`).
+*   Next step: spec review round 1 of this checklist.
+*   Files to read: this checklist. Spec review: required (item 1 changes two production files and the `not_reversible` response of the gateway socket).
