@@ -1,0 +1,54 @@
+# Dependencies
+
+This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that M0 uses on a target and on the range host. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library.
+
+## Libraries
+
+Checked on 2026-12-18. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
+
+| Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
+| --- | --- | --- | --- | --- | --- | --- |
+| SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway` | Apache-2.0 | 0.66.2 |
+| Async runtime | `tokio` | 1.54.2 | `rt`, `net`, `time` | `gateway`, `russh` | MIT | 1.54.2 |
+| Fingerprint, helper checksum | `sha2` | 0.11.3 | Default | `evidence`, `gateway` | MIT OR Apache-2.0 | 0.11.3 |
+| JSON | `serde` | 1.0.230 | `derive` | `gateway` | MIT OR Apache-2.0 | 1.0.230 |
+| JSON | `serde_json` | 1.0.157 | `float_roundtrip` | `evidence`, `gateway`, `cli` | MIT OR Apache-2.0 | 1.0.157 |
+| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `gateway` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
+| Command line | `clap` | 4.6.10 | `derive` | `cli` | MIT OR Apache-2.0 | 4.6.10 |
+| SSH keys of `init` | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519` | `cli`, `russh` | Apache-2.0 OR MIT | 0.7.0 |
+| Random keys and the installation identifier | `rand` | 0.10.5 | Default | `cli`, and `gateway` for its tests | MIT OR Apache-2.0 | 0.10.5 |
+| Caller's user and groups, record lock, owners and modes of `init` | `nix` | 0.32.0 | `fs`, `socket` and `user` in `gateway`, `fs` and `user` in `cli` | `gateway`, `cli` | MIT | 0.32.0 |
+
+Every locked version is the newest stable release on the check date, so no update is open.
+
+## Older versions that a library pulls
+
+`deny.toml` skips these three in its check for duplicate versions, because the workspace cannot remove them. They are not direct dependencies.
+
+| Crate | Version in `Cargo.lock` | Pulled by | Beside | License |
+| --- | --- | --- | --- | --- |
+| `getrandom` | 0.2.17 | `ring` 0.17.14 | 0.4.4, from `rand` and `russh` | MIT OR Apache-2.0 |
+| `nix` | 0.31.4 | `russh-cryptovec` 0.66.2 | 0.32.0, from the workspace | MIT |
+| `syn` | 2.0.119 | The proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch` | 3.0.10 | MIT OR Apache-2.0 |
+
+## Tools on a target
+
+The helper uses these tools on a target. [helper/install.md](../helper/install.md) installs the packages. The versions are the ones that the range run of 2026-12-18 read with `package_version` on the clean range machines.
+
+| Tool | Package | Debian 13 | Ubuntu 24.04 |
+| --- | --- | --- | --- |
+| `sudo` | `sudo` | 1.9.16p2-3+deb13u5 | 1.9.15p5-3ubuntu5.24.04.5 |
+| `sshd` | `openssh-server` | 1:10.0p1-7+deb13u4 | 1:9.6p1-3ubuntu13.20 |
+| `nft` | `nftables` | 1.1.3-1 | 1.0.9-1ubuntu0.2 |
+| `ss` | `iproute2` | 6.15.0-1 | 6.1.0-1ubuntu6.4 |
+| `systemd-run`, `systemctl` | `systemd` | 257.13-1~deb13u1 | 255.4-1ubuntu8.19 |
+| `dpkg-query` | `dpkg` | 1.22.22 | 1.22.6ubuntu6.6 |
+| `passwd`, `usermod` | `passwd` | 1:4.17.4-2+deb13u1 | 1:4.13+dfsg1-4ubuntu3.2 |
+| `flock` | `util-linux` | 2.41.5-0+deb13u1 | 2.39.3-9ubuntu6.7 |
+| `sha256sum` | `coreutils` | 9.7-3 | 9.4-3ubuntu6.3 |
+
+## Tools on the range host
+
+[range/README.md](../range/README.md) lists what the range host needs. The range run of 2026-12-18 used QEMU 10.1.0, the UEFI firmware OVMF from edk2 20260221, dosfstools 4.2 and mtools 4.0.43.
+
+The two cloud images and the apt snapshot of the range are pins in [range/machines.toml](../range/machines.toml), which says how to move them.

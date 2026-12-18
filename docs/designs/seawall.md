@@ -73,7 +73,7 @@ A closed finding means: a check that failed on this target now passes, at this t
 
 ## Open Questions
 
-*   **Q1. Questions that M0 answers.** Listed under the implementation plan. They need running code to answer.
+*   **Q1. Questions that M0 answers.** Listed under the implementation plan. They need running code to answer. [docs/m0-answers.md](../m0-answers.md) answers them.
 *   **Q2. Decisions accepted in bulk.** The entries marked "review" in the decisions table were proposed during two review rounds and accepted by the author without individual discussion. Round 2 found faults in several round 1 proposals, which were then removed. The author can reopen any of the remaining ones.
 *   **Q3. Sources.** Two sources cited under Alternatives were reported by an independent reviewer and have not been opened by the author.
 
@@ -251,6 +251,8 @@ A check file is TOML with: `id`, `class`, `detect` (a fact and the value that co
 
 The remaining harm from a compromised machine is denial of service on targets, undone by the operator with their own access.
 
+[docs/threat-model.md](../threat-model.md) gives the operator this model with the trust boundaries and the limits that the M0 runs found.
+
 ### Record
 
 *   **Line format.** UTF-8. One JSON object per line with these keys in this order: `v`, `installation`, `seq`, `time`, `corr`, `kind`, `component`, `target`, `action`, `inputs`, `outputs`, `state`, `prev`. No whitespace between tokens. Lines end with one line feed.
@@ -382,7 +384,11 @@ This plan does not meet the implementation-readiness standard, by decision: the 
 *   The smallest machine that runs the tool, and the machine needed to run the range.
 *   How range machines are provisioned.
 
+The answers, with the run behind each, are in [docs/m0-answers.md](../m0-answers.md).
+
 ### Dependencies
+
+The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.md) lists each library with its features, its users, its license and the newest release on that day.
 
 | Need | Library | Checked that it exists | Version |
 | --- | --- | --- | --- |
