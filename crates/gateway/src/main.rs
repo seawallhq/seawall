@@ -4,19 +4,27 @@
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
 //! of the record, and every request writes one or more record lines through the `evidence` crate.
 //!
-//! Five operations are built so far. `scope_check` reads the scope file, connects to each target
-//! over SSH as `seawall-read` with the read key, accepts only the pinned host key and compares
-//! the checksum of the installed helper with the helper that ships with the tool. `check` runs
-//! the same gate on each target, then runs the built-in check files on each target that passed
-//! it (`check_flow.rs`) and writes one record line for each check file and target. `fix_plan`
-//! runs the gate and one check file on one target and keeps a plan of the finding. `fix_approve`
-//! sends an approved plan to the executor and runs its health checks, and `fix_reverse` reverses
-//! an applied plan (`fix_flow.rs`). The gateway refuses every other operation with a reason,
+//! Seven operations are built so far. `scope_check` reads the scope file, connects to each
+//! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
+//! compares the checksum of the installed helper with the helper that ships with the tool.
+//! `check` runs the same gate on each target, then runs the built-in check files on each target
+//! that passed it (`check_flow.rs`) and writes one record line for each check file and target.
+//! `fix_plan` runs the gate and one check file on one target and keeps a plan of the finding.
+//! `fix_approve` sends an approved plan to the executor and runs its health checks, and
+//! `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
+//! plans and finish no further steps of running ones, and `resume`, by an approver, clears it.
+//! Each writes one `control` line. The gateway refuses every other operation with a reason,
 //! records the refusal and answers with the fingerprint of the new record line.
+//!
+//! At start, after it locks and opens the record and before it binds the socket, the gateway
+//! reads the whole record, takes the stop state from the last `control` line and settles the
+//! unfinished fix actions (`recover.rs`). A record that cannot be read, or a recovery line that
+//! cannot be written, ends the start with code 1.
 
 mod check_flow;
 mod fix_flow;
 mod health;
+mod recover;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -299,6 +307,10 @@ enum Verdict {
     FixApprove(String),
     /// Run `fix_reverse` for this plan id.
     FixReverse(String),
+    /// Run `stop`.
+    Stop,
+    /// Run `resume`.
+    Resume,
 }
 
 /// What the gateway decided about one request.
@@ -328,8 +340,9 @@ fn lossy(bytes: &[u8]) -> Value {
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
 /// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`, and
 /// so is a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
-/// string or `null`, and a `fix_approve` or `fix_reverse` without a `plan_id` string. Every
-/// other operation is not built yet, so it is refused as `not_available`.
+/// string or `null`, and a `fix_approve` or `fix_reverse` without a `plan_id` string. `stop`
+/// and `resume` take no field, and other fields are ignored. Every other operation is not built
+/// yet, so it is refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
@@ -394,6 +407,8 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 },
             }
         }
+        (Some(_), Some(op)) if op == "stop" => Verdict::Stop,
+        (Some(_), Some(op)) if op == "resume" => Verdict::Resume,
         _ => Verdict::Refuse("not_available"),
     };
     Decision {
@@ -580,8 +595,11 @@ struct Gateway {
     /// The record writer. `None` after a failed append or a poisoned lock: the next request
     /// opens the record again, which removes a torn tail and reads the chain state from disk.
     record: Mutex<Option<Writer>>,
-    /// The fix plans.
+    /// The fix plans and the stop flag.
     plans: fix_flow::Table,
+    /// Held by `stop` and `resume` from the write of their line through the change of the
+    /// flag, so the order of the lines is the order of the changes.
+    control: Mutex<()>,
 }
 
 impl Gateway {
@@ -613,7 +631,31 @@ impl Gateway {
             }
             Verdict::FixApprove(id) => Fix::new(self, caller, "fix_approve", &request).approve(&id),
             Verdict::FixReverse(id) => Fix::new(self, caller, "fix_reverse", &request).reverse(&id),
+            Verdict::Stop => self.control(caller, &request, "stop", true),
+            Verdict::Resume => self.control(caller, &request, "resume", false),
         }
+    }
+
+    /// Runs `stop` or `resume`: one `control` line, then the flag. A failed write is
+    /// `record_failed` and leaves the flag as it was.
+    fn control(&self, caller: &Caller, request: &Value, action: &str, stop: bool) -> Value {
+        let _control = self.control.lock().unwrap_or_else(PoisonError::into_inner);
+        let was = self.plans.stopped();
+        let entry = Entry {
+            kind: Kind::Control,
+            target: None,
+            outputs: json!({ "stopped": stop, "was_stopped": was }),
+            state: None,
+        };
+        let Some(fingerprint) = self.write(caller, Some(action), request, entry) else {
+            return record_failed();
+        };
+        if stop {
+            self.plans.stop();
+        } else {
+            self.plans.resume();
+        }
+        json!({ "ok": true, "stopped": stop, "fingerprint": fingerprint })
     }
 
     /// Writes one record line of a request. It returns the fingerprint of the line, or `None`
@@ -1025,6 +1067,9 @@ impl<'a> Fix<'a> {
     /// argument becomes a pending plan.
     fn plan(&self, name: &str, check: &str, argument: Option<&str>) -> Value {
         let gateway = self.gateway;
+        if gateway.plans.stopped() {
+            return self.refuse(None, None, "stopped", None);
+        }
         let settings = match fix_flow::load_settings(&gateway.config.config_file) {
             Ok(settings) => settings,
             Err(detail) => return self.refuse(None, None, "config_invalid", Some(detail)),
@@ -1123,7 +1168,11 @@ impl<'a> Fix<'a> {
             match plan {
                 Some(plan) => {
                     let shown = plan.json();
-                    reservation.insert(plan);
+                    let id = plan.id.clone();
+                    // A stop that came while the gate and the check ran keeps no plan.
+                    if let Err(reason) = reservation.insert(plan) {
+                        return self.refuse(Some(name), Some(&id), reason, None);
+                    }
                     json!({
                         "ok": true,
                         "plan": shown,
@@ -1143,6 +1192,9 @@ impl<'a> Fix<'a> {
         // Read first, because `plan_expired` removes the plan.
         let target = gateway.plans.get(id).map(|p| p.target);
         let refused = |reason| self.refuse(target.as_deref(), Some(id), reason, None);
+        if gateway.plans.stopped() {
+            return refused("stopped");
+        }
         if let Err(reason) = gateway.plans.check_approve(id, unix_secs()) {
             return refused(reason);
         }
@@ -1415,6 +1467,88 @@ fn bind(socket: &Path) -> UnixListener {
     listener
 }
 
+/// Reads `pending` on the targets of the scope file for recovery: the gate of `scope_check` as
+/// `seawall-read`, then `inspect pending`, with the timeouts of a read.
+struct LivePending<'a> {
+    scope: Result<scope::Scope, String>,
+    ssh: &'a Ssh,
+}
+
+impl recover::ReadPending for LivePending<'_> {
+    fn pending(&mut self, name: &str) -> Result<Vec<String>, &'static str> {
+        let scope = self.scope.as_ref().map_err(|_| "scope_file_invalid")?;
+        let target = scope.get(name).ok_or("not_in_scope")?;
+        if let Gate::Stopped { reason, .. } = gate(target, self.ssh) {
+            return Err(reason);
+        }
+        // A gate that passed read the target, so the key and the runtime are there.
+        let Ok((key, runtime)) = self.ssh else {
+            return Err("read_key_invalid");
+        };
+        match runtime.block_on(read::inspect(target, Arc::clone(key), "pending", None)) {
+            Ok(value) => Ok(recover::parse_pending(&value)),
+            Err(e) => {
+                eprintln!(
+                    "seawall-gatewayd: reading pending on {name}: {}",
+                    e.detail()
+                );
+                Err(e.reason())
+            }
+        }
+    }
+}
+
+/// Reads the whole record, sets the stop state from the last `control` line, settles the
+/// unfinished fix actions, writes one `outcome` line for each, and keeps the plans that stay
+/// open in the plan table. A record that cannot be read or a line that cannot be written ends
+/// the start: a gateway that started anyway would forget the unfinished actions.
+fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) {
+    let mut scanner = recover::Scanner::default();
+    if let Err(e) = evidence::read_chain(&config.record, |line| scanner.line(&line)) {
+        fail(format_args!("cannot read the record: {e}"));
+    }
+    let scan = scanner.finish();
+    if scan.stopped {
+        plans.stop();
+    }
+    if scan.open.is_empty() {
+        return;
+    }
+    let resolution = with_ssh(&config.read_key, |ssh| {
+        let mut read = LivePending {
+            scope: scope::load(&config.scope),
+            ssh,
+        };
+        recover::resolve(&scan.open, &mut read)
+    });
+    for line in resolution.lines {
+        let event = Event {
+            installation: config.installation.clone(),
+            time: now(),
+            corr: Some(line.plan_id),
+            kind: Kind::Outcome,
+            component: Some("gateway".into()),
+            target: line.target,
+            action: Some(line.action.into()),
+            // No caller asked for these lines.
+            inputs: json!({ "op": "recover" }),
+            outputs: line.outputs,
+            state: Some(line.state),
+        };
+        if let Err(e) = writer.append(&event) {
+            fail(format_args!("cannot write the recovery to the record: {e}"));
+        }
+    }
+    for id in resolution.unparsed {
+        eprintln!(
+            "seawall-gatewayd: the plan {id} in the record does not parse, so it is not kept"
+        );
+    }
+    for (plan, state) in resolution.restore {
+        plans.restore(plan, state);
+    }
+}
+
 fn main() {
     let config = match parse_args(std::env::args().skip(1)) {
         Ok(config) => config,
@@ -1426,15 +1560,19 @@ fn main() {
     // The lock comes before the open, so a second gateway never truncates a line that the first
     // one is writing, and the record opens before the socket binds.
     let _lock = lock_record(&config.record);
-    let writer = Writer::open(&config.record, RECORD_FILE_BYTES)
+    let mut writer = Writer::open(&config.record, RECORD_FILE_BYTES)
         .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
     let checks = check_flow::built_in().unwrap_or_else(|e| fail(e));
+    // Recovery ends before the socket binds, so no request runs before it.
+    let plans = fix_flow::Table::default();
+    recover(&config, &mut writer, &plans);
     let listener = bind(&config.socket);
     let gateway = Arc::new(Gateway {
         config,
         checks,
         record: Mutex::new(Some(writer)),
-        plans: fix_flow::Table::default(),
+        plans,
+        control: Mutex::new(()),
     });
     let slots = Slots::default();
     for stream in listener.incoming() {
@@ -1554,8 +1692,9 @@ mod tests {
                 "malformed_request",
             ),
             (&complete(r#"{"op":"fix_plan"}"#), None, "no_role"),
-            (&complete(r#"{"op":"stop"}"#), op, "not_available"),
-            (&complete(r#"{"op":"resume"}"#), ap, "not_available"),
+            (&complete(r#"{"op":"stop"}"#), None, "no_role"),
+            (&complete(r#"{"op":"resume"}"#), None, "no_role"),
+            (&complete(r#"{"op":"status"}"#), ap, "not_available"),
             (&complete(r#"{"op":"scope_check"}"#), None, "no_role"),
             (
                 &complete(r#"{"op":"scope_check","target":5}"#),
@@ -1649,6 +1788,21 @@ mod tests {
         assert_eq!(
             decide(&complete(r#"{"op":"fix_reverse","plan_id":"p1"}"#), ap).verdict,
             Verdict::FixReverse("p1".into())
+        );
+    }
+
+    #[test]
+    fn stop_runs_for_both_roles_and_resume_for_an_approver() {
+        for role in [Role::Operator, Role::Approver] {
+            assert_eq!(
+                decide(&complete(r#"{"op":"stop"}"#), Some(role)).verdict,
+                Verdict::Stop
+            );
+        }
+        // Other fields are ignored.
+        assert_eq!(
+            decide(&complete(r#"{"op":"resume","x":1}"#), Some(Role::Approver)).verdict,
+            Verdict::Resume
         );
     }
 
@@ -1811,6 +1965,7 @@ mod tests {
             checks: check_flow::built_in().unwrap(),
             record: Mutex::new(Some(writer)),
             plans: fix_flow::Table::default(),
+            control: Mutex::new(()),
         };
         (gateway, dir)
     }

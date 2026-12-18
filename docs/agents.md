@@ -1,6 +1,6 @@
 # Drive Seawall as an agent
 
-This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0, the M1 operation `check`, and the M1 commands `seawall check` and `seawall status`. It also describes the M2-C fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
+This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0, the M1 operation `check`, and the M1 commands `seawall check` and `seawall status`. It also describes the M2-C fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`. Last, it describes the M2-D operations `stop` and `resume`, and the recovery at start. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
 
@@ -8,11 +8,11 @@ An agent acts for the operator, the person who installs and runs the tool. Give 
 
 *   The approver role is a person (design, "Vocabulary" and "Processes on the tool's machine").
 *   Never add the agent's user to the approvers group.
-*   Never approve a plan, never reverse a fix and never resume a stopped gateway. These are the operations `fix_approve`, `fix_reverse` and `resume`. The gateway builds `fix_approve` and `fix_reverse`, and refuses both to an operator with `not_allowed`. `resume` is not built yet.
+*   Never approve a plan, never reverse a fix and never resume a stopped gateway. These are the operations `fix_approve`, `fix_reverse` and `resume`. The gateway builds all three, and refuses each to an operator with `not_allowed`.
 *   Leave the scope file to the person. It names the targets that the tool can reach.
 *   Leave the anchor file to the person. It is only worth something off the machine, out of the agent's reach.
 
-An agent in the operators group can run `scope_check`, `check` and `fix_plan`, which are built. A plan from `fix_plan` waits for a person in the approvers group to run `fix_approve`. The gateway refuses the operations `status`, `retest`, `stop` and `evidence_export` with `not_available` for now. The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them. The gateway operation `status` stays `not_available`, and the command `seawall status` reads the record itself.
+An agent in the operators group can run `scope_check`, `check`, `fix_plan` and `stop`, which are built. A plan from `fix_plan` waits for a person in the approvers group to run `fix_approve`. An agent can stop the gateway, and only a person in the approvers group can resume it. The gateway refuses the operations `status`, `retest` and `evidence_export` with `not_available` for now. The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them. The gateway operation `status` stays `not_available`, and the command `seawall status` reads the record itself.
 
 ## The command line
 
@@ -28,7 +28,7 @@ The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
 
-There is no other command. The commands of M2 in the design, such as `fix plan`, `retest` and `stop`, are not in the code.
+There is no other command. The commands of M2 in the design, such as `fix plan`, `retest` and `stop`, are not in the code. Send the gateway operations of M2, `stop` and `resume` included, to the gateway socket.
 
 ### Output and exit codes
 
@@ -240,8 +240,8 @@ A request has the field `op`, the name of the operation, and the arguments of th
 | `fix_approve` | No: `not_allowed` | Yes | Built |
 | `fix_reverse` | No: `not_allowed` | Yes | Built |
 | `retest` | Yes | Yes | `not_available` |
-| `stop` | Yes | Yes | `not_available` |
-| `resume` | No: `not_allowed` | Yes | `not_available` |
+| `stop` | Yes | Yes | Built |
+| `resume` | No: `not_allowed` | Yes | Built |
 | `evidence_export` | Yes | Yes | `not_available` |
 
 Every request writes at least one record line. A response after a written line carries `fingerprint`, the fingerprint of the last line that the request wrote. A refusal has this form:
@@ -339,6 +339,7 @@ The gateway reads the configuration file of `--config` (`/etc/seawall/config.tom
 
 | Reason | When |
 | --- | --- |
+| `stopped` | The gateway is stopped. See "The stop operation". |
 | `config_invalid` | The configuration file is missing, over 64 KiB, or invalid. `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800) are required. The line's `outputs` hold the error in `detail`. |
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file has no target of that name. |
@@ -362,7 +363,11 @@ Then the gateway runs the gate and the one check file on the target, as `check` 
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
 *   The check line holds the plan under `plan` in its `outputs`, and its `corr` is the plan id.
 
-When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[],"fingerprint":"<fp>"}`, with the lines written. The gateway keeps plans in memory: a restart loses every plan.
+When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[],"fingerprint":"<fp>"}`, with the lines written.
+
+A `stop` can arrive while the gate and the check run. Then the gateway keeps no plan, even for a finding. It writes a `refusal` line with `stopped`, `corr` the plan id, and answers with the refusal form.
+
+The gateway keeps plans in memory. A restart loses every plan, except the plans that the recovery at start keeps in plan state `unknown` or `reverse_failed`. See "Recovery at start".
 
 ### The fix_approve operation
 
@@ -372,6 +377,7 @@ The refusals have the refusal form. Each refusal line has `corr` the plan id, an
 
 | Reason | When |
 | --- | --- |
+| `stopped` | The gateway is stopped. See "The stop operation". |
 | `unknown_plan` | No plan has that id. |
 | `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
 | `plan_not_pending` | The plan is not pending: it was approved before, it runs, or it has ended. |
@@ -380,7 +386,7 @@ The refusals have the refusal form. Each refusal line has `corr` the plan id, an
 | `read_key_invalid` | The read key is missing, unreadable or invalid. The line's `outputs` hold the error in `detail`. |
 | `executor_busy` | 8 plans run now, the most that the executor serves at once. Try again when one ends. |
 
-A refusal leaves the plan pending. After the checks, the gateway writes these lines, each with `corr` the plan id, in this order:
+A refusal leaves the plan pending. The gateway checks `stopped` again when it moves the plan to running. So a `stop` that arrives during the other checks refuses the approval too. After the checks, the gateway writes these lines, each with `corr` the plan id, in this order:
 
 1.  An `approval` line, action `fix_approve`, with the plan in `outputs`.
 2.  An `intent` line, action `apply`, with the plan in `outputs`. When the approval or the intent write fails, nothing goes to the executor, the plan is pending again, and the response is `{"ok":false,"error":"record_failed"}`.
@@ -411,26 +417,79 @@ The plan ends in one of five states:
 | `reversed` | The step was reversed. | Free |
 | `failed` | The apply failed. The step is not applied. | Free |
 | `reverse_failed` | A reverse failed, and no guard timer can reverse the step. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
-| `unknown` | The result is not known. | Busy until a later version settles it, or the gateway restarts |
+| `unknown` | The result is not known. | Busy until `fix_reverse`, or until the next start settles it |
 
 The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`. `health` lists only the checks that ran. When a record write after the intent fails, the gateway finishes the flow and answers `{"ok":false,"error":"record_failed","plan_id":"<id>","state":"<plan state>"}`. The record then misses the line that failed.
 
 ### The fix_reverse operation
 
-`{"op":"fix_reverse","plan_id":"<id>"}` reverses a plan that ended `applied` or `reverse_failed`. Only an approver can run it. An agent never runs it.
+`{"op":"fix_reverse","plan_id":"<id>"}` reverses a plan that ended `applied`, `reverse_failed` or `unknown`. Only an approver can run it. An agent never runs it. A stopped gateway still runs it, because a reverse restores a state in which the tool was connected.
 
 The refusals have the refusal form, with `corr` the plan id:
 
 | Reason | When |
 | --- | --- |
 | `unknown_plan` | No plan has that id. |
-| `plan_not_applied` | The plan is not `applied` or `reverse_failed`. A plan that runs is not either. |
+| `plan_not_applied` | The plan is not `applied`, `reverse_failed` or `unknown`. A plan that runs is none of them. |
 | `target_busy` | Another plan of the target is pending or runs, or a `fix_plan` of the target runs now. |
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file no longer has the plan's target. |
 | `executor_busy` | 8 plans run now, the most that the executor serves at once. Try again when one ends. |
 
 Then the gateway writes an `intent` line, action `reverse`, and sends `reverse` to the executor. It writes an `outcome` line, action `reverse`, with the state map of `fix_approve`. The reverse runs even when its intent write fails. The plan ends `reversed`, `reverse_failed` or `unknown`. The response is the one of `fix_approve` without `health`.
+
+A plan in state `unknown` can have no saved state on the target, for example when the apply never ran. The helper's `reverse` then changes nothing, and the executor answers `mode_failed`. So a reverse of a plan in state `unknown` that changes nothing leaves the plan `unknown`, with outcome state `unknown`. The next start reads `pending` on the target and settles it.
+
+### The stop operation
+
+`{"op":"stop"}` stops the gateway. An operator and an approver can run it. It takes no field. While the gateway is stopped:
+
+*   `fix_plan` and `fix_approve` are refused with `stopped`, before any other refusal.
+*   A plan that runs sends no further step. When the stop comes before the apply, nothing goes to the executor. The gateway writes an `outcome` line, action `apply`, state `failed`, with `"stopped":true` in `outputs`, and the plan ends `failed`.
+*   When the stop comes after an `ok` apply, the gateway runs no further health check and sends no `confirm`. It writes an `outcome` line, action `apply`, state `unknown`, with `"stopped":true` and the health checks that ran in `outputs`. The plan ends `unknown`, and its target stays busy. With a guard delay, the timer on the target reverses the step. After `resume`, an approver can reverse the plan with `fix_reverse`.
+*   A failed health check still runs its reverse, because the reverse restores a state in which the tool was connected. `fix_reverse`, `scope_check` and `check` still run.
+
+The gateway writes one `control` line, action `stop`, with `target` and `corr` null and `outputs` `{"stopped":true,"was_stopped":<true or false>}`. A stop of a stopped gateway is answered `ok` and recorded too. The response is:
+
+```json
+{"ok":true,"stopped":true,"fingerprint":"<fp>"}
+```
+
+The stop lasts over a restart: at start, the last `control` line of the record decides whether the gateway starts stopped. When the write fails, the response is `record_failed` and the gateway is not stopped.
+
+### The resume operation
+
+`{"op":"resume"}` clears the stop. Only an approver can run it. An agent never runs it, and an operator gets `not_allowed`. It takes no field. The gateway writes one `control` line, action `resume`, with `outputs` `{"stopped":false,"was_stopped":<true or false>}`, and answers `{"ok":true,"stopped":false,"fingerprint":"<fp>"}`. A resume of a gateway that is not stopped is answered `ok` and recorded too. When the write fails, the response is `record_failed` and the gateway stays stopped.
+
+### Recovery at start
+
+At start, before it answers on its socket, the gateway reads the whole record. It looks for each plan whose last fix line leaves the action open:
+
+*   An `intent` line, action `apply` or `reverse`, with no `outcome` line after it: an interrupted apply, confirm or reverse.
+*   An `outcome` line with state `unknown`.
+*   An `outcome` line, action `apply`, state `failed`, after an `ok` apply. A health check failed, and the reverse did not reach the record. The gateway resolves it as a reverse.
+*   An `outcome` line, action `reverse`, state `failed`: the plan ended `reverse_failed`.
+
+For each target of those plans, one target after the other, the gateway runs the gate of `scope_check`. Then it reads the helper's fact `pending`: the plan ids with a saved state or an armed timer on the target. Then it writes one `outcome` line for each open action, with `corr` the plan id:
+
+| What the gateway finds | Outcome state |
+| --- | --- |
+| The scope file or the read key is invalid, the target is not in scope, the gate fails, or the read of `pending` fails | `unknown`, with the reason |
+| `pending` lists the plan id: the step is applied, or the timer can still reverse it | `unknown` |
+| `pending` does not list the plan id | `failed` for an apply, `reversed` for a reverse |
+
+The line has `inputs` `{"op":"recover"}`, because no caller asked for it, and `outputs` `{"plan_id":"<id>","recovered":true,"pending":[<ids>] or null,"reason":<reason or null>}`.
+
+A plan that ends `unknown` goes back into the plan table in plan state `unknown`, so its target stays busy. An approver can reverse it with `fix_reverse`. A plan that ended `reverse_failed` gets no new line when `pending` lists it or its read fails. It goes back into the plan table in plan state `reverse_failed`. When `pending` does not list it, the gateway writes an `outcome` line, action `reverse`, state `reversed`, and the target is free. So a person who removed the saved state by hand frees the target with a restart.
+
+A plan that really ended `applied` but lost its `outcome` line keeps its saved state, because the state stays after `confirm`. A crash after `confirm`, or a lost reply to a `confirm` that ran, leaves such a plan. `pending` lists it at every start, so it goes back in plan state `unknown` each time, and its target stays busy. The way out is `fix_reverse`, then a new `fix_plan` and `fix_approve`.
+
+A record that cannot be read, a broken chain or a malformed line included, stops the start with exit code 1. So does a recovery line that cannot be written. A gateway that starts anyway forgets the unfinished actions. systemd restarts the gateway every 5 seconds, and the start fails again until a person acts. The journal shows `seawall-gatewayd: cannot read the record: <error>`. Leave the recovery to the person:
+
+1.  Run `seawall evidence verify` to find the damaged line.
+2.  Move the damaged record folder aside and keep it. Anchor it first with `seawall evidence anchor <file>` when that command still accepts it.
+3.  Check `pending` on each target by hand, and settle each plan id that it lists.
+4.  Start the gateway on a new record folder.
 
 ## The executor socket
 

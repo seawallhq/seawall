@@ -121,42 +121,27 @@ impl Gateway {
         scope: Option<&str>,
         key: Option<&PrivateKey>,
     ) -> Gateway {
-        let dir = TempDir::new();
-        fs::write(dir.path("config.toml"), config(30, 3600)).unwrap();
-        if let Some(scope) = scope {
-            fs::write(dir.path("scope.toml"), scope).unwrap();
-        }
-        if let Some(key) = key {
-            let text = key.to_openssh(LineEnding::LF).unwrap();
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(dir.path("read-key"))
-                .unwrap()
-                .write_all(text.as_bytes())
-                .unwrap();
-        }
+        Gateway::start_in(prepare(scope, key), operators, approvers)
+    }
+
+    /// Starts a gateway in a folder that `prepare` made, and waits until its socket answers.
+    fn start_in(dir: TempDir, operators: &str, approvers: &str) -> Gateway {
         let socket = dir.path("s.sock");
         let record = dir.path("record");
-        let mut child = spawn(&socket, &record, operators, approvers);
-        let start = Instant::now();
-        while UnixStream::connect(&socket).is_err() {
-            if let Some(status) = child.try_wait().unwrap() {
-                panic!("the gateway exited at start: {status}");
-            }
-            if start.elapsed() > TIMEOUT {
-                let _ = child.kill();
-                panic!("the gateway did not listen");
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+        let child = launch(&socket, &record, operators, approvers);
         Gateway {
             child,
             socket,
             record,
             dir,
         }
+    }
+
+    /// Stops the gateway and starts it again on the same folder and record, with these groups.
+    fn restart(&mut self, operators: &str, approvers: &str) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.child = launch(&self.socket, &self.record, operators, approvers);
     }
 
     fn connect(&self) -> Client {
@@ -166,6 +151,45 @@ impl Gateway {
     fn records(&self) -> Vec<Value> {
         evidence::read_all(&self.record).unwrap()
     }
+}
+
+/// A new folder with the configuration file `config.toml`, the scope file `scope.toml` when
+/// `scope` is given, and the read key `read-key` with mode 0600 when `key` is given.
+fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
+    let dir = TempDir::new();
+    fs::write(dir.path("config.toml"), config(30, 3600)).unwrap();
+    if let Some(scope) = scope {
+        fs::write(dir.path("scope.toml"), scope).unwrap();
+    }
+    if let Some(key) = key {
+        let text = key.to_openssh(LineEnding::LF).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.path("read-key"))
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    }
+    dir
+}
+
+/// Starts a gateway and waits until its socket answers.
+fn launch(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
+    let mut child = spawn(socket, record, operators, approvers);
+    let start = Instant::now();
+    while UnixStream::connect(socket).is_err() {
+        if let Some(status) = child.try_wait().unwrap() {
+            panic!("the gateway exited at start: {status}");
+        }
+        if start.elapsed() > TIMEOUT {
+            let _ = child.kill();
+            panic!("the gateway did not listen");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    child
 }
 
 impl Drop for Gateway {
@@ -1348,4 +1372,209 @@ fn fix_plan_refusals() {
     assert_eq!(lines[4]["corr"], "p0");
     assert!(lines[6]["outputs"]["detail"].is_string());
     assert_eq!(server.connections(), 0);
+}
+
+// --- stop, resume and recovery ---------------------------------------------------------------
+
+const STOP: &str = r#"{"op":"stop"}"#;
+const RESUME: &str = r#"{"op":"resume"}"#;
+
+/// Asserts the response of `stop` or `resume`.
+fn controlled(response: &Value, stopped: bool) {
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["stopped"], stopped, "{response}");
+    assert!(response["fingerprint"].is_string(), "{response}");
+}
+
+#[test]
+fn stop_then_resume() {
+    let (mut gw, _server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
+    let mut client = gw.connect();
+    controlled(&client.send(STOP), true);
+    refused(&client.send(PLAN), "stopped");
+    let lines = gw.records();
+    let stop = &lines[0];
+    assert_eq!(stop["kind"], "control");
+    assert_eq!(stop["action"], "stop");
+    assert_eq!(stop["target"], Value::Null);
+    assert_eq!(stop["corr"], Value::Null);
+    assert_eq!(stop["state"], Value::Null);
+    assert_eq!(stop["inputs"]["caller"]["role"], "operator");
+    assert_eq!(stop["inputs"]["request"], json!({ "op": "stop" }));
+    assert_eq!(
+        stop["outputs"],
+        json!({ "stopped": true, "was_stopped": false })
+    );
+    assert_eq!(lines[1]["kind"], "refusal");
+    assert_eq!(lines[1]["action"], "fix_plan");
+    assert_eq!(lines[1]["outputs"]["reason"], "stopped");
+    drop(client);
+
+    // A restart on the same record is still stopped. The caller is now an approver.
+    gw.restart(NO_GROUP, &primary_group());
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    refused(&client.send(PLAN), "stopped");
+    controlled(&client.send(RESUME), false);
+    let id = plan_id(&mut client);
+    // A stop refuses the approval and leaves the plan pending.
+    controlled(&client.send(STOP), true);
+    refused(&client.send(&approve(&id)), "stopped");
+    controlled(&client.send(RESUME), false);
+    let response = client.send(&approve(&id));
+    assert_eq!(response["state"], "applied", "{response}");
+    assert_eq!(executor.ops(), ["apply", "confirm"]);
+    assert_eq!(
+        shape(&gw, 0),
+        [
+            line("control", "stop", None),
+            line("refusal", "fix_plan", None),
+            line("refusal", "fix_plan", None),
+            line("control", "resume", None),
+            line("check", "fix_plan", Some("finding")),
+            line("control", "stop", None),
+            line("refusal", "fix_approve", None),
+            line("control", "resume", None),
+            line("approval", "fix_approve", None),
+            line("intent", "apply", None),
+            line("outcome", "apply", Some("applied")),
+        ]
+    );
+    let lines = gw.records();
+    assert_eq!(
+        lines[3]["outputs"],
+        json!({ "stopped": false, "was_stopped": true })
+    );
+    assert_eq!(lines[3]["inputs"]["caller"]["role"], "approver");
+    assert_eq!(lines[6]["corr"], id.as_str());
+    assert_eq!(
+        evidence::verify_chain(&gw.record).unwrap(),
+        response["fingerprint"]
+    );
+}
+
+#[test]
+fn resume_by_an_operator_is_refused() {
+    let (gw, _server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
+    let mut client = gw.connect();
+    controlled(&client.send(STOP), true);
+    refused(&client.send(RESUME), "not_allowed");
+    refused(&client.send(PLAN), "stopped");
+    assert_eq!(
+        shape(&gw, 0),
+        [
+            line("control", "stop", None),
+            line("refusal", "resume", None),
+            line("refusal", "fix_plan", None),
+        ]
+    );
+    let lines = gw.records();
+    assert_eq!(lines[1]["inputs"]["caller"]["role"], "operator");
+    assert_eq!(lines[1]["outputs"]["reason"], "not_allowed");
+}
+
+/// The plan of password login on `web-1`, as the intent line of `fix_approve` holds it.
+fn plan_json(id: &str) -> Value {
+    json!({
+        "plan_id": id,
+        "check": "ssh-password-login",
+        "argument": null,
+        "step": "ssh_disable_password_login",
+        "params": [],
+        "reachability_affecting": true,
+        "guard_delay": 30,
+        "health": [{ "health": "ssh_reconnect", "argument": null }],
+        "expires": "2026-12-18T10:00:00Z",
+    })
+}
+
+/// Writes the `approval` and the apply `intent` of the plan `id` on `web-1` into the record
+/// of the folder, with no outcome, as a gateway that stopped during the apply leaves them.
+fn interrupted_record(dir: &TempDir, id: &str) {
+    let record = dir.path("record");
+    fs::create_dir_all(&record).unwrap();
+    let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
+    for (kind, action) in [
+        (evidence::Kind::Approval, "fix_approve"),
+        (evidence::Kind::Intent, "apply"),
+    ] {
+        let event = evidence::Event {
+            installation: "test-install".into(),
+            time: "2026-12-18T09:00:00Z".into(),
+            corr: Some(id.into()),
+            kind,
+            component: Some("gateway".into()),
+            target: Some("web-1".into()),
+            action: Some(action.into()),
+            inputs: json!({}),
+            outputs: plan_json(id),
+            state: None,
+        };
+        writer.append(&event).unwrap();
+    }
+}
+
+#[test]
+fn an_unfinished_action_is_found_at_start() {
+    let id = "p00112233aabbccdd";
+    // `pending` on the target, or `None` for a target that is not reachable.
+    for (pending, state) in [
+        (Some(id), "unknown"),
+        (Some("none"), "failed"),
+        (None, "unknown"),
+    ] {
+        let key = random_key();
+        let server = check_server(
+            &key,
+            Reply::value("enabled"),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        );
+        let scope = match pending {
+            Some(value) => {
+                server.set_reply("inspect pending", Reply::value(value));
+                server.target("web-1", &server.host_key)
+            }
+            None => target_table("web-1", closed_port(), &server.host_key),
+        };
+        let dir = prepare(Some(&scope), Some(&key));
+        interrupted_record(&dir, id);
+        let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+
+        // The outcome is in the record before the socket answers.
+        let lines = gw.records();
+        assert_eq!(lines.len(), 3, "{pending:?}");
+        let outcome = &lines[2];
+        assert_eq!(outcome["kind"], "outcome");
+        assert_eq!(outcome["action"], "apply");
+        assert_eq!(outcome["state"], state, "{pending:?}");
+        assert_eq!(outcome["corr"], id);
+        assert_eq!(outcome["target"], "web-1");
+        assert_eq!(outcome["component"], "gateway");
+        assert_eq!(outcome["inputs"], json!({ "op": "recover" }));
+        let (listed, reason) = match pending {
+            Some("none") => (json!([]), Value::Null),
+            Some(value) => (json!([value]), Value::Null),
+            None => (Value::Null, json!("unreachable")),
+        };
+        assert_eq!(
+            outcome["outputs"],
+            json!({ "plan_id": id, "recovered": true, "pending": listed, "reason": reason })
+        );
+        if pending.is_some() {
+            assert_eq!(
+                server.commands(),
+                ["inspect helper_checksum", "inspect pending"]
+            );
+        }
+
+        let mut client = gw.connect();
+        if state == "unknown" {
+            refused(&client.send(PLAN), "target_busy");
+        } else {
+            plan_id(&mut client);
+        }
+        evidence::verify_chain(&gw.record).unwrap();
+    }
 }

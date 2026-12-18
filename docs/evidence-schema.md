@@ -40,9 +40,32 @@ The crate writes every value with `serde_json`. It sorts the object keys inside 
 | --- | --- |
 | `check` | `finding`, `clean`, `not_checked` or `check_failed` |
 | `outcome` | `applied`, `reversed`, `failed` or `unknown` |
-| `intent`, `refusal`, `approval`, `placed`, `removed` | `null` |
+| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | `null` |
 
 What each kind records is in the design section [Record](designs/seawall.md#record).
+
+### Control lines
+
+The gateway writes one `control` line for each `stop` and each `resume` request:
+
+*   `action` is `stop` or `resume`.
+*   `inputs` holds the caller and the request, `{"op":"stop"}` or `{"op":"resume"}`, as on every line of a request.
+*   `target` and `corr` are `null`.
+*   `outputs` is `{"stopped":<true or false>,"was_stopped":<true or false>}`: the stop state after the request and before it.
+
+The last `control` line of the record decides whether the gateway starts stopped.
+
+### Recovered outcome lines
+
+At start, the gateway writes an `outcome` line for each fix action that the record leaves open. It first reads the helper's fact `pending` on the target. Such a line has:
+
+*   `action` `apply` or `reverse`, the action that it settles.
+*   `corr` the plan id, and `target` the plan's target.
+*   `inputs` `{"op":"recover"}`, because no caller asked for it.
+*   `outputs` `{"plan_id":"<id>","recovered":true,"pending":[<plan ids>] or null,"reason":<reason or null>}`. When the read of `pending` failed, `pending` is null and `reason` holds the reason.
+*   `state` `unknown` when `pending` lists the plan id or its read failed, else `failed` for an apply and `reversed` for a reverse.
+
+[docs/agents.md](agents.md), "Recovery at start", gives the rules.
 
 ## Fingerprints and the chain
 
@@ -92,7 +115,7 @@ Only an anchor that the operator stored off the machine shows them, as `ANCHOR M
 
 ## The fixed sample
 
-[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds a record of seven lines in two files, one line of each kind, and its last fingerprint. The Rust test `sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) writes the same events with the crate and compares the files byte for byte. The test `sample_verified_by_the_crate` checks the sample with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the sample and on edited copies of it.
+[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds a record of seven lines in two files, one line of each kind but `control`, and its last fingerprint. The Rust test `sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) writes the same events with the crate and compares the files byte for byte. The test `sample_verified_by_the_crate` checks the sample with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the sample and on edited copies of it.
 
 After an intended change of the line format, rebuild the sample and commit it:
 

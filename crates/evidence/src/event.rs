@@ -39,10 +39,12 @@ pub enum Kind {
     Placed,
     /// A saved state or a timer was removed from a target.
     Removed,
+    /// An operator or an approver stopped the gateway or resumed it.
+    Control,
 }
 
 impl Kind {
-    const ALL: [Kind; 7] = [
+    const ALL: [Kind; 8] = [
         Kind::Check,
         Kind::Intent,
         Kind::Outcome,
@@ -50,6 +52,7 @@ impl Kind {
         Kind::Approval,
         Kind::Placed,
         Kind::Removed,
+        Kind::Control,
     ];
 
     /// The name of the kind on the wire.
@@ -62,6 +65,7 @@ impl Kind {
             Kind::Approval => "approval",
             Kind::Placed => "placed",
             Kind::Removed => "removed",
+            Kind::Control => "control",
         }
     }
 
@@ -235,6 +239,7 @@ mod tests {
                 Kind::Approval,
                 Kind::Placed,
                 Kind::Removed,
+                Kind::Control,
             ] {
                 assert!(!k.allows(Some(s)));
             }
@@ -243,6 +248,17 @@ mod tests {
         assert!(!Kind::Outcome.allows(None));
         assert!(Kind::Intent.allows(None));
         assert!(Kind::Removed.allows(None));
+        assert!(Kind::Control.allows(None));
+    }
+
+    #[test]
+    fn control_is_a_kind_with_no_state() {
+        assert_eq!(Kind::Control.name(), "control");
+        assert_eq!(Kind::from_name("control"), Some(Kind::Control));
+        assert!(Kind::Control.allows(None));
+        for s in State::ALL {
+            assert!(!Kind::Control.allows(Some(s)), "{s:?}");
+        }
     }
 
     #[test]

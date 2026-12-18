@@ -6,11 +6,15 @@
 //! calls this module. The run takes the executor, the health checks and the record write as
 //! arguments, so the unit tests fake each one and can fail one chosen record write.
 //!
-//! The plans live in memory, under one lock. A restart loses them. See docs/designs/seawall.md,
-//! "CUJ 2: Approve and apply a reversible fix", "CUJ 3: A fix that can cut the tool's access",
-//! "Processes on the tool's machine" (the gateway service, the executor service and "One plan
-//! per target at a time"), "Record" (kinds and states, write order) and "Detailed
-//! Implementation Plan", "5. `crates/gateway/`".
+//! The plans live in memory, under one lock, with the stop flag. A restart loses them, apart
+//! from the plans that `recover.rs` restores at start in plan state `unknown` or
+//! `reverse_failed` through `Table::restore`. While the gateway is stopped, the table makes no
+//! pending plan and moves no plan to running for an apply, and `approve` sends no further step
+//! of a running plan. See docs/designs/seawall.md, "CUJ 2: Approve and apply a reversible fix",
+//! "CUJ 3: A fix that can cut the tool's access", "Processes on the tool's machine" (the gateway
+//! service, the executor service, Stop and "One plan per target at a time"), "Record" (kinds
+//! and states, write order, unfinished actions) and "Detailed Implementation Plan", "5.
+//! `crates/gateway/`".
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -220,6 +224,64 @@ impl Plan {
         })
     }
 
+    /// The plan that `json` shows, read back from the `outputs` of an intent line, with the
+    /// target from the line's `target` field. `expires` is 0 and the state `unknown`: a
+    /// restored plan is `unknown` or `reverse_failed`, and neither expires. `None` when the
+    /// outputs do not hold a plan.
+    pub fn from_json(target: &str, outputs: &Value) -> Option<Plan> {
+        let text = |key: &str| outputs.get(key).and_then(Value::as_str).map(str::to_owned);
+        let step_name = text("step")?;
+        let step = [
+            StepType::SshDisablePasswordLogin,
+            StepType::AccountLock,
+            StepType::FirewallRestrictPort,
+        ]
+        .into_iter()
+        .find(|s| s.as_str() == step_name)?;
+        let argument = match outputs.get("argument")? {
+            Value::Null => None,
+            Value::String(a) => Some(a.clone()),
+            _ => return None,
+        };
+        let params = outputs
+            .get("params")?
+            .as_array()?
+            .iter()
+            .map(|p| p.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        let guard_delay = match outputs.get("guard_delay")? {
+            Value::Null => None,
+            value => Some(value.as_u64()?),
+        };
+        let health = outputs
+            .get("health")?
+            .as_array()?
+            .iter()
+            .map(|h| {
+                let argument = h.get("argument")?;
+                match (h.get("health")?.as_str()?, argument) {
+                    ("ssh_reconnect", Value::Null) => Some(HealthCheck::SshReconnect),
+                    ("tcp_connect", Value::String(port)) => {
+                        port.parse().ok().map(HealthCheck::TcpConnect)
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Plan {
+            id: text("plan_id")?,
+            target: target.to_string(),
+            check: text("check")?,
+            argument,
+            step,
+            params,
+            guard_delay,
+            health,
+            expires: 0,
+            state: PlanState::Unknown,
+        })
+    }
+
     fn expired(&self, now: u64) -> bool {
         now >= self.expires
     }
@@ -238,6 +300,8 @@ struct Inner {
     plans: HashMap<String, Plan>,
     /// Targets whose `fix_plan` runs now.
     reserved: HashSet<String>,
+    /// Set by `stop` and cleared by `resume`.
+    stopped: bool,
 }
 
 impl Inner {
@@ -299,10 +363,14 @@ impl Inner {
         self.plans.get_mut(id).ok_or("unknown_plan")
     }
 
-    /// The plan `id` that a reverse can run on, or why it cannot.
+    /// The plan `id` that a reverse can run on, or why it cannot. A plan in state `unknown`
+    /// can be reversed: its apply intent authorises the reverse ("Write order").
     fn reversible(&mut self, id: &str, now: u64) -> Result<&mut Plan, &'static str> {
         let plan = self.plans.get(id).ok_or("unknown_plan")?;
-        if !matches!(plan.state, PlanState::Applied | PlanState::ReverseFailed) {
+        if !matches!(
+            plan.state,
+            PlanState::Applied | PlanState::ReverseFailed | PlanState::Unknown
+        ) {
             return Err("plan_not_applied");
         }
         if self.busy_for_reverse(&plan.target, id, now) {
@@ -349,10 +417,14 @@ impl Table {
     }
 
     /// Checks the plan again as `check_approve` does and moves it to running, or refuses with
-    /// `executor_busy` when `MAX_RUNNING` plans run now.
+    /// `stopped` while the gateway is stopped, or with `executor_busy` when `MAX_RUNNING`
+    /// plans run now. A refusal leaves the plan pending.
     pub fn start_approve(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
         let mut inner = self.lock();
         inner.pending(id, now)?;
+        if inner.stopped {
+            return Err("stopped");
+        }
         inner.room_to_run()?;
         let plan = inner.pending(id, now)?;
         plan.state = PlanState::Running;
@@ -366,14 +438,16 @@ impl Table {
     }
 
     /// Checks the plan again as `check_reverse` does and moves it to running, or refuses with
-    /// `executor_busy` when `MAX_RUNNING` plans run now.
+    /// `executor_busy` when `MAX_RUNNING` plans run now. It returns the plan as it was before
+    /// the move, so `reverse` knows whether it was `unknown`.
     pub fn start_reverse(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
         let mut inner = self.lock();
         inner.reversible(id, now)?;
         inner.room_to_run()?;
         let plan = inner.reversible(id, now)?;
+        let before = plan.clone();
         plan.state = PlanState::Running;
-        Ok(plan.clone())
+        Ok(before)
     }
 
     /// Sets the state of the plan `id`.
@@ -381,6 +455,27 @@ impl Table {
         if let Some(plan) = self.lock().plans.get_mut(id) {
             plan.state = state;
         }
+    }
+
+    /// Keeps a plan that recovery found at start, in this state.
+    pub fn restore(&self, mut plan: Plan, state: PlanState) {
+        plan.state = state;
+        self.lock().plans.insert(plan.id.clone(), plan);
+    }
+
+    /// Sets the stop flag: no new pending plan, no apply, no further step of a running plan.
+    pub fn stop(&self) {
+        self.lock().stopped = true;
+    }
+
+    /// Clears the stop flag.
+    pub fn resume(&self) {
+        self.lock().stopped = false;
+    }
+
+    /// Whether the gateway is stopped.
+    pub fn stopped(&self) -> bool {
+        self.lock().stopped
     }
 }
 
@@ -392,12 +487,17 @@ pub struct Reservation<'a> {
 
 impl Reservation<'_> {
     /// Keeps the plan as pending and ends the reservation in one step, so the target is never
-    /// free in between.
-    pub fn insert(self, plan: Plan) {
+    /// free in between. While the gateway is stopped, it refuses with `stopped` and keeps no
+    /// plan, and the reservation ends.
+    pub fn insert(self, plan: Plan) -> Result<(), &'static str> {
         let mut inner = self.table.lock();
-        inner.plans.insert(plan.id.clone(), plan);
         inner.reserved.remove(&self.target);
         // Drop runs next and finds the reservation gone.
+        if inner.stopped {
+            return Err("stopped");
+        }
+        inner.plans.insert(plan.id.clone(), plan);
+        Ok(())
     }
 }
 
@@ -630,6 +730,13 @@ fn not_sent(table: &Table, plan: &Plan, back: PlanState) -> Value {
 /// Runs an approved plan that `Table::start_approve` moved to running: the approval and the
 /// intent lines, the apply, the health checks, then the confirm or the reverse, and the
 /// outcome lines. It sets the end state of the plan and returns the response.
+///
+/// It reads the stop flag before the apply, before each health check and before the confirm.
+/// A stop before the apply sends nothing and ends the plan `failed`. A stop after an `ok`
+/// apply runs no further health check and no confirm, and ends the plan `unknown`, so its
+/// target stays busy and a guard timer on it can still reverse the step. A failed health check
+/// still runs its reverse, because the reverse restores a state in which the tool was
+/// connected.
 pub fn approve(
     table: &Table,
     plan: &Plan,
@@ -654,6 +761,16 @@ pub fn approve(
         failed: false,
         last: None,
     };
+    if table.stopped() {
+        lines.write(Line {
+            kind: Kind::Outcome,
+            action: "apply",
+            outputs: json!({ "plan_id": plan.id, "health": [], "stopped": true }),
+            state: Some(State::Failed),
+        });
+        table.set_state(&plan.id, PlanState::Failed);
+        return lines.response(plan, PlanState::Failed, Some(Vec::new()));
+    }
     let apply = executor.send(&request("apply", plan));
     let applied = effect(&apply);
     if applied != Effect::Done {
@@ -673,7 +790,27 @@ pub fn approve(
     }
     let mut health = Vec::new();
     let mut passed = true;
+    // After an `ok` apply, a stop ends the run with an outcome `unknown`.
+    let stopped = |health: Vec<Value>, lines: &mut Lines<'_, '_>| {
+        lines.write(Line {
+            kind: Kind::Outcome,
+            action: "apply",
+            outputs: json!({
+                "plan_id": plan.id,
+                "apply": apply.outputs(),
+                "health": health,
+                "stopped": true,
+            }),
+            state: Some(State::Unknown),
+        });
+        table.set_state(&plan.id, PlanState::Unknown);
+        health
+    };
     for &check in &plan.health {
+        if table.stopped() {
+            let health = stopped(health, &mut lines);
+            return lines.response(plan, PlanState::Unknown, Some(health));
+        }
         let outcome = checks.run(check);
         let (name, argument) = health_name(check);
         health.push(outcome.outputs(name, argument.as_deref()));
@@ -686,6 +823,10 @@ pub fn approve(
         let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": health });
         let mut state = State::Applied;
         if plan.guard_delay.is_some() {
+            if table.stopped() {
+                let health = stopped(health, &mut lines);
+                return lines.response(plan, PlanState::Unknown, Some(health));
+            }
             let confirm = executor.send(&request("confirm", plan));
             if effect(&confirm) != Effect::Done {
                 // The timer on the target can still reverse the step.
@@ -719,9 +860,9 @@ pub fn approve(
     lines.response(plan, end, Some(health))
 }
 
-/// Runs a reverse of a plan that `Table::start_reverse` moved to running: the intent line,
-/// the reverse and the outcome line. It sets the end state of the plan and returns the
-/// response.
+/// Runs a reverse of a plan that `Table::start_reverse` moved to running, with `plan` as it
+/// was before the move: the intent line, the reverse and the outcome line. It sets the end
+/// state of the plan and returns the response.
 pub fn reverse(
     table: &Table,
     plan: &Plan,
@@ -733,15 +874,18 @@ pub fn reverse(
         failed: false,
         last: None,
     };
-    let end = run_reverse(plan, false, executor, &mut lines);
+    // A plan in state `unknown` can have no saved state on the target, so a reverse that
+    // changes nothing leaves it `unknown` for the next start to settle, not `reverse_failed`.
+    let end = run_reverse(plan, plan.state == PlanState::Unknown, executor, &mut lines);
     table.set_state(&plan.id, end);
     lines.response(plan, end, None)
 }
 
 /// The intent line, the reverse and the outcome line. The reverse runs even when the intent
 /// write fails, because the apply intent authorises it (Record, "Write order"). When the guard
-/// timer on the target is still armed, a reverse that changed nothing ends `unknown`, because
-/// the timer can still reverse the step (CUJ 3).
+/// timer on the target is still armed, or the plan was `unknown`, a reverse that changed
+/// nothing ends `unknown`, because the timer can still reverse the step (CUJ 3) or the target
+/// may hold no saved state.
 fn run_reverse(
     plan: &Plan,
     timer_armed: bool,
@@ -809,7 +953,8 @@ mod tests {
         table
             .reserve(&plan.target, NOW)
             .unwrap()
-            .insert(plan.clone());
+            .insert(plan.clone())
+            .unwrap();
         table
     }
 
@@ -1025,7 +1170,7 @@ mod tests {
         drop(reservation);
         // A dropped reservation frees the target.
         let reservation = table.reserve("web-1", NOW).unwrap();
-        reservation.insert(password_plan("p1"));
+        reservation.insert(password_plan("p1")).unwrap();
         assert_eq!(table.reserve("web-1", NOW).err(), Some("target_busy"));
         assert_eq!(state(&table, "p1"), PlanState::Pending);
     }
@@ -1099,7 +1244,11 @@ mod tests {
                 &format!("web-{n}"),
                 &format!("p{n}"),
             );
-            table.reserve(&plan.target, NOW).unwrap().insert(plan);
+            table
+                .reserve(&plan.target, NOW)
+                .unwrap()
+                .insert(plan)
+                .unwrap();
         }
         for n in 0..MAX_RUNNING {
             assert!(table.start_approve(&format!("p{n}"), NOW).is_ok());
@@ -1140,12 +1289,16 @@ mod tests {
     fn a_reverse_waits_for_another_plan_of_the_target() {
         let table = table_with(&password_plan("p1"));
         table.set_state("p1", PlanState::Applied);
-        table.reserve("web-1", NOW).unwrap().insert(plan_of(
-            "default-account-unlocked",
-            Some("guest"),
-            "web-1",
-            "p2",
-        ));
+        table
+            .reserve("web-1", NOW)
+            .unwrap()
+            .insert(plan_of(
+                "default-account-unlocked",
+                Some("guest"),
+                "web-1",
+                "p2",
+            ))
+            .unwrap();
         assert_eq!(table.check_reverse("p1", NOW).err(), Some("target_busy"));
         table.set_state("p2", PlanState::Failed);
         assert!(table.check_reverse("p1", NOW).is_ok());
@@ -1439,10 +1592,211 @@ mod tests {
             table.reserve("web-1", NOW + 1_000).err(),
             Some("target_busy")
         );
+        // An approver can reverse a plan in state `unknown`.
+        assert!(table.check_reverse("p1", NOW).is_ok());
+    }
+
+    /// An executor that sets the stop flag when it gets `apply`, as a `stop` that arrives while
+    /// the apply runs.
+    struct StopOnApply<'a> {
+        inner: FakeExecutor,
+        table: &'a Table,
+    }
+
+    impl Executor for StopOnApply<'_> {
+        fn send(&mut self, request: &Value) -> Reply {
+            if request["op"] == "apply" {
+                self.table.stop();
+            }
+            self.inner.send(request)
+        }
+    }
+
+    /// Health checks that set the stop flag and then fail, as a `stop` that arrives while a
+    /// health check runs.
+    struct StopThenFail<'a> {
+        table: &'a Table,
+    }
+
+    impl HealthChecks for StopThenFail<'_> {
+        fn run(&mut self, _check: HealthCheck) -> Outcome {
+            self.table.stop();
+            Outcome {
+                passed: false,
+                reason: Some("connect_failed"),
+                detail: "fake".into(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_before_the_apply_sends_nothing() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let running = table.start_approve("p1", NOW).unwrap();
+        table.stop();
+        let mut executor = FakeExecutor::default();
+        let mut health = FakeHealth::default();
+        let mut record = Record::new(None);
+        let response = approve(&table, &running, &mut executor, &mut health, &mut |l| {
+            record.write(l)
+        });
+        assert!(executor.sent.is_empty());
+        assert!(health.ran.is_empty());
         assert_eq!(
-            table.start_reverse("p1", NOW).err(),
-            Some("plan_not_applied")
+            record.shape(),
+            [
+                ("approval", "fix_approve", None),
+                ("intent", "apply", None),
+                ("outcome", "apply", Some("failed")),
+            ]
         );
+        assert_eq!(record.lines[2].outputs["stopped"], true);
+        assert_eq!(response["state"], "failed");
+        assert_eq!(state(&table, "p1"), PlanState::Failed);
+    }
+
+    #[test]
+    fn a_stop_after_the_apply_runs_no_health_check_and_no_confirm() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = StopOnApply {
+            inner: FakeExecutor::default(),
+            table: &table,
+        };
+        let mut health = FakeHealth::default();
+        let mut record = Record::new(None);
+        let running = table.start_approve("p1", NOW).unwrap();
+        let response = approve(&table, &running, &mut executor, &mut health, &mut |l| {
+            record.write(l)
+        });
+        assert_eq!(executor.inner.ops(), ["apply"]);
+        assert!(health.ran.is_empty());
+        assert_eq!(record.lines[2].action, "apply");
+        assert_eq!(record.lines[2].state, Some(State::Unknown));
+        assert_eq!(record.lines[2].outputs["stopped"], true);
+        assert_eq!(record.lines[2].outputs["apply"]["ok"], true);
+        assert_eq!(response["state"], "unknown");
+        assert_eq!(state(&table, "p1"), PlanState::Unknown);
+        table.resume();
+        assert_eq!(
+            table.reserve("web-1", NOW + 1_000).err(),
+            Some("target_busy")
+        );
+    }
+
+    #[test]
+    fn a_stop_before_the_confirm_sends_no_confirm() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        // The one health check of the plan stops the gateway and passes.
+        struct StopThenPass<'a>(&'a Table);
+        impl HealthChecks for StopThenPass<'_> {
+            fn run(&mut self, _check: HealthCheck) -> Outcome {
+                self.0.stop();
+                Outcome {
+                    passed: true,
+                    reason: None,
+                    detail: "fake".into(),
+                }
+            }
+        }
+        let mut executor = FakeExecutor::default();
+        let mut record = Record::new(None);
+        let running = table.start_approve("p1", NOW).unwrap();
+        let response = approve(
+            &table,
+            &running,
+            &mut executor,
+            &mut StopThenPass(&table),
+            &mut |l| record.write(l),
+        );
+        assert_eq!(executor.ops(), ["apply"]);
+        assert_eq!(record.lines[2].state, Some(State::Unknown));
+        assert_eq!(
+            record.lines[2].outputs["health"].as_array().unwrap().len(),
+            1
+        );
+        assert_eq!(response["state"], "unknown");
+    }
+
+    #[test]
+    fn a_stop_after_a_failed_health_check_still_reverses() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut record = Record::new(None);
+        let running = table.start_approve("p1", NOW).unwrap();
+        let response = approve(
+            &table,
+            &running,
+            &mut executor,
+            &mut StopThenFail { table: &table },
+            &mut |l| record.write(l),
+        );
+        assert_eq!(executor.ops(), ["apply", "reverse"]);
+        assert_eq!(response["state"], "reversed");
+        assert!(table.stopped());
+    }
+
+    #[test]
+    fn a_stopped_table_moves_no_plan_to_running() {
+        let table = table_with(&password_plan("p1"));
+        table.stop();
+        assert_eq!(table.start_approve("p1", NOW).err(), Some("stopped"));
+        assert_eq!(state(&table, "p1"), PlanState::Pending);
+        table.resume();
+        assert!(table.start_approve("p1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_stopped_table_keeps_no_new_plan() {
+        let table = Table::default();
+        let reservation = table.reserve("web-1", NOW).unwrap();
+        table.stop();
+        assert_eq!(
+            reservation.insert(password_plan("p1")).err(),
+            Some("stopped")
+        );
+        assert!(table.get("p1").is_none());
+        // The reservation ended with the refusal.
+        table.resume();
+        assert!(table.reserve("web-1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_plan_in_state_unknown_can_be_reversed() {
+        let plan = password_plan("p1");
+        let table = Table::default();
+        table.restore(plan, PlanState::Unknown);
+        assert_eq!(table.reserve("web-1", NOW).err(), Some("target_busy"));
+        let mut executor = FakeExecutor::default();
+        let mut record = Record::new(None);
+        let response = run_reverse(&table, "p1", &mut executor, &mut record);
+        assert_eq!(executor.ops(), ["reverse"]);
+        assert_eq!(
+            record.shape(),
+            [
+                ("intent", "reverse", None),
+                ("outcome", "reverse", Some("reversed"))
+            ]
+        );
+        assert_eq!(response["state"], "reversed");
+        assert!(table.reserve("web-1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_reverse_of_an_unknown_plan_that_changes_nothing_stays_unknown() {
+        // An account lock has no guard timer, so only the state `unknown` makes this `unknown`.
+        let plan = plan_of("default-account-unlocked", Some("guest"), "web-1", "p1");
+        let table = Table::default();
+        table.restore(plan, PlanState::Unknown);
+        let mut executor = FakeExecutor::default().answer("reverse", error("mode_failed"));
+        let mut record = Record::new(None);
+        let response = run_reverse(&table, "p1", &mut executor, &mut record);
+        assert_eq!(record.lines[1].state, Some(State::Unknown));
+        assert_eq!(response["state"], "unknown");
+        assert_eq!(state(&table, "p1"), PlanState::Unknown);
     }
 
     #[test]

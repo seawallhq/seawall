@@ -138,6 +138,17 @@ edit_line "$dir/$f1" 3 '/"state":null/"state":"applied"/'
 run "$dir"
 expect "state not allowed" 1 "$f1:3:" "does not allow state applied"
 
+# A `control` line, the kind of `stop` and `resume`, with state null and with a state. The edit
+# of the last line breaks no chain.
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 '/"kind":"refusal"/"kind":"control"/'
+run "$dir"
+expect "control line" 0 "verify_chain: OK"
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 '/"kind":"refusal"/"kind":"control"/; 3s/"state":null/"state":"applied"/'
+run "$dir"
+expect "control line with a state" 1 "$f2:3:" "does not allow state applied"
+
 # A seq of true.
 dir="$(fresh)"
 edit_line "$dir/$f1" 1 '/"seq":1,/"seq":true,/'
