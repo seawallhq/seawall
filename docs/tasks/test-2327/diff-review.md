@@ -34,3 +34,31 @@ Checks run at the head: `shellcheck helper/seawall-helper` passes, `scripts/chec
 *   [P3] `perform_firewall` does not read `listening` before the step: PROPOSE FIX as a follow-up. The gap predates this task, as the reviewer says. Recorded in followups.md.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 7fa6c37ac55e616710e737999ef45c6e62f19f3d
+
+[✅ LGTM]
+
+Fix-diff round: reviewed head 7fa6c37ac55e616710e737999ef45c6e62f19f3d, change `git diff b5e3b1673ef71e6c31307fead4a6e9af227b41f6` (the code-review fixes only).
+
+Outside the records folder, the fix changes one sentence in three places. "no entry of a family that the listener serves" now reads "no entry of any family that the listener serves" in:
+
+- `helper/install.md` line 153, the `firewall_restrict_port` row
+- `docs/designs/seawall.md` line 180, section "The helper"
+- the `perform_firewall` comment in `helper/seawall-helper` (lines 1186-1187)
+
+The new wording matches the code. The END block of `nft_awk` (`helper/seawall-helper` lines 747-753) prints `blocked` only when `nb == cnt`, which means every served family's `fam_state` is `blocked`. With a single blocked family and another family that is restricted, it prints `restricted`. A grep of `helper/` and `docs/designs/` finds no other copy of the old wording. The fix changes no code, so the behavior is the same.
+
+The records changes are consistent. `code-review.md` holds the skill output and a triage, and does not yet end with `Blocking issues: none`, which a later step adds (rule 3). `followups.md` records the P2 and P3 of diff round 1 and the code review's pre_existing finding. The checklist's "Writing audit" has an entry for the edited `helper/install.md` row that covers all three skills. The "## Code-review fixes" section names the fix and the findings left open.
+
+Checks run at the head: `shellcheck helper/seawall-helper` passes, and `scripts/check_docs.py` reports 0 problems in 95 files.
+
+No findings.
+
+### Triage
+
+None: the round has no findings.
+
+Final verdict: LGTM
