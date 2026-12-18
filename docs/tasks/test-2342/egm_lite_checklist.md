@@ -99,10 +99,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec of the checklist), container and range tests, writing audit.
-*   Head: the commit "feat: account_lock also expires the account (TEST-2342)".
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2342/egm_lite_checklist.md, the diff against the merge base with origin/main.
+*   Step done: triage of diff review round 1 (LGTM, one P2 and one P3 in followups.md).
+*   Last reviewed head: aab0d6e33b61efa78eaf32564d03fa9609c2b366.
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2342/diff-review.md, docs/tasks/test-2342/followups.md.
 
 ---
 
