@@ -110,11 +110,16 @@ done
 
 # Plan ids.
 long_id="$(printf 'a%.0s' $(seq 1 65))"
-for plan_id in '' -p "$long_id" a/b .. . .p1 'p 1'; do
+for plan_id in '' -p "$long_id" a/b .. . .p1 'p 1' 1p 9 300 0abc; do
   refused apply "$ssh_step" "$plan_id"
   refused confirm "$plan_id"
   refused reverse "$plan_id"
 done
+# A plan id starts with a letter or _, so a guard delay in the place of the plan id is refused.
+refused apply "$ssh_step" 300
+refused apply account_lock admin 300
+refused apply "$fw_step" 22 10.0.0.1 300
+refused apply "$ssh_step" 300 60
 
 # Guard delays.
 for delay in 0 29 3601 060 5m -30 30s 1e3 ''; do
@@ -186,6 +191,9 @@ if [ "$on_target" -eq 0 ]; then
   accepted apply "$ssh_step" p1 3600
   accepted apply account_lock admin p1
   accepted apply account_lock ubuntu A_1-b 300
+  accepted apply account_lock admin _p1
+  accepted confirm _p1
+  accepted reverse z9
   accepted apply "$fw_step" 1 10.0.0.1 p1
   accepted apply "$fw_step" 65535 10.0.0.0/8,192.168.1.0/24,0.0.0.0/1 p1
   accepted apply "$fw_step" 22 2001:db8::/32,::1,fe80::/10,1:2:3:4:5:6:7:8,1:2:3:4:5:6:7:: p1 60
