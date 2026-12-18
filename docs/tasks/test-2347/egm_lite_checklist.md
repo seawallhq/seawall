@@ -97,10 +97,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes. The one finding marked to fix (docs/agents.md resume sentence) is fixed.
-*   Last reviewed head: e61e66cb0937fffa81d94440cde9495e32358ebe. The fixes diff is in diff-round-2.diff of the runner scratchpad.
-*   Next step: diff review round 2 of the code-review fixes.
-*   Files to read: docs/tasks/test-2347/code-review.md, "## Code-review fixes" in this checklist.
+*   Step done: triage of diff review round 2 (fix-diff). Final verdict: LGTM. One P3 went to followups.md.
+*   Last reviewed head: f8906e450b1236c14c542fc65a40302f4cf610d4. No change outside the records folder after it.
+*   Next step: code-review tail.
+*   Files to read: docs/tasks/test-2347/diff-review.md ("## Round 2 (fix-diff)"), docs/tasks/test-2347/code-review.md.
 
 ## Known risks
 
