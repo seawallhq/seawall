@@ -27,3 +27,21 @@
 *   [7] [P3] PROPOSE FIX. Trivial and clearly right. Evidence: the check id pattern `^[a-z0-9][a-z0-9-]{0,63}$` (crates/checks/src/lib.rs line 867) allows `gate` and not `-`. Fixed in the checklist: a gate entry prints `-` in place of the check id.
 
 Final verdict: findings 1 P1, 3 P2, 3 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] docs/agents.md, first section (the paragraph on roles, line 15 today): it says "The commands `init`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket", and in the same paragraph lists `status` among the operations that the gateway refuses with `not_available`. The change targets name the first paragraph, the command table, the "M0 has no other command" line, the exit table, the record reasons and the new sections, but not this sentence. Once `seawall status` exists, an agent that reads this paragraph can take "`status` ... `not_available`" to mean that the command does not work. Fix: add `status` to the list of commands that read files and not the socket, and say that the gateway operation `status` stays `not_available` while the command `seawall status` reads the record itself.
+
+[P3] seawall check / refusal without a fingerprint: the gateway answers `{"ok":false,"error":"record_failed"}` with no `fingerprint` when a record write fails, also partway through a `check` after lines were written. The checklist says "the fingerprint of the refusal is the last line" and does not name this case. Fix: state that a refusal with no `fingerprint` prints `fingerprint: unknown` (JSON null), as the design's tamper-evidence rule says, and add the `record_failed` response to the unit tests of the `check` outcome.
+
+[P3] seawall status / JSON on a failure: the JSON form is given for success only. Fix: state the failure form, for example `{"ok":false,"error":"record_broken","detail":<text>,"checks":[],"fingerprint":null}` or without `checks`, in line with the evidence commands, and say which in the `seawall status` section of `docs/agents.md`.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX. Trivial and clearly right. Evidence: docs/agents.md line 15 lists `status` among the operations that the gateway refuses with `not_available`, and the next sentence lists the commands that read files, not the socket, without `status`. Fixed in the checklist: the docs/agents.md target adds `status` to that list and says that the gateway operation `status` stays `not_available` while the command `seawall status` reads the record itself.
+*   [2] [P3] PROPOSE FIX. Trivial and clearly right. Evidence: `record_failed()` in crates/gateway/src/main.rs (line 411) answers `{"ok":false,"error":"record_failed"}` with no `fingerprint`, and the tamper-evidence rule of docs/designs/seawall.md (line 296) prints `fingerprint: unknown`, null in JSON, when the command did not learn it. Fixed in the checklist: the refusal bullet of `seawall check` names this case, and the unit tests of the `check` outcome cover a `record_failed` response.
+*   [3] [P3] PROPOSE FIX. Trivial and clearly right. Evidence: `Outcome::failure` in crates/cli/src/main.rs (line 163) writes `ok`, `error` and `detail` and no command fields, the form of the evidence commands. Fixed in the checklist: a record that does not verify gives `{"ok":false,"error":"record_broken","detail":<text>,"fingerprint":null}` with no `checks`, and the `seawall status` section of docs/agents.md states both forms.
+
+Final verdict: LGTM
