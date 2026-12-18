@@ -18,3 +18,19 @@ Checked against the checklist, the Macro task and the design sections it names, 
 *   [2] [P3] docs/install.md line 77 gives the old reason: PROPOSE FIX, deferred to `followups.md`. The fix is outside the records folder, and the round passed, so a change after the reviewed head would need a new round (rule 5).
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: a1b85d6b1984644cc133626b4ed5124281ee3cbb
+
+[✅ LGTM]
+
+Reviewed only the fixes since 0e60c0af1ea52cd5456267378538918a63f9bbe6, at head a1b85d6b1984644cc133626b4ed5124281ee3cbb. The one code-side change is docs/install.md line 77. It now gives the same reason as the comment at the top of packaging/seawall-executord.service: wait until M2 ships the fix flow of the gateway, because nothing calls the executor until then and its arguments can change. It no longer says that the program comes with M2. That fixes code-review finding 1 and the round 1 [P3]. The lines in docs/install.md lines 115 and 118 ("from milestone M2") are still correct. docs/threat-model.md, docs/agents.md and README.md agree with the new sentence. `scripts/check_docs.py` reports 0 problems. The two `[⏳ ACK]` items in "## Unverified blind spots" each name the M2 range test task that runs their deferred check, and followups.md records both checks. So no `[⚠️ UNVERIFIED]` tag is left in the checklist. The writing audit has a row for docs/install.md for all three skills. The follow-up for code-review finding 2 (no `host_key` after a refused sign-in) is recorded in followups.md, and the request still fails closed.
+
+[P3] docs/tasks/test-2344/egm_lite_checklist.md, "## Writing audit", the docs/install.md row: it says "\"Do not\" became \"Never\"", but the sentence at the old head already began with "Never install or enable". Only the unit file's comment says "Do not". The fix rewrote the reason, not the verb. Fix: say that the reason sentence was rewritten and that "Never" was kept.
+
+### Triage
+
+*   [1] [P3] the docs/install.md row of "## Writing audit" says "Do not" became "Never": PROPOSE FIX, applied in this round in the records folder. Evidence: `git show 0e60c0a:docs/install.md` line 77 already begins with "Never install or enable", and only the comment in `packaging/seawall-executord.service` says "Do not". The row now says that the reason sentence was rewritten and that "Never" was kept.
+
+Final verdict: LGTM

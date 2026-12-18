@@ -87,11 +87,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (finding 1 fixed in docs/install.md).
-*   Reviewed head of round 1: 0e60c0af1ea52cd5456267378538918a63f9bbe6.
+*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM, and the P3 fixed in "## Writing audit".
+*   Reviewed head of round 2: a1b85d6b1984644cc133626b4ed5124281ee3cbb.
 *   Head: this commit (`git log -1` on task/test-2344).
-*   Next step: fix-diff review round 2 on `git diff 0e60c0af1ea52cd5456267378538918a63f9bbe6`.
-*   Files to read: docs/tasks/test-2344/code-review.md, "## Code-review fixes" above.
+*   Next step: the code-review tail step.
+*   Files to read: docs/tasks/test-2344/diff-review.md, "## Round 2 (fix-diff)".
 
 ## Writing audit
 
@@ -108,7 +108,7 @@ The audit covers the text that this task added or changed in each document. `scr
 | `docs/agents.md` | No finding. | No finding. | No finding. |
 | `docs/dependencies.md` | No finding: table cells only. | No finding. | No finding. |
 | `README.md` | No finding. | No finding. | No finding. |
-| `docs/install.md` | Code-review fix of the executor sentence in section 6: "Do not" became "Never" (a prohibition), and the reason names the fix flow of the gateway. Both sentences are under 20 words. | No finding. | No finding. |
+| `docs/install.md` | Code-review fix of the executor sentence in section 6: the reason sentence was rewritten to name the fix flow of the gateway, and "Never" (a prohibition) was kept. Both sentences are under 20 words. | No finding. | No finding. |
 
 ## Known risks
 
