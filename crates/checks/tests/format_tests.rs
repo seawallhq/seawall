@@ -1,0 +1,616 @@
+//! Tests of the check file format through the public API of the crate.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use checks::{
+    ACCOUNTS, Class, FACTS, FormatError, HEALTH_TYPES, HealthCheck, ReadFailed, STEP_TYPES, State,
+    StepType, load, parse,
+};
+
+const SSH: &str = r#"
+id = "ssh-password-login"
+class = "reversible"
+health = ["ssh_reconnect"]
+
+[detect]
+fact = "ssh_password_login"
+finding = "enabled"
+
+[fix]
+step = "ssh_disable_password_login"
+"#;
+
+const ACCOUNT: &str = r#"
+id = "default-account-unlocked"
+class = "reversible"
+health = ["ssh_reconnect"]
+
+[detect]
+fact = "account_state"
+arguments = ["admin", "pi", "ubuntu"]
+finding = "unlocked"
+
+[fix]
+step = "account_lock"
+"#;
+
+const PORT: &str = r#"
+id = "management-port-public"
+class = "reversible"
+health = ["ssh_reconnect", "tcp_connect"]
+
+[detect]
+fact = "listening"
+arguments = ["22", "3306"]
+finding = "non-local firewall=allowed"
+
+[fix]
+step = "firewall_restrict_port"
+allowed = "10.0.0.0/8,fd00::/8"
+"#;
+
+const PACKAGE: &str = r#"
+id = "package-below-fixed"
+class = "human-only"
+
+[detect]
+fact = "package_version"
+below = { openssh-server = "1:9.2p1-2+deb12u7", libc6 = "2.36-9+deb12u10" }
+"#;
+
+/// Parses the text and returns the error, failing when the text is accepted.
+fn refused(text: &str) -> FormatError {
+    match parse(text) {
+        Ok(file) => panic!("accepted: {file:?}"),
+        Err(e) => e,
+    }
+}
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn set(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
+// --- The acceptance cases ----------------------------------------------------------------
+
+#[test]
+fn unknown_fact() {
+    let text = SSH.replace("fact = \"ssh_password_login\"", "fact = \"ssh_root_login\"");
+    assert!(matches!(refused(&text), FormatError::UnknownFact(_)));
+}
+
+#[test]
+fn unknown_step_type() {
+    let text = SSH.replace(
+        "step = \"ssh_disable_password_login\"",
+        "step = \"ssh_disable_login\"",
+    );
+    assert!(matches!(refused(&text), FormatError::UnknownStep(_)));
+}
+
+#[test]
+fn missing_fix_on_a_reversible_file() {
+    let text = SSH.replace("[fix]\nstep = \"ssh_disable_password_login\"\n", "");
+    assert_eq!(refused(&text), FormatError::MissingFix);
+}
+
+#[test]
+fn fix_on_a_human_only_file() {
+    let text = format!("{PACKAGE}\n[fix]\nstep = \"account_lock\"\n");
+    let error = refused(&text);
+    assert!(matches!(error, FormatError::HumanOnly(_)));
+    assert!(error.to_string().starts_with("fix:"), "{error}");
+}
+
+// --- More refusals ---------------------------------------------------------------------------
+
+#[test]
+fn missing_health_on_a_reversible_file() {
+    let text = SSH.replace("health = [\"ssh_reconnect\"]\n", "");
+    assert_eq!(refused(&text), FormatError::MissingHealth);
+    let text = SSH.replace("health = [\"ssh_reconnect\"]", "health = []");
+    assert_eq!(refused(&text), FormatError::MissingHealth);
+}
+
+#[test]
+fn health_on_a_human_only_file() {
+    let text = PACKAGE.replace(
+        "class = \"human-only\"\n",
+        "class = \"human-only\"\nhealth = [\"ssh_reconnect\"]\n",
+    );
+    let error = refused(&text);
+    assert!(matches!(error, FormatError::HumanOnly(_)));
+    assert!(error.to_string().starts_with("health:"), "{error}");
+}
+
+#[test]
+fn unknown_key() {
+    let top = SSH.replace("class = ", "reverse = \"none\"\nclass = ");
+    assert!(matches!(refused(&top), FormatError::Toml(_)));
+    let detect = SSH.replace("finding = ", "severity = \"high\"\nfinding = ");
+    assert!(matches!(refused(&detect), FormatError::Toml(_)));
+    let fix = format!("{SSH}delay = 30\n");
+    assert!(matches!(refused(&fix), FormatError::Toml(_)));
+}
+
+#[test]
+fn unknown_class() {
+    let text = SSH.replace("class = \"reversible\"", "class = \"automatic\"");
+    assert!(matches!(refused(&text), FormatError::Toml(_)));
+}
+
+#[test]
+fn bad_id() {
+    let text = SSH.replace("id = \"ssh-password-login\"", "id = \"SSH_login\"");
+    assert!(matches!(refused(&text), FormatError::BadId(_)));
+}
+
+#[test]
+fn unknown_health_type() {
+    let text = SSH.replace("[\"ssh_reconnect\"]", "[\"http_get\"]");
+    assert!(matches!(refused(&text), FormatError::BadHealth(_)));
+    let text = SSH.replace(
+        "[\"ssh_reconnect\"]",
+        "[\"ssh_reconnect\", \"ssh_reconnect\"]",
+    );
+    assert!(matches!(refused(&text), FormatError::BadHealth(_)));
+}
+
+#[test]
+fn tcp_connect_needs_listening() {
+    let text = SSH.replace(
+        "[\"ssh_reconnect\"]",
+        "[\"ssh_reconnect\", \"tcp_connect\"]",
+    );
+    assert!(matches!(refused(&text), FormatError::BadHealth(_)));
+}
+
+#[test]
+fn arguments_follow_the_fact() {
+    let extra = SSH.replace("finding = ", "arguments = [\"22\"]\nfinding = ");
+    assert!(matches!(refused(&extra), FormatError::BadArgument(_)));
+    let missing = PORT.replace("arguments = [\"22\", \"3306\"]\n", "");
+    assert!(matches!(refused(&missing), FormatError::BadArgument(_)));
+    let empty = PORT.replace("[\"22\", \"3306\"]", "[]");
+    assert!(matches!(refused(&empty), FormatError::BadArgument(_)));
+    let many: Vec<String> = (1..=65).map(|p| format!("\"{p}\"")).collect();
+    let many = PORT.replace("[\"22\", \"3306\"]", &format!("[{}]", many.join(", ")));
+    assert!(matches!(refused(&many), FormatError::BadArgument(_)));
+    let on_package = PACKAGE.replace("below = ", "arguments = [\"libc6\"]\nbelow = ");
+    assert!(matches!(refused(&on_package), FormatError::BadArgument(_)));
+}
+
+#[test]
+fn bad_argument_form() {
+    for port in ["022", "0", "65536", "ssh"] {
+        let text = PORT.replace("\"3306\"", &format!("\"{port}\""));
+        assert!(
+            matches!(refused(&text), FormatError::BadArgument(_)),
+            "{port}"
+        );
+    }
+    let text = ACCOUNT.replace("\"pi\"", "\"Pi\"");
+    assert!(matches!(refused(&text), FormatError::BadArgument(_)));
+    let text = PACKAGE.replace("libc6 =", "\"Libc6\" =");
+    assert!(matches!(refused(&text), FormatError::BadArgument(_)));
+}
+
+#[test]
+fn repeated_argument() {
+    let text = PORT.replace("[\"22\", \"3306\"]", "[\"22\", \"22\"]");
+    assert!(matches!(refused(&text), FormatError::BadArgument(_)));
+}
+
+#[test]
+fn finding_the_fact_cannot_print() {
+    for (text, from, to) in [
+        (SSH, "\"enabled\"", "\"yes\""),
+        (ACCOUNT, "\"unlocked\"", "\"open\""),
+        (PORT, "\"non-local firewall=allowed\"", "\"public\""),
+        (SSH, "finding = \"enabled\"\n", ""),
+    ] {
+        let text = text.replace(from, to);
+        assert!(matches!(refused(&text), FormatError::BadFinding(_)), "{to}");
+    }
+    let on_package = PACKAGE.replace("below = ", "finding = \"1.0\"\nbelow = ");
+    assert!(matches!(refused(&on_package), FormatError::BadFinding(_)));
+    let checksum = |finding: &str| {
+        format!(
+            "id = \"helper\"\nclass = \"human-only\"\n[detect]\nfact = \"helper_checksum\"\nfinding = \"{finding}\"\n"
+        )
+    };
+    assert!(parse(&checksum(&"a".repeat(64))).is_ok());
+    for bad in ["A".repeat(64), "a".repeat(63), "g".repeat(64)] {
+        assert!(matches!(
+            refused(&checksum(&bad)),
+            FormatError::BadFinding(_)
+        ));
+    }
+    let pending = |finding: &str| {
+        format!(
+            "id = \"pending\"\nclass = \"human-only\"\n[detect]\nfact = \"pending\"\nfinding = \"{finding}\"\n"
+        )
+    };
+    assert!(parse(&pending("none")).is_ok());
+    assert!(parse(&pending("p1")).is_ok());
+    for bad in ["-p", "p1\\np2", ""] {
+        assert!(
+            matches!(refused(&pending(bad)), FormatError::BadFinding(_)),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn bad_fixed_version() {
+    for version in ["latest", "", "1.0-", ":1.0"] {
+        let text = PACKAGE.replace("\"2.36-9+deb12u10\"", &format!("\"{version}\""));
+        assert!(
+            matches!(refused(&text), FormatError::BadFixedVersion(_)),
+            "{version}"
+        );
+    }
+    let missing = PACKAGE.replace(
+        "below = { openssh-server = \"1:9.2p1-2+deb12u7\", libc6 = \"2.36-9+deb12u10\" }",
+        "",
+    );
+    assert!(matches!(refused(&missing), FormatError::BadFixedVersion(_)));
+    let empty = PACKAGE.replace(
+        "{ openssh-server = \"1:9.2p1-2+deb12u7\", libc6 = \"2.36-9+deb12u10\" }",
+        "{}",
+    );
+    assert!(matches!(refused(&empty), FormatError::BadFixedVersion(_)));
+    let on_ssh = SSH.replace("finding = ", "below = { libc6 = \"1.0\" }\nfinding = ");
+    assert!(matches!(refused(&on_ssh), FormatError::BadFixedVersion(_)));
+}
+
+#[test]
+fn step_that_does_not_fit_the_fact() {
+    let text = SSH.replace("\"ssh_disable_password_login\"\n", "\"account_lock\"\n");
+    assert!(matches!(refused(&text), FormatError::StepMismatch(_)));
+    let text = ACCOUNT.replace("\"account_lock\"", "\"firewall_restrict_port\"");
+    assert!(matches!(refused(&text), FormatError::StepMismatch(_)));
+}
+
+#[test]
+fn account_outside_the_list() {
+    for account in ["alice", "root", "seawall-read", "seawall-write"] {
+        let text = ACCOUNT.replace("\"pi\"", &format!("\"{account}\""));
+        assert!(
+            matches!(refused(&text), FormatError::BadParameter(_)),
+            "{account}"
+        );
+    }
+}
+
+#[test]
+fn bad_parameters() {
+    for allowed in [
+        "",
+        "10.0.0.1,",
+        "10.0.0.1,,10.0.0.2",
+        "10.0.0.1, 10.0.0.2",
+        "10.0.0.1/8",
+        "10.0.0.0/0",
+        "2001:DB8::/32",
+        "any",
+    ] {
+        let text = PORT.replace("10.0.0.0/8,fd00::/8", allowed);
+        assert!(
+            matches!(refused(&text), FormatError::BadParameter(_)),
+            "{allowed:?}"
+        );
+    }
+    let missing = PORT.replace("allowed = \"10.0.0.0/8,fd00::/8\"\n", "");
+    assert!(matches!(refused(&missing), FormatError::BadParameter(_)));
+    let extra = format!("{SSH}allowed = \"10.0.0.0/8\"\n");
+    assert!(matches!(refused(&extra), FormatError::BadParameter(_)));
+    let not_a_string = PORT.replace("\"10.0.0.0/8,fd00::/8\"", "[\"10.0.0.0/8\"]");
+    assert!(matches!(refused(&not_a_string), FormatError::Toml(_)));
+}
+
+// --- Valid files and their plans --------------------------------------------------------------
+
+#[test]
+fn valid_files_load_and_plan() {
+    let ssh = parse(SSH).unwrap();
+    assert_eq!(ssh.class, Class::Reversible);
+    let plan = ssh.plan(None).unwrap();
+    assert_eq!(plan.check_id, "ssh-password-login");
+    assert_eq!(plan.step, StepType::SshDisablePasswordLogin);
+    assert!(plan.step.reachability_affecting());
+    assert!(plan.parameters.is_empty());
+    assert_eq!(plan.health, vec![HealthCheck::SshReconnect]);
+
+    let account = parse(ACCOUNT).unwrap();
+    let plan = account.plan(Some("pi")).unwrap();
+    assert_eq!(plan.step, StepType::AccountLock);
+    assert!(!plan.step.reachability_affecting());
+    assert_eq!(plan.parameters, vec!["pi"]);
+    assert_eq!(plan.health, vec![HealthCheck::SshReconnect]);
+
+    let port = parse(PORT).unwrap();
+    let plan = port.plan(Some("3306")).unwrap();
+    assert_eq!(plan.step, StepType::FirewallRestrictPort);
+    assert!(plan.step.reachability_affecting());
+    assert_eq!(plan.parameters, vec!["3306", "10.0.0.0/8,fd00::/8"]);
+    assert_eq!(
+        plan.health,
+        vec![HealthCheck::SshReconnect, HealthCheck::TcpConnect(3306)]
+    );
+
+    let package = parse(PACKAGE).unwrap();
+    assert_eq!(package.class, Class::HumanOnly);
+    assert!(package.fix.is_none());
+    assert!(package.health.is_empty());
+    assert_eq!(package.detect.arguments, vec!["libc6", "openssh-server"]);
+    assert_eq!(package.plan(Some("libc6")), None);
+}
+
+#[test]
+fn plan_only_for_listed_arguments() {
+    let port = parse(PORT).unwrap();
+    assert_eq!(port.plan(Some("8080")), None);
+    assert_eq!(port.plan(None), None);
+    let account = parse(ACCOUNT).unwrap();
+    assert_eq!(account.plan(Some("guest")), None);
+    assert_eq!(account.plan(None), None);
+    let ssh = parse(SSH).unwrap();
+    assert_eq!(ssh.plan(Some("22")), None);
+}
+
+#[test]
+fn load_checks_the_file_name() {
+    let dir = std::env::temp_dir().join(format!("checks-format-tests-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let good = dir.join("management-port-public.toml");
+    fs::write(&good, PORT).unwrap();
+    let bad = dir.join("port.toml");
+    fs::write(&bad, PORT).unwrap();
+    let loaded = load(&good);
+    let renamed = load(&bad);
+    let missing = load(&dir.join("absent.toml"));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(loaded.unwrap().id, "management-port-public");
+    assert!(matches!(renamed, Err(FormatError::FileName(_))));
+    assert!(matches!(missing, Err(FormatError::Read(_))));
+}
+
+// --- States ----------------------------------------------------------------------------------
+
+#[test]
+fn states() {
+    let ssh = parse(SSH).unwrap();
+    assert_eq!(ssh.state(None, Err(ReadFailed)), State::CheckFailed);
+    assert_eq!(ssh.state(None, Ok("yes")), State::CheckFailed);
+    assert_eq!(ssh.state(None, Ok("enabled\n")), State::CheckFailed);
+    assert_eq!(ssh.state(None, Ok("enabled")), State::Finding);
+    assert_eq!(ssh.state(None, Ok("disabled")), State::Clean);
+    assert_eq!(ssh.state(Some("22"), Ok("enabled")), State::CheckFailed);
+
+    let port = parse(PORT).unwrap();
+    let allowed = Ok("non-local firewall=allowed");
+    assert_eq!(port.state(Some("22"), allowed), State::Finding);
+    assert_eq!(port.state(Some("22"), Ok("local-only")), State::Clean);
+    assert_eq!(port.state(Some("8080"), allowed), State::CheckFailed);
+    assert_eq!(port.state(None, allowed), State::CheckFailed);
+    assert_eq!(port.state(Some("22"), Ok("open")), State::CheckFailed);
+
+    let account = parse(ACCOUNT).unwrap();
+    assert_eq!(account.state(Some("pi"), Ok("unlocked")), State::Finding);
+    assert_eq!(account.state(Some("pi"), Ok("absent")), State::Clean);
+    assert_eq!(
+        account.state(Some("pi"), Err(ReadFailed)),
+        State::CheckFailed
+    );
+
+    assert_eq!(State::Clean.as_str(), "clean");
+    assert_eq!(State::Finding.as_str(), "finding");
+    assert_eq!(State::CheckFailed.as_str(), "check_failed");
+}
+
+#[test]
+fn package_states() {
+    let package = parse(PACKAGE).unwrap();
+    let state = |value| package.state(Some("libc6"), Ok(value));
+    assert_eq!(state("2.36-9+deb12u7"), State::Finding);
+    assert_eq!(state("2.36-9+deb12u10"), State::Clean);
+    assert_eq!(state("2.36-9+deb12u11"), State::Clean);
+    assert_eq!(state("1:2.0"), State::Clean);
+    assert_eq!(state("not-installed"), State::Clean);
+    assert_eq!(state("unknown"), State::CheckFailed);
+    assert_eq!(package.state(Some("zlib1g"), Ok("1.0")), State::CheckFailed);
+    assert_eq!(package.state(None, Ok("1.0")), State::CheckFailed);
+    assert_eq!(
+        package.state(Some("openssh-server"), Ok("1:9.2p1-2+deb12u6")),
+        State::Finding
+    );
+}
+
+#[test]
+fn pending_states() {
+    let file = parse(
+        "id = \"pending\"\nclass = \"human-only\"\n[detect]\nfact = \"pending\"\nfinding = \"p1\"\n",
+    )
+    .unwrap();
+    assert_eq!(file.state(None, Ok("p1")), State::Finding);
+    assert_eq!(file.state(None, Ok("none")), State::Clean);
+    assert_eq!(file.state(None, Ok("p1\np2")), State::Clean);
+    assert_eq!(file.state(None, Ok("p2\np1")), State::CheckFailed);
+    assert_eq!(file.state(None, Ok("p1\np1")), State::CheckFailed);
+    assert_eq!(file.state(None, Ok("p1\n")), State::CheckFailed);
+    assert_eq!(file.state(None, Ok("-p")), State::CheckFailed);
+}
+
+// --- The one list ----------------------------------------------------------------------------
+
+/// The lines of the shell function `name`, from its opening line to the `}` that closes it.
+fn function_body<'a>(script: &'a str, name: &str) -> Vec<&'a str> {
+    let open = format!("{name}() {{");
+    script
+        .lines()
+        .skip_while(|l| *l != open)
+        .skip(1)
+        .take_while(|l| *l != "}")
+        .collect()
+}
+
+/// The facts of the arms of the `case $fact in` block of `run_fact()`, one fact per arm in the
+/// form `(name)`.
+fn helper_facts(script: &str) -> BTreeSet<String> {
+    function_body(script, "run_fact")
+        .into_iter()
+        .skip_while(|l| l.trim() != "case $fact in")
+        .skip(1)
+        .take_while(|l| l.trim() != "esac")
+        .filter_map(|l| {
+            let arm = l.trim().strip_prefix('(')?;
+            Some(arm[..arm.find(')')?].to_string())
+        })
+        .collect()
+}
+
+/// The step types of the arms of `check_step()`.
+fn helper_steps(script: &str) -> BTreeSet<String> {
+    function_body(script, "check_step")
+        .into_iter()
+        .filter_map(|l| {
+            let name = l.trim().strip_suffix(')')?;
+            (!name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
+                .then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// The accounts of the `return 0` arm of `check_account()`.
+fn helper_accounts(script: &str) -> BTreeSet<String> {
+    let body = function_body(script, "check_account");
+    let arm = body
+        .iter()
+        .find(|l| l.trim_end().ends_with(") return 0 ;;"))
+        .expect("the return 0 arm of check_account");
+    let names = &arm[..arm.find(')').unwrap()];
+    names.split('|').map(|n| n.trim().to_string()).collect()
+}
+
+/// The line of "Closed lists" that starts with this bullet label.
+fn design_bullet<'a>(design: &'a str, label: &str) -> &'a str {
+    let start = format!("*   **{label}");
+    design
+        .lines()
+        .find(|l| l.starts_with(&start))
+        .unwrap_or_else(|| panic!("no bullet {label} in the design"))
+}
+
+/// Whether the back-quoted text is a name with its argument forms: `^[a-z_]+( <[a-z ]+>)*$`.
+fn name_form(text: &str) -> bool {
+    let mut parts = text.splitn(2, ' ');
+    let name = parts.next().unwrap_or("");
+    let name_ok = !name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c == b'_');
+    let mut rest = parts.next().map(|r| format!(" {r}")).unwrap_or_default();
+    while !rest.is_empty() {
+        let Some(after) = rest.strip_prefix(" <") else {
+            return false;
+        };
+        let Some(end) = after.find('>') else {
+            return false;
+        };
+        let inner = &after[..end];
+        if inner.is_empty() || !inner.bytes().all(|c| c.is_ascii_lowercase() || c == b' ') {
+            return false;
+        }
+        rest = after[end + 1..].to_string();
+    }
+    name_ok
+}
+
+/// The names of a bullet of "Closed lists": the text is cut at "The firewall part", and each
+/// back-quoted text that matches [`name_form`], comes right after "** ", ": " or ". " and is
+/// followed by " (", "." or the end of the line gives its first word.
+fn design_names(bullet: &str) -> BTreeSet<String> {
+    let text = bullet.split("The firewall part").next().unwrap();
+    let mut names = BTreeSet::new();
+    let mut quoted = text.split('`');
+    let mut before = quoted.next().unwrap().to_string();
+    while let (Some(inside), Some(after)) = (quoted.next(), quoted.next()) {
+        let starts = before.ends_with("** ") || before.ends_with(": ") || before.ends_with(". ");
+        let ends = after.is_empty() || after.starts_with(" (") || after.starts_with('.');
+        if starts && ends && name_form(inside) {
+            names.insert(inside.split(' ').next().unwrap().to_string());
+        }
+        before = after.to_string();
+    }
+    names
+}
+
+/// The back-quoted accounts of the accounts bullet, between its label and the first ". ".
+fn design_accounts(bullet: &str) -> BTreeSet<String> {
+    let list = bullet.split(":** ").nth(1).unwrap();
+    let list = list.split(". ").next().unwrap();
+    list.split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
+/// The names of the `FACTS` array of crates/gateway/src/read.rs.
+fn gateway_facts(source: &str) -> BTreeSet<String> {
+    source
+        .lines()
+        .skip_while(|l| !l.starts_with("pub const FACTS"))
+        .skip(1)
+        .take_while(|l| l.trim() != "];")
+        .map(|l| l.trim().trim_end_matches(',').trim_matches('"').to_string())
+        .collect()
+}
+
+#[test]
+fn one_list_matches_the_helper() {
+    let script = fs::read_to_string(repo().join("helper/seawall-helper")).unwrap();
+    assert_eq!(helper_facts(&script), set(&FACTS));
+    assert_eq!(helper_steps(&script), set(&STEP_TYPES));
+    assert_eq!(helper_accounts(&script), set(&ACCOUNTS));
+    // A rename in the helper fails the comparison.
+    let renamed = script.replace("(listening) fact_listening", "(listen) fact_listening");
+    assert_ne!(helper_facts(&renamed), set(&FACTS));
+    let renamed = script.replace("\taccount_lock)\n", "\taccount_lock_now)\n");
+    assert_ne!(helper_steps(&renamed), set(&STEP_TYPES));
+    let renamed = script.replace("| pi |", "| raspberry |");
+    assert_ne!(helper_accounts(&renamed), set(&ACCOUNTS));
+}
+
+#[test]
+fn one_list_matches_the_design() {
+    let design = fs::read_to_string(repo().join("docs/designs/seawall.md")).unwrap();
+    let facts = design_bullet(&design, "Facts (inspect),**");
+    let steps = design_bullet(&design, "Step types:**");
+    let health = design_bullet(&design, "Health types,**");
+    let accounts = design_bullet(&design, "Accounts that `account_lock` locks:**");
+    assert_eq!(design_names(facts), set(&FACTS));
+    assert_eq!(design_names(steps), set(&STEP_TYPES));
+    assert_eq!(design_names(health), set(&HEALTH_TYPES));
+    assert_eq!(design_accounts(accounts), set(&ACCOUNTS));
+    // A rename in the design fails the comparison.
+    let renamed = facts.replace("`pending` (", "`pending_plans` (");
+    assert_ne!(design_names(&renamed), set(&FACTS));
+    let renamed = steps.replace("`account_lock <name>`", "`lock_account <name>`");
+    assert_ne!(design_names(&renamed), set(&STEP_TYPES));
+    let renamed = health.replace("`ssh_reconnect`", "`ssh_login`");
+    assert_ne!(design_names(&renamed), set(&HEALTH_TYPES));
+    let renamed = accounts.replace("`guest`", "`visitor`");
+    assert_ne!(design_accounts(&renamed), set(&ACCOUNTS));
+}
+
+#[test]
+fn one_list_matches_the_gateway() {
+    let source = fs::read_to_string(repo().join("crates/gateway/src/read.rs")).unwrap();
+    assert_eq!(gateway_facts(&source), set(&FACTS));
+    let renamed = source.replace("    \"helper_checksum\",", "    \"checksum\",");
+    assert_ne!(gateway_facts(&renamed), set(&FACTS));
+}

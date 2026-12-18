@@ -23,7 +23,8 @@ The links are relative to the repository root. The work is at milestone M0.
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its three crates
+- [crates/README.md](crates/README.md): the Rust workspace and its four crates
+- [crates/checks/README.md](crates/checks/README.md): the library of the check files
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/gateway/README.md](crates/gateway/README.md): the gateway service seawall-gatewayd

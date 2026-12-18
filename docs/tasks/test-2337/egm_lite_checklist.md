@@ -49,33 +49,34 @@ allowed = "10.0.0.0/8,fd00::/8"
 
 ## Change targets
 
-- [ ] [Cargo.toml](../../../Cargo.toml) (modify): add `"crates/checks"` to the workspace members, first, in sorted order.
-- [ ] [Cargo.lock](../../../Cargo.lock) (modify): the new package `checks`, made by the first build. `toml` and `serde` are already in the lock at their newest releases, so no other package changes.
-- [ ] crates/checks/Cargo.toml (create): package `checks`, version `0.0.0`, `publish = false`, the workspace `edition`, `license` and `rust-version`, as `crates/evidence/Cargo.toml` does. Dependencies at the design's pins, which `cargo search` gave as the newest stable releases on 2026-12-18: `serde = { version = "1.0.230", features = ["derive"] }` and `toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }`. No other dependency.
-- [ ] crates/checks/src/lib.rs (create), the public API of the crate:
+- [x] [Cargo.toml](../../../Cargo.toml) (modify): add `"crates/checks"` to the workspace members, first, in sorted order.
+- [x] [Cargo.lock](../../../Cargo.lock) (modify): the new package `checks`, made by the first build. `toml` and `serde` are already in the lock at their newest releases, so no other package changes.
+- [x] crates/checks/Cargo.toml (create): package `checks`, version `0.0.0`, `publish = false`, the workspace `edition`, `license` and `rust-version`, as `crates/evidence/Cargo.toml` does. Dependencies at the design's pins, which `cargo search` gave as the newest stable releases on 2026-12-18: `serde = { version = "1.0.230", features = ["derive"] }` and `toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }`. No other dependency.
+- [x] crates/checks/src/lib.rs (create), the public API of the crate:
     *   `FACTS` (the six facts), `STEP_TYPES` (the three step types), `HEALTH_TYPES` (`ssh_reconnect`, `tcp_connect`) and `ACCOUNTS` (the helper's seven accounts): the one list of each, as `pub const` arrays of `&str`, in the order of "Closed lists".
     *   `CheckFile` (`id`, `class`, `detect`, `fix`, `health`), `Class`, `Detect`, `Fix` and `Health`, the checked form of a file. `parse(text: &str) -> Result<CheckFile, FormatError>` parses and validates TOML text, and `load(path: &Path) -> Result<CheckFile, FormatError>` reads a file, calls `parse` and checks the file name. `FormatError` is an enum with one variant for each kind of refusal (read, TOML syntax or unknown key, bad id, file name, unknown fact, bad or repeated argument, bad finding value, bad fixed version, unknown step type, step that does not fit the fact, bad parameter, missing fix, missing health, fix or health on a human-only file, unknown health type), each with a message that names the key.
     *   `State` (`Clean`, `Finding`, `CheckFailed`) with `as_str` giving `clean`, `finding` and `check_failed`. `CheckFile::state(&self, argument: Option<&str>, value: Result<&str, ReadFailed>) -> State`: `ReadFailed` is a public unit struct of the crate. A failed read is `CheckFailed`. A value that the fact cannot print (the forms of the `detect.finding` bullet above, and for `package_version` a Debian version or `not-installed`) is `CheckFailed`, because the helper never guesses and an odd value means the read failed. Otherwise `Finding` when the value equals `detect.finding`, or for `package_version` when the installed version compares below the fixed version of that package, and `Clean` else. An argument that is not one of the file's arguments is `CheckFailed`, and so are `Some(argument)` on a fact that takes none and `None` on a fact that needs one. For `pending`, a value of several lines is valid when each line is a plan id and the lines are sorted and distinct.
     *   The Debian version comparison of `deb-version(7)` (epoch, then upstream version, then revision, each compared by the dpkg ordering in which `~` sorts before everything, letters before other characters, and digit runs as numbers), in a private function with unit tests: `1.0~rc1 < 1.0`, `1:0.9 > 2.0`, `1.0-1 < 1.0-2`, `2.30 > 2.4`, `1.0 = 1.0`.
     *   `Plan` (`check_id`, `step`, `parameters: Vec<String>`, `health: Vec<HealthCheck>`) and `HealthCheck` (`SshReconnect`, `TcpConnect(u16)`). `CheckFile::plan(&self, argument: Option<&str>) -> Option<Plan>` builds the plan for a finding: `None` for a human-only file, for an argument that is not one of the file's arguments and for `None` on `account_lock` or `firewall_restrict_port`, so that it never builds an `apply` command for an account or port that the file does not list, and the words after the step type of the `apply` command form otherwise (none, the account name, or the port and the allowed addresses). The plan id and the guard delay are not part of it: the gateway adds them in M2. `StepType::reachability_affecting` says which steps need a guard delay (`ssh_disable_password_login`, `firewall_restrict_port`).
     *   The forms of the helper, in private functions: account name `^[a-z_][a-z0-9_-]{0,31}$`, port 1 to 65535 with no leading zero, package name `^[a-z0-9][a-z0-9+.-]+$`, plan id `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$` (for `pending` values), and the allowed-address rules of "The helper", with unit tests for each refused form of `helper/tests/refused_input.sh` that applies to a parameter.
-- [ ] crates/checks/tests/format_tests.rs (create), tests through the public API with check files written as strings and, for `load`, in a temporary folder under `std::env::temp_dir()` that the test removes:
+- [x] crates/checks/tests/format_tests.rs (create), tests through the public API with check files written as strings and, for `load`, in a temporary folder under `std::env::temp_dir()` that the test removes:
     *   The acceptance cases: unknown fact, unknown step type, missing fix on a reversible file, fix present on a human-only file. Each asserts the `FormatError` variant.
     *   Also: missing health on a reversible file, health on a human-only file, unknown key, unknown class, unknown health type, an argument on a fact with none and no argument on a fact that needs one, a bad argument form, a repeated argument (`arguments = ["22", "22"]`), a finding value the fact cannot print, a step that does not fit the fact, an account outside the list and `root`, a bad address list, a bad fixed version, `tcp_connect` without `listening`, a file name that differs from the id, `plan` with an argument that the file does not list and `plan(None)` on `firewall_restrict_port`, both `None`. One valid file for each row of the table in "Check files" loads, and its plan has the step words of the `apply` command form.
     *   States: a failed read and an unexpected value give `check_failed`. The finding value gives `finding`, and another valid value `clean`. For `package_version`: below gives `finding`, equal and above give `clean`, `not-installed` gives `clean`.
     *   The one list: the test reads `helper/seawall-helper` from `CARGO_MANIFEST_DIR` and takes the fact names from the arms of the `case $fact in` block of `run_fact()`, one fact per arm in the form `(name)`, the step types from the arms of `check_step()` and the accounts from the `return 0` arm of `check_account()`, and asserts that each equals `FACTS`, `STEP_TYPES` and `ACCOUNTS` as sets. It reads "Closed lists" of `docs/designs/seawall.md`. In each of the Facts, Step types and Health types bullets, it cuts the text at "The firewall part", takes each back-quoted text that matches `^[a-z_]+( <[a-z ]+>)*$`, comes right after "** ", ": " or ". " and is followed by " (", "." or the end of the line, and keeps its first word. It asserts that these, and the back-quoted accounts of the accounts bullet, equal the crate's lists. It reads `FACTS` of `crates/gateway/src/read.rs` as text and asserts the same six names. A rename in any of the four places fails the test.
-- [ ] crates/checks/README.md (create): what the crate does, its files, its test command `cargo test -p checks --locked`, the design sections it implements, and a link to the format in "Check files". Same layout as `crates/evidence/README.md`.
-- [ ] [crates/README.md](../../../crates/README.md) (modify, rule 18): a row for `checks/` (Library, "Check files: load, validate, state and plan", "Check files" and "4. `crates/checks/`"), and "the three crates" becomes "the four crates" in the Test section.
-- [ ] [llms.txt](../../../llms.txt) (modify, rule 18): a line for `crates/checks/README.md`, and "its three crates" becomes "its four crates".
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Check files" gets the keys of the format above in a short list: `detect.arguments`, `detect.below` for `package_version`, the parameters of each step type and where the account name and the port come from, `tcp_connect` taking the port of the finding, and the refusals, with the same wording for `allowed` as the format above. "4. `crates/checks/`" names `crates/checks/README.md`. In "Dependencies", the `serde` row says the `derive` feature is for the scope file and the check files. No other section changes.
-- [ ] [docs/dependencies.md](../../dependencies.md) (modify, rule 18): add `checks` to the "Used by" cells of `serde` and `toml`. The version cells stay as they are: `cargo search` on 2026-12-18 gives `serde` 1.0.230 and `toml` 1.2.3+spec-1.1.0, which match the pins and `Cargo.lock`.
-- [ ] Section "Writing audit" of this checklist (fill during exec): `crates/checks/README.md`, `crates/README.md`, `llms.txt` and `docs/dependencies.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill.
-- [ ] Run `cargo fmt --all --check`, `cargo clippy -p checks --all-targets --locked -- -D warnings`, `cargo test -p checks --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] crates/checks/README.md (create): what the crate does, its files, its test command `cargo test -p checks --locked`, the design sections it implements, and a link to the format in "Check files". Same layout as `crates/evidence/README.md`.
+- [x] [crates/README.md](../../../crates/README.md) (modify, rule 18): a row for `checks/` (Library, "Check files: load, validate, state and plan", "Check files" and "4. `crates/checks/`"), and "the three crates" becomes "the four crates" in the Test section.
+- [x] [llms.txt](../../../llms.txt) (modify, rule 18): a line for `crates/checks/README.md`, and "its three crates" becomes "its four crates".
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Check files" gets the keys of the format above in a short list: `detect.arguments`, `detect.below` for `package_version`, the parameters of each step type and where the account name and the port come from, `tcp_connect` taking the port of the finding, and the refusals, with the same wording for `allowed` as the format above. "4. `crates/checks/`" names `crates/checks/README.md`. In "Dependencies", the `serde` row says the `derive` feature is for the scope file and the check files. No other section changes.
+- [x] [docs/dependencies.md](../../dependencies.md) (modify, rule 18): add `checks` to the "Used by" cells of `serde` and `toml`. The version cells stay as they are: `cargo search` on 2026-12-18 gives `serde` 1.0.230 and `toml` 1.2.3+spec-1.1.0, which match the pins and `Cargo.lock`.
+- [x] Section "Writing audit" of this checklist (fill during exec): `crates/checks/README.md`, `crates/README.md`, `llms.txt` and `docs/dependencies.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill.
+- [x] Run `cargo fmt --all --check`, `cargo clippy -p checks --all-targets --locked -- -D warnings`, `cargo test -p checks --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
 *   `cargo test -p checks --locked`: the unit tests in `src/lib.rs` and `tests/format_tests.rs` above.
 *   The one-list test fails when a fact is renamed in a copy of the helper text: checked once during exec by changing the string in the test input, not the helper, and recorded here. The same check is run and recorded for the design text and for the text of `crates/gateway/src/read.rs`.
+*   Rename check, done in exec and kept as assertions in `tests/format_tests.rs`: renaming `(listening)`, the `account_lock)` arm and `pi` in a copy of the helper text, `pending`, `account_lock` and `ssh_reconnect` and `guest` in a copy of the design bullets, and `helper_checksum` in a copy of `crates/gateway/src/read.rs` each makes the extracted set differ from the crate list.
 *   No range test: M1's range runs of the four check files are later tasks, which use this crate.
 
 ## Pre-review exclusions
@@ -89,14 +90,29 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 2 P2 and 2 P3, all fixed in the checklist).
-*   Head: the commit "docs: triage of spec review round 2 of TEST-2337" on task/test-2337, based on 1139f107eac7e8682faf0d1882731d46e3a92da4.
-*   Next step: exec.
-*   Files to read: docs/tasks/test-2337/egm_lite_checklist.md, docs/tasks/test-2337/spec-review.md.
+*   Step done: exec (build). Every change target is done and checked.
+*   Head: the commit "feat: checks crate that loads and validates check files (TEST-2337)" on task/test-2337, based on 1139f107eac7e8682faf0d1882731d46e3a92da4.
+*   Next step: diff review round 1.
+*   Files to read: docs/tasks/test-2337/egm_lite_checklist.md, crates/checks/src/lib.rs, crates/checks/tests/format_tests.rs.
 
 ## Writing audit
 
-Filled during exec.
+*   `crates/checks/README.md` (new):
+    *   better-writing: the second bullet of "Files" had a sentence of about 30 words, over the 22-word limit for a concept page. Split into two sentences.
+    *   no-ai-slop: detect found one finding, the trailing "here" in "The tool keeps one copy of each list, here." Edited the sentence.
+    *   humanizer: the first paragraph had six sentences, over the four-sentence limit, so the design-section sentences became their own paragraph. The sentence about the one copy of each list contradicted the paragraph on the gateway's own `FACTS`, so it was removed.
+*   `crates/README.md` (one table row, "three" to "four"):
+    *   better-writing: no finding.
+    *   no-ai-slop: no finding.
+    *   humanizer: no finding.
+*   `llms.txt` (one line, "three" to "four"):
+    *   better-writing: no finding.
+    *   no-ai-slop: no finding.
+    *   humanizer: no finding.
+*   `docs/dependencies.md` (`checks` in two "Used by" cells):
+    *   better-writing: no finding.
+    *   no-ai-slop: no finding.
+    *   humanizer: no finding.
 
 ---
 

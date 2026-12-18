@@ -190,7 +190,17 @@ A reverse restores a state in which the tool was connected, so a reverse does no
 
 ### Check files
 
-A check file is TOML with: `id`, `class`, `detect` (a fact and the value that counts as a finding), and for class reversible a `fix` (one step type with parameters) and a `health` (one or more health types). The reverse is always "restore the saved state" and is not written in the file.
+A check file is TOML with: `id`, `class`, `detect` (a fact and the value that counts as a finding), and for class reversible a `fix` (one step type with parameters) and a `health` (one or more health types). The reverse is always "restore the saved state" and is not written in the file. `crates/checks` loads the file and refuses any other key, at any level:
+
+*   `id` matches `^[a-z0-9][a-z0-9-]{0,63}$`, and the file is named `<id>.toml`. `class` is `reversible` or `human-only`.
+*   `detect.fact` is a fact of "Closed lists". `detect.arguments` lists 1 to 64 distinct arguments, each in the `inspect` form of the fact, for `account_state` and `listening`, and is refused for a fact that takes none. Each argument is one fact read.
+*   `detect.finding` is a value that the fact can print. For `pending`, it is `none` or one plan id.
+*   `package_version` has no `finding` and no `arguments`. Its `detect.below` is a table of 1 to 64 entries from package name to fixed version, a Debian version (`[epoch:]upstream[-revision]`). A package is a finding when its installed version is below the fixed version, and `not-installed` is clean.
+*   `fix.step` is a step type of "Closed lists". `ssh_disable_password_login` takes no parameter and needs `detect.fact = "ssh_password_login"`. `account_lock` takes no parameter: the account name is the argument of the finding. It needs `detect.fact = "account_state"`, and every argument in the helper's account list and not `root`, `seawall-read` or `seawall-write`. `firewall_restrict_port` takes `allowed`, a list of allowed addresses as one TOML string in the helper's comma-separated form, checked with the helper's rules. An empty entry, a trailing comma and a blank are refused. The port is the argument of the finding, and the step needs `detect.fact = "listening"`.
+*   `health` lists 1 or more distinct health types. `tcp_connect` takes the port of the finding, so it needs `detect.fact = "listening"`.
+*   A `human-only` file with `fix` or `health` is refused, and so is a `reversible` file without `fix` or without `health`.
+
+A failed read, or a value that the fact cannot print, is `check_failed`. The plan of a finding holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 
 | Check file | Finding when | Class | Fix | Health |
 | --- | --- | --- | --- | --- |
@@ -395,7 +405,7 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 | SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the features `ring` and `cipher-aes-gcm`. It keeps curve25519 key exchange, chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
 | Async runtime | `tokio` | Yes, required by `russh` | 1.54.2 with the features `rt`, `net` and `time` |
 | Fingerprint, helper checksum | `sha2` | Yes | 0.11.3 |
-| JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |
+| JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file and the check files. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |
 | TOML | `toml` | Yes | 1.2.3 with `default-features = false` and the features `std`, `parse` and `serde` |
 | Command line | `clap` | Yes | 4.6.10 with its feature `derive` |
 | SSH keys of `init` | `ssh-key` | Yes, already used through `russh` | 0.7.0 with `default-features = false` and the features `std` and `ed25519` |
@@ -456,6 +466,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `crates/checks/Cargo.toml` (Create): crate definition.
 *   `crates/checks/src/lib.rs` (Create): load and validate a check file. Turn a fact's value into a state. Build a plan from a finding.
 *   `crates/checks/tests/format_tests.rs` (Create): cases: unknown fact, unknown step type, missing fix on a reversible file, fix present on a human-only file.
+*   `crates/checks/README.md` (Create): the files of the crate, its test command and its design sections.
 *   `checks-library/ssh-password-login.toml` (Create).
 *   `checks-library/default-account-unlocked.toml` (Create).
 *   `checks-library/management-port-public.toml` (Create).
