@@ -49,10 +49,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build. README.md line 47 and the three comments of crates/gateway/src/main.rs changed, writing audit recorded, targeted checks passed.
-*   Head: the build commit on top of 0bad5a8. scripts/check.sh runs on it.
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2351/egm_lite_checklist.md, README.md line 47, crates/gateway/src/main.rs lines 1-15 and 84-90.
+*   Step done: triage of diff review round 1, LGTM. P3 deferred to followups.md.
+*   Head: the triage commit on top of 0e2cab6 (last reviewed head 0e2cab67e437b5158cc97fef58d2aa81fd0df82e).
+*   Next step: scripts/check.sh and the pull request.
+*   Files to read: docs/tasks/test-2351/diff-review.md, docs/tasks/test-2351/followups.md.
 
 ---
 
