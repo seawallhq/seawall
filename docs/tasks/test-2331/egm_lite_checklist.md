@@ -22,15 +22,15 @@ Make the documentation usable by agents as well as people. Agents that work on t
 
 ## Change targets
 
-- [ ] `CLAUDE.md` (create): a few lines that send the reader to [AGENTS.md](../../../AGENTS.md) and to `llms.txt`. No copy of any rule.
-- [ ] `llms.txt` (create): the llms.txt convention. An H1 with the project name, a one-line summary in a blockquote, then H2 sections with one Markdown link and one line for each document: `README.md`, `AGENTS.md`, `CLAUDE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/agents.md`, `docs/designs/seawall.md`, `docs/evidence-schema.md`, `docs/dagger-pilot.md`, `helper/install.md`, `range/README.md` and each new README. Links are repository-relative. A shell check compares its link list with `git ls-files '*.md'` outside `docs/tasks/` and `.claude/`.
-- [ ] `docs/agents.md` (create): how an agent drives Seawall for a user, from the code at the baseline.
+- [x] `CLAUDE.md` (create): a few lines that send the reader to [AGENTS.md](../../../AGENTS.md) and to `llms.txt`. No copy of any rule.
+- [x] `llms.txt` (create): the llms.txt convention. An H1 with the project name, a one-line summary in a blockquote, then H2 sections with one Markdown link and one line for each document: `README.md`, `AGENTS.md`, `CLAUDE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `docs/agents.md`, `docs/designs/seawall.md`, `docs/evidence-schema.md`, `docs/dagger-pilot.md`, `helper/install.md`, `range/README.md` and each new README. Links are repository-relative. A shell check compares its link list with `git ls-files '*.md'` outside `docs/tasks/` and `.claude/`.
+- [x] `docs/agents.md` (create): how an agent drives Seawall for a user, from the code at the baseline.
     *   Each `seawall` command (`init`, `scope check`, `evidence verify`, `evidence export`, `evidence anchor`): its arguments and defaults, its output with and without `--json` (the JSON fields), its error reasons and its exit codes (0, 1, 2), from `crates/cli/src/main.rs` and its tests.
     *   The gateway socket protocol: the default socket path, one JSON object per line, the request fields (`op`, `target`), the response fields (`ok`, `error`, `targets` with `target`, `state`, `reason` and `fingerprint`, and `fingerprint`), the refusal reasons in the order the gateway checks them, the line and connection limits and timeouts, and the roles. Operations that the gateway refuses as `not_available` are listed as such, and nothing that the code lacks is described as working.
     *   What an agent can do and what it leaves to a person: an agent never approves a plan, and the approver role is a person (design, "Processes on the tool's machine"). An agent's user belongs in the operators group only.
     *   How an agent checks its own work: the `fingerprint` of each response and the last line of each command, `seawall evidence verify`, `scripts/verify_chain.py` with `--anchor` and its exit codes, and the exit codes of `seawall`.
     *   Output for people only: a section that names each command that has no machine-readable output, at least `scripts/verify_chain.py`, and points to the follow-up.
-- [ ] READMEs (create), each short: what the folder holds, its entry points, how to test it with a command that runs as written, and the design section it implements. Each names only real files.
+- [x] READMEs (create), each short: what the folder holds, its entry points, how to test it with a command that runs as written, and the design section it implements. Each names only real files.
     *   `crates/README.md`: the three crates and `cargo test --workspace --locked`.
     *   `crates/cli/README.md`: `seawall`, `src/main.rs`, `tests/cli_tests.rs`, `cargo test -p <package> --locked` with the package name from its `Cargo.toml`, design "7. `crates/cli/`", and a link to `docs/agents.md`.
     *   `crates/evidence/README.md`: the library, `src/lib.rs`, `src/event.rs`, `src/writer.rs`, `tests/chain_tests.rs` and `tests/sample/`, its test command, design "Record" and "3. `crates/evidence/`", and `docs/evidence-schema.md`.
@@ -38,13 +38,13 @@ Make the documentation usable by agents as well as people. Agents that work on t
     *   `helper/README.md`: `seawall-helper`, `sudoers.d/seawall`, `install.md`, `tests/refused_input.sh` and how to run it, design "The helper" and "2. `helper/`".
     *   `scripts/README.md`: `check.sh`, `check_docs.py`, `verify_chain.py`, `merge.sh`, `rebase-clean.sh`, `setup-hooks.sh`, `lib/git-env.sh` and `tests/`, how to run `check.sh` and one test, and the AGENTS.md sections and design items each one serves.
     *   [range/README.md](../../../range/README.md) (modify only where a part is missing): it already names its design section and scripts. Add its entry points or test command only if the exec step finds them missing.
-- [ ] [README.md](../../../README.md) (modify, rule 18): the "Links" list gets `docs/agents.md` and `llms.txt`.
-- [ ] [seawall.md](../../designs/seawall.md) (modify, rule 18): "1. Repository root (M0)" lists `CLAUDE.md` and `llms.txt`, and "10. `docs/`" lists `docs/agents.md`. The folder READMEs go in a bullet under the section of their folder. No other section changes.
-- [ ] `followups.md` (create): one follow-up for a machine-readable output (`--json`) of each command that prints for people only, at least `scripts/verify_chain.py`. No command line changes in this task.
-- [ ] Writing audit (rule 18) of each new or changed user-facing document: `CLAUDE.md`, `docs/agents.md`, `README.md`, the six new READMEs and `range/README.md` if it changes. For each, run better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, in full, and record the findings and what changed, per document and skill, under `## Writing audit` below. `llms.txt` is not Markdown, but it gets the same audit, recorded the same way.
-- [ ] Fact check of `docs/agents.md` against the code: every command, argument, default, JSON field, error reason, exit code and socket operation in the document is found in `crates/cli/src/main.rs`, `crates/gateway/src/main.rs` or `scripts/verify_chain.py`, and every one of those in the code is in the document. Record the result under "Writing audit".
-- [ ] Targeted checks: `scripts/check_docs.py`, each README's test command run as written, the llms.txt link check.
-- [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>`, with no `-dirty` and no `tool-skips=`.
+- [x] [README.md](../../../README.md) (modify, rule 18): the "Links" list gets `docs/agents.md` and `llms.txt`.
+- [x] [seawall.md](../../designs/seawall.md) (modify, rule 18): "1. Repository root (M0)" lists `CLAUDE.md` and `llms.txt`, and "10. `docs/`" lists `docs/agents.md`. The folder READMEs go in a bullet under the section of their folder. No other section changes.
+- [x] `followups.md` (create): one follow-up for a machine-readable output (`--json`) of each command that prints for people only, at least `scripts/verify_chain.py`. No command line changes in this task.
+- [x] Writing audit (rule 18) of each new or changed user-facing document: `CLAUDE.md`, `docs/agents.md`, `README.md`, the six new READMEs and `range/README.md` if it changes. For each, run better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, in full, and record the findings and what changed, per document and skill, under `## Writing audit` below. `llms.txt` is not Markdown, but it gets the same audit, recorded the same way.
+- [x] Fact check of `docs/agents.md` against the code: every command, argument, default, JSON field, error reason, exit code and socket operation in the document is found in `crates/cli/src/main.rs`, `crates/gateway/src/main.rs` or `scripts/verify_chain.py`, and every one of those in the code is in the document. Record the result under "Writing audit".
+- [x] Targeted checks: `scripts/check_docs.py`, each README's test command run as written, the llms.txt link check.
+- [x] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>`, with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -71,6 +71,34 @@ Make the documentation usable by agents as well as people. Agents that work on t
 
 Rule 3 asks for no spec review: the change adds and edits documentation only, with no production code file, no async or concurrent code and no public API change, and the checklist has no `[⚠️ UNVERIFIED]` or `[⏳ ACK]` tag. `docs/agents.md` describes the existing command line and socket protocol and does not change them.
 
+## Writing audit
+
+Each document got better-writing, then no-ai-slop (detect mode, then edit), then humanizer, in that order. "No finding" means the skill found nothing to change.
+
+| Document | better-writing | no-ai-slop | humanizer |
+| --- | --- | --- | --- |
+| `CLAUDE.md` | Class: concept for an agent. Written to the rules: no modal, sentences under 22 words, one opening paragraph. No finding after drafting. | No finding. | No finding. |
+| `llms.txt` | Class: concept index. One line per link, plain fragments. No finding after drafting. | No finding: the summary line keeps the three facts of `README.md`. | No finding. |
+| `docs/agents.md` | Class: task for an agent, with concept tables. Drafted to the rules: `never` for prohibitions, conditions before commands, tables with fragments, placeholders kept as the code prints them (untouchables). No finding after drafting. | Detect: one interpretive opener, "The record is the proof of what the tool did." Edit: replaced with the fact "Each response and each command gives the fingerprint of the record." | No finding: the repeated "Never" openings of the agent rules are deliberate rule wording. |
+| `README.md` | Two new list items in the shape of the "Links" list. No finding. | No finding. | No finding. |
+| `crates/README.md` | README shape: what it is, test, links. No finding. | No finding. | No finding. |
+| `crates/cli/README.md` | No finding. | No finding. | No finding. |
+| `crates/evidence/README.md` | No finding. | Detect: "so the crate and the Python verifier agree byte for byte" claimed a result for one test alone. Edit: two sentences, with the sample test of the crate named as the other half. | No finding. |
+| `crates/gateway/README.md` | No finding. | No finding. | No finding. |
+| `helper/README.md` | No finding. | No finding. | No finding. |
+| `scripts/README.md` | No finding. | Detect: colon reveal "The design items: ...". Edit: a plain sentence that starts "In the design, ...". | No finding. |
+
+`range/README.md` did not change: it names its design section, its files and how to run the range. Its test is the range itself, which needs a host with hardware virtualization.
+
+Fact check of `docs/agents.md` against the code, done by the build step:
+
+*   Commands and options: the five commands and `--json` of `Cli`, `Command`, `ScopeCommand` and `EvidenceCommand` in `crates/cli/src/main.rs`, with the defaults of `DEFAULT_*`. No other command is in the code or in the document.
+*   JSON fields and text lines: `Outcome::success` and `Outcome::failure` calls of each command, and `json_line` for the nulls. Checked by running `target/debug/seawall` on the sample record, a missing socket and a missing record.
+*   CLI reasons: `unknown_user`, `already_initialised`, `io_error`, `record_io`, `record_malformed`, `record_broken`, `export_exists`, `gateway_unreachable`, `bad_response`. All are in the document, and the document has no other.
+*   Exit codes 0, 1 and 2: `Outcome.code` and clap's usage error (exit 2, text also with `--json`, checked by running it).
+*   Gateway: `OPERATIONS`, `APPROVER_ONLY`, the reasons of `decide` in order, `scope_file_invalid`, `not_in_scope`, `record_failed`, the states and reasons of `check_targets` and `ReadError::reason` (with `invalid_fact`, which `scope_check` never gives), `MAX_LINE`, `LINE_TIMEOUT`, `WRITE_TIMEOUT`, `MAX_CONNECTIONS`, `MAX_CONNECTIONS_PER_USER` and the group defaults of `parse_args`.
+*   `scripts/verify_chain.py`: `--anchor`, the record folder, and the output lines and exit codes of `main`.
+
 ---
 
 ### 🔍 Assumption Lifecycle Legend:
@@ -82,7 +110,7 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the commit "docs: checklist of TEST-2331" on task/test-2331, on base 3dab3c16ce52301c34e0f825c9ffebc016ad9d83.
-*   Next: build (egm-lite section 3), with the writing audit of rule 18; no spec review.
-*   Read: this checklist; crates/cli/src/main.rs; crates/gateway/src/main.rs; scripts/verify_chain.py; design "Processes on the tool's machine" and "7. `crates/cli/`".
+*   Step done: build. Every change target is done, and the writing audit and the fact check are under "Writing audit".
+*   Head: the commit "docs: documentation for agents (TEST-2331)" on task/test-2331, on base 3dab3c16ce52301c34e0f825c9ffebc016ad9d83.
+*   Next: diff review round 1 of the whole task diff against the base.
+*   Read: this checklist; docs/agents.md; CLAUDE.md; llms.txt; the six new READMEs; followups.md.

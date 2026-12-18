@@ -417,6 +417,9 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
 *   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests and in the merge queue, on a GitHub-hosted runner. Range tests run where "Test range" says.
+*   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`. It holds no rule of its own.
+*   `llms.txt` (Create): an index of the documents in the llms.txt convention, one link and one line each.
+*   `crates/README.md` and `scripts/README.md` (Create): what the folder holds, its entry points, its test command and the design sections or rules it serves.
 *   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. `scripts/merge.sh` stays the gate.
 
 #### 2. `helper/` (M0)
@@ -424,11 +427,13 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `helper/seawall-helper` (Create): the helper script.
 *   `helper/sudoers.d/seawall` (Create): the permission rule.
 *   `helper/install.md` (Create): steps for the operator: create both accounts, install the helper and rule, install the tool's two public keys.
+*   `helper/README.md` (Create): the files of the folder, its test command and its design sections.
 *   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter.
 
 #### 3. `crates/evidence/` (M0)
 
 *   `crates/evidence/Cargo.toml` (Create): crate definition.
+*   `crates/evidence/README.md` (Create): the files of the crate, its test command and its design sections.
 *   `crates/evidence/src/lib.rs` (Create): `read_all` and `verify_chain`. The design's `append` is `Writer::append` in `writer.rs`.
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
@@ -451,6 +456,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 #### 5. `crates/gateway/` (M0 skeleton. M1 checks. M2 fixes)
 
 *   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd`.
+*   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create, M0): the service, its socket, caller identity, the record writer and the refusals.
 *   `crates/gateway/src/scope.rs` (Create, M0): the scope file and its checks, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksum, the SHA-256 of `helper/seawall-helper` built into the gateway.
 *   `crates/gateway/src/read.rs` (Create, M0): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list. It checks the fact and its argument with the forms of the helper before it connects, pins the host key, applies the timeouts and maps the exit status to a reason.
@@ -469,6 +475,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 #### 7. `crates/cli/` (M0 to M2)
 
 *   `crates/cli/Cargo.toml` (Create): crate definition.
+*   `crates/cli/README.md` (Create): the files of the crate, its test command, its design section and a link to `docs/agents.md`.
 *   `crates/cli/src/main.rs` (Create): M0: `init` (creates the installation identifier and the two SSH key pairs, each readable only by its service user), `scope check`, `evidence verify`, `evidence export <dir>`, `evidence anchor <file>`. M1: `check [--target <name>]`, `status`. M2: `fix plan <finding>`, `fix approve <plan>`, `fix reverse <plan>`, `retest`, `stop`, `resume`, `uninstall`. Every command accepts `--json`. The M0 commands work as follows:
     *   Output. Without `--json`, the result goes to standard output in lines, an error goes to standard error as `seawall: <text>`, and the last line of standard output is `fingerprint: <fp>` or `fingerprint: unknown`. With `--json`, a global flag that goes before or after the command words, standard output is one JSON object on one line with `ok`, `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (null when unknown). The exit code is 0 when the command did what it asked and, for `scope check`, every target is `clean`, 2 for a usage error, and 1 otherwise.
     *   `init [--etc <dir>] [--keys <dir>] [--record <dir>] [--gateway-user <name>] [--executor-user <name>]`, with the defaults `/etc/seawall`, `/var/lib/seawall/keys`, `/var/lib/seawall/record`, `seawall-gw` and `seawall-exec`. It looks up both users first. It refuses with `already_initialised`, and changes nothing, when `<etc>/installation`, `<keys>/gw`, `<keys>/exec`, `<keys>/read.pub` or `<keys>/write.pub` exists, so it never replaces a key. It creates `<keys>/gw/read` (folder 0700, file 0600, owner the gateway user and its primary group) and `<keys>/exec/write` (the same modes, owner the executor user): unencrypted Ed25519 keys in the OpenSSH format with the comments `seawall-read` and `seawall-write`. Their public lines go to `<keys>/read.pub` and `<keys>/write.pub` (0644) for the targets. Last, a random UUID version 4 goes to `<etc>/installation` (0644), the value of the gateway's `--installation`. A failed step removes what the run created. It prints `installation:`, `read key:` and `write key:` (JSON `installation`, `read_key`, `write_key`) and the fingerprint of the record folder, 64 zeros when the folder is missing. It writes no record line.
@@ -501,6 +508,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `docs/m0-answers.md` (Create, M0).
 *   `docs/threat-model.md` (Create, M0).
 *   `docs/dependencies.md` (Create, M0).
+*   `docs/agents.md` (Create, M0): how an agent runs Seawall for a person. Every command of `seawall` with its arguments, output and exit codes, the gateway socket protocol with its fields and refusal reasons, what an agent leaves to a person, and how it checks its own work with the record and `scripts/verify_chain.py`. It covers the code on `main` and grows with each milestone.
 
 ### Verification Plan
 
