@@ -73,10 +73,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Every change target is done, targeted checks and scripts/check.sh pass.
-*   Head: the build commit after c3df09f.
-*   Next step: diff review round 1 of the diff in the runner's diff-round-1.diff.
-*   Files to read: docs/tasks/test-2349/egm_lite_checklist.md (Decisions, Build notes, Known risks).
+*   Step done: triage of diff review round 1, verdict LGTM, two P3 findings in followups.md.
+*   Head: the triage commit after 7e3fb8a (reviewed head 7e3fb8a974d39a30f685bc3430233c3ef38afb50).
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2349/diff-review.md, docs/tasks/test-2349/followups.md.
 
 ## Build notes
 
