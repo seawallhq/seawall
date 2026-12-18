@@ -517,7 +517,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | --- | --- | --- |
 | `clean` | null | The host key and the helper checksum match. |
 | `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
-| `refused` | `helper_checksum_mismatch` | The installed helper differs from the shipped one: the helper printed one line that is not the checksum of the shipped helper, also a line that is not a checksum at all. |
+| `refused` | `helper_checksum_mismatch` | The installed helper differs from the shipped one. The helper printed one line that is not the checksum of the shipped helper, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
@@ -597,7 +597,7 @@ Then the gateway runs the gate and the one check file on the target, as `check` 
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
 *   The check line holds the plan under `plan` in its `outputs`, and its `corr` is the plan id.
 
-A human-only check file, such as `package-below-fixed`, has no fix, so its finding never becomes a plan. The gateway reserves no target for it and makes no plan id, and its check line has `corr` null. When the read for the argument is a finding, the gateway writes a `refusal` line with `not_reversible` and the advice in `detail`, and answers:
+A human-only check file, such as `package-below-fixed`, has no fix, so its finding never becomes a plan. The gateway reserves no target for it and makes no plan id, and its check line has `corr` null. When the read for the argument is a finding, the gateway writes a `refusal` line with `not_reversible`. The line holds the advice in `detail`. The gateway answers:
 
 ```json
 {"ok":false,"error":"not_reversible","detail":"<advice>","lines":[],"fingerprint":"<fp of the refusal line>"}

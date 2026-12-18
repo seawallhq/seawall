@@ -34,7 +34,7 @@ The first slice does not address the gap "nobody is on watch when an attacker ar
 
 ## State of the project
 
-M2, Fix and verify, is complete, and with it the milestones of the first slice. The next slice is the check library: [docs/designs/check_library.md](docs/designs/check_library.md).
+M2, Fix and verify, is complete. It is the last milestone of the first slice. The next slice is the check library: [docs/designs/check_library.md](docs/designs/check_library.md).
 
 M0, Foundations, delivered these parts:
 
