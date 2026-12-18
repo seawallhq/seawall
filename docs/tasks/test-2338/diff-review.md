@@ -42,3 +42,28 @@ Checked:
 *   [1] [P3] PROPOSE FIX, as a follow-up. Evidence: crates/checks/README.md, "Package checks", names only `no_distribution` and `unknown_distribution`, the two reasons that a `package_version` file adds. The design's "Check files" now lists five reasons, and `CheckFailed::as_str` in crates/checks/src/lib.rs also returns `read_failed`, `unexpected_value` and `argument_not_in_file`. The round passed, so the added sentence goes to followups.md.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 570b7b02c2c007ed172b784dbdab72432b79c3c3
+
+[✅ LGTM]
+
+Rebase round on the new origin/main d3b169910cef88c4b49f026eec983b5ec978a9aa (TEST-2335, "helper apply follow-ups of M0-G"), whole task diff at head 570b7b02c2c007ed172b784dbdab72432b79c3c3. The diff file equals `git diff $(git merge-base HEAD origin/main) HEAD`.
+
+What this round checked:
+
+*   The overlap with TEST-2335 in `helper/seawall-helper`, `helper/tests/refused_input.sh`, `helper/install.md` and `docs/designs/seawall.md` merges without loss. `fact_os_release` and the `(os_release)` arm sit beside the new `timer_run`, `fail_reverse` and plan-id rules of main, and touch none of them. The task stays inspect-only: no change to `apply`, `confirm`, `reverse` or `read_fact`. The refused-input additions sit next to main's new plan-id cases, and both sets run.
+*   The "Closed lists" Facts bullet, the "Check files" bullets and table row, the `scope_check` reasons and the "2." and "4." plan entries of `docs/designs/seawall.md` match the code after the rebase. `helper/install.md` holds the `os_release` row next to main's edits.
+*   `checks-library/*.toml` match their rows of "Check files" and what `range/README.md` and `range/machines.toml` plant (`guest`, `8080`, `libde265-0` with `debian 13` = `1.1.3-0+deb13u1` and `ubuntu 24.04` = `1.0.15-1ubuntu0.2`).
+*   `CheckFile::state` gives `check_failed` with `no_distribution` or `unknown_distribution`, never `clean`, for a missing, failed, malformed or unlisted distribution (`crates/checks/src/lib.rs`, the `Finding::Below` arm of `state`).
+*   Run at the reviewed head: `scripts/check.sh` ends with `check.sh: PASS 570b7b02c2c007ed172b784dbdab72432b79c3c3`, and `cargo test -p checks -p gateway --locked`, `bash helper/tests/refused_input.sh` (356 cases), `bash scripts/tests/test_helper_os_release.sh` (10 cases) and `shellcheck` on the three scripts all pass.
+*   The writing audit holds an entry for each changed user-facing document and each of the three skills. No dependency is added or updated.
+
+[P2] crates/checks/src/lib.rs, `valid_plan_id` (its doc comment says `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`): since the rebase, main's helper accepts only plan ids that start with a letter or `_` (`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, TEST-2335). `crates/checks` still accepts a leading digit, so a check file with `detect.fact = "pending"` and `finding = "9abc"` loads, but the helper can never print that value. The drift comes from main, and this task's diff does not touch the function. Fix: in a follow-up, align `valid_plan_id` in `crates/checks` (and any copy in `crates/gateway`) with the helper's form, and add a format test that refuses a `pending` finding with a leading digit. Record it in followups.md.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, as a follow-up. Evidence: helper/seawall-helper on main (TEST-2335) documents and checks plan ids as `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` (the `[A-Za-z_]*)` case of its plan-id check), while `valid_plan_id` in crates/checks/src/lib.rs still documents `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`. This task's diff does not touch that function, and the round passed, so the alignment and its format test go to followups.md.
+
+Final verdict: LGTM

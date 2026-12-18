@@ -117,8 +117,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
-*   Head: the tail commit (`git log -1` on task/test-2338). Last reviewed head: 5c6c6c311eb9d2918b6df97cd0b09e086da47f68.
+*   Step done: triage of diff review round 3 (rebase), LGTM, one P2 to followups.md.
+*   Head: the triage commit (`git log -1` on task/test-2338). Last reviewed head: 570b7b02c2c007ed172b784dbdab72432b79c3c3.
 *   Next step: verify step of the runner.
 *   Files to read: docs/tasks/test-2338/diff-review.md, docs/tasks/test-2338/code-review.md, docs/tasks/test-2338/followups.md.
 
