@@ -113,9 +113,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (P1 reverse under an armed guard timer ends unknown, P3 plan_not_pending row fixed, P3 table growth to followups).
+*   Step done: triage of diff review round 2 (LGTM, P3 README fix_plan refusals to followups).
 *   Head: this commit (`git log -1` on task/test-2346).
-*   Next step: diff review round 2.
+*   Next step: open the pull request.
 *   Files to read: docs/tasks/test-2346/diff-review.md, docs/tasks/test-2346/followups.md.
 
 ---

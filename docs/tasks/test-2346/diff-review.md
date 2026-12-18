@@ -17,3 +17,19 @@ Reviewed head: 79bfa7a43233871a65177e55d7aa7675222a2da1
 *   [P3] The plan table keeps ended and expired plans until a restart: PROPOSE FIX, deferred to followups.md for the `recover.rs` or status task.
 
 Final verdict: findings 3
+
+## Round 2
+
+Reviewed head: 86999898c920ddc14fd2fe89f9c94485d87e81d0
+
+[✅ LGTM]
+
+[P3] crates/gateway/README.md:34 (the tests/gateway_tests.rs line). It lists the fix cases of gateway_tests.rs but leaves out `fix_plan_refusals` (config_invalid, not_in_scope, unknown_check, not_reversible, argument_not_in_file, and unknown_plan for fix_approve and fix_reverse). The design's "5." bullet for gateway_tests.rs names "the `fix_plan` refusals" as an M2 case. Fix: add "and the `fix_plan` refusals" to the last sentence of the line.
+
+Notes (no finding): checked fix_flow.rs (plan table, reservation, expiry, busy rules, state mapping, the armed-timer reverse fix from round 1), the fix paths in main.rs (decide order, refusal order, corr on every fix line, guard delay taken from the plan), the new gateway_tests.rs cases against the four acceptance-criteria cases, and docs/agents.md, docs/designs/seawall.md, docs/install.md, crates/gateway/README.md, packaging/config.toml and scripts/tests/test_packaging.sh against the code. `cargo test -p gateway --locked` passes at the reviewed head (13 + 55 + 37 tests). The change adds no dependency. The writing audit covers each changed user-facing document with the three skills.
+
+### Triage
+
+*   [P3] crates/gateway/README.md, the tests/gateway_tests.rs line leaves out the `fix_plan` refusals: PROPOSE FIX, deferred to followups.md. Evidence: `fn fix_plan_refusals` is at crates/gateway/tests/gateway_tests.rs:1319, and the README line names every other fix case but not this one. The round passed, so the fix waits for a later change (rule 5).
+
+Final verdict: LGTM
