@@ -20,3 +20,20 @@
 No finding goes to followups.md: each fix is a checklist edit.
 
 Final verdict: findings 1 P1, 3 P2
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Change target for helper/install.md (rule 18): the plan updates the `package_version` row, the `firewall_restrict_port` row and step 4, but not the paragraph under the fact table (helper/install.md, line 108) that explains the firewall part of `listening`: "It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match." After the family change, an `ip6 saddr ... tcp dport 22 accept` rule in an `inet` drop chain gives `blocked` for a `0.0.0.0:22` listener, although the chain has an accept rule for the port, and after the verdict-map change a `ct state vmap` that accepts only `established` and `related` no longer counts. The paragraph then contradicts the helper, while the design gets the new text. Fix: add that paragraph to the install.md change target, with the same two sentences that the design gets (a `ct state` verdict map that accepts only `established` and `related` does not count, and a rule limited to one address family counts only for that family), and include it in the writing audit.
+
+[P3] Test plan, `cannot` and `run_fact`: the stub `sha256sum` that exits 113 does not exercise the fix. `fact_helper_checksum` runs `sum=$(sha256sum ...) || cannot "sha256sum failed"`, so the current helper already prints a reason for that case and the test passes before and after the change. The defect of follow-up 5 is a command whose own exit status 113 reaches `run_fact` through `set -e` with no `cannot` call, which the current code reads as "reason already given" and so prints no reason. Fix: stub a command whose status ends the fact subshell through errexit, for example an `awk` wrapper that exits 113 for `listening` or `package_version`, and expect exit 1 with the generic "a command failed" reason on stderr.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, trivial. Confirmed: helper/install.md line 108 says `blocked` when an input chain with `policy drop` has no accept rule for the port, with no word on verdict maps or address families. The `helper/install.md` change target adds the two sentences that the design gets to that paragraph, and the writing audit covers it.
+*   [2] [P3] PROPOSE FIX, trivial. Confirmed: `fact_helper_checksum` (helper/seawall-helper, line 769) calls `cannot` when `sha256sum` fails, so that stub passes before and after the change. The test plan now stubs `awk` (called with no `||` at lines 721, 731 and 756) to exit 113, and expects exit 1 with the generic "a command failed" reason.
+
+No finding goes to followups.md: each fix is a checklist edit.
+
+Final verdict: LGTM
