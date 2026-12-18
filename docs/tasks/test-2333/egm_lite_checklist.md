@@ -94,7 +94,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review ## Round 2 (rebase), LGTM with no findings.
-*   Head: the commit "docs: triage of diff review round 2 (rebase) of TEST-2333", on top of 4c7e4bca2b32d421593cc1831b43ed42b8229a21.
+*   Step done: triage of diff review ## Round 3 (rebase), LGTM with one P3, deferred to followups.md.
+*   Head: the commit "docs: triage of diff review round 3 (rebase) of TEST-2333", on top of 6b3e7a108d4c5612b5f8a54ce8206eddf4f8be03.
 *   Next: verify step.
 *   Read: docs/tasks/test-2333/diff-review.md, docs/tasks/test-2333/code-review.md.

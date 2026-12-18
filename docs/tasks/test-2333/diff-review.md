@@ -50,3 +50,29 @@ No findings.
 None: the round has no findings.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 6b3e7a108d4c5612b5f8a54ce8206eddf4f8be03
+
+[✅ LGTM]
+
+Whole-diff review of TEST-2333 at 6b3e7a108d4c5612b5f8a54ce8206eddf4f8be03 against the new base be2caea71e6bbace6d0afddf4bd4b447f73e3c64 (origin/main, TEST-2331).
+
+Checked:
+
+*   The Dagger files are gone (`.dagger/`, `dagger.toml`, `dagger.lock`), and commit f849ffc, which the pilot page names, holds all four and is on `main`. Outside `docs/`, only `README.md` and `llms.txt` name Dagger, and both only link the pilot page, which stays.
+*   The rebase base adds `docs/agents.md`, `llms.txt`, `scripts/README.md`, the crate READMEs and eight lines of `docs/designs/seawall.md`. None of them describes the triggers of `ci.yml`, sccache or the Dagger files, so no document that the base added goes stale with this change.
+*   `.github/workflows/ci.yml`: the `push` trigger on `main`, the step "Install sccache" pinned by commit sha with a version comment, and the `env:` block on the step "Run scripts/check.sh" only, as the checklist plans. With `shell: bash`, GitHub runs the step with `-eo pipefail`, so `status` holds the exit status of `scripts/check.sh`, `sccache --show-stats || true` runs also after a failure, and the step then exits with that status. The concurrency group of a push is `ci-refs/heads/main` and does not share a group with a pull request.
+*   Rule 20: `mozilla-actions/sccache-action` `v0.0.11` (2026-07-29) and sccache `v0.21.0` (2026-12-04) are the newest releases today. The annotated tag fd02668681acd5f960e1372061bee5e3e987195c of `v0.0.11` points at fc920bf0ec8de6ee65d409111f7ec508035751ba, the pinned sha.
+*   `scripts/tests/test_merge_queue.sh`: the new `push` case refuses, and the test passes (27 cases). `scripts/merge.sh` does not change.
+*   `AGENTS.md`, `docs/designs/seawall.md` and `docs/dagger-pilot.md` match the workflow. `docs/tasks/test-2333/ci-times.md` exists, so the pilot page's link resolves. `scripts/check_docs.py` passes.
+*   The checklist has a "## Writing audit" entry for each changed user-facing document and each of the three skills.
+
+[P3] docs/dagger-pilot.md lines 9 and 18: the "Recommendation" section still opens with "sccache for CI on the homelab store, after one measurement there", and the paragraph about the smallest next task still describes the homelab measurement. The new paragraph at line 20 corrects both, as the checklist plans. A reader who stops at the first line still gets the old plan. To fix it, add "(superseded, see below)" after the first line.
+
+### Triage
+
+*   [P3] `docs/dagger-pilot.md`, "Recommendation" section opens with the superseded homelab plan: PROPOSE FIX, deferred to `followups.md` (rule 5: the round passed and no change outside the records folder follows it).
+
+Final verdict: LGTM
