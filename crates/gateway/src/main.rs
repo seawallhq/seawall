@@ -16,8 +16,6 @@ mod check_flow;
 // The fix flow of M2 calls the health checks. The binary has no caller yet.
 #[allow(dead_code)]
 mod health;
-mod read;
-mod scope;
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -32,10 +30,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use checks::CheckFile;
 use evidence::{Event, Kind, State, Writer};
+use gateway::read::{self, ReadError};
+use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{Group, Uid, User};
-use read::ReadError;
 use russh::keys::PrivateKey;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;

@@ -52,6 +52,8 @@ visudo -c
 
 The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows.
 
+The rule also lets `seawall-write` run `seawall-helper inspect helper_checksum`, with exactly these words. The executor reads this fact before each mode, as its gate. A target with the earlier rule refuses that read with exit 1, and the executor then acts on nothing there. Install this rule on such a target before the executor acts on it.
+
 A wildcard needs a word after the mode, so each mode also has a rule for the mode word alone. With it, `inspect` alone reaches the helper, which refuses it with exit 64. Some inputs match no rule. `sudo` refuses them with "sudo: a password is required" and exit 1:
 
 *   No mode at all, such as an empty command over SSH.
@@ -131,7 +133,7 @@ The exit code tells the result:
 
 ## The step types
 
-`seawall-write` runs the three modes that change the target. Each command has a fixed number of words:
+`seawall-write` runs the three modes that change the target. Before each mode, the executor also reads `helper_checksum` as `seawall-write` and compares it with the helper it ships. Each command has a fixed number of words:
 
 ```text
 seawall-helper apply ssh_disable_password_login <plan id> [<guard delay>]

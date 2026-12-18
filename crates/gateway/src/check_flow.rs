@@ -9,7 +9,7 @@
 use checks::{CheckFailed, CheckFile, Class, Fact, ReadFailed, State};
 use serde_json::{Value, json};
 
-use crate::read::ReadError;
+use gateway::read::ReadError;
 
 /// The tool's own check files, by file name, in file-name order.
 const BUILT_IN: [(&str, &str); 4] = [

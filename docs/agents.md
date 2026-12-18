@@ -331,6 +331,10 @@ A target that passes the gate takes at most 12 calls with the four built-in file
 
 Each record line has component `gateway` and action `check`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","fact":"<fact>","reason":"<reason or null>","results":[]}`. A gate line has the `outputs` of `scope_check`. When a record write fails partway, the response is `record_failed`, and the gateway runs no further read or check.
 
+## The executor socket
+
+The executor socket `/run/seawall-executor/executor.sock` is not for agents. The executor `seawall-executord` holds the write key and admits only the gateway's user. It answers any other user with `not_allowed` and closes the connection. An agent never connects to this socket and never runs `seawall-executord`. A fix goes through the gateway and a person's approval.
+
 ## Check your own work
 
 Each response and each command gives the fingerprint of the record. Check the record after each step:

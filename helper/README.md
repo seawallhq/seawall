@@ -5,7 +5,7 @@ This folder holds `seawall-helper`, the one program that the Seawall accounts ru
 ## Files
 
 *   [seawall-helper](seawall-helper): the helper, a POSIX shell script with the modes `inspect`, `apply`, `confirm` and `reverse`. Its header lists the arguments and the exit codes.
-*   [sudoers.d/seawall](sudoers.d/seawall): the permission rule. `seawall-read` runs only `inspect`, and `seawall-write` runs only the other modes.
+*   [sudoers.d/seawall](sudoers.d/seawall): the permission rule. `seawall-read` runs only `inspect`. `seawall-write` runs `apply`, `confirm` and `reverse`, and also `inspect helper_checksum` for the executor's gate.
 *   [install.md](install.md): the install steps on a target, the facts and the step types.
 *   [tests/refused_input.sh](tests/refused_input.sh): the cases that the helper must refuse with exit 64.
 

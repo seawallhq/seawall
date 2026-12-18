@@ -1,0 +1,1005 @@
+//! `seawall-executord`: the executor service of Seawall.
+//!
+//! It holds the write key and does one thing: it runs `seawall-helper apply`, `confirm` or `reverse`
+//! over SSH as `seawall-write` on the target that a request names. It listens on a Unix socket that
+//! only the gateway's user may use, and answers one JSON object per line.
+//!
+//! A request names the target by its name in the scope file, which the executor reads at each
+//! request, so the host, the port and the pinned host key come from the operator's file and not
+//! from the caller. Before each mode it runs the gate of the gateway on the same SSH session: the
+//! host key must equal the pin and `seawall-helper inspect helper_checksum` must equal the
+//! checksum of the helper that ships with the tool. A gate that fails runs no mode. The executor
+//! writes no record: the gateway is the only writer of the record.
+
+use std::fs;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gateway::read::{self, Output, ReadError, RunError};
+use gateway::scope::{self, Target};
+use nix::unistd::User;
+use russh::client;
+use russh::keys::PrivateKey;
+use serde_json::{Map, Value, json};
+
+/// The longest request line, without its line feed.
+const MAX_LINE: usize = 64 * 1024;
+/// How long a request line may take to arrive whole, counted from the connect or from the
+/// previous response.
+const LINE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a response may wait for a peer that does not read before the executor closes it.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the refusal of another user may wait before the executor closes its connection.
+const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
+/// The most connections served at once. A connection over the limit closes at once.
+const MAX_CONNECTIONS: usize = 8;
+/// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
+/// The user that runs the helper's modes on a target.
+const WRITE_USER: &str = "seawall-write";
+/// How long a mode command may take once it is sent: the helper waits up to 60 seconds for its
+/// lock, plus the 30 seconds of a call.
+const MODE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The executor operations of the design.
+const OPERATIONS: [&str; 3] = ["apply", "confirm", "reverse"];
+
+const USAGE: &str = "usage: seawall-executord --socket <path> --write-key <file> --scope <file> \
+                     --gateway-user <name>";
+
+/// The arguments of the service.
+#[derive(Debug, PartialEq)]
+struct Config {
+    socket: PathBuf,
+    /// The private key of `seawall-write`, read at each request.
+    write_key: PathBuf,
+    /// The scope file, read at each request.
+    scope: PathBuf,
+    /// The only user that may connect.
+    gateway_user: String,
+}
+
+/// Parses the arguments after the program name. An unknown, repeated or missing argument is an
+/// error.
+fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> {
+    let mut socket = None;
+    let mut write_key = None;
+    let mut scope = None;
+    let mut gateway_user = None;
+    let mut args = args.into_iter();
+    while let Some(name) = args.next() {
+        let slot = match name.as_str() {
+            "--socket" => &mut socket,
+            "--write-key" => &mut write_key,
+            "--scope" => &mut scope,
+            "--gateway-user" => &mut gateway_user,
+            _ => return Err(format!("unknown argument {name}")),
+        };
+        let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
+        if slot.replace(value).is_some() {
+            return Err(format!("{name} given twice"));
+        }
+    }
+    Ok(Config {
+        socket: socket.ok_or("--socket is required")?.into(),
+        write_key: write_key.ok_or("--write-key is required")?.into(),
+        scope: scope.ok_or("--scope is required")?.into(),
+        gateway_user: gateway_user.ok_or("--gateway-user is required")?,
+    })
+}
+
+/// The user id of the process at the other end of the socket.
+#[cfg(target_os = "linux")]
+fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
+    use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+    Ok(getsockopt(stream, PeerCredentials)?.uid())
+}
+
+/// The user id of the process at the other end of the socket.
+#[cfg(not(target_os = "linux"))]
+fn peer_uid(stream: &UnixStream) -> nix::Result<u32> {
+    Ok(nix::unistd::getpeereid(stream)?.0.as_raw())
+}
+
+/// One request line read from a connection.
+#[derive(Debug, PartialEq)]
+enum Line {
+    /// A line of at most `MAX_LINE` bytes, without its line feed.
+    Complete(Vec<u8>),
+    /// A line longer than `MAX_LINE`.
+    TooLong,
+}
+
+/// Reads the next line. It returns `None` at the end of the stream before any byte of a line.
+/// A last line without a line feed counts as a line.
+fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Line>> {
+    let mut line = Vec::new();
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if buf.is_empty() {
+            return Ok((!line.is_empty()).then_some(Line::Complete(line)));
+        }
+        let room = MAX_LINE + 1 - line.len();
+        match buf.iter().take(room).position(|&b| b == b'\n') {
+            Some(i) => {
+                line.extend_from_slice(&buf[..i]);
+                reader.consume(i + 1);
+                return Ok(Some(Line::Complete(line)));
+            }
+            None => {
+                let n = buf.len().min(room);
+                line.extend_from_slice(&buf[..n]);
+                reader.consume(n);
+                if line.len() > MAX_LINE {
+                    return Ok(Some(Line::TooLong));
+                }
+            }
+        }
+    }
+}
+
+/// Reads a connection until a deadline, which the executor sets again for each request line.
+struct LineReader<'a> {
+    stream: &'a UnixStream,
+    deadline: Instant,
+}
+
+impl Read for LineReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                "the request line did not arrive in time",
+            ));
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buf)
+    }
+}
+
+/// A plan id: `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`.
+fn valid_plan_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+        && b.iter()
+            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// An account name: `^[a-z_][a-z0-9_-]{0,31}$`.
+fn valid_account_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 32
+        && (b[0].is_ascii_lowercase() || b[0] == b'_')
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
+/// A port: a decimal from 1 to 65535 with no leading zero.
+fn valid_port(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 5
+        && !s.starts_with('0')
+        && s.bytes().all(|c| c.is_ascii_digit())
+        && s.parse::<u32>().is_ok_and(|p| p <= 65_535)
+}
+
+/// The allowed addresses: `^[0-9a-f.:/,]{1,800}$`. The helper checks the address forms.
+fn valid_addresses(s: &str) -> bool {
+    (1..=800).contains(&s.len())
+        && s.bytes().all(|c| {
+            c.is_ascii_digit()
+                || (b'a'..=b'f').contains(&c)
+                || matches!(c, b'.' | b':' | b'/' | b',')
+        })
+}
+
+/// A check of the form of one word.
+type Form = fn(&str) -> bool;
+
+/// The step types of the helper, each with the forms of its words in `params`.
+const STEPS: [(&str, &[Form]); 3] = [
+    ("ssh_disable_password_login", &[]),
+    ("account_lock", &[valid_account_name]),
+    ("firewall_restrict_port", &[valid_port, valid_addresses]),
+];
+
+/// A request whose fields are all of the right form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Request {
+    op: &'static str,
+    target: String,
+    plan_id: String,
+    /// For `apply`: the step type and its words.
+    step: Option<(&'static str, Vec<String>)>,
+    /// For `apply`: the guard delay in seconds.
+    guard_delay: Option<u64>,
+}
+
+impl Request {
+    /// The helper's words for this request.
+    fn command(&self) -> String {
+        let mut words = vec![self.op.to_string()];
+        if let Some((step, params)) = &self.step {
+            words.push((*step).to_string());
+            words.extend(params.iter().cloned());
+        }
+        words.push(self.plan_id.clone());
+        if let Some(delay) = self.guard_delay {
+            words.push(delay.to_string());
+        }
+        words.join(" ")
+    }
+}
+
+/// A string field of the request.
+fn string<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, &'static str> {
+    object
+        .get(name)
+        .and_then(Value::as_str)
+        .ok_or("malformed_request")
+}
+
+/// Checks one request line. The reasons come in this order: `line_too_long`,
+/// `malformed_request` (not a JSON object, or `op` not a string), `unknown_operation`, then
+/// `malformed_request` for a missing field or a field of the wrong form.
+fn parse_request(line: &Line) -> Result<Request, &'static str> {
+    let Line::Complete(bytes) = line else {
+        return Err("line_too_long");
+    };
+    let value = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .ok_or("malformed_request")?;
+    let object = value.as_object().ok_or("malformed_request")?;
+    let op = string(object, "op")?;
+    let op = *OPERATIONS
+        .iter()
+        .find(|&&known| known == op)
+        .ok_or("unknown_operation")?;
+    let target = string(object, "target")?.to_string();
+    let plan_id = string(object, "plan_id")?;
+    if !valid_plan_id(plan_id) {
+        return Err("malformed_request");
+    }
+    let mut request = Request {
+        op,
+        target,
+        plan_id: plan_id.to_string(),
+        step: None,
+        guard_delay: None,
+    };
+    if op != "apply" {
+        return Ok(request);
+    }
+    let step = string(object, "step")?;
+    let (step, forms) = STEPS
+        .iter()
+        .find(|(name, _)| *name == step)
+        .ok_or("malformed_request")?;
+    let params = object
+        .get("params")
+        .and_then(Value::as_array)
+        .ok_or("malformed_request")?;
+    if params.len() != forms.len() {
+        return Err("malformed_request");
+    }
+    let mut words = Vec::with_capacity(params.len());
+    for (param, valid) in params.iter().zip(forms.iter()) {
+        match param.as_str() {
+            Some(word) if valid(word) => words.push(word.to_string()),
+            _ => return Err("malformed_request"),
+        }
+    }
+    request.guard_delay = match object.get("guard_delay") {
+        Some(Value::Null) => None,
+        // A float such as 30.0 and a negative number have no u64 value.
+        Some(delay) => match delay.as_u64() {
+            Some(seconds) if (30..=3600).contains(&seconds) => Some(seconds),
+            _ => return Err("malformed_request"),
+        },
+        None => return Err("malformed_request"),
+    };
+    request.step = Some((step, words));
+    Ok(request)
+}
+
+/// Why a request failed, with what the gate learned before it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    reason: &'static str,
+    detail: Option<String>,
+    host_key: Option<String>,
+    helper_checksum: Option<String>,
+}
+
+impl Failure {
+    fn new(reason: &'static str, detail: Option<String>) -> Failure {
+        Failure {
+            reason,
+            detail,
+            host_key: None,
+            helper_checksum: None,
+        }
+    }
+
+    fn response(&self) -> Value {
+        let mut response = json!({ "ok": false, "error": self.reason, "detail": self.detail });
+        if let Some(key) = &self.host_key {
+            response["host_key"] = json!(key);
+        }
+        if let Some(sum) = &self.helper_checksum {
+            response["helper_checksum"] = json!(sum);
+        }
+        response
+    }
+}
+
+/// The first line of the helper's stderr, or a text that says it printed none.
+fn first_line(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    match text.lines().next() {
+        Some(line) if !line.is_empty() => line.to_string(),
+        _ => "the helper printed no reason".to_string(),
+    }
+}
+
+/// The result of a mode command from the helper's exit codes. A command that did not start is
+/// `unreachable`. Once it started, every result that is not one of the helper's exit codes is
+/// `no_result`, because the target can have changed.
+fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, String)> {
+    let output = match result {
+        Ok(output) => output,
+        Err(RunError::NotStarted(detail)) => return Err(("unreachable", detail)),
+        Err(RunError::OutputTooLong) => {
+            return Err((
+                "no_result",
+                format!("the output is over {} bytes", read::MAX_OUTPUT),
+            ));
+        }
+        Err(RunError::TimedOut(timeout)) => {
+            return Err((
+                "no_result",
+                format!("no result within {} seconds", timeout.as_secs()),
+            ));
+        }
+    };
+    match output.exit {
+        Some(0) => Ok(()),
+        Some(1) => Err(("mode_failed", first_line(&output.stderr))),
+        Some(2) => Err(("mode_failed_changed", first_line(&output.stderr))),
+        Some(64) => Err(("helper_refused", first_line(&output.stderr))),
+        Some(n) => Err(("no_result", format!("the helper exited {n}"))),
+        None => Err(("no_result", "no exit status".into())),
+    }
+}
+
+/// The session config of the executor: its inactivity timeout covers the whole mode command,
+/// because the helper prints nothing while it waits for its lock.
+fn session_config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        inactivity_timeout: Some(MODE_TIMEOUT),
+        ..Default::default()
+    })
+}
+
+/// The gate's failure from the error of its read. The pin passed when the helper answered.
+fn gate_failure(error: ReadError, target: &Target) -> Failure {
+    let reason = match error {
+        ReadError::ReadKeyInvalid(_) => "write_key_invalid",
+        _ => error.reason(),
+    };
+    let mut failure = Failure::new(reason, Some(error.detail()));
+    if matches!(
+        error,
+        ReadError::CannotRead(_) | ReadError::HelperRefused(_) | ReadError::HelperFailed(_)
+    ) {
+        failure.host_key = Some(scope::fingerprint(&target.host_key));
+    }
+    failure
+}
+
+/// Runs the gate and then the mode command on one SSH session. It returns the installed
+/// helper checksum.
+async fn execute(target: &Target, key: Arc<PrivateKey>, command: &str) -> Result<String, Failure> {
+    let gate = async {
+        let mut connection = read::connect(target, WRITE_USER, key, session_config()).await?;
+        match read::gate_checksum(&mut connection).await {
+            Ok(installed) => Ok((connection, installed)),
+            Err(e) => {
+                connection.disconnect().await;
+                Err(e)
+            }
+        }
+    };
+    let (mut connection, installed) = match tokio::time::timeout(read::CALL_TIMEOUT, gate).await {
+        Ok(Ok(gate)) => gate,
+        Ok(Err(e)) => return Err(gate_failure(e, target)),
+        Err(_) => {
+            return Err(Failure::new(
+                "unreachable",
+                Some(format!(
+                    "no result within {} seconds",
+                    read::CALL_TIMEOUT.as_secs()
+                )),
+            ));
+        }
+    };
+    let host_key = scope::fingerprint(&target.host_key);
+    let expected = scope::expected_helper_checksum();
+    if installed != expected {
+        connection.disconnect().await;
+        return Err(Failure {
+            reason: "helper_checksum_mismatch",
+            detail: Some(format!(
+                "the target has {installed}, the tool ships {expected}"
+            )),
+            host_key: Some(host_key),
+            helper_checksum: Some(installed),
+        });
+    }
+    let result = read::run_command(&mut connection, command, MODE_TIMEOUT).await;
+    connection.disconnect().await;
+    mode_outcome(result).map_err(|(reason, detail)| Failure {
+        reason,
+        detail: Some(detail),
+        host_key: Some(host_key),
+        helper_checksum: Some(installed.clone()),
+    })?;
+    Ok(installed)
+}
+
+/// Runs one checked request against the scope file and the write key, and returns its
+/// response.
+fn run(config: &Config, request: &Request) -> Result<Value, Failure> {
+    let scope = scope::load(&config.scope)
+        .map_err(|detail| Failure::new("scope_file_invalid", Some(detail)))?;
+    let target = scope
+        .get(&request.target)
+        .ok_or_else(|| Failure::new("not_in_scope", None))?;
+    let key = read::load_key(&config.write_key).map_err(|e| gate_failure(e, target))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|e| {
+            Failure::new(
+                "unreachable",
+                Some(format!("starting the SSH runtime: {e}")),
+            )
+        })?;
+    let result = runtime.block_on(execute(target, key, &request.command()));
+    // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
+    // without waiting for it.
+    runtime.shutdown_background();
+    let installed = result?;
+    Ok(json!({
+        "ok": true,
+        "error": null,
+        "detail": null,
+        "op": request.op,
+        "target": target.name,
+        "plan_id": request.plan_id,
+        "host_key": scope::fingerprint(&target.host_key),
+        "helper_checksum": installed,
+    }))
+}
+
+/// Answers one request line and logs one line for it, with no key material.
+fn answer(config: &Config, line: &Line) -> Value {
+    let request = match parse_request(line) {
+        Ok(request) => request,
+        Err(reason) => {
+            eprintln!("seawall-executord: request refused: {reason}");
+            return Failure::new(reason, None).response();
+        }
+    };
+    let result = run(config, &request);
+    let outcome = match &result {
+        Ok(_) => "ok".to_string(),
+        Err(failure) => match &failure.detail {
+            Some(detail) => format!("{}: {detail}", failure.reason),
+            None => failure.reason.to_string(),
+        },
+    };
+    eprintln!(
+        "seawall-executord: {} target {:?} plan {}: {outcome}",
+        request.op, request.target, request.plan_id
+    );
+    result.unwrap_or_else(|failure| failure.response())
+}
+
+/// Serves one connection of the gateway's user until its end, a read error, a request line
+/// that does not arrive whole in time, a response that the peer does not take in time or a
+/// line that is too long.
+fn serve(config: &Config, stream: UnixStream) {
+    if let Err(e) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
+        eprintln!("seawall-executord: setting the write timeout: {e}");
+        return;
+    }
+    let mut out = &stream;
+    let mut reader = BufReader::new(LineReader {
+        stream: &stream,
+        deadline: Instant::now() + LINE_TIMEOUT,
+    });
+    loop {
+        reader.get_mut().deadline = Instant::now() + LINE_TIMEOUT;
+        let Ok(Some(line)) = read_line(&mut reader) else {
+            break;
+        };
+        let mut text = answer(config, &line).to_string();
+        text.push('\n');
+        if out.write_all(text.as_bytes()).is_err() || line == Line::TooLong {
+            break;
+        }
+    }
+}
+
+/// Answers a connection of another user with `not_allowed` and closes it, before any request is
+/// read.
+fn refuse_caller(mut stream: UnixStream, uid: u32) {
+    eprintln!("seawall-executord: refused a connection of uid {uid}");
+    let refusal = Failure::new("not_allowed", None).response();
+    let _ = stream.set_write_timeout(Some(REFUSAL_TIMEOUT));
+    let _ = stream.write_all(format!("{refusal}\n").as_bytes());
+}
+
+/// The number of connections served now.
+#[derive(Clone, Default)]
+struct Slots(Arc<Mutex<usize>>);
+
+impl Slots {
+    /// Takes a slot, or returns `None` when all are taken.
+    fn take(&self) -> Option<Slot> {
+        let mut count = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *count >= MAX_CONNECTIONS {
+            return None;
+        }
+        *count += 1;
+        Some(Slot(self.clone()))
+    }
+}
+
+/// One counted connection. Dropping it, also in a panic, gives the slot back.
+struct Slot(Slots);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+    }
+}
+
+/// Prints the error and exits with code 1.
+fn fail(message: impl std::fmt::Display) -> ! {
+    eprintln!("seawall-executord: {message}");
+    process::exit(1);
+}
+
+/// Binds the socket. A socket at the path that another process listens on stops the start, and
+/// one that refuses connections is stale and removed. Any other file at the path stops the start.
+fn bind(socket: &Path) -> UnixListener {
+    match fs::symlink_metadata(socket) {
+        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(socket) {
+            Ok(_) => fail("socket in use"),
+            Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
+                if let Err(e) = fs::remove_file(socket) {
+                    fail(format_args!(
+                        "removing the stale socket {}: {e}",
+                        socket.display()
+                    ));
+                }
+            }
+            Err(e) => fail(format_args!("connecting to {}: {e}", socket.display())),
+        },
+        Ok(_) => fail(format_args!(
+            "{} exists and is not a socket",
+            socket.display()
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => fail(format_args!("reading {}: {e}", socket.display())),
+    }
+    let listener = UnixListener::bind(socket)
+        .unwrap_or_else(|e| fail(format_args!("binding {}: {e}", socket.display())));
+    // The executor's user cannot give the socket to the gateway's group, so every local user may
+    // connect, and the uid check of each connection is the gate.
+    if let Err(e) = fs::set_permissions(socket, fs::Permissions::from_mode(0o666)) {
+        fail(format_args!(
+            "setting the mode of {}: {e}",
+            socket.display()
+        ));
+    }
+    listener
+}
+
+fn main() {
+    let config = match parse_args(std::env::args().skip(1)) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("seawall-executord: {e}\n{USAGE}");
+            process::exit(2);
+        }
+    };
+    let gateway_uid = match User::from_name(&config.gateway_user) {
+        Ok(Some(user)) => user.uid.as_raw(),
+        Ok(None) => fail(format_args!("unknown user {}", config.gateway_user)),
+        Err(e) => fail(format_args!("looking up user {}: {e}", config.gateway_user)),
+    };
+    let listener = bind(&config.socket);
+    let config = Arc::new(config);
+    let slots = Slots::default();
+    for stream in listener.incoming() {
+        let stream = match stream {
+            Ok(stream) => stream,
+            Err(e) => {
+                eprintln!("seawall-executord: accepting a connection: {e}");
+                thread::sleep(ACCEPT_PAUSE);
+                continue;
+            }
+        };
+        let uid = match peer_uid(&stream) {
+            Ok(uid) => uid,
+            Err(e) => {
+                eprintln!("seawall-executord: reading the caller's user from the socket: {e}");
+                continue;
+            }
+        };
+        // The caller comes before the limit, so another user never takes a slot.
+        if uid != gateway_uid {
+            refuse_caller(stream, uid);
+            continue;
+        }
+        let Some(slot) = slots.take() else {
+            drop(stream);
+            continue;
+        };
+        let config = Arc::clone(&config);
+        let spawned = thread::Builder::new().spawn(move || {
+            let _slot = slot;
+            serve(&config, stream);
+        });
+        // On an error the closure is dropped, with the stream and the slot, so the connection
+        // closes and the count goes down.
+        if let Err(e) = spawned {
+            eprintln!("seawall-executord: starting a connection thread: {e}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    const FULL: [&str; 8] = [
+        "--socket",
+        "/run/x.sock",
+        "--write-key",
+        "/k",
+        "--scope",
+        "/s.toml",
+        "--gateway-user",
+        "seawall-gw",
+    ];
+
+    #[test]
+    fn arguments() {
+        let config = parse_args(args(&FULL)).unwrap();
+        assert_eq!(
+            config,
+            Config {
+                socket: "/run/x.sock".into(),
+                write_key: "/k".into(),
+                scope: "/s.toml".into(),
+                gateway_user: "seawall-gw".into(),
+            }
+        );
+        for i in (0..FULL.len()).step_by(2) {
+            let mut missing = FULL.to_vec();
+            missing.drain(i..i + 2);
+            assert!(parse_args(args(&missing)).is_err(), "{missing:?}");
+        }
+        let mut twice = FULL.to_vec();
+        twice.extend(["--scope", "/t.toml"]);
+        assert!(parse_args(args(&twice)).is_err());
+        let mut unknown = FULL.to_vec();
+        unknown.extend(["--read-key", "/r"]);
+        assert!(parse_args(args(&unknown)).is_err());
+        assert!(parse_args(args(&FULL[..7])).is_err());
+    }
+
+    fn parse(text: &str) -> Result<Request, &'static str> {
+        parse_request(&Line::Complete(text.as_bytes().to_vec()))
+    }
+
+    fn apply(step: &str, params: &str, delay: &str) -> Result<Request, &'static str> {
+        parse(&format!(
+            r#"{{"op":"apply","target":"web-1","plan_id":"p1","step":"{step}","params":{params},"guard_delay":{delay}}}"#
+        ))
+    }
+
+    #[test]
+    fn each_operation_and_its_command() {
+        let confirm = parse(r#"{"op":"confirm","target":"web-1","plan_id":"p1"}"#).unwrap();
+        assert_eq!(confirm.command(), "confirm p1");
+        assert_eq!(confirm.target, "web-1");
+        let reverse = parse(r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#).unwrap();
+        assert_eq!(reverse.command(), "reverse p1");
+        let cases = [
+            (
+                "ssh_disable_password_login",
+                "[]",
+                "null",
+                "apply ssh_disable_password_login p1",
+            ),
+            (
+                "ssh_disable_password_login",
+                "[]",
+                "300",
+                "apply ssh_disable_password_login p1 300",
+            ),
+            (
+                "account_lock",
+                r#"["olduser"]"#,
+                "null",
+                "apply account_lock olduser p1",
+            ),
+            (
+                "account_lock",
+                r#"["olduser"]"#,
+                "30",
+                "apply account_lock olduser p1 30",
+            ),
+            (
+                "firewall_restrict_port",
+                r#"["5432","10.0.0.0/8,fd00::/8"]"#,
+                "3600",
+                "apply firewall_restrict_port 5432 10.0.0.0/8,fd00::/8 p1 3600",
+            ),
+        ];
+        for (step, params, delay, command) in cases {
+            assert_eq!(apply(step, params, delay).unwrap().command(), command);
+        }
+    }
+
+    #[test]
+    fn refusals_in_their_order() {
+        assert_eq!(parse_request(&Line::TooLong), Err("line_too_long"));
+        assert_eq!(parse("not json"), Err("malformed_request"));
+        assert_eq!(parse("[1]"), Err("malformed_request"));
+        assert_eq!(parse(r#"{"target":"a"}"#), Err("malformed_request"));
+        assert_eq!(parse(r#"{"op":1}"#), Err("malformed_request"));
+        assert_eq!(parse(r#"{"op":"inspect"}"#), Err("unknown_operation"));
+        assert_eq!(
+            parse(r#"{"op":"fly","target":1}"#),
+            Err("unknown_operation")
+        );
+        assert_eq!(
+            parse(r#"{"op":"confirm","plan_id":"p1"}"#),
+            Err("malformed_request")
+        );
+        assert_eq!(
+            parse(r#"{"op":"confirm","target":"a"}"#),
+            Err("malformed_request")
+        );
+        assert_eq!(
+            parse(r#"{"op":"confirm","target":1,"plan_id":"p1"}"#),
+            Err("malformed_request")
+        );
+        assert_eq!(
+            parse_request(&Line::Complete(vec![0xff, b'{'])),
+            Err("malformed_request")
+        );
+    }
+
+    #[test]
+    fn wrong_steps_and_word_counts() {
+        let bad = [
+            ("fly", "[]"),
+            ("ssh_disable_password_login", r#"["x"]"#),
+            ("account_lock", "[]"),
+            ("account_lock", r#"["a","b"]"#),
+            ("firewall_restrict_port", r#"["22"]"#),
+            ("firewall_restrict_port", r#"["22","10.0.0.1","x"]"#),
+            ("account_lock", "[1]"),
+            ("account_lock", r#""olduser""#),
+        ];
+        for (step, params) in bad {
+            assert_eq!(
+                apply(step, params, "null"),
+                Err("malformed_request"),
+                "{step} {params}"
+            );
+        }
+        assert_eq!(
+            parse(r#"{"op":"apply","target":"a","plan_id":"p1","params":[],"guard_delay":null}"#),
+            Err("malformed_request")
+        );
+        assert_eq!(
+            parse(
+                r#"{"op":"apply","target":"a","plan_id":"p1","step":"ssh_disable_password_login","guard_delay":null}"#
+            ),
+            Err("malformed_request")
+        );
+        assert_eq!(
+            parse(
+                r#"{"op":"apply","target":"a","plan_id":"p1","step":"ssh_disable_password_login","params":[]}"#
+            ),
+            Err("malformed_request")
+        );
+    }
+
+    #[test]
+    fn guard_delay_at_its_edges() {
+        let delay = |d: &str| apply("ssh_disable_password_login", "[]", d);
+        assert_eq!(delay("29"), Err("malformed_request"));
+        assert_eq!(delay("30").unwrap().guard_delay, Some(30));
+        assert_eq!(delay("3600").unwrap().guard_delay, Some(3600));
+        assert_eq!(delay("3601"), Err("malformed_request"));
+        assert_eq!(delay("30.0"), Err("malformed_request"));
+        assert_eq!(delay(r#""30""#), Err("malformed_request"));
+        assert_eq!(delay("-30"), Err("malformed_request"));
+        assert_eq!(delay("null").unwrap().guard_delay, None);
+    }
+
+    #[test]
+    fn word_forms_at_their_edges() {
+        let plan = |p: &str| {
+            parse(&format!(
+                r#"{{"op":"confirm","target":"a","plan_id":"{p}"}}"#
+            ))
+            .is_ok()
+        };
+        assert!(plan("a"));
+        assert!(plan("_"));
+        assert!(plan(&format!("A{}", "-".repeat(63))));
+        assert!(!plan(&format!("A{}", "b".repeat(64))));
+        assert!(!plan(""));
+        assert!(!plan("1abc"));
+        assert!(!plan("-abc"));
+        assert!(!plan("a b"));
+        assert!(!plan("a;b"));
+
+        let account = |a: &str| apply("account_lock", &format!(r#"["{a}"]"#), "null").is_ok();
+        assert!(account(&format!("a{}", "b".repeat(31))));
+        assert!(!account(&format!("a{}", "b".repeat(32))));
+        assert!(account("_svc-1"));
+        assert!(!account("1abc"));
+        assert!(!account("Root"));
+        assert!(!account("a b"));
+        assert!(!account(""));
+
+        let port = |p: &str| {
+            apply(
+                "firewall_restrict_port",
+                &format!(r#"["{p}","10.0.0.1"]"#),
+                "null",
+            )
+            .is_ok()
+        };
+        assert!(!port("0"));
+        assert!(port("1"));
+        assert!(port("65535"));
+        assert!(!port("65536"));
+        assert!(!port("022"));
+        assert!(!port(""));
+        assert!(!port("+1"));
+
+        let allowed = |a: &str| {
+            apply(
+                "firewall_restrict_port",
+                &format!(r#"["22","{a}"]"#),
+                "null",
+            )
+            .is_ok()
+        };
+        assert!(allowed("10.0.0.0/8,fd00::/8"));
+        assert!(allowed(&"1".repeat(800)));
+        assert!(!allowed(&"1".repeat(801)));
+        assert!(!allowed(""));
+        assert!(!allowed("10.0.0.1 10.0.0.2"));
+        assert!(!allowed("FD00::1"));
+        assert!(!allowed("10.0.0.1;reboot"));
+    }
+
+    fn output(exit: Option<u32>) -> Result<Output, RunError> {
+        Ok(Output {
+            exit,
+            stdout: Vec::new(),
+            stderr: b"seawall-helper: why\nmore\n".to_vec(),
+        })
+    }
+
+    #[test]
+    fn mode_exit_mapping() {
+        assert_eq!(mode_outcome(output(Some(0))), Ok(()));
+        assert_eq!(
+            mode_outcome(output(Some(1))),
+            Err(("mode_failed", "seawall-helper: why".to_string()))
+        );
+        let reason = |result| mode_outcome(result).unwrap_err().0;
+        assert_eq!(reason(output(Some(2))), "mode_failed_changed");
+        assert_eq!(reason(output(Some(64))), "helper_refused");
+        assert_eq!(reason(output(Some(3))), "no_result");
+        assert_eq!(reason(output(None)), "no_result");
+        assert_eq!(reason(Err(RunError::OutputTooLong)), "no_result");
+        assert_eq!(reason(Err(RunError::TimedOut(MODE_TIMEOUT))), "no_result");
+        assert_eq!(reason(Err(RunError::NotStarted("x".into()))), "unreachable");
+    }
+
+    #[test]
+    fn the_session_outlives_the_mode() {
+        let timeout = session_config().inactivity_timeout.unwrap();
+        assert!(timeout >= MODE_TIMEOUT);
+        assert!(MODE_TIMEOUT >= read::CALL_TIMEOUT + Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_missing_write_key_is_write_key_invalid() {
+        let error = read::load_key(Path::new("/nonexistent/seawall-write-key")).unwrap_err();
+        let target = Target {
+            name: "a".into(),
+            host: "h".into(),
+            port: 22,
+            host_key: russh::keys::PublicKey::from_openssh(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJMxwkNMB5ymiGms7byjP5enLOf1/+LHWnDXBMI/E8S",
+            )
+            .unwrap(),
+        };
+        let failure = gate_failure(error, &target);
+        assert_eq!(failure.reason, "write_key_invalid");
+        assert_eq!(failure.host_key, None);
+    }
+
+    #[test]
+    fn responses() {
+        let failure = Failure::new("not_allowed", None).response();
+        assert_eq!(
+            failure,
+            json!({ "ok": false, "error": "not_allowed", "detail": null })
+        );
+        let failure = Failure {
+            reason: "mode_failed",
+            detail: Some("x".into()),
+            host_key: Some("SHA256:k".into()),
+            helper_checksum: Some("s".into()),
+        };
+        assert_eq!(failure.response()["host_key"], "SHA256:k");
+        assert_eq!(failure.response()["helper_checksum"], "s");
+    }
+
+    #[test]
+    fn lines_over_the_limit() {
+        let mut long = vec![b'a'; MAX_LINE + 10];
+        long.push(b'\n');
+        let mut reader = &long[..];
+        assert_eq!(read_line(&mut reader).unwrap(), Some(Line::TooLong));
+        let mut exact = vec![b'a'; MAX_LINE];
+        exact.extend_from_slice(b"\nb");
+        let mut reader = &exact[..];
+        assert_eq!(
+            read_line(&mut reader).unwrap(),
+            Some(Line::Complete(vec![b'a'; MAX_LINE]))
+        );
+        assert_eq!(
+            read_line(&mut reader).unwrap(),
+            Some(Line::Complete(b"b".to_vec()))
+        );
+        assert_eq!(read_line(&mut reader).unwrap(), None);
+    }
+}

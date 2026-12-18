@@ -1,0 +1,22 @@
+[package]
+name = "executor"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "seawall-executord"
+path = "src/main.rs"
+
+[dependencies]
+gateway = { path = "../gateway" }
+nix = { version = "0.32.0", features = ["socket", "user"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+tokio = { version = "1.54.2", features = ["rt", "net", "time"] }
+
+[dev-dependencies]
+rand = "0.10.5"
+sha2 = "0.11.3"

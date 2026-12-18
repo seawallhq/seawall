@@ -1,0 +1,668 @@
+//! Starts `seawall-executord` with a socket and a scope file in a temporary folder, and talks to
+//! it. The SSH cases use a test SSH server on `127.0.0.1` that accepts only `seawall-write` with a write
+//! key made for the test, never a real server or a key of the user.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::{Algorithm, PrivateKey, PublicKey};
+use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
+use russh::{Channel, ChannelId};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+const BIN: &str = env!("CARGO_BIN_EXE_seawall-executord");
+const TIMEOUT: Duration = Duration::from_secs(10);
+const GATE: &str = "inspect helper_checksum";
+
+/// A temporary folder, removed on drop. Its name is short, so the socket path stays under the
+/// 104-byte limit of macOS.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new() -> TempDir {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("ex-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn id(args: &[&str]) -> Option<String> {
+    let out = Command::new("id").args(args).output().unwrap();
+    out.status
+        .success()
+        .then(|| String::from_utf8(out.stdout).unwrap().trim().to_string())
+}
+
+/// The name of the test user.
+fn user_name() -> String {
+    id(&["-un"]).unwrap()
+}
+
+fn uid_of(user: Option<&str>) -> Option<u32> {
+    let mut args = vec!["-u"];
+    args.extend(user);
+    id(&args).map(|uid| uid.parse().unwrap())
+}
+
+fn spawn(socket: &Path, gateway_user: &str) -> Child {
+    let dir = socket.parent().unwrap();
+    Command::new(BIN)
+        .arg("--socket")
+        .arg(socket)
+        .arg("--write-key")
+        .arg(dir.join("write-key"))
+        .arg("--scope")
+        .arg(dir.join("scope.toml"))
+        .args(["--gateway-user", gateway_user])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+/// Waits for the process to exit, at most `TIMEOUT`.
+fn wait_exit(child: &mut Child) -> ExitStatus {
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if start.elapsed() > TIMEOUT {
+            let _ = child.kill();
+            panic!("the executor did not exit");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A running executor, killed on drop. Its folder holds the socket `s.sock`.
+struct Executor {
+    child: Child,
+    socket: PathBuf,
+    // Dropped after the process is killed.
+    _dir: TempDir,
+}
+
+impl Executor {
+    /// Starts an executor for `gateway_user` whose folder holds the scope file `scope.toml` when
+    /// `scope` is given, and the write key `write-key` with mode 0600 when `key` is given.
+    fn start(gateway_user: &str, scope: Option<&str>, key: Option<&PrivateKey>) -> Executor {
+        let dir = TempDir::new();
+        if let Some(scope) = scope {
+            fs::write(dir.path("scope.toml"), scope).unwrap();
+        }
+        if let Some(key) = key {
+            let text = key.to_openssh(LineEnding::LF).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(dir.path("write-key"))
+                .unwrap()
+                .write_all(text.as_bytes())
+                .unwrap();
+        }
+        let socket = dir.path("s.sock");
+        let mut child = spawn(&socket, gateway_user);
+        let start = Instant::now();
+        while !socket.exists() {
+            if let Some(status) = child.try_wait().unwrap() {
+                panic!("the executor exited at start: {status}");
+            }
+            if start.elapsed() > TIMEOUT {
+                let _ = child.kill();
+                panic!("the executor did not listen");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Executor {
+            child,
+            socket,
+            _dir: dir,
+        }
+    }
+
+    fn connect(&self) -> Client {
+        Client::new(&self.socket)
+    }
+}
+
+impl Drop for Executor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    reader: BufReader<UnixStream>,
+}
+
+impl Client {
+    fn new(socket: &Path) -> Client {
+        let stream = UnixStream::connect(socket).unwrap();
+        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        let reader = BufReader::new(stream.try_clone().unwrap());
+        Client { stream, reader }
+    }
+
+    fn read_response(&mut self) -> Value {
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        assert!(line.ends_with('\n'), "response {line:?}");
+        let value: Value = serde_json::from_str(&line).unwrap();
+        assert!(value.is_object(), "{value}");
+        value
+    }
+
+    /// Sends one line and returns the response.
+    fn send(&mut self, line: &str) -> Value {
+        self.stream
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
+        self.read_response()
+    }
+
+    /// Asserts that the executor closed the connection.
+    fn assert_closed(&mut self) {
+        let mut rest = Vec::new();
+        match self.reader.read_to_end(&mut rest) {
+            Ok(_) => assert!(rest.is_empty(), "more data after the response"),
+            // Linux resets the connection when the executor closes it with unread data.
+            Err(e) => assert_eq!(e.kind(), ErrorKind::ConnectionReset),
+        }
+    }
+}
+
+/// Asserts a refusal and returns the response.
+fn refused(response: &Value, reason: &str) {
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"], reason, "{response}");
+}
+
+/// What the test SSH server answers to a command. An `exit` of `None` closes the channel with no
+/// exit status.
+#[derive(Clone)]
+struct Reply {
+    exit: Option<u32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Reply {
+    fn exit(exit: u32, stderr: &str) -> Reply {
+        Reply {
+            exit: Some(exit),
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        }
+    }
+
+    fn value(value: &str) -> Reply {
+        Reply {
+            exit: Some(0),
+            stdout: format!("{value}\n"),
+            stderr: String::new(),
+        }
+    }
+}
+
+/// The checksum of the helper in this repository, as 64 lower-case hex digits.
+fn helper_checksum() -> String {
+    let bytes = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../helper/seawall-helper"
+    ))
+    .unwrap();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn random_key() -> PrivateKey {
+    PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
+}
+
+/// The per-connection handler of the test SSH server. It accepts only `seawall-write` with the
+/// test's write key.
+#[derive(Clone)]
+struct TestHandler {
+    write_key: PublicKey,
+    replies: HashMap<String, Reply>,
+    commands: Arc<Mutex<Vec<String>>>,
+}
+
+impl server::Handler for TestHandler {
+    type Error = russh::Error;
+
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        if user == "seawall-write" && key.public_key.key_data() == self.write_key.key_data() {
+            Ok(Auth::Accept)
+        } else {
+            Ok(Auth::reject())
+        }
+    }
+
+    async fn channel_open_session(
+        &mut self,
+        _channel: Channel<Msg>,
+        reply: ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let command = String::from_utf8_lossy(data).into_owned();
+        // A command with no canned reply succeeds and prints nothing.
+        let reply = self
+            .replies
+            .get(&command)
+            .cloned()
+            .unwrap_or(Reply::exit(0, ""));
+        self.commands.lock().unwrap().push(command);
+        session.channel_success(channel)?;
+        if !reply.stdout.is_empty() {
+            session.data(channel, reply.stdout.into_bytes())?;
+        }
+        if !reply.stderr.is_empty() {
+            session.extended_data(channel, 1, reply.stderr.into_bytes())?;
+        }
+        if let Some(exit) = reply.exit {
+            session.exit_status_request(channel, exit)?;
+        }
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
+    }
+}
+
+/// A test SSH server on `127.0.0.1` in a thread of the test, with its own `tokio` runtime and a
+/// random Ed25519 host key. It keeps the commands it ran.
+struct SshServer {
+    port: u16,
+    host_key: PublicKey,
+    commands: Arc<Mutex<Vec<String>>>,
+}
+
+impl SshServer {
+    /// A server whose gate reply is `gate`, with the other replies by command.
+    fn start(
+        write_key: &PrivateKey,
+        gate: Reply,
+        mut replies: HashMap<String, Reply>,
+    ) -> SshServer {
+        replies.insert(GATE.to_string(), gate);
+        let host = random_key();
+        let host_key = host.public_key().clone();
+        let config = Arc::new(server::Config {
+            keys: vec![host],
+            auth_rejection_time: Duration::from_millis(10),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            inactivity_timeout: Some(Duration::from_secs(30)),
+            ..Default::default()
+        });
+        let commands = Arc::new(Mutex::new(Vec::new()));
+        let handler = TestHandler {
+            write_key: write_key.public_key().clone(),
+            replies,
+            commands: Arc::clone(&commands),
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                loop {
+                    let Ok((socket, _)) = listener.accept().await else {
+                        continue;
+                    };
+                    let config = Arc::clone(&config);
+                    let handler = handler.clone();
+                    tokio::spawn(async move {
+                        if let Ok(session) = server::run_stream(config, socket, handler).await {
+                            let _ = session.await;
+                        }
+                    });
+                }
+            });
+        });
+        SshServer {
+            port,
+            host_key,
+            commands,
+        }
+    }
+
+    /// The commands run so far, and none from now on.
+    fn take_commands(&self) -> Vec<String> {
+        std::mem::take(&mut *self.commands.lock().unwrap())
+    }
+
+    /// A scope file with the target `web-1` on this server, pinned to `pin`.
+    fn scope(&self, pin: &PublicKey) -> String {
+        format!(
+            "[[target]]\nname = \"web-1\"\nhost = \"127.0.0.1\"\nport = {}\nhost_key = \"{}\"\n",
+            self.port,
+            pin.to_openssh().unwrap()
+        )
+    }
+}
+
+/// A test SSH server with the right helper checksum and these mode replies, and an executor for
+/// the test user that pins the server's host key.
+fn setup(replies: HashMap<String, Reply>) -> (SshServer, Executor) {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::value(&helper_checksum()), replies);
+    let executor = Executor::start(
+        &user_name(),
+        Some(&server.scope(&server.host_key)),
+        Some(&key),
+    );
+    (server, executor)
+}
+
+const CONFIRM: &str = r#"{"op":"confirm","target":"web-1","plan_id":"p1"}"#;
+
+#[test]
+fn a_connection_from_another_user_is_refused() {
+    let me = uid_of(None).unwrap();
+    let other = if me != 0 {
+        "root"
+    } else {
+        ["nobody", "daemon"]
+            .into_iter()
+            .find(|name| uid_of(Some(name)).is_some())
+            .expect("no other user to name")
+    };
+    let other_uid = uid_of(Some(other)).unwrap();
+    assert_ne!(other_uid, me, "the test needs a user other than its own");
+    let executor = Executor::start(other, Some(""), None);
+    let mut client = executor.connect();
+    let response = client.read_response();
+    assert_eq!(
+        response,
+        serde_json::json!({ "ok": false, "error": "not_allowed", "detail": null })
+    );
+    client.assert_closed();
+}
+
+#[test]
+fn the_socket_has_mode_0666() {
+    let executor = Executor::start(&user_name(), Some(""), None);
+    // An answer comes from the accept loop, which starts after the mode is set.
+    refused(&executor.connect().send(CONFIRM), "not_in_scope");
+    let mode = fs::metadata(&executor.socket).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o666);
+}
+
+#[test]
+fn an_unknown_gateway_user_exits_1() {
+    let dir = TempDir::new();
+    let mut child = spawn(&dir.path("s.sock"), "seawall-test-no-such-user");
+    assert_eq!(wait_exit(&mut child).code(), Some(1));
+}
+
+#[test]
+fn refusals_before_any_connection() {
+    let executor = Executor::start(&user_name(), Some(""), None);
+    let mut client = executor.connect();
+    refused(
+        &client.send(r#"{"op":"inspect","target":"web-1"}"#),
+        "unknown_operation",
+    );
+    refused(&client.send("not json"), "malformed_request");
+    refused(
+        &client.send(r#"{"op":"apply","target":"web-1","plan_id":"p1","step":"account_lock","params":["a b"],"guard_delay":null}"#),
+        "malformed_request",
+    );
+    refused(&client.send(CONFIRM), "not_in_scope");
+    let response = client.send(r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#);
+    refused(&response, "not_in_scope");
+    assert_eq!(response["detail"], Value::Null);
+}
+
+#[test]
+fn a_missing_scope_file_is_scope_file_invalid() {
+    let executor = Executor::start(&user_name(), None, None);
+    let response = executor.connect().send(CONFIRM);
+    refused(&response, "scope_file_invalid");
+    assert!(response["detail"].is_string(), "{response}");
+}
+
+#[test]
+fn a_line_over_64_kib_closes_the_connection() {
+    let executor = Executor::start(&user_name(), Some(""), None);
+    let mut client = executor.connect();
+    let mut writer = client.stream.try_clone().unwrap();
+    // The executor stops reading after 64 KiB + 1 bytes, so the write can block or fail.
+    let sender = thread::spawn(move || {
+        let mut line = vec![b'a'; 64 * 1024 + 100];
+        line.push(b'\n');
+        let _ = writer.write_all(&line);
+    });
+    refused(&client.read_response(), "line_too_long");
+    client.assert_closed();
+    client.stream.shutdown(std::net::Shutdown::Both).ok();
+    sender.join().unwrap();
+}
+
+#[test]
+fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
+    let (server, executor) = setup(HashMap::new());
+    let mut client = executor.connect();
+    let cases = [
+        (
+            r#"{"op":"apply","target":"web-1","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null}"#,
+            "apply ssh_disable_password_login p1",
+        ),
+        (
+            r#"{"op":"apply","target":"web-1","plan_id":"p2","step":"ssh_disable_password_login","params":[],"guard_delay":300}"#,
+            "apply ssh_disable_password_login p2 300",
+        ),
+        (
+            r#"{"op":"apply","target":"web-1","plan_id":"p3","step":"account_lock","params":["olduser"],"guard_delay":null}"#,
+            "apply account_lock olduser p3",
+        ),
+        (
+            r#"{"op":"apply","target":"web-1","plan_id":"p4","step":"account_lock","params":["olduser"],"guard_delay":30}"#,
+            "apply account_lock olduser p4 30",
+        ),
+        (
+            r#"{"op":"apply","target":"web-1","plan_id":"p5","step":"firewall_restrict_port","params":["5432","10.0.0.0/8"],"guard_delay":null}"#,
+            "apply firewall_restrict_port 5432 10.0.0.0/8 p5",
+        ),
+        (
+            r#"{"op":"apply","target":"web-1","plan_id":"p6","step":"firewall_restrict_port","params":["5432","10.0.0.0/8,fd00::/8"],"guard_delay":3600}"#,
+            "apply firewall_restrict_port 5432 10.0.0.0/8,fd00::/8 p6 3600",
+        ),
+        (CONFIRM, "confirm p1"),
+        (
+            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#,
+            "reverse p1",
+        ),
+    ];
+    let pin = server
+        .host_key
+        .fingerprint(russh::keys::HashAlg::Sha256)
+        .to_string();
+    for (request, command) in cases {
+        let response = client.send(request);
+        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["error"], Value::Null, "{response}");
+        assert_eq!(response["detail"], Value::Null, "{response}");
+        assert_eq!(response["op"], command.split(' ').next().unwrap());
+        assert_eq!(response["target"], "web-1");
+        assert_eq!(response["host_key"], pin.as_str());
+        assert_eq!(response["helper_checksum"], helper_checksum().as_str());
+        assert_eq!(server.take_commands(), [GATE, command]);
+    }
+}
+
+#[test]
+fn a_host_key_mismatch_runs_no_command() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::value(&helper_checksum()), HashMap::new());
+    let other = random_key().public_key().clone();
+    let executor = Executor::start(&user_name(), Some(&server.scope(&other)), Some(&key));
+    let response = executor.connect().send(CONFIRM);
+    refused(&response, "host_key_mismatch");
+    let detail = response["detail"].as_str().unwrap();
+    let offered = server
+        .host_key
+        .fingerprint(russh::keys::HashAlg::Sha256)
+        .to_string();
+    let pinned = other.fingerprint(russh::keys::HashAlg::Sha256).to_string();
+    assert!(
+        detail.contains(&offered) && detail.contains(&pinned),
+        "{detail}"
+    );
+    assert!(server.take_commands().is_empty());
+}
+
+#[test]
+fn a_helper_checksum_mismatch_runs_no_mode() {
+    let key = random_key();
+    let wrong = "0".repeat(64);
+    let server = SshServer::start(&key, Reply::value(&wrong), HashMap::new());
+    let executor = Executor::start(
+        &user_name(),
+        Some(&server.scope(&server.host_key)),
+        Some(&key),
+    );
+    let response = executor.connect().send(CONFIRM);
+    refused(&response, "helper_checksum_mismatch");
+    assert_eq!(response["helper_checksum"], wrong.as_str());
+    assert!(response["host_key"].is_string(), "{response}");
+    assert_eq!(server.take_commands(), [GATE]);
+}
+
+#[test]
+fn a_gate_exit_1_is_cannot_read_and_runs_no_mode() {
+    let key = random_key();
+    let server = SshServer::start(
+        &key,
+        Reply::exit(1, "sudo: a password is required\n"),
+        HashMap::new(),
+    );
+    let executor = Executor::start(
+        &user_name(),
+        Some(&server.scope(&server.host_key)),
+        Some(&key),
+    );
+    let response = executor.connect().send(CONFIRM);
+    refused(&response, "cannot_read");
+    assert_eq!(response["detail"], "sudo: a password is required");
+    assert_eq!(server.take_commands(), [GATE]);
+}
+
+#[test]
+fn mode_exits_map_to_reasons() {
+    let replies = HashMap::from([
+        (
+            "confirm p1".to_string(),
+            Reply::exit(1, "seawall-helper: no applied step for p1\n"),
+        ),
+        (
+            "confirm p2".to_string(),
+            Reply::exit(2, "seawall-helper: cannot stop the timer\n"),
+        ),
+        (
+            "confirm p3".to_string(),
+            Reply::exit(64, "seawall-helper: refused\n"),
+        ),
+        (
+            "confirm p4".to_string(),
+            Reply {
+                exit: None,
+                stdout: String::new(),
+                stderr: String::new(),
+            },
+        ),
+    ]);
+    let (server, executor) = setup(replies);
+    let mut client = executor.connect();
+    for (plan, reason, detail) in [
+        (
+            "p1",
+            "mode_failed",
+            "seawall-helper: no applied step for p1",
+        ),
+        (
+            "p2",
+            "mode_failed_changed",
+            "seawall-helper: cannot stop the timer",
+        ),
+        ("p3", "helper_refused", "seawall-helper: refused"),
+        ("p4", "no_result", "no exit status"),
+    ] {
+        let response = client.send(&format!(
+            r#"{{"op":"confirm","target":"web-1","plan_id":"{plan}"}}"#
+        ));
+        refused(&response, reason);
+        assert_eq!(response["detail"], detail, "{response}");
+        assert_eq!(response["helper_checksum"], helper_checksum().as_str());
+        assert_eq!(
+            server.take_commands(),
+            [GATE.to_string(), format!("confirm {plan}")]
+        );
+    }
+}
+
+#[test]
+fn a_missing_write_key_is_write_key_invalid() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::value(&helper_checksum()), HashMap::new());
+    let executor = Executor::start(&user_name(), Some(&server.scope(&server.host_key)), None);
+    refused(&executor.connect().send(CONFIRM), "write_key_invalid");
+    assert!(server.take_commands().is_empty());
+}
+
+#[test]
+fn a_second_executor_on_the_same_socket_exits_1() {
+    let executor = Executor::start(&user_name(), Some(""), None);
+    let mut second = spawn(&executor.socket, &user_name());
+    assert_eq!(wait_exit(&mut second).code(), Some(1));
+    refused(&executor.connect().send(CONFIRM), "not_in_scope");
+}
