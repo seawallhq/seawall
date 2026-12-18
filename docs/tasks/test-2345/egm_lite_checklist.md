@@ -72,10 +72,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none" (three nits, all in followups.md).
-*   Head: this commit (`git log -1` on task/test-2345). Code-reviewed head ca1e4782cf67ebc3cf0f959e37f9909cd130d428.
-*   Next step: the step after the code-review tail (pull request ready to merge).
-*   Files to read: docs/tasks/test-2345/code-review.md, docs/tasks/test-2345/followups.md, docs/tasks/test-2345/egm_lite_checklist.md.
+*   Step done: triage of diff review Round 2 (rebase), [✅ LGTM], no findings. Rebased onto origin/main 187bed7.
+*   Head: this commit (`git log -1` on task/test-2345). Diff-reviewed head 126eb54c2a40c5d4de18714b30e13a9e1033faa2.
+*   Next step: the step after the rebase round (pull request ready to merge).
+*   Files to read: docs/tasks/test-2345/diff-review.md, docs/tasks/test-2345/egm_lite_checklist.md.
 
 ---
 

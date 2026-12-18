@@ -21,3 +21,26 @@ Checked: `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --loc
 *   [3] [P3] PROPOSE FIX, as a follow-up. Evidence: crates/gateway/src/read.rs returns `ReadError::ReadKeyInvalid` only from `load_key` (line 181), and `ssh_reconnect` (crates/gateway/src/health.rs line 80) takes a loaded key and calls `read::inspect`. The checklist's `ssh_reconnect` fail bullet is fixed in this round. The design line 192 is outside the records folder, so it goes to followups.md.
 
 Final verdict: LGTM
+
+## Round 2 (rebase)
+
+Reviewed head: 126eb54c2a40c5d4de18714b30e13a9e1033faa2
+
+[✅ LGTM]
+
+(rebase) round at the reviewed head 126eb54c2a40c5d4de18714b30e13a9e1033faa2.
+
+Clean claim checked:
+- Re-running `git range-diff --creation-factor=100 e1616e6..e5ed643 187bed7..126eb54` in the worktree gives the same output as the range-diff file: all six task commits pair as "=", with no unpaired commit (no < or > line) and no changed added, removed, file header, hunk header or context line.
+- The new head 126eb54 is the worktree HEAD and the reviewed head. The new base 187bed7 is origin/main and an ancestor of the new head.
+- The last reviewed head 209ee86 is an ancestor of the old head e5ed643. `git diff --name-only 209ee86 e5ed643` lists only files in the records folder: docs/tasks/test-2345/code-review.md, diff-review.md, egm_lite_checklist.md and followups.md. No unreviewed code is in the old head.
+
+The new base (TEST-2351, documentation drift) changes README.md, the doc comments of crates/gateway/src/main.rs and docs/tasks/test-2351/. The task changes the module list of crates/gateway/src/main.rs (`mod health;` at lines 15-18) in another hunk. The two changes do not interact, and the range-diff shows no change to any task commit.
+
+No findings.
+
+### Triage
+
+The reviewer reported no findings. Nothing to propose or contest, and nothing goes to followups.md.
+
+Final verdict: LGTM
