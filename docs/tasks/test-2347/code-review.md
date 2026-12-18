@@ -29,3 +29,5 @@ Reviewed head: 021d41fffb614c89338d1a2c61f1f26b3a9543d6
 
 1.  [nit] docs/agents.md:462, "the gateway stays stopped" after a failed resume write. Fix. Evidence: `Gateway::control` in crates/gateway/src/main.rs reads `let Some(fingerprint) = self.write(...) else { return record_failed(); };` before `self.plans.resume()`, so a failed write leaves the flag as it was, stopped or not. docs/designs/seawall.md ("Stop") says "A failed write is `record_failed` and does not change the flag". The fix is one sentence in docs/agents.md, so it is trivial and marked to fix.
 2.  [nit] crates/gateway/src/recover.rs:261, a `reverse_failed` plan whose plan does not parse is dropped with no record line. Follow-up, in docs/tasks/test-2347/followups.md. Evidence: the gateway writes every apply intent's `outputs` with `Plan::json`, and `a_plan_restored_from_its_intent_equals_the_plan_of_the_flow` shows that `Plan::from_json` reads it back, so only a hand-edited record or a later format change reaches this path. The fix needs a design decision (keep the target busy, or write a line), so it is not trivial.
+
+Blocking issues: none
