@@ -1,0 +1,880 @@
+//! The M2 commands of `seawall`: `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`.
+//!
+//! Each sends one request to the gateway socket through the exchange of `scope check` and
+//! `check`, and follows their output rules. The design is docs/designs/seawall.md: "7.
+//! `crates/cli/`", "CUJ 2: Approve and apply a reversible fix", "CUJ 3: A fix that can cut the
+//! tool's access", "Closed lists" (the step types and the health types) and "Processes on the
+//! tool's machine" (`fix_plan`, `fix_approve`, `fix_reverse` and Stop).
+//!
+//! Exit codes: 0 when `fix plan` made a plan, when `fix approve` ended `applied`, when `fix
+//! reverse` ended `reversed`, and when the gateway accepted `stop` or `resume`. 1 otherwise.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+
+use crate::{
+    Limits, Outcome, ask, check_check_item, check_line, check_list, entries, parse_gateway,
+    refusal, response_fingerprint, str_of, string_or_null,
+};
+
+/// The longest response line of each M2 command. One check file on one target reads at most
+/// 9 facts of 64 KiB of `detail`.
+const MAX_RESPONSE: u64 = 1024 * 1024;
+
+/// The text after a timeout of a request that writes record lines and runs no plan.
+const REQUEST_HINT: &str = "The gateway can still be running the request. The record shows the \
+                            lines that it wrote: see seawall evidence verify and the record files";
+
+/// The text after a timeout of a request that runs a plan.
+const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome line of the plan \
+                         id in the record gives its end: see seawall evidence verify and the \
+                         record files";
+
+/// `fix plan`: the gate and one check file on one target take at most the 360 seconds of a
+/// target in `check`, plus a minute.
+const FIX_PLAN_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(420),
+    max_response: MAX_RESPONSE,
+    timeout_hint: REQUEST_HINT,
+};
+
+/// `fix approve`: `apply` (an executor request of at most 240 seconds, a write of 60 and a read
+/// of 180), the health checks (`ssh_reconnect` 20 and `tcp_connect` 10), then `confirm` or
+/// `reverse` (240): 510 seconds, plus a minute.
+const FIX_APPROVE_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(570),
+    max_response: MAX_RESPONSE,
+    timeout_hint: PLAN_HINT,
+};
+
+/// `fix reverse`: one executor request of at most 240 seconds, plus a minute.
+const FIX_REVERSE_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(300),
+    max_response: MAX_RESPONSE,
+    timeout_hint: PLAN_HINT,
+};
+
+/// `stop` and `resume`: one record write, in a minute.
+const CONTROL_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(60),
+    max_response: MAX_RESPONSE,
+    timeout_hint: REQUEST_HINT,
+};
+
+fn request(op: &str, fields: Vec<(&str, Value)>) -> Map<String, Value> {
+    let mut request = Map::new();
+    request.insert("op".into(), Value::from(op));
+    for (key, value) in fields {
+        request.insert(key.into(), value);
+    }
+    request
+}
+
+// ---- fix plan ----
+
+pub(crate) fn plan(socket: &Path, target: &str, check: &str, argument: Option<&str>) -> Outcome {
+    let request = request(
+        "fix_plan",
+        vec![
+            ("target", Value::from(target)),
+            ("check", Value::from(check)),
+            ("argument", argument.map_or(Value::Null, Value::from)),
+        ],
+    );
+    ask(socket, request, &FIX_PLAN_LIMITS, |line| {
+        plan_outcome(line, target)
+    })
+}
+
+/// The outcome of a `fix_plan` response line. `target` is the target of the command line, which
+/// the plan does not hold.
+fn plan_outcome(line: &[u8], target: &str) -> Outcome {
+    let response = match parse_plan(line) {
+        Ok(response) => response,
+        Err(detail) => return Outcome::failure("bad_response", detail, None),
+    };
+    let lines: Vec<String> = entries(&response, "lines").map(check_line).collect();
+    let mut json = response.clone();
+    json.insert("target".into(), Value::from(target));
+    if let Some(mut outcome) = refusal(&response, "fix plan") {
+        if str_of(response.get("error")) == "not_a_finding" {
+            outcome.lines = lines;
+        }
+        outcome.json = json;
+        return outcome;
+    }
+    let Some(plan) = response.get("plan").and_then(Value::as_object) else {
+        return Outcome::failure("bad_response", "the response has no plan".into(), None);
+    };
+    let card = match fix_card(plan, target) {
+        Ok(card) => card,
+        Err(detail) => {
+            let mut outcome =
+                Outcome::failure("bad_response", detail, response_fingerprint(&response));
+            outcome.lines = lines;
+            return outcome;
+        }
+    };
+    Outcome {
+        json,
+        lines: lines.into_iter().chain(card).collect(),
+        error_text: None,
+        fingerprint: response_fingerprint(&response),
+        code: 0,
+    }
+}
+
+/// Checks the form of a `fix_plan` response: the form of every response, `lines` in the form of
+/// `check` when the response has them (always in an accepted one), and the plan of an accepted
+/// one. The step type and the health types are checked by `fix_card`.
+fn parse_plan(line: &[u8]) -> Result<Map<String, Value>, String> {
+    let map = parse_gateway(line)?;
+    let ok = map.get("ok") == Some(&Value::Bool(true));
+    if ok || map.contains_key("lines") {
+        check_list(&map, "lines", check_check_item)?;
+    }
+    if !ok {
+        return Ok(map);
+    }
+    let Some(Value::Object(plan)) = map.get("plan") else {
+        return Err("the response has no plan object".into());
+    };
+    for key in ["plan_id", "check", "step", "expires"] {
+        if !plan.get(key).is_some_and(Value::is_string) {
+            return Err(format!("the plan has no string {key}"));
+        }
+    }
+    if !plan.contains_key("argument") || !string_or_null(plan, "argument") {
+        return Err("the plan's argument is not a string or null".into());
+    }
+    let params_ok = plan
+        .get("params")
+        .and_then(Value::as_array)
+        .is_some_and(|words| words.iter().all(Value::is_string));
+    if !params_ok {
+        return Err("the plan's params is not an array of strings".into());
+    }
+    if !plan
+        .get("reachability_affecting")
+        .is_some_and(Value::is_boolean)
+    {
+        return Err("the plan has no bool reachability_affecting".into());
+    }
+    if !plan
+        .get("guard_delay")
+        .is_some_and(|d| d.is_u64() || d.is_i64() || d.is_null())
+    {
+        return Err("the plan's guard_delay is not an integer or null".into());
+    }
+    let Some(health) = plan.get("health").and_then(Value::as_array) else {
+        return Err("the plan has no health array".into());
+    };
+    for entry in health {
+        let Value::Object(entry) = entry else {
+            return Err("a health check of the plan is not a JSON object".into());
+        };
+        if !entry.get("health").is_some_and(Value::is_string) {
+            return Err("a health check of the plan has no string health".into());
+        }
+        if !entry.contains_key("argument") || !string_or_null(entry, "argument") {
+            return Err("a health check's argument is not a string or null".into());
+        }
+    }
+    Ok(map)
+}
+
+/// The text of the step: what changes and what can break, or `None` for a step type outside
+/// the closed list or with the wrong number of words.
+fn step_text(step: &str, params: &[&str]) -> Option<(String, String)> {
+    match (step, params) {
+        ("ssh_disable_password_login", []) => Some((
+            "password login over SSH is turned off".into(),
+            "a person or a program that signs in with a password can no longer sign in".into(),
+        )),
+        ("account_lock", [name]) => Some((
+            format!(
+                "the password of the account {name} is locked and the account expires, so SSH \
+                 refuses it a key login too"
+            ),
+            format!("every sign-in as {name} stops"),
+        )),
+        ("firewall_restrict_port", [port, allowed]) => Some((
+            format!(
+                "only {allowed} can open TCP connections to port {port}, in the running ruleset \
+                 only, which a reboot removes"
+            ),
+            format!("a client of port {port} from another address is cut off"),
+        )),
+        _ => None,
+    }
+}
+
+/// What a health check tests and what it does not test, or `None` for a health type outside
+/// the closed list.
+fn health_text(health: &str) -> Option<&'static str> {
+    match health {
+        "ssh_reconnect" => Some(
+            "a new SSH connection as seawall-read with the pinned host key reads the helper \
+             checksum. It does not test other accounts, other services or other clients",
+        ),
+        "tcp_connect" => Some(
+            "a TCP connection from the tool's machine to the port opens. It does not test that \
+             the service answers, or a client at another address",
+        ),
+        _ => None,
+    }
+}
+
+/// `<word>` or `<word> <argument>`.
+fn with_argument(word: &str, argument: Option<&str>) -> String {
+    match argument {
+        Some(argument) => format!("{word} {argument}"),
+        None => word.to_string(),
+    }
+}
+
+/// The lines of the fix card after the check lines. An error, for a step type or a health type
+/// outside the closed lists, is the text for `bad_response` with the plan id, so the person can
+/// still approve the plan or let it expire.
+fn fix_card(plan: &Map<String, Value>, target: &str) -> Result<Vec<String>, String> {
+    let id = str_of(plan.get("plan_id"));
+    let check = str_of(plan.get("check"));
+    let argument = plan.get("argument").and_then(Value::as_str);
+    let step = str_of(plan.get("step"));
+    let params: Vec<&str> = entries(plan, "params").filter_map(Value::as_str).collect();
+    let Some((changes, breaks)) = step_text(step, &params) else {
+        return Err(format!(
+            "the plan {id} has the step {} that this command line does not know",
+            with_argument(
+                step,
+                (!params.is_empty()).then(|| params.join(" ")).as_deref()
+            )
+        ));
+    };
+    let mut card = vec![
+        format!("plan: {id}"),
+        format!("target: {target}"),
+        format!("finding: {check} {}", argument.unwrap_or("-")),
+        format!("what changes: {changes}"),
+        format!("what can break: {breaks}"),
+    ];
+    for entry in entries(plan, "health") {
+        let health = str_of(entry.get("health"));
+        let Some(text) = health_text(health) else {
+            return Err(format!(
+                "the plan {id} has the health check {health} that this command line does not know"
+            ));
+        };
+        let words = with_argument(health, entry.get("argument").and_then(Value::as_str));
+        card.push(format!("health check: {words}: {text}"));
+    }
+    card.push(match plan.get("guard_delay").and_then(Value::as_u64) {
+        Some(delay) => format!(
+            "guard delay: {delay} seconds: the target reverses the step by itself when the tool \
+             does not confirm it within {delay} seconds"
+        ),
+        None => "guard delay: none: the step cannot cut the tool's access".into(),
+    });
+    card.push(format!(
+        "reverse: seawall fix reverse {id}, by an approver, restores the state that the helper \
+         saved before the step. A failed health check reverses the step by itself"
+    ));
+    card.push(format!(
+        "approve: seawall fix approve {id}, by an approver, before {}",
+        str_of(plan.get("expires"))
+    ));
+    Ok(card)
+}
+
+// ---- fix approve and fix reverse ----
+
+pub(crate) fn approve(socket: &Path, plan_id: &str) -> Outcome {
+    let request = request("fix_approve", vec![("plan_id", Value::from(plan_id))]);
+    ask(socket, request, &FIX_APPROVE_LIMITS, |line| {
+        run_outcome(line, Run::Approve)
+    })
+}
+
+pub(crate) fn reverse(socket: &Path, plan_id: &str) -> Outcome {
+    let request = request("fix_reverse", vec![("plan_id", Value::from(plan_id))]);
+    ask(socket, request, &FIX_REVERSE_LIMITS, |line| {
+        run_outcome(line, Run::Reverse)
+    })
+}
+
+/// A request that runs a plan.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    Approve,
+    Reverse,
+}
+
+impl Run {
+    fn command(self) -> &'static str {
+        match self {
+            Run::Approve => "fix approve",
+            Run::Reverse => "fix reverse",
+        }
+    }
+
+    /// The plan state of exit 0.
+    fn success(self) -> &'static str {
+        match self {
+            Run::Approve => "applied",
+            Run::Reverse => "reversed",
+        }
+    }
+}
+
+/// The outcome of a `fix_approve` or `fix_reverse` response line.
+fn run_outcome(line: &[u8], run: Run) -> Outcome {
+    let response = match parse_run(line, run) {
+        Ok(response) => response,
+        Err(detail) => return Outcome::failure("bad_response", detail, None),
+    };
+    let id = str_of(response.get("plan_id"));
+    let state = str_of(response.get("state"));
+    if let Some(mut outcome) = refusal(&response, run.command()) {
+        // `record_failed` after the intent: the flow finished, and the response says how.
+        if response.contains_key("plan_id") {
+            outcome.lines.push(format!("plan: {id}"));
+        }
+        if response.contains_key("state") {
+            outcome.lines.push(format!("state: {state}"));
+        }
+        return outcome;
+    }
+    let mut lines = vec![
+        format!("plan: {id}"),
+        format!("target: {}", str_of(response.get("target"))),
+        format!("state: {state}"),
+    ];
+    for entry in entries(&response, "health") {
+        let words = with_argument(
+            str_of(entry.get("health")),
+            entry.get("argument").and_then(Value::as_str),
+        );
+        lines.push(if entry.get("passed") == Some(&Value::Bool(true)) {
+            format!("health {words} passed")
+        } else {
+            format!("health {words} failed {}", str_of(entry.get("reason")))
+        });
+    }
+    let success = state == run.success();
+    Outcome {
+        json: response.clone(),
+        lines,
+        error_text: (!success).then(|| format!("{}: plan {id} ended {state}", run.command())),
+        fingerprint: response_fingerprint(&response),
+        code: if success { 0 } else { 1 },
+    }
+}
+
+/// Checks the form of a `fix_approve` or `fix_reverse` response: the form of every response, a
+/// string `plan_id` and `state` in a refusal that has them, and in an accepted one a string
+/// `plan_id`, `target` and `state`, and for `fix_approve` the health checks that ran.
+fn parse_run(line: &[u8], run: Run) -> Result<Map<String, Value>, String> {
+    let map = parse_gateway(line)?;
+    if map.get("ok") == Some(&Value::Bool(false)) {
+        for key in ["plan_id", "state"] {
+            if map.get(key).is_some_and(|v| !v.is_string()) {
+                return Err(format!("a refusal's {key} is not a string"));
+            }
+        }
+        return Ok(map);
+    }
+    for key in ["plan_id", "target", "state"] {
+        if !map.get(key).is_some_and(Value::is_string) {
+            return Err(format!("the response has no string {key}"));
+        }
+    }
+    if run == Run::Approve {
+        let Some(health) = map.get("health").and_then(Value::as_array) else {
+            return Err("the response has no health array".into());
+        };
+        health.iter().try_for_each(check_health_result)?;
+    }
+    Ok(map)
+}
+
+/// A health check that ran, in a `fix_approve` response.
+fn check_health_result(entry: &Value) -> Result<(), String> {
+    let Value::Object(entry) = entry else {
+        return Err("a health check is not a JSON object".into());
+    };
+    if !entry.get("health").is_some_and(Value::is_string) {
+        return Err("a health check has no string health".into());
+    }
+    if !entry.contains_key("argument") || !string_or_null(entry, "argument") {
+        return Err("a health check's argument is not a string or null".into());
+    }
+    match entry.get("passed") {
+        Some(Value::Bool(true)) => Ok(()),
+        Some(Value::Bool(false)) if entry.get("reason").is_some_and(Value::is_string) => Ok(()),
+        Some(Value::Bool(false)) => Err("a failed health check has no string reason".into()),
+        _ => Err("a health check has no bool passed".into()),
+    }
+}
+
+// ---- stop and resume ----
+
+pub(crate) fn stop(socket: &Path) -> Outcome {
+    ask(socket, request("stop", vec![]), &CONTROL_LIMITS, |line| {
+        control_outcome(line, "stop")
+    })
+}
+
+pub(crate) fn resume(socket: &Path) -> Outcome {
+    ask(socket, request("resume", vec![]), &CONTROL_LIMITS, |line| {
+        control_outcome(line, "resume")
+    })
+}
+
+/// The outcome of a `stop` or `resume` response line: `gateway: stopped` or `gateway: running`.
+fn control_outcome(line: &[u8], command: &str) -> Outcome {
+    let response = match parse_gateway(line) {
+        Ok(response) => response,
+        Err(detail) => return Outcome::failure("bad_response", detail, None),
+    };
+    if let Some(outcome) = refusal(&response, command) {
+        return outcome;
+    }
+    let Some(stopped) = response.get("stopped").and_then(Value::as_bool) else {
+        return Outcome::failure(
+            "bad_response",
+            "the response has no bool stopped".into(),
+            None,
+        );
+    };
+    let state = if stopped { "stopped" } else { "running" };
+    Outcome {
+        json: response.clone(),
+        lines: vec![format!("gateway: {state}")],
+        error_text: None,
+        fingerprint: response_fingerprint(&response),
+        code: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ID: &str = "p0123456789abcdef";
+
+    fn line(target: &str, check: &str, state: &str) -> Value {
+        json!({"target": target, "check": check, "state": state, "reason": null, "results": [], "fingerprint": FP})
+    }
+
+    fn plan_json(step: &str, params: &[&str], guard: Value, health: Value) -> Value {
+        json!({
+            "plan_id": ID,
+            "check": "ssh-password-login",
+            "argument": null,
+            "step": step,
+            "params": params,
+            "reachability_affecting": !guard.is_null(),
+            "guard_delay": guard,
+            "health": health,
+            "expires": "2026-12-18T12:00:00Z",
+        })
+    }
+
+    fn plan_response(plan: Value) -> String {
+        json!({"ok": true, "plan": plan, "lines": [line("web-1", "ssh-password-login", "finding")], "fingerprint": FP}).to_string()
+    }
+
+    fn plan_of(response: &str) -> Outcome {
+        plan_outcome(response.as_bytes(), "web-1")
+    }
+
+    fn ssh_health() -> Value {
+        json!([{"health": "ssh_reconnect", "argument": null}])
+    }
+
+    #[test]
+    fn card_of_ssh_disable_password_login_with_a_guard_delay() {
+        let o = plan_of(&plan_response(plan_json(
+            "ssh_disable_password_login",
+            &[],
+            json!(300),
+            ssh_health(),
+        )));
+        assert_eq!(o.code, 0);
+        assert_eq!(o.error_text, None);
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        assert_eq!(
+            o.lines,
+            [
+                "web-1 ssh-password-login finding".to_string(),
+                format!("plan: {ID}"),
+                "target: web-1".into(),
+                "finding: ssh-password-login -".into(),
+                "what changes: password login over SSH is turned off".into(),
+                "what can break: a person or a program that signs in with a password can no longer sign in".into(),
+                "health check: ssh_reconnect: a new SSH connection as seawall-read with the pinned host key reads the helper checksum. It does not test other accounts, other services or other clients".into(),
+                "guard delay: 300 seconds: the target reverses the step by itself when the tool does not confirm it within 300 seconds".into(),
+                format!("reverse: seawall fix reverse {ID}, by an approver, restores the state that the helper saved before the step. A failed health check reverses the step by itself"),
+                format!("approve: seawall fix approve {ID}, by an approver, before 2026-12-18T12:00:00Z"),
+            ]
+        );
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert_eq!(json["target"], "web-1");
+        assert_eq!(json["error"], Value::Null);
+        assert_eq!(json["detail"], Value::Null);
+        assert_eq!(json["plan"]["plan_id"], ID);
+        assert_eq!(json["fingerprint"], FP);
+    }
+
+    #[test]
+    fn card_of_account_lock_without_a_guard_delay() {
+        let mut plan = plan_json("account_lock", &["admin"], Value::Null, ssh_health());
+        plan["check"] = json!("default-account-unlocked");
+        plan["argument"] = json!("admin");
+        let o = plan_of(&plan_response(plan));
+        assert_eq!(o.code, 0);
+        assert!(
+            o.lines
+                .contains(&"finding: default-account-unlocked admin".to_string())
+        );
+        assert!(o.lines.contains(
+            &"what changes: the password of the account admin is locked and the account expires, so SSH refuses it a key login too".to_string()
+        ));
+        assert!(
+            o.lines
+                .contains(&"what can break: every sign-in as admin stops".to_string())
+        );
+        assert!(
+            o.lines
+                .contains(&"guard delay: none: the step cannot cut the tool's access".to_string())
+        );
+    }
+
+    #[test]
+    fn card_of_firewall_restrict_port_with_two_health_checks() {
+        let health = json!([
+            {"health": "ssh_reconnect", "argument": null},
+            {"health": "tcp_connect", "argument": "8080"},
+        ]);
+        let o = plan_of(&plan_response(plan_json(
+            "firewall_restrict_port",
+            &["8080", "10.0.0.0/8"],
+            json!(120),
+            health,
+        )));
+        assert_eq!(o.code, 0);
+        let health_lines: Vec<&String> = o
+            .lines
+            .iter()
+            .filter(|l| l.starts_with("health check: "))
+            .collect();
+        assert_eq!(health_lines.len(), 2);
+        assert!(health_lines[0].starts_with("health check: ssh_reconnect: "));
+        assert_eq!(
+            health_lines[1],
+            "health check: tcp_connect 8080: a TCP connection from the tool's machine to the port opens. It does not test that the service answers, or a client at another address"
+        );
+        assert!(o.lines.contains(
+            &"what changes: only 10.0.0.0/8 can open TCP connections to port 8080, in the running ruleset only, which a reboot removes".to_string()
+        ));
+        assert!(o.lines.contains(
+            &"what can break: a client of port 8080 from another address is cut off".to_string()
+        ));
+        assert!(
+            o.lines
+                .iter()
+                .any(|l| l.starts_with("guard delay: 120 seconds: "))
+        );
+    }
+
+    #[test]
+    fn not_a_finding_prints_its_lines() {
+        let response = json!({"ok": false, "error": "not_a_finding", "lines": [line("web-1", "ssh-password-login", "clean")], "fingerprint": FP}).to_string();
+        let o = plan_of(&response);
+        assert_eq!(o.code, 1);
+        assert_eq!(o.lines, ["web-1 ssh-password-login clean"]);
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("fix plan refused: not_a_finding")
+        );
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert_eq!(json["target"], "web-1");
+        assert_eq!(json["error"], "not_a_finding");
+    }
+
+    #[test]
+    fn plan_refusal_with_and_without_a_fingerprint() {
+        let o = plan_of(&format!(
+            r#"{{"ok":false,"error":"target_busy","fingerprint":"{FP}"}}"#
+        ));
+        assert_eq!(o.code, 1);
+        assert!(o.lines.is_empty());
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("fix plan refused: target_busy")
+        );
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+
+        let o = plan_of(r#"{"ok":false,"error":"record_failed"}"#);
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("fix plan refused: record_failed")
+        );
+        assert_eq!(o.fingerprint, None);
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert_eq!(json["fingerprint"], Value::Null);
+        assert_eq!(json["detail"], Value::Null);
+    }
+
+    fn bad_response(o: &Outcome) -> String {
+        assert_eq!(o.code, 1);
+        assert_eq!(o.json["error"], "bad_response", "{:?}", o.json);
+        o.json["detail"].as_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn unknown_step_type_is_a_bad_response_with_the_plan_id() {
+        for (step, params) in [
+            ("reboot", &[][..]),
+            ("account_lock", &[][..]),
+            ("firewall_restrict_port", &["22"][..]),
+        ] {
+            let o = plan_of(&plan_response(plan_json(
+                step,
+                params,
+                json!(300),
+                ssh_health(),
+            )));
+            let detail = bad_response(&o);
+            assert!(detail.contains(ID), "{detail}");
+            assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        }
+    }
+
+    #[test]
+    fn unknown_health_type_is_a_bad_response_with_the_plan_id() {
+        let health = json!([{"health": "ping", "argument": null}]);
+        let o = plan_of(&plan_response(plan_json(
+            "ssh_disable_password_login",
+            &[],
+            json!(300),
+            health,
+        )));
+        let detail = bad_response(&o);
+        assert!(detail.contains(ID) && detail.contains("ping"), "{detail}");
+    }
+
+    #[test]
+    fn bad_plan_forms() {
+        let good = plan_json("ssh_disable_password_login", &[], json!(300), ssh_health());
+        let edits: Vec<(&str, Value)> = vec![
+            ("plan_id", json!(7)),
+            ("check", Value::Null),
+            ("step", json!(["x"])),
+            ("expires", Value::Null),
+            ("argument", json!(3)),
+            ("params", json!([1])),
+            ("params", json!("x")),
+            ("reachability_affecting", json!("yes")),
+            ("guard_delay", json!("300")),
+            ("guard_delay", json!(1.5)),
+            ("health", json!({})),
+            ("health", json!([1])),
+            ("health", json!([{"argument": null}])),
+            ("health", json!([{"health": "tcp_connect", "argument": 22}])),
+        ];
+        for (key, value) in edits {
+            let mut plan = good.clone();
+            plan[key] = value;
+            bad_response(&plan_of(&plan_response(plan)));
+        }
+        let mut plan = good.clone();
+        plan.as_object_mut().unwrap().remove("argument");
+        bad_response(&plan_of(&plan_response(plan)));
+        for response in [
+            json!({"ok": true, "lines": [], "fingerprint": FP}),
+            json!({"ok": true, "plan": good, "fingerprint": FP}),
+            json!({"ok": true, "plan": good, "lines": [], "fingerprint": "abc"}),
+            json!({"ok": true, "plan": good, "lines": []}),
+            json!({"ok": true, "plan": good, "lines": [{"target": 1}], "fingerprint": FP}),
+            json!({"ok": false, "error": "not_a_finding", "lines": "x", "fingerprint": FP}),
+            json!({"ok": false, "fingerprint": FP}),
+        ] {
+            bad_response(&plan_of(&response.to_string()));
+        }
+        bad_response(&plan_of("not json"));
+    }
+
+    fn approve_of(response: Value) -> Outcome {
+        run_outcome(response.to_string().as_bytes(), Run::Approve)
+    }
+
+    fn reverse_of(response: Value) -> Outcome {
+        run_outcome(response.to_string().as_bytes(), Run::Reverse)
+    }
+
+    fn run_response(state: &str, health: Value) -> Value {
+        json!({"ok": true, "plan_id": ID, "target": "web-1", "state": state, "health": health, "fingerprint": FP})
+    }
+
+    #[test]
+    fn approve_each_plan_state() {
+        let passed =
+            json!([{"health": "ssh_reconnect", "argument": null, "passed": true, "reason": null}]);
+        for state in ["applied", "reversed", "failed", "reverse_failed", "unknown"] {
+            let o = approve_of(run_response(state, passed.clone()));
+            assert_eq!(
+                o.lines,
+                [
+                    format!("plan: {ID}"),
+                    "target: web-1".into(),
+                    format!("state: {state}"),
+                    "health ssh_reconnect passed".into(),
+                ]
+            );
+            assert_eq!(o.fingerprint.as_deref(), Some(FP));
+            if state == "applied" {
+                assert_eq!(o.code, 0);
+                assert_eq!(o.error_text, None);
+            } else {
+                assert_eq!(o.code, 1, "{state}");
+                assert_eq!(
+                    o.error_text,
+                    Some(format!("fix approve: plan {ID} ended {state}"))
+                );
+                let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+                assert_eq!(json["error"], Value::Null);
+                assert_eq!(json["state"], state);
+            }
+        }
+    }
+
+    #[test]
+    fn approve_with_a_failed_health_check() {
+        let health = json!([
+            {"health": "ssh_reconnect", "argument": null, "passed": true, "reason": null},
+            {"health": "tcp_connect", "argument": "8080", "passed": false, "reason": "connect_failed"},
+        ]);
+        let o = approve_of(run_response("reversed", health));
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            &o.lines[3..],
+            [
+                "health ssh_reconnect passed",
+                "health tcp_connect 8080 failed connect_failed"
+            ]
+        );
+    }
+
+    #[test]
+    fn record_failed_with_plan_id_and_state() {
+        let response =
+            json!({"ok": false, "error": "record_failed", "plan_id": ID, "state": "applied"});
+        for o in [approve_of(response.clone()), reverse_of(response)] {
+            assert_eq!(o.code, 1);
+            assert_eq!(o.lines, [format!("plan: {ID}"), "state: applied".into()]);
+            assert!(
+                o.error_text
+                    .as_deref()
+                    .unwrap()
+                    .ends_with("refused: record_failed")
+            );
+            assert_eq!(o.fingerprint, None);
+        }
+        let o = approve_of(json!({"ok": false, "error": "plan_expired", "fingerprint": FP}));
+        assert!(o.lines.is_empty());
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("fix approve refused: plan_expired")
+        );
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+    }
+
+    #[test]
+    fn bad_run_forms() {
+        let health = |entry: Value| run_response("applied", json!([entry]));
+        for response in [
+            health(json!({"health": "ssh_reconnect", "argument": 1, "passed": true})),
+            health(json!({"health": "ssh_reconnect", "passed": true})),
+            health(
+                json!({"health": "tcp_connect", "argument": "22", "passed": false, "reason": null}),
+            ),
+            health(json!({"health": "tcp_connect", "argument": "22", "passed": false})),
+            health(json!({"health": "tcp_connect", "argument": "22", "passed": "no"})),
+            health(json!({"argument": null, "passed": true})),
+            health(json!(1)),
+            json!({"ok": true, "plan_id": ID, "target": "web-1", "state": "applied", "fingerprint": FP}),
+            json!({"ok": true, "plan_id": ID, "target": "web-1", "health": [], "fingerprint": FP}),
+            json!({"ok": true, "plan_id": 1, "target": "web-1", "state": "applied", "health": [], "fingerprint": FP}),
+            json!({"ok": true, "plan_id": ID, "state": "applied", "health": [], "fingerprint": FP}),
+            json!({"ok": true, "plan_id": ID, "target": "web-1", "state": "applied", "health": []}),
+            json!({"ok": false, "error": "record_failed", "plan_id": ID, "state": 3}),
+            json!({"ok": false, "error": "record_failed", "plan_id": null}),
+        ] {
+            bad_response(&approve_of(response));
+        }
+    }
+
+    #[test]
+    fn reverse_reversed_and_unknown() {
+        let response = json!({"ok": true, "plan_id": ID, "target": "web-1", "state": "reversed", "fingerprint": FP});
+        let o = reverse_of(response);
+        assert_eq!(o.code, 0);
+        assert_eq!(
+            o.lines,
+            [
+                format!("plan: {ID}"),
+                "target: web-1".into(),
+                "state: reversed".into()
+            ]
+        );
+        assert_eq!(o.error_text, None);
+
+        let response = json!({"ok": true, "plan_id": ID, "target": "web-1", "state": "unknown", "fingerprint": FP});
+        let o = reverse_of(response);
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.error_text,
+            Some(format!("fix reverse: plan {ID} ended unknown"))
+        );
+    }
+
+    #[test]
+    fn stop_and_resume() {
+        let o = control_outcome(
+            format!(r#"{{"ok":true,"stopped":true,"fingerprint":"{FP}"}}"#).as_bytes(),
+            "stop",
+        );
+        assert_eq!(o.code, 0);
+        assert_eq!(o.lines, ["gateway: stopped"]);
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+
+        let o = control_outcome(
+            format!(r#"{{"ok":true,"stopped":false,"fingerprint":"{FP}"}}"#).as_bytes(),
+            "resume",
+        );
+        assert_eq!(o.code, 0);
+        assert_eq!(o.lines, ["gateway: running"]);
+
+        let o = control_outcome(
+            format!(r#"{{"ok":false,"error":"not_allowed","fingerprint":"{FP}"}}"#).as_bytes(),
+            "resume",
+        );
+        assert_eq!(o.code, 1);
+        assert_eq!(o.error_text.as_deref(), Some("resume refused: not_allowed"));
+
+        for bad in [
+            format!(r#"{{"ok":true,"stopped":"yes","fingerprint":"{FP}"}}"#),
+            format!(r#"{{"ok":true,"fingerprint":"{FP}"}}"#),
+            r#"{"ok":true,"stopped":true}"#.to_string(),
+        ] {
+            bad_response(&control_outcome(bad.as_bytes(), "stop"));
+        }
+    }
+}

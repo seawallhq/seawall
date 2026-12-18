@@ -2,14 +2,18 @@
 //!
 //! The M0 commands are `init`, `scope check`, `evidence verify`, `evidence export <dir>` and
 //! `evidence anchor <file>`. The M1 commands are `check`, which asks the gateway to run the check
-//! files, and `status`, which reads the latest state of each check from the record. Every command accepts `--json` and ends by printing the latest
-//! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
+//! files, and `status`, which reads the latest state of each check from the record. The M2
+//! commands are `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`, in `fix.rs`. Every
+//! command accepts `--json` and ends by printing the latest fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
 //! `fingerprint: unknown` when the command did not learn it. With `--json`, standard output is
 //! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
 //! `fingerprint`.
 //!
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `check` and
-//! `status`, every result is `clean`. 1 for any other result. 2 for a usage error.
+//! `status`, every result is `clean`. `fix.rs` gives the exit 0 of the M2 commands. 1 for any
+//! other result. 2 for a usage error.
+
+mod fix;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -45,7 +49,8 @@ struct Limits {
     read_timeout: Duration,
     /// The longest response line, line feed included.
     max_response: u64,
-    /// Where to look after a timeout, for the text of `gateway_unreachable`.
+    /// What the gateway can still be doing after a timeout, and where to look, for the text of
+    /// `gateway_unreachable`.
     timeout_hint: &'static str,
 }
 
@@ -54,7 +59,7 @@ struct Limits {
 const SCOPE_CHECK_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(660),
     max_response: 1024 * 1024,
-    timeout_hint: "seawall evidence verify shows the record",
+    timeout_hint: "The gateway can still be checking: seawall evidence verify shows the record",
 };
 
 /// `check`: 20 targets at the gateway's bound of 360 seconds each, plus a minute. The size is 20
@@ -62,7 +67,8 @@ const SCOPE_CHECK_LIMITS: Limits = Limits {
 const CHECK_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(7260),
     max_response: 16 * 1024 * 1024,
-    timeout_hint: "seawall status shows the states that the gateway has written so far",
+    timeout_hint: "The gateway can still be checking: seawall status shows the states that the \
+                   gateway has written so far",
 };
 /// The wait before the one retry of a record read that failed.
 const RETRY_DELAY: Duration = Duration::from_millis(100);
@@ -122,6 +128,56 @@ enum Command {
         /// The record folder.
         #[arg(long, default_value = DEFAULT_RECORD)]
         record: PathBuf,
+    },
+    /// Plan, approve or reverse the fix of a finding.
+    Fix {
+        #[command(subcommand)]
+        command: FixCommand,
+    },
+    /// Make the gateway refuse new plans and finish no further steps of running ones.
+    Stop {
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Clear a stop. Only a person in the approvers group can run it.
+    Resume {
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum FixCommand {
+    /// Plan the fix of one finding and print the fix card.
+    Plan {
+        /// The name of the target of the finding.
+        target: String,
+        /// The check id of the finding.
+        check: String,
+        /// The argument of the finding, as in `seawall check --json`. Leave it out for a check
+        /// file with no argument.
+        argument: Option<String>,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Approve a pending plan and apply it. Only a person in the approvers group can run it.
+    Approve {
+        /// The plan id.
+        plan: String,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Reverse a plan. Only a person in the approvers group can run it.
+    Reverse {
+        /// The plan id.
+        plan: String,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
     },
 }
 
@@ -268,6 +324,18 @@ fn main() -> ExitCode {
         },
         Command::Check { target, socket } => check(&socket, target.as_deref()),
         Command::Status { record } => status(&record),
+        Command::Fix { command } => match command {
+            FixCommand::Plan {
+                target,
+                check,
+                argument,
+                socket,
+            } => fix::plan(&socket, &target, &check, argument.as_deref()),
+            FixCommand::Approve { plan, socket } => fix::approve(&socket, &plan),
+            FixCommand::Reverse { plan, socket } => fix::reverse(&socket, &plan),
+        },
+        Command::Stop { socket } => fix::stop(&socket),
+        Command::Resume { socket } => fix::resume(&socket),
     };
     outcome.print(cli.json);
     ExitCode::from(outcome.code)
@@ -461,7 +529,7 @@ fn ask(
     socket: &Path,
     request: Map<String, Value>,
     limits: &Limits,
-    outcome: fn(&[u8]) -> Outcome,
+    outcome: impl FnOnce(&[u8]) -> Outcome,
 ) -> Outcome {
     match exchange(socket, &Value::Object(request).to_string(), limits) {
         Ok(Response::Line(line)) => outcome(&line),
@@ -487,10 +555,9 @@ fn exchange(socket: &Path, request: &str, limits: &Limits) -> Result<Response, S
     let stream = UnixStream::connect(socket)
         .map_err(|e| format!("cannot connect to {}: {e}", socket.display()))?;
     let io_err = |e: io::Error| match e.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => format!(
-            "no answer in time: {e}. The gateway can still be checking: {}",
-            limits.timeout_hint
-        ),
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+            format!("no answer in time: {e}. {}", limits.timeout_hint)
+        }
         _ => format!("the connection failed: {e}"),
     };
     stream
@@ -546,14 +613,20 @@ fn check_outcome(line: &[u8]) -> Outcome {
     let mut lines = Vec::new();
     let mut all_clean = true;
     for item in entries(&response, "lines") {
-        let name = str_of(item.get("target"));
-        // A gate entry has no check id. `-` keeps four columns and is never a check id.
-        let check = item.get("check").and_then(Value::as_str).unwrap_or("-");
-        let state = str_of(item.get("state"));
-        all_clean &= state == "clean";
-        lines.push(with_reason(format!("{name} {check} {state}"), item));
+        all_clean &= str_of(item.get("state")) == "clean";
+        lines.push(check_line(item));
     }
     gateway_outcome(response, lines, all_clean)
+}
+
+/// The text line of an entry of `lines` in a `check` or `fix_plan` response:
+/// `<target> <check> <state> [<reason>]`.
+fn check_line(item: &Value) -> String {
+    let name = str_of(item.get("target"));
+    // A gate entry has no check id. `-` keeps four columns and is never a check id.
+    let check = item.get("check").and_then(Value::as_str).unwrap_or("-");
+    let state = str_of(item.get("state"));
+    with_reason(format!("{name} {check} {state}"), item)
 }
 
 /// The outcome of a refusal of the gateway, or `None` when `ok` is true.
@@ -613,15 +686,38 @@ fn with_reason(text: String, item: &Value) -> String {
     }
 }
 
-/// Parses a gateway response and checks its form: a bool `ok`, a `fingerprint` of 64 lower-case
-/// hex when there is one, a string `error` in a refusal, and in an accepted response a
-/// `fingerprint` and an array `list` whose entries pass `check_item`. An error is the text for
+/// Parses a gateway response and checks its form: the form of `parse_gateway`, and in an accepted
+/// response an array `list` whose entries pass `check_item`. An error is the text for
 /// `bad_response`.
 fn parse_response(
     line: &[u8],
     list: &str,
     check_item: fn(&Value) -> Result<(), String>,
 ) -> Result<Map<String, Value>, String> {
+    let map = parse_gateway(line)?;
+    if map.get("ok") == Some(&Value::Bool(false)) {
+        return Ok(map);
+    }
+    check_list(&map, list, check_item)?;
+    Ok(map)
+}
+
+/// Checks that `list` is an array whose entries pass `check_item`.
+fn check_list(
+    map: &Map<String, Value>,
+    list: &str,
+    check_item: fn(&Value) -> Result<(), String>,
+) -> Result<(), String> {
+    let Some(items) = map.get(list).and_then(Value::as_array) else {
+        return Err(format!("the response has no {list} array"));
+    };
+    items.iter().try_for_each(check_item)
+}
+
+/// Parses a gateway response and checks the form of every response: a bool `ok`, a
+/// `fingerprint` of 64 lower-case hex when there is one, a string `error` in a refusal, and a
+/// `fingerprint` in an accepted response. An error is the text for `bad_response`.
+fn parse_gateway(line: &[u8]) -> Result<Map<String, Value>, String> {
     let value: Value =
         serde_json::from_slice(line).map_err(|e| format!("the response is not JSON: {e}"))?;
     let Value::Object(map) = value else {
@@ -643,12 +739,6 @@ fn parse_response(
     }
     if !map.contains_key("fingerprint") {
         return Err("the response has no fingerprint".into());
-    }
-    let Some(items) = map.get(list).and_then(Value::as_array) else {
-        return Err(format!("the response has no {list} array"));
-    };
-    for item in items {
-        check_item(item)?;
     }
     Ok(map)
 }
@@ -1094,7 +1184,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 8] = [
+        let commands: [&[&str]; 14] = [
             &["init"],
             &["scope", "check", "web-1"],
             &["check"],
@@ -1103,6 +1193,12 @@ mod tests {
             &["evidence", "verify"],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
+            &["fix", "plan", "web-1", "ssh-password-login"],
+            &["fix", "plan", "web-1", "default-account-unlocked", "admin"],
+            &["fix", "approve", "p0123456789abcdef"],
+            &["fix", "reverse", "p0123456789abcdef"],
+            &["stop"],
+            &["resume"],
         ];
         for words in commands {
             let mut before = vec!["--json"];
@@ -1127,6 +1223,15 @@ mod tests {
             &["check", "web-1"],
             &["check", "--target"],
             &["status", "web-1"],
+            &["fix"],
+            &["fix", "plan"],
+            &["fix", "plan", "web-1"],
+            &["fix", "plan", "web-1", "open-port", "8080", "extra"],
+            &["fix", "approve"],
+            &["fix", "reverse"],
+            &["fix", "approve", "p1", "p2"],
+            &["stop", "now"],
+            &["resume", "now"],
             &[],
         ] {
             let err = parse(args).expect_err(&format!("{args:?}"));
@@ -1159,6 +1264,66 @@ mod tests {
             panic!("not check");
         };
         assert_eq!(target.as_deref(), Some("web-1"));
+    }
+
+    #[test]
+    fn fix_plan_parses_with_and_without_an_argument() {
+        let Command::Fix {
+            command:
+                FixCommand::Plan {
+                    target,
+                    check,
+                    argument,
+                    socket,
+                },
+        } = parse(&["fix", "plan", "web-1", "ssh-password-login"])
+            .unwrap()
+            .command
+        else {
+            panic!("not fix plan");
+        };
+        assert_eq!(
+            (target.as_str(), check.as_str(), argument),
+            ("web-1", "ssh-password-login", None)
+        );
+        assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+        let Command::Fix {
+            command: FixCommand::Plan { argument, .. },
+        } = parse(&["fix", "plan", "web-1", "default-account-unlocked", "admin"])
+            .unwrap()
+            .command
+        else {
+            panic!("not fix plan");
+        };
+        assert_eq!(argument.as_deref(), Some("admin"));
+    }
+
+    #[test]
+    fn fix_approve_reverse_stop_and_resume_parse() {
+        let Command::Fix {
+            command: FixCommand::Approve { plan, socket },
+        } = parse(&["fix", "approve", "p1", "--socket", "gw.sock"])
+            .unwrap()
+            .command
+        else {
+            panic!("not fix approve");
+        };
+        assert_eq!((plan.as_str(), socket), ("p1", PathBuf::from("gw.sock")));
+        let Command::Fix {
+            command: FixCommand::Reverse { plan, .. },
+        } = parse(&["fix", "reverse", "p2"]).unwrap().command
+        else {
+            panic!("not fix reverse");
+        };
+        assert_eq!(plan, "p2");
+        let Command::Stop { socket } = parse(&["stop"]).unwrap().command else {
+            panic!("not stop");
+        };
+        assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+        assert!(matches!(
+            parse(&["resume"]).unwrap().command,
+            Command::Resume { .. }
+        ));
     }
 
     #[test]
