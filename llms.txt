@@ -19,6 +19,12 @@ The links are relative to the repository root. The work is at milestone M0.
 ## Design
 
 - [docs/designs/seawall.md](docs/designs/seawall.md): the design of the first slice
+- [docs/designs/check_library.md](docs/designs/check_library.md): the design of the check library, the next slice: the Rust helper, signed plans and reversible fixes
+- [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md): every check of the check library, one row each
+- [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md): the package advisories of the check library
+- [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md): the profiles, benchmark mappings and exceptions of the check library
+- [docs/designs/domain_assessment.md](docs/designs/domain_assessment.md): the design of domain assessment, the slice after the check library
+- [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md): the design of models and local operation, the slice after domain assessment
 - [docs/dagger-pilot.md](docs/dagger-pilot.md): the Dagger and sccache pilot and its recommendation
 
 ## Code

@@ -17,19 +17,19 @@ None. Documentation only. The branch starts at 5653113 (TEST-2347), the review b
 
 ## Change targets
 
-- [ ] `docs/designs/check_library.md` (create, from the draft of the same name in the coordinator's scratchpad): copy as is. Milestones CL0 to CL9 keep their names, and M1 and M2 of seawall.md keep theirs. The "Decisions" table cites review finding ids in its source column: "Review (B2)", "Review (B5)", "Review (B7)", "Review (M2)" and "Review (M4)". These ids point to the review records outside the repository, so drop the id and keep the decision (for example "Review"). "Review (M2)" and "Review (M4)" are review ids, not milestones: never relabel them. The status line "Draft, revision 3 (after the second review of 2026-12-18)" drops the review reference. "owner (O5)" and O4 name the document's own open questions and stay.
-- [ ] `docs/designs/check_library_catalogue.md`, `docs/designs/check_library_advisories.md` and `docs/designs/check_library_profiles.md` (create, from the drafts of the same names): copy as is, labels CL0 to CL9 unchanged. The status lines of advisories and profiles drop "(after the second review of 2026-12-18)". Words such as "reviewed", "review of each mapping line" and "the mapping review" describe the product's own process and stay.
-- [ ] `docs/designs/domain_assessment.md` (create, from the draft of the same name): rename the local milestones M3, M4, M5, M6, M7, M8 to DA1, DA2, DA3, DA4, DA5, DA6, in that order, in every occurrence (headings, tables, ranges such as "M6 to M8", task lists). M0 and M2 of seawall.md and every CLn reference keep their names. Add or keep one sentence that says the DA labels are local and the owner keeps the global milestone list outside the repository. The status line drops the reference to the review round. "Owner (Qn)" and "review (Qn)" name the document's own open questions and stay. The section "Source in the roadmap" quotes the owner's roadmap, which is not a review record or a resolution file, so it stays.
-- [ ] `docs/designs/models_local_operation.md` (create, from the draft of the same name): rename its local milestones M8, M9, M10, M11, M12, M13 to MO1, MO2, MO3, MO4, MO5, MO6, in that order. Its references to the domain assessment milestones (M3 to M7 in the draft) become the DA labels of the mapping above. M0, M1 and M2 of seawall.md keep their names. Add or keep one sentence that the MO labels are local and the global list is kept outside the repository. Exec reads each M-number in context before it renames it, because M8 means DA6 in domain_assessment.md and MO1 here. "Draft, revised after review" drops nothing unless it names a review record.
-- [ ] Cross-references between the six files: every milestone a file names in another file uses the new label. Exec checks with `grep -nE '\bM([3-9]|1[0-3])\b' docs/designs/*.md`: every remaining hit is a review id of check_library.md that the first target already removed, or none.
-- [ ] Every relative link of the six files resolves: seawall.md, the check library files, `../threat-model.md`, `../m0-answers.md`, `../evidence-schema.md`, `../agents.md`, `../../AGENTS.md`, `../../README.md`, `../../deny.toml`, `../../helper/install.md` and `../../range/README.md` all exist. The drafts `roadmap.md` and `model-research.md` are not committed, and no file links to them.
-- [ ] [AGENTS.md](../../../AGENTS.md) line 3 (modify): replace "Later slices are planned outside this repository." with a statement that the designs of the next slices are in `docs/designs/`, named and in order: the check library first, after M2 closes (`docs/designs/check_library.md` and its three companion files), then domain assessment (`docs/designs/domain_assessment.md`), then models and local operation (`docs/designs/models_local_operation.md`). AGENTS.md is outside the writing audit (rule 18).
-- [ ] [README.md](../../../README.md) line 53 (modify, rule 18): the same replacement as AGENTS.md, and the list of documents at line 59 adds the six design documents next to the design of the first slice.
-- [ ] [llms.txt](../../../llms.txt) line 21 (modify): the index lists the six new design documents after seawall.md, each with a short description.
-- [ ] [docs/agents.md](../../agents.md) (read, no change expected): its line 3 names seawall.md as the design of the code on `main`, which stays true. It lists no design documents. Change it only if exec finds a statement that later slices are planned outside the repository.
-- [ ] No local path, host name, address or SSH user from the owner's machine in any committed file: `grep -rnE 'Users/|private/|tmp/|scratchpad' docs/designs` finds nothing. The reserved address blocks of domain_assessment.md ("Reserved blocks", RFC ranges such as 192.168.0.0/16) are content, not the owner's addresses, and stay.
-- [ ] Section "Writing audit" of this checklist (fill during exec): README.md is the only changed user-facing document (and docs/agents.md if it changes). Its changed text gets the better-writing, no-ai-slop (detect mode first, then edit) and humanizer skills in full, in that order, with the findings and changes per skill. The design documents are under `docs/designs/` and outside the audit.
-- [ ] Run `scripts/check_docs.py` while iterating. A check failure in a copied draft gets the smallest wording fix that passes, recorded below under "Changes for scripts/check.sh". Then run `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] `docs/designs/check_library.md` (create, from the draft of the same name in the coordinator's scratchpad): copy as is. Milestones CL0 to CL9 keep their names, and M1 and M2 of seawall.md keep theirs. The "Decisions" table cites review finding ids in its source column: "Review (B2)", "Review (B5)", "Review (B7)", "Review (M2)" and "Review (M4)". These ids point to the review records outside the repository, so drop the id and keep the decision (for example "Review"). "Review (M2)" and "Review (M4)" are review ids, not milestones: never relabel them. The status line "Draft, revision 3 (after the second review of 2026-12-18)" drops the review reference. "owner (O5)" and O4 name the document's own open questions and stay.
+- [x] `docs/designs/check_library_catalogue.md`, `docs/designs/check_library_advisories.md` and `docs/designs/check_library_profiles.md` (create, from the drafts of the same names): copy as is, labels CL0 to CL9 unchanged. The status lines of advisories and profiles drop "(after the second review of 2026-12-18)". Words such as "reviewed", "review of each mapping line" and "the mapping review" describe the product's own process and stay.
+- [x] `docs/designs/domain_assessment.md` (create, from the draft of the same name): rename the local milestones M3, M4, M5, M6, M7, M8 to DA1, DA2, DA3, DA4, DA5, DA6, in that order, in every occurrence (headings, tables, ranges such as "M6 to M8", task lists). M0 and M2 of seawall.md and every CLn reference keep their names. Add or keep one sentence that says the DA labels are local and the owner keeps the global milestone list outside the repository. The status line drops the reference to the review round. "Owner (Qn)" and "review (Qn)" name the document's own open questions and stay. The section "Source in the roadmap" quotes the owner's roadmap, which is not a review record or a resolution file, so it stays.
+- [x] `docs/designs/models_local_operation.md` (create, from the draft of the same name): rename its local milestones M8, M9, M10, M11, M12, M13 to MO1, MO2, MO3, MO4, MO5, MO6, in that order. Its references to the domain assessment milestones (M3 to M7 in the draft) become the DA labels of the mapping above. M0, M1 and M2 of seawall.md keep their names. Add or keep one sentence that the MO labels are local and the global list is kept outside the repository. Exec reads each M-number in context before it renames it, because M8 means DA6 in domain_assessment.md and MO1 here. "Draft, revised after review" drops nothing unless it names a review record.
+- [x] Cross-references between the six files: every milestone a file names in another file uses the new label. Exec checks with `grep -nE '\bM([3-9]|1[0-3])\b' docs/designs/*.md`: every remaining hit is a review id of check_library.md that the first target already removed, or none.
+- [x] Every relative link of the six files resolves: seawall.md, the check library files, `../threat-model.md`, `../m0-answers.md`, `../evidence-schema.md`, `../agents.md`, `../../AGENTS.md`, `../../README.md`, `../../deny.toml`, `../../helper/install.md` and `../../range/README.md` all exist. The drafts `roadmap.md` and `model-research.md` are not committed, and no file links to them.
+- [x] [AGENTS.md](../../../AGENTS.md) line 3 (modify): replace "Later slices are planned outside this repository." with a statement that the designs of the next slices are in `docs/designs/`, named and in order: the check library first, after M2 closes (`docs/designs/check_library.md` and its three companion files), then domain assessment (`docs/designs/domain_assessment.md`), then models and local operation (`docs/designs/models_local_operation.md`). AGENTS.md is outside the writing audit (rule 18).
+- [x] [README.md](../../../README.md) line 53 (modify, rule 18): the same replacement as AGENTS.md, and the list of documents at line 59 adds the six design documents next to the design of the first slice.
+- [x] [llms.txt](../../../llms.txt) line 21 (modify): the index lists the six new design documents after seawall.md, each with a short description.
+- [x] [docs/agents.md](../../agents.md) (read, no change expected): its line 3 names seawall.md as the design of the code on `main`, which stays true. It lists no design documents. Change it only if exec finds a statement that later slices are planned outside the repository.
+- [x] No local path, host name, address or SSH user from the owner's machine in any committed file: `grep -rnE 'Users/|private/|tmp/|scratchpad' docs/designs` finds nothing. The reserved address blocks of domain_assessment.md ("Reserved blocks", RFC ranges such as 192.168.0.0/16) are content, not the owner's addresses, and stay.
+- [x] Section "Writing audit" of this checklist (fill during exec): README.md is the only changed user-facing document (and docs/agents.md if it changes). Its changed text gets the better-writing, no-ai-slop (detect mode first, then edit) and humanizer skills in full, in that order, with the findings and changes per skill. The design documents are under `docs/designs/` and outside the audit.
+- [x] Run `scripts/check_docs.py` while iterating. A check failure in a copied draft gets the smallest wording fix that passes, recorded below under "Changes for scripts/check.sh". Then run `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -37,11 +37,21 @@ No behavior changes, so no new test. `scripts/check_docs.py` checks the links, t
 
 ## Changes for scripts/check.sh
 
-None yet. Exec lists each change to a draft that `scripts/check.sh` needed.
+None. `scripts/check_docs.py` passed on the six copies without a wording fix.
+
+Exec changes besides the relabelling and the dropped review references:
+
+*   domain_assessment.md: the two sentences that said the labels "get their final numbers when the design is committed" (Overview and "Milestone labels") now say that the owner keeps the global milestone list outside the repository.
+*   models_local_operation.md: one sentence under "Milestones" says that MO1 to MO6 are local labels and the owner keeps the global list outside the repository. The range test subcommands and files named after the milestones (`seawall-rangetest m8`, `m10`, `m13`, `src/m8.rs`, `src/m10.rs`, `src/m13.rs`) became `mo1`, `mo3` and `mo6`. "MiniMax M3" is a model name and stays. Task numbers such as 8.6 and 12.1 are task ids and stay.
+*   check_library.md: "Review (M2)" and "Review (M4)" became "Review", as the other review ids did.
 
 ## Writing audit
 
-Not yet run.
+README.md (the replaced sentence on the next slices and six new lines in "Links"). docs/agents.md did not change.
+
+*   better-writing: concept page, all sentences within 22 words, no banned modal, no "-ing" clause after a comma. No change.
+*   no-ai-slop (detect, then edit): one finding, robotic rhythm in "comes first ... comes second ... come third". Edit: the last two sentences joined into one ("Domain assessment comes second (...), and models and local operation third (...)."). AGENTS.md got the same wording.
+*   humanizer: plain reference text, no pattern found. No change.
 
 ## Pre-review exclusions
 
@@ -57,10 +67,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the checklist commit on top of 5653113078c5cde562f3dbc355f1861df80781bc.
-*   Next step: exec.
-*   Files to read: docs/tasks/test-2352/egm_lite_checklist.md.
+*   Step done: build (exec), every change target done.
+*   Head: the build commit on top of d8e8089.
+*   Next step: review round 1 on diff-round-1.diff.
+*   Files to read: docs/tasks/test-2352/egm_lite_checklist.md, docs/designs/*.md, AGENTS.md, README.md, llms.txt.
 
 ---
 
