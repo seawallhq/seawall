@@ -95,10 +95,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec): fix.rs, main.rs, cli_tests.rs, crates/cli/README.md, docs/agents.md, the design, and the writing audit.
-*   Head: the build commit on ca086ce4.
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2348/egm_lite_checklist.md.
+*   Step done: triage of diff review round 1: LGTM, three P3 findings in followups.md.
+*   Head: the triage commit on f7ba4415.
+*   Next step: open the pull request and the code review.
+*   Files to read: docs/tasks/test-2348/diff-review.md, docs/tasks/test-2348/followups.md.
 
 ---
 
