@@ -50,13 +50,19 @@ M2, Fixes, has started. The executor service `seawall-executord` is in the code.
 
 The tool does not yet fix targets. The fixes are M2 work.
 
-Later slices are planned outside this repository.
+The designs of the next slices are in `docs/designs/`, in the order they are built. The check library comes first, after M2 closes: [docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md). Domain assessment comes second ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation third ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)).
 
 [docs/install.md](docs/install.md) installs the command line and the gateway on the tool's machine. [helper/install.md](helper/install.md) installs the helper on each target.
 
 ## Links
 
 *   The design of the first slice: [docs/designs/seawall.md](docs/designs/seawall.md)
+*   The design of the check library, the next slice: [docs/designs/check_library.md](docs/designs/check_library.md)
+*   Every check of the check library: [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md)
+*   The package advisories of the check library: [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md)
+*   The profiles, benchmark mappings and exceptions of the check library: [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)
+*   The design of domain assessment, the slice after the check library: [docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)
+*   The design of models and local operation, the slice after domain assessment: [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)
 *   The answers that close M0: [docs/m0-answers.md](docs/m0-answers.md)
 *   The threat model, for the operator: [docs/threat-model.md](docs/threat-model.md)
 *   The libraries and tools, with their versions: [docs/dependencies.md](docs/dependencies.md)

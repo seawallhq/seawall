@@ -1,0 +1,1935 @@
+# Domain assessment (third slice of Seawall)
+
+*   **Author:** Filipe Oliveira
+*   **Status:** Draft, revised after the owner's decisions of 2026-12-18
+*   **Date:** 2026-12-18
+
+--------------------------------------------------------------------------------
+
+## Overview
+
+This document designs the third slice of Seawall. The first slice is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
+
+This slice takes a domain name as input. It comes in two parts, each with its own milestones:
+
+*   **Part one (DA1 to DA3)** runs on the tool's machine and sends nothing to the operator's hosts except DNS queries. Seawall proves that the operator controls the domain, records a signed authorisation, finds the names and addresses under the domain from certificate-transparency logs and DNS, and checks the domain's mail and DNS settings from DNS answers.
+*   **Part two (DA4 to DA6)** adds a probe: a program on a separate machine outside the operator's network. The probe runs light checks against the hosts that an approver confirmed: first checks written in Seawall's own code (DA4 and DA5), then nuclei with a reviewed template set, held to the run's confirmed addresses (DA6). The approver's decisions reach the probe in an allowlist that the operator installs on the probe machine, so the gateway cannot widen them.
+
+Every finding of this slice gets a guidance card: what was seen, what to change, what can break and how the retest checks it. One daily timer re-runs the passive checks and then the active checks. Every step goes to the same record as the first slice.
+
+The slice contains no AI and runs no attack agent. "Seam for the attack-sandbox slice" says where a later slice adds one.
+
+A statement marked "(assumption An)" is a choice this design makes, or an outside fact it has not checked, without a run or an owner decision behind it. "Assumptions" in the implementation plan lists A1 to A17 with the milestone or the person that settles each one. The milestones DA1 to DA6 are defined in "Milestones". Their labels are local to this document, and the owner keeps the global milestone list outside the repository.
+
+This slice comes after two others. The first slice is [seawall.md](seawall.md), with milestones M0 to M2. The check-library slice comes next: its design turns the helper into a Rust program (`crates/helper`, with the shared crate `crates/protocol`), widens the inside check files and brings record version 2. This slice comes third and depends on both ("Dependencies on earlier slices").
+
+### Source in the roadmap
+
+The owner's roadmap is kept outside this repository. These are its entries that this slice answers, quoted from the version of 2026-12-18:
+
+*   "Checks from outside the network. A probe that tests what the internet can reach. Must settle: how results are exchanged and how they are re-run after a fix."
+*   "Discovery and an external scanner. Finding servers not yet in scope, and wider coverage through an existing scanner whose findings feed new check files. Must settle: which scanner and its license."
+*   "Domain assessment (owner, 2026-12-18)": take a domain as input, prove ownership first, passive discovery, light active checks, mail security, findings to fixes with "written guidance and a retest on a timer", every step in the same record. Its scope rule: "Each discovered host is in scope only when it resolves under the verified domain or to an address range the operator declares and confirms." Its step 5, AI attack agents, belongs to the attack-sandbox slice.
+
+## Vocabulary
+
+### Terms from the first slice
+
+*   **Gateway:** the service `seawall-gatewayd`. It holds the scope file and the read key, runs checks and is the only writer of the record.
+*   **Helper:** the program `seawall-helper` on each target, a Rust binary from the check-library slice. It is the only thing the tool's SSH accounts can run there.
+*   **Executor:** the service that holds the write key and applies fixes. This slice does not change it.
+*   **Record:** the append-only log of everything the tool intended and did. Each line is one JSON object with the keys `v`, `installation`, `seq`, `time`, `corr`, `kind`, `component`, `target`, `action`, `inputs`, `outputs`, `state` and `prev`.
+*   **Kind:** what a record line records: `check`, `intent`, `outcome`, `refusal`, `approval`, `placed` or `removed`, and from version 2 (check-library slice) `exception` and `data_import`.
+*   **Fingerprint:** the SHA-256 that links one record line to the next.
+*   **Check states:** `finding` (the weakness is there), `clean` (it is not), `not_checked` (the check did not run on this target) and `check_failed` (it did not finish).
+*   **Check file:** one TOML file that says how to detect a weakness. The first slice's files are inside check files.
+*   **Fix card** and **human-only class:** a reversible fix shown to an approver, and the class of check whose fix only a person makes.
+*   **Step type:** one kind of reversible change that the helper applies, such as setting one sshd option. A fix card is made of steps.
+*   **Read key:** the SSH key of the account `seawall-read` on targets, held by the gateway.
+*   **Stop state:** set by `seawall stop` and cleared by `seawall resume`. While it is set, the gateway starts no new action.
+*   **Operator** and **approver:** the two roles, as Unix groups on the tool's machine. An approver can run every operation. An operator cannot approve.
+*   **Check-library slice:** the slice after the first one. Its designs widen the inside check files, make the helper a Rust program and bring record version 2. It is planned with this slice and comes before it.
+*   **Models slice:** the slice after this one. Its design adds local models that draft check files for a person to review, and record version 4.
+
+### Terms of this slice
+
+*   **Domain:** a DNS name that the operator enters, such as `example.org`.
+*   **Ownership proof:** a check that the operator controls the domain, by a DNS TXT record (part one) or by a file on one web host (part two). A proof result is `proved` or `not_proved`. A domain is **lapsed** when its two latest results are `not_proved` and at least one hour apart. Lapsed is computed from the record, not stored.
+*   **Authorisation:** a document signed by a person with authority over the domain's systems, which allows the active checks. Seawall records its SHA-256 and its terms. It does not store the document and does not judge whether it is valid in law.
+*   **Host:** a DNS name under a domain, with the addresses it resolves to.
+*   **Declared range:** an address range that the operator writes in the scope file as theirs.
+*   **Third-party address:** an address that Seawall's provider list assigns to a cloud, CDN or SaaS provider, or any address of a host whose name points by CNAME to a name under a provider suffix.
+*   **Session:** one SSH session from the gateway to the probe, for one host and at most 4 of its addresses.
+*   **Run:** one job of the gateway: a **passive run** (discovery and the passive checks of part one) or an **active run** (the checks of the probe in part two). A run has a run id, an `intent` line, the lines of its results and an `outcome` line.
+*   **Outside check:** a check file whose input is an observation made from outside the network, through `seawall-lookupd` (passive) or by the probe (active).
+*   **Exploit payload:** data sent through a flaw to run code, read data or change state on a target. Seawall never sends one.
+*   **Flaw-trigger request:** a request whose only purpose is to make a known flaw show itself in the answer, without running code or changing state, such as a crafted request of a CVE template. Seawall's own checks send none. A nuclei template that sends one enters the set only after a separate review of that template (Q5).
+*   **Overdue:** a mark that `seawall status` computes, without a record line, for a pair of target and check whose latest line is more than 26 hours old while its domain is in scope.
+*   **Guidance card:** what a person changes outside Seawall to close an outside finding, such as a DNS record. It is the human-only class of the first slice, applied to outside checks.
+*   **Lookup service:** the program `seawall-lookupd` on the tool's machine. It sends the DNS, CT and RDAP queries and the proof-file fetch, parses the answers, and hands checked results to the gateway. It holds no key and cannot read the record.
+*   **Probe:** the program `seawall-probe` on a machine outside the operator's network (part two). It runs the active checks of one host per SSH session, with up to `parallel_hosts` sessions at once.
+*   **Port exception:** an approver's record that a port of a host is meant to be open, so `seawall status` shows it as excepted, not as a finding.
+*   **Confirmed host:** a host whose addresses an approver confirmed for active checks, one by one or through a declared range.
+*   **Domain state:** the whole set of an approver's standing decisions for one domain: the authorisation, the confirmed hosts and ranges, the overrides and the port exceptions, as text that an approver signs with their CL1 approver key ("Signed domain decisions"). Each decision makes a new state with the next `seq`.
+*   **Probe allowlist:** the file `/etc/seawall-probe/allowlist.toml` on the probe machine. For each domain it carries the latest signed domain state: the confirmed hosts and addresses, the ranges confirmed as a whole, the overrides with their reasons, the authorisation's SHA-256 and expiry, the probe's authorised addresses, the proof method and token, and for a file proof the one proved host. The operator installs it. The probe verifies each domain's signature and refuses everything that a valid signed state does not list.
+*   **Domain range:** the containers that the range tests of this slice run against.
+
+## The Problem
+
+The first slice judges exposure from inside a server. An attacker sees the organisation from outside. Three gaps remain after the first slice:
+
+1.  **The operator does not know every name and address under the domain.** Certificates, old DNS records and forgotten subdomains show hosts that the first slice's scope file does not list. An automated attacker finds them in public certificate-transparency logs.
+2.  **Many exposed services run on hosts without the helper.** A web server at a hosting company, a mail service or a DNS zone cannot run the helper. The first slice says nothing about them.
+3.  **A scan from outside can be pointed at systems the operator does not own, with no step that stops it.** A name under the operator's domain can point at a CDN, a SaaS platform or a shared web host. Testing those addresses tests another organisation's systems, and in many countries that is a crime without that organisation's permission (assumption A10, settled by the lawyer's review of Q3).
+
+Part one addresses gap 1 and the DNS part of gap 2. Part two addresses the rest of gap 2, with nuclei in DA6 for admin pages, default pages and product versions. Gap 3 is a safety requirement for part two: no host is tested before ownership is proved, the authorisation is recorded and an approver confirms the addresses, and the probe itself checks these decisions.
+
+## Goals
+
+The claims below cover check traffic, the traffic of the active checks toward targets. The proof, address and name lookups that a check needs go to other destinations, which "Outbound traffic" lists row by row: root and top-level DNS servers, the domain's authoritative DNS servers, the proof file at the address under test, and the address echo services of `egress.toml`. The capture tests of DA4 to DA6 allow exactly the rows of that table.
+
+| Goal | Claim | Mechanism | Limit |
+| --- | --- | --- | --- |
+| G1 Prove before testing (part two) | No check traffic of a probe session reaches a host of a domain whose proof the probe has not found itself in the current run, or whose authorisation in the probe allowlist has expired. | The gateway checks the proof and the authorisation before each run. The probe checks the DNS proof, or fetches the proof file, before the first check traffic of each session, and checks the expiry in its allowlist. | A proof shows control of DNS or of a web root. It does not show that the operator owns the addresses a name resolves to. DNSSEC is not validated. The proof found at a session's start holds for that session, up to its time limit. |
+| G2 Stay off third parties (part two) | No check traffic of a probe session reaches an address that the probe allowlist does not confirm, a reserved address, an address in the provider list without an override in the allowlist, or a confirmed address that the host's name no longer resolves to. | The gateway sends only addresses that are confirmed and resolve now ("Planning an active run"). The probe connects only to addresses, never to names, and checks each address against the allowlist, the reserved blocks and the provider list before each connect. Nuclei (DA6) reaches the network only through the probe's proxy, which applies the same check. | The provider list covers only providers that publish their ranges. An unknown provider's address is tested only if an approver confirms it. The probe sees the provider ranges, not the CNAME part of the third-party rule: the gateway never puts a CNAME-classed address in a request or the allowlist without an override, but a compromised gateway can send one that lies in a confirmed range. |
+| G3 Discover (part one) | Seawall lists the hosts under a DNS-proved domain that certificate transparency and DNS show, and records when a limit cut the list. | Two CT search services, DNS queries for each name found and for a fixed list of 50 labels, a wildcard test. | A host with no logged certificate and no listed label stays unknown. |
+| G4 Mail and DNS from DNS answers (part one) | Seawall reports SPF, DMARC, DKIM key, MTA-STS record and CAA weaknesses, CNAMEs whose target name does not exist, and a spoofing-risk level, for each DNS-proved domain. | DNS queries through `seawall-lookupd`, evaluated by the outside check files. | DKIM is checked only at known selectors. A CNAME to a name that exists but is unclaimed at its provider is not found in part one ("Coverage outside DA1 to DA5, and where it lands"). |
+| G5 Check from outside (part two) | Seawall reports exposed ports from a fixed list, SSH password methods, old TLS versions, weak TLS cipher suites, certificate faults, missing HTTP security headers, a fixed list of exposed files on every open HTTP and HTTPS port, missing STARTTLS on mail ports, open zone transfers and a missing MTA-STS policy, on confirmed hosts. From DA6, exposed admin login pages, default pages and product versions. | The probe's own Rust code, one host per SSH session (DA4, DA5). Nuclei with a reviewed template set, held to the session's addresses (DA6). | Light checks only: no login attempt, no exploit payload, no flaw-trigger request, no fuzzing. Flaw-trigger templates wait for a separate review of each. |
+| G6 Bounded and stoppable (part two) | For each address, the probe stays within the new connections a second, the open connections, the requests a second and the time that its limits file allows. It runs at most `parallel_hosts` sessions at once, never two that share an address, and keeps all sessions together under the file's total rate. No new connection to a target leaves the probe more than 5 seconds after `seawall stop`, when the path between gateway and probe works. When it does not, the probe stops within 15 seconds. | Limits in the probe's own code, a slot for each session with its share of the total rate, a lock for each address, and the proxy for nuclei. Stop closes every open probe session, and each session ends on end of input. A stop file on the probe and a time limit for each session. sshd keepalives on the probe account. | A limit protects the target from Seawall only. It does not protect a fragile service that fails at low load. |
+| G7 Guidance and retest | Every outside finding gets a guidance card. One daily chain runs the passive checks and then the active checks, and a finding closes when its check gives `clean`. A check that did not run on a day shows as `overdue`, never as current. | Outside check files carry their guidance. The timer `seawall-daily.timer` and the gateway's daily chain ("Runs"). | No new step type. DNS, web-server and mail changes stay with a person. |
+| G8 One record | Every proof, authorisation, confirmation, run, result, refusal and stop is a line in the first slice's record, written as each check of a host ends. | Record format version 3. | As in the first slice, edits show only against a fingerprint kept off the machine. |
+
+**Design size:** one operator, one probe, up to 5 domains, 200 confirmed hosts with at most 400 addresses in all, and at most 10 confirmed hosts on one address (assumption A1). At that size a daily active run ends in under one hour, by the bound of "Capacity" (Q9, assumption A9, measured in DA5).
+
+## Non-Goals
+
+*   No AI attack agent. The attack-sandbox slice adds them.
+*   No login attempt of any kind, no guessed or default password, no exploit payload, no fuzzing and no denial-of-service test. "Terms of this slice" defines an exploit payload and a flaw-trigger request.
+*   No exploit payload ever. No nuclei template that sends a flaw-trigger request, until a separate review admits that template (Q5). Nuclei comes in DA6, after Seawall's own checks.
+*   No coverage dropped without a place: "Coverage outside DA1 to DA5, and where it lands" names where each deferred part goes.
+*   No mapping of an outside finding to an inside fix card. An outside finding gets a guidance card. The card names a related inside check when one exists.
+*   No new step type, and no change by Seawall to DNS, a web server, a mail service or a provider's settings.
+*   No UDP port scan and no scan of a whole address range. Active checks go to confirmed addresses and a fixed port list.
+*   No code scanning, apart from a fixed list of exposed file paths (Q7).
+*   No managed probe. The probe runs on a machine the operator controls.
+*   No web interface.
+*   No legal advice. Seawall records the authorisation. It does not judge it.
+
+## What the tool claims
+
+A clean result for a host means: from the probe's address, at this time, with these recorded checks and limits, the probe saw none of the weaknesses that the run's check files describe. It does not mean that the host is secure, and it says nothing about a host that was not confirmed.
+
+A clean passive result for a domain means: at this time, the DNS answers that the tool's machine received showed none of the weaknesses that the passive check files describe.
+
+A proved domain means: at the recorded time, every authoritative server of the domain that answered held the token, or the file on the named host held it. It does not mean that the operator owns every address under the domain.
+
+## Open Questions
+
+The owner decided Q1 to Q11 and the check of the probe's address on 2026-12-18. The design below follows each decision. No question remains open.
+
+*   **Q1. Scope of active checks.** Decided: an approver confirms each host, and can confirm a declared address range in one step, which covers every current and future address of the domain's hosts inside it. A third-party address needs an override with a reason.
+*   **Q2. Where the probe runs.** Decided: on a separate machine outside the operator's network. A probe on the tool's machine is in "Future Improvements".
+*   **Q3. Legal review.** Decided: a lawyer reviews `docs/authorisation.md` and the section "Legal limits". The review is part of the pass condition of DA5, the milestone where the active checks ship: DA5 does not close until the owner commits the lawyer's sign-off as `docs/legal-review.md` ("Milestones", DA5). DA1 to DA4 can merge before the review.
+*   **Q4. Countries.** Decided: no country rule. The authorisation names the countries, and Seawall records them.
+*   **Q5. CVE checks.** Decided: no template that sends a flaw-trigger request, until a separate review admits it, and never an exploit payload. The owner's addition of 2026-12-18 adds nuclei in DA6 with a reviewed template set, so CVE templates that only read a version can enter that set through the normal review.
+*   **Q6. Proof lifetime.** Decided: the proof is checked before each active run and once a day.
+*   **Q7. Exposed files.** Decided: a fixed list of paths only, given in "Outside checks". No scan of JavaScript for keys.
+*   **Q8. Provider list.** Decided: `seawall-data providers` rebuilds the list before each release, and the list ships in the binaries. Active runs are refused once the list is older than 90 days.
+*   **Q9. Daily active checks of every confirmed host.** Decided: every confirmed host is checked each day. The probe runs up to `parallel_hosts` sessions at once (10 by default, at most 20) under a total rate for all sessions, on top of the limits for each address. The port sweep uses a short connect timeout, and the deep checks run only on ports that answered it, so a port that stays closed costs one short connect and no deep check. The target is under one hour for the design size in the worst case, which "Capacity" bounds. DA5 measures the time and the traffic on the domain range and records both (assumption A9).
+*   **Q10. Parsing data from the internet.** Decided: the DNS, CT and RDAP queries of the tool's machine and the fetch of a proof file, with the parsing of their answers, run in `seawall-lookupd`, a separate process with its own user and a sandboxed systemd unit. It holds no key and cannot read the record. It hands validated, size-limited results to the gateway, which checks them again against the same closed schema. See "The lookup service".
+*   **Q11. Remote-access ports as findings.** Decided: an open SSH, RDP or VNC port, and every other port of role `finding` in `ports.toml`, is a finding by default. An approver can record an exception for a port that is meant to be open on a host. The exception is an `approval` line with action `port_exception`, and `seawall status` shows the port as excepted, not as a finding. See "Port exceptions".
+*   **The probe's address.** Decided: before each run, and every 15 minutes during a run, the probe finds its own public address by two independent methods from a configured list, and refuses the run when the result is not an address that the authorisation names. See "The probe's own address".
+
+## Critical User Journeys (CUJs)
+
+CUJ 1 to CUJ 5 belong to part one, CUJ 6 to CUJ 9 to part two. "Verification Plan" maps each to a test script and a milestone.
+
+### CUJ 1: Add a domain and prove ownership
+
+*   **Given**: An installation of the first slice. An operator who controls the DNS of `example.org`. A `[[domain]]` table for `example.org` in the scope file.
+*   **When**: The operator runs `seawall domain add example.org`. Seawall prints a TXT record. The operator adds it to the zone and runs `seawall domain prove example.org`.
+*   **Then**: The gateway asks `seawall-lookupd`, which finds the domain's authoritative servers by following referrals from the root servers and asks each one for the TXT record. When every server that answers returns the token, the record gets a `proof` line with state `proved`. Otherwise the line has state `not_proved` and names the servers that did not return it. Only DNS queries left the tool's machine.
+
+### CUJ 2: Record the authorisation
+
+*   **Given**: A proved domain. A document signed by a person with authority over the domain's systems.
+*   **When**: An approver runs `seawall domain authorise example.org --document <file> --signed-by <text> --expires <date> --countries <codes> [--probe-address <address>]...`. The flag can be given twice, once for an IPv4 and once for an IPv6 address. It is needed before the first active run, so an approver who records the authorisation before the probe exists adds it later with a new authorisation.
+*   **Then**: The command line computes the document's SHA-256, prints the domain's new state, asks for the passphrase of the approver's key, and signs the state. The gateway checks the signature and writes an `approval` line with action `authorise`, the SHA-256, the terms, the declared ranges of the scope file, the state and the signature. The document stays with the organisation. An operator who runs the same command gets `not_allowed`.
+
+### CUJ 3: Discover hosts
+
+*   **Given**: A proved domain.
+*   **When**: The operator runs `seawall discover example.org --wait`.
+*   **Then**: The gateway asks `seawall-lookupd`, which queries the two CT search services, resolves each name found and the 50 listed labels, and looks up the reverse name and the network owner of each new address in DNS and RDAP. It writes one `discovery` line for each host with its addresses and the class of each address. `seawall domain hosts example.org` lists them. Only DNS queries reached the domain's own servers.
+
+### CUJ 4: A mail finding
+
+*   **Given**: A proved domain whose DMARC record has `p=none`.
+*   **When**: The passive run writes `dmarc-weak` as a finding, and the operator runs `seawall guidance example.org dmarc-weak`.
+*   **Then**: Seawall prints the guidance card: the record seen, a suggested record, what can break and how the retest checks the change. The daily passive run re-runs the check, and the record shows `clean` once the DNS record has `p=quarantine` or `p=reject`.
+
+### CUJ 5: The proof disappears
+
+*   **Given**: A proved domain with open findings.
+*   **When**: The TXT record is removed, and two proof checks at least one hour apart give `not_proved`.
+*   **Then**: `seawall status` shows the domain as lapsed and its outside findings as stale with the reason `proof_lapsed`. Passive and active runs of the domain are refused with `proof_lapsed`, each with a `refusal` line. A new `proved` result ends the lapse.
+
+### CUJ 6: Confirm hosts and run the active checks
+
+*   **Given**: Discovered hosts, an unexpired authorisation, a probe that passed `seawall probe check`.
+*   **When**: An approver runs `seawall domain confirm example.org www.example.org mail.example.org`, or `seawall domain confirm example.org --range 192.0.2.0/28` for a declared range. The operator runs `seawall probe allowlist`, installs the printed file on the probe machine and runs `seawall assess example.org --wait`.
+*   **Then**: The gateway checks the proof, the authorisation and the probe, resolves each confirmed host through `seawall-lookupd`, and opens one SSH session to the probe for each confirmed host and its confirmed addresses that resolve now, up to `parallel_hosts` sessions at once. In each session the probe checks its allowlist, its own public address and the proof, runs the active checks within its limits and reports each check as it ends. The gateway writes each `check` line when it arrives, and an `outcome` line with state `completed` at the end.
+
+### CUJ 7: Stop a run
+
+*   **Given**: An active run in progress.
+*   **When**: The operator runs `seawall stop`.
+*   **Then**: The gateway sets the stop state, starts no further session and closes the open ones. Each probe session sees the end of its input and ends its connections. Within 5 seconds no new connection leaves the probe for a target. The record gets `not_checked` lines with the reason `stopped` for the checks that did not report, and an `outcome` line with state `stopped`. No run starts until an approver runs `seawall resume`.
+
+### CUJ 8: An outside finding on a server that runs the helper
+
+*   **Given**: A confirmed host `vpn.example.org` whose name is the `host` of the target `vpn` in the scope file. The probe finds SSH password login offered on port 22.
+*   **When**: The operator runs `seawall guidance example.org/vpn.example.org ssh-auth-methods`.
+*   **Then**: Seawall prints a guidance card that names the related inside check `ssh-password-login` and the target `vpn`, and says to run `seawall check --target vpn`. The inside check, if it finds the weakness, gives the first slice's fix card. The next daily active run closes the outside finding once password login is off.
+
+### CUJ 9: The probe refuses what the allowlist does not hold
+
+*   **Given**: A probe with an installed allowlist. A gateway that is compromised, or a mistake in the gateway.
+*   **When**: The probe receives a session request for an address that no approver confirmed, a third-party address without an override, or a domain whose authorisation has expired. Or the operator installed an allowlist whose section for the domain has no signature, was changed after it was signed, or is older than one the probe has seen.
+*   **Then**: The probe answers `refused` with the reason and sends no packet to any address of the request. The gateway writes a `refusal` line, and a `not_checked` line with the refusal reason for each check of the request.
+
+## Technical Plan (Architecture)
+
+### Decisions
+
+| Topic | Decision | Source |
+| --- | --- | --- |
+| Shape of the slice | Two parts with their own milestones. Part one: proof, authorisation, passive discovery, DNS mail checks, from the tool's machine. Part two: the probe and the active checks | Owner, 2026-12-18 |
+| Input | A domain name in the scope file, with optional declared address ranges | Owner (roadmap) |
+| Ownership proof | DNS TXT record for the whole domain (part one), or a file on one web host for that host only (part two). Checked before each active run and once a day | Owner (methods, Q6) |
+| How the tool's machine resolves | A resolver in `seawall-lookupd` that follows referrals from the root servers with fixed acceptance rules, not the system resolver, so split DNS inside the network does not change the answer | This draft |
+| Authorisation | The SHA-256 of a signed document, its signer, expiry, countries, declared ranges and the probe's public addresses, recorded by an approver. Required for every active run | Owner (written authorisation, Q4). This draft (form) |
+| Active scope | Confirmed hosts, one by one or by declared range. Third-party addresses need an override with a reason. A run tests only the confirmed addresses that the host's name resolves to at the run's start: approvers widen the set, DNS only narrows it | Owner (Q1). This draft (narrowing rule) |
+| Where the approver's decisions are enforced | In the gateway, and again in the probe from the allowlist that the operator installs. The probe refuses only the domains whose installed decisions differ from the record | Owner, 2026-12-18. This draft (per-domain refusal) |
+| Signed approvals | Every approver decision is a domain state signed with the approver's CL1 key, namespace `seawall-domain`. The gateway refuses an unsigned approval, and the probe verifies each domain's signature against its own root-owned approvers file and refuses an unsigned, altered, expired, revoked or replayed state | Owner, 2026-12-18 |
+| Where the probe runs | A Linux machine outside the operator's network that the operator controls, reached by the gateway over SSH | Owner (Q2) |
+| Unit of probe work | One SSH session per host and at most 4 of its addresses, up to `parallel_hosts` sessions at once under a total rate for all of them, never two sessions that share an address. The gateway writes each check's line as it arrives | Owner, 2026-12-18 (Q9). This draft (address rules) |
+| Daily runs | One timer starts the passive run of every domain. When it ends, the gateway starts the active run itself | This draft |
+| Answers from the internet | Parsed in `seawall-lookupd`, a separate process with no key and no access to the record, not in the gateway | Owner (Q10) |
+| Open remote-access ports | A finding by default. An approver records an exception for a port that is meant to be open | Owner (Q11) |
+| The probe's address | The probe checks its public address by two independent methods before each run and every 15 minutes, and refuses when the authorisation does not name it | Owner, 2026-12-18 |
+| Legal review | Part of the pass condition of DA5 | Owner (Q3) |
+| Scanners | Seawall's own Rust code first (DA4, DA5). Then nuclei with a reviewed template set that grows release by release, held to the session's confirmed addresses by a proxy and resolver of the probe and, where the system allows it, a network namespace (DA6) | Owner, 2026-12-18 |
+| Findings | A guidance card for every outside finding, naming a related inside check where one exists. No outside-to-inside fix mapping | Owner, 2026-12-18 |
+| Record | Same record, format version 3 with two new kinds and four new states. The check-library slice brings version 2 and the rule that the reader accepts every older version | Owner (version order), this design (contents) |
+| Language | Rust for every program and test tool of this slice: the lookup service, the probe, the range stubs, the data tool and the range tests. Shell only for thin glue that starts containers or orders existing scripts, with the reason at each such file | Owner, 2026-12-18 |
+| Data files | Outside check files, port list, labels, selectors, provider list, root hints and the nuclei template set are built into the gateway, `seawall-lookupd`, the command line and the probe | This draft |
+| Test range | Containers on an internal dual-stack network in the `integration` workflow, with a packet capture of the tool and the probe | This draft |
+
+### What changes in the earlier slices' parts
+
+| Part | Change |
+| --- | --- |
+| Gateway | New operations for domains, runs and the probe. A client of `seawall-lookupd`, which does the DNS, CT, RDAP and proof-file work (part one). A probe key with its own argument (part two). The SSH connection code of `read.rs`, as the check-library slice leaves it, moves to a shared module that the probe link also uses. |
+| Lookup service | New: the program `seawall-lookupd`, its user `seawall-lookup` and its unit (DA1). See "The lookup service". |
+| Executor | No change. It keeps using `gateway::read` with the same interface. |
+| Helper | No change. This slice adds no fact and no step type, so the helper checksums of the check-library slice stay the same and targets need no reinstall. |
+| Scope file | A new optional table list `[[domain]]` (DA1) and an optional table `[probe]` (DA4). A file without them is valid and behaves as before. |
+| Roles | Same two groups. "Gateway operations" lists who runs each new operation. |
+| Approval model | The first slice approves each fix. This slice adds standing approvals: an approver records the authorisation and confirms hosts, and runs inside them need no further approval. "Alternatives Considered" weighs per-run approval. Each approval is signed with the approver key of CL1 ("Signed domain decisions"). |
+| Check files | A second kind, outside check files, in `checks-library/outside/`. The inside format of the check-library slice does not change. |
+| Record | Format version 3. Kinds `proof` and `discovery`. States `proved` and `not_proved`, and outcome states `completed` and `stopped`. New actions on existing kinds. |
+| Retest | `seawall retest` and its timer do not change: they re-run inside checks behind closed findings. Outside checks get the daily chain of "Runs". |
+| Stop | `seawall stop` also refuses new runs and closes every open probe session and every lookup of a passive run. |
+| Status | `seawall status` also shows outside check lines, each domain's proof and authorisation, the allowlist state, the last completed run of each kind, and the stale and `overdue` marks. |
+| Threat model | New rows for the lookup service, the outside traffic, the probe, its key and the address echo services. |
+| Privacy | The first slice sends nothing off its machine except SSH to targets. "Outbound traffic" lists what this slice sends. |
+
+### Machines and processes
+
+```text
+ operator ── seawall (command line)
+                 │ /run/seawall/gateway.sock
+                 ▼
+        seawall-gatewayd  (user seawall-gw)
+        scope file, record, read key, probe key (part two)
+           │                  │                             │
+           │ SSH, read key    │ /run/seawall-lookup/        │ SSH, probe key, pinned host key (part two)
+           │ (first slice)    │ lookup.sock                 │
+           ▼                  ▼                             ▼
+   targets with        seawall-lookupd              probe machine (outside the network)
+   the helper          (user seawall-lookup,        seawall-probe serve   (user seawall-probe)
+                       no key, no record)           /etc/seawall-probe/allowlist.toml (root, 0644)
+                       DNS from the root down,      /etc/seawall-probe/limits.toml    (root, 0644)
+                       CT search, RDAP,             /etc/seawall-probe/egress.toml    (root, 0644)
+                       proof file (DA4)                   │
+                              │                          │ DNS to the domain's servers, address echo checks
+                              │                          │ TCP, TLS, HTTP, SMTP to confirmed addresses only
+                              ▼                          ▼
+                        the internet               the internet
+```
+
+The gateway always connects out to the probe. The probe never connects to the tool's machine, so the operator's network needs no inbound rule.
+
+### The lookup service
+
+`seawall-lookupd` sends every query of the tool's machine to the internet and parses every answer: the DNS queries of the resolver, the CT searches, the RDAP lookups and, from DA4, the fetch of a proof file. It runs as the user `seawall-lookup` in the unit `packaging/seawall-lookupd.service`. It holds no key, cannot read `/var/lib/seawall` or `/etc/seawall`, and writes no record line (Q10). The gateway decides what to ask and writes every record line.
+
+**Start.** The unit runs `ExecStart=/usr/local/bin/seawall-lookupd --socket /run/seawall-lookup/lookup.sock`, the only argument in a release build. The program binds the socket itself, as the gateway binds its own: it removes a socket file left by an earlier run, binds, and sets the mode. There is no socket unit. `Restart=on-failure` and `RestartSec=5s`, as the gateway's unit.
+
+**Socket.** It listens on `/run/seawall-lookup/lookup.sock`. The folder is `seawall-lookup:seawall-lookup`, mode 0750. The program sets the socket's mode to 0660 after it binds, and the unit sets `UMask=0007`, so the group can connect. `packaging/sysusers.conf` makes `seawall-gw` a member of the group `seawall-lookup`, so only the gateway and root connect. The lookup user is in no group of the gateway.
+
+**Messages.** One connection for each request: one JSON request line of at most 64 KiB, and one JSON response line of at most 4 MiB, read and written with the bounded line reader of `crates/domain/src/line.rs`. Every request has `op` and `run` (the run id, or null outside a run). Unknown keys refuse the request. The types are in `crates/domain/src/lookup.rs`, shared by both programs.
+
+| `op` | Request fields | Response fields when `ok` is true |
+| --- | --- | --- |
+| `resolve` | `name`, `types` (a subset of `A`, `AAAA`, `CNAME`, `MX`, `NS`, `TXT`, `CAA`, `PTR`) | `name`, `rcode` (`noerror`, `nxdomain` or `servfail`), `error` (null, `timeout`, `malformed` or `limit`), `answers`: `A` and `AAAA` (addresses), `CNAME` (one name or null), `MX` (`preference`, `exchange`), `NS` (names), `TXT` (strings), `CAA` (`flags`, `tag`, `value`), `PTR` (names). Each list holds at most 64 entries |
+| `proof_dns` | `domain`, `token` | `servers`: at most 32 entries of `name`, `address` and `answer` (`token`, `other`, `none` or `no_answer`) |
+| `proof_file` | `host`, `token` | `url`, `address` (null when no address was allowed), `status` (the HTTP status or null), `answer` (`token`, `other`, `none`, `no_answer` or `reserved_address`) |
+| `ct` | `domain` | `sources`: one entry for `crt.sh` and one for `certspotter`, each with `state` (`ok` or `failed`), `reason` (null, `timeout`, `http_<status>`, `too_large` or `malformed`), `truncated` (null, `names`, `pages` or `bytes`) and `names`. At most 10,000 names in all |
+| `rdap` | `address` | `network` and `owner` (each at most 256 characters, or null) and `reason` (null, `timeout`, `http_<status>`, `too_large`, `malformed` or `no_registry`) |
+| `end_run` | none beyond `run` | none. The service drops the run's delegation cache |
+
+Names are lower-case DNS names of at most 253 characters, addresses are in their canonical text form, and each text value (a TXT string, a CAA value) is cut to 4 KiB. A refused request gets `{"ok":false,"error":<"bad_request", "busy" or "internal">,"detail":<text of at most 256 characters or null>}`. `busy` answers a request from a second run while another run's requests are open.
+
+**Checks on both sides.** The lookup service parses each raw answer within the limits of this section and builds its response from the parsed values, never from raw bytes. The gateway parses the response again against the same types and limits. A response that fails gives `check_failed` with `lookup_bad_output`. A lookup service that does not answer within 90 seconds gives `check_failed` with `lookup_unavailable`. An operation that needs a proof check refuses with `lookup_unavailable` ("Reasons").
+
+**Resolver.** The resolver of `crates/domain/src/dns.rs`, which `seawall-lookupd` and the probe both use, follows these rules:
+
+*   It starts from the built-in root hints and sends non-recursive queries with EDNS0 and a UDP size of 1232 bytes, each from a new socket with a random source port and a random query id from `rand`. A truncated answer is asked again over TCP. Each query waits at most 5 seconds, and each message is at most 64 KiB.
+*   It accepts a reply only from the address and port it asked, with the query's id, and with a question section equal to the query (the name compared without case, the type and the class).
+*   A referral counts only when its NS owner name is the query name or one of its parents, and lies inside the zone of the server that answered. Glue A and AAAA records count only for NS names inside the delegated zone. Other NS names are resolved on their own from the root, at most 4 levels deep.
+*   Answer records count only when their owner is the query name or a name of its CNAME chain in that answer. A chain has at most 8 links. Other records of the answer and the additional sections are dropped.
+*   A server that answers `SERVFAIL` or `REFUSED`, or not at all, is passed over for the next address of the NS set. One resolution follows at most 16 referrals and sends at most 64 queries.
+*   **Delegation cache.** Within one run, the resolver keeps zone cuts, their NS names and the addresses of those names, for the record's TTL and at most until the run's `end_run` or 2 hours. It keeps no final answer, and at most 10,000 zones. The proof queries always go to every authoritative server, so a removed TXT record shows at once.
+*   **Address policy.** Before any connection, to a DNS server, a CT service, an RDAP service or a proof file's host, the address passes the reserved-block check of `domain::net`. A name whose only addresses are reserved gives `reserved_address` for a proof file and `limit` for a query.
+
+**Sandbox.** The unit sets `User=seawall-lookup`, `Group=seawall-lookup`, `UMask=0007`, `RuntimeDirectory=seawall-lookup`, `RuntimeDirectoryMode=0750`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `InaccessiblePaths=/var/lib/seawall /etc/seawall`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `ProtectProc=invisible`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressDeny=` with every reserved block of "Scope file", `RestrictNamespaces=yes`, `LockPersonality=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=` and `MemoryMax=256M`. So a parser flaw cannot reach a host on the operator's internal network, even past the code's own address policy. The gateway's unit gets `Wants=` and `After=seawall-lookupd.service`. The domain range runs the programs without systemd, so the unit's keys are checked by `scripts/tests/test_packaging.sh`, and the address policy by the range's capture.
+
+**State.** Only the delegation cache, in memory. The rate limits (20 DNS queries a second, one CT query at a time, one RDAP query a second) live in the process. The gateway keeps the one-run rule, so the lookup service serves one run at a time.
+
+### Outbound traffic
+
+This is the one list of what the programs of this slice send off the tool's machine and the probe machine. G1, G2, "Legal limits", the template `docs/authorisation.md`, the privacy statement and the capture tests of DA1 to DA6 refer to its rows by number and do not repeat them. A change of a row changes those texts too, and goes to the lawyer again ("Legal limits").
+
+| Row | From | To | What, and how much | Part | When |
+| --- | --- | --- | --- | --- | --- |
+| T1 | `seawall-lookupd` | Root and top-level DNS servers | Non-recursive NS, A and AAAA queries that find zone cuts, under the resolver's rules. At most 16 referrals for a name, and each zone cut once a run through the delegation cache | One | Every resolution of T2 to T4 and T8 |
+| T2 | `seawall-lookupd` | The domain's authoritative DNS servers | One TXT query for `_seawall-proof.<domain>` to each address of each server, at most 32 | One | `domain prove`, the daily chain, and before an active run that has no `proved` result less than 10 minutes old |
+| T3 | `seawall-lookupd` | The domain's authoritative DNS servers | A, AAAA and CNAME queries for the apex, for each CT name (at most 10,000), for each of the 50 labels and for one random label (the wildcard test). MX, NS, TXT and CAA at the apex. TXT at `_dmarc`, `_mta-sts` and each DKIM selector (at most 52). A and AAAA of each confirmed host when an active run is planned. At most 20 queries a second, and at most 30 minutes for each domain | One, and two for the planning | Passive runs, and the start of each active run |
+| T4 | `seawall-lookupd` | The reverse DNS servers of an address | One PTR query for each new address | One | Passive runs |
+| T5 | `seawall-lookupd` | crt.sh | One HTTPS GET that carries the domain name, at most 16 MiB | One | Passive runs, once for each DNS-proved domain |
+| T6 | `seawall-lookupd` | Cert Spotter | HTTPS GETs of the issuances of the domain, one page at a time, at most 10 pages of at most 16 MiB | One | Passive runs, once for each DNS-proved domain |
+| T7 | `seawall-lookupd` | The regional internet registries' RDAP services | One HTTPS GET that carries the address, at most 1 MiB, at most one a second | One | Passive runs, once for each new address |
+| T8 | `seawall-lookupd` | The DNS servers of crt.sh, Cert Spotter, the RDAP services and a proof file's host | A and AAAA queries for their names, once a run | One | Before T5 to T7 and T9 |
+| T9 | `seawall-lookupd` | An address of the file-proved host that passed the reserved-block check | One HTTPS GET of the proof file, at most 64 KiB, no redirect | Two (DA4) | `domain prove`, the daily chain, and before an active run that has no `proved` result less than 10 minutes old |
+| T10 | `seawall-gatewayd` | Targets of the scope file | The first slice's SSH with the read key, unchanged | First slice | As the first slice says |
+| T11 | `seawall-gatewayd` | The probe machine | SSH with the probe key: one session for each `hello` and each planned session | Two | `probe check` and active runs |
+| T12 | `seawall-probe` | Root, top-level and the domain's authoritative DNS servers | The probe's DNS proof: the referrals of T1, then one TXT query to each address of each authoritative server, at most 32 | Two | Once for each domain in a run, and again after 10 minutes |
+| T13 | `seawall-probe` | The address under test of the file-proved host | One HTTPS GET of the proof file, with the host name in the TLS SNI and the `Host` header, at most 64 KiB, no redirect | Two | As T12, for a file-proved domain |
+| T14 | `seawall-probe` | The services of `egress.toml` | For each address family in use: one DNS query to a `[[dns]]` server, one HTTPS GET of an `[[https]]` echo after resolving its name by T1, and one TCP connect to port 25 of each `[[smtp]]` entry until one completes, closed at once with nothing sent. Each to a listed operator | Two | Before a run's first session and again when the last check is more than 15 minutes old |
+| T15 | `seawall-probe` | Each address of a session, which is confirmed and resolves now | The sweep: one TCP connect to each of the 47 ports of `ports.toml`. Then, only on ports open in the sweep: at most 9 TLS handshakes on each of the 5 TLS ports, one `GET /` on each of the 2 HTTPS ports, one GET for each of the 5 exposed-file paths on each of the 4 HTTP and HTTPS ports, one GET of the MTA-STS policy, one STARTTLS exchange on each of the 4 mail ports (greeting, `EHLO` or `CAPABILITY`, `STARTTLS`, the handshake, `QUIT`), one key exchange with one `none` authentication on each of the 2 SSH ports, and one AXFR request on port 53. At most 47 connects and 75 later operations, at the rates of `limits.toml` and within `address_seconds` | Two | Each session |
+| T16 | `seawall-probe`, through its proxy | Each address of a session | The requests of the reviewed nuclei templates, at most 5 for each template, of the protocols that the capture test of the isolation method in use passed (`http` only for method B) | Two (DA6) | Each session |
+| T17 | The operator, by hand | Debian or Ubuntu mirrors, and the GitHub release pages of nuclei and nuclei-templates | The install steps of `docs/install.md` and `probe/install.md`. Nuclei and its templates from DA6 | Two | Install and upgrade only |
+
+Seawall's programs send nothing else at run time. Nuclei runs with no update check and no template update. The operating systems of both machines send their own traffic, such as time synchronisation and package updates, which this list does not cover. Part one sends nothing to a host of the domain except the DNS queries of T2 and T3 to its authoritative servers.
+
+The check traffic of G1 and G2 is T15 and T16. T12 to T14 are exempt destinations: they are not confirmed addresses, and each is limited to the queries above.
+
+### Ownership proof
+
+**Token.** `seawall domain add <domain>` makes a token: 32 random bytes from `rand`, in lower-case hex. The record holds the token, because the token is public once published.
+
+**DNS proof (part one).** The operator adds a TXT record `_seawall-proof.<domain>` with the value `seawall-proof=<token>`. The proof covers the domain and every name under it.
+
+*   The gateway sends a `proof_dns` request to `seawall-lookupd`. Its resolver starts from the built-in root hints and follows referrals down to the domain's zone cut under the rules of "The lookup service", so the NS set is the one that the internet sees. It resolves each server's addresses the same way and sends a non-recursive TXT query to each address (row T2). Asking the authoritative servers directly avoids a resolver cache that still holds a removed record.
+*   The proof is `proved` when at least one server answers and every server that answers returns the token. A server that does not answer within 5 seconds is listed as `no_answer`. A server that answers without the token makes the result `not_proved`, because the zone's servers then disagree.
+*   A CNAME at `_seawall-proof.<domain>` is followed once, so the operator can point the label at a zone that an automation of theirs updates.
+*   Outbound DNS on UDP and TCP port 53 must be open from the tool's machine. A network that allows DNS only to its own resolvers makes every proof `not_proved` with all servers `no_answer`, and `seawall domain prove` says so. DNSSEC is not validated, so an attacker on the path can forge an answer. The probe's own check in part two is a second view from another network.
+
+**File proof (part two, DA4).** `seawall domain add <domain> --proof file --host <name>` asks for the file `/.well-known/seawall-proof/<token>`, with the token as its content, on one web host.
+
+*   The gateway sends a `proof_file` request. `seawall-lookupd` resolves the host with its own resolver, drops reserved addresses, and fetches `https://<host>/.well-known/seawall-proof/<token>` from the first remaining address (row T9), with certificate validation against the system's root certificates, no redirect and a 64 KiB limit.
+*   The proof covers that one host name only.
+*   It does not cover the address's other ports, because a web root is often on a shared host. A host proved by file, whose address is not in a confirmed declared range, gets only the checks that read port 443 and are listed in step 11 of "Probe protocol (part two)", on port 443 only, with its name in the TLS SNI and the HTTP Host header. The probe connects to port 443 directly, with no sweep. The probe allowlist carries this limit.
+*   Part one ships the DNS proof only, because fetching the file sends a request to the operator's web host.
+
+**When the proof is checked.** Before each active run, the gateway requires a `proved` result less than 10 minutes old, and checks the proof again when it has none. The daily chain checks every domain. `seawall domain prove` checks one domain at once.
+
+**Passive runs and the proof method.** A DNS-proved domain gets the whole passive run of "Passive runs (part one)". A file-proved domain proves control of one host, not of the domain's DNS, so its passive run checks the file proof, resolves the proved host (A, AAAA and CNAME), writes its `discovery` line and runs `cname-dangling` on it. It runs no CT search and no label queries. Each passive check of scope `domain` gets a `check` line with `not_checked` and the reason `file_proof_only`, so the status shows why those checks did not run.
+
+**Lapse.** For both methods, a domain is lapsed when its two latest proof results are `not_proved` and at least one hour apart. While it is lapsed, passive and active runs of the domain are refused with `proof_lapsed`, and `seawall status` marks its outside findings stale. A new `proved` result ends the lapse. Confirmations and the authorisation stay valid if they have not expired. A single `not_proved` result before an active run refuses that run with `not_proved` and starts no lapse, so one failed query does not end the proof.
+
+**The probe checks too (part two).** Before the first check traffic of a session, the probe makes the DNS proof check from its own machine with the token from its allowlist (row T12), or, for a file-proved domain, fetches the proof file from the address under test with the host name in the TLS SNI and the `Host` header (row T13). It keeps a `proved` result in `/var/lib/seawall-probe/proof.json` with the run id and the time, and uses it for later sessions of the same run for at most 10 minutes. When it does not find the token, it refuses the session with `probe_not_proved`. So a compromised gateway cannot make the probe test a domain whose DNS, or whose proof file, lacks the token.
+
+### Written authorisation
+
+`seawall domain authorise <domain> --document <file> --signed-by <text> --expires <date> --countries <codes> [--probe-address <address>]...`, by an approver. `--expires` is a date `YYYY-MM-DD`. `--countries` is a comma-separated list of ISO 3166-1 alpha-2 codes in upper case, such as `PT,DE`. `--probe-address` can be given twice, once for an IPv4 and once for an IPv6 address.
+
+*   The command line reads the document (at most 16 MiB) and computes its SHA-256. Only the SHA-256 crosses the socket. Seawall does not store the document: the organisation keeps it, and the record's SHA-256 shows which document an approver recorded.
+*   The approver signs the domain's new state, which holds these terms ("Signed domain decisions"). The gateway writes an `approval` line with action `authorise`. It holds the SHA-256, `signed_by` (1 to 256 characters), `expires`, `countries`, `probe_addresses` and the domain's declared ranges in the scope file at that time.
+*   `expires` is the last day, in UTC, on which tests are allowed, at most 366 days ahead (assumption A2).
+*   `countries` holds 1 to 50 codes (Q4).
+*   `probe_addresses` holds the probe's public addresses, at most one of each family. An active run needs at least one. The probe checks them itself ("The probe's own address").
+*   An active run needs an authorisation of the domain that has not expired and has not been revoked. A newer authorisation replaces the older one. `seawall domain revoke <domain>`, by an approver, writes an `approval` line with action `revoke`.
+*   **Drift.** The gateway refuses an active run of a domain with `authorisation_scope` when the scope file declares a range that the authorised ranges do not contain, or when the probe's `hello` reports an `egress` address that is not in the domain's `probe_addresses`. The address that SSH reaches the probe at plays no part, because it can differ from the address that the probe's traffic leaves from. The operator then records a new authorisation.
+*   `seawall status` shows an authorisation that expires within 30 days.
+
+`docs/authorisation.md` (created in DA2) holds a template. It lists what the document must name: the organisation, the domains, the declared ranges, the traffic of rows T12 to T16 of "Outbound traffic", which it copies by reference, the probe's public addresses, the countries of the probe and of the targets, the period, the person who signs and their authority, and a contact for a stop request. The template is not legal advice (Q3).
+
+### Signed domain decisions
+
+The owner decided on 2026-12-18 that every approver decision of this slice carries an approver's signature: the authorisation and its revocation, each confirmation, unconfirmation and override that the probe allowlist carries, and each port exception. The keys and the signature code are those of the check-library slice (its "Approver-signed plans", CL1): the same approver keys, the same enrollment file on the tool's machine, the same `SSHSIG` verification in `crates/protocol`. Only the namespace and the signed bytes are new. So a compromised gateway can no longer widen what the probe tests: it holds no approver key.
+
+**The signed unit: a domain state.** An approver does not sign one decision alone. Each decision makes a new state of the domain, the whole set of its standing decisions, and the approver signs that state. The probe then needs only the latest state of each domain, and an older state, or a state with an entry removed or added, is visible as such. The gateway renders the state from the record with `crates/domain/src/decision.rs`, which the command line and the probe share. It is UTF-8 text, each line ending in a line feed, with no control character and no other bytes, at most 1 MiB, the lines in this order:
+
+```text
+seawall-domain 1
+domain <domain>
+seq <n, 1 for the first state of the domain, then one more for each>
+prev <SHA-256 of the previous state's bytes, or 64 zeros for seq 1>
+action <authorise, revoke, confirm, unconfirm, override, except, unexcept or sign>
+approver <user name of the approver>
+signed-at <UTC time, YYYY-MM-DDTHH:MM:SSZ>
+probe-host-key <SHA256 fingerprint of [probe].host_key, as ssh-keygen -l prints it, or ->
+proof <dns or file> <token, 64 hex digits> <file host, or ->
+authorisation <document SHA-256> <expires YYYY-MM-DD> <countries, comma-separated>
+signed-by <the signer text of the authorisation>
+probe-addresses <one or two addresses, comma-separated>
+not-after <expires>T23:59:59Z
+revoked <yes or no>
+range <declared range of the authorisation>                 (one line each, sorted)
+confirmed-range <range confirmed as a whole>                (one line each, sorted)
+host <name> <address> [<address>]...                        (one line each, sorted by name, then address)
+override <host> <address> <provider> <reason>               (one line each, sorted by host and address)
+except <host> <port> <reason>                               (one line each, sorted by host and port)
+end
+```
+
+Before the first `authorise`, a domain has no state, so the first state of a domain is always an `authorise`. A reason holds no line feed. An `override` or `except` line ends with its reason, which can hold spaces. A state of `revoke` keeps every line and sets `revoked yes`, so a revoked domain stays in the allowlist as revoked instead of vanishing. `sign` changes nothing but `seq`, `prev`, `approver`, `signed-at` and `probe-host-key`: an approver signs the current state again after a key rotation, or once the `[probe]` table exists for a domain authorised before it.
+
+**The signature.** An `SSHSIG` signature, the form of `ssh-keygen -Y sign`, with the namespace `seawall-domain` and hash `sha512`, over the state's bytes. The key kinds, the key file `~/.config/seawall/approver_ed25519`, `seawall key create` and `seawall key show` are CL1's. The namespace differs from CL1's `seawall-plan`, so a signed plan is never a valid domain state and the reverse.
+
+**How the command line signs.** Each approver command of "Command line" (`domain authorise`, `revoke`, `confirm`, `unconfirm`, `override`, `except` and `sign`) runs in three steps:
+
+1.  It sends `domain_draft` with the action and its arguments. The gateway checks the role and every refusal of that action, and answers with the new state and the latest signed state, with its `key_id` and signature.
+2.  The command line verifies the latest signed state against `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked`, checks that the new state's `seq` is one more and its `prev` is the SHA-256 of the latest state, and prints the change as the lines that the new state adds and removes compared with the latest signed one, never the gateway's own account of it. A failed check stops the command with `state_unverified` and signs nothing.
+3.  It asks once for the key's passphrase, signs with the `ssh-key` crate as CL1's `fix approve` does, and sends the action with `state`, `key_id` and `signature`. `--key <file>` chooses the key. `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-domain -f <key>` instead, for a hardware key.
+
+Off the tool's machine: `--export <folder>` stops after step 2 and writes `<domain>.<seq>.state` with the latest signed state beside it. The approver checks it on their own machine, signs it with `ssh-keygen -Y sign -n seawall-domain -f <key> <domain>.<seq>.state`, and runs `seawall domain submit <folder>`, which sends the state and its `.sig` file.
+
+**The gateway.** Each approver operation of "Gateway operations" takes `state`, `key_id` and `signature`. After the refusals of the operation, and before any record line other than the `refusal`, the gateway refuses with:
+
+*   `signature_missing`: no `state`, `key_id` or `signature`.
+*   `state_changed`: the state differs, byte for byte, from the one that the gateway renders now from the record and the request, for example because another approval was recorded after the draft.
+*   `key_unknown`, `key_not_yours`, `key_revoked` and `signature_invalid`: as in CL1, against `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked`.
+
+So the gateway never records an unsigned approval. The `approval` line's `outputs` hold `seq`, `state_sha256`, `state`, `key_id`, `key_fingerprint` and `signature` (see "Record"), so the record alone renders the allowlist, and anyone can verify each approval with `ssh-keygen -Y verify`.
+
+**The probe.** `/etc/seawall-probe/approvers` (root, 0644, a regular file) holds the enrolled approver keys in the form of CL1's `/etc/seawall-target/approvers`: at most 64 lines of `<key id> <key type> <base64 public key> [comment]`, and lines starting with `#`. The operator writes it from `seawall key show` of each approver, as `probe/install.md` says. Seawall never writes it. `seawall-probe serve` reads it at the start of each session, with the allowlist. The probe verifies each domain's state on its own, so one bad section refuses only its domain ("One domain at a time"). For the domain of a request, step 8 of "Probe protocol (part two)" refuses with the first that applies:
+
+| Reason | When |
+| --- | --- |
+| `approvers_file_invalid` | `/etc/seawall-probe/approvers` is missing, not owned by root, writable by group or others, a link, or has a line of another form. Every domain is refused |
+| `allowlist_unsigned` | The domain's section has no `signature` or no `key_id` |
+| `allowlist_malformed` | The state is not exactly the form above, or names another domain than its section |
+| `allowlist_key_unknown` | The key id is not in the approvers file, or the signature's public key differs from the enrolled one |
+| `allowlist_signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, so the state was altered after it was signed, or a hardware-key signature lacks the user-presence flag |
+| `allowlist_other_probe` | `probe-host-key` is `-` or is the fingerprint of none of the probe machine's `/etc/ssh/ssh_host_*_key.pub` files, so the state was signed for another probe |
+| `allowlist_replayed` | The probe has seen a state of this domain with a higher `seq`, or the same `seq` with other bytes |
+| `allowlist_expired` | The probe's clock is past `not-after` |
+| `allowlist_revoked` | `revoked yes` |
+
+**Replays.** After a domain's state passes every check up to `allowlist_replayed`, the probe records its `seq` and SHA-256 in `/var/lib/seawall-probe/seen/<domain>`, owned by the probe account, written with `O_EXCL` and a rename under a lock, and only to raise the `seq`. It does so at each session start for every domain of the allowlist, so a newer state is remembered from the first session after its install. An older allowlist installed later, which lacks a revocation, an unconfirmation or a removed override, is then refused for that domain. `hello` reports each refused domain in `allowlist_refused` with its reason, so `seawall probe check` shows it before a run.
+
+**Rotation and revocation.** As in CL1: enroll the new key on the tool's machine and the probe, run `seawall domain sign <domain>` for each domain with the new key, reinstall the allowlist, then remove the old lines. When an approver's key is lost, the operator first removes its line from `/etc/seawall-probe/approvers`, which refuses every domain whose latest state it signed, and then has another approver sign those domains again.
+
+**What it protects against.** A compromised gateway, gateway service user, probe key or record cannot make the probe test a host, address, range, override or domain that no approver signed, cannot change one entry of a signed state, cannot use a state signed for another probe, cannot use it after the authorisation expired, and cannot bring back an older state that the probe has seen. A false `approval` line no longer reaches the probe: without a valid signature it fails the gateway's check, and with one copied from an older line it fails `state_changed`.
+
+**What it does not protect against.** A stolen approver key with its passphrase. Root on the tool's machine while an approver signs there with a key file, as in CL1. An approver who signs a state without reading the change that the command line prints. An older state installed on a probe that never saw the newer one, for example a fresh probe machine: the operator installs the file that `seawall probe allowlist` prints, whose `seq` values `probe/install.md` tells them to compare with `seawall domain hosts`. A wrong clock on the probe machine, which moves the expiry. Port exceptions do not limit the probe, so their signature protects the record and `seawall status`, not the probe.
+
+### Scope file
+
+The first slice's scope file gains two optional tables. The example shows every key. Its range lies in a documentation block, so it parses only in a build with `test-ranges`. A real file declares the operator's own public ranges.
+
+```toml
+[[domain]]
+name = "example.org"          # a DNS name, lower case, no trailing dot
+ranges = ["192.0.2.0/28"]     # declared ranges, 0 to 64 entries
+dkim_selectors = ["s1"]       # 0 to 32 extra DKIM selectors
+
+[probe]
+host = "probe.example.net"    # a DNS name or an address, used for SSH only
+port = 22
+host_key = "ssh-ed25519 AAAA..."
+```
+
+*   `name` has two or more labels separated by dots, each of 1 to 63 characters from `a-z`, `0-9` and `-` that neither starts nor ends with `-`, at most 253 characters in all.
+*   A file holds at most 5 `[[domain]]` tables (assumption A1).
+*   A range is IPv4 with a prefix of /16 or longer, or IPv6 with /48 or longer, parsed with `ipnet` and written in its network form. A range that overlaps a reserved block refuses the file.
+*   A selector has 1 to 63 characters from `a-z`, `0-9`, `.`, `_` and `-`, and starts with a letter or digit.
+*   `[probe]` follows the rules of a `[[target]]`: `host`, `port` (default 22) and an `ssh-ed25519` `host_key`, parsed with the first slice's `scope.rs` functions. The gateway connects to `host` as it connects to a target.
+*   An unknown key, a duplicate domain, a bad value or a second `[probe]` makes the whole file invalid, as in the first slice. The gateway reads the file at each request.
+
+**Reserved blocks.** IPv4: 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/4 and 240.0.0.0/4. IPv6: ::/128, ::1/128, ::ffff:0:0/96, 64:ff9b::/96, 100::/64, 2001:db8::/32, fc00::/7, fe80::/10 and ff00::/8. A build with the Cargo feature `test-ranges` accepts 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, the three IPv4 documentation blocks and the IPv6 documentation block 2001:db8::/32, and never the others. "Test hooks" describes the feature.
+
+### Host classes and the provider list
+
+Each discovered host gets one class for each of its addresses, written in its `discovery` line:
+
+| Class | When | Active checks |
+| --- | --- | --- |
+| `reserved` | The address is in a reserved block | Never |
+| `third_party` | The address is in the provider list, or the name has a CNAME to a name under a suffix in the provider list | Only with an override for that address |
+| `declared` | The address is in a declared range of the domain | After confirmation of the host or the range |
+| `unconfirmed` | Any other address | After confirmation of the host |
+
+The classes are tested in this order, and the first that matches holds. An address in a declared range that is also in the provider list, or whose name has a CNAME to a provider suffix, is `third_party`. The gateway never puts a `third_party` address in a request or in the allowlist without an override. The probe checks the provider ranges itself, but it cannot see the CNAME part of the rule (G2).
+
+**The provider list.** `checks-library/providers/` holds these files. Each is UTF-8 text with one entry per line, a line feed after each line, no blank line and no comment, in the order given, so that `seawall-data providers`, the test list `range/domain/config/providers/` and `crates/domain/src/data.rs` share one grammar:
+
+*   `ranges.txt`: `<range> <provider>`, one space apart. `<range>` is IPv4 or IPv6 in network form. `<provider>` is 1 to 32 characters from `a-z`, `0-9` and `-`. Sorted by family, then by address. Built from the files that providers publish: AWS `ip-ranges.json`, Google Cloud `cloud.json`, Cloudflare `ips-v4` and `ips-v6`, Fastly `public-ip-list`, Oracle Cloud `public_ip_ranges.json`, DigitalOcean `geo.csv` and GitHub `meta` (assumption A3: each publishes a machine-readable file that a program can fetch without a key). Azure publishes its ranges behind a download page whose address changes each week, so DA3 decides whether the tool can fetch it and the README says so.
+*   `cname-suffixes.txt`: `<suffix> <provider>`, sorted by suffix, kept by hand. The first list: `github.io`, `azurewebsites.net`, `cloudapp.net`, `cloudapp.azure.com`, `trafficmanager.net`, `blob.core.windows.net`, `azureedge.net`, `cloudfront.net`, `amazonaws.com`, `elasticbeanstalk.com`, `herokuapp.com`, `herokudns.com`, `netlify.app`, `vercel.app`, `pages.dev`, `workers.dev`, `fastly.net`, `akamaiedge.net`, `akamaized.net`, `edgekey.net`, `edgesuite.net`, `myshopify.com`, `wpengine.com`, `squarespace.com`, `ghost.io`, `zendesk.com`, `readthedocs.io`, `gitbook.io`, `firebaseapp.com`, `web.app` and `appspot.com`.
+*   `root-hints.txt`: `<name> <address>`, the root servers' names and their IPv4 and IPv6 addresses from IANA's `named.root`, sorted by name, then by address. It is written by hand in DA1, and from DA3 `seawall-data providers` rewrites it from `named.root`, so one source feeds it after DA3.
+*   `rdap-ipv4.json` and `rdap-ipv6.json`: IANA's RDAP bootstrap files, which name the registry for each address block, as IANA publishes them.
+*   `date`: one line `YYYY-MM-DD`, the day the tool ran.
+
+The tool runs before each release (Q8). The files are built into the gateway, `seawall-lookupd`, the command line and the probe. The gateway refuses an active run with `provider_list_stale`, and the probe refuses a session with the same reason, when `date` is more than 90 days before the current date. `seawall status` warns from day 60 on, with the date on which active runs stop. The list's date goes into each run's `intent` line. A new list reaches the probe only with a new `seawall-probe` binary, so `probe/install.md` says to upgrade the probe with the tool.
+
+**RDAP and reverse names.** For each address that a passive run sees for the first time, `seawall-lookupd` finds the registry in the bootstrap file and fetches `<base>ip/<address>` (row T7), with a 10-second timeout and a 1 MiB limit. It keeps the network's `name` and the first `registrant` entity's name. A failure leaves the owner `null` with `rdap_reason` `timeout`, `http_<status>`, `too_large`, `malformed` or `no_registry`. The gateway also asks for the address's PTR record (row T4) and keeps the first name as `reverse`, or null. RDAP data and reverse names only help the approver decide. They decide nothing in Seawall.
+
+### Runs
+
+A run is a passive run or an active run. The gateway holds at most one run at a time, of either kind, and refuses a second request with `run_in_progress` and a `refusal` line, except the daily chain below. So the probe's limits hold across the timer and the manual commands, and two runs never test the same host at once.
+
+*   A run request is checked, its `intent` line is written and flushed, and the gateway answers with the run id before any query leaves. The run then goes on in the gateway, and the command line waits for its `outcome` line only with `--wait`.
+*   A passive run checks the proof of each of its domains first and drops a domain that is lapsed or not proved, with a `refusal` line.
+*   While the stop state is set, the gateway refuses every run with `stopped`. `seawall stop` during a run ends it: see "Stop" under "Probe protocol (part two)" for an active run and "Passive runs (part one)" for a passive run.
+*   At start, the gateway writes an `outcome` line with state `unknown` for each run `intent` with no outcome. A run changes no target, so an `unknown` run outcome blocks nothing, unlike an `unknown` fix outcome in the first slice.
+
+**The daily chain.** `packaging/seawall-daily.timer` starts `seawall domain daily` once a day (`OnCalendar=*-*-* 01:00:00`, `RandomizedDelaySec=30m`, `Persistent=true`). The operation `domain_daily` starts a passive run of every domain of the scope file. When that run writes its `outcome` with state `completed`, the gateway starts an active run of every domain that has an authorisation and a confirmed host, with its own `intent` line whose `trigger` is `daily`. When another run is in progress at the timer's time, `domain_daily` writes its `intent` line at once with `queued_after` naming that run, answers `queued`, and starts when that run's `outcome` is written. Only the daily chain queues, and at most one. A gateway restart drops a queued chain, and its `intent` line gets `outcome` `unknown` at start, so the loss shows in the record. `seawall domain daily` exits 0 once the gateway accepted or queued the request, so the timer's unit never restarts for a finding.
+
+**Never a silent loss.** A planned check that did not run gets a line or a mark:
+
+*   A host session that the probe refuses gets one `refusal` line, and the gateway writes a `not_checked` line with the probe's reason for each check of that session.
+*   A host with no address to test ("Planning an active run") gets a `not_checked` line with `address_not_current` or `lookup_unavailable` for each planned check.
+*   A refusal of a whole run, or of one domain of it, keeps its single `refusal` line. `seawall status` then marks each pair of that domain `overdue` once its latest line is more than 26 hours old, and shows the time of the last completed run of each kind at its top. The mark is computed from the record and adds no line.
+*   After the last session of an active run, the gateway waits 5 minutes and runs once more each session whose checks ended `not_checked` with `busy` or `check_failed` with `unreachable`, unless the stop state is set. The new lines come later in the record, so `status` shows them.
+
+#### Planning an active run
+
+The gateway plans an active run before its `intent` line, from the record and one lookup of each host. The plan goes into the `intent` line, so the record shows what was asked and why.
+
+1.  **Domains.** Each domain of the request, refused alone with one `refusal` line, in this order: `proof_lapsed`, `not_proved`, `lookup_unavailable`, `no_authorisation`, `authorisation_expired`, `authorisation_scope`, `probe_mismatch` (the domain's section of the allowlist differs), `no_confirmed_host`.
+2.  **Hosts.** Each host of the domain that is confirmed by name, or whose latest `discovery` line lists an address inside a confirmed range, and is not `gone`.
+3.  **Addresses.** The gateway sends one `resolve` request for `A`, `AAAA` and `CNAME` of each host (row T3). The addresses to test are those that resolve now and are confirmed for the host or lie in a confirmed range of the domain. Reserved addresses are dropped, and so are `third_party` addresses without an override. A confirmed address that no longer resolves is `not_current`: it is not tested, and `seawall status` marks the host's pairs with `address_not_current` and asks for a new confirmation. A resolving address that no approver confirmed is `new`: it is not tested, and `status` shows the count of such addresses. When the resolved set differs from the latest `discovery` line, the gateway writes a new `discovery` line with the source `planning`. So approvers widen the set of addresses, and DNS only narrows it. A name that answers with a different subset each time has its other addresses marked `not_current` for that run.
+4.  **Checks.** Each active check file has an `applies` key: `any` (every host), `mx` (hosts that an MX record of the domain names in the latest passive run), `ns` (hosts that an NS record names) or `mta_sts` (the host `mta-sts.<domain>`, when the latest passive run found an `_mta-sts` record). A host proved by file, with no address in a confirmed range, gets only the five checks of step 11 of "Probe protocol (part two)". The `check` line of `mta-sts-policy` has the target `<domain>`, and the other active lines have `<domain>/<host>`.
+5.  **Sessions.** One session for each host and at most 4 of its addresses, in address order. A host with more addresses gets several sessions, each called a part, such as `1/2` and `2/2`. A check of scope `domain` goes only into part 1.
+6.  **Order.** Sessions with the most addresses start first, then by host name. At most `parallel_hosts` (from the probe's `hello`) run at once, and two sessions that share an address never run at once. A session whose address was swept earlier in the run gets that sweep's open ports in its `swept` field, so the address is swept once a run.
+7.  **Wait time.** The gateway computes `wait_seconds` from the bound of "Capacity" plus 60 seconds and returns it with the run id. `--wait` uses it.
+
+The `intent` line holds the plan: for each session the host, the addresses, the checks and the part, and for each host its `not_current` and `new` addresses.
+
+### Passive runs (part one)
+
+A passive run, started by `seawall discover <domain>` or by the daily chain for every domain, runs in the gateway, which sends every query through `seawall-lookupd`. For a DNS-proved domain, its steps are:
+
+1.  **Proof.** The DNS proof check of "Ownership proof".
+2.  **Apex and passive checks.** MX, NS, TXT and CAA at the apex, TXT at `_dmarc`, `_mta-sts` and each DKIM selector (row T3), then the outside checks of scope `domain` with `phase = "passive"`. They come first, so a cut later in the run leaves them whole.
+3.  **Wildcard test.** A, AAAA and CNAME of one random label of 16 hexadecimal digits under the apex. When it resolves, the domain has wildcard DNS: the run records the answer, and a label of step 5 whose answer equals it is not a host. CT names stay hosts.
+4.  **CT search.** A `ct` request (rows T5 and T6): crt.sh (`https://crt.sh/?q=%25.<domain>&output=json`) with a 60-second timeout and a 16 MiB limit, and Cert Spotter (`https://api.certspotter.com/v1/issuances?domain=<domain>&include_subdomains=true&expand=dns_names`), following its `after=<id>` pages, at most 10 pages of 16 MiB each, one at a time (assumption A4: both answer without a key, within these limits). The service keeps the names under the domain, lower-cased, with a leading `*.` removed, and marks a host that a `*.` name covers with `wildcard_certificate`. A failed source gives `state` `failed` with its reason and does not stop the other. A source cut by a limit gives `truncated` with the limit reached: `names` (10,000 names), `pages` or `bytes`.
+5.  **Names.** The apex, each CT name and each label of `checks-library/outside/labels.txt` under the apex: A, AAAA and CNAME, at most 20 queries a second. Seawall tries no other names.
+6.  **Classes, reverse names and RDAP.** Each address gets its class, and each new address a PTR query and an RDAP lookup.
+7.  **Discovery lines.** One `discovery` line for each host that is new, whose addresses, classes or CNAME changed, or that a host of the last run no longer resolves to (`gone: true`). An unchanged host gets no line, so a daily run of a stable domain adds few lines.
+8.  **Host checks.** The outside checks of scope `host` with `phase = "passive"`, `cname-dangling`, on the answers of step 5.
+
+A file-proved domain gets the shorter run of "Passive runs and the proof method".
+
+**Limits.** Each domain has at most 30 minutes. When the time runs out, the names not yet resolved are left out and the domain's entry in the `outcome` line has `truncated` `time`. At 20 queries a second, 2,000 names cost about 6,000 queries, about 5 minutes. The cap of 10,000 names costs about 25 minutes. So 5 domains at the cap take about 2 hours and 5 minutes, and a day's chain that starts between 01:00 and 01:30 reaches its active run before 04:00. DA3 measures a run with a fixture of 10,000 CT names.
+
+**The `outcome` line of a passive run** holds, for each domain, `ct`: each source with `state`, `reason`, `truncated` and the count of names, `wildcard_dns` (null or the answer), `truncated` (null or `time`), and the counts of hosts found, new, changed and gone. `seawall status` shows a failed or truncated source.
+
+**Stop.** `seawall stop` during a passive run: the gateway sends no further request to `seawall-lookupd`, closes the open request connections, which ends their queries, writes `not_checked` with `stopped` for each passive check of the run that has no line, and writes the run's `outcome` `stopped`. The daily chain then starts no active run.
+
+The run sends no packet to any host of the domain except DNS queries to its authoritative servers. A passive run needs a proved domain that is not lapsed. It needs no authorisation, because it reads only public data and standard lookups.
+
+### Outside checks
+
+**Outside check files.** `checks-library/outside/<id>.toml` has these keys, and the loader refuses any other, at any level:
+
+```toml
+id = "dmarc-weak"          # 1 to 64 characters from a-z, 0-9 and "-", starting with a letter or digit. The file is <id>.toml
+phase = "passive"          # passive (lookup service, part one) or active (probe, part two)
+scope = "domain"           # domain: one result for the domain. host: one result per host
+observe = "dmarc_policy"   # an observation of the closed list below
+finding = ["none", "reject_partial", "quarantine_partial"]   # values that count as a finding
+related_inside = ""        # optional: the id of an inside check
+applies = ""               # active files only: any, mx, ns or mta_sts ("Planning an active run")
+ports = []                 # active files only: the ports the check reads, each in ports.toml
+paths = []                 # only for http_path: the paths it requests
+
+[guidance]
+title = "DMARC does not ask receivers to refuse spoofed mail"
+change = "Publish {suggested} at _dmarc.{domain}."
+breaks = "Mail that a service sends for the domain without SPF or DKIM alignment is quarantined or refused."
+verify = "The next daily passive run reads the record again."
+not_checked = ""           # optional: text shown when the check is not_checked, with {reason}
+```
+
+*   `finding` is a non-empty subset of the observation's finding values. The other values give `clean`, apart from the values that the table marks "Not checked".
+*   `related_inside` names an inside check. The loader takes the list of inside ids as a parameter. The gateway, the command line and the probe all take it from `checks::Library::built_in()` of the check-library slice, and the loader refuses an id that is not among them.
+*   An active file needs `applies` and a non-empty `ports`. A passive file has neither. The loader refuses a port that `ports.toml` does not list.
+*   `guidance` texts are 1 to 1000 characters, and `not_checked` 0 to 1000. A placeholder is one of `{domain}`, `{host}`, `{address}`, `{port}`, `{value}`, `{evidence}`, `{suggested}` and `{reason}`. Any other text in braces refuses the file.
+*   A `phase = "passive"` file needs an observation of the passive list, and an active file one of the active list.
+
+**Observations.** The values are the closed list that the code of each observation returns. A value in the "Not checked" column gives `not_checked` with that value as the reason, never `clean`.
+
+| Observation | Phase | Scope | Values | Not checked |
+| --- | --- | --- | --- | --- |
+| `spf_record` | passive | domain | `one`, `missing`, `multiple` | `file_proof_only` |
+| `spf_all` | passive | domain | `fail` (`-all`), `softfail` (`~all`), `neutral` (`?all`), `pass` (`+all` or `all`), `no_all` | `no_spf`, `file_proof_only` |
+| `spf_lookups` | passive | domain | `within_limit`, `over_limit` (more than 10 lookups, RFC 7208), `loop` | `no_spf`, `file_proof_only` |
+| `dmarc_record` | passive | domain | `one`, `missing`, `multiple` | `file_proof_only` |
+| `dmarc_policy` | passive | domain | `reject`, `quarantine`, `none`, `reject_partial`, `quarantine_partial` (`pct` below 100) | `no_dmarc`, `file_proof_only` |
+| `dkim_keys` | passive | domain | `strong`, `weak_rsa` (an RSA key below 2048 bits at a checked selector) | `no_selector`, `file_proof_only` |
+| `mta_sts_record` | passive | domain | `present`, `missing` | `no_mx`, `file_proof_only` |
+| `caa_record` | passive | domain | `present`, `missing` | `file_proof_only` |
+| `spoofing_level` | passive | domain | `low`, `medium`, `high` | `file_proof_only` |
+| `cname_target` | passive | host | `resolves`, `nxdomain` | `no_cname` |
+| `tcp_open` | active | host | `none_open`, `open` (evidence: the open ports) | |
+| `ssh_methods` | active | host | `key_only`, `password` (`password` or `keyboard-interactive` offered) | `no_ssh` |
+| `tls_versions` | active | host | `current_only`, `old_accepted` (SSL 3.0, TLS 1.0 or TLS 1.1) | `no_tls` |
+| `tls_weak_suites` | active | host | `none_weak`, `weak_accepted` (NULL, EXPORT, RC4, 3DES or anonymous suites) | `no_tls` |
+| `tls_certificate` | active | host | `valid`, `expires_soon` (within 14 days), `expired`, `not_yet_valid`, `untrusted`, `name_mismatch` | `no_tls` |
+| `http_headers` | active | host | `all_present`, `missing` (evidence: the missing names) | `no_https` |
+| `http_path` | active | host | `absent`, `exposed` (evidence: the path, the port and the status code) | `no_http` |
+| `starttls` | active | host | `offered_valid`, `not_offered`, `certificate_invalid` | `no_service`, `egress_port_blocked` (port 25 only) |
+| `axfr` | active | host | `refused`, `allowed` | `not_a_server` |
+| `mta_sts_policy` | active | domain | `valid`, `missing`, `invalid` | `no_record` |
+| `nuclei_templates` (DA6) | active | host | `not_matched`, `matched` (evidence: template id, matcher, extracted version) | `nuclei_not_installed` |
+
+**State of a check line.** A line holds one result for each address and port it read. Its state is `finding` when any result is a finding, else `check_failed` when any result failed, else `not_checked` when any result is not checked, else `clean`. So a line is `clean` only when every result is clean. A result that the probe or `seawall-lookupd` did not read, such as a timeout of every DNS server or a connection reset during a handshake, is `check_failed` with a reason of "Reasons".
+
+**Port 25 from the probe.** Many hosting providers block outbound TCP port 25. The probe tests it with the `[[smtp]]` entries of `egress.toml` (row T14) and reports `port25` (`open`, `blocked` or `unknown`) in `hello`. While it is not `open`, every port-25 result of `smtp-starttls` is `not_checked` with `egress_port_blocked`, so the check line is never `clean` for a port the probe cannot reach. The guidance card says that the probe's provider blocks the port and points to the step of `probe/install.md` that asks the provider to lift the block. `seawall probe check` prints the state.
+
+**The spoofing level.** The first rule that matches gives the level, so every combination has one:
+
+1.  `high`: no DMARC record, more than one, or `p=none`.
+2.  `medium`: `p=quarantine`. Or `pct` below 100. Or SPF missing, more than one SPF record, permissive (`pass`, `neutral`, `no_all`), `over_limit` or `loop`. Or a subdomain policy `sp=none`.
+3.  `low`: `p=reject` with `pct` 100, one SPF record ending in `-all` or `~all` within the lookup limit, and no `sp=none`.
+
+`spoofing-risk` summarises the other mail findings. Its guidance card lists the findings of the same run that set the level, and `seawall status` shows it after them as the domain's summary, so one weakness is fixed once.
+
+**The outside checks of this slice.**
+
+| Check id | Phase | Observation | Finding values | Ports | Applies | Related inside check |
+| --- | --- | --- | --- | --- | --- | --- |
+| `spf-missing` | passive | `spf_record` | `missing`, `multiple` | | | |
+| `spf-permissive` | passive | `spf_all` | `pass`, `neutral`, `no_all` | | | |
+| `spf-lookup-limit` | passive | `spf_lookups` | `over_limit`, `loop` | | | |
+| `dmarc-missing` | passive | `dmarc_record` | `missing`, `multiple` | | | |
+| `dmarc-weak` | passive | `dmarc_policy` | `none`, `reject_partial`, `quarantine_partial` | | | |
+| `dkim-weak` | passive | `dkim_keys` | `weak_rsa` | | | |
+| `mta-sts-missing` | passive | `mta_sts_record` | `missing` | | | |
+| `caa-missing` | passive | `caa_record` | `missing` | | | |
+| `spoofing-risk` | passive | `spoofing_level` | `high`, `medium` | | | |
+| `cname-dangling` | passive | `cname_target` | `nxdomain` | | | |
+| `port-exposed` | active | `tcp_open` | `open` | the 35 `finding` ports | `any` | `management-port-public` |
+| `ssh-auth-methods` | active | `ssh_methods` | `password` | 22, 2222 | `any` | `ssh-password-login` |
+| `tls-old-protocol` | active | `tls_versions` | `old_accepted` | 443, 465, 993, 995, 8443 | `any` | |
+| `tls-weak-cipher` | active | `tls_weak_suites` | `weak_accepted` | 443, 465, 993, 995, 8443 | `any` | |
+| `tls-certificate` | active | `tls_certificate` | `expires_soon`, `expired`, `not_yet_valid`, `untrusted`, `name_mismatch` | 443, 465, 993, 995, 8443 | `any` | |
+| `http-security-headers` | active | `http_headers` | `missing` | 443, 8443 | `any` | |
+| `exposed-file` | active | `http_path` | `exposed` | 80, 443, 8080, 8443 | `any` | |
+| `smtp-starttls` | active | `starttls` | `not_offered`, `certificate_invalid` | 25, 587 | `any` | |
+| `mail-access-starttls` | active | `starttls` | `not_offered`, `certificate_invalid` | 110, 143 | `any` | |
+| `dns-zone-transfer` | active | `axfr` | `allowed` | 53 | `ns` | |
+| `mta-sts-policy` | active | `mta_sts_policy` | `missing`, `invalid` | 443 | `mta_sts` | |
+| `admin-panel-exposed` (DA6) | active | `nuclei_templates` | `matched` | 80, 443, 8080, 8443 | `any` | |
+| `default-page` (DA6) | active | `nuclei_templates` | `matched` | 80, 443, 8080, 8443 | `any` | |
+| `known-version` (DA6) | active | `nuclei_templates` | `matched` | 80, 443, 8080, 8443 | `any` | `package-below-fixed` |
+
+The inside ids `management-port-public`, `ssh-password-login` and `package-below-fixed` are those of the first slice, which the check-library slice keeps.
+
+**Port list.** `checks-library/outside/ports.toml` lists every port the probe connects to, each with a service name and a role. Ports with the role `finding` are the ports of `port-exposed`. Each port with the role `observe` is read by at least one other check, as the table above shows, and is never a finding of `port-exposed`. The loader refuses an `observe` port that no check file reads.
+
+*   `finding`, remote access and administration: 21 (FTP), 22 (SSH), 23 (Telnet), 135 (MSRPC), 139 (NetBIOS), 445 (SMB), 2082, 2083, 2086 and 2087 (cPanel and WHM), 2222 (SSH), 3389 (RDP), 5900 (VNC), 5985 and 5986 (WinRM), 8291 (Winbox), 10000 (Webmin).
+*   `finding`, databases and caches: 1433 (SQL Server), 1521 (Oracle), 3306 (MySQL), 5432 (PostgreSQL), 5984 (CouchDB), 6379 (Redis), 9042 (Cassandra), 9200 (Elasticsearch), 11211 (Memcached), 27017 (MongoDB).
+*   `finding`, container and cluster management: 2375 and 2376 (Docker), 5601 (Kibana), 6443 (Kubernetes API), 8500 (Consul), 9090 (Prometheus), 10250 (kubelet), 15672 (RabbitMQ management).
+*   `observe`: 25 (SMTP), 53 (DNS), 80 (HTTP), 110 (POP3), 143 (IMAP), 443 (HTTPS), 465 (SMTPS), 587 (submission), 993 (IMAPS), 995 (POP3S), 8080 (HTTP) and 8443 (HTTPS).
+
+That is 47 ports: 35 `finding` and 12 `observe` (assumption A5: these cover the services that the owner's roadmap names. The list grows through reviewed changes, each of which updates row T15 and "Capacity"). Every open port of role `finding` is a finding unless an approver recorded an exception for that host and port (Q11, "Port exceptions").
+
+**Labels.** `checks-library/outside/labels.txt` holds these 50 labels, one a line: `www`, `mail`, `smtp`, `imap`, `pop`, `webmail`, `mx`, `ns1`, `ns2`, `vpn`, `remote`, `rdp`, `citrix`, `owa`, `exchange`, `autodiscover`, `portal`, `intranet`, `extranet`, `admin`, `login`, `sso`, `auth`, `api`, `app`, `apps`, `dev`, `test`, `staging`, `stage`, `beta`, `demo`, `old`, `new`, `backup`, `git`, `gitlab`, `jenkins`, `ci`, `jira`, `wiki`, `confluence`, `docs`, `files`, `ftp`, `sftp`, `cloud`, `shop`, `blog` and `status`.
+
+**DKIM selectors.** `checks-library/outside/dkim-selectors.txt` holds these 20, one a line: `default`, `selector1`, `selector2`, `google`, `k1`, `k2`, `s1`, `s2`, `dkim`, `mail`, `smtp`, `mx`, `key1`, `key2`, `sig1`, `mandrill`, `mailjet`, `everlytickey1`, `zoho` and `protonmail`. The domain's `dkim_selectors` add to them. A domain with no key at any selector gives `not_checked` with `no_selector`, never `clean`, because Seawall cannot list all selectors.
+
+#### Exposed files
+
+`exposed-file` requests these paths on each of its ports that the sweep found open: HTTP on 80 and 8080, HTTPS on 443 and 8443, with no redirect, and reads at most 4 KiB of each body. A path is `exposed` only when the status is 200 and the body matches the path's rule, so a page that answers 200 for every path is not a finding:
+
+| Path | Rule |
+| --- | --- |
+| `/.git/HEAD` | The body starts with `ref: refs/` or is 40 hexadecimal digits |
+| `/.git/config` | The body has a line `[core]` |
+| `/.env` | The `Content-Type` is not `text/html`, and a line matches `^[A-Z_][A-Z0-9_]*=` |
+| `/.svn/entries` | The first line is a number or starts with `<?xml` |
+| `/.DS_Store` | The body starts with the bytes `00 00 00 01 42 75 64 31` |
+
+The record holds the path, the port, the status code and the rule that matched, never the body.
+
+### Guidance cards and status
+
+`seawall guidance` and `seawall status` read only the record, as in the first slice. What they need from the scope file reaches the record through the gateway: each run's `intent` line holds `scope_domains`, the domains of the scope file at that time, and each outside `check` line holds `scope_target`, the name of the first-slice target whose `host` equals the finding's host name or one of its addresses, or null.
+
+**Guidance card.** `seawall guidance <target> <check>` prints the card of the latest run's lines of that pair: the title, what was observed (the values and evidence of the results, with address and port), the `change`, `breaks` and `verify` texts with their placeholders filled, the `not_checked` text when the state is `not_checked`, and the time of the lines. `{suggested}` is computed for three checks: a DMARC record with `p=quarantine` and the domain's current `rua` for `dmarc-weak` and `dmarc-missing`, and an SPF record that ends in `-all` with the current mechanisms for `spf-permissive`. When the check file has `related_inside`, the card names that inside check. When the line has a `scope_target`, the card names it and the command `seawall check --target <name>`. No plan is created.
+
+**Identity of an outside finding.** The `target` of an outside `check` line is `<domain>` for a check of scope `domain` and `<domain>/<host>` for a check of scope `host`. `seawall status` keeps, for each pair of target and check id, the lines of the latest run that wrote one, and folds them with the rule of "State of a check line": a host tested in several parts, or with gateway-written `not_checked` lines, has one state. A finding closes when a later run's lines of the pair are `clean`.
+
+**Stale and overdue marks.** `seawall status` marks a pair, without a new record line, when:
+
+*   its domain is lapsed (`proof_lapsed`);
+*   its host is gone (`host_gone`);
+*   its host is no longer confirmed (`not_confirmed`, active checks only);
+*   a confirmed address of its host no longer resolves (`address_not_current`, from the latest `intent`);
+*   its domain is not in the latest `scope_domains` (`not_in_scope`);
+*   its latest line is more than 26 hours old while its domain is in scope (`overdue`).
+
+**The top of `seawall status`.** Before the pairs, it prints the time of the last completed passive run and of the last completed active run, the count of `new` addresses that wait for a confirmation, a warning when the provider list is 60 or more days old, an authorisation that expires within 30 days, and, when the probe's installed allowlist differs from the record for any domain, the line `allowlist: out of date since <time>, decisions not installed: <n>`. That line makes `seawall status` exit 1. "The probe (part two)" says how the time and the count are found.
+
+#### Port exceptions
+
+`seawall domain except <domain> <host> <port> --reason <text>`, by an approver, records that a port of role `finding` is meant to be open on that host (Q11). The approver signs the domain's new state with an `except` line ("Signed domain decisions"), and the gateway writes an `approval` line with action `port_exception`. `seawall domain except <domain> <host> <port> --remove` writes one with `"remove":true`. The probe still connects to the port and reports it, and `ssh-auth-methods` still checks an excepted SSH port. `seawall status` shows a `port-exposed` result of an excepted host and port as `excepted`, with the reason and the approver. A `port-exposed` line whose only findings are excepted shows as `clean (excepted)` and counts as clean for the exit code. The guidance card names the exception. An exception holds until an approver removes it, or until the host is `host_gone` or `not_confirmed`. A later confirmation does not bring it back.
+
+### The probe (part two)
+
+**Install.** `probe/install.md` (created in DA4) gives the operator's steps on a Debian 13 or Ubuntu 24.04 machine outside their network. The machine runs nothing else that the operator cares about (assumption A6: a rented virtual machine with 1 vCPU and 1 GiB of memory).
+
+*   A system account `seawall-probe` with home `/var/lib/seawall-probe`, shell `/bin/sh` and no sudo rule. The probe needs no root: it connects with ordinary TCP sockets, not raw packets.
+*   `/var/lib/seawall-probe/.ssh/authorized_keys` with one line: `restrict,command="/usr/local/bin/seawall-probe serve" ssh-ed25519 <key> seawall-probe`, from the tool machine's `/var/lib/seawall/keys/probe.pub`.
+*   `/etc/ssh/sshd_config.d/seawall-probe.conf` with `Match User seawall-probe`, `ClientAliveInterval 5` and `ClientAliveCountMax 2`, so sshd ends a session whose client vanished within 15 seconds (assumption A7: both keywords are allowed in a `Match` block).
+*   `/usr/local/bin/seawall-probe`, root, 0755. It is built on the tool's machine with `cargo build --release --locked -p probe`, copied with `scp`, and its SHA-256 compared with `sha256sum` on both machines. The probe is upgraded with the tool, because the provider list and the check data are built into it.
+*   `/etc/seawall-probe/allowlist.toml`, `/etc/seawall-probe/approvers`, `/etc/seawall-probe/limits.toml` and `/etc/seawall-probe/egress.toml`, root, 0644. `/etc/seawall-probe/` is root, 0755, so the probe account cannot change them.
+*   `/var/lib/seawall-probe/slots/`, `/var/lib/seawall-probe/addresses/`, `/var/lib/seawall-probe/seen/`, `/var/lib/seawall-probe/egress.json` and `/var/lib/seawall-probe/proof.json`, owned by the account: the session slots, the address locks, the highest domain states seen, the last check of the probe's own address and the kept proof results.
+*   A step that checks outbound port 25 with `seawall probe check`, and, when it is `blocked`, asks the hosting provider to lift the block through the provider's own support process. Until it is lifted, `smtp-starttls` gives `egress_port_blocked` for port 25.
+*   From DA6: `/opt/seawall-probe/nuclei` and `/opt/seawall-probe/templates/`, root, read-only for the account, at the versions and SHA-256 values of the template set, and a check that the machine allows unprivileged user namespaces and has `/usr/bin/unshare` (util-linux) and `/usr/sbin/ip` (iproute2).
+
+The provider list, the check files, the port list, the root hints and the nuclei template set are built into `seawall-probe`, so a new list reaches the probe with a new binary. The operator removes the probe with the commands that `seawall uninstall` prints.
+
+**The probe allowlist.** `seawall probe allowlist` prints the file from the record and the SHA-256 of its bytes. The operator reads it, copies it to the probe machine and installs it as root. The gateway and the command line render it with one function, `crates/domain/src/allowlist.rs`, from the latest signed state of each domain in the record, in domain order, so the same decisions always give the same bytes:
+
+```toml
+version = 2
+
+[[domain]]
+name = "example.org"
+key_id = "alice"
+state = '''
+seawall-domain 1
+domain example.org
+seq 7
+prev <64 hex digits>
+action confirm
+approver alice
+signed-at 2027-01-15T10:02:11Z
+probe-host-key SHA256:<43 base64 characters>
+proof dns <64 hex digits> -
+authorisation <64 hex digits> 2027-06-30 PT,DE
+signed-by Jane Doe, CTO of Example Lda
+probe-addresses 203.0.113.5
+not-after 2027-06-30T23:59:59Z
+revoked no
+range 192.0.2.0/28
+confirmed-range 192.0.2.0/28
+host www.example.org 192.0.2.10 2001:db8::10
+override shop.example.org 198.51.100.7 examplecloud ExampleCloud's testing policy allows tests of a customer's own instances
+end
+'''
+signature = '''
+-----BEGIN SSH SIGNATURE-----
+<base64 lines>
+-----END SSH SIGNATURE-----
+'''
+```
+
+`state` and `signature` are TOML literal strings, so the probe reads their bytes without escapes: the state is the string's bytes, which end in the line feed after `end`. `decision.rs` refuses a reason or a signer text that holds three single quotes in a row (`bad_reason`), so a state always fits. The file carries every approver decision that limits the probe, as the domain's latest signed state ("Signed domain decisions"). A domain whose latest state is revoked stays in the file with `revoked yes`, and a domain with no authorisation is left out. The probe uses only what a state that passes every check of step 8 holds. The example uses documentation addresses, which a probe accepts only in a build with `test-ranges`.
+
+**One domain at a time.** A domain's section is the bytes from its `[[domain]]` line up to the next `[[domain]]` line or the end of the file. `hello` reports the SHA-256 of each installed section in `allowlist_domains`, and the gateway computes the same from the record. Only a domain whose section differs is refused, with `probe_mismatch` and the part `allowlist`, and the other domains run. A new host whose addresses all lie in a confirmed range needs no reinstall, because the section lists the range, not the host.
+
+**Reviewing a new file.** Every `hello` that the gateway receives goes into the record, in a `probe_check` line or a run's `intent` line, so the record holds the installed section hashes over time. For each domain whose section differs, `seawall probe allowlist` looks for the latest record state whose rendered section had the installed hash. It prints the approval lines of the domain recorded after that state, each with its approver, `seq` and time, and the entries that the new section adds and removes compared with that state, or `never installed` when no state matches. `seawall status` takes its line `allowlist: out of date since <time>, decisions not installed: <n>` from the same search. `probe/install.md` tells the operator to check each added host, address, range and override against its approver before installing. The probe refuses any state that an enrolled approver did not sign, so this review guards against an approver's mistake and against an older signed state, not against a forged one.
+
+**The limits file.** `/etc/seawall-probe/limits.toml` holds the probe's limits, with every key from DA4. The probe uses these values and the gateway sends none. The probe refuses a file with a missing key or a value outside its bounds, with `limits_invalid`.
+
+| Key | Meaning | Default | Bounds |
+| --- | --- | --- | --- |
+| `connections_per_second` | New TCP connections a second to one address | 5 | 1 to 20 |
+| `open_connections` | Completed TCP connections open to one address at once. Sweep connects that wait for an answer do not count. There are at most `connections_per_second` times `sweep_timeout_seconds` of those, 5 at the defaults | 2 | 1 to 8 |
+| `http_requests_per_second` | HTTP requests a second to one address | 2 | 1 to 10 |
+| `dns_queries_per_second` | DNS queries a second of one session, the proof's included | 10 | 1 to 50 |
+| `sweep_timeout_seconds` | Time for one TCP connect of the sweep | 1 | 1 to 3 |
+| `connect_timeout_seconds` | Time for one TCP connect of the other checks | 3 | 1 to 10 |
+| `io_timeout_seconds` | Time to wait for each read: a TLS handshake message, an HTTP answer's head and each part of its body, a mail server's line, an SSH message and an AXFR message | 5 | 1 to 30 |
+| `address_seconds` | Time for each address of a session. A session of n addresses ends after n times this value | 80 | 30 to 600 |
+| `parallel_hosts` | Sessions at once | 10 | 1 to 20 |
+| `total_per_second` | New TCP connections, DNS queries and HTTP requests a second, all sessions together | 50 | 5 to 200 |
+
+Each operation of a check ends within `connect_timeout_seconds` plus twice `io_timeout_seconds`, 13 seconds at the defaults. The defaults are assumptions (A8) that DA5 measures on the domain range: the measured rates stay within the limits of this table. DA6 adds `nuclei_seconds` ("Nuclei in the probe (part two, DA6)").
+
+**Sessions in parallel.** Each session takes one of `parallel_hosts` slots, a file under `/var/lib/seawall-probe/slots/` that it holds with an exclusive lock (`std::fs::File::try_lock`) until it exits, so the kernel frees the slot of a session that dies. It also locks a file for each of its addresses under `/var/lib/seawall-probe/addresses/`. A request when every slot is taken, or when another session holds one of its addresses, is refused with `busy`. So the limits for an address hold even when a compromised gateway sends two names of one machine at once. Each session gets `total_per_second` divided by `parallel_hosts` as its share of new connections, DNS queries and HTTP requests a second, on top of the limits for each address, so all sessions together stay under the total without talking to each other. With the defaults, the share is 5 a second. The total counts what the probe starts. The packets that the kernel sends for it (handshakes, retransmissions, closes) follow from it, and DA5 measures them on the capture.
+
+**Back-off.** The probe stops testing an address for the rest of the session when it gives 3 connect timeouts in a row after it answered before, or an HTTP 429 or 503. Its remaining results are `check_failed` with `backed_off`, and the next daily run tries again.
+
+#### The probe's own address
+
+The authorisation names the probe's public addresses, and a target's owner sees the probe's traffic come from one of them. So before it tests, the probe finds the address its traffic leaves from, by two independent methods listed in `/etc/seawall-probe/egress.toml` (from `probe/egress.toml`, root, 0644). The same file names the servers of the port-25 test:
+
+```toml
+version = 1
+
+[[dns]]
+operator = "Google"
+server = "216.239.32.10"            # ns1.google.com, asked directly
+name = "o-o.myaddr.l.google.com"
+type = "TXT"
+
+[[dns]]
+operator = "OpenDNS"
+server = "208.67.222.222"           # resolver1.opendns.com
+name = "myip.opendns.com"
+type = "A"
+
+[[https]]
+operator = "Amazon"
+url = "https://checkip.amazonaws.com/"
+
+[[https]]
+operator = "ipify"
+url = "https://api.ipify.org/"
+
+[[smtp]]
+operator = "Google"
+name = "gmail-smtp-in.l.google.com"
+
+[[smtp]]
+operator = "Yahoo"
+name = "mta5.am0.yahoodns.net"
+```
+
+*   A DNS entry is one query of `type` for `name` to the address `server`, whose answer is the address the query came from. An HTTPS entry is one GET of `url`, whose body is that address. The probe resolves the echo's name with its own resolver from the root servers, connects only to the addresses it resolved, validates the certificate against the system's root certificates, follows no redirect and reads at most 256 bytes.
+*   The probe asks the DNS entries in order until one answers, then the HTTPS entries of another operator in order until one answers. The address is known when both answers are the same address. When they differ, or no such pair answers within 10 seconds, it is unknown.
+*   It checks each address family that the session's addresses use, over that family. The shipped file holds IPv4 entries. DA4 adds IPv6 entries after one query to each (assumption A16).
+*   **Port 25.** With each check of its address, the probe connects to port 25 of the `[[smtp]]` entries in order, by the addresses its resolver gives, until one connection completes, and closes it at once with nothing sent. `port25` is `open` when one completes within 10 seconds, `blocked` when every entry times out, and `unknown` otherwise.
+*   The probe keeps the result with its time and the run id in `/var/lib/seawall-probe/egress.json`, under an exclusive lock. It checks again at the start of a session when the run id differs from the kept one, or when the kept result is more than 15 minutes old. So the address is checked before each run, and every 15 minutes during a long run. The `accepted` line of each session carries the kept address and its check time, and the gateway copies them into each `check` line of the session, so a change of address during a run shows in the record.
+*   A session whose address is unknown is refused with `egress_unknown`. A session whose address is not in the domain's `probe_addresses` is refused with `probe_address_mismatch`, naming the found address. Both come before any check traffic and before the probe's proof check.
+
+### Probe protocol (part two)
+
+`seawall-probe serve` reads one JSON request line of at most 64 KiB from standard input and answers with JSON lines on standard output, with the bounded line reader of `crates/domain/src/line.rs`. After the request it keeps reading standard input only to see its end. The gateway opens one SSH session for each request, with the probe's host key pinned as for targets. Unknown keys refuse the request. The request and response types are in `crates/domain/src/protocol.rs`, shared by the gateway and the probe.
+
+**`hello`.** Request `{"op":"hello"}`. One response line, then exit 0:
+
+```json
+{"type":"hello","protocol":1,"data_sha256":"<hex>","allowlist_sha256":"<hex or null>","allowlist_domains":{"example.org":"<hex>"},"allowlist_refused":{},"allowlist_error":null,"limits":{"connections_per_second":5,"open_connections":2,"http_requests_per_second":2,"dns_queries_per_second":10,"sweep_timeout_seconds":1,"connect_timeout_seconds":3,"io_timeout_seconds":5,"address_seconds":80,"parallel_hosts":10,"total_per_second":50},"limits_error":null,"egress":{"address":"<address or null>","checked":"<time or null>"},"egress_error":null,"port25":"open","provider_list_date":"2026-12-18","stopped":false,"test_ranges":false,"nuclei_isolation":null}
+```
+
+*   `protocol` is the probe protocol version, 1 in this slice.
+*   `data_sha256` is the SHA-256 of the data in use: the outside check files, the port list, the labels, the selectors, the provider files, the root hints and, from DA6, `checks-library/nuclei/templates.toml`, in the order of their logical names, each as its logical name, a line feed, its length in bytes, a line feed and its bytes. A logical name is the file's path under `checks-library/`, such as `outside/ports.toml`, `providers/ranges.txt`, `providers/root-hints.txt` and `nuclei/templates.toml`, whatever folder the file was read from. A build with `test-ranges` that runs with `--provider-list` or `--root-hints` hashes the files it read under the same logical names. The gateway computes the same value, and takes the same two arguments in a `test-ranges` build, so in the range both programs hash the same files.
+*   `allowlist_sha256` is the SHA-256 of the installed allowlist's bytes, and `allowlist_domains` the SHA-256 of each domain's section. Both are null, with `allowlist_error`, when the file is missing or invalid. `allowlist_refused` maps each domain whose signed state fails step 8 to its reason.
+*   `limits` are the installed limits, or null with `limits_error`.
+*   `egress` is the last check of the probe's own address, or nulls when none is kept, and `port25` the last port-25 test. `egress_error` says when `egress.toml` is missing or invalid.
+*   `provider_list_date` is the built-in list's `date`.
+*   `stopped` is true while `/etc/seawall-probe/stopped` exists.
+*   `test_ranges` is true in a build with the feature `test-ranges`.
+*   `nuclei_isolation` is described in "Nuclei in the probe (part two, DA6)".
+
+`hello` sends no packet.
+
+**`host`.** Request:
+
+```json
+{"op":"host","run":"<run id>","domain":"example.org","host":"www.example.org","part":"1/1","addresses":["192.0.2.10","2001:db8::10"],"checks":["port-exposed","tls-old-protocol"],"swept":[]}
+```
+
+`swept` lists, for an address that an earlier session of the run swept, `{"address":<address>,"open":[<ports>],"host":<name of that session's host>}`. The probe then skips the sweep of that address and reads only those ports.
+
+The probe checks the request in this order, before it sends any packet, and on the first failure writes one line `{"type":"refused","reason":<reason>,"detail":<text>}` and exits 64:
+
+1.  `bad_request`: not one line of valid JSON, an unknown key, no address or more than 4, a `swept` entry whose address is not in `addresses` or whose port is not in `ports.toml`, or a `part` not of the form `<n>/<m>`.
+2.  `unknown_check`: a check id that is not an active outside check of the built-in data.
+3.  `allowlist_invalid`, `limits_invalid` or `egress_invalid`: the installed file is missing or does not parse. `nuclei_mismatch` (DA6): the request asks for a check of observation `nuclei_templates`, and the nuclei binary or a template file differs from the SHA-256 of the set.
+4.  `stopped`: `/etc/seawall-probe/stopped` exists.
+5.  `busy`: every session slot is taken, or another session holds a lock on one of the addresses.
+6.  `provider_list_stale`: the built-in provider list is more than 90 days old.
+7.  `domain_not_allowed`: the allowlist has no such domain.
+8.  The domain's signed state, in the order of "Signed domain decisions": `approvers_file_invalid`, `allowlist_unsigned`, `allowlist_malformed`, `allowlist_key_unknown`, `allowlist_signature_invalid`, `allowlist_other_probe`, `allowlist_replayed`, `allowlist_expired` or `allowlist_revoked`. Steps 9 to 13 read only that state.
+9.  `host_not_allowed`: the host is not under the domain, or, for a file-proved domain, is not its `file_host`.
+10. `address_reserved`, `address_third_party` or `address_not_allowed`: an address is reserved, is in the provider list without an override for that host and address, or is neither listed for the host nor in a confirmed range of the domain.
+11. `check_not_allowed`: a file-proved host with an address outside a confirmed range asks for a check other than `tls-old-protocol`, `tls-weak-cipher`, `tls-certificate`, `http-security-headers` and `exposed-file`. Those five then read port 443 only.
+12. `egress_unknown` or `probe_address_mismatch`: the check of "The probe's own address", which sends packets only to the services of `egress.toml` (row T14).
+13. `probe_not_proved`: the probe's own proof check, which sends packets only to the DNS servers of row T12 or to the address under test for the proof file (row T13).
+
+When every step passes, the probe writes `{"type":"accepted","limits":{...},"egress":{"address":<address>,"checked":<time>},"port25":<state>}` and runs the checks in the order of the request. When a check ends, it writes one line:
+
+```json
+{"type":"check","check":"tls-old-protocol","state":"finding","reason":null,"results":[{"address":"192.0.2.10","port":443,"value":"old_accepted","state":"finding","reason":null,"evidence":{"accepted":["tls1.0","tls1.2"]}}]}
+```
+
+The state of a check line follows "State of a check line". A line holds at most 256 results, each `evidence` object at most 4 KiB of JSON, and a line at most 64 KiB.
+
+The session ends with `{"type":"end","state":<state>,"reason":<reason or null>}` and an exit code: `done` (exit 0), `stopped` (exit 65, by end of input or the stop file), `time_limit` (exit 66, the session's time ran out: its addresses times `address_seconds`) or `failed` (exit 1, with the reason). After `stopped` or `time_limit`, the checks that did not end get no `check` line from the probe.
+
+**What the gateway accepts.** At most one `check` line for each check of the request, and only for those checks. A check id that the request does not hold, a second line for one check, a line that does not parse against the closed schema, a line longer than 64 KiB, a line after `end`, or a session whose lines pass 64 KiB times the number of checks plus 2 in all, is bad output: the gateway closes the session and writes each check without a line as `check_failed` with `probe_bad_output` and the SHA-256 of the bad line. The run goes on with the next session. So a compromised probe can add at most one line of at most 64 KiB to the record for each planned check.
+
+**What the gateway does with the lines.** The gateway reads each line as it arrives and writes the record line at once:
+
+*   `check`: one `check` record line with action `outside_check`, with the session's `part`, the `egress` of the `accepted` line and the `scope_target` of "Guidance cards and status".
+*   `refused`: one `refusal` record line with the probe's reason, then a `not_checked` line with that reason for each check of the request.
+*   `end` with `time_limit`: each check of the request without a line gets a `check` line `check_failed` with `time_limit`. With `stopped`: `not_checked` with `stopped`. With `failed`: `check_failed` with the probe's reason.
+*   An SSH failure: `check_failed` with `unreachable` or `host_key_mismatch` for each check without a line. After either, the run starts no further session, the sessions not started get `not_checked` with that reason, and the open sessions finish. So a missing probe costs one timeout, and the retry pass of "Runs" tries the sessions once more.
+
+The gateway's SSH client sends a keepalive every 5 seconds and gives up after 3 unanswered, and it closes a session 30 seconds after the session's time limit. So a gateway restart loses at most the line in flight of each open session, and the record shows which checks reported.
+
+#### Stop
+
+Four ways, each working without the others:
+
+1.  `seawall stop` (operator or approver): the gateway sets the stop state, closes every open probe session and starts no further one. Each probe session sees the end of its standard input within a second, closes its sockets, writes `end` with `stopped` if it can and exits. The gateway writes `not_checked` `stopped` for each session's checks without a line and for the sessions not started, and the run's `outcome` `stopped`. `seawall resume` (approver) clears the stop state.
+2.  A gateway that crashes or loses its network path: the TCP connection closes, or sshd's keepalives end the session within 15 seconds, and the probe stops on the end of its input.
+3.  `/etc/seawall-probe/stopped`: a file that a person with root on the probe machine creates, on their own decision or when a target's owner asks through the contact named in the authorisation. A running probe checks for it every second and stops, and while it exists every request is refused.
+4.  The session's time limit: the probe ends a session that runs out of time.
+
+Pass condition for 1, 3 and 4: no TCP SYN, UDP datagram or HTTP request leaves the probe for a target more than 5 seconds after the stop. Packets that end connections already open (FIN, RST) do not count. For 2: the same within 15 seconds. DA5 measures both with the probe's capture.
+
+### Active checks (part two)
+
+Each check connects only to the addresses of the request, after the address check of step 10 of "Probe protocol (part two)". The probe never resolves a target's host name for a check connection: it puts the name in the TLS SNI, the HTTP `Host` header and the SMTP greeting, and connects to the address. The probe's own name lookups are the proof check (row T12) and the echo services of "The probe's own address" (row T14), and none of them chooses a target address. So a DNS change between confirmation and the run cannot send a check connection elsewhere. Row T15 counts this traffic.
+
+Each check reads only the ports of its check file's `ports` key that the sweep found open. Each connect waits at most `connect_timeout_seconds` and each read at most `io_timeout_seconds`.
+
+| Check | What the probe sends |
+| --- | --- |
+| `port-exposed` | The sweep: a TCP connect to each of the 47 ports of `ports.toml` on each address, with `sweep_timeout_seconds`, or the `swept` result of an earlier session. A port is open on a completed handshake. The probe sends nothing after the handshake and closes it. The other checks connect only to the ports open in this sweep |
+| `ssh-auth-methods` | On open ports 22 and 2222 that answer with an SSH banner: a key exchange and one `none` authentication request for the user `seawall-probe`, which returns the methods the server offers. No password and no key is sent |
+| `tls-old-protocol` | On open ports 443, 465, 993, 995 and 8443: one ClientHello for each of SSL 3.0, TLS 1.0 and TLS 1.1, written by the probe's own code, and the ServerHello's version read back. The probe closes the connection after the ServerHello |
+| `tls-weak-cipher` | On the same ports: one ClientHello for each weak group (NULL, EXPORT, RC4, 3DES, anonymous), each offering only that group's suites, at the newest version the server accepted. A ServerHello that picks one of them is a finding |
+| `tls-certificate` | On the same ports: one TLS 1.2 or 1.3 handshake with `rustls` and the system's root certificates, keeping the chain, its dates and the name check |
+| `http-security-headers` | On ports 443 and 8443: one `GET /` with no redirect. The headers `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, and `X-Frame-Options` or a `frame-ancestors` directive in the CSP. The probe reads at most 64 KiB of the body and keeps none of it |
+| `exposed-file` | On ports 80, 443, 8080 and 8443: one `GET` for each path of "Exposed files" |
+| `smtp-starttls` | On ports 25 and 587: `EHLO`, `STARTTLS` when offered, the TLS handshake, and `QUIT`. No `MAIL FROM` and no message. Port 25 only while `port25` is `open` ("Port 25 from the probe") |
+| `mail-access-starttls` | On ports 110 and 143: the greeting, `CAPA` or `CAPABILITY`, `STLS` or `STARTTLS` when offered, the TLS handshake, and `QUIT` or `LOGOUT`. No login |
+| `dns-zone-transfer` | On port 53 of a host that the domain's NS records name: one AXFR request for the domain over TCP. The probe reads at most the first answer message and records only whether the transfer started |
+| `mta-sts-policy` | On port 443 of `mta-sts.<domain>`: one `GET /.well-known/mta-sts.txt`, checked against RFC 8461 |
+
+**Capacity.** Q9 asks for every confirmed host each day, under one hour for 200 hosts in the worst case. "Planning an active run" makes sessions of at most 4 addresses, and a session ends after its addresses times `address_seconds`. Let A be the sum of the addresses of all sessions of a run. With `parallel_hosts` P and the longest session of 4 addresses, the run ends within:
+
+`T <= A * address_seconds / P + 4 * address_seconds`
+
+The design size (assumption A1) is A at most 400, so with the defaults (80 seconds and P of 10) T is at most 3,200 plus 320 seconds, about 59 minutes. The rule that two sessions sharing an address never run at once adds no time within the premise of A1: at most 10 hosts on one address, so the sessions of one address take at most 10 times 320 seconds, which is inside the bound.
+
+An address costs at most 47 sweep connects and 75 later operations (row T15), about 122 new connections. At 5 a second, that is about 25 seconds for an address whose every port answers at once. The rest of `address_seconds` is for slow answers: each operation ends within 13 seconds at the defaults. An address that does not answer at all costs its 47 sweep connects at 5 a second, about 10 seconds, and no further check. When a session runs out of time, its checks without a line get `check_failed` with `time_limit`, so a slow host shows in the status and does not hold the run.
+
+DA5 measures the time of a full run and the traffic on the capture, in packets and bytes a second for the whole probe and for each address, and records both in `docs/domain-answers.md`. When the time for A of 400, scaled from the range, is over one hour, the DA5 task changes the defaults within their bounds before DA5 closes, and records the change. DA6 changes the defaults for nuclei and measures again ("Nuclei in the probe (part two, DA6)").
+
+### Nuclei in the probe (part two, DA6)
+
+After the own-code checks of DA5, DA6 adds nuclei for what own code does not cover: admin login pages, default pages and product versions, from templates that the project keeps. Nuclei 3.11.1 and nuclei-templates v10.5.4 are the newest releases on 2026-12-18, both under the MIT license. Nuclei runs as a separate program on the probe, so Seawall does not link it. `probe/install.md` downloads both from the project's release pages and checks their SHA-256 against the template set, and Seawall's packages do not ship them.
+
+**The template set.** `checks-library/nuclei/templates.toml` pins the nuclei binary's SHA-256 for each architecture, and lists each allowed template with its path, its SHA-256 in the pinned release, its protocol, its number of requests, the outside check it feeds, and the date and reviewer of its review. The rules of the set:
+
+*   A person reads each template before it enters the set, and the set grows release by release through reviewed changes.
+*   No template with the tags `intrusive`, `dos`, `fuzz`, `bruteforce` or `default-login`, and no template that sends an exploit payload. A template that sends a flaw-trigger request, as most templates tagged `cve` do, enters only after a separate review of that template, recorded in the set with its reason (Q5). A CVE template whose requests only read a version needs only the normal review.
+*   No template of the protocols `code`, `headless`, `javascript`, `file` or `workflow`, none that needs an interactsh callback, and none with more than 5 requests (assumption A15: enough for detection templates).
+*   Only protocols that the isolation method in use has passed the capture test for. With method B, that is `http` only.
+*   Each template feeds exactly one outside check: `admin-panel-exposed`, `default-page` or `known-version` (observation `nuclei_templates`, values `not_matched` and `matched`). So every nuclei result has a check file. The evidence holds the template id, the matcher name and any extracted version, at most 4 KiB, never a response body.
+
+**The set's format.** `templates.toml` has these keys, and the loader in `crates/checks/src/nuclei.rs` refuses any other:
+
+```toml
+version = 1
+nuclei = "3.11.1"                  # the pinned nuclei release
+templates = "v10.5.4"              # the pinned nuclei-templates release
+
+[binary]
+x86_64 = "<64 hex digits>"         # SHA-256 of the release's linux_amd64 binary
+aarch64 = "<64 hex digits>"        # SHA-256 of the release's linux_arm64 binary
+
+[[template]]
+path = "http/exposed-panels/example-login.yaml"   # path inside the templates release
+sha256 = "<64 hex digits>"         # empty until seawall-data nuclei-templates fills it
+protocol = "http"                  # the template's protocol, as the reviewer read it
+requests = 1                       # the number of requests, 1 to 5
+tags = ["panel", "login"]          # the template's tags, as the reviewer read them
+check = "admin-panel-exposed"      # admin-panel-exposed, default-page or known-version
+reviewed = "2027-01-15"            # the review date, YYYY-MM-DD
+reviewer = "<name>"                # the person who read it
+flaw_trigger_review = ""           # empty, or the reason of the separate review (Q5)
+```
+
+`seawall-data nuclei-templates <release folder> [--set <file>]` (`crates/data-tool`, default set `checks-library/nuclei/templates.toml`) reads the unpacked templates release. For each entry with an empty `sha256` it writes the file's SHA-256. For each other entry it checks the SHA-256. It writes the set back sorted by `path` and exits 0. It refuses, with exit 1, the line `seawall-data: <reason>: <path>` and no write, an entry whose file is missing (`missing`), whose SHA-256 differs (`sha256_changed`), or whose file holds `interactsh` (`interactsh`). It parses no YAML: the reviewer records the protocol, the requests and the tags, and the test below checks them. `crates/checks/tests/nuclei_templates.rs` checks the rules above against the committed set (excluded tags and protocols, at most 5 requests, a known `check`, `flaw_trigger_review` set for every template tagged `cve` that is not version-only), so CI needs no template download.
+
+**Holding nuclei to the session's addresses.** Nuclei resolves names and opens connections itself. The probe holds it to the session's confirmed addresses with three parts of its own code:
+
+*   **A proxy.** A SOCKS5 proxy in the probe, on a Unix socket under `/var/lib/seawall-probe/run/`. It checks each connection's address with the policy of step 10 of "Probe protocol (part two)", applies the limits file, and refuses anything else. A refused connection goes into the check's evidence.
+*   **A resolver.** A DNS server in the probe, on a second Unix socket, that answers the session's host name with the session's addresses and every other name with NXDOMAIN. So a template that follows a name or a redirect elsewhere gets no address, and the proxy refuses an address it learns another way.
+*   **Isolation, method A: a network namespace.** The probe runs `/usr/bin/unshare --user --map-root-user --net -- /usr/local/bin/seawall-probe nuclei-jail <session directory>`, which needs no privilege where unprivileged user namespaces are allowed (assumption A13: Debian 13 allows them by default, and Ubuntu 24.04 limits them through AppArmor). Inside the new namespace, `nuclei-jail` brings up the loopback interface with `/usr/sbin/ip link set lo up`, listens on 127.0.0.1 for SOCKS5 and DNS, passes each connection to the Unix sockets outside (a Unix socket in the file system is reachable from any network namespace), and then starts nuclei with the proxy and the resolver on 127.0.0.1. A connection that goes around the proxy fails in the kernel, because the namespace has no other interface. Seawall's code has no `unsafe` block for this, because the two system programs make the namespace.
+*   **Isolation, method B: the fallback.** Where user namespaces are not allowed, the probe runs nuclei with a TCP listener of the same proxy and resolver on 127.0.0.1 and no namespace, and runs only the templates of protocols that the capture test proved go through the proxy, `http` only at first. The capture test runs again in each release for the pinned nuclei version.
+
+`hello` reports `nuclei_isolation`: `"namespace"` (method A works), `"proxy"` (method B), or `null` when nuclei is not installed. The run's `intent` line holds it. The probe runs nuclei with a fixed argument list: the template paths of the set, JSON-lines output, no update check, no interactsh, no configuration file, the proxy, the resolver, a 10-second timeout, no retries, and request and concurrency options from the limits file (assumption A14: nuclei 3.11.1 has an option for each, checked against its help in DA6). The probe checks the SHA-256 of the binary and of each template file at step 3 of "Probe protocol (part two)", and refuses with `nuclei_mismatch` on a difference. A stop, the end of input or the session's time limit kills nuclei's process group.
+
+**Time.** DA6 adds the key `nuclei_seconds` to `limits.toml` (default 40, bounds 10 to 300): the time for nuclei on each address of a session, added to `address_seconds`. With nuclei, the bound of "Capacity" uses `address_seconds` plus `nuclei_seconds`. To keep A of 400 under one hour, DA6 raises the defaults of `parallel_hosts` to 16 and of `total_per_second` to 80, so each session's share stays 5 a second: 400 times 120 seconds divided by 16, plus 4 times 120 seconds, is 3,480 seconds, 58 minutes. DA6 measures the run on the range, and the DA6 task records the defaults it keeps in `docs/domain-answers.md`.
+
+### Coverage outside DA1 to DA5, and where it lands
+
+| Coverage | Why it is not in DA1 to DA5 | Where it lands |
+| --- | --- | --- |
+| Admin panels, default pages, product versions | Order of delivery: own code first | DA6 |
+| Templates that send a flaw-trigger request | Safety (Q5) | A separate review of each template, then a reviewed addition to the DA6 set in a later release |
+| Exploit payloads, logins with guessed credentials | Safety | Not planned |
+| Takeover of a CNAME whose provider still answers | The request goes to the provider's address, which is `third_party` | DA6 templates tagged `takeover`, only for a host with an override. `cname-dangling` covers the `nxdomain` case from DA3 |
+| Ports beyond the 47 of `ports.toml` | Order of delivery | Reviewed additions to `ports.toml` after DA5, and nuclei's network templates in a later DA6 set once method A covers them |
+| HTTP requests in part one (proof file, MTA-STS policy) | The rule of part one: only DNS to the operator's hosts | DA4 (file proof) and DA5 (`mta-sts-policy`) |
+| Certificate expiry | CT shows certificates that are no longer served | DA5, `tls-certificate`, on the served certificate |
+| Wildcard certificates | Not a weakness by itself | The `discovery` line's `wildcard_certificate` field (DA3), shown by `domain hosts` |
+| Draft check files from results that no check covers | The DA6 set maps every template, so no such result exists | The models slice, which drafts check files for review |
+| A probe on the tool's machine, a scan of public JavaScript for keys | Owner (Q2, Q7) | "Future Improvements" |
+| DNS fix cards | Order of delivery | A later slice, "Future Improvements" |
+| UDP scans, whole-range scans | Safety and the traffic limits of "Outbound traffic" | Not planned |
+
+### Gateway operations
+
+Messages follow the first slice: one JSON object per line, refusals checked first in its order (`line_too_long`, `no_role`, `malformed_request`, `unknown_operation`, `not_allowed`, `not_available`), every request writes at least one record line, and every response after a written line carries `fingerprint`. A refused request gets `{"ok":false,"error":<reason>,"detail":<text or null>,"fingerprint":<fp>}` and one `refusal` line. Each operation adds the reasons below, checked in the order given. "Reasons" says what each reason means.
+
+| Operation | Request | Response when accepted | Refusals, in order | Role | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| `domain_add` | `domain`, `proof` (`"dns"`, or `"file"` from DA4), `host` (file only) | `domain`, `label` or `url`, `value` | `scope_file_invalid`, `not_in_scope`, `domain_exists` (the response still carries the existing `value`), `host_not_under_domain` | Operator | DA2 |
+| `domain_prove` | `domain` | `domain`, `state`, `lapsed`, `servers` (each `name`, `address`, `answer`: `token`, `other`, `none` or `no_answer`), or for a file `url`, `status`, `answer` | `scope_file_invalid`, `not_in_scope`, `no_token`, `lookup_unavailable` | Operator | DA2 |
+| `domain_authorise` | `domain`, `document_sha256`, `signed_by`, `expires`, `countries`, `probe_addresses` (1 or 2 addresses, at most one of each family, or null) | `domain`, `expires` | `scope_file_invalid`, `not_in_scope`, `not_proved`, `bad_terms` | Approver | DA2 |
+| `domain_revoke` | `domain` | `domain` | `not_in_scope`, `no_authorisation` | Approver | DA2 |
+| `domain_draft` | `action` and the request fields of that action | `state` (the new state), `latest` (the latest signed state with its `key_id` and `signature`, or null) | the refusals of the action | Approver | DA2 |
+| `domain_sign` | `domain` | `domain`, `seq` | `not_in_scope`, `no_authorisation` | Approver | DA2 |
+| `discover` | `domain` | `run` | `stopped`, `run_in_progress`, `scope_file_invalid`, `not_in_scope`, `no_token`, `lookup_unavailable`, `proof_lapsed` | Operator | DA3 |
+| `domain_daily` | none | `run`, `queued` (true when it waits for a run in progress) | `stopped`, `chain_queued` (a daily chain already waits), `scope_file_invalid`, `no_domain`, `lookup_unavailable` | Operator | DA2 (proof), DA3 (passive run), DA5 (active run) |
+| `domain_confirm` | `domain` and `hosts` (1 to 64 names), or `domain` and `range` | `confirmed` (host and addresses), `needs_override` (third-party addresses left out) | `not_in_scope`, `unknown_host`, `host_gone`, `not_declared`, `no_address` | Approver | DA4 |
+| `domain_unconfirm` | `domain` and `hosts`, or `domain` and `range` | `unconfirmed` | `not_in_scope`, `not_confirmed` | Approver | DA4 |
+| `domain_override` | `domain`, `host`, `address`, `reason` (20 to 1000 characters) | `host`, `address`, `provider` | `not_in_scope`, `unknown_host`, `not_third_party`, `address_reserved`, `bad_reason` | Approver | DA4 |
+| `domain_except` | `domain`, `host`, `port`, and `reason` (20 to 1000 characters) or `remove: true` | `host`, `port`, `removed` | `not_in_scope`, `unknown_host`, `not_finding_port`, `bad_reason`, `no_exception` (remove only) | Approver | DA5 |
+| `probe_check` | none | `state`, `part` (on a mismatch: `protocol`, `data` or `allowlist`, with the domains whose section differs), the `hello` fields | `scope_file_invalid`, `no_probe`, `probe_key_invalid` | Operator | DA4 |
+| `assess` | `domain`, or none for every domain | `run`, `sessions`, `wait_seconds` | `stopped`, `run_in_progress`, `scope_file_invalid`, `not_in_scope`, `no_probe`, `probe_key_invalid`, `host_key_mismatch`, `provider_list_stale`, then for each domain the refusals of step 1 of "Planning an active run" | Operator | DA5 |
+| `finding_retest` | `target`, `check` | `run` | `unknown_check`, then the refusals of `discover` for a passive check and of `assess` for an active one | Operator | DA3 (passive), DA5 (active) |
+| `stop` | as in the first slice | as in the first slice | as in the first slice | Operator or approver | DA5 (probe sessions) |
+| `resume` | as in the first slice | as in the first slice | as in the first slice | Approver | DA5 (probe sessions) |
+
+Each approver operation that records a decision (`domain_authorise`, `domain_revoke`, `domain_sign`, `domain_confirm`, `domain_unconfirm`, `domain_override` and `domain_except`) also takes `state`, `key_id` and `signature`, and after its own refusals checks `signature_missing`, `state_changed`, `key_unknown`, `key_not_yours`, `key_revoked` and `signature_invalid`, in that order ("Signed domain decisions"). `domain_draft` writes only a `refusal` line when refused, and otherwise an `intent` line with action `domain_draft`, the action and the new state's SHA-256, so every request writes a line as in the first slice. `domain_add` writes a `proof` line with no state and the token. `domain_confirm`, `domain_unconfirm`, `domain_override` and `domain_except` write one `approval` line each. `probe_check` writes a `check` line with action `probe_check`, or a `refusal` with `probe_mismatch`, `probe_key_invalid` or `host_key_mismatch`. For a run, the response comes after the `intent` line, and the run's results follow in the record. With `assess` for every domain, the refusals of step 1 of "Planning an active run" apply to each domain alone: a refused domain gets its `refusal` line and the others run. `finding_retest` runs one check on one target: the passive check of its domain, or one session per address group of its host.
+
+An operator can start a run because the run stays inside what an approver authorised and confirmed, and the probe allowlist holds the probe to it. This matches `check` in the first slice.
+
+### Reasons
+
+Every reason that this slice writes, in one list. A reason appears in a `refusal` line, as the `reason` of a `check` line or result, or as a mark that `seawall status` computes. A planned check that did not run always gets one of them.
+
+| Reason | Written as | Meaning |
+| --- | --- | --- |
+| `run_in_progress`, `chain_queued`, `stopped` | refusal, `not_checked` | Another run holds the gateway, a daily chain already waits, or the stop state is set |
+| `scope_file_invalid`, `not_in_scope`, `no_domain` | refusal, mark (`not_in_scope`) | The scope file does not parse, does not hold the domain, or holds no domain |
+| `no_token`, `not_proved`, `proof_lapsed` | refusal, mark (`proof_lapsed`) | No proof token, the latest proof check failed, or the domain is lapsed |
+| `lookup_unavailable`, `lookup_bad_output` | refusal, `check_failed` | `seawall-lookupd` does not answer on its socket within 90 seconds, or its response fails the gateway's second parse |
+| `no_authorisation`, `authorisation_expired`, `authorisation_scope`, `bad_terms` | refusal | No valid authorisation, or the authorised ranges or probe addresses no longer match, or the terms are out of bounds |
+| `no_confirmed_host`, `unknown_host`, `host_gone`, `not_declared`, `no_address`, `not_confirmed` | refusal, mark (`host_gone`, `not_confirmed`) | The host or range is not in the record, no longer resolves, or is not confirmed |
+| `address_not_current` | `not_checked`, mark | A confirmed address no longer resolves for its host ("Planning an active run") |
+| `overdue` | mark | The pair's latest line is more than 26 hours old |
+| `file_proof_only` | `not_checked` | A domain-scope check of a domain proved by file |
+| `provider_list_stale` | refusal, `not_checked` | The built-in provider list is more than 90 days old |
+| `no_probe`, `probe_key_invalid`, `host_key_mismatch`, `probe_mismatch` | refusal, `check_failed` | No `[probe]` table, the probe key file is missing or invalid, the probe's host key differs, or the probe's protocol, data or the domain's allowlist section differs |
+| `unreachable` | `check_failed` | The SSH connection to the probe failed |
+| `bad_request`, `unknown_check`, `allowlist_invalid`, `limits_invalid`, `egress_invalid`, `nuclei_mismatch`, `busy`, `domain_not_allowed`, `host_not_allowed`, `address_reserved`, `address_third_party`, `address_not_allowed`, `check_not_allowed`, `egress_unknown`, `probe_address_mismatch`, `probe_not_proved` | probe refusal, then `not_checked` for the session's checks | The probe's steps of "Probe protocol (part two)" |
+| `time_limit`, `backed_off`, `probe_bad_output` | `check_failed` | The session's time ran out, the target pushed back, or the probe's output broke the protocol |
+| `timeout`, `refused`, `reset`, `protocol_error`, `servfail`, `no_answer` | `check_failed` result | A connection or query that did not give an answer |
+| `source_unavailable`, `http_<status>`, `too_large`, `malformed`, `no_registry` | CT source state, `rdap_reason` | A CT source or an RDAP server that did not give a usable answer |
+| `no_spf`, `no_dmarc`, `no_selector`, `no_mx`, `no_cname`, `no_ssh`, `no_tls`, `no_https`, `no_http`, `no_service`, `not_a_server`, `no_record`, `nuclei_not_installed` | `not_checked` result | The service or record that the check reads is not there ("Observations") |
+| `egress_port_blocked` | `not_checked` result | The probe's provider blocks outbound port 25 |
+| `excepted` | status of a result | An approver recorded the port as meant to be open |
+| `domain_exists`, `host_not_under_domain`, `not_third_party`, `bad_reason`, `not_finding_port`, `no_exception` | refusal | A request whose values do not fit the record |
+| `signature_missing`, `state_changed`, `key_unknown`, `key_not_yours`, `key_revoked`, `signature_invalid` | refusal | An approval without a valid signature over the state that the gateway renders ("Signed domain decisions") |
+| `state_unverified` | command line error | The latest signed state that the gateway returned fails the command line's own check, so it signs nothing |
+| `approvers_file_invalid`, `allowlist_unsigned`, `allowlist_malformed`, `allowlist_key_unknown`, `allowlist_signature_invalid`, `allowlist_other_probe`, `allowlist_replayed`, `allowlist_expired`, `allowlist_revoked` | probe refusal, then `not_checked` for the session's checks, and `allowlist_refused` in `hello` | Step 8 of "Probe protocol (part two)" |
+
+### Record
+
+**Version 3.** Record format versions come in build order: the check-library slice writes `v` 2, this slice writes `v` 3, and the models slice `v` 4. The check-library slice (its milestone CL1) brings the rule that this slice relies on: the `evidence` crate's `Event` carries the `v` of each line, `verify_chain` and `read_chain` accept every version from 1 up to `VERSION`, and they check each line's kind and states against the lists of that line's version. This slice sets `VERSION` to 3 and adds the kinds and states of the table below to the lists of version 3. Every line that a gateway of this slice writes has `v` 3, also for the earlier kinds. Lines with `v` 1 and 2 stay as they are, and a record holds all three in one chain. `scripts/verify_chain.py` gets the same rule and stays an independent verifier. An older verifier refuses a `v` 3 line, which is the intended signal to upgrade it. "Dependencies on earlier slices" lists this as an entry condition of DA1.
+
+**New kinds and states.**
+
+| Kind | Written when | States |
+| --- | --- | --- |
+| `proof` | A token was made, or a proof check ran | `proved`, `not_proved`, or none for the line that makes the token |
+| `discovery` | A passive run or the planning of an active run found, changed or lost a host | none |
+| `outcome` | As before, and after a run | adds `completed` and `stopped` for a run. A run also uses `unknown` and `failed` |
+
+The `check` states (`finding`, `clean`, `check_failed`, `not_checked`) and the kinds `approval`, `intent` and `refusal` are those of the earlier slices, with the new actions below.
+
+**Fields of the new lines.** Every line has component `gateway`. `corr` is the run id for the lines of a run, and null otherwise. Each JSON object below is the whole value of its field.
+
+| Kind and action | `target` | `inputs` | `outputs` |
+| --- | --- | --- | --- |
+| `proof`, `domain_add` | `<domain>` | `{"method":"dns"}` or `{"method":"file","host":<name>}` | `{"token":<hex>,"label":<name>,"value":<text>}`, or for a file `{"token":<hex>,"url":<url>}` |
+| `proof`, `domain_prove`, `daily` or `before_run` | `<domain>` | `{"method":"dns"}` or `{"method":"file","host":<name>}` | `{"servers":[{"name","address","answer"}],"lapsed":<bool>}`, or for a file `{"url","status","answer","lapsed"}` |
+| `approval`, `authorise` | `<domain>` | `{"document_sha256","signed_by","expires","countries","probe_addresses"}` | `{"ranges":[...],"approver":<user>}` |
+| `approval`, `revoke` or `sign` | `<domain>` | `{}` | `{"approver":<user>}` |
+| `approval`, `confirm` or `unconfirm` | `<domain>` | `{"hosts":[...]}` or `{"range":<range>}` | `{"confirmed":[{"host","addresses"}],"needs_override":[...],"approver":<user>}` |
+| `approval`, `override` | `<domain>/<host>` | `{"address","reason"}` | `{"provider":<name>,"approver":<user>}` |
+| `approval`, `port_exception` | `<domain>/<host>` | `{"port","reason"}` or `{"port","remove":true}` | `{"approver":<user>}` |
+| `intent`, `run` | `<domain>`, or null for every domain | `{"phase":"passive" or "active","trigger":"manual", "daily" or "retest","queued_after":<run id or null>,"domains":[...],"scope_domains":[...],"provider_list_date","data_sha256","allowlist_sha256":<hex or null>,"hello":<the hello fields or null>,"nuclei_isolation":<value or null>}` | `{"sessions":[{"domain","host","part","addresses","checks"}],"hosts":[{"host","not_current":[...],"new":[...]}],"wait_seconds":<n>}`, empty lists for a passive run |
+| `discovery`, `discover` or `planning` | `<domain>/<host>` | `{}` | `{"names":[...],"cname":<name or null>,"addresses":[{"address","class","provider","rdap_owner","rdap_reason","reverse"}],"sources":[...],"wildcard_certificate":<bool>,"new":<bool>,"gone":<bool>}`. `sources` holds `crt.sh`, `certspotter`, `dns`, `label` and `planning` |
+| `check`, `outside_check` | `<domain>` or `<domain>/<host>` | `{}` | `{"check","phase","observe","part","scope_target","egress":{"address","checked"},"reason","results":[{"address","port","value","state","reason","evidence"}]}`, plus `"bad_line_sha256"` after `probe_bad_output`. `part` and `egress` are null for a passive check |
+| `check`, `probe_check` | `probe` | `{}` | the `hello` fields |
+| `outcome`, `run` | as the intent | `{}` | `{"sessions":<n>,"sessions_done":<n>,"reason":<reason or null>,"domains":[...]}`. For a passive run, `domains` holds the fields of "Passive runs (part one)" |
+| `refusal` | as the request | the request's fields | `{"reason":<reason>,"detail":<text or null>}` |
+
+Every `approval` line of this slice adds to its `outputs`: `seq`, `state_sha256`, `state` (the signed bytes), `key_id`, `key_fingerprint` and `signature` (the armored `SSHSIG`). The `intent` line with action `domain_draft` has `inputs` `{"action"}` and `outputs` `{"state_sha256","seq"}`.
+
+**Outcome of a run.** `completed` when every session or domain of the run was tried, whatever the check states. `stopped` after `seawall stop`. `unknown` for a run that a gateway restart interrupted, or a daily chain that was queued at the restart, written at start. `failed` when the record write failed, with no further query.
+
+The full list goes into [docs/evidence-schema.md](../evidence-schema.md): the format rule of version 3 in DA1, and each new line in the milestone that first writes it (DA2 to DA6).
+
+**Secrets.** The record holds no key material, as before. Probe evidence is cut to 4 KiB a result. An exposed-file result records the path, the port, the status and the matched rule, never the body. The proof token is public by design.
+
+### Threat model
+
+The first slice's table holds. This slice adds these rows:
+
+| If this is compromised | The attacker can | The attacker cannot |
+| --- | --- | --- |
+| The gateway service (adds) | Start passive runs, and active runs within the installed allowlist, at any time, at the probe's limits. Write false proof, discovery and check lines. Withhold a finding, an approval or a newer allowlist. Offer the operator an allowlist with an older signed state of a domain, which a probe that never saw the newer state accepts | Widen the allowlist: every domain section is a state signed by an approver's key, which the gateway does not hold, and the probe verifies it against its own root-owned approvers file. Record an unsigned or altered approval, or reuse an old signature for a new state. Make the probe test an address that a valid signed state does not confirm, a reserved address, a third-party address without a signed override, a domain whose signed authorisation has expired or was revoked, a domain whose DNS or proof file lacks the token, or another port or check of a file-proved host. Bring back a state older than one the probe has seen. Raise the probe's limits. Change the installed allowlist or the probe's approvers file: that takes root on the probe machine |
+| An approver's key with its passphrase (adds) | Sign any domain state, as that approver: confirm any host of a domain in scope, which the gateway then records and the operator installs | Sign for another approver, or act on a probe whose approvers file does not enroll the key. Hide the signature: each approval line names the key |
+| The probe key | The same as the gateway, toward the probe | The same |
+| The probe machine | Send any traffic from that machine. Return false results to the gateway, at most one line of 64 KiB for each planned check | Reach the tool's machine, because the gateway connects out. Run code on the tool's machine through the probe's output, if the gateway's parser holds |
+| Nuclei or a template on the probe | Send what a reviewed template sends, to the session's confirmed addresses, through the proxy | Reach another address: the proxy refuses it, the resolver does not give it, and with method A the namespace has no other interface. Run a template that is not in the set or whose SHA-256 differs |
+| A DNS, CT or RDAP server, or the path to it | Hide hosts or add names. Forge a proof answer, since DNSSEC is not validated. Send large or malformed answers to `seawall-lookupd` | Get a host tested without an approver's confirmation and the operator's reinstall of the allowlist. Reach the gateway through a parser flaw: the parsers run in `seawall-lookupd`, and the gateway parses its results again. Exceed the limits of "The lookup service", each answer parsed against a closed schema |
+| `seawall-lookupd` | Return false DNS, CT, RDAP and proof results to the gateway, as an attacker on the path can. Send queries and HTTPS requests to public addresses | Read a key or the record, write a record line, or reach the probe. Reach a host on the tool's own networks, because the reserved blocks are denied by the unit's `IPAddressDeny=` and by the address policy in its code. Make the probe test a host that no approver confirmed, because the probe checks the proof itself |
+| An address echo service of `egress.toml` | Make the probe refuse every session, by answering with another address | Make the probe test from an address that the authorisation does not name, unless a DNS service and an HTTPS service of two operators give the same false answer |
+
+The probe machine is the part on the internet that parses responses from target hosts. That is why it holds no key to the tool's machine, no record and nothing else. The allowlist is the only input that can widen what it tests. Only root on the probe machine can change it, and only an approver's key can make a section that the probe accepts.
+
+### Legal limits
+
+This section is not legal advice. A lawyer reviews it, with `docs/authorisation.md`, as part of the pass condition of DA5 (Q3). A later change to this section or to the template goes to the lawyer again before the milestone that makes it closes.
+
+*   Testing a computer system without its owner's permission is a crime in many countries. Examples: the Computer Fraud and Abuse Act in the United States, the Computer Misuse Act 1990 in the United Kingdom, and the national laws that implement EU Directive 2013/40/EU, such as Lei n.º 109/2009 (Lei do Cibercrime) in Portugal (assumption A10: these names are from the author's knowledge).
+*   Control of a domain's DNS does not make the operator the owner of the systems the names point to. A CDN, a SaaS platform or a shared host belongs to its provider, and its customer agreement says what testing it allows. That is why third-party addresses are not tested without an override.
+*   The probe sends traffic from the country where it runs to the countries where the targets are. Both can apply. The authorisation names the countries (Q4) and the probe's public addresses, and the probe refuses to test from any other address ("The probe's own address").
+*   The person who signs the authorisation needs authority over the systems, not only over the domain. Seawall records who signed. It cannot check it.
+*   Part two sends the traffic of rows T15 and T16 of "Outbound traffic" to each confirmed address: one TCP connect to each of 47 ports, then at most 75 further operations on the ports that answered (TLS handshakes that offer old versions and weak suites, an SSH request for the offered login methods, mail sessions up to STARTTLS, an AXFR request, a few HTTP GETs) and, from DA6, the requests of the reviewed nuclei templates, at the rates of the limits file. It sends no login attempt, no password and no exploit payload. That limits what a mistake can cause. It does not make an unauthorised test legal.
+
+### Seam for the attack-sandbox slice
+
+This slice leaves these points for the attack-sandbox slice and designs nothing behind them:
+
+*   The phase of a run is a closed list, `passive` and `active`. The later slice adds `agent`.
+*   The authorisation has no class list in this slice: it allows the active checks. An `agent` run will need a new kind of authorisation, so an existing one does not cover agents.
+*   Proof, confirmation, the probe allowlist, the limits, the stop switch and the record apply to every phase. An agent runner will be one more program that the gateway reaches over SSH with a pinned host key, one session per host.
+
+The later slice will add a per-run approval for `agent` runs and decide where the sandbox runs. The roadmap says it runs on a second machine before any live-target attack.
+
+### Test range for this slice
+
+The domain range is a set of containers on one internal container network. It runs in the `integration` workflow on the GitHub-hosted runner `ubuntu-26.04`, and on a developer machine with Docker. It needs no hardware virtualisation (assumption A11: the runner image ships Docker and Compose v2, checked in DA1).
+
+**Network.** One dual-stack network, `domain-range`, with the IPv4 subnet 10.89.0.0/24 and the IPv6 subnet 2001:db8:89::/64, both accepted by a `test-ranges` build ("Scope file"). Each container has a fixed address of each family, set in `range/domain/compose.yaml`. The range has no route out of the runner.
+
+| Container | Role | From |
+| --- | --- | --- |
+| `builder` | Build stage only: compiles the workspace with `cargo build --release --locked --features test-ranges` in the Rust image of `rust-toolchain.toml`'s version. The other images copy its binaries | DA1 |
+| `root` | NSD serving a root zone `.` that delegates the six test zones and the reverse zones of the range's two subnets | DA1 |
+| `root-probe` | The probe's root, a copy of `root` that a test can point at `ns-view` | DA4 |
+| `ns-a`, `ns-b` | NSD, the two authoritative servers of the test zones and of the reverse zones | DA1 |
+| `ns-view` | NSD with `range.test` without the token, for the `probe_not_proved` case | DA4 |
+| `stub-ct` | `seawall-stub-ct` (`crates/range-stubs`): crt.sh on port 8441, Cert Spotter on 8442 and RDAP on 8443, over HTTPS with the range CA. Each answers from its fixture under `range/domain/fixtures/`, and a switch file for each (`/run/stub/<service>.mode`, from the run folder's `run/switch/`: `ok`, `fail`, `slow`, `huge`, `paged`) changes its answer | DA1 |
+| `tool` | The gateway, `seawall-lookupd` and the command line from `builder`, the gateway and the lookup service each under its own user, started by `range/domain/tool-start.sh` with the range's configuration files | DA1 |
+| `web-planted` | nginx, dual-stack | DA3 (as a host that part one never reaches), DA5, DA6 |
+| `web-clean` | nginx. It serves the proof file of `file.test` and the MTA-STS policy of `clean.test` | DA4 |
+| `mail`, `mail-clean` | Postfix and Dovecot, the MX of `range.test` and `clean.test` | DA5 |
+| `ssh-planted` | OpenSSH and a TCP listener on port 6379 | DA5 |
+| `cdn` | nginx whose address is in the test provider list | DA4 |
+| `probe` | `seawall-probe` from `builder`, installed by the steps of `probe/install.md`, with sshd | DA4 |
+| `echo` | `seawall-stub-echo` (`crates/range-stubs`): a DNS server that answers with the asking address, an HTTPS echo, and a port-25 listener that closes each connection, under the operator names of the range's `egress.toml`. A switch file makes the DNS or HTTPS answer another address, or the port-25 listener drop every packet | DA4 |
+| `sink` | The default route of `tool` and `probe`, for both families. It logs and drops every packet it receives | DA1 |
+| `capture-tool`, `capture-probe` | `tcpdump` in the network namespace of `tool` and of `probe`, writing every packet | DA1, DA4 |
+
+**Zones and what each planted weakness proves.**
+
+| Zone | Content | Proves |
+| --- | --- | --- |
+| `range.test` | The proof record, SPF ending in `+all`, DMARC `p=none`, a 1024-bit DKIM key at `s1`, no `_mta-sts`, no CAA, `old.range.test` as a CNAME to a name that does not exist, AXFR allowed on `ns-a`, MX `mail.range.test`, and the hosts `www` (`web-planted`, both families), `ssh` (`ssh-planted`), `shop` (`cdn`) and `intranet` (a 10.89.0.0/24 address that no container holds, in no declared range). A second zone file without the token | `spf-permissive`, `dmarc-weak`, `dkim-weak`, `mta-sts-missing`, `caa-missing`, `cname-dangling`, `spoofing-risk` `high`, `dns-zone-transfer`. The second file gives `not_proved` and the lapse |
+| `clean.test` | A good SPF, DMARC `p=reject`, a 2048-bit DKIM key, `_mta-sts` with `mta-sts.clean.test` on `web-clean`, CAA, MX `mail-clean` | Every check `clean`, so no check reports a finding without cause |
+| `file.test` | `www.file.test` on `web-clean`, no proof record | The file proof and the five checks of a file-proved host (DA4, DA5) |
+| `bare.test` | The proof record and nothing else: no SPF, DMARC, DKIM key or MX | `spf-missing`, `dmarc-missing`, and `not_checked` with `no_spf`, `no_dmarc`, `no_selector` and `no_mx` |
+| `multi.test` | Two SPF records, two DMARC records, an SPF include loop, and `many.multi.test` with six addresses: both of `web-planted`, both of `web-clean`, one of `mail` and one of `ssh-planted`, so its sessions are `1/2` and `2/2` and share addresses with `range.test`'s hosts | `multiple` and `loop` values, sessions in parts, `swept`, and the rule that sessions sharing an address never run at once |
+| `lookups.test` | SPF with 11 lookups, wildcard DNS (`*.lookups.test`), and 10,000 CT names in the stub's fixture | `spf-lookup-limit`, the wildcard test, CT paging and the `names` limit, and the time of a passive run at the cap (DA3) |
+
+`web-planted` has TLS 1.0 and 3DES accepted, an expired certificate, missing security headers, `/.git/HEAD` on port 443 and `/.env` on port 8080, and from DA6 an admin login page, a default page and an old product version banner that templates of the set match. `mail` offers no STARTTLS on port 25 and on IMAP port 143. `ssh-planted` offers password login and has port 6379 open. `cdn` is the same as `web-planted`, so a test shows that the probe never reaches it without an override. The loop over many domains is covered by unit tests in `crates/domain`, not by more zones.
+
+**Configuration files.** `range/domain/config/` holds the range's `scope.toml` (the six domains, `range.test`'s declared range 10.89.0.0/24, and `[probe]`), `egress.toml` (the `echo` entries for DNS, HTTPS and port 25), `limits.toml` (the defaults), `root-hints.txt` (`root` and `root-probe`), and `providers/` (the test provider list, with `cdn`'s address). The probe's `authorized_keys` line in the range adds the options of a `test-ranges` build to the forced command: `command="/usr/local/bin/seawall-probe serve --root-hints /etc/seawall-probe/root-hints.txt --provider-list /etc/seawall-probe/providers"`. `hello` reports `test_ranges: true`, and the hashes in `data_sha256` cover these files, so the gateway, started with the same files, matches.
+
+**How the capture sees an escape.** `tool` and `probe` get a default route through `sink` for both families, so a packet to an address outside the range leaves their interface instead of failing in the kernel. Each capture container shares the namespace of the container it watches, so it sees every packet that container sends, inside the range or not. A test fails when a capture shows a packet that the test did not allow. DA1 proves the capture works: its test sends a planted packet to 192.0.2.1 and one to 2001:db8:ffff::1 from `tool` and checks that `capture-tool` and `sink` both see them. The captures are pcap files that `seawall-range-test` reads with its own parser of the pcap format (a 24-byte file header, then a 16-byte header and the bytes of each packet), because `pcap-file` 3.0.0, the pcap crate tried, pulls `syn` 1. The workspace already holds `syn` 2 and 3, with `deny.toml` skipping `syn` 2 as a known duplicate, so `syn` 1 is a third major version, which the bans check refuses.
+
+**Keys and certificates.** `range/domain/up.sh` makes every key and certificate of the range at run time with `openssl`: a range CA, the server certificates (the expired one with a past end date), the DKIM keys, the SSH host keys and the probe key. With `ssh-keygen -t ed25519` it makes two approver keys, `approver-a` and `approver-b`, for the users `range-approver-a` and `range-approver-b` of `tool`, and writes their lines to `/etc/seawall/approvers` in `tool` and to `/etc/seawall-probe/approvers` in `probe`. It installs the range CA in the trust store of `tool` and `probe` with `update-ca-certificates`, so the HTTPS clients of `seawall-lookupd` and the probe trust the stubs through the system's root certificates, as in production. No private key is committed, so `gitleaks` has nothing to find.
+
+**The run folder.** One folder holds everything of a domain range run: `$SEAWALL_RANGE_DIR/domain/`, outside the repository, so nothing needs `.gitignore`. It has three parts:
+
+*   `run/`: the keys and certificates, the switch files (`run/switch/<service>.mode`), the captures (`run/capture/tool.pcap` and `probe.pcap`), the gateway's record (`run/record/`) and the scratch files of the cases. `down.sh` removes it.
+*   `logs/`: one file `<container>.log` for each container, written by `down.sh` with `docker compose logs --no-color <container>` before it removes the containers. `up.sh` empties it at its start, so it holds only the last run.
+*   `export/record-active-checks/`: the record export of the active-checks stage (`record/` and `last-fingerprint`), written by the range test with `seawall evidence export` and `seawall evidence anchor` inside `tool`. `down.sh` leaves it, so the integration workflow can upload it.
+
+**Stages.** The range grows by stage, each named after what it tests: `lookup`, `proof`, `discovery`, `probe`, `active-checks` and `nuclei`, in that order. Each container of `compose.yaml` carries the compose profile of the stage that first needs it, and a stage starts the containers of its own profile and of every stage before it.
+
+**The scripts.** `range/domain/up.sh <run folder> <stage>...` refuses with exit 1 when `<run folder>/run/` exists. It makes `run/` and the keys, builds the images, starts the containers of the listed stages with `docker compose --profile <stage>` for each, waits until each answers, prints the probe's host key when the `probe` stage is listed, and exits 0, or exits 1 with `up.sh: FAIL <step>` after it has run `down.sh` itself. `range/domain/down.sh <run folder>` writes `logs/`, stops and removes the containers and the network, removes `run/`, keeps `export/`, and exits 0 also when nothing runs. `range/domain/tool-start.sh` is the `tool` container's entry point, which starts `seawall-lookupd` and the gateway under their users. The three stay shell scripts, checked by `shellcheck`, because each is a fixed sequence of calls to `docker compose`, `openssl` and the two programs, with no logic of its own.
+
+**The range test.** `seawall-range-test --suite domain <run folder> [--stage <stage>]... [--case <name>]` (`crates/range-test`, from the check-library slice) runs `up.sh` once with every stage it runs, then the cases of each stage in stage order, the capture checks after each stage, then `down.sh`, also after a failure or a signal. Without `--stage` it runs every stage that the binary holds: a stage exists in the binary from the task that adds its module, so "landed" means compiled in. Without `--suite` the program runs the check-library cases as before. Each case is named `<stage>-<feature>`, such as `proof-lapse` or `active-checks-busy`. Its last line is `seawall-range-test: PASS domain` or `seawall-range-test: FAIL domain <case>`.
+
+**How the test reaches the range.** The range test runs on the runner, outside the containers:
+
+*   The command line and the gateway: `docker compose exec -T tool seawall <command> --json`.
+*   A raw request to `seawall-lookupd`: `docker compose exec -T tool seawall-range-test --lookup-request /run/seawall-lookup/lookup.sock`, with the JSON line on standard input. The `builder` copies the range test binary into `tool` for this.
+*   A raw request to the probe, as a compromised gateway sends it: `docker compose exec -T tool ssh -i /var/lib/seawall/keys/gw/probe seawall-probe@probe` with the JSON line on standard input.
+*   The stub and echo switches: files under `run/switch/`, mounted read-only at `/run/stub/` in `stub-ct` and `echo`.
+*   Zone changes: `docker compose exec -T ns-a nsd-control reload <zone>` after the test writes the zone file under `run/zones/`, which `ns-a` and `ns-b` mount.
+*   The captures: `docker compose stop capture-tool capture-probe` flushes them, and the test reads `run/capture/*.pcap`.
+
+**Images and packages.** Every container except `builder` is built from `debian:13-slim` pinned by digest, with Debian packages from `snapshot.debian.org` at a pinned date, as `range/machines.toml` pins the virtual-machine range. `builder` uses the `rust` image of the toolchain's version, pinned by digest. The digests and the date are the newest on the day of the task that adds them (AGENTS.md rule 20). Debian 13's OpenSSL refuses TLS 1.0 at its default security level, so `web-planted`'s nginx sets `ssl_protocols TLSv1 TLSv1.2` and `ssl_ciphers` with `@SECLEVEL=0` (assumption A12, checked in DA5).
+
+## Alternatives Considered
+
+### The probe on the tool's machine
+
+*   **Pros**: No second machine. No probe key.
+*   **Cons**: The view is from inside the network. Split DNS, hairpin routing and the organisation's own firewall rules can hide or show services that the internet does not see. The scan leaves from the organisation's own address.
+*   **Reason for Rejection**: Rejected by the owner (Q2): a wrong `clean` result is worse than none, because the operator then stops looking.
+
+### Passive work on the probe
+
+*   **Pros**: One machine sends all traffic about the domain. The gateway parses nothing from the internet.
+*   **Cons**: Nothing in part one works until the operator rents and installs an internet-facing machine. Discovery and the mail checks are DNS queries and public lookups that need no outside vantage, once the gateway resolves from the root servers and not through an inside resolver.
+*   **Reason for Rejection**: Rejected by the owner's split of 2026-12-18. Q10 keeps the parsers off the gateway in another way: `seawall-lookupd` parses on the tool's machine with no key and no access to the record.
+
+### Answers from the internet parsed in the gateway
+
+*   **Pros**: One process and no socket between the gateway and the lookups.
+*   **Cons**: A parser flaw runs in the process that holds the read key, the probe key and the record. Separate parsing costs a second program, a socket protocol and a second parse of each result in the gateway.
+*   **Reason for Rejection**: Rejected by the owner (Q10). The cost is accepted: see the decision "Lookups" in "Decisions" and "The lookup service".
+
+### One probe session at a time
+
+*   **Pros**: The limits for one host are the limits of the whole probe, with no slots and no total rate.
+*   **Cons**: A day's run of 200 hosts takes up to about 7 hours.
+*   **Reason for Rejection**: Rejected by the owner (Q9): parallel sessions under a total rate, under one hour for 200 hosts.
+
+### Expected remote-access ports in the scope file
+
+*   **Pros**: No new approval action.
+*   **Cons**: An operator edits the scope file, so an operator can silence a finding that no approver saw.
+*   **Reason for Rejection**: Rejected by the owner (Q11): an approver records each exception as a record line.
+
+### Proof checked through the system resolver
+
+*   **Pros**: No resolver code in Seawall.
+*   **Cons**: Under split DNS the system resolver answers from the internal zone, so the proof checks a zone the internet does not see.
+*   **Reason for Rejection**: Rejected in this design. `seawall-lookupd` follows referrals from the root servers.
+
+### A probe that connects in to the gateway
+
+*   **Pros**: The probe can sit behind NAT.
+*   **Cons**: The tool's machine then accepts connections from a machine on the internet that parses hostile responses.
+*   **Reason for Rejection**: Rejected in this design. The gateway connects out, as it does to targets.
+
+### Results exchanged as files
+
+*   **Pros**: Works with no network path between the machines. The roadmap entry for outside checks names the exchange as a question.
+*   **Cons**: Results cannot be re-run on a timer without a person moving files. The first slice deferred the outside probe for this reason ([seawall.md](seawall.md), "Checks from outside the network with a probe").
+*   **Reason for Rejection**: Rejected in this design. The SSH session gives the same isolation and allows retests.
+
+### One SSH session per run, with results written at the end
+
+*   **Pros**: One connection, one request, one place to apply the run's limits.
+*   **Cons**: A session lasts up to the whole run. A restart or one bad line loses the evidence of every host. A crashed gateway leaves the probe running until the run's time limit. One process holds every host's state, so a fault with one host's answers reaches all the others.
+*   **Reason for Rejection**: Rejected by the owner, 2026-12-18. One session per host, with each check's line written as it arrives, loses at most one session's line in flight, keeps each session in its own process, and bounds a runaway session to its addresses times `address_seconds`.
+
+### Unsigned approver decisions, held only by the operator's review
+
+*   **Pros**: No key handling for approvers on the domain side. The allowlist that the operator installs carries the decisions, and the operator reviews them against the record before each install.
+*   **Cons**: A compromised gateway writes false `approval` lines, and the probe accepts whatever the operator installs, so the operator's review is the only check between a compromised gateway and a wider allowlist.
+*   **Reason for Rejection**: Rejected by the owner, 2026-12-18, which reverses the earlier choice of this draft. The check-library slice already gives each approver an enrolled key and `SSHSIG` verification (CL1), so signing a domain state adds no new key, and the probe can verify it without trusting the gateway ("Signed domain decisions").
+
+### One signature for each decision, not for each domain state
+
+*   **Pros**: An approver signs only what changes: one host, one override.
+*   **Cons**: The probe then folds many signed decisions in order, and a dropped unconfirmation or revocation leaves every remaining signature valid. Replays need a chain of the decisions, which grows without end and breaks when an old key is removed.
+*   **Reason for Rejection**: A signed state shows the whole domain at once, replaces every older one by its `seq`, and survives a key rotation with one `sign`.
+
+### Per-run approval of active runs
+
+*   **Pros**: The first slice's model: a person approves each action that sends traffic.
+*   **Cons**: A daily timer cannot run without a person. Each approval repeats the same decision, because the authorisation and the confirmations already name the hosts and the checks, and the checks change nothing on the hosts.
+*   **Reason for Rejection**: Rejected in this design. The standing approvals are bounded by the authorisation's expiry, and the probe enforces them from the allowlist.
+
+### Test every name that resolves under the proved domain
+
+*   **Pros**: No confirmation step. Matches the roadmap's scope rule.
+*   **Cons**: Tests CDN, SaaS and shared-host addresses that the operator does not own, against G2.
+*   **Reason for Rejection**: Rejected by the owner (Q1): an approver confirms each host or a declared range.
+
+### Map outside findings to inside fix cards
+
+*   **Pros**: An outside finding on a server with the helper leads straight to a reversible fix.
+*   **Cons**: An outside port becomes an inside check argument only if the inside file lists it, so most ports end as `argument_not_in_file`. Matching by address fails behind NAT. The inside checks already find the same weaknesses on servers with the helper.
+*   **Reason for Rejection**: Rejected by the owner, 2026-12-18. The guidance card names the related inside check and target.
+
+### Nuclei as the first engine, held only by its own options
+
+*   **Pros**: Admin panels, default pages and version detection from thousands of maintained templates, from the first active milestone.
+*   **Cons**: Nuclei resolves names and opens connections itself, so its own options cannot prove that it stays on the run's addresses. Only some of the probe's limits map to its options.
+*   **Reason for Rejection**: Rejected by the owner, 2026-12-18: own code first (DA4, DA5), then nuclei in DA6 behind the probe's proxy, resolver and, where allowed, a network namespace, with a capture test as its pass condition.
+
+### Nuclei held by firewall rules on the probe
+
+*   **Pros**: The kernel enforces the addresses for every protocol, with no proxy.
+*   **Cons**: nftables rules for each session need root or a capability on the probe, which the probe install avoids.
+*   **Reason for Rejection**: Rejected in this design. An unprivileged network namespace gives the kernel's enforcement without privilege, and the proxy-only fallback covers systems without it.
+
+### A recursive resolver crate
+
+*   **Pros**: `hickory-recursor` follows referrals from the root servers, with a cache, so `seawall-lookupd` needs no resolver code of its own.
+*   **Cons**: Its newest release on 2026-12-18 is 0.25.2 of 2025-06, which depends on `hickory-proto` 0.25, while the message parser this slice uses is 0.26.4, so the build holds two versions, which `cargo deny` refuses. It does not expose the per-answer checks of "The lookup service" (bailiwick, source address, referral and query counts), and it resolves through any address it learns, so the address policy sits outside it.
+*   **Reason for Rejection**: Rejected in this design. `seawall-lookupd` uses `hickory-proto` for the messages and its own code for the referral walk, with the rules and limits of "The lookup service".
+
+### Range stubs and test tools in Python or shell
+
+*   **Pros**: A stub of an HTTPS interface is a few lines of Python, and the first slice's range scripts are shell.
+*   **Cons**: A second language for logic that the Rust crates already have: the TLS setup, the CT and RDAP formats, the DNS messages. The owner's rule of 2026-12-18 asks for Rust wherever a program has logic.
+*   **Reason for Rejection**: Rejected by the owner, 2026-12-18. `crates/range-stubs`, `crates/data-tool` and `seawall-range-test` are Rust. Shell stays for `up.sh`, `down.sh` and `tool-start.sh`, which only call other programs in a fixed order, and `scripts/verify_chain.py` stays Python as the record's independent verifier.
+
+### Build on nmap
+
+*   **Pros**: A port and service scanner with version detection and scripts, maintained since 1997.
+*   **Cons**: The Nmap Public Source License 0.95 is not OSI-approved and adds terms for use inside other products. Its scripting engine runs intrusive scripts unless each is excluded.
+*   **Reason for Rejection**: Rejected in this design: license terms, and a larger set of behavior than a fixed port list needs.
+
+### Build on subfinder for discovery
+
+*   **Pros**: Many sources, MIT license, active releases.
+*   **Cons**: Most sources need keys. Each source learns the domain, and the authorisation and the privacy statement then list them all.
+*   **Reason for Rejection**: Rejected in this design. Two named CT services and DNS cover gap 1.
+
+### Fix DNS records through the DNS provider's interface
+
+*   **Pros**: Mail and DNS findings get a reversible fix card.
+*   **Cons**: Needs a write credential for the zone on the tool's machine, one adapter for each DNS provider's interface, and a new kind of target whose undo the first slice's fix cards do not cover.
+*   **Reason for Rejection**: Deferred to a later slice. See "Future Improvements". The guidance cards of this slice give the record to publish.
+
+The licenses of the other tools that this design weighed were checked on 2026-12-18 from each project's repository: masscan (AGPL-3.0), RustScan (GPL-3.0), ZMap (Apache-2.0), zgrab2 (Apache-2.0), OWASP Amass (Apache-2.0), testssl.sh (GPL-2.0), SSLyze (AGPL-3.0), Nikto (GPL-3.0), checkdmarc (Apache-2.0), OpenVAS (GPL-2.0) and OWASP ZAP (Apache-2.0). None is used. testssl.sh and checkdmarc are references for the TLS and mail checks.
+
+## Non-Functional Requirements
+
+*   **Privacy.** "Outbound traffic" lists everything the slice sends. [docs/threat-model.md](../threat-model.md) states it for the operator from DA2.
+*   **Load on targets.** Bounded by the limits for each address, the per-address locks, the total rate of all sessions and `parallel_hosts` ("The probe (part two)"), and by the counts of row T15. Part one sends a target nothing but DNS queries to its authoritative servers.
+*   **Rollback.** Guidance cards change nothing. A domain leaves the slice when its `[[domain]]` table leaves the scope file.
+*   **Upgrade.** A record with `v` 1 and `v` 2 lines stays valid, and new lines have `v` 3 ("Record"). An existing installation gets the lookup service's user and unit from the new `sysusers.conf` and `seawall-lookupd.service`, and the daily timer from `seawall-daily.timer`, by the steps of `docs/install.md`. A scope file without `[[domain]]` and `[probe]` behaves as in the first slice. Targets need no new helper. An existing installation gets its probe key with `seawall probe key`, because `seawall init` refuses to run twice. The gateway runs without the key file and refuses probe operations with `probe_key_invalid` until it exists.
+*   **Uninstall.** As in the first slice, `seawall uninstall` reverses nothing and removes nothing: it prints commands that the operator runs. This slice adds the commands that stop and remove `seawall-lookupd.service` and the user `seawall-lookup` (DA1), stop and remove `seawall-daily.timer` and its service (DA2), and remove `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub` (DA4), the commands that remove the probe account, files and sshd snippet from the probe machine (DA4), and a reminder to remove the `_seawall-proof` TXT records and proof files (DA2).
+*   **Size.** The probe runs on a machine with 1 vCPU and 1 GiB of memory (assumption A6, measured in DA5). Part one adds `seawall-lookupd`, bounded by `MemoryMax=256M` and the limits of "The lookup service", and the passive runs to the gateway.
+
+## Risks and Mitigations
+
+| Risk | Effect | Mitigation | What remains |
+| --- | --- | --- | --- |
+| A third-party address not in the provider list is confirmed | Another organisation's system gets tested | Confirmation shows each address with its class, reverse name and RDAP owner. Light checks only | An approver who confirms without reading. |
+| A fragile service fails under the light checks | Outage on a target | Low default rates for each address, per-address locks, a total rate for all sessions, back-off, four stop switches, the contact in the authorisation | Not removed. |
+| The proof record shows that the domain uses Seawall | An attacker learns which tool defends the domain | None: the label is fixed | Named in the install steps. |
+| The probe machine is compromised | Traffic from it to anyone. False results | The probe holds no key to the tool's machine. The gateway parses its output with a closed schema | False results until the operator notices. |
+| A domain changes hands | The new owner's systems get tested | Proof before each run, by the gateway and by the probe, and daily. Authorisation expiry | Up to 10 minutes between a proof check and a session, at the gateway and at the probe. |
+| A CT service stops its free queries | Fewer hosts discovered | Two services. A failed source is `check_failed`, never `clean` | Discovery from DNS only. |
+| A parser meets hostile DNS, CT or RDAP data | A flaw in a parser runs code | The parsers run in `seawall-lookupd`, with no key, no access to the record and a sandboxed unit (Q10). Size limits, closed schemas, Rust. The gateway parses the results again | A flaw gives the attacker false results, as an attacker on the path has. |
+| The installed allowlist is out of date | The probe refuses a newly confirmed host, or still allows an unconfirmed one | `hello` reports each domain's section hash. Only a domain whose section differs is refused, `seawall status` exits 1 with the time and the count of decisions not installed, and `seawall probe allowlist` lists them | That domain's active checks, until the operator reinstalls the file. |
+| The design size takes too long | The daily active run takes more than an hour | `parallel_hosts` sessions under a total rate, a short sweep timeout, deep checks only on open ports, measured in DA5 (Q9) | A host that is slow on every open port still costs up to `address_seconds` for each address within a probe session, and its unfinished checks are `check_failed` with `time_limit`. |
+| The probe's public address changes | Tests come from an address that the authorisation does not name | The probe checks its address by two methods before each run and every 15 minutes, and refuses on a mismatch | Up to 15 minutes within a run. |
+| One address carries many host names | The checks of each name multiply the load on one machine | The per-address locks of the probe: two sessions that share an address never run at once, and an address is swept once a run | A confirmation of many names on one address still runs their name-specific checks one after another. |
+| The probe's provider blocks outbound port 25 | `smtp-starttls` cannot read port 25 | `hello` reports `port25`. The results are `not_checked` with `egress_port_blocked`, never `clean`, and the card says why | Until the provider lifts the block. |
+| An approver excepts a port that is not meant to be open | A real exposure is not shown as a finding | The exception is a record line with the approver and the reason, and `status` still lists the port as excepted | An approver who excepts without checking. |
+| Nuclei or its templates leave the session's addresses or change behavior | A host that no approver confirmed gets tested | The proxy and resolver in every case, the namespace where allowed, pinned SHA-256 values, the capture test of DA6 in every release | With the fallback, a nuclei flaw that ignores its proxy option. That is why the fallback runs only templates of protocols the capture test proved. |
+| The legal text is wrong | The operator relies on it | The lawyer's review is part of the pass condition of DA5 (Q3) | Not removed until the review. A later change goes to the lawyer again. |
+
+--------------------------------------------------------------------------------
+
+## Additional Resources
+
+*   [seawall.md](seawall.md): the first slice, its record, gateway, scope file, roles and approval model.
+*   [docs/threat-model.md](../threat-model.md): the operator's threat model of the first slice.
+*   [docs/m0-answers.md](../m0-answers.md): how the first slice answered its open questions with runs.
+*   The rules that the checks follow: [RFC 7208](https://www.rfc-editor.org/rfc/rfc7208) (SPF), [RFC 7489](https://www.rfc-editor.org/rfc/rfc7489) (DMARC), [RFC 6376](https://www.rfc-editor.org/rfc/rfc6376) (DKIM), [RFC 8461](https://www.rfc-editor.org/rfc/rfc8461) (MTA-STS), [RFC 8659](https://www.rfc-editor.org/rfc/rfc8659) (CAA), [RFC 9083](https://www.rfc-editor.org/rfc/rfc9083) and [RFC 9224](https://www.rfc-editor.org/rfc/rfc9224) (RDAP and its bootstrap), [RFC 5936](https://www.rfc-editor.org/rfc/rfc5936) (AXFR), [RFC 2595](https://www.rfc-editor.org/rfc/rfc2595) and [RFC 3207](https://www.rfc-editor.org/rfc/rfc3207) (STARTTLS for IMAP, POP3 and SMTP).
+*   The check-library design, `docs/designs/check_library.md` from its milestone CL0: the record version 2, the Rust helper and the range test runner that this slice builds on.
+
+## Future Improvements
+
+*   **Flaw-trigger templates.** Nuclei templates that send a flaw-trigger request, each after a separate review (Q5).
+*   **DNS fix cards.** A reversible change of one DNS record through a provider's interface, with the old record as the saved state.
+*   **A probe on the tool's machine** (Q2), with each result marked by its vantage.
+*   **More discovery sources,** for example subfinder with a named source list.
+*   **A scan of public JavaScript for keys** (Q7).
+*   **Several probes** in different countries, to compare views.
+
+--------------------------------------------------------------------------------
+
+## Detailed Implementation Plan
+
+Paths are relative to the repository root.
+
+**Milestone labels.** DA1 to DA6 are labels of this document, and the owner keeps the global milestone list outside the repository. Only this document's prose, the task titles and the headings of `docs/domain-answers.md` carry them. No file name, module, test, case, flag, artifact, release, tag or record field holds a milestone label: each is named after what it is, such as the stage `active-checks` and the release `domain-record-active-checks`, so renumbering renames nothing.
+
+**Placement.** The design task of the next slices committed this document to `docs/designs/domain_assessment.md`, named it in the first paragraph of [AGENTS.md](../../AGENTS.md) and in [README.md](../../README.md), and gave it a line under "Design" in `llms.txt`. The first task of DA1 makes these edits, each found by its quoted sentence, because the check-library slice changes the same files and line numbers drift:
+
+*   [seawall.md](seawall.md), first paragraph, after "Later slices are planned outside this repository.": append "The designs of the check-library and domain-assessment slices are in docs/designs/." When CL0 has already appended a sentence there, add this design's file to it.
+*   [seawall.md](seawall.md), "Additional Resources", the line "Later slices are planned outside this repository.": append the same sentence after it.
+*   [seawall.md](seawall.md), the "Reason for Rejection" of the alternative "All eight product behaviors designed in one document" ("The later slices are planned outside this repository. Each slice gets its own design."): no change, because it records the reason of that decision.
+*   `llms.txt`: the crate count of the line for `crates/README.md` ("the Rust workspace and its <n> crates"), and the "Test" sentence of `crates/README.md` ("Run every test of the <n> crates"), change in each milestone that adds a crate: DA1 (`domain`, `lookup`, `range-stubs`), DA3 (`https`, `data-tool`) and DA4 (`probe`). Each of those tasks counts the members of `Cargo.toml` on `main` at that time.
+
+### Dependencies on earlier slices
+
+DA1 starts only when each of these holds on `main` (AGENTS.md rule 12). The first task of DA1 checks each against the code, and updates this plan before any code when one differs:
+
+1.  **The first slice's M2 has merged.** This slice uses the stop state with `seawall stop` and `seawall resume`, `crates/gateway/src/recover.rs`, `seawall uninstall`, and the units `packaging/seawall-retest.service` and `.timer`, whose `User=` and `Group=` the daily timer copies.
+2.  **CL0 has merged.** `crates/protocol`, `crates/helper` and `crates/xtask` exist, `crates/checks` depends on `protocol`, build step 10 of AGENTS.md is `helper-build`, and AGENTS.md's first paragraph lists the designs. This slice changes neither `protocol` nor `helper`.
+3.  **CL1 has merged.** The record is at version 2: `crates/evidence/src/event.rs` has `VERSION = 2`, `MIN_VERSION = 1`, `Event.version`, `Kind::exists_in(version)` and `Kind::allows(version, state)`, the writer resumes a version-1 last line, and the samples are `crates/evidence/tests/sample/v1/` (frozen) and `tests/sample/mixed/` (the v1 sample resumed with version-2 lines, whose version-2 part `EVIDENCE_BLESS` rewrites). Approver keys and signed plans exist for fixes: `seawall key create` and `key show`, `/etc/seawall/approvers` and `approvers-revoked`, `crates/gateway/src/approvers.rs`, the `ssh-key` crate in `cli`, and `crates/protocol/src/sshsig.rs` with `verify`, which this slice reuses with the namespace `seawall-domain` ("Signed domain decisions"). `crates/range-test` exists. When `Event` does not carry the version, the first task of DA1 adds the field before the version-3 work, because "Record" depends on it.
+4.  **CL2 has merged.** `crates/gateway/src/config.rs` reads `--config`. `crates/gateway/src/read.rs` uses one SSH connection per target with `inspect batch`. `checks::Library::built_in()` exists. `range/test-m1.sh` and M2's shell range test are gone: `scripts/check-integration.sh` runs `range/up.sh`, `seawall-range-test <run folder>` and, from its `EXIT` trap (`finish`), `range/down.sh`. `integration.yml` has `timeout-minutes: 90` and is either one job `integration` or, when CL2 measured more than 60 minutes, a matrix per distribution with a final job named `integration` that needs the legs. The first task of DA1 records which of the two forms `main` has, and "Target Files" gives the change for each.
+
+CL3 to CL9 are not entry conditions: they run beside this slice. Each file that both slices change follows this rule: the task that merges second rebases on `main` and keeps both changes. The files and what each side keeps:
+
+| File | Changed by the check-library slice | Rule |
+| --- | --- | --- |
+| `Cargo.toml`, `Cargo.lock` | CL3 to CL9 add members and crates | Keep both member lists. Regenerate `Cargo.lock` with `cargo update -w` after the rebase, never by hand |
+| `crates/gateway/Cargo.toml` | CL5, CL6 dependencies. CL6 the feature `test-faults` | `[features]` holds both `test-faults` and `test-ranges = ["domain/test-ranges"]`. Neither enables the other |
+| `crates/gateway/src/main.rs`, `lib.rs`, `scope.rs`, `config.rs` | CL3 to CL8: operations, modules, `scan_exclude`, `profile`, config keys | Keep both. New operations go into the operation table in name order. This slice adds no key to `config.rs` |
+| `crates/gateway/tests/gateway_tests.rs` | CL3 to CL8 | This slice adds its tests in new files and changes this file only for the SSH move (DA4) |
+| `crates/cli/src/main.rs`, `crates/cli/tests/cli_tests.rs` | CL3 (`report`), CL5, CL6, CL7, CL8 | Keep both. New subcommands go into the command enum in name order |
+| `crates/evidence/src/event.rs`, `lib.rs` | CL6 (`exceptions.rs`) | Version-3 lists hold every version-2 kind and state, including those that CL6 starts to write |
+| `crates/range-test/src/main.rs` | Every CL milestone adds cases | This slice adds only `--suite` and `--lookup-request` to the argument parser and puts its cases under `src/domain/`. The default suite stays the check-library cases |
+| `scripts/check.sh` | CL6 (`release-check` in step 10), CL5 and CL6 steps | This slice's steps go after the last step on `main` at the time of its task |
+| `scripts/check-integration.sh`, `.github/workflows/integration.yml` | CL9 (a third matrix leg) | Gate files: the task that merges second shows both changes under `## Gate changes` with `Accepted by: owner` |
+| `packaging/sysusers.conf`, `packaging/seawall-gatewayd.service`, `scripts/tests/test_packaging.sh` | CL5 (`seawall-fetch` user and units) | Keep both. `test_packaging.sh` checks the keys of every unit |
+| `packaging/config.toml` | CL5, CL6, CL8 (`watch_hours_default`) | This slice does not change it. It keeps the check-library keys |
+| `deny.toml` | CL0, CL1, CL5, CL6 | This slice does not change it |
+| `AGENTS.md`, `README.md`, `llms.txt`, `crates/README.md`, `docs/dependencies.md`, `docs/evidence-schema.md`, `docs/threat-model.md`, `docs/agents.md`, `docs/install.md`, `docs/designs/seawall.md` | Many CL milestones | Keep both. Lists stay in their existing order. The crate counts follow "Placement" |
+
+**Readiness.** The plan names the files, formats and dependencies of DA1 to DA6 that the design needs. Values remain open: the limits, the timeouts and the template set, which the questions below answer. A question can also change a file: A3 can drop a provider from `seawall-data providers`, A7 can move the keepalive keywords out of the `Match` block (A7 gives the form), and A13 decides whether method A ships. When an answer changes a file or a format, the task that finds it updates this document first (AGENTS.md rule 18).
+
+### Questions that DA1 to DA6 answer
+
+The answers go into `docs/domain-answers.md` (created in DA1), with the run behind each.
+
+*   **DA1.** Whether crt.sh and Cert Spotter answer a query by domain without a key, their rate limits, Cert Spotter's paging, and the form and size of their answers. One query each, by hand, from a developer machine. The saved answers, cut to the range's names, become the stub's fixtures (A4).
+*   **DA1.** Whether the runner image ships Docker and Compose v2, whether the capture containers see a packet sent through `sink` in both families, and how long the domain range takes to build and run in CI (A11).
+*   **DA3.** Which providers' range files `seawall-data providers` fetches without a key, and the size of the list (A3). The time of a passive run with 10,000 CT names.
+*   **DA4.** Whether each service of the shipped `egress.toml` answers with the caller's address without a key, by one query each from a developer machine, which IPv6 entries to add (A16), and whether the `[[smtp]]` hosts accept a connection on port 25 that closes at once (A17).
+*   **DA4.** Whether sshd accepts `ClientAliveInterval` and `ClientAliveCountMax` in a `Match User` block on Debian 13 and Ubuntu 24.04, and how long the probe takes to stop after the gateway's container is killed (A7).
+*   **DA5.** The probe's memory, and the time and the traffic of a full assessment of the domain range at the default limits, which give the run time scaled to 400 addresses (A6, A8, A9). Whether Debian 13's nginx accepts TLS 1.0 and 3DES with `@SECLEVEL=0` (A12).
+*   **DA6.** Whether method A runs on Debian 13 and Ubuntu 24.04 without privilege, which nuclei options hold it to the proxy and the resolver, which template protocols pass the capture test with each method, and the size of the first reviewed template set (A13, A14, A15). The run time with nuclei at the DA6 defaults.
+
+### Assumptions
+
+| Id | Assumption | Settled by |
+| --- | --- | --- |
+| A1 | The design size: one probe, 5 domains, 200 confirmed hosts, at most 400 addresses in the sessions of a run, and at most 10 confirmed hosts on one address | Owner. DA5 measures the time it costs |
+| A2 | An authorisation runs at most 366 days | The lawyer's review in DA5 (Q3) |
+| A3 | The providers named in "Host classes and the provider list" publish machine-readable range files | DA3, by running `seawall-data providers` |
+| A4 | crt.sh and Cert Spotter answer without a key, crt.sh within 60 seconds and 16 MiB, and Cert Spotter within 10 pages of 16 MiB for a domain of the design size | DA1, one query each |
+| A5 | The 47 ports of `ports.toml` are enough for this slice | Owner (Q11 keeps the remote-access ports as findings). Reviewed additions after DA5 |
+| A6 | The probe runs on 1 vCPU and 1 GiB of memory | DA5 measures |
+| A7 | sshd allows the keepalive keywords in a `Match` block | DA4. If not, `probe/sshd-seawall-probe.conf` sets `ClientAliveInterval 5` and `ClientAliveCountMax 2` at the top of the file, outside any `Match` block, so they apply to every SSH session of the probe machine, which runs nothing else (A6) |
+| A8 | The default limits keep the probe's load on each address within what a small server bears: at most 5 new connections a second and 2 open connections | DA5 measures the rates on the capture |
+| A9 | An address whose ports answer completes its checks within `address_seconds` (80 seconds), so the bound of "Capacity" is under one hour for 400 addresses | DA5 measures the time and the traffic (Q9) |
+| A10 | The names of the laws in "Legal limits" | The lawyer's review of Q3 in DA5 |
+| A11 | The runner image has Docker and Compose v2 | DA1 |
+| A12 | Debian 13's nginx accepts TLS 1.0 and 3DES at `@SECLEVEL=0` | DA5 |
+| A13 | Debian 13 allows unprivileged user namespaces by default, Ubuntu 24.04 allows them only with an AppArmor exception, and both ship `/usr/bin/unshare` and `/usr/sbin/ip` | DA6, on both distributions |
+| A14 | Nuclei 3.11.1 has options for a SOCKS5 proxy, a resolver, request rate and concurrency, and honours the proxy for `http` templates | DA6, by its help and the capture test |
+| A15 | 5 requests are enough for the templates of the set | DA6, by the first review |
+| A16 | The services of the shipped `egress.toml` answer with the caller's address without a key | DA4, one query each |
+| A17 | The two `[[smtp]]` hosts of `egress.toml`, Google's and Yahoo's mail servers, accept a TCP connection on port 25 that closes with nothing sent, once every 15 minutes | The choice of hosts: owner, 2026-12-18. DA4 checks the connection, one to each |
+
+### Dependencies
+
+Checked on crates.io on 2026-12-18: each version is the newest stable release on that day. The builder checks each again on the day of its task (AGENTS.md rule 20). On 2026-12-18, a scratch crate with exactly these versions and features, in a copy of the repository at `origin/main` with its [deny.toml](../../deny.toml), passed the full `cargo deny check` (advisories, bans, licenses and sources), pulled neither `aws-lc-rs` nor `webpki-roots`, and added no duplicate version beyond those that `deny.toml` already skips. So `deny.toml` needs no change. `pcap-file` 3.0.0 was tried and dropped: the workspace already locks `syn` 2 and 3, with `deny.toml` skipping `syn` 2 as a known duplicate, and `pcap-file` adds `syn` 1, a third major version that the bans check refuses. So `seawall-range-test` reads pcap files with its own code.
+
+| Need | Crate | Version | Features | Used by | License | Milestone |
+| --- | --- | --- | --- | --- | --- | --- |
+| DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain`, which re-exports it as `domain::dns::proto` for `probe` and `range-stubs` | MIT OR Apache-2.0 | DA1 |
+| Address ranges | `ipnet` | 2.12.3 | Default | `domain`, which re-exports it as `domain::net::ipnet` for `gateway` | MIT OR Apache-2.0 | DA1 |
+| Tokens, query ids, source ports, run ids | `rand` | unchanged: 0.10.5 | Default | adds `domain` | MIT OR Apache-2.0 | DA1 |
+| Arguments of the new programs | `clap` | unchanged: 4.6.10 | `derive` | adds `lookup`, `probe`, `range-stubs`, `data-tool` | MIT OR Apache-2.0 | DA1 |
+| HTTPS client | `reqwest` | 0.13.5 | `default-features = false`, `rustls-no-provider` | `https` | MIT OR Apache-2.0 | DA3 |
+| TLS with the `ring` provider | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `range-stubs` (DA1), `https` (DA3), `probe` (DA4) | Apache-2.0 OR ISC OR MIT | DA1 |
+| TLS over a socket: STARTTLS, the certificate check, the stub servers | `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12` | `range-stubs` (DA1), `probe` (DA5) | MIT OR Apache-2.0 | DA1 |
+| The system's root certificates | `rustls-platform-verifier` | 0.7.1 | Default | `https` | MIT OR Apache-2.0 | DA3 |
+| Certificate and key types | `rustls-pki-types` | 1.16.0 | `std` | `range-stubs` (DA1), `https` (DA3), `probe` (DA4) | MIT OR Apache-2.0 | DA1 |
+| Certificate dates and names for `tls-certificate` | `x509-cert` | 0.3.2 | `std` | `probe` | Apache-2.0 OR MIT | DA5 |
+| DKIM key in base64 | `base64ct` | unchanged: 1.8.3 | `alloc` | adds `domain` | Apache-2.0 OR MIT | DA3 |
+| DKIM key size | `spki` | unchanged: 0.8.1 | `std` | adds `domain` | Apache-2.0 OR MIT | DA3 |
+| Probe link, SSH methods check | `russh` | unchanged: 0.66.2, `default-features = false`, `ring`, `cipher-aes-gcm` | | `gateway`, `probe` (DA4) | Apache-2.0 | DA4 |
+| Async runtime | `tokio` | unchanged: 1.54.2 | per crate, below | `domain`, `gateway`, `lookup`, `probe`, `range-stubs`, `https`, `data-tool` | MIT | DA1 |
+| SHA-256 | `sha2` | unchanged: 0.11.3 | Default | adds `domain` (DA1), `cli` (DA2), `probe` (DA4), `data-tool` (DA3) | MIT OR Apache-2.0 | DA1 |
+| JSON, TOML | `serde`, `serde_json`, `toml` | unchanged | as the first slice | adds `domain`, `lookup`, `probe`, `range-stubs`, `data-tool` | MIT OR Apache-2.0 | DA1 |
+| Scanner on the probe, a separate program | nuclei | 3.11.1 | none | `probe` runs it as a child process | MIT | DA6 |
+| Templates on the probe | nuclei-templates | v10.5.4 | the reviewed set only | `probe` | MIT | DA6 |
+
+**Manifests.** Each crate's direct dependencies, besides the standard library:
+
+| Crate | Dependencies | `tokio` features | Milestone |
+| --- | --- | --- | --- |
+| `domain` (new) | `evidence`, `protocol` (the `SSHSIG` verification of CL1), `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki` from DA3 | `rt`, `net`, `time`, `sync`, `macros`, `io-util` | DA1 |
+| `lookup` (new) | `domain`, `clap`, `serde`, `serde_json`, `tokio`. `https` from DA3 | the same as `domain` | DA1 |
+| `range-stubs` (new) | `domain`, `clap`, `rustls`, `tokio-rustls`, `rustls-pki-types`, `serde`, `serde_json`, `tokio` | those of `domain`, and `fs` | DA1 |
+| `https` (new) | `reqwest`, `rustls`, `rustls-platform-verifier`, `rustls-pki-types`, `domain` (for the address policy) | `rt` | DA3 |
+| `data-tool` (new) | `checks`, `domain`, `https`, `clap`, `serde`, `serde_json`, `sha2`, `toml`, `tokio` | `rt`, `macros` | DA3 |
+| `probe` (new) | `checks`, `domain`, `https`, `clap`, `russh`, `rustls`, `rustls-pki-types`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `tokio-rustls` and `x509-cert` from DA5 | those of `domain`, and `io-std`, `process`, `fs` | DA4 |
+| `gateway` (Modify) | adds `domain` | adds `sync`, `macros` and `io-util` to its `rt`, `net`, `time` | DA1 |
+| `cli` (Modify) | adds `domain` (DA1), `checks` and `sha2` (DA2) | none | DA1, DA2 |
+| `range-test` (Modify) | adds `domain` (the line types of the lookup socket and the probe) and `serde_json` if CL2 has not added it. It does not enable `test-ranges` | as CL leaves it | DA1 |
+
+**One HTTPS client setup.** `crates/https` has one function, `https::client(roots: Roots) -> reqwest::Client`, used by `lookup`, `probe` and `data-tool`. It installs the `ring` provider once, uses the platform verifier (or, with `Roots::Pem(<file>)`, a test CA), sets `.no_proxy()` and `redirect(Policy::none())`, and gives `reqwest` a `dns_resolver` that refuses every name, so `reqwest` never resolves: each request names its address with `ClientBuilder::resolve`, after the address passed `domain::net`'s policy. A test in `crates/https/tests/client_tests.rs` shows that a request without a pinned address fails, and that a proxy variable in the environment changes nothing. `data-tool` fetches only fixed public URLs, so it pins the addresses that `domain::dns` resolves for them. `rustls-platform-verifier` reads the system's root certificates on Linux, so no `webpki-roots`. Slots and address locks use `std::fs::File::try_lock`, and the namespace uses `/usr/bin/unshare` and `/usr/sbin/ip`, so neither needs a new crate or an `unsafe` block. The test DNS servers are own code over `domain::dns::proto` and a socket on 127.0.0.1, so no DNS server crate is added.
+
+**Crate order,** each depending only on those before it: `evidence`. `protocol` (CL0). `checks` (adds the outside loader and the template-set loader). `domain` (new library: resolver, proof, classes, mail rules, allowlist, probe protocol, line reader, reasons, built-in data, and the domain state folded from the record). `https` (new library). `lookup` (new: `seawall-lookupd`). `gateway`. `executor`. `probe` (new: `seawall-probe`. Through `domain` it links `evidence`, but opens no record). `cli`. `range-stubs` (new: `seawall-stub-ct` and `seawall-stub-echo`). `data-tool` (new: `seawall-data`). `range-test` (CL1).
+
+**Run ids.** A run id is the `corr` of the run's lines, in the form that CL2 gives the `corr` of a check run, made by `domain::runs::new_run_id()` from `rand`. The first task of DA1 reads CL2's form and writes it into "Record".
+
+### Reuse
+
+**The SSH client (DA4).** `crates/gateway/src/ssh.rs`, exported by `crates/gateway/src/lib.rs` as `pub mod ssh`, takes the connection code of `read.rs` in CL2's form:
+
+```rust example
+pub struct SshConfig {
+    pub host: String, pub port: u16, pub user: String,
+    pub key: Arc<PrivateKey>, pub pinned: PublicKey,
+    pub connect_timeout: Duration,          // read.rs: CONNECT_TIMEOUT
+    pub keepalive: Option<(Duration, usize)>, // None for targets; Some((5 s, 3)) for the probe
+}
+pub async fn connect(cfg: &SshConfig) -> Result<SshConnection, SshError>;
+impl SshConnection {
+    pub async fn exec(&mut self, command: &str, stdin: &[u8], timeout: Duration,
+                      max_output: usize) -> Result<Output, SshError>;
+    pub async fn exec_lines(&mut self, command: &str, stdin: &[u8], limits: LineLimits,
+                            on_line: impl FnMut(&[u8]) -> ControlFlow<()>) -> Result<Option<u32>, SshError>;
+    pub async fn close(self);
+}
+pub struct LineLimits { pub max_line: usize, pub max_total: usize, pub idle: Duration, pub total: Duration }
+pub enum SshError { Unreachable(String), HostKeyMismatch { offered: String }, AuthRefused,
+                    Timeout, OutputTooLarge, LineTooLong, Closed, Protocol(String) }
+```
+
+`SshError::reason()` gives `unreachable`, `host_key_mismatch`, `auth_refused`, `timeout`, `output_too_large`, `line_too_long`, `closed` or `protocol`. `keepalive` maps to `russh`'s `client::Config::keepalive_interval` and `keepalive_max`. `exec_lines` writes `stdin`, keeps the channel's input open, and hands each output line to `on_line`, which ends the session when it returns `Break`. The probe client sets `total` to the session's time limit plus 30 seconds.
+
+`read.rs` keeps every public item that CL2 leaves in it, with the same signature, now built on `ssh.rs`. On `origin/main` before CL0 these are `READ_USER`, `CONNECT_TIMEOUT`, `CALL_TIMEOUT`, `MAX_OUTPUT`, `FACTS`, `ReadError` with `reason` and `detail`, `command`, `outcome`, `load_key`, `call_config`, `Connection` with `disconnect`, `Output`, `RunError`, `connect`, `run_command`, `gate_checksum` and `inspect`. The callers that stay unchanged are `crates/executor/src/main.rs` (`connect`, `run_command`, `gate_checksum`, `load_key`, `CALL_TIMEOUT`, `MAX_OUTPUT`), `crates/gateway/src/main.rs` (`load_key`, `inspect`), `health.rs` (`inspect`, `CALL_TIMEOUT`, `CONNECT_TIMEOUT`), `check_flow.rs` (`ReadError`), and `crates/gateway/tests/gateway_tests.rs` and `crates/executor/tests/executor_tests.rs`. The first task of DA4 lists the items again on `main` and keeps each one. `crates/gateway/tests/support/ssh_server.rs` gains a configurable user, a line-by-line exec and standard input, and serves as the fake probe.
+
+**The probe key writer (DA4).** The loop body of `write_install` in `crates/cli/src/main.rs` becomes `fn write_key_pair(created: &mut Vec<Created>, keys: &Path, folder: &str, owner: Owner, name: &str, comment: &str) -> Result<String, String>`: it creates `<keys>/<folder>/` (mode 0700, owned by `owner`) only when it does not exist, writes `<keys>/<folder>/<name>` (mode 0600, owned by `owner`) and `<keys>/<name>.pub` (mode 0644, root), and returns the public key line. `write_install` calls it for `read` and `write`, as today. `seawall probe key` calls it once with `folder = "gw"`, the gateway user, `name = "probe"` and `comment = "seawall-probe"`. It refuses with `not_initialised` when `<keys>/gw/` is missing, and with `already_exists` when either file exists. `gw/` exists already, so it never enters `created`, and a rollback removes only the two files.
+
+**Other reuse.** `scope::parse_host_key` also parses `[probe].host_key`. `crates/domain/src/line.rs` is the one bounded line reader of the lookup socket, the probe's input and the gateway's two clients. `checks::Library::built_in()` gives the inside ids for `related_inside`. The CIDR validators of `crates/checks` stay for the helper's comma-separated form, a different grammar.
+
+### Test hooks
+
+All test hooks sit behind one Cargo feature, `test-ranges`. `domain` defines it, and `https`, `lookup`, `gateway`, `probe`, `cli` and `range-stubs` each define `test-ranges = ["domain/test-ranges"]`. Only a `[features]` table names it: no dependency entry in any manifest enables it, so a normal build of the workspace never has it. The release build of `docs/install.md` and `probe/install.md` (`cargo build --release --locked`) leaves it off. Only the range's `builder` turns it on. A build with the feature writes `"test_ranges":true` in `hello` and in every run `intent` line, so a record from such a build shows it.
+
+| Hook | Crate | Unlocks |
+| --- | --- | --- |
+| Reserved-block exceptions | `domain::net` | 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24 and 2001:db8::/32. Never 127.0.0.0/8, ::1, 169.254.0.0/16, fe80::/10 or multicast |
+| `--root-hints <file>` | `lookup`, `probe`, `gateway` (for `data_sha256` only) | The resolver's root servers |
+| `--ct-crtsh-url <url>`, `--ct-certspotter-url <url>`, `--rdap-url <url>` | `lookup` | The stub's three ports |
+| `--provider-list <dir>` | `gateway`, `lookup`, `probe`, `cli` | The range's provider list |
+| `--lapse-seconds <n>`, `--overdue-seconds <n>`, `--retry-delay-seconds <n>` | `gateway`, `cli` | The lapse interval, the age of an `overdue` mark and the wait before the retry pass |
+| `ResolverConfig` with root socket addresses and ports | `domain` library API, under the feature | A test DNS server on 127.0.0.1 and a free port |
+| `Policy::loopback_for_tests()` | `domain` library API, under the feature | 127.0.0.1 and ::1 for the crates' own tests. No binary calls it: `crates/domain/tests/policy_use.rs` fails when a file under any `src/main.rs` or `src/bin/` of the workspace names it |
+| `ProbePaths` | `probe` library API | The paths of the allowlist, limits, egress file and state folder, for tests in a temporary folder |
+| `Roots::Pem(<file>)` | `https` library API, under the feature | A test CA. The range installs its CA in the system store instead |
+
+Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that parses the arguments, so the tests call the library. Without the feature, each test argument is a usage error.
+
+**Which pass runs each test file.** `scripts/check.sh` runs the workspace's tests without the feature (step `test`) and the hook crates' tests with it (step `test-ranges`). A file that needs a hook starts with `#![cfg(feature = "test-ranges")]`, so it compiles to nothing in the first pass. A file that checks the hooks are off starts with `#![cfg(not(feature = "test-ranges"))]`. Every other file runs in both.
+
+| Test file | Pass | Why |
+| --- | --- | --- |
+| `crates/domain/tests/dns_tests.rs`, `proof_tests.rs` | with | A test DNS server on 127.0.0.1 through `ResolverConfig` and `loopback_for_tests` |
+| `crates/domain/tests/net_tests.rs`, `policy_use.rs`, `state_tests.rs`, `mail_tests.rs`, `classify_tests.rs`, `ct_tests.rs`, `rdap_tests.rs`, `allowlist_tests.rs` | both | Parsing and rules only. `net_tests.rs` checks the test blocks with `cfg!(feature = "test-ranges")` |
+| `crates/https/tests/client_tests.rs` | with | A local HTTPS stub and `Roots::Pem` |
+| `crates/lookup/tests/lookup_tests.rs` | with | A test DNS server and a local HTTPS stub |
+| `crates/gateway/tests/scope_domain_tests.rs`, `domain_tests.rs`, `probe_link_tests.rs`, `plan_tests.rs`, `active_tests.rs` | both | The fake lookup service on a Unix socket and the fake probe on the SSH test server need no hook |
+| `crates/probe/tests/probe_tests.rs`, `active_tests.rs`, `nuclei_tests.rs` | with | Local listeners on 127.0.0.1 |
+| `crates/probe/tests/tls_hello_tests.rs` | both | Bytes against fixtures |
+| `crates/cli/tests/cli_tests.rs`, `crates/range-stubs/tests/*.rs`, `crates/data-tool/tests/*.rs`, `crates/checks/tests/*.rs`, `crates/evidence/tests/*.rs` | both | No hook |
+| `crates/gateway/tests/test_hooks_off.rs`, `crates/lookup/tests/test_hooks_off.rs`, `crates/probe/tests/test_hooks_off.rs`, `crates/cli/tests/test_hooks_off.rs` | without | Each test argument is a usage error, and 10.0.0.1 is refused as reserved |
+
+**The steps in `scripts/check.sh`.** Two steps go after the last step on `main` at the time of the DA1 task, in this order, and AGENTS.md "Build and test" gets the same two items with the same text:
+
+*   `test-ranges`: `cargo clippy --locked --all-targets -p domain -p https -p lookup -p gateway -p cli -p range-stubs --features domain/test-ranges,https/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges -- -D warnings`, then `cargo test --locked` with the same packages and features. DA4 adds `-p probe` and `probe/test-ranges`. Until DA3, `https` does not exist, so the DA1 form leaves out `-p https` and `https/test-ranges`, and DA3 adds them.
+*   `feature-leak`: `cargo metadata --format-version 1 --locked --no-deps`, piped to `jq -e '[.packages[].dependencies[] | select(.features | index("test-ranges"))] | length == 0'`. It fails when any dependency entry of any workspace manifest, normal, dev or build, enables `test-ranges`. Without `jq` the step is a tool skip. It stays shell because it is one query of Cargo's own data.
+
+### Milestones
+
+Part one is DA1 to DA3. Part two is DA4 to DA6. Each milestone adds one stage of the domain range, named in its heading. Each pass condition runs in `seawall-range-test --suite domain` on the domain range, unless it names a unit test, and each stage ends with `scripts/verify_chain.py` on an export of the record and with the capture check of the stage. After the pass condition, each milestone lists its tasks in order. Each task is one pull request that passes `scripts/check.sh` (and the `integration` job when it touches the range) on its own, and names the tasks it needs.
+
+*   **DA1 Record version 3, the lookup service, domains in scope and the domain range (stage `lookup`).** Entry: "Dependencies on earlier slices". Pass when:
+    *   `crates/evidence` and `scripts/verify_chain.py` accept the mixed sample with v1, v2 and v3 lines, refuse a copy with one edited line, refuse a v2 line with kind `proof`, and refuse a v3 `outcome` with state `proved`. The crate writes the sample's v3 lines byte for byte, and resumes a chain whose last line is v2.
+    *   The scope loader accepts `[[domain]]` and refuses each case of `scope_domain_tests.rs`.
+    *   The unit tests of `crates/domain/tests/dns_tests.rs` hold each acceptance rule and limit of "The lookup service".
+    *   On the range, `seawall-lookupd` in `tool`, asked with a `resolve` request by the range test, resolves `www.range.test` in both families from `root` through `ns-a`, and refuses a request with an unknown key.
+    *   `scripts/tests/test_packaging.sh` passes with the lookup socket and service units, their user, the socket mode 0660, `UMask=0007`, `IPAddressDeny=` with each reserved block, and the other sandbox keys.
+    *   The planted packets to 192.0.2.1 and 2001:db8:ffff::1 show in `capture-tool` and `sink`, and no other packet leaves the range network.
+    *   `seawall uninstall` prints the commands that remove the lookup unit and user (a test in `crates/cli/tests/cli_tests.rs`).
+    *   `docs/domain-answers.md` answers the DA1 questions. `timeout-minutes` of `integration.yml` is the measured time plus 20 minutes. The placement sentences and the AGENTS.md "Build and test" steps of "Test hooks" are in place.
+
+    Tasks, in order:
+
+    1.  **Placement and entry check.** This document into `docs/designs/`, the edits of "Placement", and the check of "Dependencies on earlier slices", with this plan updated where `main` differs. Needs nothing. Passes `check.sh`.
+    2.  **Record version 3.** Section 2 of "Target Files". Needs 1. Passes `check.sh` with the new sample.
+    3.  **The `domain` crate and the hooks.** `crates/domain/` with `net.rs`, `line.rs`, `reasons.rs`, `runs.rs`, `dns.rs`, `lookup.rs` and `data.rs` (root hints only), the `cli` manifest's `domain` dependency and feature with `crates/cli/tests/test_hooks_off.rs`, the two `check.sh` steps and AGENTS.md "Build and test". Needs 1. Passes `check.sh`, including `test-ranges` and `feature-leak`.
+    4.  **`seawall-lookupd`.** `crates/lookup/` with `resolve` and `end_run`, `packaging/seawall-lookupd.service`, `sysusers.conf`, `test_packaging.sh`, the uninstall lines, `docs/install.md` and the threat-model row. Needs 3.
+    5.  **Domains in the gateway.** `scope.rs` with `[[domain]]`, `lookup_client.rs`, `--lookup-socket`, the fake lookup service, `scope_domain_tests.rs` and `test_hooks_off.rs`, the gateway unit's `Wants=`. Needs 3, and 4 for the unit.
+    6.  **The domain range, stage `lookup`.** `crates/range-stubs/` with `seawall-stub-ct`, `range/domain/` for the stage, `crates/range-test/`'s `--suite domain`, the `check-integration.sh` and `integration.yml` changes (gate files), `docs/domain-answers.md` with the DA1 answers. Needs 2, 4 and 5. Passes `check.sh` and the `integration` job.
+
+*   **DA2 Ownership proof, authorisation and the daily proof check (stage `proof`).** Pass when, on the range:
+    *   `seawall domain add range.test` prints the TXT record. `seawall domain prove range.test` gives `proved` when `ns-a` and `ns-b` hold the token, and `not_proved` naming `ns-b` when `ns-b` serves the zone without it.
+    *   With `--lapse-seconds 5`, two `not_proved` results 5 seconds apart make `seawall status` show `range.test` lapsed, and a `proved` result ends it.
+    *   `seawall domain daily` writes a `proof` line for each of the six domains. `packaging/seawall-daily.timer` and its service pass `test_packaging.sh`.
+    *   An approver's `domain authorise` writes an `approval` line with the document's SHA-256 and the signed state, an operator's gets `not_allowed`, an expiry 367 days ahead and a country code `pt` get `bad_terms`, and `domain revoke` ends it.
+    *   Signed approvals: a raw `domain_authorise` request on the socket without a signature gets `signature_missing`, one whose state has a changed expiry after signing gets `signature_invalid`, one signed with another approver's enrolled key gets `key_not_yours`, and a signature copied from an earlier `approval` line gets `state_changed`. Each writes only a `refusal` line. `domain authorise --export`, a signature made with `ssh-keygen -Y sign -n seawall-domain`, and `domain submit` record the same approval, and `ssh-keygen -Y verify -n seawall-domain` verifies the state of the recorded line.
+    *   With `seawall-lookupd` stopped, `domain prove` and `domain daily` are refused with `lookup_unavailable`.
+    *   `capture-tool` shows only DNS packets to `root`, `ns-a` and `ns-b`.
+    *   `seawall uninstall` prints the commands that remove the daily timer and service.
+
+    Tasks, in order:
+
+    1.  **Proof and state.** `crates/domain/src/proof.rs` and `state.rs` with their tests, and `proof_dns` in `seawall-lookupd`. Needs DA1.
+    2.  **Signed domain states.** `crates/domain/src/decision.rs` (the state of each action, its rendering and parsing, verification through CL1's `protocol::sshsig` with the namespace `seawall-domain`) and `crates/domain/tests/decision_tests.rs`, including a state signed by `ssh-keygen -Y sign` that verifies and one with one changed byte that does not. Needs DA1. Can run beside 1.
+    3.  **Gateway operations.** `runs.rs`, `domain_flow.rs` (`domain_add`, `domain_prove`, `domain_draft`, `domain_authorise`, `domain_revoke`, `domain_sign` with the signature checks against CL1's approvers files, the proof part of `domain_daily`), `recover.rs`, `domain_tests.rs`. Needs 1 and 2.
+    4.  **Commands and the timer.** The DA2 commands of "Command line" with the signing steps (`--key`, `--signer ssh-keygen`, `--export`, `domain submit`, `domain sign`), the `status` domain line, `seawall-daily.service` and `.timer`, the uninstall lines, `test_packaging.sh`, `cli_tests.rs`. Needs 3.
+    5.  **Documents.** `docs/authorisation.md`, the privacy statement and the signed-approval rows in `docs/threat-model.md`, `docs/agents.md` (an agent never holds an approver key), `docs/evidence-schema.md` for the `proof` and `approval` lines. Needs 3. Can run beside 4.
+    6.  **Stage `proof`.** Its containers and cases with the range's approver keys, and `timeout-minutes` measured again (gate file). Needs 4.
+
+*   **DA3 Discovery, passive checks, guidance and the provider list (stage `discovery`).** Pass when:
+    *   `seawall-data providers --offline <fixtures>` writes `checks-library/providers/` byte for byte from saved copies (a unit test), and the committed list was made by a run of `seawall-data providers` against the real sources.
+    *   On the range, `seawall discover range.test --wait` lists every name that `range/domain/README.md` lists, including the names that only the CT stub shows, with the `cdn` address `third_party`, the RDAP owner from the stub and the reverse name from the range's reverse zone.
+    *   Each passive check gives the state of the zones table of "Test range for this slice": `finding` on `range.test`, `clean` on `clean.test`, the `not_checked` reasons on `bare.test`, the `multiple` and `loop` values on `multi.test`, `over_limit` on `lookups.test`. `spoofing-risk` is `high` on `range.test` and `low` on `clean.test`, and its card lists the findings that set it.
+    *   `lookups.test`'s labels give no host beyond its CT names (the wildcard test), its 10,000 CT names come in pages, and with the stub's `huge` switch its source is `truncated`. `docs/domain-answers.md` records the run's time.
+    *   With the Cert Spotter switch at `fail`, the run gives that source `failed` with `source_unavailable` and still lists the crt.sh names.
+    *   `seawall guidance range.test dmarc-weak` prints the card with a suggested record. After the test changes the DMARC record to `p=reject`, `seawall domain daily` makes `dmarc-weak` `clean`.
+    *   With `--overdue-seconds 5` and the lookup service stopped, a pair of `range.test` shows `overdue` after the daily chain's refusal, and `status` shows the time of the last completed passive run.
+    *   `seawall stop` during a passive run gives the run's `outcome` `stopped` and `not_checked` `stopped` for its passive checks without a line.
+    *   A lapsed domain's `discover` is refused with `proof_lapsed`.
+    *   `capture-tool` shows DNS to `root`, `ns-a` and `ns-b`, HTTPS to `stub-ct`, and no packet to `web-planted` or any other host. This ends part one.
+
+    Tasks, in order:
+
+    1.  **Outside check files.** `crates/checks/src/outside.rs`, the passive check files, `labels.txt`, `dkim-selectors.txt` and their tests. Needs DA2.
+    2.  **The provider list.** `crates/https/`, `crates/data-tool/` with `seawall-data providers`, the generated `checks-library/providers/` files, `data.rs` for all of them. Needs DA2. Can run beside 1.
+    3.  **Discovery and mail rules.** `ct.rs`, `rdap.rs`, `classify.rs`, `mail.rs` with their tests. Needs 1 and 2.
+    4.  **Lookups.** `ct`, `rdap` and PTR in `seawall-lookupd`, with the HTTPS client of `crates/https`. Needs 3.
+    5.  **Passive runs.** `passive.rs`, the passive part of the daily chain, the `overdue` mark, the stop of a passive run, the commands `discover`, `domain hosts` and `guidance`, and the `status` additions. Needs 4.
+    6.  **Stage `discovery`.** The zones `bare.test`, `multi.test` and `lookups.test`, the fixtures, the stub switches, the cases. Needs 5.
+
+*   **DA4 The probe, the allowlist, confirmation, the file proof and the probe's address (stage `probe`).** Pass when, on the range:
+    *   `seawall probe key` makes the key on an installation made by the first slice's `init`, and refuses a second time with `already_exists`. `crates/executor` and `crates/gateway/tests/gateway_tests.rs` pass unchanged after the move of the SSH client.
+    *   The `probe` container, installed by the steps of `probe/install.md`, gives `clean` to `seawall probe check`, with `port25` `open`, and `blocked` after the `echo` switch drops port 25.
+    *   After one confirmation in `range.test` without a reinstall, `probe check` gives `probe_mismatch` with part `allowlist` naming only `range.test`, `seawall status` prints `allowlist: out of date since <time>, decisions not installed: 1` and exits 1, and `seawall probe allowlist` lists that `approval` line with its approver and `seq` and the added host. A wrong pinned key gives `host_key_mismatch`. With the probe key file removed, `probe check` gives `probe_key_invalid`.
+    *   `domain confirm` by host and by range, `domain unconfirm` and `domain override` write their signed `approval` lines, and `seawall probe allowlist` prints the same bytes as the gateway's rendering.
+    *   Signed allowlist: the range installs on the probe, one at a time, an allowlist whose `range.test` section has no signature, one whose signed state gained a `host` line for the unconfirmed `stray.range.test` after signing, and, after the probe has seen `seq` 5 of `range.test`, one with its signed `seq` 4. A `host` request for an address that only the bad section allows gets `allowlist_unsigned`, `allowlist_signature_invalid` and `allowlist_replayed` in turn, `hello` lists the domain under `allowlist_refused` with that reason, a request for `clean.test` in the same file still runs, and `capture-probe` shows no packet to the address of a refused request. A section signed by a key that `/etc/seawall-probe/approvers` does not enroll gets `allowlist_key_unknown`, and one signed for another probe host key gets `allowlist_other_probe` (both unit tests in `crates/probe/tests/probe_tests.rs`).
+    *   The range test sends `host` requests to the probe with the probe key, as a compromised gateway can, and gets each refusal of steps 1 to 4, 6 to 10, 12 and 13 of "Probe protocol (part two)": an unknown key, an unknown check, an invalid limits file, the stop file, a stale provider list (a `--provider-list` copy with an old `date`), a domain not in the allowlist, a signed state past its `not-after`, a host outside the domain, an unconfirmed address, `169.254.169.254`, the `cdn` address without an override, `probe_address_mismatch` with `echo` switched to another address, `egress_unknown` with its HTTPS method switched off, and `probe_not_proved` with `root-probe` pointed at `ns-view`. `capture-probe` shows no packet to any address of those requests. In DA4 a `host` request with an empty `checks` list runs the refusals and the proof check only.
+    *   The file proof of `file.test` gives `proved` through `web-clean`, and its passive run writes `not_checked` `file_proof_only` for the domain-scope checks.
+    *   `seawall uninstall` prints the commands that remove the probe key files and the probe's files.
+
+    Tasks, in order:
+
+    1.  **The SSH client move.** `ssh.rs`, `lib.rs`, `read.rs` on top of it, `ssh_server.rs`. Needs DA3. Passes `check.sh` with the executor's and gateway's tests unchanged.
+    2.  **The probe key.** `write_key_pair`, `seawall probe key`, the uninstall lines, the gateway unit's `--probe-key`. Needs DA3. Can run beside 1.
+    3.  **Allowlist and protocol types.** `allowlist.rs` (version 2, rendered from the latest signed state of each domain) and `protocol.rs` with their tests. Needs DA3. Can run beside 1 and 2.
+    4.  **`seawall-probe`.** `crates/probe/` with `serve`, `hello`, the approvers file and the checks of step 8 with `seen/` (`src/approvals.rs`), the other refusals of `host`, the limits, the locks, the egress check, the proof check. Needs 3.
+    5.  **Gateway and commands.** `scope.rs` with `[probe]`, `probe_client.rs`, `probe_check`, `domain_confirm`, `domain_unconfirm`, `domain_override`, the file proof with `proof_file` in `seawall-lookupd`, the commands of DA4. Needs 1, 2 and 3.
+    6.  **Stage `probe`.** `probe/` with the approvers file step of `install.md`, `seawall-stub-echo`, the stage's containers and cases, the signed-allowlist cases among them. Needs 4 and 5.
+
+*   **DA5 Active checks, the daily active run, parallel sessions, port exceptions, stop and the legal sign-off (stage `active-checks`).** Pass when, on the range:
+    *   Each weakness that `range/domain/README.md` lists on `web-planted`, `ssh-planted`, `mail` and `ns-a` gives `finding` for its check, and `web-clean`, `mail-clean` and the hosts of `clean.test` give `clean`. `www.file.test` gets only the five checks of step 11, on port 443.
+    *   With the `echo` port-25 switch off, `smtp-starttls` gives `not_checked` with `egress_port_blocked` for port 25, and the card says why.
+    *   The `intent` line holds the plan of "Planning an active run": `many.multi.test` in parts `1/2` and `2/2`, `swept` for its addresses swept earlier in the run, and, after the test removes `ssh`'s address from `range.test`, that address in `not_current` with `address_not_current` in `status`. After the test adds an address to `www.range.test`, `status` counts one `new` address, and the address gets no packet.
+    *   With `parallel_hosts` 2, the run holds at most two sessions at once, `capture-probe` shows no two sessions on one address at once, and a third `host` request sent while both slots are taken, and one for an address held by a session, get `busy`. A request for `www.file.test` with `port-exposed` gets `check_not_allowed`. A refused session gives `not_checked` lines with its reason, and the retry pass runs it once more.
+    *   `capture-probe` shows, for each address, no more new connections a second and no more open connections than `limits.toml` allows, over all addresses no more than `total_per_second` connections, DNS queries and HTTP requests a second, and no packet to `cdn` or to an address the plan did not list.
+    *   The record holds a session's first `check` line before that session ends. A fake probe line for a check that the request did not hold gives `probe_bad_output` (a gateway test).
+    *   An approver's signed `domain except` for port 22 of `ssh-planted` makes `seawall status` show it `excepted`, an operator's gets `not_allowed`, a raw request without a signature gets `signature_missing`, and `--remove` makes it a finding again.
+    *   After `seawall stop`, after the stop file and after a session's time limit, `capture-probe` shows no new connection to a target more than 5 seconds later, and the record holds an `outcome` `stopped` for the first. After the `tool` container is killed during a session, no new connection to a target more than 15 seconds later, and after its restart an `outcome` `unknown`. A second `assess` during a run gets `run_in_progress`.
+    *   `seawall domain daily` runs the passive run and then the active run, each with its `intent` and `outcome`.
+    *   After the test removes `/.env` from `web-planted`, `seawall finding retest range.test/www.range.test exposed-file` closes the finding. `seawall guidance` for `ssh-auth-methods` on `ssh-planted` names the inside check and the line's `scope_target`.
+    *   The record of the active-checks stage is published as the release `domain-record-active-checks` and passes the checks of "Publishing the active-checks record".
+    *   `docs/domain-answers.md` holds the DA5 measurements: the time of the full run, the traffic in packets and bytes a second for the whole probe and for each address, and the time scaled to 400 addresses, under one hour (Q9).
+    *   The legal sign-off holds, as "The legal sign-off" gives it: `docs/legal-review.md`, its signature `docs/legal-review.md.sig` and `docs/legal-signers` are on `main`, and `crates/domain/tests/legal_review.rs` passes in `scripts/check.sh`. DA5 does not close without it (Q3).
+
+    Tasks, in order:
+
+    1.  **Active check files.** The active files, `ports.toml`, their tests. Needs DA4.
+    2.  **The checks in the probe.** `crates/probe/src/active/` with its tests. Needs 1.
+    3.  **Planning and active runs.** `plan.rs`, `active.rs`, the retry pass, the active part of the daily chain, `domain_except` with its signed state, the commands of DA5. Needs 1. Can run beside 2.
+    4.  **Stage `active-checks` and the publishing workflow.** The stage's containers and cases, the export, the step `Upload active-checks record` in `integration.yml` (gate file), `.github/workflows/domain-record.yml`, the AGENTS.md paragraph. Needs 2 and 3.
+    5.  **The legal sign-off.** `crates/domain/tests/legal_review.rs` and the three files of "The legal sign-off", which the owner signs and commits in this task's branch, and the two new gate files in every gate list ("The two files are gate files"). A gate change: the owner accepts it. Needs the lawyer's review of the texts as they stand after 4.
+    6.  **Publish the record.** After 4 and 5 have merged, the owner or the coordinator dispatches `domain-record` ("Publishing the active-checks record"). Then the task "Record the active-checks release URL" adds the release URL to `docs/domain-answers.md`. Needs 4 and 5.
+
+*   **DA6 Nuclei held to the session's addresses (stage `nuclei`).** Pass when, on the range:
+    *   The probe runs nuclei by the isolation method that `hello` reports, and `capture-probe` shows that every packet of nuclei went to an address of the session, also for the planted templates that try to leave: a redirect to `cdn`, a DNS name that resolves to `cdn`, and a request to 192.0.2.1.
+    *   A probe container without unprivileged user namespaces runs method B, reports `"proxy"` in `hello`, and passes the same capture test with the `http` templates only.
+    *   Each weakness that `range/domain/README.md` lists for the template set gives `finding`, and `web-clean` gives `clean`.
+    *   `crates/checks/tests/nuclei_templates.rs` shows that the set holds no template with an excluded tag or protocol, or with more than 5 requests.
+    *   The probe refuses a session with `nuclei_mismatch` at step 3 when its binary or a template file differs from the SHA-256 in the set.
+    *   `docs/domain-answers.md` records the run time at the DA6 defaults of "Nuclei in the probe (part two, DA6)", scaled to 400 addresses, under one hour.
+
+    Tasks, in order:
+
+    1.  **The template set.** `crates/checks/src/nuclei.rs`, `checks-library/nuclei/templates.toml`, `crates/checks/tests/nuclei_templates.rs`, `seawall-data nuclei-templates`, the three check files. Needs DA5.
+    2.  **Nuclei in the probe.** `crates/probe/src/nuclei/`, `nuclei_seconds`, the new defaults, `nuclei_tests.rs`. Needs 1.
+    3.  **Stage `nuclei`.** The probe image's nuclei files, the planted templates and cases, `probe/install.md`, the measured run time. Needs 2.
+
+### Publishing the active-checks record
+
+The owner decided on 2026-12-18 that the record of the active-checks stage is public and permanent: an asset of a GitHub release, not a workflow artifact that expires. The record comes from the domain range, so it holds only the range's test names and addresses, written by a build with `test-ranges` (`"test_ranges":true` in each run `intent` line), and no key material ("Record"). Publishing it shows no real host.
+
+**Where the record is.** The range test writes the export to `$SEAWALL_RANGE_DIR/domain/export/record-active-checks/`: `record/` from `seawall evidence export` and `last-fingerprint` from `seawall evidence anchor`, both run in `tool` before `down.sh`. `down.sh` keeps `export/` ("Test range for this slice").
+
+**Two workflows.** The `integration` job has a read-only token and no secrets (AGENTS.md, "The integration check"), and a release needs `contents: write`. So the work is split:
+
+1.  **`.github/workflows/integration.yml` (a gate file, changed in DA5).** In the job that runs the domain range (the one job `integration`, or the job `domain` in the matrix form of "Target Files"), a step `Upload active-checks record` runs after `scripts/check-integration.sh` when the event is a push to `main` and the script's last line is `check-integration.sh: PASS range`. It uses `actions/upload-artifact`, pinned by commit SHA, with `name: domain-record-active-checks`, `path: ${{ runner.temp }}/seawall-range/domain/export/record-active-checks/`, `if-no-files-found: error` and `retention-days: 7`. The artifact only carries the record to the second workflow.
+2.  **`.github/workflows/domain-record.yml` (new in DA5, workflow `domain-record`, job `publish`).** Started only by hand (`workflow_dispatch`) with one input, `run_id`. The job runs on `ubuntu-26.04` only when `github.ref` is `refs/heads/main`, with `permissions: {contents: write, actions: read}` and `GH_TOKEN: ${{ github.token }}` in its environment. Its steps:
+    1.  `Check run` (id `run`): `gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json workflowName,event,headBranch,conclusion,headSha` must show `integration`, `push`, `main` and `success`. It writes `head_sha` to the step's outputs. Any other run stops the job.
+    2.  `Checkout`: `actions/checkout`, pinned by commit SHA, with `ref` set to the `head_sha` output and `persist-credentials: false`.
+    3.  `Check tag`: `gh release view domain-record-active-checks` must fail. A published record is never replaced.
+    4.  `Download`: `gh run download "$RUN_ID" --name domain-record-active-checks --dir record-export`.
+    5.  `Verify`: `python3 scripts/verify_chain.py --anchor record-export/last-fingerprint record-export/record` prints `verify_chain: OK <fingerprint> anchor matches` and exits 0.
+    6.  `Package`: `domain-record-active-checks.tar.gz` with `record/`, `last-fingerprint`, a copy of `scripts/verify_chain.py` at the checked-out commit, and `VERIFY.txt`, which names the commit, the integration run's URL, the fingerprint, and the command `python3 verify_chain.py --anchor last-fingerprint record` with its expected output. Then `domain-record-active-checks.tar.gz.sha256` from `sha256sum`.
+    7.  `Publish`: `gh release create domain-record-active-checks --target <head_sha>` with both files, and release notes that repeat `VERIFY.txt`.
+
+`domain-record.yml` is not a gate file: no pull request check runs it, and it runs only from `main`, where every change to it has passed review and the gate. AGENTS.md gets a paragraph on it next to `ci.yml` and `records.yml` (DA5).
+
+**The artifact's 7 days.** The owner or the coordinator dispatches `domain-record` within 7 days of the `integration` run of the DA5 merge commit on `main`. After that, `gh run rerun <run_id>` runs the same commit again and uploads the artifact again, and the dispatch uses the same `run_id`.
+
+**Pass condition, part of DA5.** DA5 closes when: the release `domain-record-active-checks` exists with both files, its target is the DA5 merge commit, the SHA-256 of the downloaded archive equals the one in its `.sha256` file, and the command of `VERIFY.txt`, run on the unpacked asset outside the repository, prints `verify_chain: OK <fingerprint> anchor matches` with the fingerprint of the release notes. A second dispatch fails at `Check tag`. The task "Record the active-checks release URL", a task of its own after the release, adds the URL to `docs/domain-answers.md`.
+
+### The legal sign-off
+
+The lawyer's review (Q3) is part of DA5's pass condition. A signed commit does not survive the squash merge, so the signature is a file beside the text it signs:
+
+*   `docs/legal-review.md`: the date of the lawyer's review, the SHA-256 of the lawyer's signed letter that the owner keeps outside the repository, the SHA-256 of `docs/authorisation.md` and of this document as reviewed, and each change the review asked for, made.
+*   `docs/legal-review.md.sig`: the owner's detached SSH signature of that file, made by the owner alone with `ssh-keygen -Y sign -f <owner key> -n seawall-legal docs/legal-review.md`. Nobody else signs, and no agent holds the key.
+*   `docs/legal-signers`: an allowed-signers file of one line, `seawall-owner namespaces="seawall-legal" <owner public key>`, as `ssh-keygen -Y verify` reads it.
+
+`crates/domain/tests/legal_review.rs` (both passes) checks that the three files exist, that `docs/legal-signers` has exactly that one line, that the signature verifies for the principal `seawall-owner` and the namespace `seawall-legal` with `crates/protocol`'s SSHSIG verification from CL1, and that the SHA-256 that `docs/legal-review.md` records for `docs/authorisation.md` is the file's current SHA-256. So a change to the template fails `scripts/check.sh` until the lawyer has reviewed it and the owner has signed a new review. The test also holds the SHA-256 fingerprint of the owner's key as a constant, so replacing the key takes a change to both files.
+
+**The two files are gate files.** The owner decided on 2026-12-18 that `docs/legal-signers` and `crates/domain/tests/legal_review.rs` join the gate files of AGENTS.md rule 8, because a change to either can make the sign-off pass without the owner. The task that adds them (task 5 of DA5) also adds them to every place that lists the gate files on `main` today:
+
+*   `scripts/merge.sh`: the array `gate_files` and the comment above it, which says that test files are not gate files and now names this one test as the exception, with the reason.
+*   `scripts/tests/test_merge_gate.sh`: for each of the two files, a change without a `## Gate changes` section is refused, and one with the section and `Accepted by: owner` passes.
+*   `.github/workflows/integration.yml` is not in the list: the two files decide the sign-off, not the integration check.
+*   `.claude/workflows/task-runner.js`: the constant `GATE_FILES`, so the runner reports a change to either file in `gate_files_changed`. `scripts/tests/task-runner/stub.mjs` gets a case for one of them.
+*   `.claude/skills/task/SKILL.md`: the list in its gate-file step.
+*   AGENTS.md: the gate-file bullet of "The integration check" and the paragraph before the conditions of `scripts/merge.sh`, which says "These three files are the gate files". Both name the five files and say why the two new ones are gates.
+*   `scripts/README.md`: the rows of `merge.sh` and `lib/git-env.sh` where they name the gate files.
+
+The first task of DA5 searches `main` again (`git grep -n "scripts/lib/git-env.sh"`) and adds any other place to this list. `scripts/merge.sh` runs `main`'s copy, which does not yet list the two files, so the merge of that task is not held by the new list. So the task's checklist has a `## Gate changes` section that names the two new files and every file of the list above, and the owner writes `Accepted by: owner` in it. The coordinator does not merge the task without that line. Every later change to either file is held by `scripts/merge.sh` itself.
+
+When CL1's verification takes no namespace argument, the DA5 task adds one to `crates/protocol/src/sshsig.rs`, this slice's only change to `crates/protocol`, under AGENTS.md rule 3.
+
+### Target Files to Create/Modify
+
+Each entry names the milestone that adds it or changes it. A file that two milestones change says what each adds.
+
+#### 1. Repository root and CI
+
+*   `Cargo.toml` (Modify): `members` adds `crates/domain`, `crates/lookup` and `crates/range-stubs` (DA1), `crates/https` and `crates/data-tool` (DA3) and `crates/probe` (DA4), keeping the check-library members ("Dependencies on earlier slices").
+*   `Cargo.lock` (Modify, DA1 to DA6): the crates of "Dependencies".
+*   `deny.toml`: no change (the trial of "Dependencies"). A task whose `cargo deny check` fails stops and escalates.
+*   `AGENTS.md` (Modify): the first paragraph's list of designs (DA1, "Placement"). "Build and test": the items `test-ranges` and `feature-leak` of "Test hooks" after the last item (DA1), `-p probe` in the first (DA4). "The integration check": the domain range, its run folder, `SEAWALL_INTEGRATION_PART` and the FAIL step `domain <case>` (DA1), and a paragraph on `.github/workflows/domain-record.yml` next to `ci.yml` and `records.yml` (DA5). The gate-file bullet and the gate paragraph before the conditions of `scripts/merge.sh` name `docs/legal-signers` and `crates/domain/tests/legal_review.rs` (DA5, "The two files are gate files").
+*   `scripts/merge.sh`, `scripts/tests/test_merge_gate.sh`, `.claude/workflows/task-runner.js`, `scripts/tests/task-runner/stub.mjs`, `.claude/skills/task/SKILL.md` and `scripts/README.md` (Modify, DA5, a gate change that the owner accepts): the two new gate files of "The two files are gate files".
+*   `README.md` (Modify): the sentence of "Placement" (DA1). The claims: checks of a domain from DNS (DA3), and the sentence "No testing from outside the organisation's network" replaced by what the probe does (DA4, DA6).
+*   `llms.txt` (Modify): this design (DA1). The crate count, and the READMEs of the new crates: `crates/domain/`, `crates/lookup/` and `crates/range-stubs/` (DA1), `crates/https/` and `crates/data-tool/` (DA3), `crates/probe/` and `probe/install.md` (DA4).
+*   `.github/workflows/integration.yml` (Modify, a gate file: each change needs `## Gate changes` with `Accepted by: owner` in its pull request, AGENTS.md rule 8). DA1: installs `docker.io` and `docker-compose-v2` from the runner's distribution when `docker compose version` fails, and sets `timeout-minutes` to the measured time plus 20 minutes. In CL2's one-job form, the job runs `check-integration.sh` as now (`SEAWALL_INTEGRATION_PART=all`). In CL2's matrix form, DA1 adds a job `domain` on `ubuntu-26.04` that runs `check-integration.sh` with `SEAWALL_INTEGRATION_PART=domain`, the legs run with `machines`, and the final job `integration` also needs `domain`. Each later milestone measures again and changes `timeout-minutes` when the measurement plus 20 minutes passes it (DA2 to DA6). DA5 adds the step `Upload active-checks record` of "Publishing the active-checks record" to the job that runs the domain range.
+*   `.github/workflows/domain-record.yml` (Create, DA5, not a gate file): the workflow `domain-record` of "Publishing the active-checks record".
+*   `scripts/check-integration.sh` (Modify, DA1, a gate file), in CL2's form ("Dependencies on earlier slices"). It reads `SEAWALL_INTEGRATION_PART` (`all`, `machines` or `domain`, default `all`. Any other value is `FAIL setup`). After the light-or-heavy step, when the part is `all` or `domain`, the step `domain` runs `cargo run --release --locked -p range-test -- --suite domain "$dir/domain"` before `range/up.sh`, under the same `EXIT` trap. On a FAIL its step is `domain <case>` from the range test's last line (`domain` alone when the line is missing). The machine steps then run when the part is `all` or `machines`. `finish` runs `range/down.sh` only when `$dir/run` exists, so a domain failure leaves no machine range to stop, and on a failure prints the last 50 lines of each `$dir/domain/logs/*.log` besides the machine logs. The last line stays `check-integration.sh: PASS range` or `FAIL <step>`. It stays shell because it only orders the range programs.
+*   `scripts/tests/test_check_integration.sh` (Modify, DA1): a stub `cargo` on `PATH` for the domain step. Cases: a failing domain case gives `FAIL domain <case>` and runs no `range/down.sh`. `SEAWALL_INTEGRATION_PART=machines` starts no domain step. `domain` starts no `range/up.sh`. An unknown part gives `FAIL setup`. A light change starts no range.
+*   `scripts/check.sh` (Modify, DA1, DA3, DA4): the steps `test-ranges` and `feature-leak` of "Test hooks" (DA1), `-p https` (DA3), `-p probe` (DA4). `scripts/tests/test_check.sh` (Modify, DA1): the two step names in its expected list.
+
+#### 2. `crates/evidence/` and the verifier (DA1, then each milestone)
+
+*   `crates/evidence/src/event.rs` (Modify, DA1): `VERSION` becomes 3, `MIN_VERSION` stays 1. `Kind` adds `Proof` and `Discovery`. `State` adds `Proved`, `NotProved`, `Completed` and `Stopped`. The version-3 lists hold the version-2 lists plus these, with the rules of "Record".
+*   `crates/evidence/src/lib.rs` (Modify, DA1): the version-3 lists in the per-version check that CL1 added.
+*   `crates/evidence/src/writer.rs` (Modify, DA1): resumes a chain whose last line has any version from `MIN_VERSION` up, where CL1 resumes only version 1.
+*   `crates/evidence/tests/chain_tests.rs` and `crates/evidence/tests/sample/v3/` (Modify and Create, DA1): `sample/v1/` and `sample/mixed/` stay frozen. `sample/v3/` is `sample/mixed/` resumed by the version-3 writer with a line of each new kind and state (a `proof` with no state, one `proved`, one `not_proved`, a `discovery`, an outside `check`, an `outcome` `completed` and one `stopped`). A test checks that its first lines equal `sample/mixed/` byte for byte. `EVIDENCE_BLESS=1` rewrites only the version-3 part. New cases: a v2 line with kind `proof`, a v2 `outcome` `completed`, a v3 `outcome` `proved`, `v` 4, and a writer that resumes after a v2 line. The lists of each version are `Kind::exists_in` and `Kind::allows` in `crates/evidence/src/event.rs`.
+*   `scripts/verify_chain.py` (Modify, DA1): the version-3 table, with the same rules as the crate. It stays Python, the record's independent verifier.
+*   `scripts/tests/test_verify_chain.sh` (Modify, DA1): the verifier on the new sample, on a copy with one edited v3 line, and on a copy whose v2 line has kind `proof`.
+*   `docs/evidence-schema.md` (Modify): version 3, the new kinds and states (DA1), and the fields of each new line in the milestone that first writes it (DA2 to DA6).
+
+#### 3. `crates/checks/` and `checks-library/`
+
+*   `crates/checks/src/outside.rs` (Create, DA3): the outside file loader of "Outside checks" with `applies` and `ports`, the observation list with its values, phases and not-checked values, the placeholder check, and the state of a result and of a check line. `load_outside(text, inside_ids, ports)`. DA5 adds the active observations, DA6 `nuclei_templates`.
+*   `crates/checks/src/lib.rs` (Modify, DA3): exports the outside loader. The inside format does not change.
+*   `crates/checks/tests/outside_format_tests.rs` (Create, DA3): an unknown key, an unknown observation, a phase that does not fit the observation, an empty `finding`, a finding value the observation does not have, `ports` or `applies` on a passive file, a port not in `ports.toml`, an unknown placeholder, `related_inside` to a missing id.
+*   `crates/checks/tests/outside_library_tests.rs` (Create, DA3, extended in DA5 and DA6): loads every file of `checks-library/outside/` with the ids of `Library::built_in()`, and holds each to the table "The outside checks of this slice", `ports.toml` to the 47 ports, `labels.txt` to 50 distinct labels and `dkim-selectors.txt` to 20 distinct selectors.
+*   `crates/checks/tests/nuclei_templates.rs` (Create, DA6): the rules of the template set.
+*   `checks-library/outside/` (Create): `spf-missing.toml`, `spf-permissive.toml`, `spf-lookup-limit.toml`, `dmarc-missing.toml`, `dmarc-weak.toml`, `dkim-weak.toml`, `mta-sts-missing.toml`, `caa-missing.toml`, `spoofing-risk.toml`, `cname-dangling.toml`, `labels.txt` and `dkim-selectors.txt` (DA3). `port-exposed.toml`, `ssh-auth-methods.toml`, `tls-old-protocol.toml`, `tls-weak-cipher.toml`, `tls-certificate.toml`, `http-security-headers.toml`, `exposed-file.toml`, `smtp-starttls.toml`, `mail-access-starttls.toml`, `dns-zone-transfer.toml`, `mta-sts-policy.toml` and `ports.toml` (DA5). `admin-panel-exposed.toml`, `default-page.toml` and `known-version.toml` (DA6).
+*   `checks-library/nuclei/templates.toml` (Create, DA6): the reviewed template set.
+*   `checks-library/providers/root-hints.txt` (Create, DA1, by hand from IANA's `named.root`). `ranges.txt`, `cname-suffixes.txt`, `rdap-ipv4.json`, `rdap-ipv6.json` and `date` (Create, DA3, from `seawall-data providers`, which also rewrites `root-hints.txt`).
+*   `checks-library/README.md` (Modify, DA3, DA5, DA6): the outside files, the provider list and the rule that `seawall-data providers` runs before each release.
+
+#### 4. `crates/domain/` (new library)
+
+*   `crates/domain/Cargo.toml` (Create, DA1): `evidence`, `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki` from DA3. The feature `test-ranges`.
+*   `crates/domain/README.md` and `src/lib.rs` (Create, DA1).
+*   `crates/domain/src/net.rs` (Create, DA1): the reserved blocks, the address policy, the test exceptions and `loopback_for_tests`.
+*   `crates/domain/src/line.rs` (Create, DA1): the bounded line reader.
+*   `crates/domain/src/reasons.rs` (Create, DA1, extended in each milestone): the closed list of "Reasons".
+*   `crates/domain/src/dns.rs` (Create, DA1): the resolver of "The lookup service": root hints, the acceptance rules, the limits, the per-run delegation cache, random query ids and source ports, UDP with TCP after a truncated answer, and `ResolverConfig`.
+*   `crates/domain/src/lookup.rs` (Create, DA1, extended in DA2 to DA4): the request and response types of the lookup socket and their limits.
+*   `crates/domain/src/proof.rs` (Create, DA2): the token, the DNS proof check and the lapse rule. The file proof (DA4).
+*   `crates/domain/src/state.rs` (Create, DA2, extended in DA3 to DA5): the state of each domain folded from the record with `evidence::read_chain`: token, proof results, lapse, authorisation, hosts, confirmations, overrides, exceptions, the latest run of each kind and the `overdue` and stale marks.
+*   `crates/domain/src/ct.rs`, `rdap.rs`, `classify.rs`, `mail.rs` (Create, DA3): the CT answers and paging, the RDAP bootstrap and answers, the host classes, and the SPF, DMARC, DKIM, MTA-STS, CAA and spoofing rules.
+*   `crates/domain/src/data.rs` (Create, DA1 with `root-hints.txt` alone, extended in DA3, DA5 and DA6): the built-in data files, the file grammar of "Host classes and the provider list", and `data_sha256` over the files in use under their logical names. `crates/domain/src/runs.rs` (Create, DA1): run ids.
+*   `crates/domain/src/allowlist.rs` and `protocol.rs` (Create, DA4): the allowlist's rendering, sections and section hashes, parsing, the review search of "Reviewing a new file", the address decision, and the probe's request and response lines.
+*   `crates/domain/tests/dns_tests.rs`, `net_tests.rs` and `policy_use.rs` (Create, DA1): a referral chain, a missing glue record, an out-of-bailiwick record, a wrong source address, a truncated answer, a timeout, an oversized message, a CNAME loop, each limit. Each reserved block refused, the test blocks with the feature, never link-local or loopback from a binary.
+*   `crates/domain/tests/proof_tests.rs` and `state_tests.rs` (Create, DA2, extended to DA5): every server holds the token, one lacks it, none answers, a CNAME followed once, a second CNAME refused. The lapse rule. The folded state of each pair from several sessions and parts, and the `overdue` mark. The loop over many domains.
+*   `crates/domain/tests/mail_tests.rs`, `classify_tests.rs`, `ct_tests.rs`, `rdap_tests.rs` (Create, DA3): each SPF, DMARC and spoofing combination, a 1024-bit and a 2048-bit DKIM key, a provider address in a declared range, a CNAME to a provider suffix, each CT answer form, paging and truncation, a malformed answer, an RDAP timeout.
+*   `crates/domain/src/decision.rs` and `crates/domain/tests/decision_tests.rs` (Create, DA2, extended in DA4 and DA5): the domain state of "Signed domain decisions" for each action, its rendering and parsing, the `'''` refusal, and verification with `seawall-domain`, tested against signatures that `ssh-keygen -Y sign` makes.
+*   `crates/domain/tests/allowlist_tests.rs` (Create, DA4): the version-2 file from signed states, the same decisions give the same bytes, each section hash, the review search, and each address decision and refusal of steps 7 to 11 of "Probe protocol (part two)".
+
+#### 5. `crates/lookup/` (new program, DA1 to DA4)
+
+*   `crates/lookup/Cargo.toml` and `README.md` (Create, DA1): the binary `seawall-lookupd`, the dependencies of "Manifests", and the feature `test-ranges`.
+*   `crates/lookup/src/lib.rs` and a thin `src/main.rs` (Create, DA1): `--socket <path>` with its own bind ("The lookup service"), one request a connection, the limits, `resolve` and `end_run` (DA1), `proof_dns` (DA2), `ct` and `rdap` (DA3), `proof_file` (DA4).
+*   `crates/https/` (Create, DA3): `Cargo.toml`, `README.md`, `src/lib.rs` with `https::client` of "Dependencies", and `tests/client_tests.rs`.
+*   `crates/lookup/tests/lookup_tests.rs` (Create, DA1, extended in DA2 to DA4): each request against a test DNS server and a local HTTPS stub, an unknown key, an oversized or malformed answer refused, each response limit, a request to a reserved address refused, and a request without a pinned address that fails.
+*   `crates/lookup/tests/test_hooks_off.rs` (Create, DA1).
+
+#### 6. `crates/gateway/`
+
+*   `crates/gateway/Cargo.toml` (Modify, DA1): `domain`, the `tokio` features, and the feature `test-ranges` beside CL6's `test-faults`. No DNS or HTTPS crate: that work is in `seawall-lookupd`.
+*   `crates/gateway/src/lib.rs` (Modify, DA4): `pub mod ssh`.
+*   `crates/gateway/src/scope.rs` (Modify): `[[domain]]` (DA1), `[probe]` with `parse_host_key` (DA4).
+*   `crates/gateway/src/runs.rs` (Create, DA2, extended in DA3 and DA5): the one-run rule, run ids, the daily chain and its queue, the `intent` and `outcome` lines, the retry pass.
+*   `crates/gateway/src/domain_flow.rs` (Create, DA2): `domain_add`, `domain_prove`, `domain_draft`, `domain_authorise`, `domain_revoke`, `domain_sign`, the signature checks with CL1's `approvers.rs`, the proof part of `domain_daily`. DA4 adds `domain_confirm`, `domain_unconfirm`, `domain_override` and the file proof. DA5 adds `domain_except`.
+*   `crates/gateway/src/lookup_client.rs` (Create, DA1): the client of the lookup socket, the second parse of each response, `lookup_unavailable` and `lookup_bad_output`.
+*   `crates/gateway/src/passive.rs` (Create, DA3): the passive run, its limits and its stop.
+*   `crates/gateway/src/ssh.rs` (Create, DA4): the SSH client of "Reuse". `crates/gateway/src/read.rs` (Modify, DA4) uses it.
+*   `crates/gateway/src/probe_client.rs` (Create, DA4): `hello`, the session, the rules of "What the gateway accepts", closing the session on stop.
+*   `crates/gateway/src/plan.rs` (Create, DA5): "Planning an active run".
+*   `crates/gateway/src/active.rs` (Create, DA5): `assess` and the active `finding_retest`, the session order and the per-address rule.
+*   `crates/gateway/src/main.rs` (Modify, DA1 to DA5): `--lookup-socket` with the default `/run/seawall-lookup/lookup.sock` (DA1), each new operation with its role and refusals, the test-hook arguments including `--root-hints` and `--provider-list` for `data_sha256`, `--probe-key` (DA4, read at each probe request), the state built from the record at start, and the stop state also ending probe sessions (DA5).
+*   `crates/gateway/src/recover.rs` (Modify, DA2): a run `intent` with no outcome, or a queued chain, gets `outcome` `unknown` at start.
+*   `crates/gateway/README.md` (Modify, DA1 to DA5): the new arguments.
+*   `crates/gateway/tests/support/ssh_server.rs` (Modify, DA4): a configurable user, a streaming exec, standard input. `crates/gateway/tests/support/fake_lookup.rs` (Create, DA1).
+*   `crates/gateway/tests/scope_domain_tests.rs` (Create, DA1): an unknown key, a duplicate domain, an upper-case name, a trailing dot, a label of 64 characters, a name of 254, six domains, a range wider than /16 or /48, a range in each reserved block, 65 ranges, a bad selector, 33 selectors, a file without `[[domain]]` that behaves as before, and with the feature a range in 10.0.0.0/8 and in 2001:db8::/32. DA4 adds `[probe]`: a second table, an RSA host key, an unknown key.
+*   `crates/gateway/tests/domain_tests.rs` (Create, DA2, extended in DA3 to DA5): the role of each operation, the refusals of each in order, a proof against the fake lookup service, the authorisation terms, `run_in_progress`, `chain_queued`, `stopped`, a restart with an open run and with a queued chain, a passive run with one CT source failing, a lookup response with an unknown key, one over its limit, and no response.
+*   `crates/gateway/tests/probe_link_tests.rs` (Create, DA4), `plan_tests.rs` and `active_tests.rs` (Create, DA5), with the fake probe: each `probe_mismatch` part and domain, `host_key_mismatch`, `probe_key_invalid`, a bad line, a line over 64 KiB, an unrequested or repeated check id, the session byte cap, each `end` state's mapping, `not_checked` lines after a refusal, a `check` line in the record before the session ends, a stop that closes the session, the plan's parts, `not_current`, `new`, `swept` and order, the retry pass, the refusals of `assess` in order.
+*   `crates/gateway/tests/test_hooks_off.rs` (Create, DA1).
+
+#### 7. `crates/probe/` (new program, DA4 to DA6)
+
+*   `crates/probe/Cargo.toml` and `README.md` (Create, DA4): the binary `seawall-probe`, the dependencies of "Manifests", and the feature `test-ranges`.
+*   `crates/probe/src/approvals.rs` (Create, DA4): `/etc/seawall-probe/approvers`, the checks of step 8 for each domain, and `seen/`.
+*   `crates/probe/src/lib.rs` and a thin `src/main.rs` (Create, DA4): `serve`, `hello`, `host`, the refusals in order with exit 64, the watch of standard input and of the stop file, the session's time limit, the exit codes, `ProbePaths`. DA6 adds the subcommand `nuclei-jail`.
+*   `crates/probe/src/limits.rs` (Create, DA4, extended in DA5 and DA6): `limits.toml` and its bounds, the rate limiters, the back-off, the share of `total_per_second`.
+*   `crates/probe/src/locks.rs` (Create, DA4): the session slots and the address locks with `File::try_lock`.
+*   `crates/probe/src/egress.rs` (Create, DA4): `egress.toml`, the two methods, the port-25 test, `egress.json` with its lock and the 15-minute rule.
+*   `crates/probe/src/proof.rs` (Create, DA4): the DNS and file proof checks and `proof.json`.
+*   The HTTPS client comes from `crates/https`: the probe has no client setup of its own.
+*   `crates/probe/src/active/mod.rs`, `ports.rs`, `ssh_methods.rs`, `tls_hello.rs` (hand-written ClientHello and ServerHello parsing), `tls_cert.rs`, `http.rs`, `starttls.rs` (SMTP, POP3 and IMAP), `axfr.rs`, `mta_sts.rs` (Create, DA5). The folder is `active/`, not `checks/`, so its paths do not read as the `checks` crate.
+*   `crates/probe/src/nuclei/mod.rs`, `jail.rs`, `proxy.rs`, `resolver.rs` (Create, DA6): the nuclei child process, method A with `unshare`, `ip` and the relay, method B, the address-checking proxy and the session's resolver.
+*   `crates/probe/tests/probe_tests.rs` (Create, DA4, extended in DA5): each refusal with no connection reaching a test listener (`Policy::loopback_for_tests`). The claim "no packet" belongs to the capture tests of DA4. The end of standard input stops a session within 1 second, the stop file, the time limit, the `hello` fields, the line limits, `egress_unknown`, `probe_address_mismatch` and `port25` against a local echo stub, `busy` for a held slot and a held address (DA5).
+*   `crates/probe/tests/tls_hello_tests.rs` and `check_tests.rs` (Create, DA5): the ClientHello bytes of each version and weak group against fixtures, ServerHello parsing with an alert and a malformed message, each check against a local planted and clean server, the read timeouts, and connection rates within the limits by the listener's accept times.
+*   `crates/probe/tests/nuclei_tests.rs` (Create, DA6): with a stub nuclei program, the fixed argument list, the refusal on a changed SHA-256, the proxy's refusal of an address outside the session, the resolver's answers only for the session's names.
+*   `crates/probe/tests/test_hooks_off.rs` (Create, DA4).
+
+#### 8. `crates/cli/`
+
+*   `crates/cli/Cargo.toml` (Modify): `domain` and the feature `test-ranges = ["domain/test-ranges"]` (DA1), `checks` and `sha2` (DA2). The signing uses the `ssh-key` crate that CL1 adds to `cli`. `crates/cli/tests/test_hooks_off.rs` (Create, DA1).
+*   `crates/cli/src/main.rs` (Modify, DA1 to DA5): the commands of "Command line", with the first slice's output rules. `seawall uninstall` prints the commands of "Upgrade and uninstall" (DA1, DA2, DA4). `write_key_pair` and `probe key` of "Reuse" (DA4). The signing steps of "Signed domain decisions", with `domain sign` and `domain submit` (DA2).
+*   `crates/cli/tests/cli_tests.rs` (Modify, DA1 to DA5): each new command against a fake gateway socket and a record written with the evidence crate, in text and `--json`: accepted, refused, no gateway, a bad response, `--wait` on a run that completes, stops or runs past `wait_seconds`, `guidance` with and without a `scope_target`, `status` with each mark and the allowlist line, `probe allowlist` against a fixture with its review list, `probe key` on a fresh and an existing key folder, and `uninstall`'s new removals. `crates/cli/tests/test_hooks_off.rs` (Create, DA2).
+*   `crates/cli/README.md` (Modify, DA2 to DA5).
+
+#### 9. `probe/` (DA4)
+
+*   `probe/install.md` (Create): the steps of "The probe (part two)", the build and copy of the binary, `/etc/seawall-probe/approvers` from each approver's `seawall key show`, the allowlist review and install with the `seq` check of "Signed domain decisions", the port-25 step, the limits install, the upgrade with the tool, the removal. DA6 adds the nuclei install and the user-namespace check.
+*   `probe/README.md` (Create): the files of the folder and the design sections.
+*   `probe/limits.toml` (Create): every key of the limits table with its default. DA6 adds `nuclei_seconds` and the new defaults.
+*   `probe/egress.toml` (Create): the shipped list of "The probe's own address", `[[smtp]]` included.
+*   `probe/sshd-seawall-probe.conf` (Create): the keepalive `Match` block, or the global form of A7.
+
+#### 10. `packaging/`
+
+*   `packaging/seawall-lookupd.service` (Create, DA1): the unit of "The lookup service". No socket unit.
+*   `packaging/sysusers.conf` (Modify, DA1): `u seawall-lookup - "Seawall lookup" / /usr/sbin/nologin` and `m seawall-gw seawall-lookup`.
+*   `packaging/seawall-daily.service` and `seawall-daily.timer` (Create, DA2): `Type=oneshot`, `ExecStart=/usr/local/bin/seawall domain daily`, with the `User=` and `Group=` of `seawall-retest.service`. The timer of "Runs".
+*   `packaging/seawall-gatewayd.service` (Modify, DA1, DA4): `Wants=seawall-lookupd.service` and `After=seawall-lookupd.service` (DA1). `ExecStart=` gets `--probe-key /var/lib/seawall/keys/gw/probe` before `--read-key`, so the read key stays the last argument that `test_packaging.sh` checks (DA4).
+*   `packaging/config.toml`: no change. The proof age (600 seconds), the lapse interval (3600 seconds), the `overdue` age (26 hours), the retry delay (5 minutes) and the provider list's age (90 days) are constants of `domain`, so CL2's `config.rs` gets no key from this slice.
+*   `scripts/tests/test_packaging.sh` (Modify, DA1, DA2, DA4). DA1: `seawall-lookupd.service` has `User=seawall-lookup`, `Group=seawall-lookup`, `UMask=0007`, `RuntimeDirectory=seawall-lookup`, `RuntimeDirectoryMode=0750`, `ExecStart=` with `--socket /run/seawall-lookup/lookup.sock` and no key path, `IPAddressDeny=` with each reserved block, `InaccessiblePaths=` with `/var/lib/seawall` and `/etc/seawall`, and each other sandbox key of "The lookup service". No `seawall-lookupd.socket` exists. `sysusers.conf` has `u seawall-lookup` and `m seawall-gw seawall-lookup`. The gateway unit has `Wants=` and `After=seawall-lookupd.service`. `docs/install.md`'s build command has no `--features`. DA2: the daily units. DA4: the gateway's `--probe-key`.
+
+#### 11. `range/domain/`
+
+*   `range/domain/compose.yaml` (Create, DA1, extended in DA3 to DA6): the containers and the dual-stack network of "Test range for this slice".
+*   `range/domain/pins.env` (Create, DA1): the `debian:13-slim` and `rust` digests and the snapshot date.
+*   `range/domain/images/` (Create): `builder/`, `nsd/`, `tool/`, `stubs/` (for `stub-ct` and `echo`), `sink/`, `capture/` (DA1). `web/` (DA3). `probe/` (DA4). `mail/` and `ssh/` (DA5). The nuclei files of the probe image (DA6).
+*   `range/domain/zones/` (Create): `root.zone`, `range.test.zone`, `range.test-notoken.zone`, `clean.test.zone` and the reverse zones (DA1). `bare.test.zone`, `multi.test.zone` and `lookups.test.zone` (DA3). `file.test.zone` (DA4). Markers such as `@DKIM_S1@` that `up.sh` fills.
+*   `range/domain/fixtures/` (Create, DA1, extended in DA3): the stub's crt.sh, Cert Spotter and RDAP answers, the 10,000 names of `lookups.test` in pages.
+*   `range/domain/config/` (Create, DA1, extended in DA4): the range's `scope.toml`, `root-hints.txt` and `providers/` (DA1), `egress.toml` and `limits.toml` (DA4).
+*   `range/domain/up.sh`, `down.sh` and `tool-start.sh` (Create, DA1): the contract of "The scripts".
+*   `range/domain/README.md` (Create, DA1, extended in each milestone): what is planted where.
+
+#### 12. Rust tools of the range and the data
+
+*   `crates/range-stubs/` (Create): `Cargo.toml`, `README.md`, `src/lib.rs`, `src/bin/seawall-stub-ct.rs` (DA1, RDAP and the switch modes in DA3) and `src/bin/seawall-stub-echo.rs` (DA4), with tests of each switch in `tests/stub_ct_tests.rs` and `tests/stub_echo_tests.rs`.
+*   `crates/data-tool/` (Create): `Cargo.toml`, `README.md`, `src/lib.rs` with the logic and a thin `src/main.rs`: `seawall-data providers [--offline <dir>]` (DA3) and `seawall-data nuclei-templates <release folder> [--set <file>]` (DA6). Tests: `tests/providers_tests.rs` on fixtures in `tests/fixtures/` (the format, the order, no reserved range, a provider file in a changed format refused) and `tests/nuclei_templates_tests.rs` (a filled `sha256`, `sha256_changed`, `missing`, `interactsh`, the sorted rewrite).
+*   `crates/range-test/` (Modify, DA1 to DA6): `Cargo.toml` (the dependencies of "Manifests") and `src/main.rs` (`--suite` and `--lookup-request` in the parser, "The range test"). The domain suite in `src/domain/mod.rs` (the stage list), one module for each stage named after it (`lookup.rs`, `proof.rs`, `discovery.rs`, `probe.rs`, `active_checks.rs`, `nuclei.rs`), the pcap reader and the capture rules in `src/domain/capture.rs`, and the export in `src/domain/export.rs` (DA5).
+
+#### 13. `docs/`
+
+*   `docs/designs/domain_assessment.md` (Create, DA1): this document.
+*   `docs/designs/seawall.md` (Modify): the placement sentences and the scope file's `[[domain]]` table (DA1), the operation and role lists (DA2 to DA5), `[probe]` and the alternative "Checks from outside the network with a probe", which now points here (DA4), the stop bullet (DA5).
+*   `docs/domain-answers.md` (Create, DA1, extended in DA3 to DA6).
+*   `docs/authorisation.md` (Create, DA2): the template.
+*   `docs/legal-review.md`, `docs/legal-review.md.sig` and `docs/legal-signers` (Create, DA5, signed by the owner): "The legal sign-off". `crates/domain/tests/legal_review.rs` (Create, DA5). `docs/legal-signers` and the test are gate files from that task on.
+*   `docs/threat-model.md` (Modify): its source sentence names both designs, the lookup service row (DA1), the privacy statement and the rows of part one (DA2, DA3), the signed-approval rows (a compromised gateway can no longer widen the allowlist, and an approver's key is a new row) (DA2), the probe and the echo rows (DA4), nuclei (DA6).
+*   `docs/agents.md` (Modify, DA2 to DA6): every new command and operation, and what an agent leaves to a person: authorise, confirm, override, port exceptions, resume and installing the allowlist on the probe.
+*   `docs/install.md` (Modify): the lookup service's user and units (DA1), the daily timer (DA2), the probe key and the build of `seawall-probe` (DA4).
+*   `docs/dependencies.md` (Modify, DA1 to DA6): each new crate with its features, users and license, and nuclei with its templates.
+*   `crates/README.md` (Modify, DA1, DA3, DA4): the new crates and the count. `crates/evidence/README.md` (Modify, DA1): version 3 and the `sample/v3/` folder. `crates/checks/README.md` (Modify, DA3, DA6): the outside loader and the template-set loader. `scripts/README.md` (Modify, DA1, DA5): the domain step of `check-integration.sh`, the steps of `check.sh`, and the version-3 table of `verify_chain.py`. `range/README.md` (Modify, DA1): a link to `range/domain/README.md`.
+
+### Command line
+
+Every command follows the first slice's output rules: text lines on standard output, errors as `seawall: <text>` on standard error, the last line `fingerprint: <fp>` or `fingerprint: unknown`, and `--json` for one JSON object with `ok`, `error`, `detail`, the command's fields and `fingerprint`. Each text label is the name of its JSON field. Exit 0 when the command did what it asked and every result it prints is `clean` or `clean (excepted)`, 2 for a usage error, and 1 otherwise: a refusal, a `finding`, `check_failed` or `not_checked` result, an `overdue` or stale mark, or an allowlist out of date. `--socket <path>` and `--record <dir>` default as in the first slice.
+
+| Command | How | Text output | JSON fields | Milestone |
+| --- | --- | --- | --- | --- |
+| `domain add <domain> [--proof dns \| --proof file --host <name>]` | `domain_add` | `label: <name>` and `value: <text>`, or `url: <url>` and `value: <token>` | `domain`, `label`, `url`, `value` | DA2, file in DA4 |
+| `domain prove <domain>` | `domain_prove` | `state: <state>`, `lapsed: yes\|no`, one `server: <name> <address> <answer>` line each, or `url:`, `status:` and `answer:` for a file | `domain`, `state`, `lapsed`, `servers`, `url`, `status`, `answer` | DA2 |
+| `domain authorise <domain> --document <file> --signed-by <text> --expires <YYYY-MM-DD> --countries <CC,CC> [--probe-address <address>]...` | hashes the file, then `domain_authorise` | `domain:`, `document_sha256:`, `expires:`. A file over 16 MiB is refused with `document_too_large` before the request | `domain`, `document_sha256`, `expires` | DA2 |
+| `domain revoke <domain>` | `domain_revoke` | `revoked: <domain>` | `domain` | DA2 |
+| `domain sign <domain>` | `domain_sign` | `domain:`, `seq:` | `domain`, `seq` | DA2 |
+| `domain submit <folder>` | the operation named by the `action` line of each `.state` file, with its `.sig` file | the output of that operation | the output of that operation | DA2 |
+| `domain daily [--wait]`, `discover <domain> [--wait]`, `assess [<domain>] [--wait]`, `finding retest <target> <check> [--wait]` | the run operation | `run: <id>`, `queued: yes` when queued, and for `assess` `sessions: <n>` and `wait_seconds: <n>`. With `--wait`, it reads the record every 2 seconds until the run's `outcome` line and prints one `<target> <check> <state> [<reason>]` line for each of the run's `check` lines and `outcome: <state>` | `run`, `queued`, `sessions`, `wait_seconds`, and with `--wait` `checks` and `outcome` | DA2, DA3, DA5 |
+| `domain hosts <domain>` | reads the record | one line a host and address: `<host> <address> <class> <provider or -> <owner or -> <reverse or -> <confirmed: host, range or no>`, with `gone`, `not_current` or `new` when it applies | `hosts` | DA3, confirmed in DA4, `not_current` and `new` in DA5 |
+| `guidance <target> <check>` | reads the record | the card of "Guidance cards and status" | `card` | DA3 |
+| `domain confirm <domain> (<host>... \| --range <range>)`, `domain unconfirm <domain> (<host>... \| --range <range>)`, `domain override <domain> <host> <address> --reason <text>` | the approval operation | `confirmed: <host> <address>...`, `needs_override: <host> <address>`, and the reminder to reinstall the allowlist | the response's fields | DA4 |
+| `domain except <domain> <host> <port> --reason <text>`, `domain except <domain> <host> <port> --remove` | `domain_except` | `host:`, `port:`, `removed: yes\|no` | `host`, `port`, `removed` | DA5 |
+| `probe key [--keys <dir>] [--gateway-user <name>]` | as root, no socket | `probe_key: <keys>/gw/probe` and `public_key: <keys>/probe.pub`. It refuses with `already_exists` when either file exists | `probe_key`, `public_key` | DA4 |
+| `probe allowlist [--out <file>]` | reads the record and the last `hello` in it | the file, then `sha256: <hex>`, then for each domain whose installed section differs the review list of "Reviewing a new file". With `--out`, it writes the file and prints the hash and the review list | `allowlist`, `sha256`, `review` | DA4 |
+| `probe check` | `probe_check` | `state: <state>`, `part: <part>` on a mismatch, and the `hello` values, `port25` included | the response's fields | DA4 |
+| `status` | reads the record | the top of "Guidance cards and status", one `domain: <name> proof <state> [lapsed] authorisation <until\|none\|expired\|revoked> [expires soon]` line each, then the outside pairs with their state, `excepted` results and marks | adds `domains`, `last_runs`, `new_addresses`, `allowlist` and the outside pairs | DA2, DA3, DA4, DA5 |
+
+`--wait` gives up after the run's `wait_seconds`, which the response and the `intent` line carry: the bound of "Capacity" plus 60 seconds for an active run, and 30 minutes for each domain plus 60 seconds for a passive run. It then exits 1 and writes to standard error `seawall: wait_timeout: run <id> has no outcome after <n> seconds` and `detail: seawall status shows the results written so far`. With `--json`, `error` is `wait_timeout` and `detail` holds the second text.
+
+**Signing options.** Every approver command that records a decision (`domain authorise`, `revoke`, `sign`, `confirm`, `unconfirm`, `override` and `except`) takes `--key <file>` (default `~/.config/seawall/approver_ed25519`), `--signer ssh-keygen` and `--export <folder>`, and runs the three steps of "Signed domain decisions": `domain_draft`, the printed change, then the operation with the signature. Before it signs, it prints `seq:`, `added:` and `removed:` lines, one for each line that the new state adds or removes. With `--export` it prints `state: <folder>/<domain>.<seq>.state` and sends nothing more.
+
+The `status` line of the allowlist is `allowlist: out of date since <time>, decisions not installed: <n>`, and with `--json` the field `allowlist` holds `out_of_date_since` and `not_installed`.
+
+### Verification Plan
+
+*   **Build and unit tests**: a clean `check.sh: PASS <sha>` with no tool skips (AGENTS.md, "Build and test"). It runs every check-library step, then `test-ranges` (clippy and the tests of the hook crates with the feature) and `feature-leak`. The legal test `crates/domain/tests/legal_review.rs` runs in step `test` from DA5.
+*   **Probe refusals**: `crates/probe/tests/probe_tests.rs` shows that no connection reaches the test listener for a refused request. The capture cases of the stage `probe` show that no packet leaves.
+*   **Domain range**: the pass conditions of DA1 to DA6 as the cases of `seawall-range-test --suite domain`, one stage each, run by `scripts/check-integration.sh` in the `integration` workflow, each stage followed by `scripts/verify_chain.py` and the capture check.
+*   **Journeys**: CUJ 1 and CUJ 2 in the stage `proof`. CUJ 3 and CUJ 4 in `discovery`. CUJ 5 in `proof` (lapse) and `discovery` (refused run). CUJ 9 in `probe`. CUJ 6, CUJ 7 and CUJ 8 in `active-checks`.
+*   **Record of a full range run**: the release `domain-record-active-checks`, published by the workflow `domain-record` and verified by the command in its `VERIFY.txt` ("Publishing the active-checks record"). It is a record of the range, not of a real network.
+*   **Legal sign-off**: the three files and the test of "The legal sign-off", part of the pass condition of DA5 (Q3). DA5 does not close without them.
