@@ -13,6 +13,9 @@
 //! fingerprint of the new record line.
 
 mod check_flow;
+// The fix flow of M2 calls the health checks. The binary has no caller yet.
+#[allow(dead_code)]
+mod health;
 mod read;
 mod scope;
 

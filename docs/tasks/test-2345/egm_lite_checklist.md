@@ -32,21 +32,22 @@ The task depends on the M1 milestone close. The coordinator's ledger has the `m1
 
 ## Change targets
 
-- [ ] crates/gateway/src/health.rs (create): the `Outcome` type, `ssh_reconnect`, `tcp_connect` and the two time limits above, with a module comment that names the design sections. Unit tests in the module, each on its own `tokio` current-thread runtime with `enable_io` and `enable_time`:
+- [x] crates/gateway/src/health.rs (create): the `Outcome` type, `ssh_reconnect`, `tcp_connect` and the two time limits above, with a module comment that names the design sections. Unit tests in the module, each on its own `tokio` current-thread runtime with `enable_io` and `enable_time`:
     *   `ssh_reconnect` pass: the test SSH server answers `inspect helper_checksum` with the checksum of `helper/seawall-helper`. The outcome passes, and the server ran exactly that one command on one new connection.
     *   `ssh_reconnect` fail: a server that answers another checksum gives `helper_checksum_mismatch` with both checksums in `detail`. A target that pins another host key gives `host_key_mismatch` and the server ran no command. A server that exits 1 with a stderr line gives `cannot_read` with that line.
     *   `ssh_reconnect` timeout: a local TCP listener that accepts and never sends the SSH banner, with a limit of 300 ms, gives `timeout` within about the limit (the test asserts it returns in under 5 seconds). The test keeps the accepted stream in a variable that lives until the call returns, because a dropped stream gives the client an EOF and `unreachable`.
     *   `tcp_connect` pass: a local `std::net::TcpListener` on `127.0.0.1:0` gives a pass, and `detail` names `127.0.0.1` and the listener's port.
     *   `tcp_connect` fail: a port that a listener bound and then dropped gives `connect_failed`.
     *   `tcp_connect` timeout: a local listener whose accept queue is full, made with `nix::sys::socket::listen` and a backlog of 0, with one connection that fills the queue and is never accepted, and a limit of 300 ms, gives `timeout`. [⏳ ACK] that a full queue holds a new connect without a refusal on both Linux (CI) and macOS (the owner's laptop): the unit test is that empirical test, and it runs in `cargo test -p gateway` on both. When a platform refuses the connect instead, the builder records the result here and asks the spec reviewer's follow-up round for another local way to hold a connect, never an address outside the machine.
-    *   `Outcome::outputs`: the keys and their order for a pass and a fail.
-- [ ] crates/gateway/tests/support/ssh_server.rs (create): the test SSH server moves here from `tests/gateway_tests.rs`, unchanged in behavior: `Reply`, `Replies`, `TestHandler`, `SshServer`, `random_key`, `helper_checksum` and `target_table`. The moved items become `pub`, and so do the fields that the tests read or build: `SshServer::port` and `host_key`, `Reply { exit, stdout, stderr }` and `Replies { by_command, default }`. The file starts with `#![allow(dead_code)]` and a comment, because each crate that includes it uses only part of it. Cargo does not build a file in a subfolder of `tests/` as a test of its own.
-- [ ] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): `#[path = "support/ssh_server.rs"] mod ssh_server;` and `use` lines in place of the moved code. The `use` lines that only the moved code needed go, so that `clippy -D warnings` finds no unused import. `closed_port` stays here. No test changes, and the count of tests stays the same.
-- [ ] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): `mod health;` with `#[allow(dead_code)]` and a comment that the fix flow of M2 calls it, because the binary has no caller yet and `clippy -D warnings` refuses dead code. The health tests reach the test server through `#[cfg(test)] #[path = "../tests/support/ssh_server.rs"] mod ssh_server;` in `health.rs`. The module comment of `main.rs` does not change: it names the operations built, and this task builds none.
-- [ ] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify, rule 18): `src/health.rs` in "Files", and `tests/support/ssh_server.rs` as the test SSH server that the integration tests and the health tests share.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Closed lists", the Health types bullet: each type's time limit (`ssh_reconnect` 20 seconds, below the 30-second call timer of a read, `tcp_connect` 10 seconds), what passes, and the fail reasons (`helper_checksum_mismatch`, the read reasons, `connect_failed`, `timeout`), and the `outputs` form that the record line of the fix flow holds. One sentence says that "from an allowed address" is checked by the fix flow before it applies: the tool's address must be in the step's allowed addresses, and `tcp_connect` records the source address it used. "5.": the `health.rs` bullet names the two types and their unit tests against the test SSH server and a local listener. No other section changes.
-- [ ] Section "Writing audit" of this checklist (fill during exec): `crates/gateway/README.md` is user-facing, so it gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per skill. `docs/designs/seawall.md` is outside the audit (rule 18).
-- [ ] Run `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+        *   Result (exec): the full queue holds a connect on Linux (checked in a Linux container: the second connect timed out) and does not on macOS, which resets the connection or keeps accepting. So `tcp_connect_times_out_on_a_full_accept_queue` runs on Linux only (`#[cfg(target_os = "linux")]`). It sets the backlog to 0 with a second `nix::sys::socket::listen` on a bound `std::net::TcpListener`, because `SockaddrIn` needs the nix `net` feature. On every platform, `tcp_connect_times_out_on_a_held_connect` passes a connect that never ends (`std::future::pending`) to `connect_outcome`, the private function that `tcp_connect` calls, and gets `timeout`. No address outside the machine is used.
+    *   `Outcome::outputs`: the keys and their order for a pass and a fail. serde_json in this workspace sorts the keys of an object, so the order is `argument`, `detail`, `health`, `passed`, `reason`, as the record writes it.
+- [x] crates/gateway/tests/support/ssh_server.rs (create): the test SSH server moves here from `tests/gateway_tests.rs`, unchanged in behavior: `Reply`, `Replies`, `TestHandler`, `SshServer`, `random_key`, `helper_checksum` and `target_table`. The moved items become `pub`, and so do the fields that the tests read or build: `SshServer::port` and `host_key`, `Reply { exit, stdout, stderr }` and `Replies { by_command, default }`. The file starts with `#![allow(dead_code)]` and a comment, because each crate that includes it uses only part of it. Cargo does not build a file in a subfolder of `tests/` as a test of its own.
+- [x] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): `#[path = "support/ssh_server.rs"] mod ssh_server;` and `use` lines in place of the moved code. The `use` lines that only the moved code needed go, so that `clippy -D warnings` finds no unused import. `closed_port` stays here. No test changes, and the count of tests stays the same.
+- [x] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): `mod health;` with `#[allow(dead_code)]` and a comment that the fix flow of M2 calls it, because the binary has no caller yet and `clippy -D warnings` refuses dead code. The health tests reach the test server through `#[cfg(test)] #[path = "../tests/support/ssh_server.rs"] mod ssh_server;` in `health.rs`. The module comment of `main.rs` does not change: it names the operations built, and this task builds none.
+- [x] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify, rule 18): `src/health.rs` in "Files", and `tests/support/ssh_server.rs` as the test SSH server that the integration tests and the health tests share.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Closed lists", the Health types bullet: each type's time limit (`ssh_reconnect` 20 seconds, below the 30-second call timer of a read, `tcp_connect` 10 seconds), what passes, and the fail reasons (`helper_checksum_mismatch`, the read reasons, `connect_failed`, `timeout`), and the `outputs` form that the record line of the fix flow holds. One sentence says that "from an allowed address" is checked by the fix flow before it applies: the tool's address must be in the step's allowed addresses, and `tcp_connect` records the source address it used. "5.": the `health.rs` bullet names the two types and their unit tests against the test SSH server and a local listener. No other section changes.
+- [x] Section "Writing audit" of this checklist (fill during exec): `crates/gateway/README.md` is user-facing, so it gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per skill. `docs/designs/seawall.md` is outside the audit (rule 18).
+- [x] Run `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -63,12 +64,18 @@ The task depends on the M1 milestone close. The coordinator's ledger has the `m1
 
 Spec review: required
 
+## Writing audit
+
+*   crates/gateway/README.md, better-writing: one finding, an elliptical sentence ("the fix flow of M2 will."). Changed to "No caller uses them yet. The fix flow of M2 will call them." Sentence lengths and terms are within the concept limits.
+*   crates/gateway/README.md, no-ai-slop: no finding. No change.
+*   crates/gateway/README.md, humanizer: no finding. No change.
+
 ## Handoff
 
-*   Step done: triage of spec review round 1 (passed, LGTM).
+*   Step done: exec (build), all change targets done.
 *   Head: this commit (`git log -1` on task/test-2345).
-*   Next step: exec.
-*   Files to read: docs/tasks/test-2345/egm_lite_checklist.md, docs/tasks/test-2345/followups.md.
+*   Next step: code review of round 1.
+*   Files to read: docs/tasks/test-2345/egm_lite_checklist.md, crates/gateway/src/health.rs, crates/gateway/tests/support/ssh_server.rs.
 
 ---
 
