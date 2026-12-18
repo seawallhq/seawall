@@ -67,10 +67,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build (exec), every change target done.
-*   Head: the build commit on top of d8e8089.
-*   Next step: review round 1 on diff-round-1.diff.
-*   Files to read: docs/tasks/test-2352/egm_lite_checklist.md, docs/designs/*.md, AGENTS.md, README.md, llms.txt.
+*   Step done: triage of diff review round 1 (LGTM, P2 and P3 deferred to followups.md).
+*   Head: the records commit on top of 54585b1.
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2352/diff-review.md, docs/tasks/test-2352/followups.md, docs/tasks/test-2352/egm_lite_checklist.md.
 
 ---
 
