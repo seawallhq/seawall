@@ -111,6 +111,7 @@ It prints the SHA-256 checksum of the installed helper. It equals `sha256sum hel
 | `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none` |
+| `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
 
 `ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
 

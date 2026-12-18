@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::{
-    ACCOUNTS, Class, FACTS, FormatError, HEALTH_TYPES, HealthCheck, ReadFailed, STEP_TYPES, State,
-    StepType, load, parse,
+    ACCOUNTS, CheckFailed, Class, FACTS, FormatError, HEALTH_TYPES, HealthCheck, ReadFailed,
+    STEP_TYPES, State, StepType, load, parse,
 };
 
 const SSH: &str = r#"
@@ -57,7 +57,26 @@ class = "human-only"
 
 [detect]
 fact = "package_version"
-below = { openssh-server = "1:9.2p1-2+deb12u7", libc6 = "2.36-9+deb12u10" }
+
+[detect.below.openssh-server]
+"debian 12" = "1:9.2p1-2+deb12u7"
+
+[detect.below.libc6]
+"debian 12" = "2.36-9+deb12u10"
+"ubuntu 24.04" = "2.39-0ubuntu8.6"
+"#;
+
+/// The line of `PACKAGE` after which a key of `[detect]` goes.
+const PACKAGE_FACT: &str = "fact = \"package_version\"\n";
+
+/// A human-only file of `os_release`.
+const OS_RELEASE: &str = r#"
+id = "os-release"
+class = "human-only"
+
+[detect]
+fact = "os_release"
+finding = "debian 12"
 "#;
 
 /// Parses the text and returns the error, failing when the text is accepted.
@@ -181,8 +200,16 @@ fn arguments_follow_the_fact() {
     let many: Vec<String> = (1..=65).map(|p| format!("\"{p}\"")).collect();
     let many = PORT.replace("[\"22\", \"3306\"]", &format!("[{}]", many.join(", ")));
     assert!(matches!(refused(&many), FormatError::BadArgument(_)));
-    let on_package = PACKAGE.replace("below = ", "arguments = [\"libc6\"]\nbelow = ");
+    let on_package = PACKAGE.replace(
+        PACKAGE_FACT,
+        &format!("{PACKAGE_FACT}arguments = [\"libc6\"]\n"),
+    );
     assert!(matches!(refused(&on_package), FormatError::BadArgument(_)));
+    let on_os_release = OS_RELEASE.replace("finding = ", "arguments = [\"x\"]\nfinding = ");
+    assert!(matches!(
+        refused(&on_os_release),
+        FormatError::BadArgument(_)
+    ));
 }
 
 #[test]
@@ -196,7 +223,7 @@ fn bad_argument_form() {
     }
     let text = ACCOUNT.replace("\"pi\"", "\"Pi\"");
     assert!(matches!(refused(&text), FormatError::BadArgument(_)));
-    let text = PACKAGE.replace("libc6 =", "\"Libc6\" =");
+    let text = PACKAGE.replace("[detect.below.libc6]", "[detect.below.Libc6]");
     assert!(matches!(refused(&text), FormatError::BadArgument(_)));
 }
 
@@ -217,8 +244,22 @@ fn finding_the_fact_cannot_print() {
         let text = text.replace(from, to);
         assert!(matches!(refused(&text), FormatError::BadFinding(_)), "{to}");
     }
-    let on_package = PACKAGE.replace("below = ", "finding = \"1.0\"\nbelow = ");
+    let on_package = PACKAGE.replace(PACKAGE_FACT, &format!("{PACKAGE_FACT}finding = \"1.0\"\n"));
     assert!(matches!(refused(&on_package), FormatError::BadFinding(_)));
+    for bad in [
+        "debian",
+        "Debian 12",
+        "debian 12 bookworm",
+        "debian  12",
+        "",
+    ] {
+        let text = OS_RELEASE.replace("\"debian 12\"", &format!("\"{bad}\""));
+        assert!(
+            matches!(refused(&text), FormatError::BadFinding(_)),
+            "{bad:?}"
+        );
+    }
+    assert!(parse(OS_RELEASE).is_ok());
     let checksum = |finding: &str| {
         format!(
             "id = \"helper\"\nclass = \"human-only\"\n[detect]\nfact = \"helper_checksum\"\nfinding = \"{finding}\"\n"
@@ -255,18 +296,69 @@ fn bad_fixed_version() {
             "{version}"
         );
     }
-    let missing = PACKAGE.replace(
-        "below = { openssh-server = \"1:9.2p1-2+deb12u7\", libc6 = \"2.36-9+deb12u10\" }",
+    let not_a_string = PACKAGE.replace("\"2.36-9+deb12u10\"", "2");
+    assert!(matches!(
+        refused(&not_a_string),
+        FormatError::BadFixedVersion(_)
+    ));
+    let start = PACKAGE.find("[detect.below.openssh-server]").unwrap();
+    let missing = &PACKAGE[..start];
+    assert!(matches!(refused(missing), FormatError::BadFixedVersion(_)));
+    let empty = format!("{missing}below = {{}}\n").replace("\n\nbelow", "\nbelow");
+    assert!(matches!(refused(&empty), FormatError::BadFixedVersion(_)));
+    let on_ssh = SSH.replace(
+        "finding = ",
+        "below = { libc6 = { \"debian 12\" = \"1.0\" } }\nfinding = ",
+    );
+    assert!(matches!(refused(&on_ssh), FormatError::BadFixedVersion(_)));
+}
+
+#[test]
+fn flat_below_form_is_refused() {
+    let flat = PACKAGE.replace(
+        "[detect.below.openssh-server]\n\"debian 12\" = \"1:9.2p1-2+deb12u7\"\n",
         "",
     );
-    assert!(matches!(refused(&missing), FormatError::BadFixedVersion(_)));
-    let empty = PACKAGE.replace(
-        "{ openssh-server = \"1:9.2p1-2+deb12u7\", libc6 = \"2.36-9+deb12u10\" }",
-        "{}",
+    let flat = flat.replace(
+        "[detect.below.libc6]\n\"debian 12\" = \"2.36-9+deb12u10\"\n\"ubuntu 24.04\" = \"2.39-0ubuntu8.6\"\n",
+        "",
     );
-    assert!(matches!(refused(&empty), FormatError::BadFixedVersion(_)));
-    let on_ssh = SSH.replace("finding = ", "below = { libc6 = \"1.0\" }\nfinding = ");
-    assert!(matches!(refused(&on_ssh), FormatError::BadFixedVersion(_)));
+    let flat = flat.replace(
+        PACKAGE_FACT,
+        &format!("{PACKAGE_FACT}below = {{ libc6 = \"2.36-9+deb12u10\" }}\n"),
+    );
+    let error = refused(&flat);
+    assert!(matches!(error, FormatError::BadFixedVersion(_)), "{error}");
+    assert!(error.to_string().contains("libc6"), "{error}");
+}
+
+#[test]
+fn bad_distribution_key() {
+    for key in [
+        "debian",
+        "Debian 12",
+        "debian  12",
+        "debian 12 bookworm",
+        " debian 12",
+        "debian 12 ",
+        "",
+    ] {
+        let text = PACKAGE.replace("\"ubuntu 24.04\" =", &format!("\"{key}\" ="));
+        let error = refused(&text);
+        assert!(
+            matches!(error, FormatError::BadFixedVersion(_)),
+            "{key:?}: {error}"
+        );
+        assert!(error.to_string().contains(&format!("{key:?}")), "{error}");
+    }
+}
+
+#[test]
+fn empty_package_table() {
+    let text = PACKAGE.replace("\"debian 12\" = \"1:9.2p1-2+deb12u7\"\n", "");
+    let error = refused(&text);
+    assert!(matches!(error, FormatError::BadFixedVersion(_)), "{error}");
+    assert!(error.to_string().contains("openssh-server"), "{error}");
 }
 
 #[test]
@@ -409,50 +501,183 @@ fn load_checks_the_file_name() {
 
 #[test]
 fn states() {
+    let failed = |reason| State::CheckFailed(reason);
     let ssh = parse(SSH).unwrap();
-    assert_eq!(ssh.state(None, Err(ReadFailed)), State::CheckFailed);
-    assert_eq!(ssh.state(None, Ok("yes")), State::CheckFailed);
-    assert_eq!(ssh.state(None, Ok("enabled\n")), State::CheckFailed);
-    assert_eq!(ssh.state(None, Ok("enabled")), State::Finding);
-    assert_eq!(ssh.state(None, Ok("disabled")), State::Clean);
-    assert_eq!(ssh.state(Some("22"), Ok("enabled")), State::CheckFailed);
+    let state = |argument, value| ssh.state(None, argument, value);
+    assert_eq!(
+        state(None, Err(ReadFailed)),
+        failed(CheckFailed::ReadFailed)
+    );
+    assert_eq!(state(None, Ok("yes")), failed(CheckFailed::UnexpectedValue));
+    assert_eq!(
+        state(None, Ok("enabled\n")),
+        failed(CheckFailed::UnexpectedValue)
+    );
+    assert_eq!(state(None, Ok("enabled")), State::Finding);
+    assert_eq!(state(None, Ok("disabled")), State::Clean);
+    assert_eq!(
+        state(Some("22"), Ok("enabled")),
+        failed(CheckFailed::ArgumentNotInFile)
+    );
+    // A file of another fact ignores the read of os_release.
+    assert_eq!(
+        ssh.state(Some(Err(ReadFailed)), None, Ok("enabled")),
+        State::Finding
+    );
 
     let port = parse(PORT).unwrap();
+    let state = |argument, value| port.state(None, argument, value);
     let allowed = Ok("non-local firewall=allowed");
-    assert_eq!(port.state(Some("22"), allowed), State::Finding);
-    assert_eq!(port.state(Some("22"), Ok("local-only")), State::Clean);
-    assert_eq!(port.state(Some("8080"), allowed), State::CheckFailed);
-    assert_eq!(port.state(None, allowed), State::CheckFailed);
-    assert_eq!(port.state(Some("22"), Ok("open")), State::CheckFailed);
+    assert_eq!(state(Some("22"), allowed), State::Finding);
+    assert_eq!(state(Some("22"), Ok("local-only")), State::Clean);
+    assert_eq!(
+        state(Some("8080"), allowed),
+        failed(CheckFailed::ArgumentNotInFile)
+    );
+    assert_eq!(state(None, allowed), failed(CheckFailed::ArgumentNotInFile));
+    assert_eq!(
+        state(Some("22"), Ok("open")),
+        failed(CheckFailed::UnexpectedValue)
+    );
 
     let account = parse(ACCOUNT).unwrap();
-    assert_eq!(account.state(Some("pi"), Ok("unlocked")), State::Finding);
-    assert_eq!(account.state(Some("pi"), Ok("absent")), State::Clean);
+    let state = |argument, value| account.state(None, argument, value);
+    assert_eq!(state(Some("pi"), Ok("unlocked")), State::Finding);
+    assert_eq!(state(Some("pi"), Ok("absent")), State::Clean);
     assert_eq!(
-        account.state(Some("pi"), Err(ReadFailed)),
-        State::CheckFailed
+        state(Some("pi"), Err(ReadFailed)),
+        failed(CheckFailed::ReadFailed)
     );
 
     assert_eq!(State::Clean.as_str(), "clean");
     assert_eq!(State::Finding.as_str(), "finding");
-    assert_eq!(State::CheckFailed.as_str(), "check_failed");
+    assert_eq!(failed(CheckFailed::ReadFailed).as_str(), "check_failed");
+    let unknown = CheckFailed::UnknownDistribution {
+        distribution: "debian 13".to_string(),
+        package: "libc6".to_string(),
+    };
+    assert_eq!(failed(unknown.clone()).as_str(), "check_failed");
+    for (reason, name) in [
+        (CheckFailed::ReadFailed, "read_failed"),
+        (CheckFailed::UnexpectedValue, "unexpected_value"),
+        (CheckFailed::ArgumentNotInFile, "argument_not_in_file"),
+        (CheckFailed::NoDistribution, "no_distribution"),
+        (unknown, "unknown_distribution"),
+    ] {
+        assert_eq!(reason.as_str(), name);
+        assert!(!reason.to_string().is_empty(), "{name}");
+    }
 }
 
 #[test]
 fn package_states() {
     let package = parse(PACKAGE).unwrap();
-    let state = |value| package.state(Some("libc6"), Ok(value));
+    let debian = Some(Ok("debian 12"));
+    let state = |value| package.state(debian, Some("libc6"), Ok(value));
     assert_eq!(state("2.36-9+deb12u7"), State::Finding);
     assert_eq!(state("2.36-9+deb12u10"), State::Clean);
     assert_eq!(state("2.36-9+deb12u11"), State::Clean);
     assert_eq!(state("1:2.0"), State::Clean);
     assert_eq!(state("not-installed"), State::Clean);
-    assert_eq!(state("unknown"), State::CheckFailed);
-    assert_eq!(package.state(Some("zlib1g"), Ok("1.0")), State::CheckFailed);
-    assert_eq!(package.state(None, Ok("1.0")), State::CheckFailed);
     assert_eq!(
-        package.state(Some("openssh-server"), Ok("1:9.2p1-2+deb12u6")),
+        state("unknown"),
+        State::CheckFailed(CheckFailed::UnexpectedValue)
+    );
+    assert_eq!(
+        package.state(debian, Some("zlib1g"), Ok("1.0")),
+        State::CheckFailed(CheckFailed::ArgumentNotInFile)
+    );
+    assert_eq!(
+        package.state(debian, None, Ok("1.0")),
+        State::CheckFailed(CheckFailed::ArgumentNotInFile)
+    );
+    assert_eq!(
+        package.state(debian, Some("libc6"), Err(ReadFailed)),
+        State::CheckFailed(CheckFailed::ReadFailed)
+    );
+    assert_eq!(
+        package.state(debian, Some("openssh-server"), Ok("1:9.2p1-2+deb12u6")),
         State::Finding
+    );
+    // Each distribution has its own fixed version.
+    let ubuntu = Some(Ok("ubuntu 24.04"));
+    assert_eq!(
+        package.state(ubuntu, Some("libc6"), Ok("2.39-0ubuntu8.5")),
+        State::Finding
+    );
+    assert_eq!(
+        package.state(ubuntu, Some("libc6"), Ok("2.39-0ubuntu8.6")),
+        State::Clean
+    );
+}
+
+#[test]
+fn package_states_need_the_distribution() {
+    let package = parse(PACKAGE).unwrap();
+    for os_release in [
+        None,
+        Some(Err(ReadFailed)),
+        Some(Ok("debian")),
+        Some(Ok("Debian 12")),
+        Some(Ok("debian 12\n")),
+        Some(Ok("")),
+    ] {
+        for value in ["2.36-9+deb12u7", "not-installed"] {
+            assert_eq!(
+                package.state(os_release, Some("libc6"), Ok(value)),
+                State::CheckFailed(CheckFailed::NoDistribution),
+                "{os_release:?}"
+            );
+        }
+    }
+    // A valid distribution with no entry for the package is never clean.
+    for value in ["2.36-9+deb12u7", "99", "not-installed"] {
+        let state = package.state(Some(Ok("debian 13")), Some("libc6"), Ok(value));
+        let State::CheckFailed(reason) = state else {
+            panic!("{value}: {state:?}");
+        };
+        assert_eq!(
+            reason,
+            CheckFailed::UnknownDistribution {
+                distribution: "debian 13".to_string(),
+                package: "libc6".to_string(),
+            }
+        );
+        let text = reason.to_string();
+        assert!(
+            text.contains("debian 13") && text.contains("libc6"),
+            "{text}"
+        );
+    }
+    // openssh-server has a Debian 12 entry only.
+    assert!(matches!(
+        package.state(Some(Ok("ubuntu 24.04")), Some("openssh-server"), Ok("1.0")),
+        State::CheckFailed(CheckFailed::UnknownDistribution { .. })
+    ));
+}
+
+#[test]
+fn os_release_states() {
+    let file = parse(OS_RELEASE).unwrap();
+    assert!(file.detect.arguments.is_empty());
+    assert_eq!(file.state(None, None, Ok("debian 12")), State::Finding);
+    assert_eq!(file.state(None, None, Ok("debian 13")), State::Clean);
+    assert_eq!(file.state(None, None, Ok("ubuntu 24.04")), State::Clean);
+    assert_eq!(
+        file.state(None, None, Ok("Debian 12")),
+        State::CheckFailed(CheckFailed::UnexpectedValue)
+    );
+    assert_eq!(
+        file.state(None, None, Ok("debian")),
+        State::CheckFailed(CheckFailed::UnexpectedValue)
+    );
+    assert_eq!(
+        file.state(None, Some("x"), Ok("debian 12")),
+        State::CheckFailed(CheckFailed::ArgumentNotInFile)
+    );
+    assert_eq!(
+        file.state(None, None, Err(ReadFailed)),
+        State::CheckFailed(CheckFailed::ReadFailed)
     );
 }
 
@@ -462,15 +687,17 @@ fn pending_states() {
         "id = \"pending\"\nclass = \"human-only\"\n[detect]\nfact = \"pending\"\nfinding = \"p1\"\n",
     )
     .unwrap();
-    assert_eq!(file.state(None, Ok("p1")), State::Finding);
-    assert_eq!(file.state(None, Ok("none")), State::Clean);
-    assert_eq!(file.state(None, Ok("p1\np2")), State::Finding);
-    assert_eq!(file.state(None, Ok("p0\np1")), State::Finding);
-    assert_eq!(file.state(None, Ok("p0\np2")), State::Clean);
-    assert_eq!(file.state(None, Ok("p2\np1")), State::CheckFailed);
-    assert_eq!(file.state(None, Ok("p1\np1")), State::CheckFailed);
-    assert_eq!(file.state(None, Ok("p1\n")), State::CheckFailed);
-    assert_eq!(file.state(None, Ok("-p")), State::CheckFailed);
+    let state = |value| file.state(None, None, Ok(value));
+    let unexpected = State::CheckFailed(CheckFailed::UnexpectedValue);
+    assert_eq!(state("p1"), State::Finding);
+    assert_eq!(state("none"), State::Clean);
+    assert_eq!(state("p1\np2"), State::Finding);
+    assert_eq!(state("p0\np1"), State::Finding);
+    assert_eq!(state("p0\np2"), State::Clean);
+    assert_eq!(state("p2\np1"), unexpected);
+    assert_eq!(state("p1\np1"), unexpected);
+    assert_eq!(state("p1\n"), unexpected);
+    assert_eq!(state("-p"), unexpected);
 }
 
 // --- The one list ----------------------------------------------------------------------------

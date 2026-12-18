@@ -168,6 +168,7 @@ for meta in "${metas[@]}" lead; do
   refused inspect account_state "$(m admin)"
   refused inspect listening "$(m 22)"
   refused inspect package_version "$(m openssh-server)"
+  refused inspect os_release "$(m x)"
 done
 
 # The inspect refusals stay.
@@ -176,6 +177,7 @@ refused inspect unknown_fact
 refused inspect pending extra
 refused inspect ssh_password_login extra
 refused inspect helper_checksum extra
+refused inspect os_release extra
 refused inspect account_state
 refused inspect account_state Admin
 refused inspect account_state admin extra
@@ -184,6 +186,9 @@ refused inspect listening 0
 refused inspect listening 65536
 refused inspect package_version
 refused inspect package_version -x
+
+# A read-only fact: exit 0 or 1 wherever it runs, never 64.
+accepted inspect os_release
 
 if [ "$on_target" -eq 0 ]; then
   accepted apply "$ssh_step" p1

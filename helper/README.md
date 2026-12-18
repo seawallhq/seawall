@@ -18,3 +18,5 @@ bash helper/tests/refused_input.sh
 ```
 
 The last line is `refused_input: PASS <n> cases` (exit 0) or `refused_input: FAIL <n> of <m>` (exit 1). The test refuses to run as root unless `--on-target` is given. `scripts/check.sh` runs it as its last step.
+
+`scripts/tests/test_helper_os_release.sh` checks how the helper reads the fact `os_release`. It runs a copy of the helper on test copies of `/etc/os-release` in a temporary folder. Run it from the repository root with `bash scripts/tests/test_helper_os_release.sh`. `scripts/check.sh` runs it with the other shell tests.
