@@ -22,3 +22,23 @@ Notes from the review (no finding):
 2.  [P3] No target lines after a run that fails once `etc/seawall/` is gone. PROPOSE FIX, later: the round passed, so the code stays at the reviewed head. The target commands are the same for every target, so the operator loses only the names. Written to followups.md.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 12752fb8179a1bef92b129e25d420d26ebdf9d75
+
+[✅ LGTM]
+
+[P3] docs/agents.md:424 (the `uninstall_failed` row), docs/install.md:188: the failed run now prints everything that `target_part` gives, which includes the `record unreadable: <error>` and `scope file unreadable: <detail>` lines when they apply (crates/cli/src/uninstall.rs:313-345). The row lists only "the `placed` lines, the target names and the target commands", and docs/install.md names only the target names and commands. That is accurate for the common case and the JSON sentence ("the same keys as a whole run, without `kept`") covers `record_error` and `scope_error`. Fix, optional: say "then the lines of a whole run after `kept`", or name the two unreadable lines.
+
+Notes from the review (no finding):
+- `target_part` in crates/cli/src/uninstall.rs:313-345 moves the old success-path code unchanged: same line order (record error, `placed`, scope error, `target:`, `on each target:`) and the same five JSON keys. The whole-run output is unchanged, and the existing whole-run tests still pass.
+- On the failure path (crates/cli/src/uninstall.rs:369-383), `targets` and `scope_error` come from `scope_targets`, which runs before `Removal::run`. So the failed run names the targets even after it removed `etc/seawall/`. This settles the code-review finding. `Outcome::failure` sets `ok`, `error` and `detail`, and the inserted keys do not overwrite them.
+- The test `uninstall_stops_at_a_failed_command_and_a_second_run_goes_on` (crates/cli/tests/cli_tests.rs:2107-2140) checks the text lines of the failed run with the scope file gone. It also checks the JSON keys (`placed`, `targets` empty on the second failed run, five `target_commands`, no `kept`). `cargo test -p cli --locked uninstall` passes at the reviewed head (11 tests).
+- The module doc, the design's `uninstall.rs` entry, docs/agents.md and docs/install.md match the code. The checklist's writing audit has code-review-fix entries for docs/install.md and docs/agents.md under all three skills. followups.md closes the matching P3 from diff review round 1.
+
+### Triage
+
+1.  [P3] The `uninstall_failed` row in docs/agents.md and docs/install.md name only the `placed` lines, the target names and the target commands, not the `record unreadable` and `scope file unreadable` lines. PROPOSE FIX, later: the round passed, so the documents stay at the reviewed head. The JSON sentence already covers `record_error` and `scope_error`. Written to followups.md.
+
+Final verdict: LGTM

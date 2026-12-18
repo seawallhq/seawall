@@ -73,10 +73,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (one finding fixed: the `uninstall_failed` output names the targets).
-*   Head: the code-review fixes commit after 1c35cb6 (last reviewed head 7e3fb8a974d39a30f685bc3430233c3ef38afb50).
-*   Next step: diff review round 2 of git diff 7e3fb8a974d39a30f685bc3430233c3ef38afb50.
-*   Files to read: docs/tasks/test-2349/code-review.md, "## Code-review fixes" below.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM, one P3 to followups.md.
+*   Head: the triage commit after 12752fb (last reviewed head 12752fb8179a1bef92b129e25d420d26ebdf9d75).
+*   Next step: the code-review tail step.
+*   Files to read: docs/tasks/test-2349/diff-review.md "## Round 2 (fix-diff)", docs/tasks/test-2349/code-review.md.
 
 ## Code-review fixes
 
