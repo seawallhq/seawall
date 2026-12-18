@@ -114,7 +114,7 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: code review, one important finding, fixed in `docs/agents.md` step 4 of "Check your own work".
-*   Last reviewed head: 1beb4c50d3ba805956f2f59b2415e772b29d60bb.
-*   Next: fix-diff round (rule 16) on `git diff 1beb4c50d3ba805956f2f59b2415e772b29d60bb`.
-*   Read: code-review.md; this checklist, "Code-review fixes"; diff-review.md.
+*   Step done: fix-diff round 2 (LGTM, no findings) and `Blocking issues: none` in code-review.md.
+*   Reviewed head: 104d68691e16865da20e74a599437841f5c3eabb; this step changed only the records folder.
+*   Next: merge, or a rebase on origin/main (rule 6) when main moved.
+*   Read: this checklist; diff-review.md; code-review.md.

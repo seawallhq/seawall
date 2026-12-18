@@ -18,3 +18,5 @@ Output of the `code-review` skill at level medium on pull request #18, verbatim.
 
 *   docs/agents.md, step 4 of "Check your own work" (line 244 at the reviewed head), verifier on the live record: fix (important). Confirmed: `scripts/verify_chain.py` reads the folder once and raises `no line feed at the end` for a last line without a line feed (line 235), while `crates/cli/src/main.rs` retries a failed record read once after `RETRY_DELAY` (100 ms, lines 44-45, 259, 343). Step 4 offered the live record first, and the text under the exit-code table says to report every exit other than 0.
     Fixed: step 4 now runs the verifier on a copy from `seawall evidence export <dir>` and says why the live record is not used.
+
+Blocking issues: none

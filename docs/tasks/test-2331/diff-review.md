@@ -28,3 +28,27 @@ Findings:
 *   [P3] `docs/agents.md`, the `unreachable` row of `scope_check`: PROPOSE FIX, deferred. An agent treats both causes the same, and a change now would need a new round (rule 5). Written to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 104d68691e16865da20e74a599437841f5c3eabb
+
+[✅ LGTM]
+
+Reviewed head: 104d68691e16865da20e74a599437841f5c3eabb, fix-diff round against the last reviewed head 1beb4c50d3ba805956f2f59b2415e772b29d60bb (the code-review fixes only).
+
+What I checked:
+
+*   `docs/agents.md`, "Check your own work", step 4: it now tells the agent to run `seawall evidence export <dir>` first and to run `scripts/verify_chain.py --anchor <file> <dir>` on that copy. This answers the finding in `docs/tasks/test-2331/code-review.md`. The step no longer offers the live record.
+*   The copy is a safe input for the verifier. In `crates/cli/src/main.rs`, `evidence_export` calls `copy_and_verify`. When the first copy fails, it empties the folder, waits `RETRY_DELAY` (100 ms) and copies once more. When the second copy fails too, it removes the folder and returns the record reason. A copy that exists after an export that exited 0 has passed the chain check, so it cannot end in a half-written line.
+*   The reason the step gives is true to the code. `scripts/verify_chain.py` reads the folder once. The record reader in `crates/evidence/src/lib.rs` gives `no line feed at the end` for a last line with no line feed, and the verifier gives the same error.
+*   The step agrees with the rest of the page. The command table (line 26) and the "seawall evidence export" section (lines 122-132) use the same `<dir>` argument and the reason `export_exists` for a folder that exists. Step 2 still runs `seawall evidence verify` on the live record, and that is correct because `verify_twice` retries.
+*   Records: the checklist has a "Code-review fixes" section that names the fix and links `code-review.md`. `code-review.md` holds the skill output and its triage. `followups.md` adds the two P3 findings of round 1. No file outside `docs/agents.md` and the records folder changed. No dependency or gate file changed.
+
+Findings: none.
+
+### Triage
+
+None: the round has no findings.
+
+Final verdict: LGTM
