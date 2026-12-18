@@ -26,3 +26,27 @@ Fix: add these files and sections to "Change targets". Add docs/threat-model.md 
 *   [5] [P3] PROPOSE FIX, applied as trivial and clearly right: executor_tests.rs asserts that the socket file is 0666.
 
 Final verdict: findings 5
+
+## Round 2
+
+[P1] Change targets, documentation (rule 18): two documents that index the crates go out of date when `crates/executor` is added, and the checklist does not list them.
+- crates/README.md: the table lists four crates (checks, cli, evidence, gateway), and the "Test" section says "Run every test of the four crates". The workspace gets a fifth crate, and `gateway` gets a library target ("Kind" says only "Program `seawall-gatewayd`").
+- llms.txt: line "crates/README.md: the Rust workspace and its four crates", and no line for crates/executor/README.md, the new user-facing document.
+Fix: add both files to "Change targets": in crates/README.md, a row for [executor/](executor/README.md) (Program `seawall-executord`, the executor service and its socket, design sections "Processes on the tool's machine" and "6. `crates/executor/`"), the gateway row's kind as program and library, and "five crates" in the text. In llms.txt, "five crates" and one line for crates/executor/README.md. Add crates/README.md to the writing audit list.
+
+[P2] Change targets, README.md: the item is conditional ("when its State of the project lists the services"). That section does not list services as such, so the condition lets the builder skip it, while it says "The tool does not yet fix targets. The fixes are M2 work." and lists only M0 and M1 parts. Fix: make the item unconditional: one line under the project state that M2 has started, the executor service `seawall-executord` is in the code, and the gateway does not call it yet.
+
+[P3] Decisions, "Requests", `guard_delay`: the JSON type is not stated. The unit test list has "a guard delay ... with a leading zero", which only exists if the field is a string, since a JSON number with a leading zero is not valid JSON. Fix: say that `guard_delay` is a JSON integer or null (a float, a string or a negative number is `malformed_request`), and replace the leading-zero case with a case for a float such as 30.0 and a string "30".
+
+[P3] docs/threat-model.md, the status paragraph: "The executor, the fix flow through the gateway and the health checks come in M2. Until M2, nothing on the tool's machine holds the write key." Once this task merges, the executor exists in the code but is not installed. Fix: when the checklist edits this file, say that the executor exists from M2-A and that nothing holds the write key until the operator installs its unit, which waits for the fix flow.
+
+### Triage
+
+*   [1] [P1] PROPOSE FIX. Confirmed: crates/README.md has four rows (checks, cli, evidence, gateway), the gateway's kind is "Program `seawall-gatewayd`", and its "Test" section says "the four crates". llms.txt line 26 says "its four crates" and has no line for an executor README. Both are added to "Change targets" as the finding says, and crates/README.md to the writing audit list. Recorded under "## Known risks" in the checklist, because no spec round checks the fix.
+*   [2] [P2] PROPOSE FIX, applied as trivial and clearly right. Confirmed: README.md "State of the project" (lines 35 to 49) lists M0 and M1 parts and says "The fixes are M2 work", with no list of services. The item is now unconditional: one line that M2 has started, `seawall-executord` is in the code, and the gateway does not call it yet. README.md is no longer "when changed" in the writing audit list.
+*   [3] [P3] PROPOSE FIX, applied as trivial and clearly right. Confirmed: a JSON number cannot have a leading zero. The checklist says `guard_delay` is a JSON integer or null, and a float, a string or a negative number is `malformed_request`. The unit case with a leading zero is replaced with 30.0 and "30".
+*   [4] [P3] PROPOSE FIX, applied as trivial and clearly right. Confirmed: docs/threat-model.md line 42 says "Until M2, nothing on the tool's machine holds the write key". The threat-model item now also updates this paragraph: the executor exists from M2-A, and nothing holds the write key until the operator installs its unit, which waits for the fix flow.
+
+No finding goes to followups.md: each fix is applied to the checklist.
+
+Final verdict: known risks
