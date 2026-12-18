@@ -90,10 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ends with `Blocking issues: none` (code review 854f7e9, no findings).
+*   Step done: triage of diff review Round 2 (rebase), LGTM, no findings.
 *   Head: this commit (`git log -1` on task/test-2339).
 *   Next step: verify.
-*   Files to read: docs/tasks/test-2339/code-review.md.
+*   Files to read: docs/tasks/test-2339/diff-review.md, docs/tasks/test-2339/code-review.md.
 
 ---
 
