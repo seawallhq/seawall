@@ -91,10 +91,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM. P2 fixed in this checklist, P3 in followups.md.
+*   Step done: code-review tail. code-review.md ends with "Blocking issues: none".
 *   Last reviewed head: b11eb89ea380a81359823a9f4583dbc189327573. Only the records folder changed after it.
-*   Next step: code-review tail step.
-*   Files to read: docs/tasks/test-2337/diff-review.md "## Round 2 (fix-diff)", docs/tasks/test-2337/code-review.md.
+*   Next step: verify.
+*   Files to read: docs/tasks/test-2337/code-review.md, docs/tasks/test-2337/diff-review.md "## Round 2 (fix-diff)".
 
 ## Code-review fixes
 
