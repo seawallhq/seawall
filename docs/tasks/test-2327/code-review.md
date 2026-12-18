@@ -33,3 +33,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 1. [pre_existing] `perform_firewall` accepts `not-listening` and `local-only` after the step. The code path is unchanged by this pull request: before it, the `case` had the same `''` and `non-local*` branches only. Not blocking. Written to followups.md, with the wrong checklist sentence.
 2. [nit] "no entry of a family" in helper/install.md, docs/designs/seawall.md and the `perform_firewall` comment. Fix: the fix is a wording change in three places and clearly right, since `fam_state` and the fact's combination rule give `blocked` only when every served family is `blocked`. Marked to fix.
 3. [nit] `blocked` accepted with no reading before the step. Already recorded in followups.md as the [P3] of diff review round 1. Not blocking, no new entry.
+
+Blocking issues: none

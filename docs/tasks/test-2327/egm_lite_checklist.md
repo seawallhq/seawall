@@ -101,11 +101,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM with no findings.
-*   Head: the commit "docs: triage of diff review round 2 (fix-diff) of TEST-2327".
+*   Step done: code-review tail, `Blocking issues: none` added to code-review.md.
+*   Head: the commit "docs: close code review of TEST-2327".
 *   Last reviewed head: 7fa6c37ac55e616710e737999ef45c6e62f19f3d.
-*   Next step: the code-review tail step (`Blocking issues: none` in code-review.md).
-*   Files to read: egm_lite_checklist.md, code-review.md, diff-review.md.
+*   Next step: the verify step of the runner.
+*   Files to read: egm_lite_checklist.md, spec-review.md, diff-review.md, code-review.md.
 
 ---
 
