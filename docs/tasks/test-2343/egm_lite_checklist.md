@@ -78,10 +78,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (LGTM, 1 P3 fixed in the checklist run line).
-*   Head: the round 2 triage commit on task/test-2343. Last reviewed head: 5ea4a40b39340401aadd608c23a95eecb84b0543.
-*   Next step: scripts/check.sh, then publish the draft pull request.
-*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md, docs/tasks/test-2343/diff-review.md.
+*   Step done: code-review tail. code-review.md already ends with `Blocking issues: none`, so no line was added.
+*   Head: the code-review tail commit on task/test-2343, after 6d5119a (code review of pull request 30).
+*   Next step: verify, then push and mark pull request 30 ready.
+*   Files to read: docs/tasks/test-2343/code-review.md, docs/tasks/test-2343/egm_lite_checklist.md.
 
 ---
 
