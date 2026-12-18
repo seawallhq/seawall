@@ -162,11 +162,11 @@ The test changes the planted machines and reverses each change. It builds the ga
 
 The `guard-reverse` case stands for a tool that is gone: the test sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it.
 
-The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word would reach the helper as another input, and some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. `scripts/check.sh` runs every case with its exact words.
+The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input, and some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. `scripts/check.sh` runs every case with its exact words.
 
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
 
-The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`, and uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
+The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`, and uploads that folder as the artifact `m2-record`. The record of one such run is in `docs/runs/m2/`. The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## How a machine is provisioned
 

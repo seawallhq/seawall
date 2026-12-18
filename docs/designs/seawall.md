@@ -348,7 +348,7 @@ A systemd timer runs `seawall retest`, which re-runs the checks behind closed fi
 
 Range machines are virtual machines started by a development script. They are listed in a test scope file, have the helper and both accounts installed, and are checked and fixed through the gateway and executor like any target. Hardware virtualisation is needed to run the tests, not to run the tool.
 
-The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host. Each machine's SSH forward is bound to `127.0.0.1` of the range host. The machines boot official cloud images and are provisioned with cloud-init. [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
+The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host. Each machine's SSH forward is bound to `127.0.0.1` of the range host. Each planted machine also has a loopback address of its own on the range host, `127.0.0.2` or `127.0.0.3` (the key `address` in `range/machines.toml`), with a second SSH forward and a forward of port 8080 on it. The health check `tcp_connect` connects to port 8080 of the target's `host`, so the M2 range test names each planted machine by its address in a scratch copy of the scope file. The two machines need two addresses because both forward port 8080. QEMU holds the forwarded socket on the host, so the host completes the TCP handshake whatever the guest's firewall does: the range never sees a real `tcp_connect` failure, and the unit tests of the health checks cover `connect_failed` and `timeout`. The machines boot official cloud images and are provisioned with cloud-init. [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
 
 In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)). The job user can open `/dev/kvm` only after a udev rule grants access. The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md. CI never reaches the owner's first node. The SSH range on the first node is for local and builder runs only.
 
@@ -476,7 +476,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 
 *   **M0 Foundations.** Pass when: the helper's four modes work on both distributions in the range. Each question above has a written answer in `docs/m0-answers.md`. The record is written by the gateway and accepted by `scripts/verify_chain.py`, which rejects a copy with one edited line.
 *   **M1 Checks.** Pass when, on the range: each of the four check files reports `finding` for its planted weakness and `clean` on a machine without it. A helper command that fails is reported as `check_failed`. A target with a wrong host key or helper checksum is refused.
-*   **M2 Fix and verify.** Pass when, on the range, for each of the three reversible check files: the fix closes the finding. The reverse restores the fact to its prior value. A failed health check triggers the reverse. And, for the two reachability-affecting steps, the target reverses the step by itself when the tool is disconnected. The helper refuses each case in the refused-input test list. The M2 run's records are published.
+*   **M2 Fix and verify.** Pass when, on the range, for each of the three reversible check files: the fix closes the finding. The reverse restores the fact to its prior value. A failed health check triggers the reverse. And, for the two reachability-affecting steps, the target reverses the step by itself when the tool is disconnected. The helper refuses each case in the refused-input test list. The M2 run's records are published. `range/test-m2.sh` checks this condition, and the record of its run in CI is in `docs/runs/m2/`.
 
 ### Target Files to Create/Modify
 
@@ -591,10 +591,11 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 
 *   `range/up.sh` and `range/down.sh` (Create): start and stop the range machines.
 *   `range/provision.sh` (Create): provisions a range machine from inside, at its first boot.
-*   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.
+*   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none. From M2, each planted machine has a loopback `address` of its own ("Test range").
 *   `range/scope.toml` (Create): the test scope file.
 *   `range/README.md` (Create): what is planted where.
 *   `range/test-m1.sh` (Create, M1): the M1 range test. It checks the M1 pass condition on a running range: `finding` and `clean` for each check file, `check_failed` for a failing helper command, the refusal of a wrong host key and of a wrong helper checksum, and `scripts/verify_chain.py` on an export of the record.
+*   `range/test-m2.sh` (Create, M2): the M2 range test. It checks the M2 pass condition on a running range: for each reversible check file, the fix closes the finding, the reverse restores the fact, and a failed health check reverses the step. The two reachability-affecting steps, applied with a guard delay and never confirmed, are reversed by the target itself. The helper refuses each case of the refused-input list that SSH can carry. It ends with `scripts/verify_chain.py` on an export of the record, and copies the export to a folder that the `integration` workflow uploads.
 
 #### 10. `docs/`
 
@@ -602,6 +603,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `docs/threat-model.md` (Create, M0).
 *   `docs/dependencies.md` (Create, M0).
 *   `docs/agents.md` (Create, M0): how an agent runs Seawall for a person. Every command of `seawall` with its arguments, output and exit codes, the gateway socket protocol with its fields and refusal reasons, what an agent leaves to a person, and how it checks its own work with the record and `scripts/verify_chain.py`. It covers the code on `main` and grows with each milestone.
+*   `docs/runs/m2/` (Create, M2): the record of one CI run of `range/test-m2.sh`, accepted by `scripts/verify_chain.py`, with a README that names the run and its commits.
 
 ### Verification Plan
 
