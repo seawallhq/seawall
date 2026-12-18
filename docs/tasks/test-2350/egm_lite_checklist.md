@@ -5,23 +5,7 @@ Task id: test-2350
 Branch: task/test-2350
 Review baseline: 86cfa6cb1caaee50e31832b1962dce039a2f2140
 Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Milestones" (M2), "Test range", "Verification Plan", "The helper" (exit codes, guard timer, `pending`), "Closed lists" (step types, health types), "Check files", "Processes on the tool's machine" (`fix_plan`, `fix_approve`, `fix_reverse`), "Record", "2. `helper/` (M0)" (the refused-input list), "9. `range/` (M0)" and "10. `docs/`"
-AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", "The integration check", rule 3 (Records), rule 8 (Merging: the gate files and `## Range runs
-
-*   Owner's range: 2026-12-18, 22:45 to 22:50 UTC, commit `ed6bee379cb10b03867d9b4c5881bca36a40abb1` (the test code of the head; later commits change documents only). The tree went to a new folder under `<range dir>` with `git archive` over SSH, with a rustup 1.29.4 toolchain (Rust 1.100.1) and `CARGO_TARGET_DIR` in that folder. `range/up.sh`: four machines ready in 41 seconds. `range/test-m1.sh`: `test-m1: PASS` in 37 seconds. `range/test-m2.sh`: `ok build`, `ok check`, `ok fix-closes`, `ok reverse`, `ok health-fails`, `ok guard-reverse`, `ok refused-input` (288 cases sent to each clean machine, 53 not sendable), `ok verify-chain`, `test-m2: PASS` in 197 seconds. `range/down.sh` exited 0, and the folder with the tree, the toolchain and the build was deleted.
-*   An earlier run on 653b31a stopped at `FAIL reverse`: `read_fact` assigned the fact to its own local variable. ed6bee3 fixed it.
-*   CI: `integration` run 50405420961 on pull request #41 (draft), branch head `3a585c3fbe1377210809723263940934c385fc1f`, merge commit `4bea13b1e67613f7907b96e469c6c9d99963d60d`: `test-m1: PASS`, `test-m2: PASS`, `check-integration.sh: PASS range`, artifact `m2-record` uploaded. Its record is in `docs/runs/m2/`: `scripts/verify_chain.py docs/runs/m2` exits 0, and a search for each of the three values of the range settings file found nothing.
-
-## Writing audit
-
-| Document | better-writing | no-ai-slop (detect, then edit) | humanizer |
-| --- | --- | --- | --- |
-| range/README.md | Five sentences over the 22-word concept limit split: the planted address forwards, the arguments of `test-m2.sh`, the `gateway-ssh-health` build, `guard-reverse`, the blank split of the forced command, and the upload. "would" (banned modal) replaced by "arrives at". | No finding | No finding |
-| helper/README.md | No finding | No finding | No finding |
-| scripts/README.md | No finding | No finding | No finding |
-| README.md | No finding | No finding | No finding |
-| docs/runs/m2/README.md | No finding | No finding | No finding |
-
-## Gate changes`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M2-F TEST-2349 is on `main` at 86cfa6c), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the pin of `actions/upload-artifact`), "Lessons from earlier repositories" (tests stay away from real servers, real system files and the user's SSH keys)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", "The integration check", rule 3 (Records), rule 8 (Merging: the gate files and `## Gate changes`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M2-F TEST-2349 is on `main` at 86cfa6c), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the pin of `actions/upload-artifact`), "Lessons from earlier repositories" (tests stay away from real servers, real system files and the user's SSH keys)
 
 ## Goal
 
@@ -105,6 +89,22 @@ None open. Round 2 of the spec review raised one P1 (two out-of-date user-facing
 
 *   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
 *   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
+
+## Range runs
+
+*   Owner's range: 2026-12-18, 22:45 to 22:50 UTC, commit `ed6bee379cb10b03867d9b4c5881bca36a40abb1` (the test code of the head: later commits change documents only). The tree went to a new folder under `<range dir>` with `git archive` over SSH, with a rustup 1.29.4 toolchain (Rust 1.100.1) and `CARGO_TARGET_DIR` in that folder. `range/up.sh`: four machines ready in 41 seconds. `range/test-m1.sh`: `test-m1: PASS` in 37 seconds. `range/test-m2.sh`: `ok build`, `ok check`, `ok fix-closes`, `ok reverse`, `ok health-fails`, `ok guard-reverse`, `ok refused-input` (288 cases sent to each clean machine, 53 not sendable), `ok verify-chain`, `test-m2: PASS` in 197 seconds. `range/down.sh` exited 0, and the folder with the tree, the toolchain and the build was deleted.
+*   An earlier run on 653b31a stopped at `FAIL reverse`: `read_fact` assigned the fact to its own local variable. ed6bee3 fixed it.
+*   CI: `integration` run 50405420961 on pull request #41 (draft), branch head `3a585c3fbe1377210809723263940934c385fc1f`, merge commit `4bea13b1e67613f7907b96e469c6c9d99963d60d`: `test-m1: PASS`, `test-m2: PASS`, `check-integration.sh: PASS range`, artifact `m2-record` uploaded. Its record is in `docs/runs/m2/`: `scripts/verify_chain.py docs/runs/m2` exits 0, and a search for each of the three values of the range settings file found nothing.
+
+## Writing audit
+
+| Document | better-writing | no-ai-slop (detect, then edit) | humanizer |
+| --- | --- | --- | --- |
+| range/README.md | Five sentences over the 22-word concept limit split: the planted address forwards, the arguments of `test-m2.sh`, the `gateway-ssh-health` build, `guard-reverse`, the blank split of the forced command, and the upload. A banned modal replaced by "arrives at". | No finding | No finding |
+| helper/README.md | No finding | No finding | No finding |
+| scripts/README.md | No finding | No finding | No finding |
+| README.md | No finding | No finding | No finding |
+| docs/runs/m2/README.md | No finding | No finding | No finding |
 
 ## Gate changes
 
