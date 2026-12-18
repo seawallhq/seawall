@@ -72,10 +72,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM: P2 and one P3 fixed in this checklist, one P3 in followups.md).
-*   Head: this commit (`git log -1` on task/test-2345). Reviewed head 209ee8695d55382d98e34b8b4be7d5f1ff575e3f.
-*   Next step: the step after the diff review (pull request and code review).
-*   Files to read: docs/tasks/test-2345/diff-review.md, docs/tasks/test-2345/followups.md, docs/tasks/test-2345/egm_lite_checklist.md.
+*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none" (three nits, all in followups.md).
+*   Head: this commit (`git log -1` on task/test-2345). Code-reviewed head ca1e4782cf67ebc3cf0f959e37f9909cd130d428.
+*   Next step: the step after the code-review tail (pull request ready to merge).
+*   Files to read: docs/tasks/test-2345/code-review.md, docs/tasks/test-2345/followups.md, docs/tasks/test-2345/egm_lite_checklist.md.
 
 ---
 
