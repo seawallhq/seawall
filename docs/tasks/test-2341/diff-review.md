@@ -27,3 +27,28 @@ Checked and found sound:
 *   [3] [P3] PROPOSE FIX: README.md line 47 says that the integration check runs on each change that touches more than the documentation, while scripts/check-integration.sh also counts `.claude/` as light. The round passed and rule 5 forbids a change outside the records folder after the reviewed head, so the fix goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: c1f7fcf58fe4d7a1b376222475ffea0f743c8c24
+
+[✅ LGTM]
+
+[P3] docs/tasks/test-2341/egm_lite_checklist.md, the `scripts/check-integration.sh` item of the plan: it still says step 2 runs "`range/down.sh` from a trap on every exit", which the fix changed (no `down.sh` after a failed `up.sh`, and `FAIL setup` when `<dir>/run/` exists). "## Code-review fixes" records the change, so the plan line is only stale. Fix: append "after `up.sh` succeeded or was interrupted; `FAIL setup` when `<dir>/run/` exists" to that item, or point it at "## Code-review fixes".
+
+[P3] scripts/tests/test_check_integration.sh line 7: the rewrapped header comment runs to about 130 columns, while the lines around it wrap near 100. Fix: rewrap it.
+
+Checked and found sound:
+- Finding 1 (renames): scripts/check-integration.sh line 48 runs `git diff --no-renames --name-only`, so a rename lists both the old and the new path, and a heavy old path makes the change heavy. The two new test cases (`src/keep.rs` to `docs/keep.rs` and to `src/keep.md`) use a 50-line file, so default rename detection would pair the paths without the flag. Both cases pass.
+- Finding 2 (a failed `up.sh` stops another range): lines 83-87 fail with `FAIL setup` before the trap and before `rm -rf "$dir/logs"` when `<dir>/run` exists, so neither another run's machines nor its logs are touched. `finish` skips `down.sh` when `failed=up`. range/up.sh (lines 21-22, its own `on_exit` trap) runs `down.sh` on any failure after it created `run/`, and on HUP, INT or TERM. So a failed `up.sh` leaves no machine running, and its logs end up in `<dir>/logs/`, which `finish` prints. When `up.sh` fails before it creates `run/`, `<dir>/logs/` has already been removed, so no stale logs show. A signal during `up.sh` sets `failed=interrupted`, so `finish` still runs `down.sh`. Because the up-front check proved that `run/` was absent, that `run/` can only belong to this run.
+- Tests: `bash scripts/tests/test_check_integration.sh` passes all 17 cases at c1f7fcf, including "a failing up.sh calls no other stub" and "an existing <dir>/run/ fails setup and calls no stub", which also checks that the existing file stays. `shellcheck` is clean on both scripts.
+- Documentation: AGENTS.md "The integration check" and the header of scripts/check-integration.sh match the code (the renamed-file rule, the trap condition, `FAIL setup`). No other user-facing document describes the trap. The AGENTS.md edit needs no writing audit (rule 18 excludes AGENTS.md).
+- Rule 8: both changed files were already listed under "## Gate changes", which still waits for the owner's `Accepted by:` line, as planned. The fix adds or updates no dependency (rule 20).
+- The records (code-review.md, followups.md, the checklist handoff) hold no host, user or range folder.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX: the `scripts/check-integration.sh` item of the checklist plan still said that `range/down.sh` runs from a trap on every exit, which the code-review fixes changed. Fixed in this round: the item now says that the trap runs `range/down.sh` after `up.sh` succeeded or was interrupted, and that an existing `<dir>/run/` fails with `FAIL setup`. The checklist is in the records folder, so no code after the reviewed head changes.
+*   [2] [P3] PROPOSE FIX: the header comment of scripts/tests/test_check_integration.sh line 7 runs to about 130 columns, while the lines around it wrap near 100. The round passed and rule 5 forbids a change outside the records folder after the reviewed head, so the fix goes to `followups.md`.
+
+Final verdict: LGTM
