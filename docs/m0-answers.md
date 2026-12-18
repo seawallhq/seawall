@@ -77,11 +77,11 @@ systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-proper
 
 *   `RemainAfterElapse=no` unloads the timer once it fired, and `--collect` unloads the service when it ends, also when it failed. The journal keeps the run and the helper's reason line.
 *   `confirm` cancels it with `systemctl stop` of the timer and its service. A unit that is not loaded counts as stopped when `systemctl show -p LoadState --value` gives `not-found`.
-*   `apply`, `confirm` and `reverse` take `flock -w 60` on `/var/lib/seawall-target/.lock`. A `confirm` that gets the lock before the timer's reverse stops that reverse. A `confirm` that comes after it exits 1 with "no applied step".
+*   `apply`, `confirm` and `reverse` take an exclusive `flock` on `/var/lib/seawall-target/.lock`. The timer's reverse waits for it with no time limit, and every other run at most 60 seconds. A `confirm` that gets the lock before the timer's reverse stops that reverse. A `confirm` that comes after it exits 1 with "no applied step".
 
 On the range, both planted machines showed it: `account_lock` with a 30-second delay and no `confirm` was back to `unlocked` with `pending` `none` after 45 seconds. `firewall_restrict_port` with `confirm` inside the delay stayed `restricted` after 45 seconds until a manual `reverse`.
 
-A transient timer does not survive a reboot of the target. A reverse that the timer starts waits at most 60 seconds for the lock, then exits 1, and nothing retries it. In both cases the saved state stays and `pending` lists the plan id.
+A transient timer does not survive a reboot of the target. The saved state then stays and `pending` lists the plan id.
 
 ## The version of each dependency
 

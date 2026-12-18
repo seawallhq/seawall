@@ -138,7 +138,7 @@ seawall-helper reverse <plan id>
 
 The helper checks every word before it runs any command:
 
-*   A plan id matches `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`.
+*   A plan id matches `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`. It starts with a letter or `_`, so a guard delay never passes as a plan id.
 *   A guard delay is a number of seconds from 30 to 3600, with no leading zero.
 *   A port is a decimal from 1 to 65535, with no leading zero.
 *   An account name is one of `admin`, `debian`, `guest`, `pi`, `test`, `ubuntu` and `user`. The helper never locks `root`, `seawall-read` or `seawall-write`.
@@ -149,7 +149,7 @@ What each step type does:
 | Step type | The step | The saved prior state | The reverse |
 | --- | --- | --- | --- |
 | `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
-| `account_lock <name>` | Runs `usermod -L <name>` | The status letter of `passwd -S`: `L`, `P` or `NP` | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d` |
+| `account_lock <name>` | Runs `usermod -L <name>`, which locks the password only. With `UsePAM yes`, sshd still accepts a key login to the account | The status letter of `passwd -S`: `L`, `P` or `NP` | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d` |
 | `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves | The table name | Deletes the table |
 
 The firewall step changes the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes the table, and the port is open again. `ufw reload` leaves the table alone.
@@ -159,10 +159,11 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 ## The saved states, the lock and the timers
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock` and wait for it at most 60 seconds.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds and then exits 1.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step. When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
+*   `confirm` takes the lock first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
 *   A transient timer does not survive a reboot. After a reboot inside the guard delay, the step stays and its saved state lists the plan id in `pending`.
-*   A reverse that the timer starts and that waits more than 60 seconds for the lock exits 1. Nothing retries it, and its saved state stays.
+*   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.
 
 To list the applied steps and reverse one by hand, run as root:
 
@@ -175,7 +176,7 @@ The exit code of `apply`, `confirm` and `reverse` tells the result:
 
 *   0: the mode succeeded. It prints nothing.
 *   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state.
-*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`.
+*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2.
 *   64: the helper refused the input, as for `inspect`.
 
 Each exit code but 0 prints one line with the reason on stderr.

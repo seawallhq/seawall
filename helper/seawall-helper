@@ -9,6 +9,9 @@
 #   seawall-helper confirm <plan id>
 #   seawall-helper reverse <plan id>
 #
+# A plan id matches ^[A-Za-z_][A-Za-z0-9_-]{0,63}$. It starts with a letter or "_", so a
+# guard delay, which is all digits, never passes as a plan id.
+#
 # Exit codes of inspect: 0 the fact was read and its value printed on stdout, 1 the fact
 # cannot be read. Exit codes of apply, confirm and reverse: 0 the mode succeeded, 1 the mode
 # failed and the target is as before, 2 the mode failed and the target can be changed (the
@@ -37,6 +40,7 @@ sshd_dropin=$sshd_dropin_dir/00-seawall.conf
 nl='
 '
 fact=''
+timer_run=0
 
 refuse() {
 	printf 'seawall-helper: %s\n' "$1" >&2
@@ -85,10 +89,11 @@ valid_package_name() {
 	esac
 }
 
-# A plan id: ^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$
+# A plan id: ^[A-Za-z_][A-Za-z0-9_-]{0,63}$. It never starts with a digit, so a guard delay
+# never passes as a plan id.
 valid_plan_id() {
 	case $1 in
-	[A-Za-z0-9_]*) ;;
+	[A-Za-z_]*) ;;
 	*) return 1 ;;
 	esac
 	case $1 in
@@ -965,13 +970,28 @@ enter_write_mode() {
 
 # Takes the exclusive lock of the write modes, so that a reverse started by the timer and a
 # confirm or a manual reverse never run at the same time. The fd stays open until the exit.
+# The timer's own reverse (timer_run=1) waits with no limit, because nothing retries it.
+# Every other run waits at most 60 seconds.
 take_lock() {
 	# A failed redirection of exec would end the shell, so the file is opened once before.
 	if ! { true >>"$lock_file"; }; then
 		quit 1 "cannot open $lock_file"
 	fi
 	exec 9>>"$lock_file"
-	flock -w 60 9 || quit 1 "another run of the helper held $lock_file for 60 seconds"
+	if [ "$timer_run" = 1 ]; then
+		flock 9 || quit 1 "cannot take the lock $lock_file"
+	else
+		flock -w 60 9 || quit 1 "another run of the helper held $lock_file for 60 seconds"
+	fi
+}
+
+# fail_reverse <reason>: leaves the marker reverse-failed in the saved state, then exits 2.
+# confirm exits 2 on the marker. A failure to write it is ignored, because the exit 2 already
+# says that the target can be changed. true is not a special built-in, so a failed
+# redirection does not end the shell.
+fail_reverse() {
+	true >"$saved/reverse-failed" || :
+	quit 2 "$1"
 }
 
 # read_fact <fact> [<argument>]: sets fact_value to the value of an inspect fact, or to ''
@@ -1243,7 +1263,8 @@ apply() {
 		if [ -e "$state_dir" ] || [ -L "$state_dir" ]; then
 			quit 1 "$state_dir is not a directory"
 		fi
-		mkdir -m 0700 "$state_dir" || quit 1 "cannot create $state_dir"
+		# Another first-time apply can create it at the same time.
+		mkdir -m 0700 "$state_dir" || [ -d "$state_dir" ] || quit 1 "cannot create $state_dir"
 	fi
 	take_lock
 	saved=$state_dir/$plan_id
@@ -1298,6 +1319,9 @@ apply() {
 		if ! systemd-run --unit="seawall-reverse-$plan_id" --on-active="${delay}s" \
 			--timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect \
 			"$helper_path" reverse "$plan_id"; then
+			# systemd-run can fail after it created the units, which would block a retry.
+			stop_unit "seawall-reverse-$plan_id.timer" || :
+			stop_unit "seawall-reverse-$plan_id.service" || :
 			rm -rf "$saved" || :
 			quit 1 "systemd-run failed, so the step did not run"
 		fi
@@ -1313,7 +1337,7 @@ apply() {
 	step_why=$why
 	restore "$saved"
 	if [ -n "$why" ]; then
-		quit 2 "$step_why, and the restore failed: $why. The saved state stays"
+		fail_reverse "$step_why, and the restore failed: $why. The saved state stays"
 	fi
 	if [ -n "$delay" ] && ! stop_unit "seawall-reverse-$plan_id.timer"; then
 		quit 1 "$step_why. The state is restored, and the saved state stays for the reverse timer"
@@ -1328,6 +1352,15 @@ write_mode_plan() {
 	[ "$#" -eq 2 ] || refuse "$1 takes one plan id"
 	plan_id=$2
 	valid_plan_id "$plan_id" || refuse "the plan id is not valid"
+	# The reverse that the timer starts runs in the control group of its transient service.
+	# A reverse over SSH runs in the session scope of seawall-write, under /user.slice/, and
+	# that account cannot move a process into a system service.
+	if [ "$1" = reverse ]; then
+		wm_cgroup=$(cat /proc/self/cgroup 2>/dev/null) || wm_cgroup=''
+		if [ "$wm_cgroup" = "0::/system.slice/seawall-reverse-$plan_id.service" ]; then
+			timer_run=1
+		fi
+	fi
 	enter_write_mode
 	# Only apply creates the state directory.
 	[ -d "$state_dir" ] || quit 1 "no applied step for $plan_id"
@@ -1339,6 +1372,10 @@ write_mode_plan() {
 # The saved state stays, so that a later reverse can restore it.
 confirm() {
 	write_mode_plan confirm "$@"
+	# After a failed reverse, the units stay as they are, so a loaded timer still runs.
+	if [ -e "$saved/reverse-failed" ]; then
+		quit 2 "a reverse of $plan_id failed, so the target can be changed. The saved state stays"
+	fi
 	stop_unit "seawall-reverse-$plan_id.timer" || quit 2 "cannot stop the reverse timer of $plan_id"
 	# Stopping the service ends a reverse that the timer started and that waits for the lock.
 	stop_unit "seawall-reverse-$plan_id.service" || quit 2 "cannot stop the reverse service of $plan_id"
@@ -1350,37 +1387,44 @@ confirm() {
 reverse() {
 	write_mode_plan reverse "$@"
 	if [ ! -f "$saved/step" ] || [ -L "$saved/step" ]; then
-		quit 2 "the saved state of $plan_id has no step file"
+		fail_reverse "the saved state of $plan_id has no step file"
 	fi
-	rv_line=$(cat "$saved/step") || quit 2 "cannot read the saved state of $plan_id"
+	rv_line=$(cat "$saved/step") || fail_reverse "cannot read the saved state of $plan_id"
 	case $rv_line in
-	*"$nl"*) quit 2 "the step file of $plan_id has more than one line" ;;
+	*"$nl"*) fail_reverse "the step file of $plan_id has more than one line" ;;
 	esac
 	# The words are checked one by one below, and the line must read back the same.
 	# shellcheck disable=SC2086
 	set -- $rv_line
-	[ "$#" -ge 1 ] && [ "$#" -le 3 ] || quit 2 "the step file of $plan_id breaks the input rules"
+	[ "$#" -ge 1 ] && [ "$#" -le 3 ] || fail_reverse "the step file of $plan_id breaks the input rules"
 	if ! check_step "$@" || [ "$step_line" != "$rv_line" ]; then
-		quit 2 "the step file of $plan_id breaks the input rules"
+		fail_reverse "the step file of $plan_id breaks the input rules"
 	fi
 	case $step_type in
 	account_lock)
 		rv_status=$(cat "$saved/status") || rv_status=''
 		case $rv_status in
 		L | P | NP) ;;
-		*) quit 2 "the saved status letter of $plan_id is not L, P or NP" ;;
+		*) fail_reverse "the saved status letter of $plan_id is not L, P or NP" ;;
 		esac
 		;;
 	firewall_restrict_port)
 		rv_table=$(cat "$saved/table") || rv_table=''
-		[ "$rv_table" = "seawall-$plan_id" ] || quit 2 "the saved table name of $plan_id is not seawall-$plan_id"
+		[ "$rv_table" = "seawall-$plan_id" ] || fail_reverse "the saved table name of $plan_id is not seawall-$plan_id"
 		;;
 	esac
-	# Also when the timer started this reverse. Its own service is never stopped.
-	stop_unit "seawall-reverse-$plan_id.timer" || quit 2 "cannot stop the reverse timer of $plan_id"
+	# Also when the timer started this reverse.
+	stop_unit "seawall-reverse-$plan_id.timer" || fail_reverse "cannot stop the reverse timer of $plan_id"
+	# A manual reverse also stops the reverse service, which ends a reverse of the timer that
+	# waits for the lock, so that it never acts on a later apply of the same plan id. The
+	# timer's own run never stops its service, which would end the run itself.
+	if [ "$timer_run" != 1 ]; then
+		stop_unit "seawall-reverse-$plan_id.service" ||
+			fail_reverse "cannot stop the reverse service of $plan_id"
+	fi
 	restore "$saved"
-	[ -z "$why" ] || quit 2 "$why. The saved state stays"
-	rm -rf "$saved" || quit 2 "the state is restored, but its saved state cannot be removed"
+	[ -z "$why" ] || fail_reverse "$why. The saved state stays"
+	rm -rf "$saved" || fail_reverse "the state is restored, but its saved state cannot be removed"
 	exit 0
 }
 
