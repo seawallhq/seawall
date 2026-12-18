@@ -81,6 +81,7 @@ Run on 2026-12-18 in throwaway containers with systemd as PID 1 (`--privileged`)
 *   better-writing (task class, 20 words a sentence): the step 1 sentence "On a fresh install the lists can be empty or out of date, and then `apt-get install` fails" joined two facts, so it became two sentences. The `firewall_restrict_port` row sentence on the check had 22 words, so it became two sentences. The inputs that get sudo's refusal became a list. No banned modal, semicolon or "-ing" clause after a comma.
 *   no-ai-slop: no banned word, binary contrast, colon reveal, throat-clearing or closing line in the new text. No change.
 *   humanizer: no staged contrast, closer, forced triad or inflated word in the new text. No change.
+*   Code-review fix 2 changed the `firewall_restrict_port` row: "no entry of a family" became "no entry of any family". better-writing: the sentence has 17 words, under the limit, and the term "family" is unchanged. no-ai-slop: no banned word or pattern. humanizer: no pattern. No further change.
 
 ## Pre-review exclusions
 
@@ -93,12 +94,17 @@ Run on 2026-12-18 in throwaway containers with systemd as PID 1 (`--privileged`)
 
 Spec review: required
 
+## Code-review fixes
+
+*   Finding 2 (nit), fixed: helper/install.md (`firewall_restrict_port` row), docs/designs/seawall.md (section "The helper") and the `perform_firewall` comment in helper/seawall-helper now say `blocked` comes when the list holds no entry of any family that the listener serves.
+*   Finding 1 (pre_existing) and finding 3 (nit): not fixed, in followups.md as the triage says.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, reviewed head b5e3b1673ef71e6c31307fead4a6e9af227b41f6, P2 and P3 in followups.md).
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2327".
-*   Next step: code review.
-*   Files to read: egm_lite_checklist.md, diff-review.md, followups.md.
+*   Step done: code-review fixes (finding 2).
+*   Head: the commit "fix: code-review fixes of TEST-2327".
+*   Next step: fix-diff review round 2 of the diff `git diff b5e3b1673ef71e6c31307fead4a6e9af227b41f6`.
+*   Files to read: egm_lite_checklist.md, code-review.md, diff-review.md.
 
 ---
 

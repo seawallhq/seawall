@@ -150,7 +150,7 @@ What each step type does:
 | --- | --- | --- | --- |
 | `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
 | `account_lock <name>` | Runs `usermod -L <name>` | The status letter of `passwd -S`: `L`, `P` or `NP` | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d` |
-| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of a family that the listener serves | The table name | Deletes the table |
+| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves | The table name | Deletes the table |
 
 The firewall step changes the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes the table, and the port is open again. `ufw reload` leaves the table alone.
 

@@ -1183,8 +1183,8 @@ perform_firewall() {
 	read_fact listening "$step_port"
 	case $fact_value in
 	'') why="listening $step_port cannot be read after the step" ;;
-	# blocked: the list holds no entry of a family that the listener serves, so that family
-	# has no counted accept under the table's policy drop chain.
+	# blocked: the list holds no entry of any family that the listener serves, so no served
+	# family has a counted accept under the table's policy drop chain.
 	'non-local firewall=restricted' | 'non-local firewall=blocked') ;;
 	non-local*)
 		why="listening $step_port is $fact_value after the step, not non-local firewall=restricted or blocked"
