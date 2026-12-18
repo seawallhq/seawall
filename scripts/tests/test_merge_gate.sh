@@ -4,7 +4,8 @@
 # that names each changed file and has "Accepted by: owner". It uses a stand-in gh and a fixture repository
 # whose origin is a local bare repository, so it needs neither GitHub nor the network. The fixture's main has
 # this tree's scripts/merge.sh and the gate files, so merge.sh runs its own copy. Every case runs with
-# --dry-run, and every other merge rule holds, so the gate-file rule alone decides the result.
+# --dry-run, and every other merge rule holds, so the gate-file rule alone decides the result. One case also
+# tests the draft refusal: the stand-in gh reports the pull request as a draft when IS_DRAFT is true.
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -36,10 +37,12 @@ bin="$tmp/bin"
 mkdir -p "$bin"
 cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
-# Every pull request is open, on the branch of the current case, with a passing integration run, run 1.
+# Every pull request is open, not a draft unless IS_DRAFT is true, on the branch of the current case, with a
+# passing integration run, run 1.
 case "$1 $2" in
   "pr view")
-    jq -n --arg head "$HEAD_SHA" --arg branch "$BRANCH" '{state: "OPEN", baseRefName: "main",
+    jq -n --arg head "$HEAD_SHA" --arg branch "$BRANCH" --argjson draft "${IS_DRAFT:-false}" '{state: "OPEN",
+      isDraft: $draft, baseRefName: "main",
       headRefName: $branch, headRefOid: $head, body: ("Summary\n\ncheck.sh: PASS " + $head),
       url: "https://github.com/o/real/pull/1"}'
     ;;
@@ -84,7 +87,7 @@ expect() {
   git -C "$work" add -A && git -C "$work" commit -qm "records" || exit 1
   head="$(git -C "$work" rev-parse HEAD)"
   git -C "$work" push -q origin "$branch" || exit 1
-  output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" BRANCH="$branch" bash scripts/merge.sh --dry-run 1 2>&1)"
+  output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" BRANCH="$branch" IS_DRAFT="${IS_DRAFT:-false}" bash scripts/merge.sh --dry-run 1 2>&1)"
   status=$?
   if [ "$want" = PASS ]; then
     if [ "$status" -ne 0 ] || ! grep -q "dry run, all checks passed" <<<"$output"; then
@@ -241,6 +244,11 @@ start_case
 echo "clear_git_repo_env() { return 0; }" >"$work/scripts/lib/git-env.sh"
 expect "two gate sections" "$(section owner scripts/lib/git-env.sh)$(section owner scripts/lib/git-env.sh)" \
   "the checklist has 2 '## Gate changes' sections, not one"
+
+start_case
+echo "changed" >"$work/other.txt"
+IS_DRAFT=true expect "a draft pull request" "" \
+  "PR #1 is a draft: mark it ready with gh pr ready 1 after the code review is recorded"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_merge_gate: ok"

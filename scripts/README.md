@@ -9,13 +9,13 @@ This folder holds the checks and the gates of the development process, and the s
 | [check.sh](check.sh) | Runs every local check in order. The last line is `check.sh: PASS <sha>` or `check.sh: FAIL <step>`. | AGENTS.md "Build and test", rules 7 and 9 |
 | [check_docs.py](check_docs.py) | Checks the links, the wording and the local paths of the Markdown files | AGENTS.md "Build and test" step 7, rule 18 |
 | [verify_chain.py](verify_chain.py) | Verifies a record with the Python standard library only | Design "Record" and "3. `crates/evidence/`", [docs/evidence-schema.md](../docs/evidence-schema.md) |
-| [merge.sh](merge.sh) | The only way to merge a pull request. It checks the records and the check result first. | AGENTS.md rule 8 |
+| [merge.sh](merge.sh) | The only way to merge a pull request. It checks the records and the check result first. It refuses a draft pull request. | AGENTS.md rule 8 |
 | [rebase-clean.sh](rebase-clean.sh) | Rebases a task branch and checks that the rebase is clean | AGENTS.md rule 6 |
 | [setup-hooks.sh](setup-hooks.sh) | Points the clone at the hooks in `.githooks/` | AGENTS.md "Before you begin", rule 9 |
 | [lib/git-env.sh](lib/git-env.sh) | Clears the git variables of a hook before git runs in another folder | AGENTS.md rule 8, a gate file |
 | [tests/](tests/) | The shell tests of these scripts, and the stub test of the task runner in `tests/task-runner/` | AGENTS.md "Build and test" steps 8 and 9 |
 
-In the design, "1. Repository root (M0)" of [docs/designs/seawall.md](../docs/designs/seawall.md), `.github/workflows/ci.yml` runs `check.sh`, and `.github/workflows/records.yml` runs `merge.sh --check-only`.
+In the design, "1. Repository root (M0)" of [docs/designs/seawall.md](../docs/designs/seawall.md), `.github/workflows/ci.yml` runs `check.sh`, and `.github/workflows/records.yml` runs `merge.sh --check-only`. The `records` job skips a draft pull request.
 
 ## Test
 

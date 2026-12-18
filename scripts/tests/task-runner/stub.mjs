@@ -306,6 +306,7 @@ flow('code review: a forked skill run is followed by its instructions under a no
   assert.ok(p.includes('If the Skill tool result holds no review text'), 'no forked-skill line in the code-review prompt')
   assert.ok(p.includes('the skill ran forked and returned no text, and the output comes from its instructions run again at level medium'), 'no note in the code-review prompt')
   assert.ok(p.includes('When you cannot read the skill\'s instructions, return outcome "unavailable"'))
+  assert.ok(p.includes('The pull request is a draft on purpose until this review is recorded. If the skill declines to review it, or stops because it is a draft, return outcome "unavailable" and change nothing.'), 'no draft line in the code-review prompt')
   const c = o.prompt('code-review-count')
   assert.ok(c.includes('count it as the code-review skill output'), 'the count prompt does not accept the output under the note')
   assert.ok(c.includes('to_fix_ids and contested_important_ids'))
@@ -595,6 +596,33 @@ flow('publish: the second publish reads the body with gh stderr dropped', async 
   assert.equal(pubs.length, 2)
   assert.ok(pubs[1].includes('gh pr view 7 --json body --jq .body 2>/dev/null > <file>'))
   assert.ok(pubs[1].includes('gh pr edit 7 --body-file <file>'))
+})
+const READY_ITEM = 'gh pr view 7 --json isDraft --jq .isDraft, and when it prints true, gh pr ready 7.'
+flow('publish: the first publish opens a draft, the publish after the code review marks it ready', async () => {
+  const o = await run(baseArgs(), cleanScript())
+  ready(o)
+  const pubs = o.calls.filter((c) => c.label === 'publish').map((c) => c.prompt)
+  assert.equal(pubs.length, 2)
+  assert.ok(pubs[0].includes('gh pr create --draft --base main --head '), 'the first publish does not open a draft')
+  assert.ok(!pubs[0].includes('gh pr ready'), 'the first publish marks the pull request ready')
+  assert.ok(!pubs[0].includes('isDraft'), 'the first publish reads isDraft')
+  assert.ok(pubs[1].includes(READY_ITEM), 'the publish after the code review does not mark it ready')
+  assert.ok(pubs[1].includes('return outcome escalate with reason "gh pr ready failed"'))
+  assert.ok(!pubs[1].includes('gh pr create'))
+})
+flow('publish: a rebase-phase publish in normal mode marks it ready', async () => {
+  const o = await run(baseArgs(), rebaseScript(rebased()))
+  ready(o)
+  const pubs = o.calls.filter((c) => c.label === 'publish').map((c) => c.prompt)
+  assert.equal(pubs.length, 3)
+  assert.ok(pubs[2].includes(READY_ITEM), 'the rebase-phase publish does not mark it ready')
+})
+flow('publish: a rebase-mode publish marks it ready', async () => {
+  const o = await run(rebaseArgs(), fallbackScript(MISSING))
+  ready(o)
+  const pubs = o.calls.filter((c) => c.label === 'publish').map((c) => c.prompt)
+  assert.equal(pubs.length, 1)
+  assert.ok(pubs[0].includes(READY_ITEM), 'the rebase-mode publish does not mark it ready')
 })
 
 let failed = 0

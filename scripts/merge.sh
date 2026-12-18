@@ -2,6 +2,7 @@
 # Merges a pull request only when its records and check results are in order.
 # Usage: scripts/merge.sh [--dry-run | --check-only] <pr-number>
 # This is the only allowed way to merge (AGENTS.md rule 8). Every refusal prints its reason.
+# In every mode it refuses a draft pull request: the task flow marks it ready after the code review is recorded.
 # With no option, it runs every check and then merges. When main has GitHub's merge queue, it adds the pull
 # request to the queue, waits until the queue merges or drops it, and only then checks the merged tree.
 # Without the queue, it merges directly with a squash.
@@ -68,8 +69,9 @@ else
   echo "merge.sh: main has no scripts/merge.sh yet, so the local copy runs"
 fi
 
-info="$(gh pr view "$pr" --json state,baseRefName,headRefName,headRefOid,body,url)" || refuse_now "gh pr view $pr failed"
+info="$(gh pr view "$pr" --json state,isDraft,baseRefName,headRefName,headRefOid,body,url)" || refuse_now "gh pr view $pr failed"
 state="$(jq -r .state <<<"$info")"
+is_draft="$(jq -r .isDraft <<<"$info")"
 base="$(jq -r .baseRefName <<<"$info")"
 branch="$(jq -r .headRefName <<<"$info")"
 head="$(jq -r .headRefOid <<<"$info")"
@@ -80,6 +82,8 @@ pr_host="$(jq -r .url <<<"$info" | sed -n 's#^https://\([^/]*\)/[^/]*/[^/]*/pull
 pr_repo="$(jq -r .url <<<"$info" | sed -n 's#^https://[^/]*/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p')"
 
 [ "$state" = "OPEN" ] || refuse_now "PR #$pr is $state, not OPEN"
+# A missing field (null) is not a draft.
+[ "$is_draft" != "true" ] || refuse_now "PR #$pr is a draft: mark it ready with gh pr ready $pr after the code review is recorded"
 [ "$base" = "main" ] || refuse_later "the PR base is $base, not main"
 [[ "$branch" =~ ^task/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]] || refuse_later "the branch $branch is not task/<task-id> (AGENTS.md rule 2)"
 task_id="${branch#task/}"

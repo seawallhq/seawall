@@ -428,6 +428,12 @@ async function reviewOwed(kind) {
 // task alone. Before it pushes, the builder checks the guard: code that no
 // round reviewed is never pushed. A check.sh failure gets one fix, and the fix
 // gets the review it owes before the second try.
+// The first publish, before the code review, opens the pull request as a
+// draft (AGENTS.md rule 7), so the records check skips it while
+// code-review.md is missing. Every publish after the code review ran (the one
+// after the code-review tail, each publish of the rebase phase and rebase
+// mode) marks it ready as its last item, after the body holds the new PASS
+// line. It never marks it ready before the code review.
 async function publish(onRebasePath) {
   phase('Finish')
   for (let attempt = 1; ; attempt++) {
@@ -442,8 +448,11 @@ async function publish(onRebasePath) {
         : '   On FAIL, return outcome escalate with reason "check failed after a fix: <step>".',
       '3. git push --force-with-lease -u origin ' + A.branch + ', through the pre-push hook.',
       '4. ' + (st.pr ? 'Replace the check.sh line in the body of pull request #' + st.pr.number + ' with the new one: gh pr view ' + st.pr.number + ' --json body --jq .body 2>/dev/null > <file>, so that no hint of gh on stderr lands in the body, then edit the file, then gh pr edit ' + st.pr.number + ' --body-file <file>.'
-        : 'gh pr create --base main --head ' + A.branch + ' --body-file <file>. The body has a summary, links to the records, and the line "check.sh: PASS <full head sha>" on its own line.'),
+        : 'gh pr create --draft --base main --head ' + A.branch + ' --body-file <file>. The body has a summary, links to the records, and the line "check.sh: PASS <full head sha>" on its own line.'),
       '5. gate_files_changed: git fetch origin main, then git diff --name-only --no-renames origin/main HEAD -- ' + GATE_FILES + '.',
+      ...(st.codeReviewRan ? [
+        '6. Last, mark the pull request ready: gh pr view ' + st.pr.number + ' --json isDraft --jq .isDraft, and when it prints true, gh pr ready ' + st.pr.number + '. When it prints false, leave the pull request as it is. If gh pr ready fails, return outcome escalate with reason "gh pr ready failed".',
+      ] : []),
       'Return the head sha, pr_url, pr_number and gate_files_changed.',
     ].join('\n'), PUBLISH_SCHEMA, REC)
     st.head = r.head
@@ -472,6 +481,7 @@ async function codeReviewPhase() {
     'You run the code review of one pull request. Work in ' + A.worktree + ' and change only ' + CR_FILE + '.',
     'Load the code-review skill with the Skill tool and run it at a fixed level: code-review medium ' + st.pr.number + '.',
     'If the Skill tool or the code-review skill is not available to you, return outcome "unavailable" and change nothing.',
+    'The pull request is a draft on purpose until this review is recorded. If the skill declines to review it, or stops because it is a draft, return outcome "unavailable" and change nothing.',
     'If the Skill tool result holds no review text (for example only "Skill execution completed", because the skill ran forked), follow the code-review skill\'s instructions yourself, at level medium on pull request #' + st.pr.number + ' and its head, and save that output. At the top of ' + CR_FILE + ', before the output, write a note: the skill ran forked and returned no text, and the output comes from its instructions run again at level medium. When the instructions call for subagents, which you cannot start, follow them yourself in this one agent, and the note says so. When you cannot read the skill\'s instructions, return outcome "unavailable" and change nothing.',
     '1. Save the full output verbatim in ' + CR_FILE + '. Replace local absolute paths as AGENTS.md rule 4 says.',
     '2. Under it, triage each finding: fix or contest, with evidence. An important finding is blocking. A nit or pre_existing finding goes to ' + REC + '/followups.md unless the fix is trivial; a trivial fix is marked to fix.',

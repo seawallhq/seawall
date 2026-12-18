@@ -1,0 +1,3 @@
+# Follow-ups: TEST-2343
+
+*   Diff review round 1, P2: `.github/workflows/records.yml` shares one `records-<n>` concurrency group with `cancel-in-progress: true`. When the skipped `edited` run of the last body edit arrives after the `ready_for_review` run, it cancels the real run, and the ready head shows `records` as skipped until the `merge_group` run. Nothing in the flow notices it. A fix: after `gh pr ready`, the publish step waits about 10 seconds and checks that `gh run list --workflow records --branch task/<id>` shows a run for the head that is not skipped, and reruns it when there is none.
