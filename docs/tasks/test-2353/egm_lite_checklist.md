@@ -81,10 +81,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec): the move into modules, the docs, the writing audit, the targeted checks.
-*   Head: the build commit on task/test-2353.
-*   Next step: diff review round 1 of the build.
-*   Files to read: docs/tasks/test-2353/egm_lite_checklist.md, the diff against the merge base with origin/main.
+*   Step done: triage of diff review round 1: LGTM, the P2 and the P3 in followups.md.
+*   Reviewed head: the build commit 7b47ee3. Only the records folder changed after it.
+*   Head: the triage commit on task/test-2353.
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2353/diff-review.md, docs/tasks/test-2353/followups.md.
 
 ---
 
