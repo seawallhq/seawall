@@ -40,7 +40,7 @@ The pilot of TEST-2326 ([docs/dagger-pilot.md](../../dagger-pilot.md)) recommend
 - [x] Rule 20 at exec: the newest stable sccache and `mozilla-actions/sccache-action` releases on the day, at their release pages. The action is pinned by the commit sha of its release tag. Checked on 2026-12-18: sccache `v0.21.0`, the action `v0.0.11`, whose annotated tag fd02668681acd5f960e1372061bee5e3e987195c points at commit fc920bf0ec8de6ee65d409111f7ec508035751ba.
 - [x] Writing audit at exec for `docs/dagger-pilot.md`, the changed `ci.yml` paragraph of `AGENTS.md` and the changed `ci.yml` line of `docs/designs/seawall.md`: better-writing, no-ai-slop and humanizer in that order, recorded per document under "## Writing audit".
 - [x] Targeted checks while iterating: a YAML parse of `ci.yml`, `actionlint` when it is installed, `scripts/check_docs.py`, and `git grep -i dagger` outside `docs/` printing nothing. Result: Ruby's YAML parser and `actionlint` parse the file. `actionlint` reports only the runner label `ubuntu-26.04`, which its label list does not know yet and which this task does not change. `scripts/check_docs.py` passes. `git grep -i dagger` outside `docs/` prints only `README.md`, whose link text names the pilot page and stays (see "Checked on 2026-12-18").
-- [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`. Result at 714912658cd1b1de8455aa07a3f0fdb3af327e20: a clean PASS.
 - [ ] Empirical test after the push: the first `ci` run of this pull request (cold cache, writes the cache) and one `gh run rerun` of it (warm cache). Both pass, and the rerun's statistics show cache hits. Record both run ids, times and statistics in `docs/tasks/test-2333/ci-times.md` only, never in the pilot page or another file outside the records folder. Owner and order: the coordinator, after the runner returns `ready` and before `scripts/merge.sh`, waits for the first `ci` run with `gh run watch <id> --exit-status`, reruns it and waits again, then commits `ci-times.md` alone (records folder, no review round), runs `scripts/check.sh` on the clean tree, pushes and updates the `check.sh: PASS` line of the pull request body (rule 7). The records commit is pushed only after the rerun has finished: `concurrency` cancels a run in progress.
 
 ## Test plan
@@ -94,7 +94,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec of the change targets (all done except the full check and the empirical test of the coordinator).
-*   Head: the commit "feat: stop the Dagger pilot and add sccache to CI (TEST-2333)".
+*   Step done: exec of the change targets, and scripts/check.sh: PASS 714912658cd1b1de8455aa07a3f0fdb3af327e20. Only the empirical test of the coordinator is open.
+*   Head: the commit "docs: exec record of TEST-2333".
 *   Next: diff review round 1 of the whole task diff against the merge base with origin/main.
 *   Read: docs/tasks/test-2333/egm_lite_checklist.md, docs/tasks/test-2333/followups.md.
