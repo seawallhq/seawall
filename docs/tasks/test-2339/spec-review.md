@@ -24,3 +24,21 @@
 *   [6] [P3] PROPOSE FIX. Trivial and clearly right: each top-level entry is one record line, so the top-level key becomes `"lines"`, and `results` stays only on each entry. Fixed in the checklist, "Response".
 
 Final verdict: findings 1 P1, 4 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Change target docs/agents.md: the page's first paragraph says "It describes the code on `main` at milestone M0." Once `check` is built, that is out of date, and the checklist's list of edits to this file leaves it out. Fix: add this sentence to the docs/agents.md item. For example, say that the page describes the code on `main` (M0 and the M1 operation `check`). Or name no milestone. Lines 11 and 29 stay true, because the approver operations and the `seawall check` command are still not built.
+
+[P2] "The operation `check`", the `package_version` line: when the `os_release` read fails for a reason other than the cut-offs (for example `cannot_read` on Debian testing, which has no `VERSION_ID`), the line records `"os_release": null` and a result with `no_distribution`. The reason and the detail of the failed `os_release` read are recorded nowhere. An operator cannot tell from the record why the distribution is unknown. Fix: when the `os_release` read fails, record it as an object such as `{"value":null,"read_reason":<reason>,"detail":<text>}`, or add `os_release_reason` and `os_release_detail` next to `os_release`. State the form in the design's `check` bullet and in "The check operation" of docs/agents.md.
+
+[P3] Change target crates/gateway/src/check_flow.rs: "The per-target run takes the read as a function argument (`read::read` in production)". crates/gateway/src/read.rs has no `read` function. The SSH call is `read::inspect(target, key, fact, argument)`, an async function that the caller runs with `runtime.block_on`. Fix: name `read::inspect`. Say that the injected function is a synchronous closure that wraps `runtime.block_on(read::inspect(...))`, so that the unit tests' fake read needs no runtime.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX. Trivial and clearly right. Evidence: docs/agents.md line 3 says "It describes the code on `main` at milestone M0", and the checklist's docs/agents.md item left it out. Fixed in the checklist: the first paragraph names M0 and the M1 operation `check`, and lines 11 and 29 stay.
+*   [2] [P2] PROPOSE FIX. Trivial and clearly right. Evidence: the checklist's `outputs` of a `package_version` line record `"os_release": null` on a failed read and nothing else, and the design ("Check files") gives Debian testing, with no `VERSION_ID`, as an `os_release` read that exits 1. Fixed in the checklist: a failed `os_release` read adds `"os_release_reason"` and `"os_release_detail"` to the outputs, stated in the design's `check` bullet and in "The check operation" of docs/agents.md.
+*   [3] [P3] PROPOSE FIX. Trivial and clearly right. Evidence: crates/gateway/src/read.rs has no `read` function, and its SSH call is `pub async fn inspect` (line 218), which main.rs line 576 runs with `runtime.block_on(read::inspect(...))`. Fixed in the checklist: the injected read is a synchronous closure that wraps `runtime.block_on(read::inspect(...))`, so the fake read needs no runtime.
+
+Final verdict: LGTM
