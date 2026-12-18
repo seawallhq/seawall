@@ -1248,7 +1248,9 @@ perform_account() {
 
 # restore_account <saved dir>: the letter of status says how to restore the password lock.
 # L changes nothing. Then chage -E puts back the expiry date of expire, -1 for an empty one
-# (never). The check compares both with the saved values exactly.
+# (never). The check compares both with the saved values exactly. A saved state with no
+# expire file comes from a helper before the expiry date, which never changed it, so the
+# expiry date stays as it is.
 restore_account() {
 	why=''
 	ra_letter=$(cat "$1/status") || ra_letter=''
@@ -1271,6 +1273,11 @@ restore_account() {
 		return 0
 		;;
 	esac
+	if [ ! -e "$1/expire" ] && [ ! -L "$1/expire" ]; then
+		account_letter "$step_account"
+		[ "$letter" = "$ra_letter" ] || why="passwd -S does not give $ra_letter after the restore"
+		return 0
+	fi
 	ra_expire=$(cat "$1/expire") || ra_expire=x
 	case $ra_expire in
 	*[!0-9]*)
@@ -1557,14 +1564,17 @@ reverse() {
 		L | P | NP) ;;
 		*) fail_reverse "the saved status letter of $plan_id is not L, P or NP" ;;
 		esac
-		# A saved state from a helper before the expiry date has no expire file.
-		if [ ! -f "$saved/expire" ] || [ -L "$saved/expire" ]; then
-			fail_reverse "the saved expiry date of $plan_id is not valid"
+		# A saved state from a helper before the expiry date has no expire file. That helper
+		# never changed the expiry date, so the reverse leaves it as it is.
+		if [ -e "$saved/expire" ] || [ -L "$saved/expire" ]; then
+			if [ ! -f "$saved/expire" ] || [ -L "$saved/expire" ]; then
+				fail_reverse "the saved expiry date of $plan_id is not valid"
+			fi
+			rv_expire=$(cat "$saved/expire") || fail_reverse "the saved expiry date of $plan_id is not valid"
+			case $rv_expire in
+			*[!0-9]*) fail_reverse "the saved expiry date of $plan_id is not valid" ;;
+			esac
 		fi
-		rv_expire=$(cat "$saved/expire") || fail_reverse "the saved expiry date of $plan_id is not valid"
-		case $rv_expire in
-		*[!0-9]*) fail_reverse "the saved expiry date of $plan_id is not valid" ;;
-		esac
 		;;
 	firewall_restrict_port)
 		rv_table=$(cat "$saved/table") || rv_table=''

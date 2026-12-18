@@ -22,7 +22,7 @@ None open. TEST-2335, the last task that changed `helper/seawall-helper`, merged
 - [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `save_account`: also writes the file `expire` into the saved state, one line with the prior field 8 as it was (an empty line for "never"). A failed read refuses the apply with exit 1 and the target as before, as a failed `passwd -S` does now.
 - [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `perform_account`: runs `usermod -L -e 1 <name>` (one shadow write for both), then checks that `passwd -S` gives `L` and field 8 is `1`. Either failing sets `why`, and `apply` restores the saved state as for every step that did not take effect.
 - [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `restore_account`: restores the letter as now, then the expiry: `chage -E -1 <name>` for an empty saved value, `chage -E <days> <name>` otherwise. It then checks that `passwd -S` gives the saved letter and field 8 equals the saved value exactly. A failed command or check sets `why` ("chage -E failed", "the expiry date is not <value> after the restore"). Verified in the containers (see "Test results"): `chage -E -1` leaves field 8 empty, that `chage -E <days>` writes the number as given, and that `usermod -e 1` writes `1`, with shadow 1:4.17.4 (Debian 13) and 1:4.13 (Ubuntu 24.04): checked in the containers before the code depends on it (see "Test plan").
-- [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `reverse`: before any change, besides the `status` letter, checks that `$saved/expire` exists and holds one line that is empty or all digits. Otherwise it exits 2 through `fail_reverse` with "the saved expiry date of <plan id> is not valid", like the letter check. A saved state from the helper before this change has no `expire` file, so its reverse exits 2 and keeps the state: see "Pre-review exclusions".
+- [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `reverse`: before any change, besides the `status` letter, checks that `$saved/expire` exists and holds one line that is empty or all digits. Otherwise it exits 2 through `fail_reverse` with "the saved expiry date of <plan id> is not valid", like the letter check. A saved state from the helper before this change has no `expire` file (not a symlink): that helper never changed field 8, so the pre-check accepts it, and `restore_account` restores the letter, checks it, and leaves field 8 as it is. An `expire` file that is a symlink, not a regular file, or not empty and not all digits is still refused.
 - [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify), the header comment and the comments above the changed functions say that `account_lock` locks the password and expires the account, and what `locked` means.
 - [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18), "The helper": one sentence that the saved state of `account_lock` holds the `passwd -S` letter and the prior expiry date, and that the reverse restores both exactly, "never" included. "Closed lists": the `account_state` text says that `locked` means password-locked and expired, and anything else of an existing account is `unlocked`. The `account_lock` text says that it runs `usermod -L -e 1`, so sshd refuses a key login too, and loses the `UsePAM yes` limit. Both edits keep the backticked names and the ". " and " (" around them that `design_names` in [crates/checks/tests/format_tests.rs](../../../crates/checks/tests/format_tests.rs) reads, so the format test still finds the same facts and step types. "Check files": the "Finding when" cell of the `default-account-unlocked.toml` row becomes "An account from the file's list exists and is not both password-locked and expired".
 - [x] [helper/install.md](../../../helper/install.md) (modify, rule 18): the `account_lock` row of the step table: the step runs `usermod -L -e 1 <name>`, the saved prior state is the `passwd -S` letter and the prior expiry date, the reverse restores the letter as now and the expiry date with `chage -E`. The `UsePAM yes` sentence goes. The `account_state` row, or a sentence under the facts table, says when the value is `locked`.
@@ -45,7 +45,8 @@ Containers: throwaway `debian:13` and `ubuntu:24.04` containers with systemd as 
 *   A prior letter `NP` (`passwd -d test`) and `L` with no expiry: after `reverse`, the letter and field 8 are as before. The half-locked account (`L`, no expiry) gives `unlocked` before the apply.
 *   The fact: `L` with field 8 `0` gives `unlocked`. `L` with a past date gives `locked`. `L` with a future date gives `unlocked`. `P` with field 8 `1` gives `unlocked`. A field 8 of `abc`, or of `9999999999` (10 digits), written with `vipw -s` on the copy, makes `inspect` exit 1.
 *   The timer: `apply account_lock test p2 30` with no `confirm`: after 45 seconds the timer's reverse has restored the letter and the expiry date, and `pending` gives `none`.
-*   Failures: with a wrapper at `/usr/bin/chage` (restored after) that exits 1, `reverse p3` exits 2, keeps the saved state and leaves `reverse-failed`. A saved `expire` file with `x`, or removed, makes `reverse` exit 2 with "the saved expiry date of p3 is not valid" before any change. With a wrapper at `/usr/sbin/usermod` that drops only the words `-e 1` and passes every other argument to the real `usermod`, `apply` exits 1, and `passwd -S` and field 8 are as before.
+*   Failures: with a wrapper at `/usr/bin/chage` (restored after) that exits 1, `reverse p3` exits 2, keeps the saved state and leaves `reverse-failed`. A saved `expire` file with `x`, or a symlink, makes `reverse` exit 2 with "the saved expiry date of p3 is not valid" before any change. With a wrapper at `/usr/sbin/usermod` that drops only the words `-e 1` and passes every other argument to the real `usermod`, `apply` exits 1, and `passwd -S` and field 8 are as before.
+*   A saved state of the helper before this change: after `apply account_lock test p5` from a prior date of today + 100, put field 8 back to that date and remove `p5/expire`, as the old apply left it. `reverse p5` exits 0, `passwd -S` gives `P`, field 8 is that date, and the saved state is gone. The same from "never" (`p6`) leaves field 8 empty.
 *   `helper/tests/refused_input.sh --on-target` passes in both containers.
 
 Range: the acceptance criterion asks for both distributions of the range. The values come from the range settings file and never go into a record. Write `<range host>`, `<range user>` and `<range dir>`. The run follows [range/README.md](../../../range/README.md): `up.sh`, the tests, then `down.sh`, always. On the planted Debian 13 machine and the planted Ubuntu 24.04 machine, the account `guest` has the run's random password:
@@ -71,6 +72,7 @@ Range, 2026-12-18, on `<range host>` as `<range user>` from a copy of `range/` a
 *   `apply account_lock guest t2342` as `seawall-write` exited 0. A key login and a password login as `guest` both failed, and `inspect account_state guest` gave `locked`.
 *   `reverse t2342` exited 0. Both logins worked again, `chage -l guest` was the same text as before, `passwd -S guest` gave `P` again, and `account_state` gave `unlocked`.
 *   `package_version` read `libc-bin` 2.41-12+deb13u6 and 2.39-0ubuntu8.13, `coreutils` 9.7-3 and 9.4-3ubuntu6.3, `passwd` 1:4.17.4-2+deb13u1 and 1:4.13+dfsg1-4ubuntu3.2, for docs/dependencies.md.
+*   Code-review fixes, 2026-12-18, the same containers rebuilt from the same images with the fixed helper: Debian 13, 81 checks, 0 failed. Ubuntu 24.04, 81 checks, 0 failed. The `expire` file case "removed" became a symlink, which `reverse` refuses with exit 2 and "the saved expiry date of p3 is not valid", the shadow line unchanged. A saved state with no `expire` file (`p5` from a prior date of today + 100, `p6` from "never") reversed with exit 0: letter `P`, field 8 as before, the saved state removed. `refused_input: PASS 329 cases` on both.
 
 ## Writing audit
 
@@ -86,10 +88,13 @@ The audit covers the changed passages of each document. Nothing in the unchanged
 
 ## Pre-review exclusions
 
-*   A saved state of `account_lock` from the helper before this change has no `expire` file, so its `reverse` exits 2 and keeps the state. No such state exists outside the test containers and the range, which `down.sh` removes. A helper upgrade with a pending `account_lock` plan is out of scope.
 *   An SSH session that is open when the step runs stays open. The step blocks new logins only, as `usermod -L` did before. Ending sessions is not in the Macro task.
 *   No change to `crates/checks`: the values of `account_state` stay `absent`, `locked` and `unlocked`, and `account_lock` still repairs `unlocked`.
 *   The check file `default-account-unlocked.toml` does not exist yet (`checks-library/` is a later task), so only the fact changes here.
+
+## Code-review fixes
+
+*   [1] [important] fixed: in helper/seawall-helper, the `account_lock` pre-check of `reverse` accepts a saved state with no `expire` file (not a symlink), and `restore_account` then restores the letter, checks it, and leaves field 8 as it is, because the helper before this change never changed it. A symlink, a non-regular file or a bad value of `expire` is still refused. The exclusion is gone from "Pre-review exclusions", "Change targets" and "Test plan" say so, and the containers ran the new cases (see "Test results").
 
 ## Contested findings
 
@@ -99,10 +104,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, one P2 and one P3 in followups.md).
+*   Step done: code-review fixes (finding [1] fixed in helper/seawall-helper).
 *   Last reviewed head: aab0d6e33b61efa78eaf32564d03fa9609c2b366.
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2342/diff-review.md, docs/tasks/test-2342/followups.md.
+*   Next step: review of the fixes since aab0d6e (diff round 2).
+*   Files to read: docs/tasks/test-2342/code-review.md, section "Code-review fixes" of this checklist.
 
 ---
 
