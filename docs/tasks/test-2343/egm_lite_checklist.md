@@ -20,8 +20,8 @@ None open. The branch starts at 42bf95b (TEST-2339), the head of `main`. No gate
 - [ ] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (modify), `publish`, item 4: the first publish (no `st.pr`) runs `gh pr create --draft --base main --head <branch> --body-file <file>`. The body text stays as now.
 - [ ] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (modify), `publish`: a new last item, only when `st.codeReviewRan` is true (the publish after the code-review tail, every later publish of the rebase phase, and the rebase mode): after the body holds the new `check.sh: PASS` line and the gate files are listed, run `gh pr view <n> --json isDraft --jq .isDraft`, and when it prints `true`, `gh pr ready <n>`. The check before `gh pr ready` keeps a ready pull request untouched, so the runner does not depend on what `gh pr ready` does to a pull request that is already ready. A failed `gh pr ready` makes the step return outcome escalate with reason "gh pr ready failed". The first publish, before the code review, never marks it ready. The comment above `publish` says so.
 - [ ] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (no change), `PUBLISH_SCHEMA`: its outcome enum already has `escalate` with a `reason`, so the "gh pr ready failed" escalation needs no new field.
-- [ ] [scripts/tests/task-runner/stub.mjs](../../../scripts/tests/task-runner/stub.mjs) (modify): the first publish prompt includes `gh pr create --draft`. The publish prompt after the code-review tail includes `gh pr ready 7` and the `isDraft` check, and the first one does not. A rebase-mode publish (fallback path) includes it too. Run with `scripts/tests/task-runner/test_task_runner.sh`.
-- [ ] [.github/workflows/records.yml](../../../.github/workflows/records.yml) (modify): `pull_request` types add `ready_for_review`. The job gets `if: github.event_name != 'pull_request' || github.event.pull_request.draft == false`, so a draft skips the job (a skipped job, not a failed one) and a `merge_group` run always runs. The header comment says why: the runner opens a draft, and `code-review.md` exists only after the code review, which marks it ready. The run step and `scripts/merge.sh --check-only` stay as they are.
+- [ ] [scripts/tests/task-runner/stub.mjs](../../../scripts/tests/task-runner/stub.mjs) (modify): the first publish prompt includes `gh pr create --draft`. The publish prompt after the code-review tail includes `gh pr ready 7` and the `isDraft` check, and the first one does not. A rebase-mode publish (fallback path) includes it too, and so does a rebase-phase publish in normal mode (`rebasePhase` → `publish(true)` with `st.codeReviewRan` true). Run with `scripts/tests/task-runner/test_task_runner.sh`.
+- [ ] [.github/workflows/records.yml](../../../.github/workflows/records.yml) (modify): `pull_request` types add `ready_for_review`. The job gets `if: github.event_name != 'pull_request' || github.event.pull_request.draft == false`, so a draft skips the job (a skipped job, not a failed one) and a `merge_group` run always runs. The header comment says why: the runner opens a draft, and `code-review.md` exists only after the code review, which marks it ready. The header comment also names the ordering risk of the shared concurrency group: a skipped `edited` run queued after the `ready_for_review` run cancels the real run, and the `merge_group` run still refuses bad records. The run step and `scripts/merge.sh --check-only` stay as they are.
 - [ ] [scripts/merge.sh](../../../scripts/merge.sh) (modify): `gh pr view` also reads `isDraft`. When it is `true`, the script refuses with `REFUSE: PR #<n> is a draft: mark it ready with gh pr ready <n> after the code review is recorded` (through `refuse_now`, next to the `OPEN` check), in every mode, `--dry-run` and `--check-only` included. A field that is `false` or missing (`null`, as in the fixed JSON of the other merge tests) does not refuse. The usage comment at the top lists the new refusal with the other checks it names, if it lists them.
 - [ ] [scripts/tests/test_merge_gate.sh](../../../scripts/tests/test_merge_gate.sh) (modify): the `gh pr view` stub prints `isDraft`, `false` by default and `true` in a new case. The new case expects exit 1 and exactly that one `REFUSE:` line, through the existing `expect` helper. The other merge tests still pass unchanged.
 - [ ] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) (modify), sections 5 to 9: section 5 says the runner opens the pull request as a draft and marks it ready after the code review records "Blocking issues: none". Section 6, the ready checks: the pull request is not a draft (`gh pr view <n> --json isDraft`). The manual flow, item 4: the phase (c) builder opens the pull request with `gh pr create --draft`, and its last action after the push with "Blocking issues: none" and the PASS line in the body is `gh pr ready <n>`. A runner that escalated after the draft opened leaves it a draft, and the manual flow marks it ready the same way. Section 7 or 9 notes that `scripts/merge.sh` refuses a draft. Read only the lines that describe the pull request steps.
@@ -40,7 +40,10 @@ None open. The branch starts at 42bf95b (TEST-2339), the head of `main`. No gate
 
 *   This task's own pull request opens as a non-draft, because its run uses the runner on `main`. The coordinator converts it to a draft by hand (`gh pr ready --undo <n>`): the `records` check then shows skipped, and after `gh pr ready <n>` it runs and passes. The result goes under "Test results" or in the coordinator's report.
 *   A pull request marked ready while `code-review.md` is missing still fails `records`: the `ready_for_review` run calls the same `scripts/merge.sh --check-only` from `main`, whose refusal of a missing `code-review.md` this task does not touch. The coordinator can show it on this task's pull request by marking it ready before the code review is recorded, when it converts it.
-*   GitHub reports a job skipped by its `if:` as skipped, which a required check accepts as passing. A draft cannot join GitHub's merge queue, and the `merge_group` run still runs the checks, so the skip opens no merge path.
+*   `[⏳ ACK]` GitHub reports a job skipped by its `if:` as skipped, which a required check accepts as passing. Checked by the first deferred test (skipped while a draft, passing after ready).
+*   `[⏳ ACK]` `pull_request` accepts the `ready_for_review` activity type, and `github.event.pull_request.draft` holds the draft state in the `opened`, `synchronize`, `edited` and `ready_for_review` payloads. Checked by the first deferred test: the draft runs skip and the `ready_for_review` run runs.
+*   `[⏳ ACK]` A draft cannot join GitHub's merge queue, and the `merge_group` run still runs the checks, so the skip opens no merge path. Checked by the first deferred test: the coordinator tries `scripts/merge.sh` while the pull request is a draft (it refuses) and reads the merge queue state.
+*   `[⏳ ACK]` Ordering: the publish after the code review edits the body while the pull request is a draft (a skipped `edited` run), then runs `gh pr ready` (a `ready_for_review` run), in the same `records-<n>` group with `cancel-in-progress: true`. Events usually arrive in order. When the skipped run comes last, it cancels the real run and leaves the check skipped. The `merge_group` run still refuses bad records. Checked by the first deferred test: the `records` check of the ready head shows a real run.
 
 ## Pre-review exclusions
 
@@ -48,6 +51,8 @@ None open. The branch starts at 42bf95b (TEST-2339), the head of `main`. No gate
 *   No change to `scripts/rebase-clean.sh`: it runs only on a pull request that is ready, and it edits the body only.
 *   No change to the verify step of the runner: `scripts/merge.sh` refuses a draft, and the skill's ready checks catch it first.
 *   Pull requests that are already open stay as they are.
+
+**Spec Review Status:** Verified [✅ LGTM] (round 1)
 
 ## Contested findings
 
@@ -61,10 +66,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist written and committed.
-*   Head: the checklist commit on task/test-2343.
-*   Next step: spec review round 1 (egm-lite 2B).
-*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md.
+*   Step done: triage of spec review round 1 (LGTM, three trivial fixes applied to the checklist).
+*   Head: the spec triage commit on task/test-2343.
+*   Next step: exec (egm-lite 3).
+*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md, docs/tasks/test-2343/spec-review.md (### Triage).
 
 ---
 
