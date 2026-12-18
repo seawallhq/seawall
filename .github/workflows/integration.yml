@@ -1,0 +1,118 @@
+# integration: runs scripts/check-integration.sh, the range tests of the design, on every pull request, in
+# the merge queue and on each push to main. AGENTS.md, "The integration check", describes it.
+#
+# This file is a gate file (AGENTS.md rule 8): scripts/merge.sh requires a passing run of this workflow on
+# the head commit, and a change to this file needs the owner's approval.
+#
+# The range tests start the four range machines of range/ with qemu-kvm, so the job needs /dev/kvm. It runs
+# on a GitHub-hosted Linux runner, whose user can open /dev/kvm once the udev rule below is in place. CI
+# never reaches the owner's homelab: the job starts its own range on the runner, and the repository never
+# uses self-hosted runners, because there fork code would run on the owner's network. The job has a
+# read-only token and no secrets.
+#
+# A change of Markdown files, docs/ or .claude/ only is light: scripts/check-integration.sh then passes
+# without starting the range.
+name: integration
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. A run on main or in the merge queue always finishes.
+concurrency:
+  group: integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  integration:
+    runs-on: ubuntu-26.04
+    # Two image downloads of about 1 GB, three release builds of the gateway and the range run.
+    timeout-minutes: 60
+    env:
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      # The UEFI firmware of Ubuntu's ovmf package. range/up.sh defaults to the paths of RHEL.
+      SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Step 1 of scripts/check-integration.sh needs the base commit and the merge base.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware and the
+      # tools that range/up.sh uses to write the cloud-init disk.
+      - name: Install system packages
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          for f in "$SEAWALL_RANGE_OVMF_CODE" "$SEAWALL_RANGE_OVMF_VARS"; do
+            if [ ! -r "$f" ]; then
+              echo "::error::$f is missing. The ovmf package lists:"
+              dpkg -L ovmf
+              exit 1
+            fi
+          done
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+
+      # Lets the job's user open /dev/kvm, so that range/up.sh runs qemu-kvm without root.
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install Rust
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel and components of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      # The base of the event: the base of the pull request, the base of the merge queue entry, or the
+      # previous head of main. An all-zero or missing base counts as heavy.
+      - name: Run scripts/check-integration.sh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base="$PR_BASE" ;;
+            merge_group) base="$MERGE_GROUP_BASE" ;;
+            *) base="$PUSH_BEFORE" ;;
+          esac
+          export SEAWALL_RANGE_DIR="${RUNNER_TEMP}/seawall-range"
+          log="${RUNNER_TEMP}/check-integration.log"
+          status=0
+          scripts/check-integration.sh "$base" 2>&1 | tee "$log" || status=$?
+          last="$(tail -n 1 "$log")"
+          case "$last" in
+            "check-integration.sh: PASS light" | "check-integration.sh: PASS range") ;;
+            *)
+              echo "::error::scripts/check-integration.sh did not pass: $last"
+              exit 1
+              ;;
+          esac
+          exit "$status"
