@@ -1354,16 +1354,26 @@ write_mode_plan() {
 	valid_plan_id "$plan_id" || refuse "the plan id is not valid"
 	# The reverse that the timer starts runs in the control group of its transient service.
 	# A reverse over SSH runs in the session scope of seawall-write, under /user.slice/, and
-	# that account cannot move a process into a system service.
+	# that account cannot move a process into a system service. A host with the legacy or
+	# hybrid hierarchy lists one line per hierarchy, so any line that ends in the service
+	# counts.
 	if [ "$1" = reverse ]; then
 		wm_cgroup=$(cat /proc/self/cgroup 2>/dev/null) || wm_cgroup=''
-		if [ "$wm_cgroup" = "0::/system.slice/seawall-reverse-$plan_id.service" ]; then
-			timer_run=1
-		fi
+		case "$nl$wm_cgroup$nl" in
+		*":/system.slice/seawall-reverse-$plan_id.service$nl"*) timer_run=1 ;;
+		esac
 	fi
 	enter_write_mode
 	# Only apply creates the state directory.
 	[ -d "$state_dir" ] || quit 1 "no applied step for $plan_id"
+	# The timer runs the helper as the main process of the service, so its PID tells that run
+	# also when the control group check above does not.
+	if [ "$1" = reverse ] && [ "$timer_run" != 1 ]; then
+		wm_pid=$(systemctl show -p MainPID --value "seawall-reverse-$plan_id.service") || wm_pid=''
+		if [ "$wm_pid" = "$$" ]; then
+			timer_run=1
+		fi
+	fi
 	take_lock
 	saved=$state_dir/$plan_id
 	[ -d "$saved" ] || quit 1 "no applied step for $plan_id"
@@ -1417,7 +1427,8 @@ reverse() {
 	stop_unit "seawall-reverse-$plan_id.timer" || fail_reverse "cannot stop the reverse timer of $plan_id"
 	# A manual reverse also stops the reverse service, which ends a reverse of the timer that
 	# waits for the lock, so that it never acts on a later apply of the same plan id. The
-	# timer's own run never stops its service, which would end the run itself.
+	# timer's own run, told by its control group or its PID, never stops its service, which
+	# would end the run itself.
 	if [ "$timer_run" != 1 ]; then
 		stop_unit "seawall-reverse-$plan_id.service" ||
 			fail_reverse "cannot stop the reverse service of $plan_id"

@@ -81,12 +81,17 @@ Run on 2026-12-18 in throwaway containers with systemd as PID 1 (`--privileged`,
 
 Spec review: required
 
+## Code-review fixes
+
+*   Code review, finding 1 [important], helper/seawall-helper, `write_mode_plan`: the timer's own `reverse` counted as a manual run when `/proc/self/cgroup` was not the one exact line, so it stopped its own service and died before the restore. Fixed: any line that ends in `:/system.slice/seawall-reverse-<plan id>.service` sets `timer_run=1`, which covers the legacy and hybrid hierarchies. When no line matches, `systemctl show -p MainPID --value seawall-reverse-<plan id>.service` equal to `$$` also sets it, before the lock. The design's paragraph of "The helper" says both, and that the timer's run stops only the timer. `helper/install.md` does not name the check, so it is unchanged.
+*   Test, `debian:13` container with systemd as PID 1 (cgroup v2): `apply account_lock test p1 30` with the fixed helper, and with a copy whose control group match can never hit (the PID check only), both restored `test` to `P` by the timer and removed the saved state. A copy with both checks off reproduced the finding: the journal shows "Stopping seawall-reverse-p1.service", `test` stays `L`, and the saved state stays. A manual `reverse p2` of a 300-second guard exits 0 and unloads the timer. The `case` pattern was run in `sh` against a hybrid listing (match), the v2 line (match), a `/user.slice/` line, `p10` and a `.service.x` suffix (no match).
+
 ## Handoff
 
-*   Step done: triage of diff review round 1, Final verdict: LGTM, 2 P3 findings to followups.md.
-*   Head under review in round 1: 2b98997. Later commits touch the records folder only.
-*   Next step: open the pull request, then check off the CI run target after the first `check` run passes.
-*   Files to read: diff-review.md, followups.md, egm_lite_checklist.md.
+*   Step done: code-review fixes, finding 1 fixed in helper/seawall-helper and the design.
+*   Last reviewed head: 2b989974c0a4497990337d754dcc14f61407311f. Fix diff: `git diff 2b98997`.
+*   Next step: the fix-diff review round (AGENTS.md rule 16) on diff-round-2.diff.
+*   Files to read: code-review.md, egm_lite_checklist.md "Code-review fixes".
 
 ---
 

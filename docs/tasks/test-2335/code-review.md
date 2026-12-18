@@ -19,3 +19,7 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 ## Triage
 
 *   [1] [important] helper/seawall-helper:1422. Fix. Confirmed: `write_mode_plan` sets `timer_run=1` only on the exact one-line match of `/proc/self/cgroup` (helper/seawall-helper, lines 1358-1362), and the checklist says any other content "counts as a manual run". `reverse` then calls `stop_unit "seawall-reverse-$plan_id.service"` whenever `timer_run` is not 1 (lines 1421-1423), before `restore` (line 1425). `stop_unit` runs `systemctl stop` (line 1035), which ends every process of the service, the calling helper included, so the restore never runs and `fail_reverse` never writes the marker. The change made the stop of the service new in `reverse`; before it, `reverse` stopped only the timer ("Its own service is never stopped"). The design names cgroup v2-only targets, but the helper still gives up the guard on a host that it does not recognize, where it should fall back to the old, safe behavior. The fix keeps the stop of the service for a manual `reverse` and skips it when the service's `MainPID` is the helper's own `$$`, or when the cgroup check is unsure.
+
+## Fixes
+
+*   [1] Fixed in `helper/seawall-helper` and the design's "The helper": see the checklist, "Code-review fixes".
