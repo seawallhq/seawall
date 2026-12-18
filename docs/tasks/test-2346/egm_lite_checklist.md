@@ -101,9 +101,9 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
     *   no-ai-slop (detect, then edit): no finding.
     *   humanizer: no finding.
 *   `docs/agents.md`
-    *   better-writing: the intro sentence, the `target_busy` row of `fix_plan`, steps 5 and 6 of `fix_approve` and the run of `fix_reverse` were over 22 words. Each was split. "has no longer" became "no longer has" in two `not_in_scope` rows. The banned modal in the `plan_id_failed` row became "cannot". Diff review round 1 edit: the new paragraph on a reverse under an armed guard timer went after the guard-timer paragraph, not into step 6, which kept step 6 at four sentences.
-    *   no-ai-slop (detect, then edit): no finding. Diff review round 1 edit: "its outcome state is `unknown`, not `failed`" lost the "not `failed`" contrast.
-    *   humanizer: no finding. Diff review round 1 edit: no finding.
+    *   better-writing: the intro sentence, the `target_busy` row of `fix_plan`, steps 5 and 6 of `fix_approve` and the run of `fix_reverse` were over 22 words. Each was split. "has no longer" became "no longer has" in two `not_in_scope` rows. The banned modal in the `plan_id_failed` row became "cannot". Diff review round 1 edit: the new paragraph on a reverse under an armed guard timer went after the guard-timer paragraph, not into step 6, which kept step 6 at four sentences. Code-review fixes edit (the `executor_busy` rows and `busy` in the state map): no finding.
+    *   no-ai-slop (detect, then edit): no finding. Diff review round 1 edit: "its outcome state is `unknown`, not `failed`" lost the "not `failed`" contrast. Code-review fixes edit: no finding.
+    *   humanizer: no finding. Diff review round 1 edit: no finding. Code-review fixes edit: no finding.
 *   `docs/install.md`
     *   better-writing: no finding.
     *   no-ai-slop (detect, then edit): no finding.
@@ -111,12 +111,16 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
 
 Spec review: required
 
+## Code-review fixes
+
+*   [x] Code review finding 1 (important, executor over its connection limit): the gateway runs at most 8 plans at once (`MAX_RUNNING` in `fix_flow.rs`); `start_approve` and `start_reverse` refuse a ninth with `executor_busy` and leave the plan as it was. The executor answers a connection over its limit with `busy` before it closes it, and the gateway maps `busy` to not changed. Tests: `at_most_eight_plans_run_at_once` (gateway unit) and `a_connection_over_the_limit_gets_busy` (executor). Docs: docs/designs/seawall.md (executor framing, `fix_approve` and `fix_reverse` refusals, state map) and docs/agents.md (`executor_busy` rows, `busy` in the state map).
+
 ## Handoff
 
-*   Step done: triage of diff review round 2 (LGTM, P3 README fix_plan refusals to followups).
+*   Step done: code-review fixes (finding 1, executor limit).
 *   Head: this commit (`git log -1` on task/test-2346).
-*   Next step: open the pull request.
-*   Files to read: docs/tasks/test-2346/diff-review.md, docs/tasks/test-2346/followups.md.
+*   Next step: diff review round 3 of /private/tmp/claude-501/s/785841251112/scratchpad/task-runner/test-2346/diff-round-3.diff.
+*   Files to read: docs/tasks/test-2346/code-review.md, the "## Code-review fixes" section of this checklist.
 
 ---
 

@@ -36,6 +36,9 @@ const GUARD_DELAY: std::ops::RangeInclusive<i64> = 30..=3600;
 const PLAN_EXPIRY: std::ops::RangeInclusive<i64> = 1..=604_800;
 /// The longest executor response line, without its line feed.
 const MAX_RESPONSE: usize = 64 * 1024;
+/// The most plans that run at once. Each run holds at most one executor connection at a time, so
+/// the gateway stays within the executor's limit of 8 connections.
+const MAX_RUNNING: usize = 8;
 /// How long a request to the executor may wait for the executor to take it.
 const EXECUTOR_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the gateway waits for the executor's response: the executor's connect (10 s), gate
@@ -238,6 +241,22 @@ struct Inner {
 }
 
 impl Inner {
+    /// The number of plans that run now.
+    fn running(&self) -> usize {
+        self.plans
+            .values()
+            .filter(|p| p.state == PlanState::Running)
+            .count()
+    }
+
+    /// Refuses with `executor_busy` when `MAX_RUNNING` plans run now.
+    fn room_to_run(&self) -> Result<(), &'static str> {
+        if self.running() >= MAX_RUNNING {
+            return Err("executor_busy");
+        }
+        Ok(())
+    }
+
     /// Whether another plan of `target` keeps it from a new plan: a `fix_plan` that runs, or a
     /// plan that is pending and not expired, running, `reverse_failed` or `unknown`.
     fn busy_for_plan(&self, target: &str, now: u64) -> bool {
@@ -329,9 +348,12 @@ impl Table {
         self.lock().pending(id, now).map(|p| p.clone())
     }
 
-    /// Checks the plan again as `check_approve` does and moves it to running.
+    /// Checks the plan again as `check_approve` does and moves it to running, or refuses with
+    /// `executor_busy` when `MAX_RUNNING` plans run now.
     pub fn start_approve(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
         let mut inner = self.lock();
+        inner.pending(id, now)?;
+        inner.room_to_run()?;
         let plan = inner.pending(id, now)?;
         plan.state = PlanState::Running;
         Ok(plan.clone())
@@ -343,9 +365,12 @@ impl Table {
         self.lock().reversible(id, now).map(|p| p.clone())
     }
 
-    /// Checks the plan again as `check_reverse` does and moves it to running.
+    /// Checks the plan again as `check_reverse` does and moves it to running, or refuses with
+    /// `executor_busy` when `MAX_RUNNING` plans run now.
     pub fn start_reverse(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
         let mut inner = self.lock();
+        inner.reversible(id, now)?;
+        inner.room_to_run()?;
         let plan = inner.reversible(id, now)?;
         plan.state = PlanState::Running;
         Ok(plan.clone())
@@ -410,8 +435,9 @@ impl Reply {
 }
 
 /// The executor's reasons that leave the target as before the request: every refusal before the
-/// mode, `mode_failed` and `helper_refused`.
-const NOT_CHANGED: [&str; 14] = [
+/// mode, `busy` (a connection over the executor's limit), `mode_failed` and `helper_refused`.
+const NOT_CHANGED: [&str; 15] = [
+    "busy",
     "line_too_long",
     "malformed_request",
     "unknown_operation",
@@ -1064,6 +1090,34 @@ mod tests {
     }
 
     #[test]
+    fn at_most_eight_plans_run_at_once() {
+        let table = Table::default();
+        for n in 0..=MAX_RUNNING {
+            let plan = plan_of(
+                "ssh-password-login",
+                None,
+                &format!("web-{n}"),
+                &format!("p{n}"),
+            );
+            table.reserve(&plan.target, NOW).unwrap().insert(plan);
+        }
+        for n in 0..MAX_RUNNING {
+            assert!(table.start_approve(&format!("p{n}"), NOW).is_ok());
+        }
+        let last = format!("p{MAX_RUNNING}");
+        assert_eq!(table.start_approve(&last, NOW).err(), Some("executor_busy"));
+        // The refusal leaves the plan pending, and an unknown plan is still `unknown_plan`.
+        assert_eq!(state(&table, &last), PlanState::Pending);
+        assert_eq!(table.start_approve("p99", NOW).err(), Some("unknown_plan"));
+        table.set_state(&last, PlanState::Applied);
+        assert_eq!(table.start_reverse(&last, NOW).err(), Some("executor_busy"));
+        assert_eq!(state(&table, &last), PlanState::Applied);
+        // A run that ends makes room.
+        table.set_state("p0", PlanState::Applied);
+        assert!(table.start_reverse(&last, NOW).is_ok());
+    }
+
+    #[test]
     fn a_plan_is_reversed_once_and_its_target_is_busy_meanwhile() {
         let table = table_with(&password_plan("p1"));
         assert_eq!(
@@ -1394,6 +1448,7 @@ mod tests {
     #[test]
     fn executor_replies_map_to_effects() {
         let not_changed = [
+            "busy",
             "line_too_long",
             "malformed_request",
             "unknown_operation",

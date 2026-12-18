@@ -378,6 +378,7 @@ The refusals have the refusal form. Each refusal line has `corr` the plan id, an
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file no longer has the plan's target. |
 | `read_key_invalid` | The read key is missing, unreadable or invalid. The line's `outputs` hold the error in `detail`. |
+| `executor_busy` | 8 plans run now, the most that the executor serves at once. Try again when one ends. |
 
 A refusal leaves the plan pending. After the checks, the gateway writes these lines, each with `corr` the plan id, in this order:
 
@@ -397,7 +398,7 @@ An `outcome` line's `outputs` hold `plan_id`, the executor responses under `appl
 | Executor response | Outcome state | The target |
 | --- | --- | --- |
 | `ok` | `applied` for an apply, `reversed` for a reverse | Changed as asked |
-| No connection to the executor socket, a refusal before the mode, `mode_failed` or `helper_refused` | `failed` | As before the request |
+| No connection to the executor socket, a refusal before the mode such as `busy`, `mode_failed` or `helper_refused` | `failed` | As before the request |
 | `mode_failed_changed`, `no_result`, any other reason, a lost connection, a timeout after the request, or a response of another form | `unknown` | Not known |
 
 When the gateway cannot reach the executor, the response under `apply` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`. When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`. The gateway waits up to 180 seconds for a response.
@@ -427,6 +428,7 @@ The refusals have the refusal form, with `corr` the plan id:
 | `target_busy` | Another plan of the target is pending or runs, or a `fix_plan` of the target runs now. |
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file no longer has the plan's target. |
+| `executor_busy` | 8 plans run now, the most that the executor serves at once. Try again when one ends. |
 
 Then the gateway writes an `intent` line, action `reverse`, and sends `reverse` to the executor. It writes an `outcome` line, action `reverse`, with the state map of `fix_approve`. The reverse runs even when its intent write fails. The plan ends `reversed`, `reverse_failed` or `unknown`. The response is the one of `fix_approve` without `health`.
 

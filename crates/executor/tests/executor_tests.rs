@@ -429,6 +429,27 @@ fn a_connection_from_another_user_is_refused() {
 }
 
 #[test]
+fn a_connection_over_the_limit_gets_busy() {
+    let executor = Executor::start(&user_name(), Some(""), None);
+    // Each answer shows that the executor serves the connection, which keeps its slot open.
+    let served: Vec<Client> = (0..8)
+        .map(|_| {
+            let mut client = executor.connect();
+            refused(&client.send(CONFIRM), "not_in_scope");
+            client
+        })
+        .collect();
+    let mut client = executor.connect();
+    let response = client.read_response();
+    assert_eq!(
+        response,
+        serde_json::json!({ "ok": false, "error": "busy", "detail": null })
+    );
+    client.assert_closed();
+    drop(served);
+}
+
+#[test]
 fn the_socket_has_mode_0666() {
     let executor = Executor::start(&user_name(), Some(""), None);
     // An answer comes from the accept loop, which starts after the mode is set.
