@@ -35,3 +35,29 @@ Checked, no finding: the "third slice" wording of domain_assessment.md lines 1 a
 *   [2] [P3] docs/designs/check_library.md line 68 (CG1, "Limit" column): PROPOSE FIX, deferred to `followups.md`. The claim holds: the Claim cell now gives 342 checks at the end of CL8, but the Limit cell still says "The count is an estimate from the areas table. CL8 records the real count.", which was written for the "About 280" estimate. Proposed fix: "The count is the catalogue's. CL8 records the count that ships."
 
 Final verdict: findings 2 (1 P1, 1 P3)
+
+## Round 3 (decision)
+
+Reviewed head: 45026d59f5500416ad113e328b0c77c277c51adb
+
+[✅ LGTM]
+
+Checked: the diff file equals `git diff c285266 45026d5` (4 files: check_library.md, models_local_operation.md, the checklist, followups.md).
+
+- P1 of round 2 (fixed): docs/designs/models_local_operation.md line 914, task 8.1 now ends its list at `docs/evidence-schema.md`. `grep -n AGENTS.md` on the file finds no other 8.1 claim on AGENTS.md: line 953 gives `AGENTS.md` (Modify) only for "The integration check" (8.6, 10.4), and lines 919 and 931 agree. Line 206 (the "Place of this document" decision row) records the owner's decision and stays, as the round 2 finding said. Task list and file list now agree under the rule of line 910.
+- P3 of round 2 (fixed): docs/designs/check_library.md line 68, the CG1 Limit cell reads "The count is the catalogue's. CL8 records the count that ships.", which agrees with the 342 of the Claim cell and line 614. The followups.md entry for it is removed, and the other two follow-ups stay.
+- Records: the checklist "Coordinator decisions" entry has an "Accepted by: coordinator" line and describes the two fixes exactly as made. The Handoff names the new head commit and the next step. No local absolute path in the changed records.
+- `scripts/check_docs.py` at 45026d5: 212 files, 0 problems.
+
+[P3] docs/designs/models_local_operation.md line 914: after the cut, the list of task 8.1 has no "and" before its last item ("`test_verify_chain.sh`, `docs/evidence-schema.md`."). Fix: "`test_verify_chain.sh` and `docs/evidence-schema.md`."
+
+[P3] Outside the reviewed fixes, the same stale claim as the round 2 P1 is in docs/designs/domain_assessment.md line 1747: the `AGENTS.md` (Modify) entry still begins "the first paragraph's list of designs (DA1, "Placement")", while "Placement" (line 1386) says this task already named the document in the first paragraph of AGENTS.md and the DA1 edits it lists are only seawall.md and llms.txt. Fix: drop "the first paragraph's list of designs (DA1, "Placement")." from line 1747, in this task or as a follow-up in followups.md.
+
+### Triage
+
+No P0 or P1 is open. The round passes with `[✅ LGTM]`. Its two P3 findings go to `followups.md` (rule 13). Neither is fixed in this task, because a change to a design file after this round would need a new diff-review round (rule 5).
+
+*   [1] [P3] docs/designs/models_local_operation.md line 914 (task 8.1, missing "and" before the last item): follow-up.
+*   [2] [P3] docs/designs/domain_assessment.md line 1747 (the `AGENTS.md` (Modify) entry still names the first paragraph's list of designs): follow-up.
+
+Final verdict: LGTM

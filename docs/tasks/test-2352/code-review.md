@@ -95,3 +95,5 @@ Each finding was checked against the files at c7a0cc60e2eed1ad179c813809a24e7078
 10. [nit] docs/designs/models_local_operation.md line 830, "Neither is in the repository yet": **fix** (trivial). The claim holds: both designs are in docs/designs/ in this PR. The sentence becomes links to [check_library.md](../../designs/check_library.md) and [domain_assessment.md](../../designs/domain_assessment.md).
 
 Marked to fix: 1, 2, 3, 4, 5, 6, 9 and 10. Contested: none. Follow-ups: 7 (already recorded) and 8.
+
+Blocking issues: none

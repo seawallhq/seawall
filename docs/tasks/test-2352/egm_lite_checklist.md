@@ -85,10 +85,10 @@ Accepted by: coordinator
 
 ## Handoff
 
-*   Step done: the coordinator's approved fixes of the fix-diff round's P1 and P3.
-*   Head: the commit "docs: coordinator decision fixes after the fix-diff round (TEST-2352)" on top of c285266.
-*   Next step: one decision round (diff review) on the new head.
-*   Files to read: docs/tasks/test-2352/egm_lite_checklist.md "Coordinator decisions", docs/tasks/test-2352/diff-review.md.
+*   Step done: diff review round 3 (decision) on 45026d5, `[✅ LGTM]`, triaged. Its two P3 findings are in followups.md. code-review.md ends with "Blocking issues: none".
+*   Head: the commit "docs: diff review round 3 (decision) (TEST-2352)" on top of 45026d5.
+*   Next step: the coordinator's merge with scripts/merge.sh.
+*   Files to read: docs/tasks/test-2352/diff-review.md, docs/tasks/test-2352/code-review.md, docs/tasks/test-2352/followups.md.
 
 ---
 
