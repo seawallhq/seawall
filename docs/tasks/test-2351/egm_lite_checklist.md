@@ -49,10 +49,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, LGTM. P3 deferred to followups.md.
-*   Head: the triage commit on top of 0e2cab6 (last reviewed head 0e2cab67e437b5158cc97fef58d2aa81fd0df82e).
-*   Next step: scripts/check.sh and the pull request.
-*   Files to read: docs/tasks/test-2351/diff-review.md, docs/tasks/test-2351/followups.md.
+*   Step done: code-review tail. code-review.md already ended with "Blocking issues: none"; no line added.
+*   Head: the code-review tail commit on top of f14cfb1c647e9bc0ad1f92e43a1d42e73520e643.
+*   Next step: push, PASS line for the pushed head in the PR body, then gh pr ready.
+*   Files to read: docs/tasks/test-2351/code-review.md.
 
 ---
 
