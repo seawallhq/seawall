@@ -83,10 +83,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec of the checklist (helper, test, design, install.md, threat-model.md, m0-answers.md, container tests in "Test results").
-*   Head: the commit "docs: check result of TEST-2335", after 013b39a, which passed scripts/check.sh.
-*   Next step: diff review round 1 on the diff against the merge base with origin/main.
-*   Files to read: egm_lite_checklist.md, then the diff.
+*   Step done: triage of diff review round 1, Final verdict: LGTM, 2 P3 findings to followups.md.
+*   Head under review in round 1: 2b98997. Later commits touch the records folder only.
+*   Next step: open the pull request, then check off the CI run target after the first `check` run passes.
+*   Files to read: diff-review.md, followups.md, egm_lite_checklist.md.
 
 ---
 
