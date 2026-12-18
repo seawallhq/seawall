@@ -29,7 +29,7 @@ None open. The branch starts at 42bf95b (TEST-2339), the head of `main`. No gate
 - [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18), "1. Repository root (M0)": the `records.yml` item adds that the job is skipped while a pull request is a draft.
 - [x] [scripts/README.md](../../../scripts/README.md) (modify, rule 18): the `merge.sh` row says it also refuses a draft pull request, and the closing sentence says `records.yml` skips drafts.
 - [x] Section "Writing audit" of this checklist (fill during exec): `scripts/README.md` is the one user-facing document changed (AGENTS.md, `.claude/` and `docs/designs/` are outside the audit). It gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per skill.
-- [x] Run `bash scripts/tests/test_merge_gate.sh` and the other `scripts/tests/test_merge_*.sh`, `shellcheck scripts/merge.sh scripts/tests/test_merge_gate.sh`, `node --check .claude/workflows/task-runner.js`, `scripts/tests/task-runner/test_task_runner.sh`, `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run `bash scripts/tests/test_merge_gate.sh` and the other `scripts/tests/test_merge_*.sh`, `shellcheck scripts/merge.sh scripts/tests/test_merge_gate.sh`, `scripts/tests/task-runner/test_task_runner.sh` (the syntax check for the runner: `node --check` refuses the workflow script's top-level `return`, on main too), `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -78,10 +78,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (2 findings: P1 fixed, P2 to followups.md).
-*   Head: the triage commit on task/test-2343.
-*   Next step: diff review round 2 of the diff against the merge base.
-*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md, docs/tasks/test-2343/diff-review.md, the round 2 diff.
+*   Step done: triage of diff review round 2 (LGTM, 1 P3 fixed in the checklist run line).
+*   Head: the round 2 triage commit on task/test-2343. Last reviewed head: 5ea4a40b39340401aadd608c23a95eecb84b0543.
+*   Next step: scripts/check.sh, then publish the draft pull request.
+*   Files to read: docs/tasks/test-2343/egm_lite_checklist.md, docs/tasks/test-2343/diff-review.md.
 
 ---
 

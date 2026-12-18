@@ -14,3 +14,28 @@ Reviewed head: c4a52d30245e2d8555b98cf9901c102ca4928700
 *   [P2] records ordering risk: PROPOSE FIX, deferred to `followups.md`. The checklist already names the risk as a `[⏳ ACK]` deferred test, and the `merge_group` run still refuses bad records, so no merge path opens.
 
 Final verdict: findings 2
+
+## Round 2
+
+Reviewed head: 5ea4a40b39340401aadd608c23a95eecb84b0543
+
+[✅ LGTM]
+
+Reviewed head 5ea4a40b39340401aadd608c23a95eecb84b0543 against the checklist and the task requirements. No P0 or P1 is open.
+
+What I checked:
+- `.claude/workflows/task-runner.js` (publish, lines 431-457): the first publish (no `st.pr`) runs `gh pr create --draft`. Item 6 (the `isDraft` check, then `gh pr ready`) is added only when `st.codeReviewRan` is true, so it appears in the publish after the code-review tail (line 523, after the tail has made sure that code-review.md ends with "Blocking issues: none"), in each rebase-phase publish (line 572) and in rebase mode (lines 695-699). `st.pr` is always set when `st.codeReviewRan` is true. A "gh pr ready failed" escalation goes through the generic `outcome === 'escalate'` handling in `step()`, and PUBLISH_SCHEMA already allows it. The "unreviewed" and "fixed" outcomes stop before item 6 and loop back to a publish that holds item 6 again, so the runner cannot mark the pull request ready on an unchecked head.
+- The draft guard in the code-review prompt (line 484) returns "unavailable", which escalates before any publish, so a pull request is never marked ready without a recorded review.
+- `.github/workflows/records.yml`: `ready_for_review` is added to the types, and `if: github.event_name != 'pull_request' || github.event.pull_request.draft == false` skips the job for drafts and always runs it for `merge_group`. The run step is unchanged, so a pull request marked ready without code-review.md still fails through main's `merge.sh --check-only`.
+- `scripts/merge.sh` (lines 72-86): `isDraft` is read, and a `true` value refuses through `refuse_now` in every mode, right after the OPEN check. `null` or `false` does not refuse. `scripts/tests/test_merge_gate.sh` covers the draft case with exactly one REFUSE line, and the other cases default to `false`.
+- Ran locally at the reviewed head: `bash scripts/tests/test_merge_gate.sh` (ok), `scripts/tests/task-runner/test_task_runner.sh` (77 of 77 flows, the three new publish flows included), `shellcheck scripts/merge.sh scripts/tests/test_merge_gate.sh` (clean). Note: `node --check .claude/workflows/task-runner.js` reports "Illegal return statement" at line 51. That is the workflow script's top-level return, and main (42bf95b) fails the same way, so the change does not cause it. The checklist's run line that names `node --check` cannot pass as written. See the P3 below.
+- Documentation: AGENTS.md ("Build and test" records paragraph, rule 7, rule 8 list), .claude/skills/task/SKILL.md (sections 5, 6, 7, item 4 of the manual flow, 9), docs/designs/seawall.md (section 1, the records.yml item) and scripts/README.md all match the code. A grep for other descriptions of opening the pull request found none outside these files. The writing audit has entries for scripts/README.md for all three skills, and its edits change no fact.
+- No dependency is added or updated (rule 20 does not apply). The remaining `[⏳ ACK]` tags are under "Deferred empirical tests", and each one names the test that checks it.
+
+[P3] `docs/tasks/test-2343/egm_lite_checklist.md`, the last change-target line: it lists `node --check .claude/workflows/task-runner.js` as a passing check, but that command fails on this file and on main because of the workflow script's top-level `return`. Fix: drop that command from the line, or say that the stub test (`scripts/tests/task-runner/test_task_runner.sh`) is the syntax check for the runner.
+
+### Triage
+
+*   [P3] `node --check` in the checklist run line: PROPOSE FIX, applied in this round in the records folder. `node --check .claude/workflows/task-runner.js` fails with "Illegal return statement" at line 51, and the same file at main (42bf95b) fails the same way. The run line in `egm_lite_checklist.md` now names `scripts/tests/task-runner/test_task_runner.sh` as the syntax check for the runner and drops `node --check`.
+
+Final verdict: LGTM
