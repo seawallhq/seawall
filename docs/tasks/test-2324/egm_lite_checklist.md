@@ -4,7 +4,7 @@ Macro task: 01a283af-824e-7d2f-ad43-8a5f654bb26a
 Task id: test-2324
 Branch: task/test-2324
 Review baseline: 3dab3c16ce52301c34e0f825c9ffebc016ad9d83
-Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Processes on the tool's machine" (the diagram, the gateway service, the executor service and the roles bullets), "The helper" (the guard delay range of 30 to 3600 seconds), "Record" (the "Secrets" item), "Detailed Implementation Plan": "1. Repository root (M0)" (the `README.md` line), "7. `crates/cli/` (M0 to M2)" (the defaults of `init` and `scope check`) and "8. `packaging/` (M0)"
+Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Processes on the tool's machine" (the diagram, the gateway service, the executor service and the roles bullets), "The helper" (the guard delay range of 30 to 3600 seconds), "Record" (the "Secrets" item), CUJ 1 "Install and first check", "Detailed Implementation Plan": "1. Repository root (M0)" (the `README.md` line), "7. `crates/cli/` (M0 to M2)" (the defaults of `init` and `scope check`) and "8. `packaging/` (M0)"
 AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks), rule 18 (Documentation is part of the change), rule 20 (Newest versions: this task adds no dependency), "Lessons from earlier repositories" (tests use temporary folders and touch no real user, service or system file)
 
 ## Goal
@@ -40,11 +40,12 @@ Add the systemd units of the gateway and the executor, the `systemd-sysusers` fi
 - [ ] `packaging/seawall-executord.service` (create): the executor unit of the decisions.
 - [ ] `packaging/sysusers.conf` (create): the two users and two groups of the decisions, with a comment line that names the install path.
 - [ ] `packaging/config.toml` (create): the four keys and defaults of the decisions.
-- [ ] `scripts/tests/test_packaging.sh` (create): reads only the repository files, in a temporary folder of its own for any output. It parses `packaging/config.toml` with `python3` and `tomllib` and checks that it has exactly the four keys, `guard_delay_seconds` 300 and within 30 to 3600, `plan_expiry_seconds` 86400, `record_dir` `/var/lib/seawall/record`, and `record_file_bytes` 16777216 and equal to the gateway's `RECORD_FILE_BYTES = 16 * 1024 * 1024` line. It checks that the `ExecStart=` of the gateway unit passes `--record` with the value of `record_dir`, `--socket /run/seawall/gateway.sock` (the CLI's `DEFAULT_SOCKET`), `--read-key /var/lib/seawall/keys/gw/read` and reads `/etc/seawall/installation`, that the units' `User=` are `seawall-gw` and `seawall-exec` (the CLI's `init` defaults), and that `sysusers.conf` has `u` lines for both users and `g` lines for `seawall-operators` and `seawall-approvers` (the gateway's defaults). It prints `test_packaging: PASS` or the failed check and exits 1. It is shellcheck clean.
-- [ ] `docs/install.md` (create): what you need (a Debian 13 or Ubuntu 24.04 machine with systemd, the Rust toolchain of `rust-toolchain.toml` to build), the steps in order (build and install the programs, install `sysusers.conf` and run `systemd-sysusers`, install `config.toml`, run `seawall init`, write the scope file, install and start the gateway unit, add users to the role groups and log in again, prepare each target with [helper/install.md](../../../helper/install.md), run `seawall scope check`), the layout of the design as a table (path, owner and mode, what it holds), that no program reads `config.toml` in M0, and that the executor unit waits for M2. User-facing: it gets the writing audit.
-- [ ] [README.md](../../../README.md) "State of the project" (modify, rule 18): the line "This file has no install steps..." points to `docs/install.md` instead. User-facing: it gets the writing audit.
+- [ ] `scripts/tests/test_packaging.sh` (create): reads only the repository files, in a temporary folder of its own for any output. It parses `packaging/config.toml` with `python3` and `tomllib` and checks that it has exactly the four keys, `guard_delay_seconds` 300 and within 30 to 3600, `plan_expiry_seconds` 86400, `record_dir` `/var/lib/seawall/record`, and `record_file_bytes` 16777216 and equal to the gateway's `RECORD_FILE_BYTES = 16 * 1024 * 1024` line. It checks that the `ExecStart=` of the gateway unit passes `--record` with the value of `record_dir`, `--socket /run/seawall/gateway.sock` (the CLI's `DEFAULT_SOCKET`), `--read-key /var/lib/seawall/keys/gw/read` and reads `/etc/seawall/installation`, that `/var/lib/` plus the gateway unit's `StateDirectory=` value equals `record_dir`, that `/run/` plus each unit's `RuntimeDirectory=` value is the folder of its `--socket` path (`seawall` for the gateway, `seawall-executor` for the executor), that the units' `User=` are `seawall-gw` and `seawall-exec` (the CLI's `init` defaults), and that `sysusers.conf` has `u` lines for both users and `g` lines for `seawall-operators` and `seawall-approvers` (the gateway's defaults). It prints `test_packaging: PASS` or the failed check and exits 1. It is shellcheck clean.
+- [ ] `docs/install.md` (create): what you need (a Debian 13 or Ubuntu 24.04 machine with systemd, the Rust toolchain of `rust-toolchain.toml` to build), the steps in order (build and install the programs, install `sysusers.conf` and run `systemd-sysusers`, install `config.toml`, run `sudo seawall init`, write the scope file, install and start the gateway unit, add users to the role groups and log in again, prepare each target with [helper/install.md](../../../helper/install.md), run `seawall scope check`), the layout of the design as a table (path, owner and mode, what it holds), that no program reads `config.toml` in M0, and that the executor unit waits for M2. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib`, and `seawall init`, which sets owners, run with `sudo`. User-facing: it gets the writing audit of the test plan.
+- [ ] [README.md](../../../README.md) "State of the project" (modify, rule 18): the line "This file has no install steps..." points to `docs/install.md` instead. User-facing: it gets the writing audit of the test plan.
 - [ ] [seawall.md](../../designs/seawall.md) "Processes on the tool's machine" (modify, rule 18): the diagram shows `/run/seawall-executor/executor.sock`.
 - [ ] [seawall.md](../../designs/seawall.md) "8. `packaging/` (M0)" (modify, rule 18): the programs and installed paths, the users and groups, the record folder's owner, group and mode, the two runtime folders, how the unit passes the installation identifier, the four keys of `config.toml` with the record file size default of 16 MiB and that no program reads it in M0, and a line for `scripts/tests/test_packaging.sh`.
+- [ ] [seawall.md](../../designs/seawall.md) CUJ 1 "Install and first check" (modify, rule 18): it names `docs/install.md` for the tool's machine, next to `helper/install.md`.
 - [ ] Linux check before the diff review: in `debian:13` and `ubuntu:24.04` containers (Docker) with the package `systemd` installed, and stub executables at `/usr/local/bin/seawall-gatewayd` and `/usr/local/bin/seawall-executord`, run `systemd-sysusers --root=<tmp> packaging/sysusers.conf` and check `<tmp>/etc/passwd` and `<tmp>/etc/group` for both users with their own primary groups, `nologin` and the two role groups. Copy the units to `/etc/systemd/system/`, run `systemd-sysusers` on the file, and run `systemd-analyze verify` on both units: no error or warning about an unknown directive or a bad value. Record the result, the systemd versions and the date under "Checked on", and replace the `[⚠️ UNVERIFIED]` tag below with the checked fact when both pass.
 - [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
@@ -52,6 +53,7 @@ Add the systemd units of the gateway and the executor, the `systemd-sysusers` fi
 
 *   `scripts/tests/test_packaging.sh` passes on macOS and in `scripts/check.sh`. Changing any of the checked values in a scratch copy makes it fail (checked once by hand during exec).
 *   `shellcheck scripts/tests/test_packaging.sh` and `scripts/check_docs.py` pass.
+*   Writing audit (AGENTS.md rule 18) of `docs/install.md` and `README.md`: the better-writing, no-ai-slop (detect, then edit) and humanizer skills, in that order. The findings and changes go per document and skill under `## Writing audit` in this checklist.
 *   The Linux check above passes on Debian 13 and Ubuntu 24.04.
 *   The full `scripts/check.sh` ends with a clean PASS with no tool skips.
 
@@ -72,10 +74,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the commit "docs: checklist of TEST-2324" on task/test-2324, after 3dab3c1.
-*   Next: spec review round 1 of this checklist.
-*   Read: docs/tasks/test-2324/egm_lite_checklist.md.
+*   Step done: triage of spec review round 1 (LGTM). The two P2 and two P3 fixes are in this checklist.
+*   Head: the commit "docs: triage of spec review round 1 of TEST-2324" on task/test-2324, after c9903e7.
+*   Next: exec of the targets.
+*   Read: docs/tasks/test-2324/egm_lite_checklist.md, docs/tasks/test-2324/spec-review.md.
 
 ---
 
