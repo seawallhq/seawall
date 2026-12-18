@@ -1,30 +1,32 @@
-//! The M2 commands of `seawall`: `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`.
+//! The fix commands of `seawall`: `fix plan`, `fix approve` and `fix reverse`.
 //!
 //! Each sends one request to the gateway socket through the exchange of `scope check` and
 //! `check`, and follows their output rules. The design is docs/designs/seawall.md: "7.
 //! `crates/cli/`", "CUJ 2: Approve and apply a reversible fix", "CUJ 3: A fix that can cut the
 //! tool's access", "Closed lists" (the step types and the health types) and "Processes on the
-//! tool's machine" (`fix_plan`, `fix_approve`, `fix_reverse` and Stop).
+//! tool's machine" (`fix_plan`, `fix_approve` and `fix_reverse`).
 //!
-//! Exit codes: 0 when `fix plan` made a plan, when `fix approve` ended `applied`, when `fix
-//! reverse` ended `reversed`, and when the gateway accepted `stop` or `resume`. 1 otherwise.
+//! Exit codes: 0 when `fix plan` made a plan, when `fix approve` ended `applied`, and when `fix
+//! reverse` ended `reversed`. 1 otherwise.
 
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Map, Value};
 
-use crate::{
-    Limits, Outcome, ask, check_check_item, check_line, check_list, entries, parse_gateway,
-    refusal, response_fingerprint, str_of, string_or_null,
+use super::check::{check_check_item, check_line};
+use crate::gateway::{
+    Limits, ask, check_list, entries, parse_gateway, refusal, request, response_fingerprint,
+    str_of, string_or_null,
 };
+use crate::output::Outcome;
 
 /// The longest response line of each M2 command. One check file on one target reads at most
 /// 9 facts of 64 KiB of `detail`.
-const MAX_RESPONSE: u64 = 1024 * 1024;
+pub(crate) const MAX_RESPONSE: u64 = 1024 * 1024;
 
 /// The text after a timeout of a request that writes record lines and runs no plan.
-const REQUEST_HINT: &str = "The gateway can still be running the request. The record shows the \
+pub(crate) const REQUEST_HINT: &str = "The gateway can still be running the request. The record shows the \
                             lines that it wrote: see seawall evidence verify and the record files";
 
 /// The text after a timeout of a request that runs a plan.
@@ -55,24 +57,6 @@ const FIX_REVERSE_LIMITS: Limits = Limits {
     max_response: MAX_RESPONSE,
     timeout_hint: PLAN_HINT,
 };
-
-/// `stop` and `resume`: one record write, in a minute.
-const CONTROL_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(60),
-    max_response: MAX_RESPONSE,
-    timeout_hint: REQUEST_HINT,
-};
-
-fn request(op: &str, fields: Vec<(&str, Value)>) -> Map<String, Value> {
-    let mut request = Map::new();
-    request.insert("op".into(), Value::from(op));
-    for (key, value) in fields {
-        request.insert(key.into(), value);
-    }
-    request
-}
-
-// ---- fix plan ----
 
 pub(crate) fn plan(socket: &Path, target: &str, check: &str, argument: Option<&str>) -> Outcome {
     let request = request(
@@ -288,8 +272,6 @@ fn fix_card(plan: &Map<String, Value>, target: &str) -> Result<Vec<String>, Stri
     Ok(card)
 }
 
-// ---- fix approve and fix reverse ----
-
 pub(crate) fn approve(socket: &Path, plan_id: &str) -> Outcome {
     let request = request("fix_approve", vec![("plan_id", Value::from(plan_id))]);
     ask(socket, request, &FIX_APPROVE_LIMITS, |line| {
@@ -418,52 +400,13 @@ fn check_health_result(entry: &Value) -> Result<(), String> {
     }
 }
 
-// ---- stop and resume ----
-
-pub(crate) fn stop(socket: &Path) -> Outcome {
-    ask(socket, request("stop", vec![]), &CONTROL_LIMITS, |line| {
-        control_outcome(line, "stop")
-    })
-}
-
-pub(crate) fn resume(socket: &Path) -> Outcome {
-    ask(socket, request("resume", vec![]), &CONTROL_LIMITS, |line| {
-        control_outcome(line, "resume")
-    })
-}
-
-/// The outcome of a `stop` or `resume` response line: `gateway: stopped` or `gateway: running`.
-fn control_outcome(line: &[u8], command: &str) -> Outcome {
-    let response = match parse_gateway(line) {
-        Ok(response) => response,
-        Err(detail) => return Outcome::failure("bad_response", detail, None),
-    };
-    if let Some(outcome) = refusal(&response, command) {
-        return outcome;
-    }
-    let Some(stopped) = response.get("stopped").and_then(Value::as_bool) else {
-        return Outcome::failure(
-            "bad_response",
-            "the response has no bool stopped".into(),
-            None,
-        );
-    };
-    let state = if stopped { "stopped" } else { "running" };
-    Outcome {
-        json: response.clone(),
-        lines: vec![format!("gateway: {state}")],
-        error_text: None,
-        fingerprint: response_fingerprint(&response),
-        code: 0,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
     const ID: &str = "p0123456789abcdef";
 
     fn line(target: &str, check: &str, state: &str) -> Value {
@@ -843,38 +786,5 @@ mod tests {
             o.error_text,
             Some(format!("fix reverse: plan {ID} ended unknown"))
         );
-    }
-
-    #[test]
-    fn stop_and_resume() {
-        let o = control_outcome(
-            format!(r#"{{"ok":true,"stopped":true,"fingerprint":"{FP}"}}"#).as_bytes(),
-            "stop",
-        );
-        assert_eq!(o.code, 0);
-        assert_eq!(o.lines, ["gateway: stopped"]);
-        assert_eq!(o.fingerprint.as_deref(), Some(FP));
-
-        let o = control_outcome(
-            format!(r#"{{"ok":true,"stopped":false,"fingerprint":"{FP}"}}"#).as_bytes(),
-            "resume",
-        );
-        assert_eq!(o.code, 0);
-        assert_eq!(o.lines, ["gateway: running"]);
-
-        let o = control_outcome(
-            format!(r#"{{"ok":false,"error":"not_allowed","fingerprint":"{FP}"}}"#).as_bytes(),
-            "resume",
-        );
-        assert_eq!(o.code, 1);
-        assert_eq!(o.error_text.as_deref(), Some("resume refused: not_allowed"));
-
-        for bad in [
-            format!(r#"{{"ok":true,"stopped":"yes","fingerprint":"{FP}"}}"#),
-            format!(r#"{{"ok":true,"fingerprint":"{FP}"}}"#),
-            r#"{"ok":true,"stopped":true}"#.to_string(),
-        ] {
-            bad_response(&control_outcome(bad.as_bytes(), "stop"));
-        }
     }
 }

@@ -16,7 +16,7 @@ An agent in the operators group can run the commands `seawall scope check`, `sea
 
 ## The command line
 
-The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src/main.rs), and the M2 commands are in [crates/cli/src/fix.rs](../crates/cli/src/fix.rs). It has twelve commands:
+The program is `seawall`. Its code is in [crates/cli/](../crates/cli/README.md), with one file for each command group in [crates/cli/src/commands/](../crates/cli/src/commands/mod.rs). It has twelve commands:
 
 | Command | What it does |
 | --- | --- |

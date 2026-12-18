@@ -9,7 +9,7 @@ AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and te
 
 ## Goal
 
-Split [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (1681 lines) and [crates/cli/src/fix.rs](../../../crates/cli/src/fix.rs) (880 lines) into modules before the next slices add about 30 commands. No change in behavior: every command, flag, text line, JSON field, exit code, timeout and limit stays as it is.
+Split [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (1681 lines) and `crates/cli/src/fix.rs` (880 lines, removed by this task) into modules before the next slices add about 30 commands. No change in behavior: every command, flag, text line, JSON field, exit code, timeout and limit stays as it is.
 
 ## Dependency
 
@@ -35,22 +35,24 @@ M2-E (TEST-2348, the command line's `fix`, `stop` and `resume`) is on `main` at 
 *   **Unit tests move with the code they test.** Each test module keeps its test names and assertions. A test helper used by tests in two modules goes with each (`bad_response` above, the `outcome` helper of `main.rs` where scope and check tests both use it, and the `FP` constant, copied into the test modules of `scope.rs`, `check.rs`, `status.rs`, `commands/fix.rs` and `control.rs`). The count of `#[test]` functions stays 35 (21 in `main.rs`, 14 in `fix.rs` at the baseline).
 *   **Doc comments.** Each new module starts with a `//!` comment that says what it owns, in one to three sentences. The module comment of `main.rs` keeps the text on `--json`, the fingerprint line and the exit codes, and names the modules instead of "in `fix.rs`". The module comment of `fix.rs` is split between `commands/fix.rs` and `commands/control.rs`, each with its own exit-0 rule.
 *   **Size.** No module above about 400 lines, counted with its tests. The expected sizes: `main.rs` about 390 (the clap types and the parser tests, recorded after the move, with a reason if over about 400), `init.rs` about 300, `gateway.rs` about 250, `status.rs` about 230, `evidence.rs` about 150, `scope.rs` and `check.rs` about 150 each, `output.rs` about 90, `record.rs` about 40, `control.rs` about 80. `commands/fix.rs` will be about 760 lines: about 380 lines of code (the fix card, three step types, two health types, the plan and run form checks) and about 380 lines of the tests that move with it. Its code alone is under 400. A split of the fix card from `fix approve` and `fix reverse` puts one command group in two files, against the file list of the task, so the file stays one module and the builder records its final line counts (code and tests) here after the move.
+*   **Sizes after the move** (`wc -l`, tests included): `main.rs` 384, `gateway.rs` 226, `output.rs` 90, `record.rs` 38, `commands/mod.rs` 12, `init.rs` 312, `scope.rs` 177, `evidence.rs` 146, `check.rs` 181, `status.rs` 246, `control.rs` 105, `commands/fix.rs` 790: 402 lines of code (lines 1 to 402) and 388 lines of tests. `commands/fix.rs` is the one module over about 400 lines, for the reason in "Size".
+*   **Move check, as built.** Each function, constant and type of `main.rs` and `fix.rs` at 52712fa appears in the new layout with the same text, once `pub(crate)`, the `commands::<group>::` paths of the dispatch and whitespace are ignored. Three items differ only by rustfmt line wrapping: `main` (the longer dispatch paths), `gateway_outcome` and `entries` (the longer signature with `pub(crate)`). The fields of `Outcome` and `Limits`, the methods of `Outcome`, and the types `Created` and `Owner` of `init.rs` (which `evidence export` uses through `create_dir`) are `pub(crate)`. The unit tests run are 35, with the same names, and `git diff 52712fa -- crates/cli/tests/ crates/cli/Cargo.toml Cargo.lock` is empty.
 *   **Integration tests.** [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) runs the `seawall` binary and is not changed at all: `git diff 52712fa -- crates/cli/tests/` is empty at the end.
 
 ## Change targets
 
-- [ ] [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (modify): keep the clap types, the defaults, `main` with the dispatch and the exit-code mapping, and the parser tests. Add `mod gateway; mod output; mod record; mod commands;`, and call the commands through `commands::<group>::<fn>`. Update the module comment for the layout.
-- [ ] `crates/cli/src/gateway.rs` (create): the socket client and the shared response parsing, as the decisions say.
-- [ ] `crates/cli/src/output.rs` (create): `Outcome` and its output.
-- [ ] `crates/cli/src/record.rs` (create): `RETRY_DELAY`, `record_reason`, `record_failure` and `verify_twice`.
-- [ ] `crates/cli/src/commands/mod.rs` (create): the command modules.
-- [ ] `crates/cli/src/commands/init.rs`, `scope.rs`, `evidence.rs`, `check.rs`, `status.rs` (create): moved from `main.rs` with their tests.
-- [ ] `crates/cli/src/commands/fix.rs` and `control.rs` (create): moved from `src/fix.rs` with their tests. [crates/cli/src/fix.rs](../../../crates/cli/src/fix.rs) (delete).
-- [ ] [crates/cli/README.md](../../../crates/cli/README.md) (modify): the "Files" list gives the module layout, one entry for each file of `src/` and `src/commands/` with what it owns, in place of the `main.rs` and `fix.rs` entries.
-- [ ] [docs/agents.md](../../../docs/agents.md) (modify, line 19): "Its code is crates/cli/src/main.rs, and the M2 commands are in crates/cli/src/fix.rs" names files that no longer hold the commands. It names the crate's README for the layout instead, with `crates/cli/src/commands/` for the commands.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) "7. `crates/cli/` (M0 to M2)" (modify, rule 18): the `main.rs` bullet becomes the bullet of the command line's source, `crates/cli/src/`, with `main.rs` holding the parser and dispatch and the commands in `src/commands/`, and "The M2 commands are in `crates/cli/src/fix.rs`" names `src/commands/fix.rs` and `src/commands/control.rs`. No other text of the design changes, since no behavior changes.
-- [ ] Writing audit (rule 18) of crates/cli/README.md and docs/agents.md: the skills better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full on each changed document, with each skill's fixes in before the next runs. Findings, or "no finding", for each document and each skill under "## Writing audit".
-- [ ] Checks: `cargo fmt --all --check`, `cargo clippy -p cli --all-targets --locked -- -D warnings`, `cargo test -p cli --locked`, `scripts/tests/test_packaging.sh`, `scripts/check_docs.py`, and `scripts/check.sh` before the diff review.
+- [x] [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (modify): keep the clap types, the defaults, `main` with the dispatch and the exit-code mapping, and the parser tests. Add `mod gateway; mod output; mod record; mod commands;`, and call the commands through `commands::<group>::<fn>`. Update the module comment for the layout.
+- [x] `crates/cli/src/gateway.rs` (create): the socket client and the shared response parsing, as the decisions say.
+- [x] `crates/cli/src/output.rs` (create): `Outcome` and its output.
+- [x] `crates/cli/src/record.rs` (create): `RETRY_DELAY`, `record_reason`, `record_failure` and `verify_twice`.
+- [x] `crates/cli/src/commands/mod.rs` (create): the command modules.
+- [x] `crates/cli/src/commands/init.rs`, `scope.rs`, `evidence.rs`, `check.rs`, `status.rs` (create): moved from `main.rs` with their tests.
+- [x] `crates/cli/src/commands/fix.rs` and `control.rs` (create): moved from `src/fix.rs` with their tests. `crates/cli/src/fix.rs` (delete).
+- [x] [crates/cli/README.md](../../../crates/cli/README.md) (modify): the "Files" list gives the module layout, one entry for each file of `src/` and `src/commands/` with what it owns, in place of the `main.rs` and `fix.rs` entries.
+- [x] [docs/agents.md](../../../docs/agents.md) (modify, line 19): "Its code is crates/cli/src/main.rs, and the M2 commands are in crates/cli/src/fix.rs" names files that no longer hold the commands. It names the crate's README for the layout instead, with `crates/cli/src/commands/` for the commands.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) "7. `crates/cli/` (M0 to M2)" (modify, rule 18): the `main.rs` bullet becomes the bullet of the command line's source, `crates/cli/src/`, with `main.rs` holding the parser and dispatch and the commands in `src/commands/`, and "The M2 commands are in `crates/cli/src/fix.rs`" names `src/commands/fix.rs` and `src/commands/control.rs`. No other text of the design changes, since no behavior changes.
+- [x] Writing audit (rule 18) of crates/cli/README.md and docs/agents.md: the skills better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full on each changed document, with each skill's fixes in before the next runs. Findings, or "no finding", for each document and each skill under "## Writing audit".
+- [x] Checks: `cargo fmt --all --check`, `cargo clippy -p cli --all-targets --locked -- -D warnings`, `cargo test -p cli --locked`, `scripts/tests/test_packaging.sh`, `scripts/check_docs.py`, and `scripts/check.sh` before the diff review.
 
 ## Test plan
 
@@ -68,16 +70,21 @@ M2-E (TEST-2348, the command line's `fix`, `stop` and `resume`) is on `main` at 
 
 ## Writing audit
 
-None yet.
+*   crates/cli/README.md, better-writing: the bullet of `src/gateway.rs` had a sentence of 24 words (over the 22 of a concept). Split into three sentences. No other finding.
+*   crates/cli/README.md, no-ai-slop (detect, then edit): no finding.
+*   crates/cli/README.md, humanizer: no finding.
+*   docs/agents.md (line 19), better-writing: no finding.
+*   docs/agents.md (line 19), no-ai-slop (detect, then edit): no finding.
+*   docs/agents.md (line 19), humanizer: no finding.
 
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM, three trivial fixes in the checklist).
-*   Head: the records commit of the triage on task/test-2353.
-*   Next step: build (exec) the move as the checklist says.
-*   Files to read: docs/tasks/test-2353/egm_lite_checklist.md, docs/tasks/test-2353/spec-review.md.
+*   Step done: build (exec): the move into modules, the docs, the writing audit, the targeted checks.
+*   Head: the build commit on task/test-2353.
+*   Next step: diff review round 1 of the build.
+*   Files to read: docs/tasks/test-2353/egm_lite_checklist.md, the diff against the merge base with origin/main.
 
 ---
 
