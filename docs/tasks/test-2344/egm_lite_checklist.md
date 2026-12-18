@@ -87,10 +87,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
+*   Step done: triage of diff review round 3 (rebase), Final verdict: LGTM, one P3 to followups.md.
 *   Head: this commit (`git log -1` on task/test-2344).
-*   Next step: the step after the code-review tail in the runner.
-*   Files to read: docs/tasks/test-2344/code-review.md.
+*   Next step: the step after the round 3 (rebase) triage in the runner.
+*   Files to read: docs/tasks/test-2344/diff-review.md, docs/tasks/test-2344/followups.md.
 
 ## Writing audit
 

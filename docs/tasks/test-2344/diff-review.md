@@ -34,3 +34,32 @@ Reviewed only the fixes since 0e60c0af1ea52cd5456267378538918a63f9bbe6, at head 
 *   [1] [P3] the docs/install.md row of "## Writing audit" says "Do not" became "Never": PROPOSE FIX, applied in this round in the records folder. Evidence: `git show 0e60c0a:docs/install.md` line 77 already begins with "Never install or enable", and only the comment in `packaging/seawall-executord.service` says "Do not". The row now says that the reason sentence was rewritten and that "Never" was kept.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 9fb391b49b476e55ac1ce4fbd022f9a6329416de
+
+[✅ LGTM]
+
+Whole-diff (rebase) round at head 9fb391b49b476e55ac1ce4fbd022f9a6329416de against the new origin/main cb625df (M2-B health checks, TEST-2345, and the M1 documentation drift, TEST-2351). The diff file equals `git diff cb625df HEAD`.
+
+What this round checked:
+
+- Rebase interaction with M2-B: `crates/gateway/src/health.rs`, new on main, uses `crate::read` and `crate::scope`. The task drops `mod read;` and `mod scope;` from `crates/gateway/src/main.rs` and adds `use gateway::read::{self, ReadError};` and `use gateway::scope;` at the crate root (main.rs lines 33-34). Those imports make `crate::read` and `crate::scope` resolve to the library modules, so health.rs builds unchanged. `read::inspect` keeps its signature (`crates/gateway/src/read.rs` 401-421), so `health::ssh_reconnect` keeps its call. `crates/gateway/README.md` and the design's "5. `crates/gateway/`" now list both `src/health.rs` (from main) and `src/lib.rs` (from this task).
+- Build and checks at the head: `cargo fmt --all --check` passes. `cargo clippy -p gateway -p executor --all-targets --locked -- -D warnings` reports no issue. `cargo test -p gateway -p executor --locked` passes, including the health tests from main. `scripts/check.sh` ends with `check.sh: PASS 9fb391b49b476e55ac1ce4fbd022f9a6329416de`.
+- Gate (`crates/executor/src/main.rs` 417-463): connect and `inspect helper_checksum` run inside one 30-second `CALL_TIMEOUT`, with a 10-second connect, a 64 KiB output limit and the `outcome` mapping of `inspect`. `ReadKeyInvalid` maps to `write_key_invalid`. A failed gate or a checksum mismatch disconnects and runs no mode. The mode runs on the same session with 90 seconds, and the session's inactivity timeout is 90 seconds.
+- Mode exit mapping (363-388): 0, 1, 2 and 64 give success, `mode_failed`, `mode_failed_changed` and `helper_refused`. A mode that did not start gives `unreachable`. Any other exit, no exit status, output over the limit or a timeout gives `no_result`. This matches the checklist decision and the design.
+- Request checks (171-318): each word form, the word count of each step, and a guard delay that must be a JSON integer from 30 to 3600 (`as_u64` refuses 30.0, "30" and -30). No word can carry a space or a shell character. The refusal order matches the design's "Reasons, in this order".
+- Caller check (652-663): the peer uid is compared before a slot is taken, and `not_allowed` is sent before any read. The socket mode is 0666. Bind handles a stale socket and exits 1 for a socket in use.
+- Tests: `crates/executor/tests/executor_tests.rs` covers each case that the checklist lists. That includes another user refused with a uid that differs from the test's own, an unknown operation, apply/confirm/reverse with the exact gate and mode commands, both mismatches, gate exit 1, mode exits 1, 2, 64 and no exit status, a missing write key, and a second executor.
+- Docs: `docs/agents.md` says that the executor socket is not for agents. The design, the threat model, `helper/install.md`, `helper/README.md`, `helper/sudoers.d/seawall` (one exact `inspect helper_checksum` entry, no wildcard), `packaging/seawall-executord.service`, `scripts/tests/test_packaging.sh`, `docs/dependencies.md`, `crates/README.md` ("five crates", executor row) and `llms.txt` agree with the code. This settles the Known risk on `crates/README.md` and `llms.txt`. The Writing audit has an entry for each changed user-facing document and each of the three skills.
+- Versions: `Cargo.lock` adds only the `executor` package. The change adds and updates no external dependency, so rule 20 raises nothing.
+- The two [⏳ ACK] items (the sudoers exact-argument match on the range, and systemd's socket access on the range) are deferred to the M2 range test task in followups.md. That is the sanctioned use of the tag.
+
+[P3] `crates/executor/tests/executor_tests.rs` keeps its own test SSH server (`TestHandler`, `SshServer`). Since this rebase, main has a shared one in `crates/gateway/tests/support/ssh_server.rs`. The executor's server takes a different user and gives replies by command, so the copy is defensible. A later task could make the shared server take the user and the per-command replies and include it with `#[path]`. No change is needed in this task.
+
+### Triage
+
+*   [1] [P3] `crates/executor/tests/executor_tests.rs` keeps its own test SSH server instead of the shared one in `crates/gateway/tests/support/ssh_server.rs`: PROPOSE FIX, deferred to followups.md. Evidence: `TestHandler` (line 254) and `SshServer` (line 317) in the executor tests take the user `seawall-write` and give replies by command, which the shared server does not support. Making the shared server take both needs a change to the gateway tests, outside this round (rule 5).
+
+Final verdict: LGTM
