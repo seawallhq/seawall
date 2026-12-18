@@ -1,0 +1,79 @@
+# Checklist: M1-E M1 range test and pass condition
+
+Macro task: 01a28990-3203-796e-a91d-2a245e01fc63
+Task id: test-2341
+Branch: task/test-2341
+Review baseline: 2077e4c861173a272b34a9e74b1f110ecc14613e
+Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Milestones" (the M1 pass condition), "Test range", "Verification Plan" (the range tests), "Processes on the tool's machine" (the gateway's arguments, the gate of `scope_check` and `check`, the `check` states and reasons), "9. `range/` (M0)" and "1. Repository root (M0)" (the CI workflows)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" with "The integration check", rule 3 (Records), rule 8 (Merging: the gate files and `## Gate changes`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the pinned actions and tools of the new workflow)
+
+## Goal
+
+Script the M1 pass condition of the design as a range test, run it once on the owner's range and once in a new `integration` workflow on a GitHub-hosted Linux runner, and record both runs.
+
+## Dependency
+
+M1-D (TEST-2340, `seawall check` and `seawall status`) merged to `main` as 2077e4c, the review baseline, where the branch starts. No other dependency.
+
+## Range access
+
+The range host, the range user and the range folder come from the range settings file at run time. They never go into a tracked file, a commit message or a pull request: the records write `<range host>`, `<range user>`, `<range dir>` and "the range settings file". The read key and the scope file of a run are copied to a scratch folder outside the worktree and deleted after the run.
+
+## How the test reaches each case
+
+The range machines give no root login (TEST-2325), and the helper and the check files are built into the gateway. So the test makes each failure case with a gateway built from a changed scratch copy of the source, and never with a change on a machine or in the shipped code:
+
+*   Finding and clean: the gateway of this commit, `seawall check` on the four targets of the run's scope file.
+*   Wrong host key: the scope file is edited in place, with no restart, so that `debian-planted` pins the host key of `debian-clean`. `seawall check --target debian-planted` gives one entry with `check` null, state `refused` and reason `host_key_mismatch`.
+*   Wrong helper checksum: a second gateway, built from a scratch copy of the tree whose `helper/seawall-helper` has one added comment line, so the checksum that it expects differs from the installed helper. `seawall check --target debian-clean` gives `refused` with `helper_checksum_mismatch`.
+*   A failing helper command: a third gateway, built from a scratch copy whose `checks-library/package-below-fixed.toml` names a package that the range machines do not have. The gate passes, and `inspect package_version <package>` exits 1 on the target, so that check file is `check_failed` with `read_failed` and `read_reason` `cannot_read`, and the other three files keep their states. [⏳ ACK] the checks crate accepts the changed file and the helper exits 1 for a package that is not installed (helper/install.md, the `package_version` row): the exec step reads both before it writes the case, and the range run shows it. When the checks crate refuses every such change, the case uses another fact of a check file whose read exits 1, and the checklist names it.
+*   All three gateways write to one record folder, one after the other: each start takes the lock of the record folder, and each stops before the next starts. `seawall evidence export` copies the record, and `python3 scripts/verify_chain.py` on the copy exits 0.
+
+## Change targets
+
+- [ ] `range/test-m1.sh` (create): the M1 range test. Usage `range/test-m1.sh <run folder>`, where the run folder holds the `scope.toml` and the `read_key` of a range run (`<dir>/run/` on the range host or the runner, or a scratch copy). `SEAWALL_RANGE_TARGET_HOST` (default `127.0.0.1`) replaces the `host` of each target in a scratch copy of the scope file, for a gateway in a container that reaches the tunnel as `host.docker.internal`. Linux only, `set -euo pipefail`, a scratch folder from `mktemp -d` that a trap deletes, and a trap that stops a running gateway. It builds `cargo build --release --locked -p gateway -p cli` and copies the two binaries out, then builds the two changed copies of "How the test reaches each case" with the same `CARGO_TARGET_DIR`. Each gateway runs with `--socket`, `--record` and `--scope` in the scratch folder, a fixed `--installation`, `--read-key` of the run, and `--operators-group` and `--approvers-group` set to the primary group of the user that runs the test, so the test needs no new group and no root. The script waits for the socket with a bound of 30 seconds. It asserts each case with `seawall --json` and `python3` (no new tool): the full check gives 16 entries, `finding` for each of the four check ids on `debian-planted` and `ubuntu-planted` and `clean` on `debian-clean` and `ubuntu-clean`, each with a fingerprint, and exit 1. Then the three failure cases with their exit 1, the export and `verify_chain.py`. Each assertion prints one `ok <case>` or `FAIL <case>: <what differed>` line, the first failure stops the run, and the last line is `test-m1: PASS` or `test-m1: FAIL <case>`. [⏳ ACK] the gateway accepts one group for both roles. The exec step reads `in_group` in crates/gateway/src/main.rs first.
+- [ ] [range/up.sh](../../../range/up.sh#L30-L31) (modify): `SEAWALL_RANGE_OVMF_CODE` and `SEAWALL_RANGE_OVMF_VARS` override the firmware paths, with the RHEL paths of today as the defaults, because Ubuntu's `ovmf` package installs them elsewhere. [⚠️ UNVERIFIED] the file names of the `ovmf` package on the `ubuntu-26.04` runner (`/usr/share/OVMF/OVMF_CODE_4M.fd` and `OVMF_VARS_4M.fd` on earlier Ubuntu releases): the CI run settles it, and the workflow reads them from `dpkg -L ovmf` if the names differ.
+- [ ] `scripts/check-integration.sh` (create, gate file): `scripts/check-integration.sh <base sha>`. Step 1 lists the changed files from `git merge-base <base> HEAD` to `HEAD`. When every changed file is on a light path (any `*.md` file, `docs/` and `.claude/`), it prints `check-integration.sh: PASS light` and exits 0. A missing base, an all-zero base (a new branch) or a failed `git` counts as heavy. Step 2 runs the range: `range/up.sh`, `range/test-m1.sh <dir>/run` and `range/down.sh` from a trap on every exit, with `SEAWALL_RANGE_DIR` from the environment. On a failure it prints the last 50 lines of each console log under `<dir>/logs/`. The last line is `check-integration.sh: PASS range` or `check-integration.sh: FAIL <step>`.
+- [ ] `scripts/tests/test_check_integration.sh` (create): step 1 in a temporary repository with stub `range/up.sh`, `range/test-m1.sh` and `range/down.sh` that record their calls: a Markdown-only change is light and calls no stub, a change under `docs/` or `.claude/` is light, a change of a `.rs`, `.sh` or `.yml` file is heavy and calls the three stubs in order, an all-zero base and an unknown base are heavy, a failing `test-m1.sh` still calls `down.sh` and gives `FAIL`. It runs in step 9 of `scripts/check.sh`.
+- [ ] `.github/workflows/integration.yml` (create, gate file): workflow `integration`, job `integration`, on `pull_request`, `merge_group` and `push` to `main`, `permissions: contents: read`, no secrets, on the GitHub-hosted runner `ubuntu-26.04`, never self-hosted. Concurrency per pull request or ref, with `cancel-in-progress` only for `pull_request`, so a started run on `main` finishes. `timeout-minutes: 60`. Steps: checkout at the pin of ci.yml with `fetch-depth: 0` and no persisted credentials, the Rust toolchain of `rust-toolchain.toml` through the pinned rustup of ci.yml, the system packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools`, and the udev rule `KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"` with `udevadm control --reload-rules` and `udevadm trigger --name-match=kvm`, then only `scripts/check-integration.sh` with the base of the event (`pull_request.base.sha`, `merge_group.base_sha`, `before`) and `SEAWALL_RANGE_DIR=$RUNNER_TEMP/seawall-range`. The job fails unless the last line is a PASS line. The header comment says that CI never reaches the owner's homelab. [⚠️ UNVERIFIED] the `ubuntu-26.04` runner of this repository exposes `/dev/kvm` (design "Test range"): the CI run settles it, and when it does not, the builder escalates.
+- [ ] [AGENTS.md](../../../AGENTS.md) (modify, rule 18): "The integration check" describes the workflow, `scripts/check-integration.sh`, its two steps, the light paths and the udev rule, and drops "no `integration` workflow yet" and the bullet that every pull request counts as light. The gate files and the rule that `scripts/merge.sh` requires a passing run on the head stay.
+- [ ] [range/README.md](../../../range/README.md) (modify, rule 18): the firmware line of "The range host" names the two new variables, the variables table gets them, and a new section "The M1 range test" says how to run `range/test-m1.sh` on the range host or through the tunnel, what each case does, and its last line.
+- [ ] [scripts/README.md](../../../scripts/README.md) (modify, rule 18): a row for `check-integration.sh` (a gate file), and the closing paragraph names `.github/workflows/integration.yml`.
+- [ ] [docs/dependencies.md](../../dependencies.md) (modify, rule 18): "Tools on the range host" adds the Ubuntu packages of the CI runner with the versions that the CI run used.
+- [ ] [README.md](../../../README.md) (modify, rule 18): "State of the project" says that the range test checks the M1 pass condition on the range, in CI and on the owner's range.
+- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "9. `range/` (M0)" gets a `range/test-m1.sh` bullet (M1). "Test range" says that the `integration` workflow and its udev rule exist. "1. Repository root (M0)" gets the `integration` workflow and `scripts/check-integration.sh` when it lists the CI files. No other section changes.
+- [ ] Range run on the owner's range, with the results under "## Range run" in this checklist: copy `range/` and `helper/` to `<range dir>` on `<range host>`, `range/up.sh` there, the tunnel of range/README.md "Reach the machines", the run's `scope.toml` and `read_key` copied to a scratch folder outside the worktree, then `range/test-m1.sh <scratch>` with `SEAWALL_RANGE_TARGET_HOST=host.docker.internal` in a `rust:1.100.1` container on the build machine, as TEST-2325 ran its gateway, with the worktree mounted read-only and `CARGO_TARGET_DIR` outside it. `range/down.sh` and the deletion of the scratch copies always follow. The section records the date, the commit, the image builds, the helper checksum and each `ok` line, and no host, user, folder or key.
+- [ ] CI run: one passing `integration` run on a commit of this branch, with its run id and duration under "## CI run" in this checklist.
+- [ ] Section "## Gate changes" of this checklist names `.github/workflows/integration.yml` and `scripts/check-integration.sh`. The builder never writes its `Accepted by:` line: the owner does.
+- [ ] Section "## Writing audit" of this checklist: `range/README.md`, `scripts/README.md`, `docs/dependencies.md` and `README.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill.
+- [ ] Run `shellcheck` on the new and changed shell files, `bash scripts/tests/test_check_integration.sh`, `scripts/check_docs.py` and a YAML parse of the workflow, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+
+## Test plan
+
+*   `bash scripts/tests/test_check_integration.sh`: the light and heavy cases of step 1 and the order of the stubs in step 2, also after a failure.
+*   `range/test-m1.sh` on the owner's range: every case prints `ok`, the last line is `test-m1: PASS`, and `range/down.sh` exits 0.
+*   The `integration` run of this branch: `check-integration.sh: PASS range`.
+*   `scripts/check.sh`: no crate changes, so the Rust steps pass as on `main`, and the new shell test runs in step 9.
+
+## Pre-review exclusions
+
+*   No change to the shipped code: the gateway, the command line, the helper and the check files stay as they are on `main`. The failure cases use gateways built from scratch copies, which the test deletes.
+*   No image cache in CI: each run downloads the two images, about 1 GB, and checks their SHA-256. A cache is a later change, if the run time needs it.
+*   The M2 pass condition and the CUJ runs of the Verification Plan are later tasks.
+*   No `status` assertion: the pass condition names `check`, and the record of the run holds every line that `seawall status` reads.
+
+Spec review: required
+
+## Handoff
+
+*   Step done: checklist.
+*   Head: the commit that adds this checklist.
+*   Next step: spec review of this checklist.
+*   Files to read: this checklist only.
+
+---
+
+### 🔍 Assumption Lifecycle Legend:
+
+-   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
+-   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
