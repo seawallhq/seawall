@@ -40,7 +40,7 @@ The file holds four settings with these defaults:
 *   The record folder: `/var/lib/seawall/record`.
 *   The record file size: 16777216 bytes, 16 MiB.
 
-No program reads it in M0. The guard delay and the plan expiry serve the fixes of milestone M2. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
+The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
 
 ## 4. Create the installation and the keys
 

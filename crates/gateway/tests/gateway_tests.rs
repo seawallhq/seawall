@@ -1,6 +1,7 @@
 //! Starts `seawall-gatewayd` with a socket and a record in a temporary folder, and talks to it.
-//! The `scope_check` and `check` cases use a test SSH server on `127.0.0.1` and keys made for the test,
-//! never a real server or a key of the user.
+//! The `scope_check`, `check` and fix cases use a test SSH server on `127.0.0.1` and keys made for
+//! the test, never a real server or a key of the user. The fix cases answer the gateway from a
+//! fake executor on a Unix socket in the same folder, never the real executor.
 
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
@@ -9,16 +10,17 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::LineEnding;
-use serde_json::Value;
+use serde_json::{Value, json};
 use ssh_server::{Replies, Reply, SshServer, helper_checksum, random_key, target_table};
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-gatewayd");
@@ -70,6 +72,10 @@ fn spawn(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Chil
         .arg(dir.join("scope.toml"))
         .arg("--read-key")
         .arg(dir.join("read-key"))
+        .arg("--config")
+        .arg(dir.join("config.toml"))
+        .arg("--executor-socket")
+        .arg(dir.join("x.sock"))
         .args(["--operators-group", operators])
         .args(["--approvers-group", approvers])
         .stdin(Stdio::null())
@@ -99,7 +105,7 @@ struct Gateway {
     socket: PathBuf,
     record: PathBuf,
     // Dropped after the process is killed.
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Gateway {
@@ -116,6 +122,7 @@ impl Gateway {
         key: Option<&PrivateKey>,
     ) -> Gateway {
         let dir = TempDir::new();
+        fs::write(dir.path("config.toml"), config(30, 3600)).unwrap();
         if let Some(scope) = scope {
             fs::write(dir.path("scope.toml"), scope).unwrap();
         }
@@ -148,7 +155,7 @@ impl Gateway {
             child,
             socket,
             record,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -262,22 +269,6 @@ fn approver_status_is_not_available() {
     let time = line["time"].as_str().unwrap();
     assert_eq!(time.len(), 20, "{time}");
     assert!(time.ends_with('Z'), "{time}");
-}
-
-#[test]
-fn non_approver_approves() {
-    let gw = Gateway::start(&primary_group(), NO_GROUP);
-    let mut client = gw.connect();
-    refused(&client.send(r#"{"op":"fix_approve"}"#), "not_allowed");
-    refused(&client.send(r#"{"op":"fix_reverse"}"#), "not_allowed");
-    refused(&client.send(r#"{"op":"retest"}"#), "not_available");
-    let lines = gw.records();
-    assert_eq!(lines.len(), 3);
-    let actions: Vec<&Value> = lines.iter().map(|l| &l["action"]).collect();
-    assert_eq!(actions, ["fix_approve", "fix_reverse", "retest"]);
-    for line in &lines {
-        assert_eq!(line["inputs"]["caller"]["role"], "operator");
-    }
 }
 
 #[test]
@@ -1020,4 +1011,341 @@ fn check_of_a_target_not_in_scope_and_of_no_target() {
         evidence::verify_chain(&empty.record).unwrap(),
         response["fingerprint"]
     );
+}
+
+// --- fix_plan, fix_approve and fix_reverse ----------------------------------------------------
+
+/// A configuration file with this guard delay and plan expiry.
+fn config(guard_delay: u64, plan_expiry: u64) -> String {
+    format!("guard_delay_seconds = {guard_delay}\nplan_expiry_seconds = {plan_expiry}\n")
+}
+
+/// What the fake executor answers to one request.
+type Answer = Box<dyn Fn(&Value) -> Value + Send>;
+
+/// A fake executor on the socket `x.sock` of a gateway's folder. It keeps every request line
+/// and answers each with the answer function. Its thread ends with the test process.
+struct FakeExecutor {
+    requests: Arc<Mutex<Vec<Value>>>,
+}
+
+impl FakeExecutor {
+    fn start(gw: &Gateway, answer: Answer) -> FakeExecutor {
+        let listener = UnixListener::bind(gw.dir.path("x.sock")).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&requests);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let response = answer(&request);
+                kept.lock().unwrap().push(request);
+                let _ = (&stream).write_all(format!("{response}\n").as_bytes());
+            }
+        });
+        FakeExecutor { requests }
+    }
+
+    /// An executor that answers every request with `ok`.
+    fn ok(gw: &Gateway) -> FakeExecutor {
+        FakeExecutor::start(gw, Box::new(ok_answer))
+    }
+
+    fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    fn ops(&self) -> Vec<String> {
+        self.requests()
+            .iter()
+            .map(|r| r["op"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// The executor's response to a request that ran.
+fn ok_answer(request: &Value) -> Value {
+    json!({
+        "ok": true,
+        "error": null,
+        "detail": null,
+        "op": request["op"],
+        "target": request["target"],
+        "plan_id": request["plan_id"],
+    })
+}
+
+/// A test SSH server whose target has password login enabled and no other finding, and a
+/// gateway with these groups that has it in scope as `web-1`.
+fn fix_gateway(operators: &str, approvers: &str, password: &str) -> (Gateway, Arc<SshServer>) {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value(password),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let scope = server.target("web-1", &server.host_key);
+    let gw = Gateway::start_with(operators, approvers, Some(&scope), Some(&key));
+    (gw, Arc::new(server))
+}
+
+const PLAN: &str = r#"{"op":"fix_plan","target":"web-1","check":"ssh-password-login"}"#;
+
+/// Sends `fix_plan` for password login on `web-1`, asserts a plan and returns its id.
+fn plan_id(client: &mut Client) -> String {
+    let response = client.send(PLAN);
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["plan"];
+    assert_eq!(plan["check"], "ssh-password-login");
+    assert_eq!(plan["step"], "ssh_disable_password_login");
+    assert_eq!(plan["params"], json!([]));
+    assert_eq!(plan["guard_delay"], 30);
+    assert_eq!(plan["reachability_affecting"], true);
+    assert_eq!(
+        plan["health"],
+        json!([{ "health": "ssh_reconnect", "argument": null }])
+    );
+    assert!(plan["expires"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(response["lines"][0]["check"], "ssh-password-login");
+    assert_eq!(response["lines"][0]["state"], "finding");
+    plan["plan_id"].as_str().unwrap().to_string()
+}
+
+fn approve(id: &str) -> String {
+    json!({ "op": "fix_approve", "plan_id": id }).to_string()
+}
+
+fn reverse(id: &str) -> String {
+    json!({ "op": "fix_reverse", "plan_id": id }).to_string()
+}
+
+/// Each record line as kind, action and state, from line `from` on.
+fn shape(gw: &Gateway, from: usize) -> Vec<(String, String, Value)> {
+    gw.records()[from..]
+        .iter()
+        .map(|l| {
+            let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            (text(&l["kind"]), text(&l["action"]), l["state"].clone())
+        })
+        .collect()
+}
+
+fn line(kind: &str, action: &str, state: Option<&str>) -> (String, String, Value) {
+    (kind.into(), action.into(), json!(state))
+}
+
+#[test]
+fn non_approver_approves() {
+    let (gw, _server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    refused(&client.send(&approve(&id)), "not_allowed");
+    refused(&client.send(&reverse(&id)), "not_allowed");
+    refused(&client.send(r#"{"op":"retest"}"#), "not_available");
+    assert!(executor.requests().is_empty());
+    let lines = gw.records();
+    assert_eq!(lines.len(), 4);
+    let actions: Vec<&Value> = lines.iter().map(|l| &l["action"]).collect();
+    assert_eq!(
+        actions,
+        ["fix_plan", "fix_approve", "fix_reverse", "retest"]
+    );
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["corr"], id.as_str());
+    assert_eq!(lines[0]["outputs"]["plan"]["plan_id"], id.as_str());
+    for line in &lines {
+        assert_eq!(line["inputs"]["caller"]["role"], "operator");
+    }
+    for line in &lines[1..] {
+        assert_eq!(line["kind"], "refusal");
+    }
+}
+
+#[test]
+fn second_plan_for_a_busy_target() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let mut client = gw.connect();
+    plan_id(&mut client);
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect ssh_password_login"]
+    );
+    refused(&client.send(PLAN), "target_busy");
+    assert_eq!(server.commands().len(), 2, "the second plan ran a command");
+    let lines = gw.records();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["kind"], "refusal");
+    assert_eq!(lines[1]["target"], "web-1");
+    assert_eq!(lines[1]["outputs"]["reason"], "target_busy");
+}
+
+#[test]
+fn record_write_fails_before_apply() {
+    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    fs::remove_dir_all(&gw.record).unwrap();
+    fs::write(&gw.record, b"not a folder").unwrap();
+    let response = client.send(&approve(&id));
+    assert_eq!(response["ok"], false, "{response}");
+    assert_eq!(response["error"], "record_failed", "{response}");
+    assert!(executor.requests().is_empty());
+}
+
+#[test]
+fn failed_health_check_reverses() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let changed = Arc::clone(&server);
+    // The apply changes the helper checksum that the target answers, so `ssh_reconnect` fails.
+    let answer: Answer = Box::new(move |request| {
+        if request["op"] == "apply" {
+            changed.set_reply("inspect helper_checksum", Reply::checksum(&"0".repeat(64)));
+        }
+        ok_answer(request)
+    });
+    let executor = FakeExecutor::start(&gw, answer);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let response = client.send(&approve(&id));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["state"], "reversed", "{response}");
+    assert_eq!(response["plan_id"], id.as_str());
+    assert_eq!(response["health"][0]["health"], "ssh_reconnect");
+    assert_eq!(response["health"][0]["reason"], "helper_checksum_mismatch");
+    assert_eq!(executor.ops(), ["apply", "reverse"]);
+    let apply = &executor.requests()[0];
+    assert_eq!(apply["guard_delay"], 30);
+    assert_eq!(apply["step"], "ssh_disable_password_login");
+    assert_eq!(apply["target"], "web-1");
+    assert_eq!(apply["plan_id"], id.as_str());
+    assert_eq!(
+        shape(&gw, 1),
+        [
+            line("approval", "fix_approve", None),
+            line("intent", "apply", None),
+            line("outcome", "apply", Some("failed")),
+            line("intent", "reverse", None),
+            line("outcome", "reverse", Some("reversed")),
+        ]
+    );
+    for line in &gw.records() {
+        assert_eq!(line["corr"], id.as_str(), "{line}");
+        assert_eq!(line["target"], "web-1");
+    }
+    assert_eq!(
+        evidence::verify_chain(&gw.record).unwrap(),
+        response["fingerprint"]
+    );
+}
+
+#[test]
+fn health_checks_pass_then_the_fix_reverses() {
+    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let response = client.send(&approve(&id));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["state"], "applied", "{response}");
+    assert_eq!(response["health"][0]["passed"], true);
+    assert_eq!(executor.ops(), ["apply", "confirm"]);
+    assert_eq!(executor.requests()[0]["guard_delay"], 30);
+    refused(&client.send(&approve(&id)), "plan_not_pending");
+
+    let response = client.send(&reverse(&id));
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["state"], "reversed", "{response}");
+    assert!(response.get("health").is_none());
+    assert_eq!(executor.ops(), ["apply", "confirm", "reverse"]);
+    refused(&client.send(&reverse(&id)), "plan_not_applied");
+    assert_eq!(
+        shape(&gw, 1),
+        [
+            line("approval", "fix_approve", None),
+            line("intent", "apply", None),
+            line("outcome", "apply", Some("applied")),
+            line("refusal", "fix_approve", None),
+            line("intent", "reverse", None),
+            line("outcome", "reverse", Some("reversed")),
+            line("refusal", "fix_reverse", None),
+        ]
+    );
+    // The target is free again.
+    plan_id(&mut client);
+}
+
+#[test]
+fn a_plan_expires() {
+    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    fs::write(gw.dir.path("config.toml"), config(30, 1)).unwrap();
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    thread::sleep(Duration::from_secs(2));
+    refused(&client.send(&approve(&id)), "plan_expired");
+    assert!(executor.requests().is_empty());
+    plan_id(&mut client);
+}
+
+#[test]
+fn fix_plan_without_a_finding() {
+    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "disabled");
+    let mut client = gw.connect();
+    for _ in 0..2 {
+        let response = client.send(PLAN);
+        assert_eq!(response["ok"], false, "{response}");
+        assert_eq!(response["error"], "not_a_finding", "{response}");
+        assert_eq!(response["lines"][0]["state"], "clean");
+    }
+    let lines = gw.records();
+    assert_eq!(lines.len(), 2);
+    for line in &lines {
+        assert_eq!(line["kind"], "check");
+        assert_eq!(line["action"], "fix_plan");
+        assert_eq!(line["corr"], Value::Null);
+        assert!(line["outputs"].get("plan").is_none());
+    }
+}
+
+#[test]
+fn fix_plan_refusals() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let mut client = gw.connect();
+    let cases = [
+        (
+            r#"{"op":"fix_plan","target":"web-2","check":"ssh-password-login"}"#,
+            "not_in_scope",
+        ),
+        (
+            r#"{"op":"fix_plan","target":"web-1","check":"no-such-check"}"#,
+            "unknown_check",
+        ),
+        (
+            r#"{"op":"fix_plan","target":"web-1","check":"package-below-fixed","argument":"libde265-0"}"#,
+            "not_reversible",
+        ),
+        (
+            r#"{"op":"fix_plan","target":"web-1","check":"default-account-unlocked","argument":"root"}"#,
+            "argument_not_in_file",
+        ),
+        (r#"{"op":"fix_approve","plan_id":"p0"}"#, "unknown_plan"),
+        (r#"{"op":"fix_reverse","plan_id":"p0"}"#, "unknown_plan"),
+    ];
+    for (request, reason) in cases {
+        refused(&client.send(request), reason);
+    }
+    fs::write(gw.dir.path("config.toml"), config(29, 60)).unwrap();
+    refused(&client.send(PLAN), "config_invalid");
+    let lines = gw.records();
+    assert_eq!(lines[4]["corr"], "p0");
+    assert!(lines[6]["outputs"]["detail"].is_string());
+    assert_eq!(server.connections(), 0);
 }

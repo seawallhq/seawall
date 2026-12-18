@@ -70,7 +70,7 @@ pub fn random_key() -> PrivateKey {
 #[derive(Clone)]
 pub struct TestHandler {
     read_key: PublicKey,
-    replies: Replies,
+    replies: Arc<Mutex<Replies>>,
     commands: Arc<Mutex<Vec<String>>>,
 }
 
@@ -106,12 +106,14 @@ impl server::Handler for TestHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         let command = String::from_utf8_lossy(data).into_owned();
-        let reply = self
-            .replies
-            .by_command
-            .get(&command)
-            .unwrap_or(&self.replies.default)
-            .clone();
+        let reply = {
+            let replies = self.replies.lock().unwrap();
+            replies
+                .by_command
+                .get(&command)
+                .unwrap_or(&replies.default)
+                .clone()
+        };
         self.commands.lock().unwrap().push(command);
         session.channel_success(channel)?;
         if !reply.stdout.is_empty() {
@@ -128,12 +130,14 @@ impl server::Handler for TestHandler {
 }
 
 /// A test SSH server on `127.0.0.1` in a thread of the test, with its own `tokio` runtime and a
-/// random Ed25519 host key. It counts connections and keeps the commands it ran.
+/// random Ed25519 host key. It counts connections and keeps the commands it ran. Its replies
+/// sit behind a shared lock, so a test can change one while the server runs.
 pub struct SshServer {
     pub port: u16,
     pub host_key: PublicKey,
     connections: Arc<AtomicUsize>,
     commands: Arc<Mutex<Vec<String>>>,
+    replies: Arc<Mutex<Replies>>,
 }
 
 impl SshServer {
@@ -160,9 +164,10 @@ impl SshServer {
         });
         let connections = Arc::new(AtomicUsize::new(0));
         let commands = Arc::new(Mutex::new(Vec::new()));
+        let replies = Arc::new(Mutex::new(replies));
         let handler = TestHandler {
             read_key: read_key.public_key().clone(),
-            replies,
+            replies: Arc::clone(&replies),
             commands: Arc::clone(&commands),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -197,7 +202,17 @@ impl SshServer {
             host_key,
             connections,
             commands,
+            replies,
         }
+    }
+
+    /// Sets the reply to `command` for every later run of it.
+    pub fn set_reply(&self, command: &str, reply: Reply) {
+        self.replies
+            .lock()
+            .unwrap()
+            .by_command
+            .insert(command.to_string(), reply);
     }
 
     pub fn connections(&self) -> usize {

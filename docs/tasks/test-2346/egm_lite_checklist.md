@@ -47,7 +47,7 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
 
 ## Change targets
 
-- [ ] crates/gateway/src/fix_flow.rs (create): the configuration file, the plan table with reservation, expiry and busy targets, the plan id, the executor client, the state mapping and the run of `fix_approve` and `fix_reverse`, as above, with a module comment that names the design sections. Unit tests:
+- [x] crates/gateway/src/fix_flow.rs (create): the configuration file, the plan table with reservation, expiry and busy targets, the plan id, the executor client, the state mapping and the run of `fix_approve` and `fix_reverse`, as above, with a module comment that names the design sections. Unit tests:
     *   The configuration: the packaged [packaging/config.toml](../../../packaging/config.toml) parses. A missing key, an unknown key and a guard delay of 29 and 3601 are invalid.
     *   The plan table: a second plan of a busy target is refused. An expired plan frees its target and gives `plan_expired`. A plan that ended `unknown` keeps its target busy, and one that ended `applied`, `reversed` or `failed` frees it. Two `fix_approve` of one plan: the second gets `plan_not_pending`. A refusal after the move checks (`scope_file_invalid` and the others) leaves the plan pending. Two `fix_reverse` of one applied plan: the second gets `plan_not_applied`, and while the first runs, `fix_plan` of the target gets `target_busy`.
     *   The plan id has the helper's form.
@@ -58,9 +58,9 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
     *   An apply that is not `ok`: one `outcome` line, action `apply`, no health check, no `confirm` and no `reverse`.
     *   A failed reverse: after a failed health check, a reverse that the executor answers with `mode_failed` ends the plan `reverse_failed`, keeps the target busy (`fix_plan` gets `target_busy`), and a later `fix_reverse` sends `reverse` again and can end `reversed`.
     *   The state mapping of each executor reason above.
-- [ ] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): `mod fix_flow;`, the two arguments, `decide` with the fix operations and their `malformed_request` checks, the verdicts and their calls, the plan table in `Gateway`, `corr` in `write`. The `#[allow(dead_code)]` on `mod health;` and its comment go. The module comment names the five built operations. The unit tests `refusal_reasons_come_in_order` and `arguments_parse` cover the new fields and arguments.
-- [ ] [crates/gateway/tests/support/ssh_server.rs](../../../crates/gateway/tests/support/ssh_server.rs) (modify): the replies behind a shared lock, with `SshServer::set_reply(command, reply)`, so that a test can change the `helper_checksum` reply after the apply and make `ssh_reconnect` fail. Existing behavior stays.
-- [ ] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): `spawn` passes `--config` and `--executor-socket` in the temporary folder. A fake executor: a `UnixListener` in the temporary folder on a thread that keeps every request line and answers each with a reply that the test sets. Cases against the test SSH server with a password-login finding:
+- [x] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): `mod fix_flow;`, the two arguments, `decide` with the fix operations and their `malformed_request` checks, the verdicts and their calls, the plan table in `Gateway`, `corr` in `write`. The `#[allow(dead_code)]` on `mod health;` and its comment go. The module comment names the five built operations. The unit tests `refusal_reasons_come_in_order` and `arguments_parse` cover the new fields and arguments.
+- [x] [crates/gateway/tests/support/ssh_server.rs](../../../crates/gateway/tests/support/ssh_server.rs) (modify): the replies behind a shared lock, with `SshServer::set_reply(command, reply)`, so that a test can change the `helper_checksum` reply after the apply and make `ssh_reconnect` fail. Existing behavior stays.
+- [x] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): `spawn` passes `--config` and `--executor-socket` in the temporary folder. A fake executor: a `UnixListener` in the temporary folder on a thread that keeps every request line and answers each with a reply that the test sets. Cases against the test SSH server with a password-login finding:
     *   Non-approver approves: an operator's `fix_plan` succeeds, and the operator's `fix_approve` and `fix_reverse` of that plan are `not_allowed`. The executor got nothing.
     *   Second plan for a busy target: a second `fix_plan` of the same target is `target_busy` and runs no SSH command.
     *   Record write fails before apply: after `fix_plan`, the record folder is removed, and `fix_approve` is `record_failed`. The executor got nothing. This fails the `approval` write. The `fix_flow.rs` unit test above covers a failed `intent` write.
@@ -69,14 +69,14 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
     *   A plan expires: with `plan_expiry_seconds = 1`, `fix_approve` after 2 seconds is `plan_expired`, and a new `fix_plan` of the target succeeds.
     *   No finding: a `fix_plan` on a clean target is `not_a_finding`, and the target is not busy after it.
     *   `approver_status_is_not_available` and the other tests that send a fix operation change to the new answers.
-- [ ] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify, rule 18): the two arguments in "Run", `src/fix_flow.rs` in "Files", the health line without "No caller uses them yet", the test line with the fix cases.
-- [ ] [docs/agents.md](../../agents.md) (modify, rule 18): the intro names M2-C. "What an agent can do": an agent never approves a plan and never reverses a fix, with the built operations named, and `fix_plan` among the operations an agent can run. The operations table marks `fix_plan`, `fix_approve` and `fix_reverse` built. New sections "The fix_plan operation", "The fix_approve operation" and "The fix_reverse operation" with requests, responses, refusal reasons and record lines. "The command line" keeps saying that `seawall fix` commands are not built.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Processes on the tool's machine": the gateway's two new arguments and a bullet each for `fix_plan`, `fix_approve` and `fix_reverse` (requests, refusals, order of the lines, state mapping). "Closed lists": the "from an allowed address" sentence of the Health types bullet as in "Decisions". "Check files": the `management-port-public.toml` row of the class table without "`tcp_connect` from an allowed address". "Record": the actions `apply` and `reverse` of the fix lines and `corr` the plan id. "5.": the `fix_flow.rs` bullet and the M2 cases of `gateway_tests.rs` built here. "8.": `config.toml` is read by the gateway for the guard delay and the plan expiry.
-- [ ] [docs/install.md](../../install.md) (modify, rule 18): the `config.toml` sentences "No program reads it in M0. The guard delay and the plan expiry serve the fixes of milestone M2" say that the gateway reads the guard delay and the plan expiry at each `fix_plan`. The executor-unit lines stay ("Pre-review exclusions").
-- [ ] [scripts/tests/test_packaging.sh](../../../scripts/tests/test_packaging.sh) (modify): the comment on line 3 says that the gateway reads `packaging/config.toml` for the guard delay and the plan expiry, and that the test keeps the values from drifting.
-- [ ] [packaging/config.toml](../../../packaging/config.toml) (modify): the comment says that the gateway reads the guard delay and the plan expiry at each `fix_plan`. The values do not change.
-- [ ] Section "Writing audit" of this checklist (fill during exec): `crates/gateway/README.md`, `docs/agents.md` and `docs/install.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill. `docs/designs/seawall.md` is outside the audit (rule 18).
-- [ ] Run `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify, rule 18): the two arguments in "Run", `src/fix_flow.rs` in "Files", the health line without "No caller uses them yet", the test line with the fix cases.
+- [x] [docs/agents.md](../../agents.md) (modify, rule 18): the intro names M2-C. "What an agent can do": an agent never approves a plan and never reverses a fix, with the built operations named, and `fix_plan` among the operations an agent can run. The operations table marks `fix_plan`, `fix_approve` and `fix_reverse` built. New sections "The fix_plan operation", "The fix_approve operation" and "The fix_reverse operation" with requests, responses, refusal reasons and record lines. "The command line" keeps saying that `seawall fix` commands are not built.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Processes on the tool's machine": the gateway's two new arguments and a bullet each for `fix_plan`, `fix_approve` and `fix_reverse` (requests, refusals, order of the lines, state mapping). "Closed lists": the "from an allowed address" sentence of the Health types bullet as in "Decisions". "Check files": the `management-port-public.toml` row of the class table without "`tcp_connect` from an allowed address". "Record": the actions `apply` and `reverse` of the fix lines and `corr` the plan id. "5.": the `fix_flow.rs` bullet and the M2 cases of `gateway_tests.rs` built here. "8.": `config.toml` is read by the gateway for the guard delay and the plan expiry.
+- [x] [docs/install.md](../../install.md) (modify, rule 18): the `config.toml` sentences "No program reads it in M0. The guard delay and the plan expiry serve the fixes of milestone M2" say that the gateway reads the guard delay and the plan expiry at each `fix_plan`. The executor-unit lines stay ("Pre-review exclusions").
+- [x] [scripts/tests/test_packaging.sh](../../../scripts/tests/test_packaging.sh) (modify): the comment on line 3 says that the gateway reads `packaging/config.toml` for the guard delay and the plan expiry, and that the test keeps the values from drifting.
+- [x] [packaging/config.toml](../../../packaging/config.toml) (modify): the comment says that the gateway reads the guard delay and the plan expiry at each `fix_plan`. The values do not change.
+- [x] Section "Writing audit" of this checklist (fill during exec): `crates/gateway/README.md`, `docs/agents.md` and `docs/install.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill. `docs/designs/seawall.md` is outside the audit (rule 18).
+- [x] Run `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -93,13 +93,28 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
 *   No install of the executor unit: `docs/install.md` ("Never install or enable `packaging/seawall-executord.service` before M2 ships the fix flow") and the design's sentence in "8." ("The unit is not installed before the fix flow of M2 calls the executor") stay. With no `seawall fix` command, no person runs the fix flow yet. The task that ships the M2 fix commands changes both and the install steps.
 *   No new external dependency. `tokio`, `serde`, `serde_json`, `toml`, `nix` and `checks` are already in [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml). The plan id reads `/dev/urandom` with `std::fs`.
 
+## Writing audit
+
+*   `crates/gateway/README.md`
+    *   better-writing: two sentences over the concept limit of 22 words (the fix operations in the intro, the fix cases of the test line). Each was split into shorter sentences.
+    *   no-ai-slop (detect, then edit): no finding.
+    *   humanizer: no finding.
+*   `docs/agents.md`
+    *   better-writing: the intro sentence, the `target_busy` row of `fix_plan`, steps 5 and 6 of `fix_approve` and the run of `fix_reverse` were over 22 words. Each was split. "has no longer" became "no longer has" in two `not_in_scope` rows. "could not" became "cannot" (banned modal) in the `plan_id_failed` row.
+    *   no-ai-slop (detect, then edit): no finding.
+    *   humanizer: no finding.
+*   `docs/install.md`
+    *   better-writing: no finding.
+    *   no-ai-slop (detect, then edit): no finding.
+    *   humanizer: no finding.
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review Round 2 (LGTM, 4 P2 and 1 P3 fixed in this checklist, 1 P3 in followups.md).
+*   Step done: exec of this checklist (build): fix_flow.rs, main.rs, the tests and the documents, with the writing audit.
 *   Head: this commit (`git log -1` on task/test-2346).
-*   Next step: exec of this checklist.
+*   Next step: diff review round 1.
 *   Files to read: docs/tasks/test-2346/egm_lite_checklist.md, docs/tasks/test-2346/followups.md.
 
 ---
