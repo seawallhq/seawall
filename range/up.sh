@@ -4,7 +4,10 @@
 # range/machines.toml lists the images and the machines.
 #
 # Each machine is one qemu-kvm process of this user, with user-mode networking and one
-# forward from 127.0.0.1:<ssh_port> to the machine's port 22. It needs no root.
+# forward from 127.0.0.1:<ssh_port> to the machine's port 22. A machine with the key address
+# (127.0.0.<n>, n from 2 to 254) also gets the forwards <address>:<ssh_port> to its port 22 and
+# <address>:8080 to its port 8080, so that the health check tcp_connect of range/test-m2.sh has
+# a port 8080 to reach. It needs no root.
 #
 # Variables:
 #   SEAWALL_RANGE_DIR       where the images and the run's files go. Required: from the
@@ -96,6 +99,12 @@ conf=$(awk '
   { print "line " NR " is not a table header or a key = value line: " $0 > "/dev/stderr"; exit 1 }
 ' "$machines_file") || die "$machines_file is not in the flat format that up.sh reads"
 
+# get_optional <table> <key>: the value, or nothing when the key is missing.
+get_optional() {
+  printf '%s\n' "$conf" | awk -v t="$1" -v k="$2" '
+    $1 == t && $2 == k { sub(/^[^ ]+ [^ ]+ /, ""); print; exit }'
+}
+
 # get <table> <key>: the value, or exit 1 with the missing key.
 get() {
   v=$(printf '%s\n' "$conf" | awk -v t="$1" -v k="$2" '
@@ -121,6 +130,7 @@ machines=$(printf '%s\n' "$conf" | awk '$1 ~ /^machine\./ && $2 == "name" { prin
 names=""
 ports=""
 images=""
+addresses=""
 for m in $machines; do
   name=$(get "$m" name)
   check "$name" '[a-z][a-z0-9-]{0,30}' "the name of $m"
@@ -132,6 +142,12 @@ for m in $machines; do
   check "$(get "$m" planted)" 'true|false' "planted of $name"
   image=$(get "$m" image)
   check "$image" '[a-z0-9-]+' "image of $name"
+  address=$(get_optional "$m" address)
+  if [ -n "$address" ]; then
+    check "$address" '127\.0\.0\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])' "address of $name"
+    case " $addresses " in *" $address "*) die "$machines_file: address $address appears twice" ;; esac
+    addresses="$addresses $address"
+  fi
   names="$names $name"
   ports="$ports $port"
   case " $images " in *" $image "*) ;; *) images="$images $image" ;; esac
@@ -159,6 +175,19 @@ for port in $ports; do
   if [ -n "$(ss -Hltn "sport = :$port")" ]; then
     die "port $port is in use on this host"
   fi
+done
+# The forwards on a machine's address: a listener on that address or on a wildcard address
+# holds the port.
+for m in $machines; do
+  address=$(get_optional "$m" address)
+  [ -n "$address" ] || continue
+  for port in "$(get "$m" ssh_port)" 8080; do
+    if ss -Hltn "sport = :$port" | awk -v a="$address" -v p="$port" '
+      $4 == a ":" p || $4 == "0.0.0.0:" p || $4 == "*:" p || $4 == "[::]:" p { found = 1 }
+      END { exit !found }'; then
+      die "port $port of $address is in use on this host"
+    fi
+  done
 done
 
 # image_file <image>: the local copy, named after the image and its checksum, so that a new
@@ -233,6 +262,11 @@ for m in $machines; do
   name=$(get "$m" name)
   port=$(get "$m" ssh_port)
   image=$(get "$m" image)
+  forwards="hostfwd=tcp:127.0.0.1:$port-:22"
+  address=$(get_optional "$m" address)
+  if [ -n "$address" ]; then
+    forwards="$forwards,hostfwd=tcp:$address:$port-:22,hostfwd=tcp:$address:8080-:8080"
+  fi
 
   ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$run/$name.host_key"
   printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1,2 "$run/$name.host_key.pub")" >>"$run/known_hosts"
@@ -304,7 +338,7 @@ for m in $machines; do
     -drive "if=pflash,format=raw,unit=1,file=$run/$name.vars.fd" \
     -drive "if=virtio,format=qcow2,file=$run/$name.qcow2" \
     -drive "if=virtio,format=raw,file=$run/$name.seed.img" \
-    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$port-:22" \
+    -netdev "user,id=net0,$forwards" \
     -device virtio-net-pci,netdev=net0 \
     </dev/null >"$run/$name.qemu.log" 2>&1 &
   # The launcher (timeout, which runs qemu-kvm) gets a pid file of its own, so that down.sh can

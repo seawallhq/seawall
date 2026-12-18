@@ -3,6 +3,12 @@
 # The format is flat on purpose: one "key = value" per line, under a [table] or [[machine]]
 # header. A value is a quoted string with no quotes or backslashes in it, a whole number,
 # or true or false. up.sh refuses any other line. range/README.md says how to move a pin.
+#
+# A planted machine has an address of its own on the range host's loopback, 127.0.0.<n> with n
+# from 2 to 254. up.sh forwards <address>:<ssh_port> to its port 22 and <address>:8080 to its
+# port 8080, and range/test-m2.sh names the machine by that address in its scope file, so that
+# the health check tcp_connect reaches port 8080. Two machines cannot share an address, because
+# both forward port 8080.
 
 [defaults]
 memory_mib = 1024
@@ -34,6 +40,7 @@ name = "debian-planted"
 image = "debian"
 planted = true
 ssh_port = 2201
+address = "127.0.0.2"
 
 [[machine]]
 name = "debian-clean"
@@ -46,6 +53,7 @@ name = "ubuntu-planted"
 image = "ubuntu"
 planted = true
 ssh_port = 2203
+address = "127.0.0.3"
 
 [[machine]]
 name = "ubuntu-clean"
