@@ -2,7 +2,7 @@
 
 > Seawall is a self-hosted tool that checks Linux servers from the inside for a small set of weaknesses, applies a reversible fix after a person approves it, and writes every action to a record that anyone can verify without the tool.
 
-The links are relative to the repository root. The work is at milestone M0.
+The links are relative to the repository root. M2, the last milestone of the first slice, is complete. The next slice is the check library (docs/designs/check_library.md).
 
 ## Start here
 

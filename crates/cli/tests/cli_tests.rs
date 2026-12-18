@@ -1228,6 +1228,57 @@ fn fix_plan_not_a_finding() {
 }
 
 #[test]
+fn fix_plan_not_reversible() {
+    let detail = "libde265-0 1.0.11-1 is installed, and 1.1.3-0+deb13u1 fixes it on debian 13";
+    let response = json!({
+        "ok": false,
+        "error": "not_reversible",
+        "detail": detail,
+        "lines": [check_entry("web-1", Some("package-below-fixed"), "finding", None)],
+        "fingerprint": FP2,
+    })
+    .to_string();
+    let words = ["fix", "plan", "web-1", "package-below-fixed", "libde265-0"];
+    let (out, request) = ask_gateway(&words, response.clone(), &[]);
+    assert_eq!(
+        request,
+        json!({"op": "fix_plan", "target": "web-1", "check": "package-below-fixed", "argument": "libde265-0"})
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 package-below-fixed finding\nadvice: {detail}\na person must fix this: seawall applies no fix for a human-only check\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(stderr(&out), "seawall: fix plan refused: not_reversible\n");
+
+    let (out, _) = ask_gateway(&words, response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["target"] = json!("web-1");
+    assert_eq!(json_of(&out), expected);
+
+    // A gateway that sends no detail: no advice line.
+    let response = json!({
+        "ok": false,
+        "error": "not_reversible",
+        "lines": [check_entry("web-1", Some("package-below-fixed"), "finding", None)],
+        "fingerprint": FP2,
+    })
+    .to_string();
+    let (out, _) = ask_gateway(&words, response, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 package-below-fixed finding\na person must fix this: seawall applies no fix for a human-only check\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(stderr(&out), "seawall: fix plan refused: not_reversible\n");
+}
+
+#[test]
 fn fix_plan_refusals() {
     for reason in ["stopped", "target_busy"] {
         let response = format!(r#"{{"ok":false,"error":"{reason}","fingerprint":"{FP}"}}"#);

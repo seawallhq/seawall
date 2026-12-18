@@ -90,6 +90,8 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 *   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`.
 *   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs after a failed `up.sh` or after `down.sh`.
 
+`<dir>/run/` holds secrets while the range runs: the private keys `read_key` and `write_key`, the private host key `<name>.host_key` of each machine and the guest password. `down.sh` deletes the folder. Never commit it. The range folder is outside the repository: the `integration` job sets `SEAWALL_RANGE_DIR` to `$RUNNER_TEMP/seawall-range`, and on the range host the folder comes from the environment or `range/local.env`. So `.gitignore` has no entry for it. Keep the range folder outside every clone of this repository.
+
 ## Reach the machines
 
 Each machine listens on the loopback of the range host only, because a planted machine takes password logins. The tunnel below carries the forwards on `127.0.0.1`, which the M1 range test uses. The forwards on the addresses of the planted machines are for the M2 range test, which runs on the range host itself. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:

@@ -2,7 +2,7 @@
 
 This crate is `seawall-executord`, the executor service of Seawall. It holds the write key and runs `seawall-helper apply`, `confirm` and `reverse` over SSH as `seawall-write` on the target that a request names. It implements "Processes on the tool's machine" and "6. `crates/executor/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-Its socket is for the gateway only. The executor admits only the user in `--gateway-user`, and answers any other user with `not_allowed`. An agent never connects to it, as [docs/agents.md](../../docs/agents.md) says. The gateway does not call the executor yet: the fix flow comes in a later M2 task.
+Its socket is for the gateway only. The executor admits only the user in `--gateway-user`, and answers any other user with `not_allowed`. An agent never connects to it, as [docs/agents.md](../../docs/agents.md) says. The gateway calls it from `fix_approve` and `fix_reverse`.
 
 ## Run
 

@@ -6,7 +6,7 @@
 //! `unreachable` or `host_key_mismatch`, the run connects to the target no more: each
 //! remaining read fails with the cut-off reason, so an unreachable target costs one timeout.
 
-use checks::{CheckFailed, CheckFile, Class, Fact, ReadFailed, State};
+use checks::{CheckFailed, CheckFile, Class, Fact, Finding, ReadFailed, State};
 use serde_json::{Value, json};
 
 use gateway::read::ReadError;
@@ -215,6 +215,52 @@ where
             outputs,
         }
     }
+}
+
+/// Whether the argument of a `fix_plan` fits the file: one of `detect.arguments` for a fact
+/// that takes an argument, and none for a fact that takes none. A human-only file has no plan,
+/// so this is the check of its argument that `CheckFile::plan` makes for a reversible file.
+pub fn fits(file: &CheckFile, argument: Option<&str>) -> bool {
+    match argument {
+        None => !file.detect.fact.takes_argument(),
+        Some(a) => {
+            file.detect.fact.takes_argument() && file.detect.arguments.iter().any(|x| x == a)
+        }
+    }
+}
+
+/// The result for the argument in the `outputs` of a check line, when its state is `finding`.
+pub fn finding_result<'a>(outputs: &'a Value, argument: Option<&str>) -> Option<&'a Value> {
+    outputs["results"]
+        .as_array()?
+        .iter()
+        .find(|r| r["argument"] == json!(argument) && r["state"] == "finding")
+}
+
+/// The advice of a human-only finding for the argument, from the check file and the `outputs`
+/// of its check line, or `None` when the result for the argument is not a finding.
+///
+/// *   `package_version`: `<package> <installed version> is installed, and <fixed version> fixes
+///     it on <distribution>`, with the fixed version of `detect.below` for the `os_release` of
+///     the line.
+/// *   Any other fact: `<fact> [<argument>] is <value>`.
+pub fn advice(file: &CheckFile, outputs: &Value, argument: Option<&str>) -> Option<String> {
+    let value = finding_result(outputs, argument)?["value"].as_str()?;
+    let fact = file.detect.fact.as_str();
+    if let (Finding::Below(below), Some(package), Some(distribution)) = (
+        &file.detect.finding,
+        argument,
+        outputs["os_release"].as_str(),
+    ) && let Some(fixed) = below.get(package).and_then(|d| d.get(distribution))
+    {
+        return Some(format!(
+            "{package} {value} is installed, and {fixed} fixes it on {distribution}"
+        ));
+    }
+    Some(match argument {
+        Some(argument) => format!("{fact} {argument} is {value}"),
+        None => format!("{fact} is {value}"),
+    })
 }
 
 #[cfg(test)]
@@ -476,5 +522,69 @@ mod tests {
         for line in &lines {
             assert_eq!(line.state, "check_failed");
         }
+    }
+
+    /// A human-only check file of another fact than `package_version`. None is built in.
+    fn human_only(detect: &str) -> CheckFile {
+        checks::parse(&format!(
+            "id = \"advice-only\"\nclass = \"human-only\"\n\n[detect]\n{detect}\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_argument_of_a_human_only_file() {
+        let package = file("package-below-fixed");
+        assert!(fits(&package, Some("libde265-0")));
+        assert!(!fits(&package, Some("openssl")));
+        assert!(!fits(&package, None));
+        let account =
+            human_only("fact = \"account_state\"\narguments = [\"guest\"]\nfinding = \"unlocked\"");
+        assert!(fits(&account, Some("guest")));
+        assert!(!fits(&account, Some("admin")));
+        assert!(!fits(&account, None));
+        let password = human_only("fact = \"ssh_password_login\"\nfinding = \"enabled\"");
+        assert!(fits(&password, None));
+        assert!(!fits(&password, Some("guest")));
+    }
+
+    #[test]
+    fn the_advice_of_a_package_below_its_fixed_version() {
+        let package = file("package-below-fixed");
+        let outputs = json!({
+            "os_release": "debian 13",
+            "results": [{"argument": "libde265-0", "value": "1.0.11-1", "state": "finding", "reason": null}],
+        });
+        assert_eq!(
+            advice(&package, &outputs, Some("libde265-0")).as_deref(),
+            Some("libde265-0 1.0.11-1 is installed, and 1.1.3-0+deb13u1 fixes it on debian 13")
+        );
+        let clean = json!({
+            "os_release": "debian 13",
+            "results": [{"argument": "libde265-0", "value": "1.1.3-0+deb13u1", "state": "clean", "reason": null}],
+        });
+        assert_eq!(advice(&package, &clean, Some("libde265-0")), None);
+        assert_eq!(advice(&package, &outputs, Some("openssl")), None);
+    }
+
+    #[test]
+    fn the_advice_of_another_fact() {
+        let password = human_only("fact = \"ssh_password_login\"\nfinding = \"enabled\"");
+        let outputs = json!({
+            "results": [{"argument": null, "value": "enabled", "state": "finding", "reason": null}],
+        });
+        assert_eq!(
+            advice(&password, &outputs, None).as_deref(),
+            Some("ssh_password_login is enabled")
+        );
+        let account =
+            human_only("fact = \"account_state\"\narguments = [\"guest\"]\nfinding = \"unlocked\"");
+        let outputs = json!({
+            "results": [{"argument": "guest", "value": "unlocked", "state": "finding", "reason": null}],
+        });
+        assert_eq!(
+            advice(&account, &outputs, Some("guest")).as_deref(),
+            Some("account_state guest is unlocked")
+        );
     }
 }
