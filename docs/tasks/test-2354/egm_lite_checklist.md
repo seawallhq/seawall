@@ -102,7 +102,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Item 1 in the gateway (`advise`, `check_flow::advice`) and the CLI, with tests, items 2 to 15 in the documents, writing audit done.
-*   Head: the commit `docs: writing audit and handoff of the build (TEST-2354)`.
-*   Next step: diff review round 1 on diff-round-1.diff.
-*   Files to read: this checklist (Decisions, Known risks, Writing audit), the diff against the merge base with origin/main.
+*   Step done: triage of diff review round 1, `Final verdict: LGTM`, one P3 in followups.md.
+*   Head: the commit `docs: triage of diff review round 1 (TEST-2354)`; reviewed head 965f314a2705a9426a975e84831bbfd241c20336.
+*   Next step: pull request and code review.
+*   Files to read: diff-review.md, followups.md.
