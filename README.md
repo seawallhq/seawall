@@ -38,7 +38,7 @@ The tool does nothing yet. The work is at milestone M0, Foundations.
 
 Later slices are planned outside this repository.
 
-This file has no install steps. They come with the first milestone that ships something to install.
+[docs/install.md](docs/install.md) installs the command line and the gateway on the tool's machine. [helper/install.md](helper/install.md) installs the helper on each target.
 
 ## Links
 

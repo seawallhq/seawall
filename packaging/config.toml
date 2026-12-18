@@ -1,0 +1,16 @@
+# Seawall configuration. Install as /etc/seawall/config.toml (owner root, mode 0644).
+# No program reads this file in milestone M0. The guard delay and the plan expiry serve
+# the fix flow of M2. The gateway takes its record folder from its --record argument and
+# its record file size from a constant, which these values match.
+
+# Seconds a target waits for the confirm before it reverses a step by itself (30 to 3600).
+guard_delay_seconds = 300
+
+# Seconds before a fix plan expires: 24 hours.
+plan_expiry_seconds = 86400
+
+# The folder of the record.
+record_dir = "/var/lib/seawall/record"
+
+# Bytes after which the gateway starts a new record file: 16 MiB.
+record_file_bytes = 16777216

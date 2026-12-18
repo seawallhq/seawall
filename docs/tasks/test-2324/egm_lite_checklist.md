@@ -19,6 +19,7 @@ Add the systemd units of the gateway and the executor, the `systemd-sysusers` fi
 *   The gateway sets its socket to mode 0666 and decides the role from the caller's user and groups. The evidence writer creates folders with `fs::create_dir` and files with `OpenOptions` and no explicit mode, so the umask of the service sets their modes ([crates/evidence/src/writer.rs](../../../crates/evidence/src/writer.rs)).
 *   No executor crate exists. `seawall-executord` and its arguments come with M2 ("6. `crates/executor/` (M2)").
 *   Docker 29.10.2 runs on this machine, for the Linux check below.
+*   Linux check on 2026-12-18, in `debian:13` (systemd 257, 257.13-1~deb13u1) and `ubuntu:24.04` (systemd 255, 255.4-1ubuntu8.19) containers with the package `systemd` and stub programs: `systemd-sysusers --root=<tmp>` created `seawall-gw` and `seawall-exec` with their own primary groups, home `/var/lib/seawall` and `/usr/sbin/nologin`, and the groups `seawall-operators` and `seawall-approvers`. `systemd-analyze verify` of both units in `/etc/systemd/system/` printed nothing and exited 0 on both. `/etc/sysusers.d/` does not exist on either image, so `docs/install.md` installs the file with `install -D`.
 
 ## Decisions the design leaves open
 
@@ -36,18 +37,18 @@ Add the systemd units of the gateway and the executor, the `systemd-sysusers` fi
 
 ## Targets
 
-- [ ] `packaging/seawall-gatewayd.service` (create): the gateway unit of the decisions.
-- [ ] `packaging/seawall-executord.service` (create): the executor unit of the decisions.
-- [ ] `packaging/sysusers.conf` (create): the two users and two groups of the decisions, with a comment line that names the install path.
-- [ ] `packaging/config.toml` (create): the four keys and defaults of the decisions.
-- [ ] `scripts/tests/test_packaging.sh` (create): reads only the repository files, in a temporary folder of its own for any output. It parses `packaging/config.toml` with `python3` and `tomllib` and checks that it has exactly the four keys, `guard_delay_seconds` 300 and within 30 to 3600, `plan_expiry_seconds` 86400, `record_dir` `/var/lib/seawall/record`, and `record_file_bytes` 16777216 and equal to the gateway's `RECORD_FILE_BYTES = 16 * 1024 * 1024` line. It checks that the `ExecStart=` of the gateway unit passes `--record` with the value of `record_dir`, `--socket /run/seawall/gateway.sock` (the CLI's `DEFAULT_SOCKET`), `--read-key /var/lib/seawall/keys/gw/read` and reads `/etc/seawall/installation`, that `/var/lib/` plus the gateway unit's `StateDirectory=` value equals `record_dir`, that `/run/` plus each unit's `RuntimeDirectory=` value is the folder of its `--socket` path (`seawall` for the gateway, `seawall-executor` for the executor), that the units' `User=` are `seawall-gw` and `seawall-exec` (the CLI's `init` defaults), and that `sysusers.conf` has `u` lines for both users and `g` lines for `seawall-operators` and `seawall-approvers` (the gateway's defaults). It prints `test_packaging: PASS` or the failed check and exits 1. It is shellcheck clean.
-- [ ] `docs/install.md` (create): what you need (a Debian 13 or Ubuntu 24.04 machine with systemd, the Rust toolchain of `rust-toolchain.toml` to build), the steps in order (build and install the programs, install `sysusers.conf` and run `systemd-sysusers`, install `config.toml`, run `sudo seawall init`, write the scope file, install and start the gateway unit, add users to the role groups and log in again, prepare each target with [helper/install.md](../../../helper/install.md), run `seawall scope check`), the layout of the design as a table (path, owner and mode, what it holds), that no program reads `config.toml` in M0, and that the executor unit waits for M2. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib`, and `seawall init`, which sets owners, run with `sudo`. User-facing: it gets the writing audit of the test plan.
-- [ ] [README.md](../../../README.md) "State of the project" (modify, rule 18): the line "This file has no install steps..." points to `docs/install.md` instead. User-facing: it gets the writing audit of the test plan.
-- [ ] [seawall.md](../../designs/seawall.md) "Processes on the tool's machine" (modify, rule 18): the diagram shows `/run/seawall-executor/executor.sock`.
-- [ ] [seawall.md](../../designs/seawall.md) "8. `packaging/` (M0)" (modify, rule 18): the programs and installed paths, the users and groups, the record folder's owner, group and mode, the two runtime folders, how the unit passes the installation identifier, the four keys of `config.toml` with the record file size default of 16 MiB and that no program reads it in M0, and a line for `scripts/tests/test_packaging.sh`.
-- [ ] [seawall.md](../../designs/seawall.md) CUJ 1 "Install and first check" (modify, rule 18): it names `docs/install.md` for the tool's machine, next to `helper/install.md`.
-- [ ] Linux check before the diff review: in `debian:13` and `ubuntu:24.04` containers (Docker) with the package `systemd` installed, and stub executables at `/usr/local/bin/seawall-gatewayd` and `/usr/local/bin/seawall-executord`, run `systemd-sysusers --root=<tmp> packaging/sysusers.conf` and check `<tmp>/etc/passwd` and `<tmp>/etc/group` for both users with their own primary groups, `nologin` and the two role groups. Copy the units to `/etc/systemd/system/`, run `systemd-sysusers` on the file, and run `systemd-analyze verify` on both units: no error or warning about an unknown directive or a bad value. Record the result, the systemd versions and the date under "Checked on", and replace the `[⚠️ UNVERIFIED]` tag below with the checked fact when both pass.
-- [ ] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] `packaging/seawall-gatewayd.service` (create): the gateway unit of the decisions.
+- [x] `packaging/seawall-executord.service` (create): the executor unit of the decisions.
+- [x] `packaging/sysusers.conf` (create): the two users and two groups of the decisions, with a comment line that names the install path.
+- [x] `packaging/config.toml` (create): the four keys and defaults of the decisions.
+- [x] `scripts/tests/test_packaging.sh` (create): reads only the repository files, in a temporary folder of its own for any output. It parses `packaging/config.toml` with `python3` and `tomllib` and checks that it has exactly the four keys, `guard_delay_seconds` 300 and within 30 to 3600, `plan_expiry_seconds` 86400, `record_dir` `/var/lib/seawall/record`, and `record_file_bytes` 16777216 and equal to the gateway's `RECORD_FILE_BYTES = 16 * 1024 * 1024` line. It checks that the `ExecStart=` of the gateway unit passes `--record` with the value of `record_dir`, `--socket /run/seawall/gateway.sock` (the CLI's `DEFAULT_SOCKET`), `--read-key /var/lib/seawall/keys/gw/read` and reads `/etc/seawall/installation`, that `/var/lib/` plus the gateway unit's `StateDirectory=` value equals `record_dir`, that `/run/` plus each unit's `RuntimeDirectory=` value is the folder of its `--socket` path (`seawall` for the gateway, `seawall-executor` for the executor), that the units' `User=` are `seawall-gw` and `seawall-exec` (the CLI's `init` defaults), and that `sysusers.conf` has `u` lines for both users and `g` lines for `seawall-operators` and `seawall-approvers` (the gateway's defaults). It prints `test_packaging: PASS` or the failed check and exits 1. It is shellcheck clean.
+- [x] `docs/install.md` (create): what you need (a Debian 13 or Ubuntu 24.04 machine with systemd, the Rust toolchain of `rust-toolchain.toml` to build), the steps in order (build and install the programs, install `sysusers.conf` and run `systemd-sysusers`, install `config.toml`, run `sudo seawall init`, write the scope file, install and start the gateway unit, add users to the role groups and log in again, prepare each target with [helper/install.md](../../../helper/install.md), run `seawall scope check`), the layout of the design as a table (path, owner and mode, what it holds), that no program reads `config.toml` in M0, and that the executor unit waits for M2. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib`, and `seawall init`, which sets owners, run with `sudo`. User-facing: it gets the writing audit of the test plan.
+- [x] [README.md](../../../README.md) "State of the project" (modify, rule 18): the line "This file has no install steps..." points to `docs/install.md` instead. User-facing: it gets the writing audit of the test plan.
+- [x] [seawall.md](../../designs/seawall.md) "Processes on the tool's machine" (modify, rule 18): the diagram shows `/run/seawall-executor/executor.sock`.
+- [x] [seawall.md](../../designs/seawall.md) "8. `packaging/` (M0)" (modify, rule 18): the programs and installed paths, the users and groups, the record folder's owner, group and mode, the two runtime folders, how the unit passes the installation identifier, the four keys of `config.toml` with the record file size default of 16 MiB and that no program reads it in M0, and a line for `scripts/tests/test_packaging.sh`.
+- [x] [seawall.md](../../designs/seawall.md) CUJ 1 "Install and first check" (modify, rule 18): it names `docs/install.md` for the tool's machine, next to `helper/install.md`.
+- [x] Linux check before the diff review: in `debian:13` and `ubuntu:24.04` containers (Docker) with the package `systemd` installed, and stub executables at `/usr/local/bin/seawall-gatewayd` and `/usr/local/bin/seawall-executord`, run `systemd-sysusers --root=<tmp> packaging/sysusers.conf` and check `<tmp>/etc/passwd` and `<tmp>/etc/group` for both users with their own primary groups, `nologin` and the two role groups. Copy the units to `/etc/systemd/system/`, run `systemd-sysusers` on the file, and run `systemd-analyze verify` on both units: no error or warning about an unknown directive or a bad value. Record the result, the systemd versions and the date under "Checked on", and replace the unverified tag below with the checked fact when both pass.
+- [x] Run `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -59,7 +60,7 @@ Add the systemd units of the gateway and the executor, the `systemd-sysusers` fi
 
 ## Unverified blind-spot risks
 
-*   [⚠️ UNVERIFIED] The directives of both units (`StateDirectory=seawall/record` with `Group=`, `RuntimeDirectory=`, the hardening list, `AssertPathExists=`) and the `u` and `g` lines are accepted by systemd 257 (Debian 13) and 255 (Ubuntu 24.04). The Linux check settles it.
+*   Checked on 2026-12-18: systemd 257 (Debian 13) and 255 (Ubuntu 24.04) accept the directives of both units and the `u` and `g` lines with no warning (see "Checked on").
 *   [⏳ ACK] The executor's arguments, `--socket` and `--write-key`, are not designed yet. The M2 executor task takes them or changes the unit and `docs/install.md` in its own change. Until then the unit is not enabled.
 
 ## Pre-review exclusions
@@ -72,12 +73,21 @@ Add the systemd units of the gateway and the executor, the `systemd-sysusers` fi
 
 Spec review: required
 
+## Writing audit
+
+*   `docs/install.md`, better-writing (task class, 20 words): six sentences over 20 words were split, and the four settings of `config.toml` became a list. "Do not install" became "Never install", the prohibition form.
+*   `docs/install.md`, no-ai-slop (detect, then edit): no binary contrast, staged opener, kicker, puffery or filler word found. No change.
+*   `docs/install.md`, humanizer: plain reference prose with no listed pattern. No change.
+*   `README.md`, better-writing: the new line of 21 words was split into two sentences.
+*   `README.md`, no-ai-slop: no pattern in the changed line. No change.
+*   `README.md`, humanizer: no pattern in the changed line. No change.
+
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM). The two P2 and two P3 fixes are in this checklist.
-*   Head: the commit "docs: triage of spec review round 1 of TEST-2324" on task/test-2324, after c9903e7.
-*   Next: exec of the targets.
-*   Read: docs/tasks/test-2324/egm_lite_checklist.md, docs/tasks/test-2324/spec-review.md.
+*   Step done: exec of all targets. Linux check passed on Debian 13 and Ubuntu 24.04. Writing audit done.
+*   Head: the commit "feat: packaging units, users, configuration and install document (TEST-2324)" on task/test-2324.
+*   Next: diff review round 1.
+*   Read: docs/tasks/test-2324/egm_lite_checklist.md, the diff against the merge base with origin/main.
 
 ---
 
