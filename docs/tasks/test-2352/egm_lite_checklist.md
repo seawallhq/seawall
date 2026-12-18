@@ -65,12 +65,24 @@ None yet.
 
 Spec review: not required
 
+## Code-review fixes
+
+*   Finding 1 (fixed): docs/designs/domain_assessment.md title and Overview say "third slice".
+*   Finding 2 (fixed): domain_assessment.md "Placement" says the design task committed the file and named it in AGENTS.md, README.md and llms.txt, and keeps only the seawall.md and crate-count edits. models_local_operation.md drops the AGENTS.md first-paragraph edit of task 8.1. The P2 entry of followups.md is closed.
+*   Finding 3 (fixed): check_library.md CG1 says 45 facts and 342 checks, against the owner's target of about 280.
+*   Finding 4 (fixed): models_local_operation.md entry condition and the event.rs entry of task 8.1 name `Kind::exists_in(version)`, `Kind::allows(version, state)` and `Event.version` from CL1.
+*   Finding 5 (fixed): CL5 task 7 creates `crates/gateway/src/clock.rs` with `now()` (check_library_advisories.md). CL6 task 1 modifies it (check_library_profiles.md).
+*   Finding 6 (fixed): models_local_operation.md "Readiness" explains the task ids 8.1 to 13.1.
+*   Finding 9 (fixed): domain_assessment.md names CL6 for `test-faults` and `release-check`.
+*   Finding 10 (fixed): models_local_operation.md "Additional Resources" links check_library.md and domain_assessment.md.
+*   Findings 7 and 8: follow-ups in followups.md, as the triage decided.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, P2 and P3 deferred to followups.md).
-*   Head: the records commit on top of 54585b1.
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2352/diff-review.md, docs/tasks/test-2352/followups.md, docs/tasks/test-2352/egm_lite_checklist.md.
+*   Step done: code-review fixes (findings 1 to 6, 9 and 10).
+*   Head: the commit "docs: code-review fixes (TEST-2352)" on top of dccc2e4.
+*   Next step: diff review round 2 of the fixes since 54585b1.
+*   Files to read: docs/tasks/test-2352/code-review.md, docs/tasks/test-2352/egm_lite_checklist.md, docs/tasks/test-2352/followups.md.
 
 ---
 

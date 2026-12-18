@@ -827,7 +827,7 @@ Each assumption names the run or decision that checks it.
 
 *   [seawall.md](seawall.md): the first slice.
 *   [docs/threat-model.md](../threat-model.md), [docs/evidence-schema.md](../evidence-schema.md) and [docs/agents.md](../agents.md).
-*   The check library design, which brings record version 2, and the domain assessment design, `domain_assessment.md`, which brings record version 3. Neither is in the repository yet.
+*   [check_library.md](check_library.md): the check library slice, which brings record version 2. [domain_assessment.md](domain_assessment.md): the domain assessment slice, which brings record version 3.
 *   [OSV schema](https://ossf.github.io/osv-schema/): the ecosystems `Debian:<release>` and `Ubuntu:<yy.mm>[:LTS]`, `ECOSYSTEM` ranges with `fixed` events, and `name` as the source package for both. Read on 2026-12-18.
 *   [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases): MIT.
 *   Scores: [Foundation-Sec-8B-Reasoning report, arXiv 2601.21051](https://arxiv.org/html/2601.21051), [RedSage, arXiv 2601.22159](https://arxiv.org/html/2601.22159), [MiST-8B card](https://huggingface.co/dreamgroup/MiST-8B), and the reliability audit of security benchmarks, [arXiv 2609.08765](https://arxiv.org/html/2609.08765). Read on 2026-12-18.
@@ -852,12 +852,12 @@ Paths are relative to the repository root. Each task adds its checks to `scripts
 ### Entry conditions
 
 *   **The first slice's M1** has merged. It has: the gateway, the record, `check` and `status`.
-*   **Record versions 2 and 3** have merged: version 2 from the check library slice, with the version rules (`parse_line` accepts every version up to `VERSION`, `Kind::since` and `State::since`, no lower `v` after a higher one, `Writer::append_at_version` for tests), and version 3 from the domain assessment slice. Task 8.1 does not start without them.
+*   **Record versions 2 and 3** have merged: version 2 from the check library slice, with the version rules (`parse_line` accepts every version up to `VERSION`, `Kind::exists_in(version)` and `Kind::allows(version, state)`, no lower `v` after a higher one, and `Event.version`, which the writer writes in `v`), and version 3 from the domain assessment slice. Task 8.1 does not start without them.
 *   **The first slice's M2 is not needed.** This slice uses the `approval` kind, not the plan flow. It has no reversible file, no fix card, no `retest` and no `uninstall`, and it adds its own start-up read of the record.
 
 ### Readiness
 
-This plan meets the implementation-readiness standard. Six questions need a run, not a design choice, and none of the answers changes an interface of this plan. They are listed below with the milestone that answers each.
+This plan meets the implementation-readiness standard. Six questions need a run, not a design choice, and none of the answers changes an interface of this plan. They are listed below with the milestone that answers each. The task ids (8.1 to 13.1) keep the numbers of the reviewed draft, in which MO1 to MO6 were the milestones 8 to 13: task 8.x belongs to MO1, 9.x to MO2, and so on to 13.x in MO6.
 
 ### Questions that MO2, MO5 and MO6 answer
 
@@ -950,11 +950,11 @@ Each task starts only after the tasks it depends on have merged (rule 12). The f
 *   `deny.toml`: no change (see "Dependencies").
 *   `.gitleaks.toml`: no change. The tests build their key-shaped strings at run time, as the gateway tests already do.
 *   `README.md`, `llms.txt` (Modify, 8.5, 9.5, 11.2, 11.3): the new commands and documents, and where the release builds are.
-*   `AGENTS.md` (Modify): the first paragraph names this design at `docs/designs/models_local_operation.md` (8.1). "The integration check" names the MO1 and MO3 range steps (8.6, 10.4).
+*   `AGENTS.md` (Modify): "The integration check" names the MO1 and MO3 range steps (8.6, 10.4).
 
 #### 2. `crates/evidence/`
 
-*   `src/event.rs` (Modify, 8.1): `VERSION` becomes 4. `Kind` gains `ModelCall`, `Draft`, `Withdrawal` and `Evaluation`, each with `since` 4. `State` gains `Answered` and `Refused`, `since` 4. `allows` gains the row `ModelCall` with `Answered`, `Failed` or `Refused`.
+*   `src/event.rs` (Modify, 8.1): `VERSION` becomes 4. `Kind` gains `ModelCall`, `Draft`, `Withdrawal` and `Evaluation`, for which `Kind::exists_in(version)` holds from version 4. `State` gains `Answered` and `Refused`. `Kind::allows(version, state)` gains, from version 4, the row `ModelCall` with `Answered`, `Failed` or `Refused`.
 *   `src/lib.rs` (Modify, 8.1): the message of an unknown version reads "v is 5, this reader knows 1 to 4".
 *   `src/audit.rs` (Create, 11.1): the manifest format, the content fields of each kind, and `verify_export(record, content, manifest, anchor)` with one error per check.
 *   `tests/chain_tests.rs` (Modify, 8.1): new cases: a chain of `v` 1, 2, 3 and 4 lines, a `v` 3 line with kind `draft`, a `v` 4 line followed by a `v` 3 line, a `v` 5 line, `Writer::open` after a `v` 4 line. The existing sample and its `SAMPLE_MAX_BYTES` (1420) stay as they are.

@@ -1,4 +1,4 @@
-# Domain assessment (second slice of Seawall)
+# Domain assessment (third slice of Seawall)
 
 *   **Author:** Filipe Oliveira
 *   **Status:** Draft, revised after the owner's decisions of 2026-12-18
@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs the second slice of Seawall. The first slice is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
+This document designs the third slice of Seawall. The first slice is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
 
 This slice takes a domain name as input. It comes in two parts, each with its own milestones:
 
@@ -1383,14 +1383,12 @@ Paths are relative to the repository root.
 
 **Milestone labels.** DA1 to DA6 are labels of this document, and the owner keeps the global milestone list outside the repository. Only this document's prose, the task titles and the headings of `docs/domain-answers.md` carry them. No file name, module, test, case, flag, artifact, release, tag or record field holds a milestone label: each is named after what it is, such as the stage `active-checks` and the release `domain-record-active-checks`, so renumbering renames nothing.
 
-**Placement.** The first task of DA1 moves this document to `docs/designs/domain_assessment.md` and makes these edits, each found by its quoted sentence, because the check-library slice changes the same files and line numbers drift:
+**Placement.** The design task of the next slices committed this document to `docs/designs/domain_assessment.md`, named it in the first paragraph of [AGENTS.md](../../AGENTS.md) and in [README.md](../../README.md), and gave it a line under "Design" in `llms.txt`. The first task of DA1 makes these edits, each found by its quoted sentence, because the check-library slice changes the same files and line numbers drift:
 
-*   [AGENTS.md](../../AGENTS.md), first paragraph: after CL0 it names the first-slice design and the three check-library designs, then says "Later slices are planned outside this repository." Append this design to the list of designs. Keep that sentence, because the slices after this one are still planned outside the repository.
-*   [README.md](../../README.md): before the sentence "Later slices are planned outside this repository.", insert "The design of the domain-assessment slice is in docs/designs/domain_assessment.md." Keep the sentence.
 *   [seawall.md](seawall.md), first paragraph, after "Later slices are planned outside this repository.": append "The designs of the check-library and domain-assessment slices are in docs/designs/." When CL0 has already appended a sentence there, add this design's file to it.
 *   [seawall.md](seawall.md), "Additional Resources", the line "Later slices are planned outside this repository.": append the same sentence after it.
 *   [seawall.md](seawall.md), the "Reason for Rejection" of the alternative "All eight product behaviors designed in one document" ("The later slices are planned outside this repository. Each slice gets its own design."): no change, because it records the reason of that decision.
-*   `llms.txt`: under "Design", a line for this design. The crate count of the line for `crates/README.md` ("the Rust workspace and its <n> crates"), and the "Test" sentence of `crates/README.md` ("Run every test of the <n> crates"), change in each milestone that adds a crate: DA1 (`domain`, `lookup`, `range-stubs`), DA3 (`https`, `data-tool`) and DA4 (`probe`). Each of those tasks counts the members of `Cargo.toml` on `main` at that time.
+*   `llms.txt`: the crate count of the line for `crates/README.md` ("the Rust workspace and its <n> crates"), and the "Test" sentence of `crates/README.md` ("Run every test of the <n> crates"), change in each milestone that adds a crate: DA1 (`domain`, `lookup`, `range-stubs`), DA3 (`https`, `data-tool`) and DA4 (`probe`). Each of those tasks counts the members of `Cargo.toml` on `main` at that time.
 
 ### Dependencies on earlier slices
 
@@ -1406,13 +1404,13 @@ CL3 to CL9 are not entry conditions: they run beside this slice. Each file that 
 | File | Changed by the check-library slice | Rule |
 | --- | --- | --- |
 | `Cargo.toml`, `Cargo.lock` | CL3 to CL9 add members and crates | Keep both member lists. Regenerate `Cargo.lock` with `cargo update -w` after the rebase, never by hand |
-| `crates/gateway/Cargo.toml` | CL5, CL6 dependencies. CL7 the feature `test-faults` | `[features]` holds both `test-faults` and `test-ranges = ["domain/test-ranges"]`. Neither enables the other |
+| `crates/gateway/Cargo.toml` | CL5, CL6 dependencies. CL6 the feature `test-faults` | `[features]` holds both `test-faults` and `test-ranges = ["domain/test-ranges"]`. Neither enables the other |
 | `crates/gateway/src/main.rs`, `lib.rs`, `scope.rs`, `config.rs` | CL3 to CL8: operations, modules, `scan_exclude`, `profile`, config keys | Keep both. New operations go into the operation table in name order. This slice adds no key to `config.rs` |
 | `crates/gateway/tests/gateway_tests.rs` | CL3 to CL8 | This slice adds its tests in new files and changes this file only for the SSH move (DA4) |
 | `crates/cli/src/main.rs`, `crates/cli/tests/cli_tests.rs` | CL3 (`report`), CL5, CL6, CL7, CL8 | Keep both. New subcommands go into the command enum in name order |
 | `crates/evidence/src/event.rs`, `lib.rs` | CL6 (`exceptions.rs`) | Version-3 lists hold every version-2 kind and state, including those that CL6 starts to write |
 | `crates/range-test/src/main.rs` | Every CL milestone adds cases | This slice adds only `--suite` and `--lookup-request` to the argument parser and puts its cases under `src/domain/`. The default suite stays the check-library cases |
-| `scripts/check.sh` | CL7 (`release-check` in step 10), CL5 and CL6 steps | This slice's steps go after the last step on `main` at the time of its task |
+| `scripts/check.sh` | CL6 (`release-check` in step 10), CL5 and CL6 steps | This slice's steps go after the last step on `main` at the time of its task |
 | `scripts/check-integration.sh`, `.github/workflows/integration.yml` | CL9 (a third matrix leg) | Gate files: the task that merges second shows both changes under `## Gate changes` with `Accepted by: owner` |
 | `packaging/sysusers.conf`, `packaging/seawall-gatewayd.service`, `scripts/tests/test_packaging.sh` | CL5 (`seawall-fetch` user and units) | Keep both. `test_packaging.sh` checks the keys of every unit |
 | `packaging/config.toml` | CL5, CL6, CL8 (`watch_hours_default`) | This slice does not change it. It keeps the check-library keys |
@@ -1808,7 +1806,7 @@ Each entry names the milestone that adds it or changes it. A file that two miles
 
 #### 6. `crates/gateway/`
 
-*   `crates/gateway/Cargo.toml` (Modify, DA1): `domain`, the `tokio` features, and the feature `test-ranges` beside CL7's `test-faults`. No DNS or HTTPS crate: that work is in `seawall-lookupd`.
+*   `crates/gateway/Cargo.toml` (Modify, DA1): `domain`, the `tokio` features, and the feature `test-ranges` beside CL6's `test-faults`. No DNS or HTTPS crate: that work is in `seawall-lookupd`.
 *   `crates/gateway/src/lib.rs` (Modify, DA4): `pub mod ssh`.
 *   `crates/gateway/src/scope.rs` (Modify): `[[domain]]` (DA1), `[probe]` with `parse_host_key` (DA4).
 *   `crates/gateway/src/runs.rs` (Create, DA2, extended in DA3 and DA5): the one-run rule, run ids, the daily chain and its queue, the `intent` and `outcome` lines, the retry pass.
