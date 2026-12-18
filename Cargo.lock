@@ -438,6 +438,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "executor"
+version = "0.0.0"
+dependencies = [
+ "gateway",
+ "nix 0.32.0",
+ "rand",
+ "russh",
+ "serde_json",
+ "sha2",
+ "tokio",
+]
+
+[[package]]
 name = "fiat-crypto"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

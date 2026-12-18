@@ -22,10 +22,11 @@ It exits 2 for a usage error, and 1 when it cannot start, for example when anoth
 
 ## Files
 
+*   [src/lib.rs](src/lib.rs): the library target with the public modules `scope` and `read`. The gateway's binary uses them, and so does the executor in [crates/executor](../executor/README.md), so both services check a target the same way.
 *   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
 *   [src/scope.rs](src/scope.rs): the scope file and its checks, the host-key pin and the expected helper checksum.
 *   [src/check_flow.rs](src/check_flow.rs): the built-in check files and their run on one target that passed the gate: the reads, the cut-off after an unreachable read or a host key mismatch, and one record line for each check file.
-*   [src/read.rs](src/read.rs): runs `seawall-helper inspect` over SSH as `seawall-read` and maps its exit status to a reason.
+*   [src/read.rs](src/read.rs): connects over SSH with the pinned host key and runs the helper. `inspect` reads a fact as `seawall-read` and maps its exit status to a reason. The executor uses its connect, its gate read of `helper_checksum` and its command run as `seawall-write`.
 *   [src/health.rs](src/health.rs): the health checks `ssh_reconnect` and `tcp_connect`. Each runs under a time limit and gives a pass, or a fail with a reason. No caller uses them yet. The fix flow of M2 will call them.
 *   [tests/gateway_tests.rs](tests/gateway_tests.rs): the framing, the refusals, a failed record write, and `scope_check` and `check` against a test SSH server.
 *   [tests/support/ssh_server.rs](tests/support/ssh_server.rs): the test SSH server on `127.0.0.1`. The integration tests and the unit tests of `src/health.rs` share it.

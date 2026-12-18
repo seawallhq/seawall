@@ -5,10 +5,14 @@
 # modes that change the target. The helper checks every argument and refuses what it does
 # not allow, so the wildcards give no more than the helper allows.
 #
+# seawall-write may also run "inspect helper_checksum", the exact words and no wildcard: the
+# executor reads the installed helper's checksum before each mode, as the gateway's gate does.
+# It gives the write account this one read-only fact and no other inspect command.
+#
 # A command with arguments must match them exactly, and "inspect *" needs a word after
 # "inspect". So each mode also has a rule with no wildcard, which matches the mode word
 # alone, and the helper then refuses it with exit 64. Inputs that match no rule still get
 # sudo's refusal, "sudo: a password is required" and exit 1: no mode at all, an unknown
 # mode, and a mode of the other account.
 seawall-read ALL=(root) NOPASSWD: /usr/local/sbin/seawall-helper inspect, /usr/local/sbin/seawall-helper inspect *
-seawall-write ALL=(root) NOPASSWD: /usr/local/sbin/seawall-helper apply, /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper confirm, /usr/local/sbin/seawall-helper confirm *, /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper reverse *
+seawall-write ALL=(root) NOPASSWD: /usr/local/sbin/seawall-helper apply, /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper confirm, /usr/local/sbin/seawall-helper confirm *, /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper reverse *, /usr/local/sbin/seawall-helper inspect helper_checksum

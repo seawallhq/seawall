@@ -51,6 +51,18 @@ for arg in "--record $record_dir " "--socket /run/seawall/gateway.sock " \
     *) fail "the gateway ExecStart= lacks '$arg'" ;;
   esac
 done
+# The executor unit passes its socket, the write key of init, the scope file and the gateway's
+# user.
+ex_exec="$(unit_value "$ex" ExecStart)"
+[ -n "$ex_exec" ] || fail "the executor unit has no ExecStart="
+for arg in "--socket /run/seawall-executor/executor.sock " \
+  "--write-key /var/lib/seawall/keys/exec/write " "--scope /etc/seawall/scope.toml " \
+  "--gateway-user seawall-gw"; do
+  case "$ex_exec " in
+    *"$arg"*) ;;
+    *) fail "the executor ExecStart= lacks '$arg'" ;;
+  esac
+done
 grep -qxF 'const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";' "$root/crates/cli/src/main.rs" ||
   fail "the CLI's DEFAULT_SOCKET is not /run/seawall/gateway.sock"
 

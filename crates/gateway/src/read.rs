@@ -1,6 +1,10 @@
-//! Runs `seawall-helper inspect` on a target over SSH, as `seawall-read` with the read key.
+//! Runs `seawall-helper` on a target over SSH, with the pinned host key.
 //!
-//! On a target, the `authorized_keys` line of `seawall-read` forces
+//! The gateway runs `inspect` as `seawall-read` with the read key. The executor connects as
+//! `seawall-write` with the write key, runs the gate's `inspect helper_checksum` and then one
+//! mode on the same session, through `connect`, `gate_checksum` and `run_command`.
+//!
+//! On a target, the `authorized_keys` line of each account forces
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
 //! module sends holds only the helper's words, such as `inspect helper_checksum`.
 
@@ -181,6 +185,14 @@ pub fn load_key(path: &Path) -> Result<Arc<PrivateKey>, ReadError> {
         .map_err(|e| ReadError::ReadKeyInvalid(format!("{}: {e}", path.display())))
 }
 
+/// The session config of a call: the inactivity timeout of the whole call.
+pub fn call_config() -> Arc<client::Config> {
+    Arc::new(client::Config {
+        inactivity_timeout: Some(CALL_TIMEOUT),
+        ..Default::default()
+    })
+}
+
 /// The SSH client handler: it accepts only the pinned host key, and keeps the fingerprint of
 /// any other key that the target offers.
 struct Pin {
@@ -213,39 +225,55 @@ impl client::Handler for Pin {
     }
 }
 
-/// Runs `seawall-helper inspect <fact> [<argument>]` on the target and returns the value. The
-/// fact and its argument are checked before any connection.
-pub async fn inspect(
-    target: &Target,
-    key: Arc<PrivateKey>,
-    fact: &str,
-    argument: Option<&str>,
-) -> Result<String, ReadError> {
-    let command = command(fact, argument)?;
-    match tokio::time::timeout(CALL_TIMEOUT, call(target, key, fact, &command)).await {
-        Ok(result) => result,
-        Err(_) => Err(ReadError::Unreachable(format!(
-            "no result within {} seconds",
-            CALL_TIMEOUT.as_secs()
-        ))),
+/// A signed-in SSH session to one target, whose host key matched the pin.
+pub struct Connection {
+    handle: Handle<Pin>,
+}
+
+impl Connection {
+    /// Ends the session. An error does not matter here, so it is dropped.
+    pub async fn disconnect(self) {
+        let _ = self
+            .handle
+            .disconnect(Disconnect::ByApplication, "", "en")
+            .await;
     }
 }
 
-async fn call(
+/// The exit status and the output of one command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// `None` when the channel closed with no exit status.
+    pub exit: Option<u32>,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+/// Why a command gave no `Output`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunError {
+    /// Opening the channel or sending the command failed, so the command did not start.
+    NotStarted(String),
+    /// The command started, and its stdout or its stderr went over `MAX_OUTPUT`.
+    OutputTooLong,
+    /// The command started and did not end within its timeout.
+    TimedOut(Duration),
+}
+
+/// Connects to the target, accepts only the pinned host key and signs in as `user` with
+/// `key`. The TCP connect and the SSH handshake have `CONNECT_TIMEOUT`. A host key that
+/// differs from the pin is `HostKeyMismatch`, and every other failure is `Unreachable`.
+pub async fn connect(
     target: &Target,
+    user: &str,
     key: Arc<PrivateKey>,
-    fact: &str,
-    command: &str,
-) -> Result<String, ReadError> {
+    config: Arc<client::Config>,
+) -> Result<Connection, ReadError> {
     let offered = Arc::new(Mutex::new(None));
     let handler = Pin {
         target: target.clone(),
         offered: Arc::clone(&offered),
     };
-    let config = Arc::new(client::Config {
-        inactivity_timeout: Some(CALL_TIMEOUT),
-        ..Default::default()
-    });
     let connect = client::connect(config, (target.host.as_str(), target.port), handler);
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
     let mismatch = offered
@@ -258,8 +286,8 @@ async fn call(
             offered,
         });
     }
-    let mut session = match connected {
-        Ok(Ok(session)) => session,
+    let mut handle = match connected {
+        Ok(Ok(handle)) => handle,
         Ok(Err(e)) => return Err(ReadError::Unreachable(format!("connecting: {e}"))),
         Err(_) => {
             return Err(ReadError::Unreachable(format!(
@@ -268,57 +296,128 @@ async fn call(
             )));
         }
     };
-    let result = run(&mut session, key, fact, command).await;
-    let _ = session
-        .disconnect(Disconnect::ByApplication, "", "en")
-        .await;
-    result
+    let signed_in = match handle
+        .authenticate_publickey(user, PrivateKeyWithHashAlg::new(key, None))
+        .await
+    {
+        Ok(auth) if auth.success() => Ok(()),
+        Ok(_) => Err(ReadError::Unreachable(format!(
+            "the target refused the sign-in as {user}"
+        ))),
+        Err(e) => Err(ReadError::Unreachable(format!("signing in as {user}: {e}"))),
+    };
+    let connection = Connection { handle };
+    match signed_in {
+        Ok(()) => Ok(connection),
+        Err(e) => {
+            connection.disconnect().await;
+            Err(e)
+        }
+    }
 }
 
-async fn run(
-    session: &mut Handle<Pin>,
-    key: Arc<PrivateKey>,
-    fact: &str,
+/// Runs one command on a connected session and returns its exit status and output, for the
+/// caller to map. The command has `timeout` from the moment it is sent.
+pub async fn run_command(
+    connection: &mut Connection,
     command: &str,
-) -> Result<String, ReadError> {
-    let auth = session
-        .authenticate_publickey(READ_USER, PrivateKeyWithHashAlg::new(key, None))
-        .await
-        .map_err(|e| ReadError::Unreachable(format!("signing in as {READ_USER}: {e}")))?;
-    if !auth.success() {
-        return Err(ReadError::Unreachable(format!(
-            "the target refused the sign-in as {READ_USER}"
-        )));
-    }
-    let mut channel = session
+    timeout: Duration,
+) -> Result<Output, RunError> {
+    let mut channel = connection
+        .handle
         .channel_open_session()
         .await
-        .map_err(|e| ReadError::Unreachable(format!("opening a channel: {e}")))?;
+        .map_err(|e| RunError::NotStarted(format!("opening a channel: {e}")))?;
     channel
         .exec(true, command)
         .await
-        .map_err(|e| ReadError::Unreachable(format!("starting the command: {e}")))?;
-    let mut stdout = Vec::new();
-    let mut stderr = Vec::new();
-    let mut exit = None;
-    while let Some(msg) = channel.wait().await {
-        let (buf, data) = match msg {
-            ChannelMsg::Data { ref data } => (&mut stdout, data),
-            ChannelMsg::ExtendedData { ref data, ext: 1 } => (&mut stderr, data),
-            ChannelMsg::ExitStatus { exit_status } => {
-                exit = Some(exit_status);
-                continue;
+        .map_err(|e| RunError::NotStarted(format!("starting the command: {e}")))?;
+    let read = async {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let mut exit = None;
+        while let Some(msg) = channel.wait().await {
+            let (buf, data) = match msg {
+                ChannelMsg::Data { ref data } => (&mut stdout, data),
+                ChannelMsg::ExtendedData { ref data, ext: 1 } => (&mut stderr, data),
+                ChannelMsg::ExitStatus { exit_status } => {
+                    exit = Some(exit_status);
+                    continue;
+                }
+                _ => continue,
+            };
+            if buf.len() + data.len() > MAX_OUTPUT {
+                return Err(RunError::OutputTooLong);
             }
-            _ => continue,
-        };
-        if buf.len() + data.len() > MAX_OUTPUT {
-            return Err(ReadError::HelperFailed(format!(
-                "the output is over {MAX_OUTPUT} bytes"
-            )));
+            buf.extend_from_slice(data);
         }
-        buf.extend_from_slice(data);
+        Ok(Output {
+            exit,
+            stdout,
+            stderr,
+        })
+    };
+    tokio::time::timeout(timeout, read)
+        .await
+        .unwrap_or(Err(RunError::TimedOut(timeout)))
+}
+
+/// The `ReadError` of a read whose command gave no output.
+fn read_failed(error: RunError) -> ReadError {
+    match error {
+        RunError::NotStarted(detail) => ReadError::Unreachable(detail),
+        RunError::OutputTooLong => {
+            ReadError::HelperFailed(format!("the output is over {MAX_OUTPUT} bytes"))
+        }
+        RunError::TimedOut(timeout) => {
+            ReadError::Unreachable(format!("no result within {} seconds", timeout.as_secs()))
+        }
     }
-    outcome(fact, exit, &stdout, &stderr)
+}
+
+/// Runs the checked command of a fact on a connected session and maps its result as `inspect`
+/// does.
+async fn read_fact(
+    connection: &mut Connection,
+    fact: &str,
+    command: &str,
+) -> Result<String, ReadError> {
+    let output = run_command(connection, command, CALL_TIMEOUT)
+        .await
+        .map_err(read_failed)?;
+    outcome(fact, output.exit, &output.stdout, &output.stderr)
+}
+
+/// The gate's read on a connected session: `inspect helper_checksum`, with the call timeout,
+/// the output limit and the exit-status mapping of `inspect`. It returns the installed
+/// checksum for the caller to compare with `scope::expected_helper_checksum`.
+pub async fn gate_checksum(connection: &mut Connection) -> Result<String, ReadError> {
+    let command = command("helper_checksum", None)?;
+    read_fact(connection, "helper_checksum", &command).await
+}
+
+/// Runs `seawall-helper inspect <fact> [<argument>]` on the target as `seawall-read` and
+/// returns the value. The fact and its argument are checked before any connection.
+pub async fn inspect(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    fact: &str,
+    argument: Option<&str>,
+) -> Result<String, ReadError> {
+    let command = command(fact, argument)?;
+    let call = async {
+        let mut connection = connect(target, READ_USER, key, call_config()).await?;
+        let result = read_fact(&mut connection, fact, &command).await;
+        connection.disconnect().await;
+        result
+    };
+    match tokio::time::timeout(CALL_TIMEOUT, call).await {
+        Ok(result) => result,
+        Err(_) => Err(ReadError::Unreachable(format!(
+            "no result within {} seconds",
+            CALL_TIMEOUT.as_secs()
+        ))),
+    }
 }
 
 #[cfg(test)]
@@ -454,6 +553,90 @@ mod tests {
             outcome("pending", Some(0), b"a\nb\n", b""),
             Ok("a\nb".to_string())
         );
+    }
+
+    /// A test SSH server on `127.0.0.1` that accepts only `seawall-write` with `key`. It
+    /// answers no command: the test only signs in.
+    #[derive(Clone)]
+    struct WriteOnly {
+        key: russh::keys::PublicKey,
+    }
+
+    impl russh::server::Handler for WriteOnly {
+        type Error = russh::Error;
+
+        async fn auth_publickey(
+            &mut self,
+            user: &str,
+            key: russh::server::VerifiedPublicKey<'_>,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            if user == "seawall-write" && key.public_key.key_data() == self.key.key_data() {
+                Ok(russh::server::Auth::Accept)
+            } else {
+                Ok(russh::server::Auth::reject())
+            }
+        }
+    }
+
+    #[test]
+    fn connect_signs_in_as_the_user_it_is_given() {
+        use russh::keys::{Algorithm, PrivateKey};
+        let random = || PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+        let host = random();
+        let client_key = Arc::new(random());
+        let target = Target {
+            name: "t".into(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            host_key: host.public_key().clone(),
+        };
+        let config = Arc::new(russh::server::Config {
+            keys: vec![host],
+            auth_rejection_time: Duration::from_millis(10),
+            auth_rejection_time_initial: Some(Duration::ZERO),
+            ..Default::default()
+        });
+        let handler = WriteOnly {
+            key: client_key.public_key().clone(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let target = Target {
+                port: listener.local_addr().unwrap().port(),
+                ..target
+            };
+            tokio::spawn(async move {
+                while let Ok((socket, _)) = listener.accept().await {
+                    let (config, handler) = (Arc::clone(&config), handler.clone());
+                    tokio::spawn(async move {
+                        if let Ok(session) =
+                            russh::server::run_stream(config, socket, handler).await
+                        {
+                            let _ = session.await;
+                        }
+                    });
+                }
+            });
+            let write = connect(
+                &target,
+                "seawall-write",
+                Arc::clone(&client_key),
+                call_config(),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{e:?}"));
+            write.disconnect().await;
+            let Err(error) = connect(&target, READ_USER, client_key, call_config()).await else {
+                panic!("the sign-in as {READ_USER} was accepted");
+            };
+            assert_eq!(error.reason(), "unreachable");
+            assert!(error.detail().contains(READ_USER), "{}", error.detail());
+        });
     }
 
     #[test]

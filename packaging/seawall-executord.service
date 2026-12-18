@@ -1,6 +1,6 @@
 # The Seawall executor service. Install as /etc/systemd/system/seawall-executord.service.
-# Do not install or enable it before milestone M2 ships seawall-executord: until then the
-# program does not exist and its arguments may change.
+# Do not install or enable it before milestone M2 ships the fix flow of the gateway: until
+# then nothing calls the executor and its arguments may change.
 [Unit]
 Description=Seawall executor
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
@@ -14,7 +14,7 @@ Group=seawall-exec
 UMask=0077
 RuntimeDirectory=seawall-executor
 RuntimeDirectoryMode=0755
-ExecStart=/usr/local/bin/seawall-executord --socket /run/seawall-executor/executor.sock --write-key /var/lib/seawall/keys/exec/write
+ExecStart=/usr/local/bin/seawall-executord --socket /run/seawall-executor/executor.sock --write-key /var/lib/seawall/keys/exec/write --scope /etc/seawall/scope.toml --gateway-user seawall-gw
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes
