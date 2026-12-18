@@ -43,3 +43,5 @@ Evidence gathered at head `2310ea6b123d45c3f302d8e3854aad4590a44d00`: `cargo tes
 3.  Finding 3 (nit, scripts/tests/test_helper_os_release.sh:19): fix. Confirmed: the replacement holds `$scratch` unescaped. The fix is trivial: one grep after the sed that fails when the copy lacks `os_release_file=$scratch/os-release`.
 
 To fix: findings 1 and 3. Contested: none.
+
+Blocking issues: none
