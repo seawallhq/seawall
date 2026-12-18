@@ -114,4 +114,4 @@ $ target/aarch64-unknown-linux-musl/release/trial
 trial aarch64
 ```
 
-The last command ran without a runner variable, so binfmt started it through `qemu-aarch64`. The test of the real helper under `qemu-aarch64` in the `integration` job is CL0 task 11.
+The last command ran the binary directly, not through cargo. Only cargo reads the runner variable, so binfmt started the binary through `qemu-aarch64`. The test of the real helper under `qemu-aarch64` in the `integration` job is CL0 task 11.

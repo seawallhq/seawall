@@ -53,16 +53,22 @@ M2 has closed: its last task, M2-G (TEST-2350), is on `main` at 572dee0, the rev
 *   better-writing (concept class): four findings, all fixed. A 28-word sentence on the trial test split in two. "now" in the start-check table became "moved to". The passive "the targets were added with" became active. A 24-word sentence in A7 split in two.
 *   no-ai-slop, detect mode: one finding, interpretive metadiscourse with a colon reveal, "That is expected: the trial does not set ...". Edit: the lead-in removed, the sentence states the cause. No other pattern.
 *   humanizer: no finding. The page is plain reference prose, and no passage needed a change.
+*   Code-review fix, A7 sentence on the last command (now two sentences): better-writing, no finding (10 and 13 words, concept class). no-ai-slop, detect mode: no finding. "directly, not through cargo" is a real contrast that carries the cause. humanizer: no finding, the contrast is kept under section 1.
 
 Spec review: not required
 
+## Code-review fixes
+
+*   Finding 1 (nit), A7 in `docs/check-library-answers.md`: fixed. The sentence now says that the last command ran the binary directly, not through cargo, and that only cargo reads the runner variable, so binfmt started it through `qemu-aarch64`.
+*   Finding 2 (nit), the cause of the different SHA-256 sums in A6: not fixed here, it is in followups.md for CL0 task 11.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1, Final verdict: LGTM, reviewed head 7b8ca8b3b372fa8cca1de637618e5eaf199624fe.
-*   One P3 is in followups.md. Nothing outside the records folder changed.
-*   Head: the commit "docs: triage of diff review round 1 (TEST-2355)" on task/test-2355.
-*   Next: open the pull request and run the code review.
-*   Read: diff-review.md, followups.md and docs/check-library-answers.md.
+*   Step done: code-review fixes. Finding 1 fixed in docs/check-library-answers.md (A7). Finding 2 is in followups.md.
+*   Head: the commit "docs: code-review fixes (TEST-2355)" on task/test-2355.
+*   Last reviewed head: 7b8ca8b3b372fa8cca1de637618e5eaf199624fe. Fix diff: diff-round-2.diff in the runner scratchpad.
+*   Next: diff review round 2 of the fixes.
+*   Read: "## Code-review fixes" in this checklist, code-review.md and docs/check-library-answers.md.
 
 ---
 

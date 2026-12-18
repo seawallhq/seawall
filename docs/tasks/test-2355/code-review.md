@@ -29,3 +29,5 @@ Note: the code-review skill ran forked and returned no text ("this skill ended w
 *   Finding 2 (nit), docs/check-library-answers.md line 81, the cause of the different SHA-256 sums: follow-up. The finding holds as a gap in evidence: the document gives a cause that no run tested. Closing it needs a new trial, a macOS and a Linux build with the remap flags, which is CL0 task 11's byte comparison, so the fix is not trivial. It goes to followups.md.
 
 Checked and found sound: each start-check sha is an ancestor of origin/main and `git show --stat` lists the path of its row; `crates/cli/src/commands/control.rs` exists and `crates/cli/src/fix.rs` does not; run 50412638081 concluded success on head 8f93bdb of task/test-2355, with image version 20261214.36.1, both SHA-256 sums, `trial x86_64`, `test the_binary_runs ... ok` and `trial aarch64` as quoted; 7b8ca8b deleted `.github/workflows/trial-a6-a7.yml`, so the pull request changes only Markdown; `scripts/check_docs.py` reports 0 problems.
+
+*   Code-review fixes: finding 1 fixed (A7 wording in docs/check-library-answers.md). Finding 2 is in followups.md.
