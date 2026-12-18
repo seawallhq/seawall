@@ -128,9 +128,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (one nit fixed in docs/m0-answers.md, listed under "## Code-review fixes").
-*   Head: the commit "docs: code-review fixes of TEST-2325" on task/test-2325. Last reviewed head: aff9d610e80524fc4375b59f45f8d1ad698a4e80.
-*   Next: fix-diff review round (rule 16) of git diff aff9d610e80524fc4375b59f45f8d1ad698a4e80.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM with no findings.
+*   Head: the commit "docs: triage of fix-diff review round 2 of TEST-2325" on task/test-2325. Last reviewed head: 5fc7b89cd16eb3b6330d2b54a9508e9d0ad65887.
+*   Next: code-review tail step (Blocking issues: none), then verify.
 *   Read: docs/tasks/test-2325/code-review.md, docs/tasks/test-2325/diff-review.md.
 
 ---

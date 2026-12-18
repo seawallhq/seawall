@@ -18,3 +18,17 @@ Reviewed head aff9d610e80524fc4375b59f45f8d1ad698a4e80 against the merge base 3d
 *   [P3] docs/m0-answers.md, "three more checks": PROPOSE FIX, deferred. The record's 11 lines confirm four more checks. The fix goes to followups.md for the same reason.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 5fc7b89cd16eb3b6330d2b54a9508e9d0ad65887
+
+[✅ LGTM]
+
+Fix-diff round of `git diff aff9d610e80524fc4375b59f45f8d1ad698a4e80` at the reviewed head 5fc7b89cd16eb3b6330d2b54a9508e9d0ad65887. The only change outside the records folder is one word in docs/m0-answers.md line 98: "three more checks" became "four more checks". The checklist's "Range run (2026-12-18)" section lists four requests after the first `seawall scope check` (`--json scope check`, `scope check debian-clean`, `scope check debian-planted` and its `--json` form), and the record's 11 lines agree (4 + 4 + 1 + 1 + 1), so the fix is right. The bullet stays under the 22-word limit, and the writing audit has an entry for the fix in each of the three skills. The records changes are consistent: code-review.md holds the skill output and its triage, diff-review.md holds round 1 with its `Reviewed head:` and `Final verdict: LGTM` lines standing alone, followups.md marks the [P3] as fixed and keeps the record-mode [P2], and the checklist's "## Code-review fixes" section matches the triage. No dependency changes, so rule 20 raises nothing. No local absolute path is in the change, and scripts/check_docs.py passes (98 files, 0 problems).
+
+### Triage
+
+None: the round raised no findings.
+
+Final verdict: LGTM
