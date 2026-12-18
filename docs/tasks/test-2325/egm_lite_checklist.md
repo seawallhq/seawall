@@ -128,9 +128,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM with no findings.
-*   Head: the commit "docs: triage of fix-diff review round 2 of TEST-2325" on task/test-2325. Last reviewed head: 5fc7b89cd16eb3b6330d2b54a9508e9d0ad65887.
-*   Next: code-review tail step (Blocking issues: none), then verify.
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
+*   Head: the commit "docs: code-review tail of TEST-2325" on task/test-2325. Last reviewed head: 5fc7b89cd16eb3b6330d2b54a9508e9d0ad65887.
+*   Next: verify.
 *   Read: docs/tasks/test-2325/code-review.md, docs/tasks/test-2325/diff-review.md.
 
 ---

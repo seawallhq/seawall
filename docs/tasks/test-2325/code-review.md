@@ -27,3 +27,5 @@ Note: the `code-review` skill was run with the Skill tool as `code-review medium
 
 *   [nit] docs/threat-model.md line 54, record file mode: follow-up, no change here. The finding holds: crates/evidence/src/writer.rs line 136 opens the record files with the default mode, so the mode follows the umask, and no M0 step sets the record folder's mode. The fix is a rewording of a security limit that depends on the packaging task's choice, so it is not trivial. docs/tasks/test-2325/followups.md already holds it, from the range run and from diff review round 1.
 *   [nit] docs/m0-answers.md line 98, "three more checks": fix. The range run section of the checklist lists four requests after the first `scope check`, and the record's 11 lines confirm it. The fix is one word and clearly right. It is in docs/tasks/test-2325/followups.md from diff review round 1, and this fix settles that entry.
+
+Blocking issues: none
