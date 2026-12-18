@@ -62,10 +62,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build. Every change target is done, and the targeted checks pass (shellcheck, the five merge tests, `scripts/check_docs.py`).
-*   Head: the build commit `feat: merge.sh refuses GitHub's merge queue when auto-merge is off (TEST-2332)` on task/test-2332.
-*   Next: diff review round 1 of the diff against the baseline.
-*   Read: this checklist, [scripts/merge.sh](../../../scripts/merge.sh) (queue detection), [scripts/tests/test_merge_queue.sh](../../../scripts/tests/test_merge_queue.sh), AGENTS.md rule 8, [SKILL.md](../../../.claude/skills/task/SKILL.md) section 9.
+*   Step done: triage of diff review round 1, which passed with `[✅ LGTM]` and two P3 findings, written to [followups.md](followups.md).
+*   Reviewed head: `4449e4463db88af43c47ec8099cba9648e4b11db`. Nothing outside the records folder changed after it.
+*   Next: the runner's next step after a passing diff review (pull request and code review).
+*   Read: this checklist, [diff-review.md](diff-review.md), [followups.md](followups.md).
 
 ---
 
