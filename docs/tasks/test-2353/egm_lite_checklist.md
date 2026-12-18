@@ -81,15 +81,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ends with the line "Blocking issues: none".
-*   The diff review covered the build commit 7b47ee3. Only the records folder changed after it.
-*   Head: the code-review tail commit on task/test-2353, on top of 8a133c0.
-*   Next step: the pull request is ready to merge.
-*   Files to read: docs/tasks/test-2353/code-review.md, docs/tasks/test-2353/followups.md.
+*   Step done: clean rebase onto 6fed0b3, checked and recorded by scripts/rebase-clean.sh as round 2 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2353 onto 6fed0b3" on task/test-2353, after the reviewed head 22dca0b5d5aae542a63a31c4f5038d34d312e902.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 2 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
