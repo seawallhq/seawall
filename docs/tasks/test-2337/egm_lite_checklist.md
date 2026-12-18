@@ -90,10 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec (build). Every change target is done and checked.
-*   Head: the commit "feat: checks crate that loads and validates check files (TEST-2337)" on task/test-2337, based on 1139f107eac7e8682faf0d1882731d46e3a92da4.
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2337/egm_lite_checklist.md, crates/checks/src/lib.rs, crates/checks/tests/format_tests.rs.
+*   Step done: triage of diff review round 1. Final verdict: LGTM. P2 and P3 are in followups.md.
+*   Reviewed head: b0da1aafd9d3a327c3f2f9efa43f99ba220baa17. The head is the records commit "docs: triage of diff review round 1 of TEST-2337".
+*   Next step: open the pull request and run the code review.
+*   Files to read: docs/tasks/test-2337/diff-review.md, docs/tasks/test-2337/followups.md.
 
 ## Writing audit
 
