@@ -48,10 +48,10 @@ README.md, section "State of the project" (the changed text):
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, one P3 to `followups.md`). Records only, no change outside the records folder.
-*   Reviewed head: 733927feeaf914ec50f482400ab7429a378ccb3a. Head: the commit "docs: triage diff review round 1 of TEST-2336".
-*   Next step: the next step of the runner after a passed diff review (pull request).
-*   Files to read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: code-review tail. `code-review.md` already ends with "Blocking issues: none". Nothing was added to it.
+*   Head: the commit "docs: code-review tail of TEST-2336" (parent 0aab9ba).
+*   Next step: the next step of the runner after the code review (ready to merge).
+*   Files to read: this checklist, `code-review.md`, `followups.md`.
 
 ---
 
