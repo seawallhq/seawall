@@ -1,0 +1,79 @@
+# Checklist: M1-D command line check and status
+
+Macro task: 01a28990-30eb-7754-b701-5e0b514f9b6c
+Task id: test-2340
+Branch: task/test-2340
+Review baseline: 42bf95b213ff1928499ae305cc4e7dfe9403b42e
+Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Detailed Implementation Plan", "7. `crates/cli/` (M0 to M2)" (the Output rules of the M0 commands, `scope check`, the evidence commands and `cli_tests.rs`), "3. `crates/evidence/` (M0)", "Record" (line format, kinds and states, tamper evidence) and "Processes on the tool's machine" (the `check` bullet: its response, its states and its worst-case time of n × 360 seconds)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: no new external dependency)
+
+## Goal
+
+Add `seawall check [--target <name>]` and `seawall status` to `crates/cli`, each with `--json`, under the output rules of the M0 commands.
+
+## Dependency
+
+M1-C (TEST-2339, the gateway operation `check`) merged to `main` as 42bf95b, the review baseline, where the branch starts. No other dependency.
+
+## seawall check
+
+*   Usage: `seawall check [--target <name>] [--socket <path>]`. `--socket` defaults to `/run/seawall/gateway.sock`, as for `scope check`. The design names the option `--target`, so `check` takes no positional name, unlike `scope check`.
+*   Request: `{"op":"check"}`, or `{"op":"check","target":"<name>"}` with `--target`. One request line, one response line, through the same socket exchange as `scope check`.
+*   Timeouts: the write has a timeout of 60 seconds. The read has one of 7260 seconds: 20 targets, the design size, at the gateway's bound of 360 seconds each, plus a minute. The exchange takes the read timeout as an argument, so `scope check` keeps 660 seconds.
+*   Response form, else `bad_response`: the `scope check` rules for `ok`, `error` and `fingerprint`, and when `ok` is true, `lines` is an array whose entries are objects with `target` a string, `check` a string or null, `state` a string and `reason` a string or null. `results` is passed through and not checked. A response over 1 MiB is `bad_response`, a failed connection or a timeout `gateway_unreachable`, as for `scope check`.
+*   Text output: one line per entry of `lines`, in response order: `<target> <check> <state>` or `<target> <check> <state> <reason>`. A gate entry, whose `check` is null, prints `gate` in place of the check id, because a target name and a check id hold no space and a fixed word keeps four columns. Then `fingerprint: <fp>`.
+*   Refusal (`ok` false): standard error has `seawall: check refused: <reason>`, and the fingerprint of the refusal is the last line.
+*   JSON output: the gateway's response with any missing `error`, `detail` and `fingerprint` set to null, as for `scope check`.
+*   Exit: 0 when every entry of `lines` is `clean`, also when `lines` is empty (a scope file with no target). 1 when an entry is `finding`, `check_failed` or `refused`, and for a refusal, `gateway_unreachable` or `bad_response`. 2 for a usage error, from clap.
+
+## seawall status
+
+*   Usage: `seawall status [--record <dir>]`. `--record` defaults to `/var/lib/seawall/record`, as for the evidence commands. The command reads the record folder itself and does not use the socket: the gateway's `status` operation stays `not_available` in this task, and the record holds every check line already.
+*   Read: the command checks the chain and reads the lines in one pass, with a new function of the evidence crate, `read_chain`, that returns the parsed lines and the last fingerprint. With two separate calls to `verify_chain` and `read_all`, a gateway append between them gives lines that the fingerprint does not cover. When the first read fails, it reads once more after 100 ms, as the evidence commands do. A record that does not verify gives `record_io`, `record_malformed` or `record_broken`, prints no state and exits 1.
+*   Selection: the lines with `kind` `check`, `component` `gateway`, `action` `check` and a string `outputs.check`, so one line per check file and target. The latest such line, by record order, gives the state of each pair of `target` and `check`. `scope_check` lines, gate lines of `check` (no `outputs.check`), the `{"targets":0}` line and refusal lines do not count.
+*   Text output: one line per pair, sorted by target name and then check id: `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason. Then `fingerprint: <fp>`, the last fingerprint of the record that was read, 64 zeros for an empty record, as `evidence verify` gives.
+*   JSON output: `{"ok":true,"error":null,"detail":null,"checks":[{"target":<name>,"check":<id>,"state":<state>,"reason":<reason or null>,"seq":<seq>,"time":<time>}...],"fingerprint":<fp>}`, in the text order. `seq` and `time` name the line, so an agent can find it in the record.
+*   Exit: 0 when every pair is `clean`, also when there is none (no `check` has run). 1 when a pair is `finding`, `check_failed` or `not_checked`, or the record does not verify. 2 for a usage error.
+
+## Change targets
+
+- [ ] [crates/evidence/src/lib.rs](../../../crates/evidence/src/lib.rs) (modify): `pub fn read_chain(dir) -> Result<(Vec<Value>, String), Error>`, the checks of `verify_chain` and the parsed lines in one pass over the files. `verify_chain` and `read_all` keep their behavior. Unit or chain tests: on the fixed sample, `read_chain` gives the lines of `read_all` and the fingerprint of `verify_chain`, and on a broken record it gives the error of `verify_chain`.
+- [ ] [crates/evidence/tests/chain_tests.rs](../../../crates/evidence/tests/chain_tests.rs) (modify): the two `read_chain` cases above.
+- [ ] [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (modify): `Command::Check { target, socket }` and `Command::Status { record }` in clap, `check` and `status` in `main`, the read timeout as an argument of `exchange` with the two constants of the two commands, the `check` response check and its `Outcome`, the `status` selection and its `Outcome`, and the module comment that names the commands. Unit tests: the parse of `check` with and without `--target` and of `status` with its default, the `check` outcome of a finding, clean and empty `lines`, a gate entry, a refusal and malformed `lines` entries, and the `status` selection from a list of lines: the latest line wins, the lines that do not count are left out, the sort order and the exit code.
+- [ ] [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) (modify): against the fake gateway socket, `check` with all lines `clean` (exit 0, the request has no `target`), with a finding and a gate entry (exit 1, the text lines and the fingerprint), with `--target` (the request carries it), a refusal, no gateway, a bad response and `--json` of each form. Against a record written with `evidence::Writer`, `status` with two `check` runs where the later run changes a state (the latest wins), with `scope_check` and gate lines that do not count, an all-clean record (exit 0), an empty record (exit 0, 64 zeros), a broken record (`record_broken`) and a missing folder (`record_io`), each in text and `--json`.
+- [ ] [crates/cli/README.md](../../../crates/cli/README.md) (modify, rule 18 and the acceptance criterion): the crate implements the M0 commands and the M1 commands `check` and `status`. The `src/main.rs` bullet lists both.
+- [ ] [crates/evidence/README.md](../../../crates/evidence/README.md) (modify, rule 18): `read_chain` in the `src/lib.rs` bullet.
+- [ ] [docs/agents.md](../../agents.md) (modify, rule 18 and the acceptance criterion): the first paragraph names the M1 commands `check` and `status`. The command table gets `seawall check` and `seawall status`, and the count of commands changes. The line "M0 has no other command ..." says the M2 commands are not in the code. The exit-code table says that for `check` and `status` exit 0 means every result is `clean`. The reasons of the record name `status` among the commands that read the record. New sections "seawall check" and "seawall status" with the usage, the arguments, the timeouts, the text and JSON forms, the reasons and the exit codes above. The table of operations keeps `status` as `not_available`, and the `status` section says that the command reads the record itself.
+- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): in "7. `crates/cli/`", the `src/main.rs` bullet says how the M1 commands work too, with one bullet for `check [--target <name>]` and one for `status` with the rules above, and the exit rule names `check` and `status` next to `scope check`. The `cli_tests.rs` bullet names the M1 cases. In "3. `crates/evidence/`", the `src/lib.rs` bullet names the one-pass read. No other section changes.
+- [ ] Section "Writing audit" of this checklist (fill during exec): `docs/agents.md`, `crates/cli/README.md` and `crates/evidence/README.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill.
+- [ ] Run `cargo fmt --all --check`, `cargo clippy -p cli -p evidence --all-targets --locked -- -D warnings`, `cargo test -p cli -p evidence --locked`, `scripts/tests/test_packaging.sh` (it reads the default socket of the command line) and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+
+## Test plan
+
+*   `cargo test -p evidence --locked`: `read_chain` agrees with `read_all` and `verify_chain` on the fixed sample and fails as `verify_chain` does on a broken record.
+*   `cargo test -p cli --locked`: the unit tests of `main.rs` and `tests/cli_tests.rs` with the `check` cases against the fake gateway socket and the `status` cases against records from `evidence::Writer`.
+*   `cargo test --workspace --locked` in `scripts/check.sh`: the gateway and the checks crate are unchanged and their tests still pass.
+
+## Pre-review exclusions
+
+*   No gateway change: the gateway's `status` operation stays `not_available`. `seawall status` reads the record, which the operators can read, as the evidence commands do. A gateway `status` operation, if one is needed for M2, is a later task.
+*   `status` does not read the scope file, so a target removed from it keeps its last state in the output. The record is the source, and the line's `seq` and `time` show its age.
+*   `status` leaves out gate refusals and failed gates, which have no check id. `seawall check` and `seawall scope check` show them, and the record keeps them.
+*   No range run here: the M1 range run of the four check files is a later task.
+*   The two P3 follow-ups of TEST-2339 in [followups.md](../test-2339/followups.md) touch the gateway's tests only and stay as they are.
+
+Spec review: required
+
+## Handoff
+
+*   Step done: checklist.
+*   Head: this commit (`git log -1` on task/test-2340).
+*   Next step: spec review round 1.
+*   Files to read: docs/tasks/test-2340/egm_lite_checklist.md.
+
+---
+
+### 🔍 Assumption Lifecycle Legend:
+
+*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
+*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
