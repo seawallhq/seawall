@@ -20,3 +20,25 @@ Checked: the four check files against the "Check files" table (finding, class, f
 *   [2] [P3] CONTEST. Evidence: in fact_os_release of helper/seawall-helper, when awk prints one token with no space, such as `debian`, `release_id` and `release_version` both become `debian` (the prefix `debian ` does not match, so `${release#"$release_id" }` leaves the value whole). Both parts pass the case loop, and only `[ "$release" = "$release_id $release_version" ]` refuses the output. The second test is not redundant, so both re-checks stay.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 5c6c6c311eb9d2918b6df97cd0b09e086da47f68
+
+[✅ LGTM]
+
+Reviewed head: 5c6c6c311eb9d2918b6df97cd0b09e086da47f68 (fixes since ce96045660c3449a3f5a7f41ef3b510d896ea91d only).
+
+Checked:
+- docs/designs/seawall.md line 204: the three new reasons match crates/checks/src/lib.rs. `CheckFailed::as_str` returns `read_failed`, `unexpected_value` and `argument_not_in_file`. `CheckFile::state` (around lines 792-814) returns ReadFailed for a failed read, ArgumentNotInFile for an argument the file does not list, and UnexpectedValue for a value the fact cannot print, as the text says.
+- docs/designs/seawall.md line 248: the `check_failed` bullet of `scope_check` now names the five reasons a check file's state adds and points to "Check files". This settles code-review finding 1. Every listed reason exists in the crate.
+- scripts/tests/test_helper_os_release.sh: the new `grep -qxF` after the sed matches the line the sed writes, and uses a fixed-string, whole-line match. With the default TMPDIR the script passes 10 cases. With a TMPDIR that holds `&`, the guard fails with the new message and does not fail later in the `reads` cases. shellcheck is clean.
+- Records: the checklist "## Code-review fixes" and "## Handoff" match the diff, and followups.md holds the two deferred P3 items (diff round 1 finding 1, code-review finding 2) with a fix each. The only document the fixes change is the design, which is outside rule 18's writing audit, so no audit entry is owed.
+
+[P3] crates/checks/README.md line 15 names only `no_distribution` and `unknown_distribution`. The design now lists all five check-file reasons. Fix (optional): add one sentence that lists `read_failed`, `unexpected_value` and `argument_not_in_file` too, or leave as is, since the README describes only the package-specific rules there.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX, as a follow-up. Evidence: crates/checks/README.md, "Package checks", names only `no_distribution` and `unknown_distribution`, the two reasons that a `package_version` file adds. The design's "Check files" now lists five reasons, and `CheckFailed::as_str` in crates/checks/src/lib.rs also returns `read_failed`, `unexpected_value` and `argument_not_in_file`. The round passed, so the added sentence goes to followups.md.
+
+Final verdict: LGTM

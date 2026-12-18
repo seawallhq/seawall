@@ -117,10 +117,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes, findings 1 and 3 fixed (see "## Code-review fixes"), finding 2 in followups.md.
-*   Head: the code-review fixes commit (`git log -1` on task/test-2338).
-*   Next step: diff review round 2 of `git diff ce96045660c3449a3f5a7f41ef3b510d896ea91d`.
-*   Files to read: docs/tasks/test-2338/code-review.md, docs/designs/seawall.md, scripts/tests/test_helper_os_release.sh.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM, one P3 in followups.md.
+*   Head: the triage commit (`git log -1` on task/test-2338). Last reviewed head: 5c6c6c311eb9d2918b6df97cd0b09e086da47f68.
+*   Next step: code-review tail step.
+*   Files to read: docs/tasks/test-2338/diff-review.md, docs/tasks/test-2338/code-review.md, docs/tasks/test-2338/followups.md.
 
 ---
 
