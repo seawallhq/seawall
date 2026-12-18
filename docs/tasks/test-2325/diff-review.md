@@ -1,0 +1,20 @@
+# Diff review: TEST-2325
+
+## Round 1
+
+Reviewed head: aff9d610e80524fc4375b59f45f8d1ad698a4e80
+
+[✅ LGTM]
+
+Reviewed head aff9d610e80524fc4375b59f45f8d1ad698a4e80 against the merge base 3dab3c16ce52301c34e0f825c9ffebc016ad9d83. Checked: each of the six questions of "Questions that M0 answers" has a section in docs/m0-answers.md, in the design's order, with the run behind it; the facts match the records of test-2318 ("Fact commands"), test-2319 (313 refused cases, the lock and timer behavior, the step commands as in helper/seawall-helper) and test-2320 (4 vCPUs, 4 GiB, 2.9 GB, 0.95 GB, 1.7 GB, 47 to 78 seconds); the toml and clap "Yes" rows came in with 710fa9f (TEST-2322) and aa13d92 (TEST-2323), as docs/m0-answers.md says. docs/dependencies.md matches Cargo.lock, the crates' Cargo.toml features and users, and the deny.toml skips; crates.io gives the same newest stable versions today (russh 0.66.2, tokio 1.54.2, sha2 0.11.3, serde 1.0.230, serde_json 1.0.157, toml 1.2.3+spec-1.1.0, clap 4.6.10, ssh-key 0.7.0, rand 0.10.5, nix 0.32.0). No Cargo.toml or Cargo.lock change, so rule 20 raises nothing. The table in docs/threat-model.md restates the design's "Threat model" table row for row. The range/scope.toml key rename matches crates/gateway/src/scope.rs and the design's "Scope file", and range/up.sh reads only name, port and host_key, so the rename needs no other change. The drop-in rename in range/provision.sh and range/README.md leaves no other reference to the old name. The range run section shows each part of the M0 pass condition. The writing audit has an entry for each changed user-facing document and each of the three skills. scripts/check_docs.py passes (96 files, 0 problems).
+
+[P2] docs/threat-model.md, "Limits found in M0", last bullet ("Who can read the record then depends on the mode of the record folder, which the install sets."): no install step sets the record folder's mode in M0. `seawall init` (design, "Target Files", the cli `init` bullet) does not create the record folder, packaging is another task, and docs/tasks/test-2325/followups.md leaves open whether packaging sets the folder mode or the writer creates the files 0600. The file mode also comes from the process umask (crates/evidence/src/writer.rs line 136 opens with the default mode), so 0644 is what the run saw under umask 022, not a fixed value. Fix: say that the run saw 0644 under the default umask, that no M0 step sets the folder mode yet, and that the operator keeps the record folder at 0700 owned by `seawall-gw` until the follow-up settles it.
+
+[P3] docs/m0-answers.md, "The smallest machine that runs the tool", first bullet ("after a `scope_check` of the four range targets and three more checks"): the range run made four more requests after the first `scope check`: `--json scope check`, `scope check debian-clean`, `scope check debian-planted` and its `--json` form. The record's 11 lines agree (4 + 4 + 1 + 1 + 1). Fix: "four more checks".
+
+### Triage
+
+*   [P2] docs/threat-model.md, record folder mode: PROPOSE FIX, deferred. The finding holds: no M0 step sets the record folder's mode, and the file mode follows the process umask. The round passed and rule 5 bars a change outside the records folder after the reviewed head, so the fix goes to followups.md, next to the existing record-mode follow-up.
+*   [P3] docs/m0-answers.md, "three more checks": PROPOSE FIX, deferred. The record's 11 lines confirm four more checks. The fix goes to followups.md for the same reason.
+
+Final verdict: LGTM

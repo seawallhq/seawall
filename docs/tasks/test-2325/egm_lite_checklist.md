@@ -119,11 +119,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Range run passed on both distributions (checklist "Range run (2026-12-18)"), the three documents written, design and README links added, writing audit recorded, every change target checked.
-*   Head: the commit "docs: M0 answers, threat model and dependencies (TEST-2325)" on task/test-2325.
-*   Targeted checks: `scripts/check_docs.py` 0 problems. `git grep` over the change for the values of the range settings file finds nothing that the change adds (one older hit in docs/tasks/test-2320/diff-review.md).
-*   Next: diff review round 1 of the diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2325/egm_lite_checklist.md, docs/tasks/test-2325/followups.md.
+*   Step done: triage of diff review round 1 (LGTM, one P2 and one P3 to followups.md).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2325" on task/test-2325. Reviewed head: aff9d610e80524fc4375b59f45f8d1ad698a4e80.
+*   Next: code review.
+*   Read: docs/tasks/test-2325/diff-review.md, docs/tasks/test-2325/followups.md.
 
 ---
 
