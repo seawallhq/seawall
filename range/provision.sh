@@ -81,9 +81,10 @@ install_key() {
 install_key seawall-read "$SEAWALL_READ_KEY"
 install_key seawall-write "$SEAWALL_WRITE_KEY"
 
-# The weaknesses of a planted machine, or their absence on a clean one. The file sorts before
-# 50-cloud-init.conf and 60-cloudimg-settings.conf, and sshd keeps the first value it reads.
-sshd_conf=/etc/ssh/sshd_config.d/00-seawall-range.conf
+# The weaknesses of a planted machine, or their absence on a clean one. The file sorts after
+# the helper's 00-seawall.conf and before 50-cloud-init.conf and 60-cloudimg-settings.conf,
+# and sshd keeps the first value it reads.
+sshd_conf=/etc/ssh/sshd_config.d/10-seawall-range.conf
 if [ "$SEAWALL_PLANTED" = 1 ]; then
   printf 'PasswordAuthentication yes\n' >"$sshd_conf"
 

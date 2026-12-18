@@ -43,6 +43,9 @@ Later slices are planned outside this repository.
 ## Links
 
 *   The design of the first slice: [docs/designs/seawall.md](docs/designs/seawall.md)
+*   The answers that close M0: [docs/m0-answers.md](docs/m0-answers.md)
+*   The threat model, for the operator: [docs/threat-model.md](docs/threat-model.md)
+*   The libraries and tools, with their versions: [docs/dependencies.md](docs/dependencies.md)
 *   The Dagger and sccache pilot, with its recommendation: [docs/dagger-pilot.md](docs/dagger-pilot.md)
 *   The license, Apache-2.0: [LICENSE](LICENSE)
 *   How to report a flaw: [SECURITY.md](SECURITY.md)

@@ -114,7 +114,7 @@ Each planted machine has one weakness for each check file of the design. A clean
 
 | Check file | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
-| `ssh-password-login.toml` | `PasswordAuthentication yes` in `/etc/ssh/sshd_config.d/00-seawall-range.conf` | `ssh_password_login`: `enabled` | `disabled` (the same file with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`) |
+| `ssh-password-login.toml` | `PasswordAuthentication yes` in `/etc/ssh/sshd_config.d/10-seawall-range.conf`, which sorts after the helper's `00-seawall.conf` | `ssh_password_login`: `enabled` | `disabled` (the same file with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`) |
 | `default-account-unlocked.toml` | Account `guest` with the run's random password | `account_state guest`: `unlocked` | `absent` |
 | `management-port-public.toml` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
 | `package-below-fixed.toml` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite |
