@@ -104,10 +104,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM, one P3 to followups.md.
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md (finding [1] fixed in 970e4de).
 *   Last reviewed head: 970e4de79c142216837889885efbeb228246e573.
-*   Next step: code-review tail step.
-*   Files to read: docs/tasks/test-2342/diff-review.md (Round 2), docs/tasks/test-2342/code-review.md.
+*   Next step: verify.
+*   Files to read: docs/tasks/test-2342/code-review.md, docs/tasks/test-2342/spec-review.md, docs/tasks/test-2342/diff-review.md.
 
 ---
 
