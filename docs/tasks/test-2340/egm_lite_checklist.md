@@ -80,10 +80,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec of the checklist), all items done, targeted checks pass.
+*   Step done: triage of diff review round 1 ([✅ LGTM], 1 P2 and 2 P3 to followups.md).
+*   Reviewed head: bffbb5a2228cbc7441e0f92529e2d745955cd50e; no change outside the records folder after it.
 *   Head: this commit (`git log -1` on task/test-2340).
-*   Next step: diff review round 1 on the diff against the merge base with origin/main.
-*   Files to read: docs/tasks/test-2340/egm_lite_checklist.md.
+*   Next step: open the pull request.
+*   Files to read: docs/tasks/test-2340/diff-review.md, docs/tasks/test-2340/followups.md.
 
 ---
 
