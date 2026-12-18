@@ -20,7 +20,7 @@ The task depends on the M1 milestone close. The coordinator's ledger has the `m1
 *   Result: `pub struct Outcome { passed: bool, reason: Option<&'static str>, detail: String }` and `Outcome::outputs(&self, health: &str, argument: Option<&str>) -> serde_json::Value`, which gives `{"health":<type>,"argument":<port or null>,"passed":<bool>,"reason":<reason or null>,"detail":<text>}` for the `outputs` of a record line. A pass has reason `null`. A fail always has a reason and a detail. No key material goes in `detail`, only fingerprints and checksums, as in `scope_check`.
 *   `pub async fn ssh_reconnect(target: &Target, key: Arc<PrivateKey>, limit: Duration) -> Outcome`: a new SSH connection as `seawall-read` with the pinned host key, through `read::inspect(target, key, "helper_checksum", None)`, so the pin, the sign-in and the exit-status mapping are the ones of `scope_check`. The value must equal `scope::expected_helper_checksum()`.
     *   Pass: the checksum matches. `detail` holds the host-key fingerprint and the checksum.
-    *   Fail: `helper_checksum_mismatch` (detail with the expected and the installed checksum), or the reason of the `ReadError` (`read_key_invalid`, `unreachable`, `host_key_mismatch`, `cannot_read`, `helper_refused`, `helper_failed`) with its `detail()`.
+    *   Fail: `helper_checksum_mismatch` (detail with the expected and the installed checksum), or the reason of the `ReadError` (`unreachable`, `host_key_mismatch`, `cannot_read`, `helper_refused`, `helper_failed`) with its `detail()`.
     *   Timeout: the whole call runs under `tokio::time::timeout(limit, ...)`. When the limit ends first, the reason is `timeout` and the detail names the limit in seconds or milliseconds. A connect that fails within the 10-second `read::CONNECT_TIMEOUT` before the limit ends stays `unreachable`, as `read.rs` gives it.
     *   `pub const SSH_RECONNECT_TIMEOUT: Duration = Duration::from_secs(20)` is the production limit. It is below the 30-second `read::CALL_TIMEOUT`, so the limit always ends before the inner call timer of `read::inspect`, and a stalled call gives `timeout`, never `unreachable` with "no result within 30 seconds".
 *   `pub async fn tcp_connect(target: &Target, port: u16, limit: Duration) -> Outcome`: one TCP connect from the tool's machine to `target.host` (a DNS name or an IP address, resolved inside the limit) on `port`, with `tokio::net::TcpStream::connect`. The port is the one that the step's parameters name (`firewall_restrict_port <port> <allowed addresses>`): the caller parses it, and `health.rs` takes a `u16`. The connection is closed at once and nothing is sent.
@@ -38,7 +38,7 @@ The task depends on the M1 milestone close. The coordinator's ledger has the `m1
     *   `ssh_reconnect` timeout: a local TCP listener that accepts and never sends the SSH banner, with a limit of 300 ms, gives `timeout` within about the limit (the test asserts it returns in under 5 seconds). The test keeps the accepted stream in a variable that lives until the call returns, because a dropped stream gives the client an EOF and `unreachable`.
     *   `tcp_connect` pass: a local `std::net::TcpListener` on `127.0.0.1:0` gives a pass, and `detail` names `127.0.0.1` and the listener's port.
     *   `tcp_connect` fail: a port that a listener bound and then dropped gives `connect_failed`.
-    *   `tcp_connect` timeout: a local listener whose accept queue is full, made with `nix::sys::socket::listen` and a backlog of 0, with one connection that fills the queue and is never accepted, and a limit of 300 ms, gives `timeout`. [⏳ ACK] that a full queue holds a new connect without a refusal on both Linux (CI) and macOS (the owner's laptop): the unit test is that empirical test, and it runs in `cargo test -p gateway` on both. When a platform refuses the connect instead, the builder records the result here and asks the spec reviewer's follow-up round for another local way to hold a connect, never an address outside the machine.
+    *   `tcp_connect` timeout: a local listener whose accept queue is full, made with `nix::sys::socket::listen` and a backlog of 0, with one connection that fills the queue and is never accepted, and a limit of 300 ms, gives `timeout`. Resolved: the empirical test ran, and the Result (exec) line below gives its result.
         *   Result (exec): the full queue holds a connect on Linux (checked in a Linux container: the second connect timed out) and does not on macOS, which resets the connection or keeps accepting. So `tcp_connect_times_out_on_a_full_accept_queue` runs on Linux only (`#[cfg(target_os = "linux")]`). It sets the backlog to 0 with a second `nix::sys::socket::listen` on a bound `std::net::TcpListener`, because `SockaddrIn` needs the nix `net` feature. On every platform, `tcp_connect_times_out_on_a_held_connect` passes a connect that never ends (`std::future::pending`) to `connect_outcome`, the private function that `tcp_connect` calls, and gets `timeout`. No address outside the machine is used.
     *   `Outcome::outputs`: the keys and their order for a pass and a fail. serde_json in this workspace sorts the keys of an object, so the order is `argument`, `detail`, `health`, `passed`, `reason`, as the record writes it.
 - [x] crates/gateway/tests/support/ssh_server.rs (create): the test SSH server moves here from `tests/gateway_tests.rs`, unchanged in behavior: `Reply`, `Replies`, `TestHandler`, `SshServer`, `random_key`, `helper_checksum` and `target_table`. The moved items become `pub`, and so do the fields that the tests read or build: `SshServer::port` and `host_key`, `Reply { exit, stdout, stderr }` and `Replies { by_command, default }`. The file starts with `#![allow(dead_code)]` and a comment, because each crate that includes it uses only part of it. Cargo does not build a file in a subfolder of `tests/` as a test of its own.
@@ -51,7 +51,7 @@ The task depends on the M1 milestone close. The coordinator's ledger has the `m1
 
 ## Test plan
 
-*   `cargo test -p gateway --locked`: the tests of the seven bullets above in `health.rs` (nine cases, with the three fail cases of `ssh_reconnect`), and every test of `tests/gateway_tests.rs` still passing on the moved test SSH server.
+*   `cargo test -p gateway --locked`: the tests of the seven bullets above in `health.rs` (nine cases on macOS, with the three fail cases of `ssh_reconnect`, and ten on Linux, where the full-queue timeout test of `tcp_connect` also runs), and every test of `tests/gateway_tests.rs` still passing on the moved test SSH server.
 *   `cargo test --workspace --locked` in `scripts/check.sh`: no other crate changes.
 
 ## Pre-review exclusions
@@ -72,10 +72,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec (build), all change targets done.
-*   Head: this commit (`git log -1` on task/test-2345).
-*   Next step: code review of round 1.
-*   Files to read: docs/tasks/test-2345/egm_lite_checklist.md, crates/gateway/src/health.rs, crates/gateway/tests/support/ssh_server.rs.
+*   Step done: triage of diff review round 1 (LGTM: P2 and one P3 fixed in this checklist, one P3 in followups.md).
+*   Head: this commit (`git log -1` on task/test-2345). Reviewed head 209ee8695d55382d98e34b8b4be7d5f1ff575e3f.
+*   Next step: the step after the diff review (pull request and code review).
+*   Files to read: docs/tasks/test-2345/diff-review.md, docs/tasks/test-2345/followups.md, docs/tasks/test-2345/egm_lite_checklist.md.
 
 ---
 
