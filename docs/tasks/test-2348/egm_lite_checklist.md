@@ -95,10 +95,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1: LGTM, three P3 findings in followups.md.
-*   Head: the triage commit on f7ba4415.
-*   Next step: open the pull request and the code review.
-*   Files to read: docs/tasks/test-2348/diff-review.md, docs/tasks/test-2348/followups.md.
+*   Step done: code-review tail: code-review.md ends with `Blocking issues: none`.
+*   Head: the code-review tail commit on 8fb2453 (code review of pull request 37).
+*   Next step: verify and mark pull request 37 ready.
+*   Files to read: docs/tasks/test-2348/code-review.md.
 
 ---
 
