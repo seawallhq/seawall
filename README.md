@@ -34,7 +34,14 @@ The first slice does not address the gap "nobody is on watch when an attacker ar
 
 ## State of the project
 
-The tool does nothing yet. The work is at milestone M0, Foundations.
+The work is at milestone M0, Foundations. M0 delivers these parts:
+
+*   Setup: `seawall init` creates the installation identifier and the two SSH key pairs.
+*   Scope checks: `seawall scope check` asks the gateway to check each target over SSH. The target must answer with its pinned host key and the checksum of the shipped helper.
+*   The verifiable record: `seawall evidence verify` checks the chain of the record. `seawall evidence export` copies the record and checks the copy. `seawall evidence anchor` writes the last fingerprint to a file that you keep off the machine.
+*   The helper's four modes on a target: `inspect`, `apply`, `confirm` and `reverse`.
+
+The tool does not yet check targets for weaknesses or fix them. The checks are M1 work, and the fixes are M2 work.
 
 Later slices are planned outside this repository.
 
