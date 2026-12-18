@@ -91,10 +91,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md ends with "Blocking issues: none".
-*   Last reviewed head: b11eb89ea380a81359823a9f4583dbc189327573. Only the records folder changed after it.
-*   Next step: verify.
-*   Files to read: docs/tasks/test-2337/code-review.md, docs/tasks/test-2337/diff-review.md "## Round 2 (fix-diff)".
+*   Step done: triage of diff review "## Round 3 (rebase)", Final verdict: LGTM, no findings.
+*   Last reviewed head: badb02e674c331ef89cc3c13cca87d049c97ce82. Only the records folder changed after it.
+*   Next step: the runner's next step after the rebase round.
+*   Files to read: docs/tasks/test-2337/diff-review.md "## Round 3 (rebase)", docs/tasks/test-2337/code-review.md.
 
 ## Code-review fixes
 

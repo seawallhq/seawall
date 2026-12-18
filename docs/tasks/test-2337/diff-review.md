@@ -37,3 +37,26 @@ Reviewed head: b11eb89ea380a81359823a9f4583dbc189327573. Reviewed only the fixes
 *   [2] [P3] PROPOSE FIX (trivial): `StepType::repairs` in crates/checks/src/lib.rs accepts `non-local firewall=restricted` for `firewall_restrict_port`, which code-review finding 1 asked for, but the design's "Check files" bullet does not say why a restricted port is a finding. Fix: add one sentence to that bullet (for example, to narrow an existing source list). Recorded in followups.md, since the round passed and a change outside the records folder needs a new round (rule 5).
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: badb02e674c331ef89cc3c13cca87d049c97ce82
+
+[✅ LGTM]
+
+Rebase round at reviewed head badb02e674c331ef89cc3c13cca87d049c97ce82.
+
+Clean claim checked:
+- Re-ran git range-diff --creation-factor=100 1139f107..8bb2cfc6 ea895e02..badb02e6 in the worktree. The output matches the range-diff file exactly.
+- All 10 task commits are paired with "=" (no unpaired "<" or ">" lines, no changed added/removed lines, no changed file headers).
+- The new head badb02e6 equals the reviewed head (worktree HEAD is badb02e6).
+- The last reviewed head b11eb89e is an ancestor of the old head 8bb2cfc6.
+- git diff --name-only b11eb89e 8bb2cfc6 lists only records-folder files: docs/tasks/test-2337/code-review.md, diff-review.md, egm_lite_checklist.md, followups.md. No unreviewed code sits in the old head.
+
+The range-diff shows no change to review beyond the identical replay of the task commits onto the new base. No findings.
+
+### Triage
+
+No findings. The reviewer found the rebase an identical replay of the task commits, with only records-folder files changed after the last reviewed head b11eb89ea380a81359823a9f4583dbc189327573.
+
+Final verdict: LGTM
