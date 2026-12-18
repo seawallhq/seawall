@@ -98,7 +98,7 @@ Spec review: required
 ## Code-review fixes
 
 *   [1] FIXED: `check_fix` in `crates/checks/src/lib.rs` refuses with `BadFinding` a `detect.finding` that the step does not repair (`StepType::repairs`): `enabled` for `ssh_disable_password_login`, `unlocked` for `account_lock`, `non-local firewall=allowed` or `non-local firewall=restricted` for `firewall_restrict_port`. Test: `finding_the_step_does_not_repair` in `tests/format_tests.rs`. Rule added to "Check files" in `docs/designs/seawall.md`.
-*   [2] FIXED: `CheckFile::state` matches a `pending` plan id finding against each line of the value; `none` stays an exact match. `pending_states` now asserts `p1\np2` and `p0\np1` are `Finding` and `p0\np2` is `Clean`. The `detect.finding` bullet of "Check files" in the design says so.
+*   [2] FIXED: `CheckFile::state` matches a `pending` plan id finding against each line of the value, and `none` stays an exact match. `pending_states` now asserts `p1\np2` and `p0\np1` are `Finding` and `p0\np2` is `Clean`. The `detect.finding` bullet of "Check files" in the design says so.
 
 ## Writing audit
 
