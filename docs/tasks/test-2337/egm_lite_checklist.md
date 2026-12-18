@@ -90,10 +90,15 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1. Final verdict: LGTM. P2 and P3 are in followups.md.
-*   Reviewed head: b0da1aafd9d3a327c3f2f9efa43f99ba220baa17. The head is the records commit "docs: triage of diff review round 1 of TEST-2337".
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2337/diff-review.md, docs/tasks/test-2337/followups.md.
+*   Step done: code-review fixes of round 1 (findings 1 and 2), in the commit "fix: code-review fixes of TEST-2337 round 1".
+*   Last reviewed head: b0da1aafd9d3a327c3f2f9efa43f99ba220baa17. Diff of the fixes: git diff b0da1aafd9d3a327c3f2f9efa43f99ba220baa17.
+*   Next step: review of the code-review fixes (round 2).
+*   Files to read: docs/tasks/test-2337/code-review.md, "## Code-review fixes" below.
+
+## Code-review fixes
+
+*   [1] FIXED: `check_fix` in `crates/checks/src/lib.rs` refuses with `BadFinding` a `detect.finding` that the step does not repair (`StepType::repairs`): `enabled` for `ssh_disable_password_login`, `unlocked` for `account_lock`, `non-local firewall=allowed` or `non-local firewall=restricted` for `firewall_restrict_port`. Test: `finding_the_step_does_not_repair` in `tests/format_tests.rs`. Rule added to "Check files" in `docs/designs/seawall.md`.
+*   [2] FIXED: `CheckFile::state` matches a `pending` plan id finding against each line of the value; `none` stays an exact match. `pending_states` now asserts `p1\np2` and `p0\np1` are `Finding` and `p0\np2` is `Clean`. The `detect.finding` bullet of "Check files" in the design says so.
 
 ## Writing audit
 

@@ -70,7 +70,8 @@ pub enum FormatError {
     /// `detect.arguments` or a package name of `detect.below` is missing, extra, repeated or
     /// breaks the helper's form.
     BadArgument(String),
-    /// `detect.finding` is missing, extra or a value that the fact cannot print.
+    /// `detect.finding` is missing, extra, a value that the fact cannot print, or a value that
+    /// `fix.step` does not repair.
     BadFinding(String),
     /// `detect.below` is missing, extra or holds a fixed version that is not a Debian version.
     BadFixedVersion(String),
@@ -247,6 +248,18 @@ impl StepType {
             self,
             Self::SshDisablePasswordLogin | Self::FirewallRestrictPort
         )
+    }
+
+    /// The findings of its fact that the step repairs.
+    fn repairs(self) -> &'static [&'static str] {
+        match self {
+            Self::SshDisablePasswordLogin => &["enabled"],
+            Self::AccountLock => &["unlocked"],
+            Self::FirewallRestrictPort => &[
+                "non-local firewall=allowed",
+                "non-local firewall=restricted",
+            ],
+        }
     }
 
     /// The one fact that the step fixes.
@@ -576,6 +589,14 @@ fn check_fix(raw: RawFix, detect: &Detect) -> Result<Fix, FormatError> {
             detect.fact.as_str()
         )));
     }
+    if let Finding::Value(finding) = &detect.finding
+        && !step.repairs().contains(&finding.as_str())
+    {
+        return Err(FormatError::BadFinding(format!(
+            "detect.finding: {} does not repair {finding:?}",
+            step.as_str()
+        )));
+    }
     match step {
         StepType::SshDisablePasswordLogin | StepType::AccountLock => {
             if raw.allowed.is_some() {
@@ -667,6 +688,10 @@ impl CheckFile {
             return State::CheckFailed;
         }
         let finding = match &self.detect.finding {
+            // `pending` prints one plan id per line: a plan id finding matches any line.
+            Finding::Value(finding) if self.detect.fact == Fact::Pending && finding != "none" => {
+                value.split('\n').any(|line| line == finding)
+            }
             Finding::Value(finding) => value == finding,
             Finding::Below(below) => {
                 let fixed = argument.and_then(|a| below.get(a));

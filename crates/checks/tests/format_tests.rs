@@ -278,6 +278,30 @@ fn step_that_does_not_fit_the_fact() {
 }
 
 #[test]
+fn finding_the_step_does_not_repair() {
+    for (text, from, to) in [
+        (SSH, "\"enabled\"", "\"disabled\""),
+        (ACCOUNT, "\"unlocked\"", "\"absent\""),
+        (ACCOUNT, "\"unlocked\"", "\"locked\""),
+        (PORT, "\"non-local firewall=allowed\"", "\"not-listening\""),
+        (PORT, "\"non-local firewall=allowed\"", "\"local-only\""),
+        (
+            PORT,
+            "\"non-local firewall=allowed\"",
+            "\"non-local firewall=blocked\"",
+        ),
+    ] {
+        let text = text.replace(from, to);
+        assert!(matches!(refused(&text), FormatError::BadFinding(_)), "{to}");
+    }
+    let restricted = PORT.replace(
+        "\"non-local firewall=allowed\"",
+        "\"non-local firewall=restricted\"",
+    );
+    assert!(parse(&restricted).is_ok());
+}
+
+#[test]
 fn account_outside_the_list() {
     for account in ["alice", "root", "seawall-read", "seawall-write"] {
         let text = ACCOUNT.replace("\"pi\"", &format!("\"{account}\""));
@@ -440,7 +464,9 @@ fn pending_states() {
     .unwrap();
     assert_eq!(file.state(None, Ok("p1")), State::Finding);
     assert_eq!(file.state(None, Ok("none")), State::Clean);
-    assert_eq!(file.state(None, Ok("p1\np2")), State::Clean);
+    assert_eq!(file.state(None, Ok("p1\np2")), State::Finding);
+    assert_eq!(file.state(None, Ok("p0\np1")), State::Finding);
+    assert_eq!(file.state(None, Ok("p0\np2")), State::Clean);
     assert_eq!(file.state(None, Ok("p2\np1")), State::CheckFailed);
     assert_eq!(file.state(None, Ok("p1\np1")), State::CheckFailed);
     assert_eq!(file.state(None, Ok("p1\n")), State::CheckFailed);

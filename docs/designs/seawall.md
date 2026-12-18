@@ -194,9 +194,10 @@ A check file is TOML with: `id`, `class`, `detect` (a fact and the value that co
 
 *   `id` matches `^[a-z0-9][a-z0-9-]{0,63}$`, and the file is named `<id>.toml`. `class` is `reversible` or `human-only`.
 *   `detect.fact` is a fact of "Closed lists". `detect.arguments` lists 1 to 64 distinct arguments, each in the `inspect` form of the fact, for `account_state` and `listening`, and is refused for a fact that takes none. Each argument is one fact read.
-*   `detect.finding` is a value that the fact can print. For `pending`, it is `none` or one plan id.
+*   `detect.finding` is a value that the fact can print. For `pending`, it is `none` or one plan id. `pending` prints one plan id per line, so a plan id finding matches when any line equals it, and `none` matches only `none`.
 *   `package_version` has no `finding` and no `arguments`. Its `detect.below` is a table of 1 to 64 entries from package name to fixed version, a Debian version (`[epoch:]upstream[-revision]`). A package is a finding when its installed version is below the fixed version, and `not-installed` is clean.
 *   `fix.step` is a step type of "Closed lists". `ssh_disable_password_login` takes no parameter and needs `detect.fact = "ssh_password_login"`. `account_lock` takes no parameter: the account name is the argument of the finding. It needs `detect.fact = "account_state"`, and every argument in the helper's account list and not `root`, `seawall-read` or `seawall-write`. `firewall_restrict_port` takes `allowed`, a list of allowed addresses as one TOML string in the helper's comma-separated form, checked with the helper's rules. An empty entry, a trailing comma and a blank are refused. The port is the argument of the finding, and the step needs `detect.fact = "listening"`.
+*   In a `reversible` file, `detect.finding` is a value that the step repairs, and any other value is refused: `enabled` for `ssh_disable_password_login`, `unlocked` for `account_lock`, and `non-local firewall=allowed` or `non-local firewall=restricted` for `firewall_restrict_port`.
 *   `health` lists 1 or more distinct health types. `tcp_connect` takes the port of the finding, so it needs `detect.fact = "listening"`.
 *   A `human-only` file with `fix` or `health` is refused, and so is a `reversible` file without `fix` or without `health`.
 
