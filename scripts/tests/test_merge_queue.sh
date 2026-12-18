@@ -32,6 +32,8 @@ git -C "$work" push -q origin main || exit 1
 # The stand-in gh. GH_STATE holds the state of the current case:
 #   head          the pull request head
 #   queue         yes, no or fail: the answer to the merge queue query
+#   auto_merge    true (also when the file is missing), false, or missing: the autoMergeAllowed field of that
+#                 answer, where missing leaves the field out
 #   polls         one poll answer a line: auto (open, auto-merge on), queued (open, in the queue), out (open,
 #                 neither), merged, closed, or fail. Each poll takes the first line, and the last line stays.
 #   merge_commit  the merge commit that a merged pull request reports
@@ -73,9 +75,13 @@ case "$1 $2" in
   "api graphql")
     case "$query" in
       *"mergeQueue(branch"*)
+        auto=true
+        [ -f "$GH_STATE/auto_merge" ] && auto="$(cat "$GH_STATE/auto_merge")"
+        field="\"autoMergeAllowed\":$auto,"
+        [ "$auto" = missing ] && field=""
         case "$(cat "$GH_STATE/queue")" in
-          yes) echo '{"data":{"repository":{"mergeQueue":{"url":"https://github.com/o/real/queue/main"}}}}' ;;
-          no) echo '{"data":{"repository":{"mergeQueue":null}}}' ;;
+          yes) echo "{\"data\":{\"repository\":{$field\"mergeQueue\":{\"url\":\"https://github.com/o/real/queue/main\"}}}}" ;;
+          no) echo "{\"data\":{\"repository\":{$field\"mergeQueue\":null}}}" ;;
           *)
             echo "HTTP 502: Bad Gateway" >&2
             exit 1
@@ -360,6 +366,38 @@ run 0 "dry run, queue" --dry-run 1
 has "dry run, queue" "Merge command: gh pr merge 1 --match-head-commit $head --delete-branch=false (merge queue)"
 logged "dry run, queue" no "^pr merge"
 logged "dry run, queue" no "isInMergeQueue"
+
+start_case
+echo yes >"$state/queue"
+echo false >"$state/auto_merge"
+run 1 "queue, auto-merge off" 1
+has "queue, auto-merge off" "REFUSE: auto-merge is off for o/real" "merge.sh: refusing to merge PR #1"
+logged "queue, auto-merge off" no "^pr merge"
+
+start_case
+echo yes >"$state/queue"
+echo false >"$state/auto_merge"
+run 1 "dry run, queue, auto-merge off" --dry-run 1
+has "dry run, queue, auto-merge off" "REFUSE: auto-merge is off for o/real" "merge.sh: refusing to merge PR #1"
+logged "dry run, queue, auto-merge off" no "^pr merge"
+
+start_case
+echo yes >"$state/queue"
+echo missing >"$state/auto_merge"
+run 1 "queue, no auto-merge field" 1
+has "queue, no auto-merge field" "REFUSE: cannot tell whether auto-merge is allowed" "merge.sh: refusing to merge PR #1"
+logged "queue, no auto-merge field" no "^pr merge"
+
+start_case
+echo no >"$state/queue"
+echo false >"$state/auto_merge"
+merged_as same
+run 0 "no queue, auto-merge off" 1
+[ "$(tail -n 1 <<<"$output")" = "merge.sh: merged PR #1 as $merge_commit" ] || {
+  echo "FAIL merge queue (no queue, auto-merge off): the output does not end with the merged line: $output"
+  failures=$((failures + 1))
+}
+logged "no queue, auto-merge off" yes "^pr merge 1 --squash --match-head-commit $head --delete-branch=false$"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_merge_queue: ok ($case_no cases)"

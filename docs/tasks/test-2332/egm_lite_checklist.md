@@ -19,23 +19,23 @@ With a required merge queue on `main`, `gh pr merge` joins the queue through aut
 
 ## Change targets
 
-- [ ] [scripts/merge.sh](../../../scripts/merge.sh) (modify), at the queue detection after the record checks:
+- [x] [scripts/merge.sh](../../../scripts/merge.sh) (modify), at the queue detection after the record checks:
     *   The query becomes `repository(owner, name) { autoMergeAllowed mergeQueue(branch: "main") { url } }`. The error handling of a failed query stays.
     *   When `mergeQueue` is not null, `autoMergeAllowed` must be `true`. When it is `false`, `refuse_now "auto-merge is off for <owner>/<repo>, and GitHub's merge queue needs it: turn on 'Allow auto-merge' in the repository settings"`. When it is missing or not a boolean, `refuse_now "cannot tell whether auto-merge is allowed: unexpected answer <answer>"`. Both refuse before `gh pr merge`, in `--dry-run` too, so a dry run tells the coordinator before the real merge.
     *   Without a merge queue the field is not read, and the direct squash merge stays as it is.
     *   The comment above the query says why: with a queue, `gh pr merge` joins the queue through auto-merge, and GitHub refuses it when the repository does not allow auto-merge.
     *   `--check-only` stays unchanged: auto-merge is a repository setting, not a record check.
-- [ ] [scripts/tests/test_merge_queue.sh](../../../scripts/tests/test_merge_queue.sh) (modify): the stand-in `gh` answers the queue query with `autoMergeAllowed` from a new state file `GH_STATE/auto_merge` (`true` when the file is missing, `false`, or `missing` for an answer without the field). The header comment of the stand-in names the file. New cases:
+- [x] [scripts/tests/test_merge_queue.sh](../../../scripts/tests/test_merge_queue.sh) (modify): the stand-in `gh` answers the queue query with `autoMergeAllowed` from a new state file `GH_STATE/auto_merge` (`true` when the file is missing, `false`, or `missing` for an answer without the field). The header comment of the stand-in names the file. New cases:
     *   Queue, auto-merge off: exit 1, the output has `REFUSE: auto-merge is off for o/real` and `merge.sh: refusing to merge PR #1`, and no `pr merge` call is logged.
     *   The same with `--dry-run`: exit 1, the same `REFUSE:` line, no `pr merge` call.
     *   Queue, answer without `autoMergeAllowed`: exit 1, `REFUSE: cannot tell whether auto-merge is allowed`, no `pr merge` call.
     *   No queue, auto-merge off: the direct squash merge goes on, exit 0, `merge.sh: merged PR #1 as <sha>`.
     *   The existing cases keep passing with the default `true`.
-- [ ] [AGENTS.md](../../../AGENTS.md) rule 8 (modify, rule 18): the paragraph on the settings that the queue path relies on adds "Allow auto-merge" on the repository. The paragraph on the two merge paths says that, with GitHub's merge queue, `scripts/merge.sh` refuses with `REFUSE: auto-merge is off ...` when the repository does not allow auto-merge, and with `REFUSE: cannot tell whether auto-merge is allowed` when the answer lacks the setting.
-- [ ] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) section 9 (modify, rule 18): after the `ERROR:` lines, one item: when `scripts/merge.sh` refuses with `REFUSE: auto-merge is off`, nothing was merged or queued. Ask the owner to turn on "Allow auto-merge" in the repository settings, then run the merge again.
-- [ ] Naming as in TEST-2329: "GitHub's merge queue" for GitHub's queue, never "the merge queue" alone in a sentence that this change adds.
-- [ ] Targeted checks while iterating: `shellcheck scripts/merge.sh scripts/tests/test_merge_queue.sh`, the five merge tests (`test_merge_queue.sh`, `test_merge_gate.sh`, `test_merge_integration.sh`, `test_merge_carry.sh`, `test_merge_usage.sh`), and `scripts/check_docs.py`.
-- [ ] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] [AGENTS.md](../../../AGENTS.md) rule 8 (modify, rule 18): the paragraph on the settings that the queue path relies on adds "Allow auto-merge" on the repository. The paragraph on the two merge paths says that, with GitHub's merge queue, `scripts/merge.sh` refuses with `REFUSE: auto-merge is off ...` when the repository does not allow auto-merge, and with `REFUSE: cannot tell whether auto-merge is allowed` when the answer lacks the setting.
+- [x] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) section 9 (modify, rule 18): after the `ERROR:` lines, one item: when `scripts/merge.sh` refuses with `REFUSE: auto-merge is off`, nothing was merged or queued. Ask the owner to turn on "Allow auto-merge" in the repository settings, then run the merge again.
+- [x] Naming as in TEST-2329: "GitHub's merge queue" for GitHub's queue, never "the merge queue" alone in a sentence that this change adds.
+- [x] Targeted checks while iterating: `shellcheck scripts/merge.sh scripts/tests/test_merge_queue.sh`, the five merge tests (`test_merge_queue.sh`, `test_merge_gate.sh`, `test_merge_integration.sh`, `test_merge_carry.sh`, `test_merge_usage.sh`), and `scripts/check_docs.py`.
+- [x] Run the full `scripts/check.sh` on a clean tree before the diff review. Its last line is `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
 
 ## Test plan
 
@@ -62,10 +62,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the checklist commit on task/test-2332 (baseline 3dab3c16ce52301c34e0f825c9ffebc016ad9d83).
-*   Next: exec of the change targets above, then the full `scripts/check.sh` and the diff review.
-*   Read: this checklist, [scripts/merge.sh](../../../scripts/merge.sh) (queue detection), [scripts/tests/test_merge_queue.sh](../../../scripts/tests/test_merge_queue.sh).
+*   Step done: build. Every change target is done, and the targeted checks pass (shellcheck, the five merge tests, `scripts/check_docs.py`).
+*   Head: the build commit `feat: merge.sh refuses GitHub's merge queue when auto-merge is off (TEST-2332)` on task/test-2332.
+*   Next: diff review round 1 of the diff against the baseline.
+*   Read: this checklist, [scripts/merge.sh](../../../scripts/merge.sh) (queue detection), [scripts/tests/test_merge_queue.sh](../../../scripts/tests/test_merge_queue.sh), AGENTS.md rule 8, [SKILL.md](../../../.claude/skills/task/SKILL.md) section 9.
 
 ---
 

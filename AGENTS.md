@@ -187,12 +187,12 @@ Only the owner writes the `Accepted by: owner` line of the `## Gate changes` sec
 
 The rule covers only the gate files. The integration run also takes the code under test from the pull request: the test files and the Cargo manifests. A change to them can weaken the check too. That is a known gap, and the diff review and the code review cover it.
 
-When every check holds, `scripts/merge.sh` asks GitHub whether `main` has GitHub's merge queue. When it cannot tell, it refuses with `REFUSE: cannot tell whether main has a merge queue`. Then it merges in one of two ways:
+When every check holds, `scripts/merge.sh` asks GitHub whether `main` has GitHub's merge queue. When it cannot tell, it refuses with `REFUSE: cannot tell whether main has a merge queue`. With GitHub's merge queue, it also reads whether the repository allows auto-merge, because `gh pr merge` joins GitHub's merge queue through auto-merge. When the repository does not allow it, the script refuses with `REFUSE: auto-merge is off ...`, and when the answer lacks the setting, with `REFUSE: cannot tell whether auto-merge is allowed`. Both refusals come before `gh pr merge`, also with `--dry-run`. Then it merges in one of two ways:
 
 *   Without GitHub's merge queue, it merges directly with a squash: `gh pr merge <pr-number> --squash --match-head-commit <head>`.
 *   With GitHub's merge queue, it adds the pull request to the queue: `gh pr merge <pr-number> --match-head-commit <head>`, with no merge method, because the queue sets it. When required checks are still pending, GitHub turns on auto-merge, and the pull request joins the queue once they pass. The script prints `merge.sh: PR #<n> added to the merge queue` and waits until the pull request is merged. It reads the pull request every 30 seconds, for up to an hour (`MERGE_SH_QUEUE_POLL` and `MERGE_SH_QUEUE_WAIT`, in seconds).
 
-The queue path relies on these settings of GitHub's merge queue, which the owner sets: the squash merge method, a group size of one, and the checks `check` and `records` required.
+The queue path relies on these settings, which the owner sets: "Allow auto-merge" on the repository, and for GitHub's merge queue the squash merge method, a group size of one, and the checks `check` and `records` required.
 
 After the merge, `scripts/merge.sh` compares the merged tree with the checked tree. On the queue path, `main` can move while the pull request waits, and GitHub's merge queue tests the squash on top of the new `main`. So when the trees differ there, the script also accepts a merge commit that has a successful `check` run of `.github/workflows/ci.yml` with the event `merge_group` on that same commit. GitHub's merge queue moves `main` to the commit that its required checks tested, so that run is `scripts/check.sh` on the merged tree. The script then prints `merge.sh: merged tree checked by the merge queue (run <id>)`. These lines end a run without a merge that holds:
 
