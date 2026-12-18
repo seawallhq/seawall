@@ -18,3 +18,22 @@ Reviewed head: b0da1aafd9d3a327c3f2f9efa43f99ba220baa17. Checked against the che
 *   [2] [P3] PROPOSE FIX (trivial): crates/checks/src/lib.rs line 884 checks the epoch with `e.parse::<u32>()`, which accepts a leading `+`, so `+1:2.0` passes, though deb-version(7) allows digits only. Fix: also require `e.bytes().all(|c| c.is_ascii_digit())` and add `"+1:1.0"` to the `bad` list of `debian_version_forms`. Recorded in followups.md for the same reason.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: b11eb89ea380a81359823a9f4583dbc189327573
+
+[✅ LGTM]
+
+Reviewed head: b11eb89ea380a81359823a9f4583dbc189327573. Reviewed only the fixes since b0da1aafd9d3a327c3f2f9efa43f99ba220baa17, that is, code-review findings 1 and 2. Fix 1: `StepType::repairs` and the new check in `check_fix` (crates/checks/src/lib.rs) refuse with `BadFinding` a finding that the step does not repair. The values match the helper's `listening` and `account_state` outputs and the new bullet in "Check files". `finding_the_step_does_not_repair` covers every value of each fact that the step does not repair, and the `restricted` value that is allowed. Fix 2: in `CheckFile::state`, a `pending` plan id finding matches any line. `can_print` still runs first, so unsorted, repeated or trailing-newline values stay `check_failed`, and `none` stays an exact match. `pending_states` covers the first line, the second line, no line, and the `check_failed` cases. The design bullet says the same. `cargo test -p checks --locked` (37 passed), `cargo clippy -p checks --all-targets --locked -- -D warnings`, `cargo fmt --all --check` and `scripts/check_docs.py` pass on the reviewed head. The fixes add or update no dependency and no user-facing document outside docs/designs/ and docs/tasks/.
+
+[P2] docs/tasks/test-2337/egm_lite_checklist.md, "## Check file format", the `detect.finding` bullet: the parenthetical "(one value: a read of several plan ids, one per line, is a valid value that never equals it)" now contradicts fix 2 and the design. The `crates/checks/src/lib.rs` change target also still says "`Finding` when the value equals `detect.finding`" and does not name the `repairs` refusal. Fix: change the parenthetical to "a plan id finding matches when any line of the value equals it". Add to the format's `fix.step` bullets the finding that each step needs (`enabled`, `unlocked`, `non-local firewall=allowed` or `restricted`).
+
+[P3] crates/checks/src/lib.rs `StepType::repairs`: `firewall_restrict_port` accepts `non-local firewall=restricted` as a finding. `apply` takes `restricted` as a successful result (design "The helper", line 180), and the `management-port-public` row of the check-file table says "the firewall allows it". So a file with that finding plans a fix on a port that the helper already counts as fixed. The code-review fix asked for this value on purpose, so this is not a defect. Fix, if wanted: add one sentence to the new "Check files" bullet that says why `restricted` is a finding (for example, to narrow an existing source list).
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX (trivial): docs/tasks/test-2337/egm_lite_checklist.md, "## Check file format": the `detect.finding` parenthetical said a read of several plan ids never equals a plan id finding, which contradicts code-review fix 2 and the design. Fixed in this round, since the checklist is in the records folder (rule 5): the parenthetical now says a plan id finding matches when any line of the value equals it, the `fix.step` bullets name the finding each step needs (`enabled`, `unlocked`, `non-local firewall=allowed` or `restricted`) and the `BadFinding` refusal of `StepType::repairs`, and the `State` change target names the `pending` line match.
+*   [2] [P3] PROPOSE FIX (trivial): `StepType::repairs` in crates/checks/src/lib.rs accepts `non-local firewall=restricted` for `firewall_restrict_port`, which code-review finding 1 asked for, but the design's "Check files" bullet does not say why a restricted port is a finding. Fix: add one sentence to that bullet (for example, to narrow an existing source list). Recorded in followups.md, since the round passed and a change outside the records folder needs a new round (rule 5).
+
+Final verdict: LGTM
