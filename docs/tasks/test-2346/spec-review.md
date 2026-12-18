@@ -21,3 +21,30 @@
 *   [5] [P2] PROPOSE FIX: `scripts/tests/test_packaging.sh` line 3 ("No program reads packaging/config.toml yet") is now a change target. "Pre-review exclusions" says that the executor unit install (`docs/install.md` and the design's sentence in "8.") stays for the task that ships the M2 fix commands, because no person runs the fix flow before then.
 
 Final verdict: findings 5 (2 P1, 3 P2), all fixed in the checklist
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Decisions and `fix_approve`: the gateway reads the configuration at each `fix_approve` and refuses `config_invalid`, but step 3 sends "the plan's step, params and guard_delay", and the expiry is fixed when `fix_plan` runs. So the read at approve has no use. An invalid or edited file only blocks an approval, and a reader can take the guard delay to come from the file at approve time. The approver approved the plan's value, not that one. Fix: either drop the configuration read and `config_invalid` from `fix_approve` (and from its unit test of refusals), or say that `fix_approve` reads the file only to refuse a broken installation and never takes the guard delay from it. Add a unit test that edits `guard_delay_seconds` between `fix_plan` and `fix_approve` and asserts that `apply` carries the plan's value.
+
+[P2] `fix_plan`, refusal `target_busy`: the definition in brackets ("pending and not expired, running, or ended with outcome `unknown`") leaves out `reverse_failed`. The plan-state bullet and the unit test say that `reverse_failed` keeps the target busy. Fix: add "or in plan state `reverse_failed`" to that definition, so that the code, the design bullet and `docs/agents.md` all take the same list.
+
+[P2] Documentation that this change makes out of date and that is not in the change targets. The row of `management-port-public.toml` in the class table of "Check files" (docs/designs/seawall.md) still says "`tcp_connect` from an allowed address", which the Decisions drop. docs/install.md says of `config.toml` "No program reads it in M0. The guard delay and the plan expiry serve the fixes of milestone M2", and the gateway now reads it at each fix request. Fix: add the table row to the design change target. Add the docs/install.md sentence to the change targets and to the writing audit, or list it under "Pre-review exclusions" with the executor-unit lines that stay.
+
+[P2] `fix_approve` and `fix_reverse` responses: a failed record write after the intent gives `record_failed` with no plan state, and `status` is not built. The approver then cannot tell whether the step is applied, reversed or unknown, and the record lacks the outcome line. Fix: keep `record_failed` as the error and add `plan_id` and `state` (the plan state) to that response, or state in docs/agents.md how a person learns the end state after `record_failed`.
+
+[P3] `fix_reverse`, refusal `target_busy`: it counts only another plan that is pending or running. A reverse of an older `applied` plan still runs while a newer plan of the same target ended `unknown`, when the target's state is not known. Consider counting `unknown` too, as `fix_plan` does.
+
+[P3] Test plan, "Record write fails before apply" in `gateway_tests.rs`: removing the record folder makes the `approval` write fail, not the `intent` write. Only the `fix_flow.rs` unit test covers the intent case of the acceptance criterion. That is enough, but the checklist could say so in the test case line.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX: `fix_approve` no longer reads the configuration file and no longer has the refusal `config_invalid`. The plan keeps the guard delay and the expiry of the read at `fix_plan`, and `apply` carries the plan's `guard_delay`. The Decisions bullet, the refusal list (now six) and the plan-table unit test changed. A new unit test edits `guard_delay_seconds` between `fix_plan` and `fix_approve` and checks the value that `apply` carries. Trivial and clearly right.
+*   [2] [P2] PROPOSE FIX: the `target_busy` definition of `fix_plan` now names plan state `reverse_failed`, as the plan-state bullet and the unit test do. Trivial and clearly right.
+*   [3] [P2] PROPOSE FIX: the design change target now holds the `management-port-public.toml` row of the class table in "Check files". `docs/install.md` is a new change target for its `config.toml` sentences, and the writing audit covers it. Its executor-unit lines stay, as "Pre-review exclusions" says. Trivial and clearly right.
+*   [4] [P2] PROPOSE FIX: a `record_failed` response after the intent now carries `plan_id` and `state`, the plan state, so the approver learns the end state. A `fix_flow.rs` unit test covers it. Trivial and clearly right.
+*   [5] [P3] PROPOSE FIX, deferred: counting another plan that ended `unknown` in the `target_busy` of `fix_reverse` would also block a reverse that the owner may need until `recover.rs` settles the `unknown` plan. That trade-off is not clearly right, so the finding is in followups.md for the `recover.rs` task.
+*   [6] [P3] PROPOSE FIX: the `gateway_tests.rs` case line now says that removing the record folder fails the `approval` write, and the `fix_flow.rs` unit test line says that it covers the intent case of acceptance criterion 3. Trivial and clearly right.
+
+Final verdict: LGTM
