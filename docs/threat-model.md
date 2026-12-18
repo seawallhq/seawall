@@ -47,7 +47,7 @@ The M0 runs found these limits. [M0 answers](m0-answers.md) names the run behind
 
 *   A reboot ends the guard. The scheduled reverse is a transient systemd timer. A reboot of the target inside the guard delay removes it. The saved state stays, and `pending` lists the plan id.
 *   The timer's reverse waits for the lock with no time limit. Every other run of the helper waits at most 60 seconds.
-*   `account_lock` locks the password only. It runs `usermod -L`. With `UsePAM yes`, sshd still accepts a key login to the locked account.
+*   `account_lock` blocks new logins only. It runs `usermod -L -e 1`, so sshd refuses a password login and a key login to the account. An SSH session that is open when the step runs stays open.
 *   The firewall step lives in the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes the table `inet seawall-<plan id>`. The re-test then finds the port open again.
 *   An earlier sshd drop-in wins. sshd keeps the first value it reads, and the helper writes `/etc/ssh/sshd_config.d/00-seawall.conf`. A drop-in that sorts before it, such as `00-local.conf`, keeps its `PasswordAuthentication` value. `apply ssh_disable_password_login` then exits 1 with the target as before.
 *   The last anchor limits what the chain shows. The chain shows an edit only against a fingerprint kept off the machine. Whoever controls the record folder can rewrite the lines after the last anchor.

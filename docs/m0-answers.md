@@ -18,7 +18,7 @@ The facts:
 | Fact | Command |
 | --- | --- |
 | `ssh_password_login` | `sshd -T` and its `passwordauthentication` line, then `/etc/ssh/sshd_config` and its `Include` files read with `awk` for `Match` blocks |
-| `account_state <name>` | `getent passwd <name>` (exit 2 is `absent`), then `passwd -S <name>` |
+| `account_state <name>` | `getent passwd <name>` (exit 2 is `absent`), then `passwd -S <name>` and field 8 of `getent shadow <name>`, the expiry date |
 | `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset` |
 | `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
 | `helper_checksum` | `sha256sum /usr/local/sbin/seawall-helper` |
@@ -29,7 +29,7 @@ The step types, each with its reverse:
 | Step type | Apply | Reverse |
 | --- | --- | --- |
 | `ssh_disable_password_login` | Write `/etc/ssh/sshd_config.d/00-seawall.conf` (`root:root`, 0644), `sshd -t`, read `ssh_password_login`, `systemctl try-reload-or-restart ssh.service` | `cp -p` of the saved copy, or `rm -f` when there was none, then `sshd -t` and the same reload |
-| `account_lock <name>` | `passwd -S <name>` for the prior state, `usermod -L <name>`, then `passwd -S` | Nothing for a locked account, `usermod -U` for one with a password, `passwd -d` for one with none |
+| `account_lock <name>` | `passwd -S <name>` and `getent shadow <name>` for the prior state, `usermod -L -e 1 <name>`, then `passwd -S` and `getent shadow` | Nothing for a locked account, `usermod -U` for one with a password, `passwd -d` for one with none. Then `chage -E -1 <name>` for no prior expiry date, `chage -E <days> <name>` for one |
 | `firewall_restrict_port <port> <addresses>` | `nft -f -` with the table `inet seawall-<plan id>` on stdin, `nft list table`, then read `listening` | `nft delete table inet seawall-<plan id>`, then `nft list tables` |
 
 On the range, both planted machines ran each step type and its reverse as `seawall-write`. The run read each fact back as `seawall-read`. Every `apply`, `confirm` and `reverse` exited 0, and each fact changed and came back as the containers showed.

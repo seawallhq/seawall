@@ -20,6 +20,11 @@
 # The design is docs/designs/seawall.md, "The helper" and "Closed lists". helper/install.md
 # lists the facts, the step types and their values.
 #
+# account_lock locks the password and expires the account with usermod -L -e 1, so sshd
+# refuses a key login too. Its reverse restores the passwd -S letter and the exact prior
+# expiry date. account_state prints locked only for an account that is both password-locked
+# and expired.
+#
 # inspect writes no file, creates no temporary file and starts no long-running process.
 # Every argument is checked with shell built-ins before any command runs.
 
@@ -418,6 +423,12 @@ fact_ssh_password_login() {
 
 # --- account_state ---------------------------------------------------------------------
 
+# locked: the passwd -S letter is L and the account is expired, so sshd refuses a password
+# login and, through the account check of PAM, a key login too. Anything else of an existing
+# account is unlocked, so a half-locked account stays a finding. Expired means a field 8 of
+# /etc/shadow of 1 or more that today's day number has reached. An empty field 8 and 0 count
+# as not expired. pam_unix refuses a login for 0, but shadow(5) says that 0 can mean "never",
+# so the fact reads 0 as "never" on purpose and errs toward a finding.
 fact_account_state() {
 	if getent passwd "$1" >/dev/null; then
 		:
@@ -437,10 +448,20 @@ fact_account_state() {
 		END { if (NR == 1 && s != "") print s; else print "error" }
 	')
 	case $state in
-	L) echo locked ;;
-	P | NP) echo unlocked ;;
+	L | P | NP) ;;
 	*) cannot "passwd -S printed an unexpected form" ;;
 	esac
+	account_expiry "$1" || cannot "cannot read the expiry date"
+	as_now=$(date +%s) || cannot "date failed"
+	case $as_now in
+	'' | *[!0-9]*) cannot "date printed an unexpected form" ;;
+	esac
+	as_today=$((as_now / 86400))
+	if [ "$state" = L ] && [ -n "$expiry" ] && [ "$expiry" -ge 1 ] && [ "$as_today" -ge "$expiry" ]; then
+		echo locked
+	else
+		echo unlocked
+	fi
 }
 
 # --- listening -------------------------------------------------------------------------
@@ -1085,6 +1106,29 @@ account_letter() {
 	') || letter=''
 }
 
+# account_expiry <name>: sets expiry to field 8 of getent shadow, the day after 1970-01-01 on
+# which the account expires, or to '' for never. Returns 1, with expiry '', when getent
+# shadow fails, when the field is not empty and not all digits, or when it has more than 9
+# digits: a date after the year 4700, which [ -ge ] in dash refuses as an illegal number. An
+# account with no /etc/shadow line makes getent shadow exit 2, so it returns 1 too.
+account_expiry() {
+	expiry=''
+	ae_line=$(getent shadow "$1") || return 1
+	ae_field=$(printf '%s\n' "$ae_line" | awk -F: -v name="$1" '
+		NR == 1 && NF == 9 && $1 == name { print "=" $8 }
+		END { if (NR != 1) print "error" }
+	') || return 1
+	case $ae_field in
+	=*) ae_field=${ae_field#=} ;;
+	*) return 1 ;;
+	esac
+	case $ae_field in
+	*[!0-9]*) return 1 ;;
+	esac
+	[ "${#ae_field}" -le 9 ] || return 1
+	expiry=$ae_field
+}
+
 # timer_loaded <plan id>: 0 when the reverse timer of the plan is loaded.
 timer_loaded() {
 	tl_state=$(systemctl show -p LoadState --value "seawall-reverse-$1.timer") ||
@@ -1173,23 +1217,40 @@ save_account() {
 		why="passwd -S failed or printed an unexpected form"
 		return 1
 	fi
-	if ! printf '%s\n' "$letter" >"$1/status"; then
+	if ! account_expiry "$step_account"; then
+		why="cannot read the expiry date"
+		return 1
+	fi
+	# One line: the prior field 8, empty for never.
+	if ! printf '%s\n' "$letter" >"$1/status" || ! printf '%s\n' "$expiry" >"$1/expire"; then
 		why="cannot write the saved state"
 		return 1
 	fi
 }
 
+# The step locks the password and expires the account in one shadow write. sshd checks the
+# expiry date through PAM also for a key login, so the account takes no new login.
 perform_account() {
 	why=''
-	if ! usermod -L "$step_account"; then
-		why="usermod -L failed"
+	if ! usermod -L -e 1 "$step_account"; then
+		why="usermod -L -e 1 failed"
 		return 0
 	fi
 	account_letter "$step_account"
-	[ "$letter" = L ] || why="passwd -S does not give L after usermod -L"
+	if [ "$letter" != L ]; then
+		why="passwd -S does not give L after usermod -L -e 1"
+		return 0
+	fi
+	if ! account_expiry "$step_account" || [ "$expiry" != 1 ]; then
+		why="the expiry date is not 1 after usermod -L -e 1"
+	fi
 }
 
-# restore_account <saved dir>: the letter of status says how. L changes nothing.
+# restore_account <saved dir>: the letter of status says how to restore the password lock.
+# L changes nothing. Then chage -E puts back the expiry date of expire, -1 for an empty one
+# (never). The check compares both with the saved values exactly. A saved state with no
+# expire file comes from a helper before the expiry date, which never changed it, so the
+# expiry date stays as it is.
 restore_account() {
 	why=''
 	ra_letter=$(cat "$1/status") || ra_letter=''
@@ -1212,8 +1273,32 @@ restore_account() {
 		return 0
 		;;
 	esac
+	if [ ! -e "$1/expire" ] && [ ! -L "$1/expire" ]; then
+		account_letter "$step_account"
+		[ "$letter" = "$ra_letter" ] || why="passwd -S does not give $ra_letter after the restore"
+		return 0
+	fi
+	ra_expire=$(cat "$1/expire") || ra_expire=x
+	case $ra_expire in
+	*[!0-9]*)
+		why="the saved expiry date is not empty or a number of days"
+		return 0
+		;;
+	esac
+	if [ -z "$ra_expire" ]; then
+		chage -E -1 "$step_account" || why="chage -E failed"
+	else
+		chage -E "$ra_expire" "$step_account" || why="chage -E failed"
+	fi
+	[ -z "$why" ] || return 0
 	account_letter "$step_account"
-	[ "$letter" = "$ra_letter" ] || why="passwd -S does not give $ra_letter after the restore"
+	if [ "$letter" != "$ra_letter" ]; then
+		why="passwd -S does not give $ra_letter after the restore"
+		return 0
+	fi
+	if ! account_expiry "$step_account" || [ "$expiry" != "$ra_expire" ]; then
+		why="the expiry date is not ${ra_expire:-never} after the restore"
+	fi
 }
 
 save_firewall() {
@@ -1479,6 +1564,17 @@ reverse() {
 		L | P | NP) ;;
 		*) fail_reverse "the saved status letter of $plan_id is not L, P or NP" ;;
 		esac
+		# A saved state from a helper before the expiry date has no expire file. That helper
+		# never changed the expiry date, so the reverse leaves it as it is.
+		if [ -e "$saved/expire" ] || [ -L "$saved/expire" ]; then
+			if [ ! -f "$saved/expire" ] || [ -L "$saved/expire" ]; then
+				fail_reverse "the saved expiry date of $plan_id is not valid"
+			fi
+			rv_expire=$(cat "$saved/expire") || fail_reverse "the saved expiry date of $plan_id is not valid"
+			case $rv_expire in
+			*[!0-9]*) fail_reverse "the saved expiry date of $plan_id is not valid" ;;
+			esac
+		fi
 		;;
 	firewall_restrict_port)
 		rv_table=$(cat "$saved/table") || rv_table=''
