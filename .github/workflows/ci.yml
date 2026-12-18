@@ -1,4 +1,5 @@
-# ci: runs scripts/check.sh (build, unit tests and lint) on every pull request and in the merge queue.
+# ci: runs scripts/check.sh (build, unit tests and lint) on every pull request, in the merge queue and on
+# each push to main.
 #
 # The job runs on a GitHub-hosted runner. In a public repository, a pull request from a fork runs this
 # job too, and on a self-hosted runner its code would run on the owner's network. This repository
@@ -6,6 +7,13 @@
 # machine with a read-only token and no secrets. The job installs each tool that scripts/check.sh needs
 # at a pinned version first, so that CI uses the same versions as a laptop whatever the image ships, and
 # then only calls the script. Every check therefore also runs on a laptop.
+#
+# The job caches Rust compile output in the GitHub Actions cache through sccache (the GHA backend). A run
+# can restore the caches of its own ref and of main, so the job also runs on each push to main: that run
+# writes the cache that every later pull request starts from. A cache miss or a cache failure changes the
+# time of the job only, never its result. sccache is the one tool here that is not checked against a
+# SHA-256 pin in this file: mozilla-actions/sccache-action checks the download against the .sha256 file
+# of the same sccache release.
 #
 # This workflow is not the `integration` gate and not a gate file (AGENTS.md rule 8): scripts/merge.sh
 # does not wait for it before a merge. On the path of GitHub's merge queue, scripts/merge.sh reads the
@@ -16,6 +24,8 @@ name: ci
 on:
   pull_request:
   merge_group:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -31,7 +41,7 @@ defaults:
 jobs:
   check:
     runs-on: ubuntu-26.04
-    # A cold Rust build with no cache, plus the tool installs.
+    # A cold Rust build with no cache, plus the tool installs. A cold sccache cache only adds its writes.
     timeout-minutes: 45
     env:
       RUSTUP_VERSION: 1.29.3
@@ -138,15 +148,31 @@ jobs:
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/jq" --version
 
+      # Puts sccache on PATH and exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which the GHA
+      # backend of sccache needs and which a run: step does not get by itself.
+      - name: Install sccache
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        with:
+          version: v0.21.0
+
       # Only a clean PASS counts: a result with -dirty or tool-skips= fails the job, so a tool that failed
       # to install cannot pass as a tool skip.
+      # Only this step uses sccache, so the install steps never call it. SCCACHE_IGNORE_SERVER_IO_ERROR=1
+      # compiles locally when the sccache server cannot start or answer.
       - name: Run scripts/check.sh
+        env:
+          SCCACHE_GHA_ENABLED: "true"
+          RUSTC_WRAPPER: sccache
+          CARGO_INCREMENTAL: "0"
+          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
         run: |
           node --version
           python3 --version
           log="${RUNNER_TEMP}/check.log"
           status=0
           scripts/check.sh 2>&1 | tee "$log" || status=$?
+          # The statistics of the server that the check started. A later step would start a new server.
+          sccache --show-stats || true
           if [ "$status" -ne 0 ]; then
             exit "$status"
           fi

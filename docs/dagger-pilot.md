@@ -2,7 +2,7 @@
 
 This page answers one question for the owner: does Dagger, or sccache, shorten the check loop of this repository? It gives the times of a cold run, a warm run and a run after a one-crate edit for four setups, says how one failed check is rerun alone, and ends with a recommendation.
 
-`scripts/check.sh` stays the gate, with its result line. Nothing in the merge gate depends on Dagger or on sccache. The pilot adds a Dagger module and its workspace files only: `dagger.toml`, `dagger.lock` and `.dagger/modules/seawall-checks/`. No hook, script or workflow calls them.
+`scripts/check.sh` stays the gate, with its result line. Nothing in the merge gate depends on Dagger or on sccache. The pilot added a Dagger module and its workspace files only: `dagger.toml`, `dagger.lock` and `.dagger/modules/seawall-checks/`. No hook, script or workflow called them. The owner accepted the recommendation, and TEST-2333 removed those files. They stay in the history at commit f849ffc.
 
 ## Recommendation
 
@@ -16,6 +16,8 @@ Adopt in part: sccache for CI on the homelab store, after one measurement there.
 *   sccache gave nothing locally: the warm run took 2.5 seconds with it and without it, and the edit run 3.1 seconds with it against 2.9 seconds without. Its gain is a fresh `target` directory with a warm cache: 3.3 to 3.5 seconds against 6.3 to 6.8 seconds. That is the case of a CI runner pod that starts empty, so sccache belongs in CI.
 
 The smallest next task: one manual GitHub Actions workflow (`workflow_dispatch`) on harnok's runner set that runs the Rust steps of `scripts/check.sh` twice with `RUSTC_WRAPPER=sccache` and the homelab store, and records both times and the `sccache --show-stats` output. It is outside the merge gate, like this pilot. When the owner accepts the stop for Dagger, the same task removes `.dagger/`, `dagger.toml` and `dagger.lock`.
+
+After the pilot, CI moved to GitHub-hosted runners (TEST-2328). So sccache in CI uses the GitHub Actions cache instead of the homelab store. The `workflow_dispatch` measurement on harnok's runner set is not needed. TEST-2333 added sccache to the `ci` workflow and removed the Dagger files (see "sccache in CI").
 
 Dagger is worth a second look when Rust compile time dominates the loop, or when CI needs one definition of the checks for several kinds of runner.
 
@@ -101,29 +103,26 @@ The owner's research note made six claims. Each was checked against the Dagger d
 *   cargo-deny 0.22.3 fetches the advisory database with the `git` command, which the `rust` slim image lacks. The module adds `git` in a cached step of the `rust` image, before the sources, so that an edit to a crate does not rerun it.
 *   In the first version of the module, the cargo registry was on a cache volume and the rest of `CARGO_HOME` was not. Both cold runs of setup 3b then failed: `test` in one run and `clippy` in the other, each with exit code 101, while the checks ran at the same time. The module now keeps the whole `CARGO_HOME` on the volume, so cargo's package cache lock is shared, and the next two cold runs passed. The table holds only the runs after the fix.
 
-## sccache in CI on the homelab store
+## sccache in CI
 
-This section describes what CI needs. None of it is checked against the homelab repository, which the pilot did not read or change. The section names no value and no key from `sccache-ci-sealed.yaml`.
+CI runs on GitHub-hosted runners, so sccache keeps its cache in the GitHub Actions cache, through the sccache GHA backend. The `ci` workflow, [.github/workflows/ci.yml](../.github/workflows/ci.yml), sets it up in two steps:
 
-Variables that harnok's runner set passes to a job, from the [sccache S3 docs](https://github.com/mozilla/sccache/blob/v0.21.0/docs/S3.md) (not checked against the homelab repository):
+*   The step "Install sccache" runs `mozilla-actions/sccache-action` `v0.0.11`, pinned by commit sha, with sccache `v0.21.0`. The action puts sccache on `PATH` and exports `ACTIONS_RESULTS_URL` and `ACTIONS_RUNTIME_TOKEN`, which the GHA backend needs. It checks the download against the `.sha256` file of the same sccache release.
+*   The step "Run scripts/check.sh" sets `SCCACHE_GHA_ENABLED=true`, `RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0` and `SCCACHE_IGNORE_SERVER_IO_ERROR=1`, so a compile that cannot reach the sccache server runs locally. The step ends with `sccache --show-stats`, also when `scripts/check.sh` fails.
 
-*   `RUSTC_WRAPPER=sccache`, with the sccache `v0.21.0` binary in the runner image, and `CARGO_INCREMENTAL=0`.
-*   `SCCACHE_BUCKET`: the bucket of the `build-cache` namespace in RustFS.
-*   `SCCACHE_ENDPOINT`: the S3 address of RustFS on the first node.
-*   `SCCACHE_REGION=auto`. The docs allow `auto` when `SCCACHE_ENDPOINT` is set.
-*   `SCCACHE_S3_USE_SSL`: `true` when the RustFS endpoint serves TLS.
-*   Path-style addressing: leave `SCCACHE_S3_ENABLE_VIRTUAL_HOST_STYLE` unset. sccache uses path style for a custom endpoint unless that variable is `true`.
-*   `SCCACHE_S3_KEY_PREFIX`: one prefix for this repository, so that other projects in the bucket do not share keys with it.
-*   The credentials of the sealed CI login, given to sccache as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` from the Kubernetes secret, never written in a workflow file. The login needs `s3:GetObject` and `s3:PutObject` on the prefix and `s3:ListBucket` on the bucket. Without `s3:ListBucket`, a miss reads as an access error.
-*   For a pull request from a fork, `SCCACHE_S3_RW_MODE=READ_ONLY` or no credentials.
+A run can restore the caches of its own ref and of `main`. So the workflow also runs on each push to `main`, and that run writes the cache that the next pull request starts from. A cache miss or a cache failure makes the job slower and does not change its result. A clippy warning still fails `scripts/check.sh` on a warm cache: sccache caches no failed compile, so the warned crate misses every time.
 
-The network policy (not checked against the homelab repository): when the namespace of the runner pods denies egress by default, a `NetworkPolicy` allows egress from the runner pods to RustFS on its S3 port, and to DNS. When RustFS runs on the host network of the first node, the rule names the node address with an `ipBlock`. Otherwise it selects the RustFS pods by namespace and label.
+The last five `pull_request` runs of `ci` before TEST-2333 ran without sccache. Their times in seconds, from `gh run view <id> --json jobs`:
 
-The runner set change (not checked against the homelab repository): the pod template of harnok's runner scale set gets the variables above. The credentials come from the secret that the sealed CI login unseals into, by `secretKeyRef`. The pods carry the label that the network policy selects.
+| Run | Branch | Job | Step "Run scripts/check.sh" |
+| --- | --- | --- | --- |
+| 50081563240 | `task/test-2334` | 119 | 85 |
+| 50080537148 | `task/test-2334` | 92 | 71 |
+| 50075146357 | `task/test-2323` | 126 | 95 |
+| 50073919391 | `task/test-2323` | 102 | 69 |
+| 50073440665 | `task/test-2330` | 89 | 66 |
 
-The pilot measured none of this: the store is not reachable from the machine of the pilot. The next task measures the hit rate and the time of a second run in CI.
-
-Dagger on harnok's runners needs more: an engine pod in a namespace that allows privileged pods, a volume for its state, and `DAGGER_ENGINE` set to that engine in each job. The range tests cannot run there until KVM inside Dagger is documented.
+The times with sccache, a cold run and a warm rerun with their statistics, are in the records of TEST-2333: [ci-times.md](tasks/test-2333/ci-times.md).
 
 ## Method
 
@@ -135,7 +134,7 @@ The tools, installed outside the repository:
 *   sccache `v0.21.0`, from its GitHub release, with its SHA-256 checked.
 *   rustc and cargo 1.100.1, cargo-deny 0.22.3, ShellCheck 0.12.0, gitleaks 8.30.1 and Python 3.15.3 on the host.
 
-The direct pins in the module, each the newest stable release on 2026-12-17 except for the Dagger beta above:
+The direct pins in the module, each the newest stable release on 2026-12-17 except for the Dagger beta above. TEST-2333 removed the module and its workspace files, so the paths below are at commit f849ffc only:
 
 | Pin | Version | Where |
 | --- | --- | --- |
@@ -147,7 +146,7 @@ The direct pins in the module, each the newest stable release on 2026-12-17 exce
 | Dang SDK | `dagger.io/sdk/dang` 1.0.1 | `dagger.toml` and `dagger.lock` |
 | Engine | `engineVersion = "v1.0.0-beta.32"` | `.dagger/modules/seawall-checks/dagger-module.toml` |
 
-The module has one check per step: `fmt`, `clippy`, `test` and `deny` in the `rust` image, and `shellcheck` and `docs` in the `python` image with `git` added. Each check runs the command of `scripts/check.sh`. The `rust` image installs its toolchain with the minimal profile, so a cached step adds `rustfmt` and `clippy` before any check runs, and no check downloads them. A second cached step adds `git` for `cargo deny`, also before the sources. The `rustCache` setting selects the Rust cache mode: `NONE`, `VOLUMES` (`CARGO_HOME` and `target` on cache volumes) or `SCCACHE` (`RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0` and `SCCACHE_DIR` on a cache volume). `dagger.toml` ignores `target` directories, so no local build output is uploaded, and turns off the SDK's staleness check, so `dagger check` runs the six checks only.
+The module, now removed, had one check per step: `fmt`, `clippy`, `test` and `deny` in the `rust` image, and `shellcheck` and `docs` in the `python` image with `git` added. Each check ran the command of `scripts/check.sh`. The `rust` image installed its toolchain with the minimal profile, so a cached step added `rustfmt` and `clippy` before any check ran, and no check downloaded them. A second cached step added `git` for `cargo deny`, also before the sources. The `rustCache` setting selected the Rust cache mode: `NONE`, `VOLUMES` (`CARGO_HOME` and `target` on cache volumes) or `SCCACHE` (`RUSTC_WRAPPER=sccache`, `CARGO_INCREMENTAL=0` and `SCCACHE_DIR` on a cache volume). `dagger.toml` ignored `target` directories, so no local build output was uploaded, and turned off the SDK's staleness check, so `dagger check` ran the six checks only.
 
 How the runs were made:
 

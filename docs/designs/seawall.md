@@ -416,7 +416,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `SECURITY.md` (Create): how to report a flaw.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
-*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests and in the merge queue, on a GitHub-hosted runner. Range tests run where "Test range" says.
+*   `.github/workflows/ci.yml` (Create): runs `scripts/check.sh` (build, unit tests and lint) on pull requests, in the merge queue and on pushes to `main`, on a GitHub-hosted runner, with sccache on the GitHub Actions cache. Range tests run where "Test range" says.
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`. It holds no rule of its own.
 *   `llms.txt` (Create): an index of the documents in the llms.txt convention, one link and one line each.
 *   `crates/README.md` and `scripts/README.md` (Create): what the folder holds, its entry points, its test command and the design sections or rules it serves.

@@ -300,6 +300,7 @@ for variant in "check github-actions success 77|merge_group .github/workflows/ci
   "||refuse" \
   "check github-actions failure 77|merge_group .github/workflows/ci.yml MC|refuse" \
   "check github-actions success 77|pull_request .github/workflows/ci.yml MC|refuse" \
+  "check github-actions success 77|push .github/workflows/ci.yml MC|refuse" \
   "check github-actions success 77|merge_group .github/workflows/other.yml MC|refuse" \
   "check other-app success 77|merge_group .github/workflows/ci.yml MC|refuse" \
   "other github-actions success 77|merge_group .github/workflows/ci.yml MC|refuse" \
