@@ -79,10 +79,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: code-review fixes (findings 1 to 6, 9 and 10).
-*   Head: the commit "docs: code-review fixes (TEST-2352)" on top of dccc2e4.
-*   Next step: diff review round 2 of the fixes since 54585b1.
-*   Files to read: docs/tasks/test-2352/code-review.md, docs/tasks/test-2352/egm_lite_checklist.md, docs/tasks/test-2352/followups.md.
+*   Step done: triage of diff review round 2 (fix-diff), final verdict findings 2 (1 P1, 1 P3).
+*   Head: the commit "docs: diff review round 2 and its triage (TEST-2352)" on top of e7699da.
+*   Next step: coordinator decides the P1 proposed fix (models_local_operation.md line 914). The P3 is in followups.md.
+*   Files to read: docs/tasks/test-2352/diff-review.md, docs/tasks/test-2352/followups.md.
 
 ---
 
