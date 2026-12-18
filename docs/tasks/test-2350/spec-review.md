@@ -26,3 +26,27 @@
 No finding goes to followups.md: each fix is in the checklist.
 
 Final verdict: findings 2 P1, 3 P2, 1 P3
+
+## Round 2
+
+[P1] Change targets, documentation made out of date: scripts/README.md, the row of `check-integration.sh`, says "Any other change runs the M1 range test on a range of its own". After this change, step 2 also runs `range/test-m2.sh` and writes `<dir>/m2-record`, so the row becomes false. The root README.md, line 47, describes only "The M1 range test" (`range/test-m1.sh`) as what runs in CI, and says nothing of the M2 test or of the published record in `docs/runs/m2/`. Neither file is a change target. Fix: add scripts/README.md (the `check-integration.sh` row: the M1 and M2 range tests, and the `m2-record` folder) and README.md (an item for the M2 range test, its CI run and the record in `docs/runs/m2/`) to the change targets. Both are user-facing documents under rule 18, so add them to the writing audit item as well.
+
+[P2] Change target docs/runs/m2/ (README: "the commit that the run tested (an earlier head of the branch, not the merge commit)"): the `integration` workflow runs on `pull_request`, and `actions/checkout` with no `ref` checks out `refs/pull/<n>/merge`. That is a merge commit that GitHub makes of the head and the base, and it is not on the branch. So the commit that the run tested is not "an earlier head of the branch". Fix: have the README name both commits: the merge commit that the run checked out, from the job's checkout log or `github.sha` of the run, and the head of the branch that it was made from (`gh run view <id> --json headSha`). Or say which one it names and why.
+
+[P2] Test plan, "`--list` prints the same number of cases that a run counts": a run without `--on-target` counts the `refused` cases and the `accepted` cases (`accepted inspect os_release` and the 14 valid inputs), and its last line is "refused_input: PASS <n> cases". `--list` prints the refused cases only, as the decision says, so the two numbers differ by 15 and the planned check fails. Fix: compare `--list` with the number of `refused` calls, for example by having the run print the refused count as well, or state the expected difference.
+
+[P3] Change target range/test-m2.sh: it "writes the address of each planted target into its scratch copy of the scope file", but the checklist does not say where it reads the addresses. `range/up.sh` reads the machines file named by `SEAWALL_RANGE_MACHINES` (default `range/machines.toml`), so a run with another machines file can give `up.sh` and `test-m2.sh` different addresses. Fix: say that `test-m2.sh` reads `address` from the same file, honouring `SEAWALL_RANGE_MACHINES`, and fails at `setup` when a planted machine has no `address`.
+
+[P3] Decision "The refused-input list on the range": the case with no words (`refused` with no argument) prints as `''` with `printf %q`, the same line as the case of one empty word. Say how `--list` prints the zero-word case, so that the two stay apart in the counts. Both are not sendable either way.
+
+### Triage
+
+*   [1] [P1] PROPOSE FIX: confirmed. scripts/README.md line 15 says "Any other change runs the M1 range test on a range of its own", and README.md line 47 names only `range/test-m1.sh` as the range test in CI. The checklist adds both files as change targets (the `check-integration.sh` row with the M1 and M2 tests and `<dir>/m2-record`; an item for the M2 range test, its CI run and `docs/runs/m2/`) and adds both to the writing audit item.
+*   [2] [P2] PROPOSE FIX: trivial. .github/workflows/integration.yml runs on `pull_request`, and the checkout then takes `refs/pull/<n>/merge`. The `docs/runs/m2/` README names both commits: the merge commit that the run checked out (`github.sha`) and the head of the branch (`gh run view <id> --json headSha`).
+*   [3] [P2] PROPOSE FIX: trivial. helper/tests/refused_input.sh lines 191 to 207 hold 15 `accepted` calls (one always, 14 without `--on-target`), and `accepted()` adds to `total`. The test plan now says that `--list` prints one line for each `refused` call, the run's count without `--on-target` less 15.
+*   [4] [P3] PROPOSE FIX: trivial. range/up.sh line 33 reads `SEAWALL_RANGE_MACHINES`. The decision now says that `test-m2.sh` reads `address` from the same file and ends `FAIL setup` when a planted machine has none.
+*   [5] [P3] PROPOSE FIX: trivial. `--list` prints the case with no words as an empty line and the case of one empty word as `''`, and the test counts both as not sendable.
+
+No finding goes to followups.md: each fix is in the checklist. No P0 or P1 stays open, and the checklist's "## Known risks" says so.
+
+Final verdict: known risks
