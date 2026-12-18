@@ -13,7 +13,10 @@ A Debian 13 install with a root password has no `sudo` until you install it. Run
 
 ## 1. Install the packages
 
+Update the package lists first. On a fresh install, the lists can be empty or out of date. Then `apt-get install` fails.
+
 ```sh
+apt-get update
 apt-get install openssh-server iproute2 nftables sudo
 ```
 
@@ -48,6 +51,12 @@ visudo -c
 ```
 
 The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows.
+
+A wildcard needs a word after the mode, so each mode also has a rule for the mode word alone. With it, `inspect` alone reaches the helper, which refuses it with exit 64. Some inputs match no rule. `sudo` refuses them with "sudo: a password is required" and exit 1:
+
+*   No mode at all, such as an empty command over SSH.
+*   An unknown mode.
+*   A mode of the other account, such as `apply` for `seawall-read`.
 
 ## 5. Install the public keys
 
@@ -99,13 +108,13 @@ It prints the SHA-256 checksum of the installed helper. It equals `sha256sum hel
 | `ssh_password_login` | None | `enabled` or `disabled` |
 | `account_state` | An account name that matches `^[a-z_][a-z0-9_-]{0,31}$` | `absent`, `locked` or `unlocked` |
 | `listening` | A TCP port from 1 to 65535, with no leading zero | `not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked` |
-| `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed` |
+| `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none` |
 
 `ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
 
-The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. When the helper is unsure, it reports `allowed`.
+The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
 The exit code tells the result:
 
@@ -141,7 +150,7 @@ What each step type does:
 | --- | --- | --- | --- |
 | `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
 | `account_lock <name>` | Runs `usermod -L <name>` | The status letter of `passwd -S`: `L`, `P` or `NP` | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d` |
-| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet | The table name | Deletes the table |
+| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of a family that the listener serves | The table name | Deletes the table |
 
 The firewall step changes the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes the table, and the port is open again. `ufw reload` leaves the table alone.
 
