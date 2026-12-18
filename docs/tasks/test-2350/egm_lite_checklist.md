@@ -121,8 +121,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 on 5e8445a ([✅ LGTM], one P3 sent to followups.md); record in docs/tasks/test-2350/diff-review.md.
-*   Draft pull request #41 exists: the publish step edits it instead of creating one.
-*   Head: the commit that adds this handoff. The gate changes wait for the owner's acceptance line.
-*   Next step: code review of pull request #41.
-*   Files to read: docs/tasks/test-2350/egm_lite_checklist.md, docs/tasks/test-2350/diff-review.md, docs/tasks/test-2350/followups.md.
+*   Step done: code review of pull request #41 (`code-review medium 41`) on 039ded4: no findings; record in docs/tasks/test-2350/code-review.md, which ends with `Blocking issues: none`.
+*   No fix-diff round is needed: the code review changed no code.
+*   Head: the commit that adds code-review.md. The gate changes wait for the owner's acceptance line.
+*   Next step: verify the records, then mark pull request #41 ready for the merge queue.
+*   Files to read: docs/tasks/test-2350/egm_lite_checklist.md, docs/tasks/test-2350/code-review.md, docs/tasks/test-2350/followups.md.
