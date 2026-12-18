@@ -109,12 +109,18 @@ Each changed user-facing document ran better-writing, no-ai-slop (detect, then e
 
 Spec review: required
 
+## Code-review fixes
+
+*   Finding 1 (docs/designs/seawall.md): "Check files" now names the reasons `read_failed`, `unexpected_value` and `argument_not_in_file`, and the `check_failed` bullet of `scope_check` lists the five reasons of a check file's state.
+*   Finding 3 (scripts/tests/test_helper_os_release.sh): after the sed, a grep checks that the copy has the line `os_release_file=$scratch/os-release` and fails with a clear message when it does not.
+*   Finding 2 went to followups.md in the triage.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1, verdict LGTM (reviewed head ce96045660c3449a3f5a7f41ef3b510d896ea91d).
-*   Head: the triage commit (`git log -1` on task/test-2338), with no change outside docs/tasks/test-2338.
-*   Next step: the step after a passed diff review (full check and pull request).
-*   Files to read: docs/tasks/test-2338/diff-review.md, docs/tasks/test-2338/followups.md.
+*   Step done: code-review fixes, findings 1 and 3 fixed (see "## Code-review fixes"), finding 2 in followups.md.
+*   Head: the code-review fixes commit (`git log -1` on task/test-2338).
+*   Next step: diff review round 2 of `git diff ce96045660c3449a3f5a7f41ef3b510d896ea91d`.
+*   Files to read: docs/tasks/test-2338/code-review.md, docs/designs/seawall.md, scripts/tests/test_helper_os_release.sh.
 
 ---
 

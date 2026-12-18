@@ -18,6 +18,8 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/test_helper_os_release.XXXXXX")" || exit 2
 trap 'rm -rf "$scratch"' EXIT
 sed "s|^os_release_file=/etc/os-release$|os_release_file=$scratch/os-release|" "$helper" \
   >"$scratch/seawall-helper" || fail "cannot copy the helper"
+grep -qxF "os_release_file=$scratch/os-release" "$scratch/seawall-helper" ||
+  fail "the copy has no line os_release_file=$scratch/os-release: TMPDIR holds a character that sed reads"
 
 cases=0
 
