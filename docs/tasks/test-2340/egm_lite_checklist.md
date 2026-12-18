@@ -80,11 +80,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 ([✅ LGTM], 1 P2 and 2 P3 to followups.md).
-*   Reviewed head: bffbb5a2228cbc7441e0f92529e2d745955cd50e. Nothing outside the records folder changed after it.
+*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none".
+*   Code review head: 50acad8d1f05019bae850e390f0eea2a6af299a7. Nothing outside the records folder changed after bffbb5a.
 *   Head: this commit (`git log -1` on task/test-2340).
-*   Next step: open the pull request.
-*   Files to read: docs/tasks/test-2340/diff-review.md, docs/tasks/test-2340/followups.md.
+*   Next step: the pull request is ready to merge.
+*   Files to read: docs/tasks/test-2340/code-review.md, docs/tasks/test-2340/followups.md.
 
 ---
 
