@@ -57,7 +57,7 @@ The pilot of TEST-2326 ([docs/dagger-pilot.md](../../dagger-pilot.md)) recommend
 *   Verified at exec, with a narrower meaning: the sccache `v0.21.0` README says that with `SCCACHE_IGNORE_SERVER_IO_ERROR=1` sccache "gracefully failover to the local compiler" when it fails to communicate with its server, and `src/commands.rs` compiles locally when the server cannot start or its answer cannot be read. A server that cannot start because the store fails at startup is covered. A store failure during a build is not an I/O error of the client: `docs/GHA.md` says that the build continues when the service rate-limits, and the compile counts as a miss. The variable stays in `ci.yml`.
 *   Verified at exec: `cargo clippy --workspace --all-targets --locked -- -D warnings` with sccache `v0.21.0` on a local disk cache and `CARGO_INCREMENTAL=0`. Clean tree, cold: exit 0, 126 misses. With a `useless_vec` function added to `crates/evidence/src/lib.rs` and a new empty `target` directory: exit 101, 113 hits, 12 misses. Again with a new `target` directory: exit 101, the same counts. sccache does not cache a failed compile, so the warned crate misses every time. After the revert: exit 0. The edit was reverted with `git checkout`.
 *   Verified at exec, with a gap: `downloadSCCache` in `src/setup.ts` of the action at the pinned sha downloads `<archive>.sha256` from the same sccache release and fails the step when the SHA-256 differs. That checks the download, not against a pin in this repository. The `ci.yml` top comment says that sccache is the one tool not checked against a SHA-256 pin in the file. The alternative install is in `followups.md`.
-*   [⏳ ACK] A pull request from a fork writes only to its own ref's cache scope, so it cannot change the cache that `main` and other pull requests read. Verification at exec: GitHub's cache documentation ("Restrictions for accessing a cache").
+*   Verified at exec: a `pull_request` run, from a fork or not, writes only to its own ref's cache scope, so it cannot change the cache that `main` and other pull requests read. GitHub's "Dependency caching" reference, "Restrictions for accessing a cache": a cache that a `pull_request` run creates is created for the merge ref (`refs/pull/.../merge`), and a run cannot restore caches of child or sibling branches. Not checked: the section "Cache access for low-trust workflow triggers" of the same page.
 *   [⏳ ACK] A `push` run on `main` writes the cache that the next pull request restores. The first pull request after this task merges shows it. The coordinator records its `ci` time in the Macro report.
 
 ## Pre-review exclusions
@@ -94,7 +94,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec of the change targets, and scripts/check.sh: PASS 714912658cd1b1de8455aa07a3f0fdb3af327e20. Only the empirical test of the coordinator is open.
-*   Head: the commit "docs: exec record of TEST-2333".
-*   Next: diff review round 1 of the whole task diff against the merge base with origin/main.
-*   Read: docs/tasks/test-2333/egm_lite_checklist.md, docs/tasks/test-2333/followups.md.
+*   Step done: triage of diff review round 1 (LGTM, reviewed head 7723c855eea434a8c67e159efa6592cc9fa0c89a). Records only after it.
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2333".
+*   Next: open the pull request and run the code review.
+*   Read: docs/tasks/test-2333/diff-review.md, docs/tasks/test-2333/followups.md.
