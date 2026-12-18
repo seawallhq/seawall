@@ -42,3 +42,24 @@ Notes from the review (no finding):
 1.  [P3] The `uninstall_failed` row in docs/agents.md and docs/install.md name only the `placed` lines, the target names and the target commands, not the `record unreadable` and `scope file unreadable` lines. PROPOSE FIX, later: the round passed, so the documents stay at the reviewed head. The JSON sentence already covers `record_error` and `scope_error`. Written to followups.md.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: c78e7cf1c96ccbbd60967cb74e489aa18229ecb8
+
+[✅ LGTM]
+
+Rebase round: I reviewed the whole task diff against the new origin/main (4cd795d, "CLI: split main.rs into modules", TEST-2353). The task's CLI code moved from crates/cli/src/main.rs and crates/cli/src/uninstall.rs into crates/cli/src/commands/retest.rs, commands/status.rs and commands/uninstall.rs. Compared with the last reviewed head, uninstall.rs changes only its imports (`crate::output::Outcome`, `crate::record::RETRY_DELAY`). `retest_outcome`, `check_skipped_item` and `check_skipped_check` are the same apart from their module. `CHECK_LIMITS` became `pub(crate)` so that retest can share it. The test_packaging.sh assertions now read commands/check.rs and commands/retest.rs. The design entry now names `crates/cli/src/commands/uninstall.rs`. The gateway, the packaging units, sysusers.conf and the CLI tests are the same as at the last reviewed head. scripts/check.sh passes at c78e7cf.
+
+Known risk (chown only while a tool user or group exists): `Removal::run` in crates/cli/src/commands/uninstall.rs sets `owner_root` only when etc/passwd or etc/group names one of the tool's users or groups and the record folder exists. The second run in `uninstall_removes_each_item_and_a_second_run_removes_nothing` (crates/cli/tests/cli_tests.rs) checks `nothing to remove`, `kept` without ` owner root`, `owner_root: false` and an empty command log. The risk is settled.
+
+[P3] docs/tasks/test-2349/egm_lite_checklist.md, "Change targets" and "Decisions": these still name crates/cli/src/main.rs as the home of `retest` and `status`, and crates/cli/src/uninstall.rs as the uninstall module. After the rebase they are crates/cli/src/commands/retest.rs, commands/status.rs and commands/uninstall.rs. Fix: add a build note that records the move.
+
+[P3] crates/cli/src/main.rs, module comment ("and `status`, every result is `clean`. `commands/fix.rs` and `commands/control.rs` give the exit 0"), and crates/gateway/src/main.rs, the doc comment of `decide` ("`resume` and `retest` take no field, and other fields are ignored. Every other operation is not built"): these comment lines are longer than the 100 columns of the code around them. Fix: rewrap them.
+
+### Triage
+
+1.  [P3] The checklist's "Change targets" and "Decisions" still name crates/cli/src/main.rs and crates/cli/src/uninstall.rs, which the rebase moved to crates/cli/src/commands/. PROPOSE FIX, done in this round: a build note in the checklist records the move. The checklist is in the records folder, so no code changes after the reviewed head.
+2.  [P3] A module comment line in crates/cli/src/main.rs (line 15, 102 columns) and the doc comment of `decide` in crates/gateway/src/main.rs (line 1950, 103 columns) are longer than 100 columns. PROPOSE FIX, later: the round passed, so the code stays at the reviewed head. Written to followups.md.
+
+Final verdict: LGTM

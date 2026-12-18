@@ -73,10 +73,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, added "Blocking issues: none" to code-review.md.
-*   Head: the code-review tail commit after cad4230.
+*   Step done: triage of diff review round 3 (rebase), Final verdict: LGTM.
+*   Reviewed head: c78e7cf. This commit changes only the records folder.
 *   Next step: push and mark the pull request ready.
-*   Files to read: docs/tasks/test-2349/code-review.md.
+*   Files to read: docs/tasks/test-2349/diff-review.md.
 
 ## Code-review fixes
 
@@ -87,6 +87,7 @@ Spec review: required
 *   The no-pair line of `retest` adds both `skipped` and `skipped_checks` to its `outputs`. `skipped` lists the targets of runnable pairs that the scope file does not hold. A closed pair with an unknown check id goes to `skipped_checks` whatever its target.
 *   `seawall uninstall` reads the scope file with `gateway::scope::load`, so crates/cli depends on the internal crate `gateway` (no new external crate). It runs `chown` only when the record folder exists. Its JSON also has `targets`, `record_error` and `scope_error`.
 *   docs/evidence-schema.md lists no actions of a check line, so it is unchanged.
+*   The rebase onto TEST-2353 moved the CLI code: `retest` is in crates/cli/src/commands/retest.rs, `status` in commands/status.rs and the uninstall module in commands/uninstall.rs. "Decisions" and "Change targets" keep the paths of the first build.
 
 ## Writing audit
 
