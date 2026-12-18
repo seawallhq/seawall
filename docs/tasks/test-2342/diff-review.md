@@ -18,3 +18,25 @@ Reviewed head aab0d6e33b61efa78eaf32564d03fa9609c2b366 against the merge base d3
 2.  [P3] The saved `expire` file is not checked to be one line: PROPOSE FIX, as a follow-up. The finding holds: `$(cat ...)` strips trailing newlines, so a file with trailing blank lines passes the `*[!0-9]*` test (helper/seawall-helper, the `account_lock` case of the `reverse` pre-check). The value is still empty or all digits, so the restore is correct. The fix goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 970e4de79c142216837889885efbeb228246e573
+
+[✅ LGTM]
+
+Reviewed the fixes since aab0d6e33b61efa78eaf32564d03fa9609c2b366 at head 970e4de79c142216837889885efbeb228246e573: the `account_lock` case of the `reverse` pre-check and `restore_account` in helper/seawall-helper, and the matching checklist edits ("Change targets", "Test plan", "Test results", "Pre-review exclusions", "Code-review fixes", "Handoff"). Checked:
+
+*   `reverse` pre-check (helper/seawall-helper lines 1505-1516): a missing `expire` (neither `-e` nor `-L`) is accepted. A dangling or live symlink, a non-regular file, an unreadable file or a value that is not empty or all digits still exits 2 through `fail_reverse` before any change.
+*   `restore_account` (lines 1214-1218): with no `expire` file it restores the letter, checks `passwd -S` against it and leaves field 8 alone. That is the exact prior state for a state saved by the old helper, which ran only `usermod -L`. A dangling symlink falls through to `cat`, which fails and gives `x`, so `why` is set. The pre-check refuses that case first in any event.
+*   The apply path cannot leave a new-helper state with no `expire` file. `save_account` writes into `$state_dir/.<plan id>.new`, and a failed write removes that directory before the rename (lines 1388-1399), so the missing-file branch is reached only by an old-helper state.
+*   `shellcheck helper/seawall-helper` and `dash -n helper/seawall-helper` pass at this head.
+*   The checklist now matches the code. The exclusion is gone, and the Test plan replaces "removed" with "a symlink" and adds the `p5`/`p6` cases. Test results records both containers. No local absolute path or range value appears in the changed records.
+
+[P3] helper/install.md line 156 (the reverse cell of the `account_lock` row) says the reverse always runs `chage -E`. It does not mention that a saved state from the earlier helper has no expiry date, so the reverse leaves field 8 as it is. This matters only to an operator who upgrades with a pending plan. Fix if wanted: add one sentence to that cell, for example "A saved state from a helper before this change has no expiry date, and the reverse leaves field 8 as it is."
+
+### Triage
+
+1.  [P3] The reverse cell of the `account_lock` row in helper/install.md does not say what the reverse does with a saved state from the earlier helper: PROPOSE FIX, as a follow-up. The finding holds: `restore_account` in helper/seawall-helper leaves field 8 as it is when the saved state has no `expire` file, and the cell says only that `chage -E` runs. It matters only to an operator who upgrades the helper with a pending plan. The round passed, and a change outside the records folder now needs a new round (rule 5), so the fix goes to `followups.md`.
+
+Final verdict: LGTM
