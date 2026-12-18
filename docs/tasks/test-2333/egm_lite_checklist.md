@@ -94,7 +94,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none"; no line added.
-*   Head: the commit "docs: code-review tail of TEST-2333", on top of af091f5d08f55fb926269fdc15e33c1de3f6c8f9.
+*   Step done: triage of diff review ## Round 2 (rebase), LGTM with no findings.
+*   Head: the commit "docs: triage of diff review round 2 (rebase) of TEST-2333", on top of 4c7e4bca2b32d421593cc1831b43ed42b8229a21.
 *   Next: verify step.
-*   Read: docs/tasks/test-2333/code-review.md, docs/tasks/test-2333/diff-review.md.
+*   Read: docs/tasks/test-2333/diff-review.md, docs/tasks/test-2333/code-review.md.

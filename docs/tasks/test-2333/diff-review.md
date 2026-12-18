@@ -24,3 +24,29 @@ Checked: the whole task diff against the merge base 3dab3c16ce52301c34e0f825c9ff
 *   [P3] `.github/workflows/ci.yml` `concurrency` cancels a `push` run on `main` when a second merge follows: PROPOSE FIX, deferred to `followups.md` (rule 5). It costs cache writes only, never the result.
 
 Final verdict: LGTM
+
+## Round 2 (rebase)
+
+Reviewed head: 4c7e4bca2b32d421593cc1831b43ed42b8229a21
+
+[✅ LGTM]
+
+Clean-rebase round for TEST-2333. Reviewed head: 4c7e4bca2b32d421593cc1831b43ed42b8229a21.
+
+Clean claim, checked in the task worktree:
+
+*   I re-ran `git range-diff --creation-factor=100 3dab3c16ce52301c34e0f825c9ffebc016ad9d83..d0bca229312126104d5a3f004fe865fec9034df8 8a0f5690ce0ee16bdfdf5d8fccd935fe79b576ca..4c7e4bca2b32d421593cc1831b43ed42b8229a21`. Its output matches the range-diff file line for line. The only difference is the file's final newline.
+*   All 8 task commits pair as `=`. No commit is unpaired, and no pair shows a changed added or removed line or a changed file header line. Both ranges have 8 commits.
+*   The new head, 4c7e4bca2b32d421593cc1831b43ed42b8229a21, is the reviewed head and the worktree HEAD. No commit comes after the rebase.
+*   The new base, 8a0f5690ce0ee16bdfdf5d8fccd935fe79b576ca, is the merge base of the head and `origin/main`. The old base, 3dab3c16ce52301c34e0f825c9ffebc016ad9d83, is an ancestor of it.
+*   The last reviewed head, 7723c855eea434a8c67e159efa6592cc9fa0c89a, is an ancestor of the old head, d0bca229312126104d5a3f004fe865fec9034df8. `git diff --name-only` between them lists only `docs/tasks/test-2333/code-review.md`, `diff-review.md`, `egm_lite_checklist.md` and `followups.md`, all in the records folder. The old head holds no unreviewed code.
+
+Overlap with main: the new base brings TEST-2332, which changes `scripts/merge.sh`, `scripts/tests/test_merge_queue.sh` and `AGENTS.md`. The task also changes `scripts/tests/test_merge_queue.sh` and `AGENTS.md`. The task commit still pairs as `=`, and `scripts/tests/test_merge_queue.sh` passes at the head (`test_merge_queue: ok (27 cases)`). That includes the task's new `push` case, run against the new `merge.sh`.
+
+No findings.
+
+### Triage
+
+None: the round has no findings.
+
+Final verdict: LGTM
