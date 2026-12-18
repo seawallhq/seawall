@@ -100,7 +100,7 @@ M2-A (TEST-2344, the executor `seawall-executord`, commit 4effa39) and M2-B (TES
     *   no-ai-slop (detect, then edit): no finding.
     *   humanizer: no finding.
 *   `docs/agents.md`
-    *   better-writing: the intro sentence, the `target_busy` row of `fix_plan`, steps 5 and 6 of `fix_approve` and the run of `fix_reverse` were over 22 words. Each was split. "has no longer" became "no longer has" in two `not_in_scope` rows. "could not" became "cannot" (banned modal) in the `plan_id_failed` row.
+    *   better-writing: the intro sentence, the `target_busy` row of `fix_plan`, steps 5 and 6 of `fix_approve` and the run of `fix_reverse` were over 22 words. Each was split. "has no longer" became "no longer has" in two `not_in_scope` rows. The banned modal in the `plan_id_failed` row became "cannot".
     *   no-ai-slop (detect, then edit): no finding.
     *   humanizer: no finding.
 *   `docs/install.md`
