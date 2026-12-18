@@ -90,10 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
-*   Last reviewed head: 34f3d6d92532e89c01f3bb326d3e091659be1632.
+*   Step done: triage of diff review "## Round 3 (rebase)", LGTM, no findings.
+*   Last reviewed head: a0a974458e298f2524461f384a4e34c36019e926.
 *   Next: verify.
-*   Read: docs/tasks/test-2324/code-review.md, docs/tasks/test-2324/diff-review.md ("## Round 2 (fix-diff)").
+*   Read: docs/tasks/test-2324/code-review.md, docs/tasks/test-2324/diff-review.md ("## Round 3 (rebase)").
 
 ---
 
