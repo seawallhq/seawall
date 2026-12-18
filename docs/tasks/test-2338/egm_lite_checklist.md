@@ -111,10 +111,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec of this checklist (build), every item done.
-*   Head: the build commit (`git log -1` on task/test-2338).
-*   Next step: diff review round 1.
-*   Files to read: docs/tasks/test-2338/egm_lite_checklist.md, docs/tasks/test-2338/followups.md.
+*   Step done: triage of diff review round 1, verdict LGTM (reviewed head ce96045660c3449a3f5a7f41ef3b510d896ea91d).
+*   Head: the triage commit (`git log -1` on task/test-2338), with no change outside docs/tasks/test-2338.
+*   Next step: the step after a passed diff review (full check and pull request).
+*   Files to read: docs/tasks/test-2338/diff-review.md, docs/tasks/test-2338/followups.md.
 
 ---
 
