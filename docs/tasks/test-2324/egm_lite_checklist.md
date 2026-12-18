@@ -82,12 +82,18 @@ Spec review: required
 *   `README.md`, no-ai-slop: no pattern in the changed line. No change.
 *   `README.md`, humanizer: no pattern in the changed line. No change.
 
+## Code-review fixes
+
+*   Triage item 1, `tomllib` needs Python 3.11: `scripts/tests/test_packaging.sh` now fails with a clear message when `python3` is older than 3.11, and AGENTS.md "Before you begin" names Python 3.11 or later.
+*   Triage item 4, the `--read-key` pattern: it now ends in the closing `'` of the `sh -c` string, so a longer key path fails the test.
+*   Triage items 2 and 3 are follow-ups in `followups.md`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, two P3 in followups.md).
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2324" on task/test-2324. Last reviewed head: 70a502cf51d2c0a432449cb66d945f47f681c839.
-*   Next: code review.
-*   Read: docs/tasks/test-2324/egm_lite_checklist.md, docs/tasks/test-2324/diff-review.md, the diff against the merge base with origin/main.
+*   Step done: code-review fixes (triage items 1 and 4).
+*   Head: the commit "fix: code-review fixes of TEST-2324" on task/test-2324. Last reviewed head: 70a502cf51d2c0a432449cb66d945f47f681c839.
+*   Next: fix-diff review round 2 of `git diff 70a502cf51d2c0a432449cb66d945f47f681c839`.
+*   Read: docs/tasks/test-2324/egm_lite_checklist.md ("## Code-review fixes"), docs/tasks/test-2324/code-review.md.
 
 ---
 

@@ -14,6 +14,9 @@ fail() { echo "test_packaging: FAIL $*"; exit 1; }
 unit_value() { sed -n "s/^$2=//p" "$1" | head -n 1; }
 
 # config.toml: exactly the four keys, with the defaults of the design.
+# tomllib needs Python 3.11 or later, as AGENTS.md "Before you begin" says.
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' ||
+  fail "python3 is $(python3 -V 2>&1), and this test needs Python 3.11 or later for tomllib"
 out="$(python3 - "$pkg/config.toml" 2>&1 <<'EOF'
 import sys, tomllib
 with open(sys.argv[1], "rb") as f:
@@ -42,7 +45,7 @@ grep -qxF 'const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;' "$root/crates/gatew
 gw_exec="$(unit_value "$gw" ExecStart)"
 [ -n "$gw_exec" ] || fail "the gateway unit has no ExecStart="
 for arg in "--record $record_dir " "--socket /run/seawall/gateway.sock " \
-  "--read-key /var/lib/seawall/keys/gw/read" "< /etc/seawall/installation "; do
+  "--read-key /var/lib/seawall/keys/gw/read'" "< /etc/seawall/installation "; do
   case "$gw_exec" in
     *"$arg"*) ;;
     *) fail "the gateway ExecStart= lacks '$arg'" ;;
