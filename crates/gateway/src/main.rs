@@ -2,7 +2,7 @@
 //!
 //! It listens on a Unix socket and answers one JSON object per line. It reads the caller's user
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
-//! of the record, and every request writes one record line through the `evidence` crate.
+//! of the record, and every request writes one or more record lines through the `evidence` crate.
 //!
 //! Two operations are built so far. `scope_check` reads the scope file, connects to each target
 //! over SSH as `seawall-read` with the read key, accepts only the pinned host key and compares
@@ -83,9 +83,9 @@ struct Config {
     socket: PathBuf,
     record: PathBuf,
     installation: String,
-    /// The scope file, read at each `scope_check` request.
+    /// The scope file, read at each `scope_check` and `check` request.
     scope: PathBuf,
-    /// The private key of `seawall-read`, read at each `scope_check` request.
+    /// The private key of `seawall-read`, read at each `scope_check` and `check` request.
     read_key: PathBuf,
     operators_group: String,
     approvers_group: String,
