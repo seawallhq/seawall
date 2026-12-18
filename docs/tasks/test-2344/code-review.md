@@ -27,3 +27,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 2.  [nit] crates/executor/src/main.rs line 400, no `host_key` after a refused sign-in: follow-up. Evidence: `read::connect` returns `ReadError::Unreachable("the target refused the sign-in as ...")` for a refused sign-in (crates/gateway/src/read.rs line 305), and `gate_failure` sets `host_key` only for `CannotRead`, `HelperRefused` and `HelperFailed`. No target changes and the request fails closed, so it harms nobody. The fix needs a new `ReadError` variant in the shared gateway module, which is not trivial. Recorded in followups.md.
 
 To fix: 1 (finding 1). Contested: none.
+
+Blocking issues: none

@@ -87,11 +87,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM, and the P3 fixed in "## Writing audit".
-*   Reviewed head of round 2: a1b85d6b1984644cc133626b4ed5124281ee3cbb.
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
 *   Head: this commit (`git log -1` on task/test-2344).
-*   Next step: the code-review tail step.
-*   Files to read: docs/tasks/test-2344/diff-review.md, "## Round 2 (fix-diff)".
+*   Next step: the step after the code-review tail in the runner.
+*   Files to read: docs/tasks/test-2344/code-review.md.
 
 ## Writing audit
 
