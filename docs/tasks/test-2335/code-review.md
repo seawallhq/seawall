@@ -23,3 +23,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 ## Fixes
 
 *   [1] Fixed in `helper/seawall-helper` and the design's "The helper": see the checklist, "Code-review fixes".
+
+Blocking issues: none

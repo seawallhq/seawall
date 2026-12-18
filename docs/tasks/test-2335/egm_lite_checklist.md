@@ -88,10 +88,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM, finding 1 fixed in this checklist.
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
 *   Last reviewed head: 56083fa9313e7d31e34a938b750ccc96f63af47e.
-*   Next step: the code-review tail step.
-*   Files to read: diff-review.md "Round 2 (fix-diff)", code-review.md.
+*   Next step: the runner's verify step.
+*   Files to read: code-review.md, diff-review.md.
 
 ---
 
