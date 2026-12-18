@@ -38,3 +38,21 @@ The fix of code review finding 1 is correct and minimal. In helper/seawall-helpe
 No finding goes to followups.md.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 892e81d69d878077bf71dbc3950da86030241d13
+
+[✅ LGTM]
+
+Whole-diff (rebase) round at 892e81d69d878077bf71dbc3950da86030241d13 against origin/main 1292d78. The diff file matches `git diff 1292d78 HEAD`. The range-diff pairs every task commit as "=", and 892e81d is the commit after the rebase. It moves the `usermod -L` clause of the "Step types" bullet behind a ". It runs" sentence, so `design_names` in crates/checks/tests/format_tests.rs still reads exactly the three step types. shellcheck 0.12.0 passes on helper/seawall-helper and helper/tests/refused_input.sh. The check log of 892e81d ends with `check.sh: PASS 892e81d...` and `refused_input: PASS 343 cases`. No dependency or pin changes, so rule 20 does not apply.
+
+[P2] crates/checks/src/lib.rs:782-789 (and its test at lines 1135-1148): the rebase brought in TEST-2337's checks crate, which keeps its own copy of the plan-id rule with the old pattern `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$` (doc comment and `b[0].is_ascii_alphanumeric() || b[0] == b'_'`). This task narrows the helper's rule to `^[A-Za-z_][A-Za-z0-9_-]{0,63}$` (helper/seawall-helper `valid_plan_id`, docs/designs/seawall.md line 176, helper/install.md). The checklist premise "No plan id exists yet outside the helper" no longer holds on the new base. Failure scenario: a check file with `detect.fact = "pending"` and `detect.finding = "300"` passes `valid_finding`, but the helper can never print that plan id, so the check can never match. The design's "Check files" rule says `detect.finding` is "a value that the fact can print". `Fact::Pending.can_print` also accepts a `pending` line that starts with a digit, which the helper no longer prints. Fix: in `valid_plan_id` of crates/checks/src/lib.rs, make the first byte `b[0].is_ascii_alphabetic() || b[0] == b'_'`, update its doc comment to the new pattern, add `"300"`, `"1p"` and `"9"` to the rejected ids of `package_names_and_plan_ids`, and add crates/checks/src/lib.rs to the change targets of the checklist. Another option is to record the gap as a follow-up for the checks crate.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX, deferred. Confirmed: `valid_plan_id` in crates/checks/src/lib.rs still documents `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$` and accepts a first byte with `b[0].is_ascii_alphanumeric() || b[0] == b'_'`, while `valid_plan_id` in helper/seawall-helper (lines 92-96) accepts only `[A-Za-z_]*` as the first character. The checks crate came in with the rebase from TEST-2337. The round passed, and a change outside the records folder needs a new round (rule 5), so the fix goes to followups.md: narrow the first byte in the checks crate to `b[0].is_ascii_alphabetic() || b[0] == b'_'`, update its doc comment, and add `"300"`, `"1p"` and `"9"` to the rejected ids of `package_names_and_plan_ids`.
+
+The finding goes to followups.md.
+
+Final verdict: LGTM
