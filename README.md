@@ -50,7 +50,7 @@ M2, Fixes, has started. These parts are in the code:
 
 *   Fixes: `seawall fix plan` plans the fix of one finding and prints the fix card. `seawall fix approve` applies the plan through the executor service `seawall-executord`, runs its health checks and reverses the step when one fails. `seawall fix reverse` restores the state from before the step. `seawall stop` and `seawall resume` stop and resume the gateway.
 *   Re-test and uninstall: `seawall retest` runs the checks behind closed findings and open human-only findings again. `seawall uninstall` removes the tool's own files from its machine.
-*   The M2 range test: `range/test-m2.sh` checks the M2 pass condition on the test range. It runs in CI next to the M1 range test. The record of its CI run is in `docs/runs/m2/`. It passed on the owner's range.
+*   The M2 range test: `range/test-m2.sh` checks the M2 pass condition on the test range. It runs in CI next to the M1 range test. The record of its CI run is in [docs/runs/m2/](docs/runs/m2/README.md). It passed on the owner's range.
 
 The designs of the next slices are in `docs/designs/`, in the order they are built. The check library comes first, after M2 closes: [docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md). Domain assessment comes second ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation third ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)).
 

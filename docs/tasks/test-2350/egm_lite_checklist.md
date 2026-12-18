@@ -5,7 +5,23 @@ Task id: test-2350
 Branch: task/test-2350
 Review baseline: 86cfa6cb1caaee50e31832b1962dce039a2f2140
 Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "Milestones" (M2), "Test range", "Verification Plan", "The helper" (exit codes, guard timer, `pending`), "Closed lists" (step types, health types), "Check files", "Processes on the tool's machine" (`fix_plan`, `fix_approve`, `fix_reverse`), "Record", "2. `helper/` (M0)" (the refused-input list), "9. `range/` (M0)" and "10. `docs/`"
-AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", "The integration check", rule 3 (Records), rule 8 (Merging: the gate files and `## Gate changes`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M2-F TEST-2349 is on `main` at 86cfa6c), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the pin of `actions/upload-artifact`), "Lessons from earlier repositories" (tests stay away from real servers, real system files and the user's SSH keys)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test", "The integration check", rule 3 (Records), rule 8 (Merging: the gate files and `## Range runs
+
+*   Owner's range: 2026-12-18, 22:45 to 22:50 UTC, commit `ed6bee379cb10b03867d9b4c5881bca36a40abb1` (the test code of the head; later commits change documents only). The tree went to a new folder under `<range dir>` with `git archive` over SSH, with a rustup 1.29.4 toolchain (Rust 1.100.1) and `CARGO_TARGET_DIR` in that folder. `range/up.sh`: four machines ready in 41 seconds. `range/test-m1.sh`: `test-m1: PASS` in 37 seconds. `range/test-m2.sh`: `ok build`, `ok check`, `ok fix-closes`, `ok reverse`, `ok health-fails`, `ok guard-reverse`, `ok refused-input` (288 cases sent to each clean machine, 53 not sendable), `ok verify-chain`, `test-m2: PASS` in 197 seconds. `range/down.sh` exited 0, and the folder with the tree, the toolchain and the build was deleted.
+*   An earlier run on 653b31a stopped at `FAIL reverse`: `read_fact` assigned the fact to its own local variable. ed6bee3 fixed it.
+*   CI: `integration` run 50405420961 on pull request #41 (draft), branch head `3a585c3fbe1377210809723263940934c385fc1f`, merge commit `4bea13b1e67613f7907b96e469c6c9d99963d60d`: `test-m1: PASS`, `test-m2: PASS`, `check-integration.sh: PASS range`, artifact `m2-record` uploaded. Its record is in `docs/runs/m2/`: `scripts/verify_chain.py docs/runs/m2` exits 0, and a search for each of the three values of the range settings file found nothing.
+
+## Writing audit
+
+| Document | better-writing | no-ai-slop (detect, then edit) | humanizer |
+| --- | --- | --- | --- |
+| range/README.md | Five sentences over the 22-word concept limit split: the planted address forwards, the arguments of `test-m2.sh`, the `gateway-ssh-health` build, `guard-reverse`, the blank split of the forced command, and the upload. "would" (banned modal) replaced by "arrives at". | No finding | No finding |
+| helper/README.md | No finding | No finding | No finding |
+| scripts/README.md | No finding | No finding | No finding |
+| README.md | No finding | No finding | No finding |
+| docs/runs/m2/README.md | No finding | No finding | No finding |
+
+## Gate changes`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M2-F TEST-2349 is on `main` at 86cfa6c), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the pin of `actions/upload-artifact`), "Lessons from earlier repositories" (tests stay away from real servers, real system files and the user's SSH keys)
 
 ## Goal
 
@@ -28,7 +44,7 @@ M2-F (TEST-2349, `retest`, its timer and `uninstall`, commit 86cfa6c) is on `mai
 
 ## Change targets
 
-- [ ] range/test-m2.sh (create): the M2 range test. Usage `range/test-m2.sh <run folder> [<export folder>]`. It needs `scope.toml`, `read_key`, `write_key` and `known_hosts` in the run folder and never writes there. It builds the gateway, the executor and the command line of the tree, and `gateway-ssh-health` from a scratch copy, into one `CARGO_TARGET_DIR`. It starts each gateway with `--config` of a scratch `config.toml` with `guard_delay_seconds = 120` and `plan_expiry_seconds = 3600` (120 seconds, so the guard timer cannot reverse a step before the gateway's `confirm` after up to 30 seconds of health checks on a slow runner), `--executor-socket` and both roles on the primary group of the user, and one executor with `--write-key`, `--scope` and `--gateway-user` of that user. All gateways write to one record. The cases, each with one `ok <case>` line, on `debian-planted` and `ubuntu-planted`:
+- [x] range/test-m2.sh (create): the M2 range test. Usage `range/test-m2.sh <run folder> [<export folder>]`. It needs `scope.toml`, `read_key`, `write_key` and `known_hosts` in the run folder and never writes there. It builds the gateway, the executor and the command line of the tree, and `gateway-ssh-health` from a scratch copy, into one `CARGO_TARGET_DIR`. It starts each gateway with `--config` of a scratch `config.toml` with `guard_delay_seconds = 120` and `plan_expiry_seconds = 3600` (120 seconds, so the guard timer cannot reverse a step before the gateway's `confirm` after up to 30 seconds of health checks on a slow runner), `--executor-socket` and both roles on the primary group of the user, and one executor with `--write-key`, `--scope` and `--gateway-user` of that user. All gateways write to one record. The cases, each with one `ok <case>` line, on `debian-planted` and `ubuntu-planted`:
     *   `build`: the four builds, and the changed gateway differs from the gateway of the tree.
     *   `check`: `seawall check` gives a finding for each of the three reversible files on both planted targets.
     *   `fix-closes`: for each reversible file and planted target, the fact read over SSH as `seawall-read` on `127.0.0.1:<ssh_port>`, then `fix plan <target> <check> [<argument>]` (`guest` for `default-account-unlocked`, `8080` for `management-port-public`), `fix approve` with state `applied`, and `seawall check --target` gives `clean` for that file.
@@ -38,21 +54,21 @@ M2-F (TEST-2349, `retest`, its timer and `uninstall`, commit 86cfa6c) is on `mai
     *   `refused-input`: the cases of `refused_input.sh --list` on `debian-clean` and `ubuntu-clean`, as in the decision above.
     *   `verify-chain`: `seawall evidence export`, `scripts/verify_chain.py` on the copy, and the copy to the export folder when one is given.
     The output and exit codes are those of `test-m1.sh`: `FAIL <case>: <what differed>` at the first failure, last line `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1), usage error exit 2. On exit it stops the gateway and the executor.
-- [ ] [range/machines.toml](../../../range/machines.toml) and [range/up.sh](../../../range/up.sh) (modify): the key `address` on the two planted machines and its two forwards, as in the decision above. `up.sh` checks the form `127.0.0.<n>` with n from 2 to 254, refuses an address that appears twice, and refuses to start when a listener holds port 8080 or the SSH port on that address or on a wildcard address.
-- [ ] [helper/tests/refused_input.sh](../../../helper/tests/refused_input.sh) (modify): `--list`, as in the decision above. Without it, the test runs as before.
-- [ ] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (modify, gate file): step 2 runs `range/test-m2.sh <dir>/run <dir>/m2-record` after `test-m1.sh`, with `FAIL test-m2`, removes `<dir>/m2-record` before `up.sh`, and its comment.
-- [ ] [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) (modify, gate file): a step that uploads `<dir>/m2-record` as the artifact `m2-record` when the check passed, with `if-no-files-found: ignore` for a light run and `retention-days: 30`, through `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2`, the newest release on 2026-12-18 (rule 20), and the header comment. The timeout of 60 minutes stays: the integration runs of today take about 4 minutes.
-- [ ] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (modify): a `test-m2` stub, the call `test-m2 <dir>/run <dir>/m2-record` in the order of calls, and a failing `test-m2` that still calls `down.sh` and ends `FAIL test-m2`.
-- [ ] [range/README.md](../../../range/README.md) (modify): the second forwards in the table and in "Reach the machines", the file `test-m2.sh`, and a section "The M2 range test" with its cases, what it needs from the run folder, the export folder, and that it changes the planted machines and reverses each change.
-- [ ] [helper/README.md](../../../helper/README.md) (modify): `--list`.
-- [ ] [scripts/README.md](../../../scripts/README.md) (modify): the row of `check-integration.sh`: a change other than a light one runs the M1 and the M2 range tests, and the M2 test writes its record to `<dir>/m2-record`.
-- [ ] [README.md](../../../README.md) (modify): an item for the M2 range test, `range/test-m2.sh`, that it runs in CI next to the M1 test, and that the record of its CI run is in `docs/runs/m2/`. The lines on M2 progress stay true to the code at merge time.
-- [ ] [AGENTS.md](../../../AGENTS.md) (modify): "The integration check", step 2: `test-m2.sh` and the artifact `m2-record`.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify): "Test range" (the loopback address and the 8080 forward of each planted machine, and why), "Milestones" (M2: the record is in `docs/runs/m2/`), "9. `range/` (M0)" (`test-m2.sh` and the `address` key) and "10. `docs/`" (`docs/runs/m2/`).
-- [ ] docs/runs/m2/ (create): the record files of the CI run (`evidence-NNNNNN.jsonl`), and README.md with both commits of the run: the merge commit that the `pull_request` run checked out (`refs/pull/<n>/merge`, the run's `github.sha` from the checkout log), which is not on the branch, and the head of the branch it was made from (`gh run view <id> --json headSha`). It names the run of the `integration` workflow that wrote them, the last fingerprint, and the command that checks them with `scripts/verify_chain.py`. Before the commit: `scripts/verify_chain.py docs/runs/m2` exits 0, and a search for each of the three values of the range settings file finds nothing, without writing those values anywhere.
-- [ ] Runs (this checklist, "## Range runs"): one passing run of `range/up.sh`, `range/test-m1.sh`, `range/test-m2.sh` and `range/down.sh` on the owner's range, from a copy of the tree on `<range host>` in `<range dir>`, with the date, the commit and the `test-m2: PASS` line. One passing `integration` run in CI with its run id, its commit and `check-integration.sh: PASS range`.
-- [ ] Writing audit (rule 18) of range/README.md, helper/README.md, scripts/README.md, README.md and docs/runs/m2/README.md: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full on each changed document, with the fixes of each skill in before the next runs. Findings, or "no finding", for each document and skill under "## Writing audit".
-- [ ] Checks: `shellcheck` on the changed shell files, `bash helper/tests/refused_input.sh`, `scripts/tests/test_check_integration.sh`, `scripts/check_docs.py`, then `scripts/check.sh` before the diff review.
+- [x] [range/machines.toml](../../../range/machines.toml) and [range/up.sh](../../../range/up.sh) (modify): the key `address` on the two planted machines and its two forwards, as in the decision above. `up.sh` checks the form `127.0.0.<n>` with n from 2 to 254, refuses an address that appears twice, and refuses to start when a listener holds port 8080 or the SSH port on that address or on a wildcard address.
+- [x] [helper/tests/refused_input.sh](../../../helper/tests/refused_input.sh) (modify): `--list`, as in the decision above. Without it, the test runs as before.
+- [x] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (modify, gate file): step 2 runs `range/test-m2.sh <dir>/run <dir>/m2-record` after `test-m1.sh`, with `FAIL test-m2`, removes `<dir>/m2-record` before `up.sh`, and its comment.
+- [x] [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) (modify, gate file): a step that uploads `<dir>/m2-record` as the artifact `m2-record` when the check passed, with `if-no-files-found: ignore` for a light run and `retention-days: 30`, through `actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2`, the newest release on 2026-12-18 (rule 20), and the header comment. The timeout of 60 minutes stays: the integration runs of today take about 4 minutes.
+- [x] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (modify): a `test-m2` stub, the call `test-m2 <dir>/run <dir>/m2-record` in the order of calls, and a failing `test-m2` that still calls `down.sh` and ends `FAIL test-m2`.
+- [x] [range/README.md](../../../range/README.md) (modify): the second forwards in the table and in "Reach the machines", the file `test-m2.sh`, and a section "The M2 range test" with its cases, what it needs from the run folder, the export folder, and that it changes the planted machines and reverses each change.
+- [x] [helper/README.md](../../../helper/README.md) (modify): `--list`.
+- [x] [scripts/README.md](../../../scripts/README.md) (modify): the row of `check-integration.sh`: a change other than a light one runs the M1 and the M2 range tests, and the M2 test writes its record to `<dir>/m2-record`.
+- [x] [README.md](../../../README.md) (modify): an item for the M2 range test, `range/test-m2.sh`, that it runs in CI next to the M1 test, and that the record of its CI run is in `docs/runs/m2/`. The lines on M2 progress stay true to the code at merge time.
+- [x] [AGENTS.md](../../../AGENTS.md) (modify): "The integration check", step 2: `test-m2.sh` and the artifact `m2-record`.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify): "Test range" (the loopback address and the 8080 forward of each planted machine, and why), "Milestones" (M2: the record is in `docs/runs/m2/`), "9. `range/` (M0)" (`test-m2.sh` and the `address` key) and "10. `docs/`" (`docs/runs/m2/`).
+- [x] docs/runs/m2/ (create): the record files of the CI run (`evidence-NNNNNN.jsonl`), and README.md with both commits of the run: the merge commit that the `pull_request` run checked out (`refs/pull/<n>/merge`, the run's `github.sha` from the checkout log), which is not on the branch, and the head of the branch it was made from (`gh run view <id> --json headSha`). It names the run of the `integration` workflow that wrote them, the last fingerprint, and the command that checks them with `scripts/verify_chain.py`. Before the commit: `scripts/verify_chain.py docs/runs/m2` exits 0, and a search for each of the three values of the range settings file finds nothing, without writing those values anywhere.
+- [x] Runs (this checklist, "## Range runs"): one passing run of `range/up.sh`, `range/test-m1.sh`, `range/test-m2.sh` and `range/down.sh` on the owner's range, from a copy of the tree on `<range host>` in `<range dir>`, with the date, the commit and the `test-m2: PASS` line. One passing `integration` run in CI with its run id, its commit and `check-integration.sh: PASS range`.
+- [x] Writing audit (rule 18) of range/README.md, helper/README.md, scripts/README.md, README.md and docs/runs/m2/README.md: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full on each changed document, with the fixes of each skill in before the next runs. Findings, or "no finding", for each document and skill under "## Writing audit".
+- [x] Checks: `shellcheck` on the changed shell files, `bash helper/tests/refused_input.sh`, `scripts/tests/test_check_integration.sh`, `scripts/check_docs.py`, then `scripts/check.sh` before the diff review.
 
 ## Test plan
 
@@ -72,12 +88,12 @@ M2-F (TEST-2349, `retest`, its timer and `uninstall`, commit 86cfa6c) is on `mai
 
 ## Known blind spots
 
-*   [⚠️ UNVERIFIED] QEMU's user-mode network binds a host forward to `127.0.0.2` and `127.0.0.3` on the range host and on the runner with no setup. The first range run settles it.
+*   [⚠️ UNVERIFIED] QEMU's user-mode network binds a host forward to `127.0.0.2` and `127.0.0.3` on the range host and on the runner with no setup. The first range run settles it. Settled: both range runs below bound them, and `tcp_connect` passed in `fix-closes`.
 *   [⏳ ACK] A real `tcp_connect` failure is not tested on the range: QEMU's `hostfwd` completes the handshake on the host whatever the guest's firewall does. The unit tests of crates/gateway/src/health.rs cover `connect_failed` and `timeout`.
-*   [⚠️ UNVERIFIED] `ssh_reconnect` with a limit of 1 millisecond always ends in `timeout` against a range machine. The first range run settles it.
-*   [⚠️ UNVERIFIED] `actions/upload-artifact` v7.0.2 uploads with the read-only token of the job. The first CI run settles it.
-*   [⏳ ACK] The fact of `account_state guest` after a `reverse` is `unlocked` again, with the prior expiry restored. The helper's own tests do not run on a real target, so the `reverse` case on both distributions is its first check there.
-*   [⏳ ACK] gitleaks can match a 64-digit fingerprint of the published record. When it does, `.gitleaks.toml` gets an allowlist by the path `docs/runs/m2/` and the rule, never by commit.
+*   [⚠️ UNVERIFIED] `ssh_reconnect` with a limit of 1 millisecond always ends in `timeout` against a range machine. The first range run settles it. Settled: `health-fails` passed for all six plans in both runs.
+*   [⚠️ UNVERIFIED] `actions/upload-artifact` v7.0.2 uploads with the read-only token of the job. The first CI run settles it. Settled: run 50405420961 uploaded `m2-record`.
+*   [⏳ ACK] The fact of `account_state guest` after a `reverse` is `unlocked` again, with the prior expiry restored. The helper's own tests do not run on a real target, so the `reverse` case on both distributions is its first check there. Settled: `reverse` passed on both distributions in both runs.
+*   [⏳ ACK] gitleaks can match a 64-digit fingerprint of the published record. When it does, `.gitleaks.toml` gets an allowlist by the path `docs/runs/m2/` and the rule, never by commit. Settled: `gitleaks dir docs/runs/m2` found nothing, so no allowlist.
 
 ## Known risks
 
@@ -105,7 +121,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (1 P1, 2 P2, 2 P3, all fixed in this checklist; Final verdict: known risks, none open).
-*   Head: the commit that adds round 2 to spec-review.md, on d5a9b93.
-*   Next step: implementation (exec) of the change targets.
+*   Step done: build (exec). All change targets done; range run and CI run 50405420961 passed; record in docs/runs/m2/.
+*   Draft pull request #41 exists (opened for the CI run): the publish step edits it instead of creating one.
+*   Head: the commit that adds this handoff.
+*   Next step: diff review round 1, diff at the scratchpad file diff-round-1.diff.
 *   Files to read: docs/tasks/test-2350/egm_lite_checklist.md.

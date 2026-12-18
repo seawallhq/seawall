@@ -9,7 +9,7 @@ The range is four virtual machines that the milestone tests of the design check 
 | `ubuntu-planted` | Ubuntu 24.04 | Every weakness | `127.0.0.1:2203`, and `127.0.0.3:2203` and `127.0.0.3:8080` |
 | `ubuntu-clean` | Ubuntu 24.04 | None | `127.0.0.1:2204` |
 
-Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`, with two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the M2 range test connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
+Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`. That address has two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the M2 range test connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
 
 The files:
 
@@ -136,7 +136,7 @@ The `integration` workflow runs the test on a GitHub-hosted runner through `scri
 
 ## The M2 range test
 
-`test-m2.sh` checks the M2 pass condition of the design on a running range. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. It takes the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`, and an optional export folder, which must not exist:
+`test-m2.sh` checks the M2 pass condition of the design on a running range. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
 
 ```sh
 range/up.sh
@@ -147,7 +147,7 @@ range/down.sh
 
 The test never writes to the run folder. It reads the address of each planted machine from `machines.toml`, or from the file that `SEAWALL_RANGE_MACHINES` names, the one that `up.sh` read. It stops with `FAIL setup` when a planted machine has no address. In a scratch copy of the scope file, each planted machine gets its address as its host. The test's own SSH calls go to the forwards on `127.0.0.1`, with the run's keys and `known_hosts`.
 
-The test changes the planted machines and reverses each change. It builds the gateway, the executor and the command line of the tree. Then it builds a second gateway, `gateway-ssh-health`, from a scratch copy of the tree in which the time limit of `ssh_reconnect` is 1 millisecond, so that the health check fails with `timeout`. It starts one executor and one gateway at a time. Each gateway gives both roles to the primary group of the user that runs the test, and has a guard delay of 120 seconds. Both gateways write to one record. The cases, in order:
+The test changes the planted machines and reverses each change. It builds the gateway, the executor and the command line of the tree. Then it builds a second gateway, `gateway-ssh-health`, from a scratch copy of the tree. In that copy, the time limit of `ssh_reconnect` is 1 millisecond, so the health check fails with `timeout`. It starts one executor and one gateway at a time. Each gateway gives both roles to the primary group of the user that runs the test, and has a guard delay of 120 seconds. Both gateways write to one record. The cases, in order:
 
 | Case | What it does | What passes |
 | --- | --- | --- |
@@ -160,13 +160,13 @@ The test changes the planted machines and reverses each change. It builds the ga
 | `refused-input` | Each case of `helper/tests/refused_input.sh --list` that the forced command can carry, sent over SSH to `debian-clean` and `ubuntu-clean` | A case whose first word is `inspect`, `apply`, `confirm` or `reverse` exits 64 with no output and one line on standard error. Any other case gets the refusal of `sudo`: exit 1 and no output. Afterwards, `pending` is `none` on both machines |
 | `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0. With an export folder, the test copies the checked export there |
 
-The `guard-reverse` case stands for a tool that is gone: the test sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it.
+The `guard-reverse` case stands for a tool that is gone. The test sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it.
 
-The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input, and some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. `scripts/check.sh` runs every case with its exact words.
+The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input. Some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. `scripts/check.sh` runs every case with its exact words.
 
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
 
-The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`, and uploads that folder as the artifact `m2-record`. The record of one such run is in `docs/runs/m2/`. The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
+The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`. It uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## How a machine is provisioned
 
