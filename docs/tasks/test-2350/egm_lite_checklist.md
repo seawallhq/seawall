@@ -110,8 +110,8 @@ None open. Round 2 of the spec review raised one P1 (two out-of-date user-facing
 
 The pull request changes these gate files. The owner's acceptance line goes here.
 
-*   `scripts/check-integration.sh`
-*   `.github/workflows/integration.yml`
+*   `scripts/check-integration.sh`: step 2 also runs `range/test-m2.sh <dir>/run <dir>/m2-record` after `range/test-m1.sh`, fails as `test-m2`, and removes `<dir>/m2-record/` of an earlier run before `range/up.sh`.
+*   `.github/workflows/integration.yml`: after a passing run, a new step uploads `<dir>/m2-record/` as the artifact `m2-record` with `actions/upload-artifact` pinned by sha, and the comments name the M2 range test.
 
 > **BLUF:** The change adds a range test that drives the fix flow, several processes and two gate files, and it rests on unverified behaviour of QEMU and a CI action, so a spec review comes before the build.
 
@@ -121,8 +121,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (findings 3, all fixed in this round); record in docs/tasks/test-2350/diff-review.md.
+*   Step done: triage of diff review round 2 on 5e8445a ([✅ LGTM], one P3 sent to followups.md); record in docs/tasks/test-2350/diff-review.md.
 *   Draft pull request #41 exists: the publish step edits it instead of creating one.
-*   Head: the commit that adds this handoff.
-*   Next step: diff review round 2, diff at the scratchpad file diff-round-2.diff.
-*   Files to read: docs/tasks/test-2350/egm_lite_checklist.md, docs/tasks/test-2350/diff-review.md.
+*   Head: the commit that adds this handoff. The gate changes wait for the owner's acceptance line.
+*   Next step: code review of pull request #41.
+*   Files to read: docs/tasks/test-2350/egm_lite_checklist.md, docs/tasks/test-2350/diff-review.md, docs/tasks/test-2350/followups.md.
