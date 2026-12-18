@@ -110,6 +110,8 @@ None open. Round 2 of the spec review raised one P1 (two out-of-date user-facing
 
 The pull request changes these gate files. The owner's acceptance line goes here.
 
+Accepted by: owner
+
 *   `scripts/check-integration.sh`: step 2 also runs `range/test-m2.sh <dir>/run <dir>/m2-record` after `range/test-m1.sh`, fails as `test-m2`, and removes `<dir>/m2-record/` of an earlier run before `range/up.sh`.
 *   `.github/workflows/integration.yml`: after a passing run, a new step uploads `<dir>/m2-record/` as the artifact `m2-record` with `actions/upload-artifact` pinned by sha, and the comments name the M2 range test.
 
@@ -121,8 +123,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code review of pull request #41 (`code-review medium 41`) on 039ded4: no findings; record in docs/tasks/test-2350/code-review.md, which ends with `Blocking issues: none`.
-*   No fix-diff round is needed: the code review changed no code.
-*   Head: the commit that adds code-review.md. The gate changes wait for the owner's acceptance line.
-*   Next step: verify the records, then mark pull request #41 ready for the merge queue.
+*   Step done: the owner accepted the gate changes; the `Accepted by: owner` line is under `## Gate changes`. The code review of 039ded4 had no findings (docs/tasks/test-2350/code-review.md ends with `Blocking issues: none`).
+*   Head: the commit that records the owner's acceptance, after 7cebd34. It changes only the records folder, so no new review round is needed (rule 5).
+*   Next step: the coordinator merges pull request #41 with scripts/merge.sh.
 *   Files to read: docs/tasks/test-2350/egm_lite_checklist.md, docs/tasks/test-2350/code-review.md, docs/tasks/test-2350/followups.md.
