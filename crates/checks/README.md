@@ -14,7 +14,7 @@ It implements "Check files", "Closed lists" and "4. `crates/checks/`" of [docs/d
 
 A `package_version` file holds a fixed version for each distribution, because one release's fixed version does not fit another. The key is the value of the fact `os_release`, such as `debian 13` or `ubuntu 24.04`. `CheckFile::state` takes the read of `os_release` on the same target. When that read is missing, failed or of another form, the state is `check_failed` with the reason `no_distribution`. When the file has no fixed version of the package for that distribution, the reason is `unknown_distribution`.
 
-The gateway does not use this crate yet. Its `crates/gateway/src/read.rs` keeps its own `FACTS`, and the test holds that list equal to this one.
+The gateway uses this crate in `crates/gateway/src/check_flow.rs` to parse its built-in check files and to give the state of each read with `CheckFile::state`. Its `crates/gateway/src/read.rs` still keeps its own `FACTS`, and the test holds that list equal to this one.
 
 ## Test
 

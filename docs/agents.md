@@ -1,6 +1,6 @@
 # Drive Seawall as an agent
 
-This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main` at milestone M0. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
+This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0 and the M1 operation `check`. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
 
@@ -12,7 +12,7 @@ An agent acts for the operator, the person who installs and runs the tool. Give 
 *   Leave the scope file to the person. It names the targets that the tool can reach.
 *   Leave the anchor file to the person. It is only worth something off the machine, out of the agent's reach.
 
-An agent in the operators group can run `scope_check`, which M0 builds, and the operations `check`, `status`, `fix_plan`, `retest`, `stop` and `evidence_export`, which the gateway refuses with `not_available` for now. The commands `init`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them.
+An agent in the operators group can run `scope_check` and `check`, which are built, and the operations `status`, `fix_plan`, `retest`, `stop` and `evidence_export`, which the gateway refuses with `not_available` for now. The commands `init`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them.
 
 ## The command line
 
@@ -174,10 +174,10 @@ A user is in a group when the group is its primary group or the group's member l
 
 A request has the field `op`, the name of the operation, and the arguments of that operation. The gateway ignores any other field.
 
-| Operation | Operator | Approver | In M0 |
+| Operation | Operator | Approver | In this version |
 | --- | --- | --- | --- |
 | `scope_check` | Yes | Yes | Built |
-| `check` | Yes | Yes | `not_available` |
+| `check` | Yes | Yes | Built |
 | `status` | Yes | Yes | `not_available` |
 | `fix_plan` | Yes | Yes | `not_available` |
 | `fix_approve` | No: `not_allowed` | Yes | `not_available` |
@@ -197,10 +197,10 @@ The gateway checks the refusal reasons in this order:
 
 1.  `line_too_long`: the line is over 64 KiB.
 2.  `no_role`: the caller is in neither group.
-3.  `malformed_request`: the line is not UTF-8 or not JSON, it is not an object, or `op` is missing or not a string. A `scope_check` with a `target` that is not a string is `malformed_request` too, `null` included.
+3.  `malformed_request`: the line is not UTF-8 or not JSON, it is not an object, or `op` is missing or not a string. A `scope_check` or `check` with a `target` that is not a string is `malformed_request` too, `null` included.
 4.  `unknown_operation`: `op` is not one of the ten operations.
 5.  `not_allowed`: the role cannot run the operation.
-6.  `not_available`: M0 does not build the operation.
+6.  `not_available`: this version does not build the operation.
 
 When the record write fails, the response is `{"ok":false,"error":"record_failed"}`, with no `fingerprint`. The gateway opens the record again before the next request.
 
@@ -233,6 +233,46 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `helper_failed` | Any other exit, no exit status, or output over 64 KiB or of the wrong form |
 
 The code has one more reason, `invalid_fact`, for a fact outside the closed list. `scope_check` always asks for the fact `helper_checksum`, so it never gives that reason. The connect has a timeout of 10 seconds, and the whole call one of 30 seconds. When a record write fails partway, the response is `record_failed`, and the gateway checks no further target.
+
+### The check operation
+
+`{"op":"check"}` runs the check files against every target of the scope file, one after the other in file order. `{"op":"check","target":"<name>"}` runs them against one target. The check files are the four files of [checks-library/](../checks-library/), built into the gateway. They run in file-name order.
+
+The refusals `scope_file_invalid` and `not_in_scope` come before any connection, as for `scope_check`. A scope file with no target gives `"lines":[]` and a fingerprint.
+
+For each target, the gateway first runs the gate of `scope_check`, which checks the pinned host key and the helper checksum. When both match, it writes no line for the gate and runs the check files. Otherwise the target gets one line and no check runs on it.
+
+The response lists one entry for each record line, in write order:
+
+```json
+{"ok":true,"lines":[{"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","results":[],"fingerprint":"<fp>"}],"fingerprint":"<fp of the last line>"}
+```
+
+| State | `check` | Meaning |
+| --- | --- | --- |
+| `refused` | null | The gate refused the target with `host_key_mismatch` or `helper_checksum_mismatch`. No check ran. |
+| `check_failed` | null | The gate read failed, with a reason of the `scope_check` table, such as `unreachable`. No check ran. |
+| `finding` | The check id | At least one read of the check file is a finding. |
+| `check_failed` | The check id | No read is a finding, and at least one read is `check_failed`. |
+| `clean` | The check id | Every read of the check file is clean. |
+
+The `reason` of a check line is the reason of its first `check_failed` read, or null. A `finding` line can carry one too. The check reasons are `read_failed`, `unexpected_value`, `argument_not_in_file`, `no_distribution` and `unknown_distribution`.
+
+The `results` of a check line hold one entry for each read: one for each argument of the check file in file order, or one for a fact with no argument:
+
+```json
+{"argument":"<argument or null>","value":"<value or null>","state":"<state>","reason":"<reason or null>"}
+```
+
+A failed read adds two fields. `read_reason` is the reason of the read, such as `cannot_read`. `detail` is the first line of the helper's stderr or the error text. An `unknown_distribution` result gives its text in `detail`.
+
+A `package_version` check uses the distribution of the target. The gateway reads `os_release` once for the target, before the check files. The record line of that check holds `os_release`, the value read, or null when the read failed. After a failed read, the line also holds `os_release_reason`, the reason of the read, and `os_release_detail`, its text.
+
+After a read ends as `unreachable` or `host_key_mismatch`, the gateway does not connect to that target again in this request. Each remaining read of the target is `check_failed` with `read_failed`. Its `read_reason` is `unreachable` or `host_key_mismatch`, and its `detail` is "not tried after an unreachable read" or "not tried after a host key mismatch".
+
+A target that passes the gate takes at most 12 calls with the four built-in files: the gate, `os_release`, `ssh_password_login`, seven `account_state` reads, `listening 8080` and `package_version`. Each call has a timeout of 30 seconds, so one target takes at most 360 seconds, and a request for n targets at most n × 360 seconds. Set the read timeout of a client from that bound.
+
+Each record line has component `gateway` and action `check`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","fact":"<fact>","reason":"<reason or null>","results":[]}`. A gate line has the `outputs` of `scope_check`. When a record write fails partway, the response is `record_failed`, and the gateway runs no further read or check.
 
 ## Check your own work
 

@@ -39,7 +39,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 
 ## What exists in M0
 
-M0 builds the helper, the gateway with `scope_check`, the record and the command line. The executor, the fix flow through the gateway and the health checks come in M2. Until M2, nothing on the tool's machine holds the write key. The executor rows of the table describe M2.
+M0 builds the helper, the gateway with `scope_check`, the record and the command line. M1 adds `check`, which reads facts with the read key and changes nothing on a target. The executor, the fix flow through the gateway and the health checks come in M2. Until M2, nothing on the tool's machine holds the write key. The executor rows of the table describe M2.
 
 ## Limits found in M0
 

@@ -541,6 +541,7 @@ dependencies = [
 name = "gateway"
 version = "0.0.0"
 dependencies = [
+ "checks",
  "evidence",
  "nix 0.32.0",
  "rand",

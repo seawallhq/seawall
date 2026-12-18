@@ -4,12 +4,15 @@
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
 //! of the record, and every request writes one record line through the `evidence` crate.
 //!
-//! The one operation built so far is `scope_check`: it reads the scope file, connects to each
-//! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
-//! compares the checksum of the installed helper with the helper that ships with the tool. The
-//! gateway refuses every other operation with a reason, records the refusal and answers with the
+//! Two operations are built so far. `scope_check` reads the scope file, connects to each target
+//! over SSH as `seawall-read` with the read key, accepts only the pinned host key and compares
+//! the checksum of the installed helper with the helper that ships with the tool. `check` runs
+//! the same gate on each target, then runs the built-in check files on each target that passed
+//! it (`check_flow.rs`) and writes one record line for each check file and target. The gateway
+//! refuses every other operation with a reason, records the refusal and answers with the
 //! fingerprint of the new record line.
 
+mod check_flow;
 mod read;
 mod scope;
 
@@ -24,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use checks::CheckFile;
 use evidence::{Event, Kind, State, Writer};
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
@@ -265,6 +269,8 @@ enum Verdict {
     Refuse(&'static str),
     /// Run `scope_check` for one named target, or for every target when `None`.
     ScopeCheck(Option<String>),
+    /// Run `check` for one named target, or for every target when `None`.
+    Check(Option<String>),
 }
 
 /// What the gateway decided about one request.
@@ -292,8 +298,8 @@ fn lossy(bytes: &[u8]) -> Value {
 
 /// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
-/// `scope_check` whose `target` is there but not a string is `malformed_request`. Every
-/// other operation is not built yet, so it is refused as `not_available`.
+/// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`.
+/// Every other operation is not built yet, so it is refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
@@ -322,11 +328,16 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             Verdict::Refuse("unknown_operation")
         }
         (Some(role), Some(op)) if !role.allows(op) => Verdict::Refuse("not_allowed"),
-        (Some(_), Some(op)) if op == "scope_check" => {
-            match parsed.as_ref().and_then(|v| v.get("target")) {
-                None => Verdict::ScopeCheck(None),
-                Some(Value::String(name)) => Verdict::ScopeCheck(Some(name.clone())),
-                Some(_) => Verdict::Refuse("malformed_request"),
+        (Some(_), Some(op)) if op == "scope_check" || op == "check" => {
+            let target = match parsed.as_ref().and_then(|v| v.get("target")) {
+                None => Ok(None),
+                Some(Value::String(name)) => Ok(Some(name.clone())),
+                Some(_) => Err(()),
+            };
+            match target {
+                Err(()) => Verdict::Refuse("malformed_request"),
+                Ok(name) if op == "check" => Verdict::Check(name),
+                Ok(name) => Verdict::ScopeCheck(name),
             }
         }
         _ => Verdict::Refuse("not_available"),
@@ -401,9 +412,113 @@ fn record_failed() -> Value {
     json!({ "ok": false, "error": "record_failed" })
 }
 
+/// The read key and the SSH runtime of one request, or why there are none.
+type Ssh = Result<(Arc<PrivateKey>, Runtime), ReadError>;
+
+/// Runs `f` with one key and one runtime that serve every target of the request. No runtime
+/// lives beyond the request, and none starts when the key cannot be read.
+fn with_ssh<T>(read_key: &Path, f: impl FnOnce(&Ssh) -> T) -> T {
+    let ssh = read::load_key(read_key).and_then(|key| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .map(|runtime| (key, runtime))
+            .map_err(|e| ReadError::Unreachable(format!("starting the SSH runtime: {e}")))
+    });
+    let result = f(&ssh);
+    // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
+    // without waiting for it.
+    if let Ok((_, runtime)) = ssh {
+        runtime.shutdown_background();
+    }
+    result
+}
+
+/// What the gate of one target gave.
+enum Gate {
+    /// The host key and the helper checksum match. The line is the one `scope_check` writes.
+    Passed(Entry),
+    /// The target is refused or its read failed: the line to write, and the state and reason
+    /// of the response.
+    Stopped {
+        entry: Entry,
+        state: &'static str,
+        reason: &'static str,
+    },
+}
+
+/// The gate of one target: it reads `helper_checksum` with the pinned host key and compares it
+/// with the helper that ships with the tool. `scope_check` and `check` both use it, so the two
+/// never differ.
+fn gate(target: &scope::Target, ssh: &Ssh) -> Gate {
+    let expected = scope::expected_helper_checksum();
+    let result = match ssh {
+        Err(e) => Err(e.clone()),
+        Ok((key, runtime)) => runtime.block_on(read::inspect(
+            target,
+            Arc::clone(key),
+            "helper_checksum",
+            None,
+        )),
+    };
+    let stopped = |kind, outputs, state, reason| Gate::Stopped {
+        entry: Entry {
+            kind,
+            target: Some(target.name.clone()),
+            outputs,
+            state: match kind {
+                Kind::Refusal => None,
+                _ => Some(State::CheckFailed),
+            },
+        },
+        state,
+        reason,
+    };
+    match result {
+        Ok(installed) if installed == expected => Gate::Passed(Entry {
+            kind: Kind::Check,
+            target: Some(target.name.clone()),
+            outputs: json!({
+                "host_key": scope::fingerprint(&target.host_key),
+                "helper_checksum": installed,
+            }),
+            state: Some(State::Clean),
+        }),
+        Ok(installed) => stopped(
+            Kind::Refusal,
+            json!({
+                "reason": "helper_checksum_mismatch",
+                "expected": expected,
+                "installed": installed,
+            }),
+            "refused",
+            "helper_checksum_mismatch",
+        ),
+        Err(ReadError::HostKeyMismatch { pinned, offered }) => stopped(
+            Kind::Refusal,
+            json!({
+                "reason": "host_key_mismatch",
+                "pinned": pinned,
+                "offered": offered,
+            }),
+            "refused",
+            "host_key_mismatch",
+        ),
+        Err(e) => stopped(
+            Kind::Check,
+            json!({ "reason": e.reason(), "detail": e.detail() }),
+            "check_failed",
+            e.reason(),
+        ),
+    }
+}
+
 /// The state that all connections share.
 struct Gateway {
     config: Config,
+    /// The built-in check files, parsed once at start.
+    checks: Vec<CheckFile>,
     /// The record writer. `None` after a failed append or a poisoned lock: the next request
     /// opens the record again, which removes a torn tail and reads the chain state from disk.
     record: Mutex<Option<Writer>>,
@@ -427,6 +542,7 @@ impl Gateway {
                 json!({ "reason": reason }),
             ),
             Verdict::ScopeCheck(name) => self.scope_check(caller, &request, name),
+            Verdict::Check(name) => self.check(caller, &request, name),
         }
     }
 
@@ -502,60 +618,72 @@ impl Gateway {
         }
     }
 
-    /// Runs `scope_check` for the named target, or for every target of the scope file in file
-    /// order. The scope file and the read key are read again for each request.
-    fn scope_check(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
-        let action = Some("scope_check");
+    /// The targets of a request: the named target, or every target of the scope file in file
+    /// order. The scope file is read again for each request. A scope file that does not load
+    /// and a name that it does not hold each give the refusal response.
+    fn targets(
+        &self,
+        caller: &Caller,
+        action: Option<&str>,
+        request: &Value,
+        name: Option<String>,
+    ) -> Result<Vec<scope::Target>, Value> {
         let scope = match scope::load(&self.config.scope) {
             Ok(scope) => scope,
             Err(detail) => {
                 let reason = "scope_file_invalid";
                 let outputs = json!({ "reason": reason, "detail": detail });
-                return self.refuse(caller, action, request, None, reason, outputs);
+                return Err(self.refuse(caller, action, request, None, reason, outputs));
             }
         };
-        let targets: Vec<&scope::Target> = match name {
+        match name {
             Some(name) => match scope.get(&name) {
-                Some(target) => vec![target],
+                Some(target) => Ok(vec![target.clone()]),
                 None => {
                     let reason = "not_in_scope";
                     let outputs = json!({ "reason": reason });
-                    return self.refuse(caller, action, request, Some(name), reason, outputs);
+                    Err(self.refuse(caller, action, request, Some(name), reason, outputs))
                 }
             },
-            None => scope.targets.iter().collect(),
+            None => Ok(scope.targets),
+        }
+    }
+
+    /// Writes the one line of a scope file with no target, and answers with an empty list under
+    /// `list`.
+    fn no_target(
+        &self,
+        caller: &Caller,
+        action: Option<&str>,
+        request: &Value,
+        list: &str,
+    ) -> Value {
+        let entry = Entry {
+            kind: Kind::Check,
+            target: None,
+            outputs: json!({ "targets": 0 }),
+            state: Some(State::Clean),
+        };
+        match self.write(caller, action, request, entry) {
+            Some(fingerprint) => json!({ "ok": true, list: [], "fingerprint": fingerprint }),
+            None => record_failed(),
+        }
+    }
+
+    /// Runs `scope_check` for the named target, or for every target of the scope file in file
+    /// order.
+    fn scope_check(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
+        let action = Some("scope_check");
+        let targets = match self.targets(caller, action, request, name) {
+            Ok(targets) => targets,
+            Err(response) => return response,
         };
         if targets.is_empty() {
-            let entry = Entry {
-                kind: Kind::Check,
-                target: None,
-                outputs: json!({ "targets": 0 }),
-                state: Some(State::Clean),
-            };
-            return match self.write(caller, action, request, entry) {
-                Some(fingerprint) => {
-                    json!({ "ok": true, "targets": [], "fingerprint": fingerprint })
-                }
-                None => record_failed(),
-            };
+            return self.no_target(caller, action, request, "targets");
         }
-        // One key and one runtime serve every target of the request. No runtime lives beyond
-        // the request, and none starts when the key cannot be read.
-        let ssh = read::load_key(&self.config.read_key).and_then(|key| {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .map(|runtime| (key, runtime))
-                .map_err(|e| ReadError::Unreachable(format!("starting the SSH runtime: {e}")))
-        });
-        let response = self.check_targets(caller, request, &targets, &ssh);
-        // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
-        // without waiting for it.
-        if let Ok((_, runtime)) = ssh {
-            runtime.shutdown_background();
-        }
-        response
+        with_ssh(&self.config.read_key, |ssh| {
+            self.check_targets(caller, request, &targets, ssh)
+        })
     }
 
     /// Checks the host key and the helper of each target, one after the other, and writes one
@@ -564,75 +692,19 @@ impl Gateway {
         &self,
         caller: &Caller,
         request: &Value,
-        targets: &[&scope::Target],
-        ssh: &Result<(Arc<PrivateKey>, Runtime), ReadError>,
+        targets: &[scope::Target],
+        ssh: &Ssh,
     ) -> Value {
-        let expected = scope::expected_helper_checksum();
         let mut results = Vec::with_capacity(targets.len());
         let mut last = None;
         for target in targets {
-            let result = match ssh {
-                Err(e) => Err(e.clone()),
-                Ok((key, runtime)) => runtime.block_on(read::inspect(
-                    target,
-                    Arc::clone(key),
-                    "helper_checksum",
-                    None,
-                )),
-            };
-            let (entry, reason) = match result {
-                Ok(installed) if installed == expected => (
-                    Entry {
-                        kind: Kind::Check,
-                        target: Some(target.name.clone()),
-                        outputs: json!({
-                            "host_key": scope::fingerprint(&target.host_key),
-                            "helper_checksum": installed,
-                        }),
-                        state: Some(State::Clean),
-                    },
-                    None,
-                ),
-                Ok(installed) => (
-                    Entry {
-                        kind: Kind::Refusal,
-                        target: Some(target.name.clone()),
-                        outputs: json!({
-                            "reason": "helper_checksum_mismatch",
-                            "expected": expected,
-                            "installed": installed,
-                        }),
-                        state: None,
-                    },
-                    Some("helper_checksum_mismatch"),
-                ),
-                Err(ReadError::HostKeyMismatch { pinned, offered }) => (
-                    Entry {
-                        kind: Kind::Refusal,
-                        target: Some(target.name.clone()),
-                        outputs: json!({
-                            "reason": "host_key_mismatch",
-                            "pinned": pinned,
-                            "offered": offered,
-                        }),
-                        state: None,
-                    },
-                    Some("host_key_mismatch"),
-                ),
-                Err(e) => (
-                    Entry {
-                        kind: Kind::Check,
-                        target: Some(target.name.clone()),
-                        outputs: json!({ "reason": e.reason(), "detail": e.detail() }),
-                        state: Some(State::CheckFailed),
-                    },
-                    Some(e.reason()),
-                ),
-            };
-            let state = match (entry.kind, reason) {
-                (Kind::Refusal, _) => "refused",
-                (_, None) => "clean",
-                (_, Some(_)) => "check_failed",
+            let (entry, state, reason) = match gate(target, ssh) {
+                Gate::Passed(entry) => (entry, "clean", None),
+                Gate::Stopped {
+                    entry,
+                    state,
+                    reason,
+                } => (entry, state, Some(reason)),
             };
             let Some(fingerprint) = self.write(caller, Some("scope_check"), request, entry) else {
                 return record_failed();
@@ -646,6 +718,95 @@ impl Gateway {
             last = Some(fingerprint);
         }
         json!({ "ok": true, "targets": results, "fingerprint": last })
+    }
+
+    /// Runs `check` for the named target, or for every target of the scope file in file order.
+    fn check(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
+        let action = Some("check");
+        let targets = match self.targets(caller, action, request, name) {
+            Ok(targets) => targets,
+            Err(response) => return response,
+        };
+        if targets.is_empty() {
+            return self.no_target(caller, action, request, "lines");
+        }
+        with_ssh(&self.config.read_key, |ssh| {
+            self.check_files(caller, request, &targets, ssh)
+        })
+    }
+
+    /// Runs the gate of each target, one after the other, and the check files on each target
+    /// that passed it. It writes a line for a target stopped at the gate, and one line for each
+    /// check file on a target that passed. A failed record write ends the request before any
+    /// further read.
+    fn check_files(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        targets: &[scope::Target],
+        ssh: &Ssh,
+    ) -> Value {
+        let action = Some("check");
+        let mut lines = Vec::new();
+        let mut last = None;
+        for target in targets {
+            if let Gate::Stopped {
+                entry,
+                state,
+                reason,
+            } = gate(target, ssh)
+            {
+                let Some(fingerprint) = self.write(caller, action, request, entry) else {
+                    return record_failed();
+                };
+                lines.push(json!({
+                    "target": target.name,
+                    "check": null,
+                    "state": state,
+                    "reason": reason,
+                    "results": [],
+                    "fingerprint": fingerprint,
+                }));
+                last = Some(fingerprint);
+                continue;
+            }
+            // A gate that passed read the target, so the key and the runtime are there.
+            let Ok((key, runtime)) = ssh else {
+                continue;
+            };
+            let read = |fact: &str, argument: Option<&str>| {
+                runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
+            };
+            let mut run = check_flow::Run::new(&self.checks, read);
+            for file in &self.checks {
+                let line = run.check(file);
+                let state = match line.state {
+                    "finding" => State::Finding,
+                    "check_failed" => State::CheckFailed,
+                    _ => State::Clean,
+                };
+                let results = line.outputs["results"].clone();
+                let entry = Entry {
+                    kind: Kind::Check,
+                    target: Some(target.name.clone()),
+                    outputs: line.outputs,
+                    state: Some(state),
+                };
+                let Some(fingerprint) = self.write(caller, action, request, entry) else {
+                    return record_failed();
+                };
+                lines.push(json!({
+                    "target": target.name,
+                    "check": file.id,
+                    "state": line.state,
+                    "reason": line.reason,
+                    "results": results,
+                    "fingerprint": fingerprint,
+                }));
+                last = Some(fingerprint);
+            }
+        }
+        json!({ "ok": true, "lines": lines, "fingerprint": last })
     }
 
     /// Appends the event with the writer lock held. It opens the record again when there is no
@@ -852,9 +1013,11 @@ fn main() {
     let _lock = lock_record(&config.record);
     let writer = Writer::open(&config.record, RECORD_FILE_BYTES)
         .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
+    let checks = check_flow::built_in().unwrap_or_else(|e| fail(e));
     let listener = bind(&config.socket);
     let gateway = Arc::new(Gateway {
         config,
+        checks,
         record: Mutex::new(Some(writer)),
     });
     let slots = Slots::default();
@@ -937,7 +1100,7 @@ mod tests {
             (&complete(r#"{"op":"fix_approve"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"fix_reverse"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"resume"}"#), op, "not_allowed"),
-            (&complete(r#"{"op":"check"}"#), op, "not_available"),
+            (&complete(r#"{"op":"retest"}"#), op, "not_available"),
             (&complete(r#"{"op":"fix_approve"}"#), ap, "not_available"),
             (&complete(r#"{"op":"scope_check"}"#), None, "no_role"),
             (
@@ -947,6 +1110,17 @@ mod tests {
             ),
             (
                 &complete(r#"{"op":"scope_check","target":null}"#),
+                ap,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"check"}"#), None, "no_role"),
+            (
+                &complete(r#"{"op":"check","target":5}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"check","target":null}"#),
                 ap,
                 "malformed_request",
             ),
@@ -974,6 +1148,20 @@ mod tests {
                 )
                 .verdict,
                 Verdict::ScopeCheck(Some("web-1".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn check_runs_for_both_roles() {
+        for role in [Role::Operator, Role::Approver] {
+            assert_eq!(
+                decide(&complete(r#"{"op":"check"}"#), Some(role)).verdict,
+                Verdict::Check(None)
+            );
+            assert_eq!(
+                decide(&complete(r#"{"op":"check","target":"web-1"}"#), Some(role)).verdict,
+                Verdict::Check(Some("web-1".into()))
             );
         }
     }
@@ -1116,6 +1304,7 @@ mod tests {
                 operators_group: "seawall-operators".into(),
                 approvers_group: "seawall-approvers".into(),
             },
+            checks: check_flow::built_in().unwrap(),
             record: Mutex::new(Some(writer)),
         };
         (gateway, dir)
