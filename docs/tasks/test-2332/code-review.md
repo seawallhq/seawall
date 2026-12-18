@@ -21,3 +21,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 *   [nit] scripts/merge.sh line 8, header comment on `--dry-run`: fix. The fix is trivial and clearly right: one clause in a comment, with no change in behavior. The diff review round 1 raised the same point as a P3 and deferred it to [followups.md](followups.md). This fix closes that follow-up, and it gets the fix-diff round of AGENTS.md rule 16.
 
 Evidence for the review: `bash scripts/tests/test_merge_queue.sh` at the head ends with `test_merge_queue: ok (26 cases)`. The new check runs only on the queue path, after the `mergeQueue` parse, through `refuse_now`, before the `--dry-run` exit and before `gh pr merge`. `start_case` removes `GH_STATE`, so the `auto_merge` state file does not leak between cases.
+
+Blocking issues: none
