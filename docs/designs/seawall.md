@@ -306,7 +306,7 @@ Range machines are virtual machines started by a development script. They are li
 
 The machines run unprivileged under QEMU with user-mode networking, so the range needs no root on its host. Each machine's SSH forward is bound to `127.0.0.1` of the range host. The machines boot official cloud images and are provisioned with cloud-init. [range/README.md](../../range/README.md) describes the range host, the scripts and what is planted where.
 
-In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)). The job user can open `/dev/kvm` only after a udev rule grants access, which the task that adds the first range test adds. CI never reaches the owner's first node. The SSH range on the first node is for local and builder runs only.
+In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` ([GitHub changelog, 2024-04-02](https://github.blog/changelog/2024-04-02-github-actions-hardware-accelerated-android-virtualization-now-available/)). The job user can open `/dev/kvm` only after a udev rule grants access. The `integration` workflow, `.github/workflows/integration.yml`, adds that rule and runs `scripts/check-integration.sh`, which runs the range tests for every change outside the light paths of AGENTS.md. CI never reaches the owner's first node. The SSH range on the first node is for local and builder runs only.
 
 ## Alternatives Considered
 
@@ -450,6 +450,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`. It holds no rule of its own.
 *   `llms.txt` (Create): an index of the documents in the llms.txt convention, one link and one line each.
 *   `crates/README.md` and `scripts/README.md` (Create): what the folder holds, its entry points, its test command and the design sections or rules it serves.
+*   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create, M1): the `integration` workflow and its script. They run the range tests on a GitHub-hosted Linux runner, as "Test range" says. They are gate files of AGENTS.md.
 *   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. The job is skipped while a pull request is a draft and runs when it is marked ready. `scripts/merge.sh` stays the gate.
 
 #### 2. `helper/` (M0)
@@ -540,6 +541,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `range/machines.toml` (Create): four machines, two per distribution: one with all planted weaknesses, one with none.
 *   `range/scope.toml` (Create): the test scope file.
 *   `range/README.md` (Create): what is planted where.
+*   `range/test-m1.sh` (Create, M1): the M1 range test. It checks the M1 pass condition on a running range: `finding` and `clean` for each check file, `check_failed` for a failing helper command, the refusal of a wrong host key and of a wrong helper checksum, and `scripts/verify_chain.py` on an export of the record.
 
 #### 10. `docs/`
 

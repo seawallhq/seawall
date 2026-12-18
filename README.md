@@ -44,6 +44,7 @@ The work is at milestone M0, Foundations. M0 delivers these parts:
 M1, Checks, has started. These parts are in the code:
 
 *   Checks: `seawall check` asks the gateway to run the four check files against each target and prints the state of each check. `seawall status` prints the latest state of each check and target from the record.
+*   The M1 range test: `range/test-m1.sh` checks the M1 pass condition on the test range. It runs in CI on each change that touches more than the documentation. It passed on the owner's range.
 
 The tool does not yet fix targets. The fixes are M2 work.
 

@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Tests scripts/check-integration.sh in a temporary repository with stub range/up.sh,
+# range/test-m1.sh and range/down.sh that record their calls, so it starts no virtual machine.
+# Step 1: a change of Markdown files, docs/ or .claude/ only is light and calls no stub; any other
+# change, a rename of a heavy file to a light path, an all-zero base, an unknown base and a
+# missing base are heavy. Step 2: the stubs run in order, down.sh runs also after a failed
+# test-m1.sh, a failed up.sh calls no other stub, and an existing <dir>/run/ calls no stub. The light and heavy cases run once more
+# with GIT_DIR set to another repository, as inside a git hook.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
+# shellcheck source=/dev/null
+. "$root/scripts/lib/git-env.sh"
+# A pre-push hook sets GIT_DIR and other variables that point at this repository.
+clear_git_repo_env || exit 1
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
+  GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-integration-test.XXXXXX")" || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+work="$tmp/work"
+git init -q -b main "$work" || exit 1
+mkdir -p "$work/scripts/lib" "$work/range" "$work/docs" "$work/.claude" "$work/src"
+cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
+cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
+for stub in up down test-m1; do
+  cat >"$work/range/$stub.sh" <<EOF
+#!/usr/bin/env bash
+echo "$stub \$*" >>"\$STUB_CALLS"
+[ "\${STUB_FAIL:-}" != "$stub" ]
+EOF
+  chmod +x "$work/range/$stub.sh"
+done
+echo "readme" >"$work/README.md"
+# A file large enough that git's rename detection pairs its old and new paths.
+seq 1 50 >"$work/src/keep.rs"
+git -C "$work" add -A && git -C "$work" commit -qm base || exit 1
+base_sha="$(git -C "$work" rev-parse HEAD)"
+
+other="$tmp/other"
+git init -q -b main "$other" && git -C "$other" commit -q --allow-empty -m other || exit 1
+
+failures=0
+
+# change <file>...: a new commit on top of the base that changes each file.
+change() {
+  git -C "$work" checkout -q --detach "$base_sha" || exit 1
+  local f
+  for f in "$@"; do
+    mkdir -p "$work/$(dirname "$f")"
+    echo "changed" >>"$work/$f"
+  done
+  git -C "$work" add -A && git -C "$work" commit -qm change || exit 1
+}
+
+# expect <name> <base> <want exit> <want last line> <want calls> [<env assignment> ...]
+expect() {
+  local name=$1 base=$2 want_rc=$3 want_last=$4 want_calls=$5
+  shift 5
+  local out rc=0 calls
+  : >"$tmp/calls"
+  out="$(cd "$work" && env STUB_CALLS="$tmp/calls" SEAWALL_RANGE_DIR="$tmp/range-dir" "$@" \
+    bash scripts/check-integration.sh "$base" 2>&1)" || rc=$?
+  calls="$(tr '\n' ';' <"$tmp/calls")"
+  if [ "$rc" = "$want_rc" ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "$want_last" ] && [ "$calls" = "$want_calls" ]; then
+    echo "ok: $name"
+  else
+    echo "FAIL: $name: exit $rc (want $want_rc), calls '$calls' (want '$want_calls'), output:"
+    printf '%s\n' "$out" | sed 's/^/  /'
+    failures=$((failures + 1))
+  fi
+}
+
+range_calls="up ;test-m1 $tmp/range-dir/run;down ;"
+
+change README.md docs/guide.md
+expect "a Markdown-only change is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
+change docs/notes.txt
+expect "a change under docs/ is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
+change .claude/settings.json
+expect "a change under .claude/ is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
+
+change src/lib.rs
+expect "a .rs change is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+change range/extra.sh
+expect "a .sh change is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+change .github/workflows/x.yml README.md
+expect "a .yml change next to a Markdown change is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+
+change README.md
+expect "an all-zero base is heavy" 0000000000000000000000000000000000000000 0 "check-integration.sh: PASS range" "$range_calls"
+expect "an unknown base is heavy" 1234567890abcdef1234567890abcdef12345678 0 "check-integration.sh: PASS range" "$range_calls"
+expect "a missing base is heavy" "" 0 "check-integration.sh: PASS range" "$range_calls"
+
+# rename <from> <to>: a new commit on top of the base that renames one file.
+rename() {
+  git -C "$work" checkout -q --detach "$base_sha" || exit 1
+  mkdir -p "$work/$(dirname "$2")"
+  git -C "$work" mv "$1" "$2" && git -C "$work" commit -qm rename || exit 1
+}
+rename src/keep.rs docs/keep.rs
+expect "a rename of a heavy file to docs/ is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+rename src/keep.rs src/keep.md
+expect "a rename of a heavy file to *.md is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+
+change src/lib.rs
+expect "a failing test-m1.sh still calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m1" "$range_calls" STUB_FAIL=test-m1
+expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "up ;" STUB_FAIL=up
+expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
+mkdir -p "$tmp/range-dir/run/keep" && echo "log" >"$tmp/range-dir/run/keep/x.console"
+expect "an existing <dir>/run/ fails setup and calls no stub" "$base_sha" 1 "check-integration.sh: FAIL setup" ""
+if [ ! -f "$tmp/range-dir/run/keep/x.console" ]; then
+  echo "FAIL: an existing <dir>/run/ was changed"
+  failures=$((failures + 1))
+fi
+rm -rf "$tmp/range-dir/run"
+
+change README.md
+expect "light with GIT_DIR set to another repository" "$base_sha" 0 "check-integration.sh: PASS light" "" \
+  GIT_DIR="$other/.git" GIT_WORK_TREE="$other"
+change src/lib.rs
+expect "heavy with GIT_DIR set to another repository" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls" \
+  GIT_DIR="$other/.git" GIT_WORK_TREE="$other"
+
+if [ "$failures" -ne 0 ]; then
+  echo "test_check_integration.sh: $failures case(s) failed"
+  exit 1
+fi
+echo "test_check_integration.sh: all cases passed"

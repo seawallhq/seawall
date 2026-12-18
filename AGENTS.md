@@ -60,12 +60,24 @@ When to run the checks in a task:
 
 ### The integration check
 
-This repository has no `integration` workflow yet. The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. When it exists, the `integration` workflow runs them on a GitHub-hosted Linux runner, as "Test range" in the design says. The task that adds the first range test also adds `.github/workflows/integration.yml` and `scripts/check-integration.sh`, and describes them here.
+The range tests of the design start virtual machines and need hardware virtualization, so they cannot run in `scripts/check.sh`. The workflow `.github/workflows/integration.yml` (workflow `integration`, job `integration`) runs them on every pull request, in the merge queue and on each push to `main`. It runs on the GitHub-hosted runner `ubuntu-26.04`, as "Test range" in the design says, and never on a self-hosted runner. CI never reaches the owner's homelab: the job starts its own range on the runner. The job has a read-only token and no secrets.
+
+The job installs QEMU, the UEFI firmware and the tools of `range/up.sh` from the runner's distribution, and the Rust toolchain of `rust-toolchain.toml` through a pinned rustup (rule 20). The runner's user cannot open `/dev/kvm` at first, so the job adds this udev rule and reloads the rules:
+
+```text
+KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"
+```
+
+Then the job only calls `scripts/check-integration.sh <base sha>`, with the base of the event: the base of the pull request, the base of the merge queue entry, or the previous head of `main`. The script has two steps:
+
+1.  It lists the files that changed from the merge base of the base and `HEAD` to `HEAD`. When every changed file is on a light path, it prints `check-integration.sh: PASS light` and stops. The light paths are any `*.md` file, `docs/` and `.claude/`. A renamed file counts as both its old and its new path. A missing base, an all-zero base or a failed `git` command counts as heavy.
+2.  For a heavy change, it runs the range: `range/up.sh`, then `range/test-m1.sh <dir>/run`, and `range/down.sh` from a trap on every exit after `range/up.sh` succeeded or was interrupted (a failed `range/up.sh` runs `range/down.sh` itself). When `<dir>/run/` exists before the run, it prints `check-integration.sh: FAIL setup` and touches nothing. On a failure it prints the last 50 lines of each console log of the run. The last line is `check-integration.sh: PASS range` or `check-integration.sh: FAIL <step>`.
+
+The job fails unless the last line is a PASS line. A light pull request is one whose changed files are all on the light paths, for the merge queue of the `/task` skill too. `scripts/tests/test_check_integration.sh` checks both steps with stub range scripts in step 9 of `scripts/check.sh`. [range/README.md](range/README.md), "The M1 range test", says what the range test checks.
 
 *   Until `main` has `.github/workflows/integration.yml`, `scripts/merge.sh` requires no `integration` run, and the steps of the `/task` skill that wait for one do not apply.
 *   From then on, `scripts/merge.sh` requires a passing `integration` run on the head commit, as rule 8 says.
 *   The gate files are `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh` (rule 8).
-*   Every pull request counts as a light pull request for the merge queue of the `/task` skill until the task that adds the workflow defines the light paths.
 
 ## Development process (hard rules)
 

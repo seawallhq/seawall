@@ -13,6 +13,10 @@
 #   SEAWALL_RANGE_TIMEOUT   seconds to wait for all four machines (default 600)
 #   SEAWALL_RANGE_LIFETIME  a fallback limit: timeout(1) stops each machine after it (default 4h)
 #   SEAWALL_RANGE_MACHINES  the machines file (default range/machines.toml next to this script)
+#   SEAWALL_RANGE_OVMF_CODE the UEFI firmware code (default /usr/share/edk2/ovmf/OVMF_CODE.fd, the
+#                           path on RHEL and its rebuilds)
+#   SEAWALL_RANGE_OVMF_VARS the UEFI variable store that each machine copies (default
+#                           /usr/share/edk2/ovmf/OVMF_VARS.fd)
 #
 # Exit 0 when all four machines are ready. On any failure after <dir>/run/ was created, and on
 # HUP, INT or TERM, it runs range/down.sh, so that no machine stays running, and exits 1.
@@ -27,8 +31,8 @@ fi
 wait_s=${SEAWALL_RANGE_TIMEOUT:-600}
 lifetime=${SEAWALL_RANGE_LIFETIME:-4h}
 machines_file=${SEAWALL_RANGE_MACHINES:-$here/machines.toml}
-ovmf_code=/usr/share/edk2/ovmf/OVMF_CODE.fd
-ovmf_vars=/usr/share/edk2/ovmf/OVMF_VARS.fd
+ovmf_code=${SEAWALL_RANGE_OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}
+ovmf_vars=${SEAWALL_RANGE_OVMF_VARS:-/usr/share/edk2/ovmf/OVMF_VARS.fd}
 helper=$repo/helper/seawall-helper
 sudoers=$repo/helper/sudoers.d/seawall
 provision=$here/provision.sh
@@ -257,6 +261,9 @@ for m in $machines; do
   {
     echo '#cloud-config'
     echo "ssh_pwauth: $pwauth"
+    # No default account: the images would create debian or ubuntu, an unlocked account of the
+    # list of default-account-unlocked.toml, and the clean machines must have none.
+    echo 'users: []'
     echo 'ssh_deletekeys: true'
     echo 'ssh_genkeytypes: []'
     echo 'ssh_keys:'
