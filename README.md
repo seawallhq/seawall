@@ -48,3 +48,5 @@ This file has no install steps. They come with the first milestone that ships so
 *   How to report a flaw: [SECURITY.md](SECURITY.md)
 *   The contribution terms: [CONTRIBUTING.md](CONTRIBUTING.md)
 *   The rules for every change: [AGENTS.md](AGENTS.md)
+*   How an agent runs Seawall, with every command and the gateway socket protocol: [docs/agents.md](docs/agents.md)
+*   The index of the documents, for agents: [llms.txt](llms.txt)

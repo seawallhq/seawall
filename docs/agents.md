@@ -1,0 +1,267 @@
+# Drive Seawall as an agent
+
+This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main` at milestone M0. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
+
+## What an agent can do
+
+An agent acts for the operator, the person who installs and runs the tool. Give the agent's user the operators group only:
+
+*   The approver role is a person (design, "Vocabulary" and "Processes on the tool's machine").
+*   Never add the agent's user to the approvers group.
+*   Never approve a plan, never reverse a fix and never resume a stopped gateway. These are the operations `fix_approve`, `fix_reverse` and `resume`. M0 does not build them yet.
+*   Leave the scope file to the person. It names the targets that the tool can reach.
+*   Leave the anchor file to the person. It is only worth something off the machine, out of the agent's reach.
+
+An agent in the operators group can run `scope_check`, which M0 builds, and the operations `check`, `status`, `fix_plan`, `retest`, `stop` and `evidence_export`, which the gateway refuses with `not_available` for now. The commands `init`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them.
+
+## The command line
+
+The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src/main.rs). It has five commands:
+
+| Command | What it does |
+| --- | --- |
+| `seawall init` | Creates the installation identifier and the two SSH key pairs |
+| `seawall scope check` | Asks the gateway to check each target, or one |
+| `seawall evidence verify` | Checks the chain of the record |
+| `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
+| `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
+
+M0 has no other command. The commands of M1 and M2 in the design, such as `check`, `status` and `fix plan`, are not in the code.
+
+### Output and exit codes
+
+Every command accepts the global flag `--json`, before or after the command words. Each command prints in one of two forms:
+
+*   Text, without `--json`: the result in lines on standard output. An error goes to standard error as `seawall: <reason>: <detail>`. The last line of standard output is `fingerprint: <fp>`, or `fingerprint: unknown` when the command did not learn the fingerprint.
+*   JSON, with `--json`: one JSON object on one line on standard output. It has `ok` (true or false), `error` (a reason or null), `detail` (text or null), the fields of the command and `fingerprint` (64 lower-case hexadecimal characters, or null when unknown).
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`. |
+| 1 | Any other result. `error` gives the reason. |
+| 2 | A usage error, such as an unknown command or a missing argument |
+
+A usage error comes from the argument parser. It prints text on standard error, also with `--json`. `seawall --help`, and `--help` after any command words, prints the usage and exits 0.
+
+The reasons of the record, which every command that reads the record can give:
+
+*   `record_io`: a record file cannot be read.
+*   `record_malformed`: a line is not in the record format.
+*   `record_broken`: the chain breaks at a line. The detail names the file and the line.
+
+The evidence commands and the fingerprint of `init` read the record folder themselves. When the first check fails, they check once more after 100 ms, because the gateway can be in the middle of an append.
+
+### seawall init
+
+```text
+seawall init [--etc <dir>] [--keys <dir>] [--record <dir>] [--gateway-user <name>] [--executor-user <name>]
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--etc` | `/etc/seawall` | The configuration folder, which gets the file `installation` |
+| `--keys` | `/var/lib/seawall/keys` | The key folder, which gets `gw/read`, `exec/write`, `read.pub` and `write.pub` |
+| `--record` | `/var/lib/seawall/record` | The record folder, read for the fingerprint |
+| `--gateway-user` | `seawall-gw` | The user of the gateway service, owner of the read key |
+| `--executor-user` | `seawall-exec` | The user of the executor service, owner of the write key |
+
+`init` looks up both users first. Then it creates the two Ed25519 key pairs and, last, a random UUID version 4 in `<etc>/installation`. A failed step removes what the run created. It writes no record line.
+
+The text output:
+
+```text example
+installation: <uuid>
+read key: <public key line>
+write key: <public key line>
+fingerprint: <fp>
+```
+
+The JSON fields are `installation`, `read_key` and `write_key`. The fingerprint is the last one of the record folder, or 64 zeros when the folder does not exist.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| `unknown_user` | 1 | One of the two users does not exist. |
+| `already_initialised` | 1 | `<etc>/installation`, `<keys>/gw`, `<keys>/exec`, `<keys>/read.pub` or `<keys>/write.pub` exists. Nothing changes. |
+| `io_error` | 1 | A user lookup, a folder or a file failed. The run removes what it created. |
+
+When the keys and the identifier are written but the record does not verify, `init` still exits 0. `error` is null, `detail` holds `<reason>: <text>` with a reason of the record, and `fingerprint` is unknown. The text form prints the detail on standard error as `seawall: <reason>: <text>`.
+
+### seawall scope check
+
+```text
+seawall scope check [<name>] [--socket <path>]
+```
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `<name>` | Every target | The name of one target of the scope file |
+| `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
+
+The command sends one `scope_check` request to the gateway and reads one response line. The write has a timeout of 60 seconds and the read one of 660 seconds. A response line over 1 MiB, line feed included, is `bad_response`.
+
+The text output has one line for each target, `<name> <state>` or `<name> <state> <reason>`, then the fingerprint of the response. The states and reasons are in "The scope_check operation". With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | Every target is `clean`, or the scope file has no target. |
+| None | 1 | At least one target is `refused` or `check_failed`. |
+| A refusal reason of the gateway | 1 | The gateway refused the request. Standard error has `seawall: scope check refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. |
+
+After a timeout, the gateway can still be checking. `seawall evidence verify` shows the record, and the record shows what the gateway did.
+
+### seawall evidence verify
+
+```text
+seawall evidence verify [--record <dir>]
+```
+
+`--record` is the record folder, by default `/var/lib/seawall/record`. The command checks the chain and prints `record: whole` and the last fingerprint. It has no JSON field of its own. Its reasons are those of the record. It does not compare with an anchor: `scripts/verify_chain.py --anchor` does that.
+
+### seawall evidence export
+
+```text
+seawall evidence export <dir> [--record <dir>]
+```
+
+The command creates `<dir>` with mode 0700, copies the record files byte for byte and checks the copy. It prints `exported <n> files to <dir>` and the fingerprint of the copy. The JSON fields are `dir` and `files`.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| `export_exists` | 1 | `<dir>` exists already. |
+| `io_error` | 1 | `<dir>` cannot be created. |
+| A reason of the record | 1 | The record cannot be read or copied, or the copy does not verify. The command removes the copy. |
+
+### seawall evidence anchor
+
+```text
+seawall evidence anchor <file> [--record <dir>]
+```
+
+The command checks the chain and writes the last fingerprint and a line feed to `<file>.tmp`. Then it renames that file over `<file>`, so an old anchor is replaced whole or not at all. It prints `anchor: <file>` and the fingerprint. The JSON field is `anchor`.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| A reason of the record | 1 | The record does not verify. The command writes nothing. |
+| `io_error` | 1 | The anchor cannot be written. The fingerprint is known and printed. |
+
+## The gateway socket
+
+The gateway is the service `seawall-gatewayd`. Its code is [crates/gateway/src/main.rs](../crates/gateway/src/main.rs). It takes its socket path from `--socket`, and `seawall` uses `/run/seawall/gateway.sock` by default. Every local user can connect. The gateway reads the caller's user from the socket and gives the user a role by group.
+
+### Roles
+
+| Role | Group | Operations |
+| --- | --- | --- |
+| Approver | `seawall-approvers`, or the name in `--approvers-group` | All ten |
+| Operator | `seawall-operators`, or the name in `--operators-group` | All but `fix_approve`, `fix_reverse` and `resume` |
+| None | Neither group | None: every request is `no_role` |
+
+A user is in a group when the group is its primary group or the group's member list names it. A member of both groups is an approver.
+
+### Framing and limits
+
+*   A request is one JSON object on one line, ended by a line feed. A last line without a line feed at the end of the stream counts too.
+*   A response is one JSON object on one line, ended by a line feed.
+*   One connection can carry several requests, one after the other.
+*   A request line holds at most 64 KiB (65536 bytes), without its line feed. After a longer line, the gateway answers `line_too_long` and closes the connection.
+*   A request line must arrive whole within 60 seconds of the connect or of the previous response. Otherwise the gateway closes the connection.
+*   The gateway closes a connection that does not take a response within 60 seconds.
+*   The gateway serves at most 64 connections at once, and at most 4 for each user. It closes a connection over either limit before it reads a request, with no response.
+
+### Requests and responses
+
+A request has the field `op`, the name of the operation, and the arguments of that operation. The gateway ignores any other field.
+
+| Operation | Operator | Approver | In M0 |
+| --- | --- | --- | --- |
+| `scope_check` | Yes | Yes | Built |
+| `check` | Yes | Yes | `not_available` |
+| `status` | Yes | Yes | `not_available` |
+| `fix_plan` | Yes | Yes | `not_available` |
+| `fix_approve` | No: `not_allowed` | Yes | `not_available` |
+| `fix_reverse` | No: `not_allowed` | Yes | `not_available` |
+| `retest` | Yes | Yes | `not_available` |
+| `stop` | Yes | Yes | `not_available` |
+| `resume` | No: `not_allowed` | Yes | `not_available` |
+| `evidence_export` | Yes | Yes | `not_available` |
+
+Every request writes at least one record line. A response after a written line carries `fingerprint`, the fingerprint of the last line that the request wrote. A refusal has this form:
+
+```json
+{"ok":false,"error":"<reason>","fingerprint":"<fp>"}
+```
+
+The gateway checks the refusal reasons in this order:
+
+1.  `line_too_long`: the line is over 64 KiB.
+2.  `no_role`: the caller is in neither group.
+3.  `malformed_request`: the line is not UTF-8 or not JSON, it is not an object, or `op` is missing or not a string. A `scope_check` with a `target` that is not a string is `malformed_request` too, `null` included.
+4.  `unknown_operation`: `op` is not one of the ten operations.
+5.  `not_allowed`: the role cannot run the operation.
+6.  `not_available`: M0 does not build the operation.
+
+When the record write fails, the response is `{"ok":false,"error":"record_failed"}`, with no `fingerprint`. The gateway opens the record again before the next request.
+
+### The scope_check operation
+
+`{"op":"scope_check"}` checks every target of the scope file, one after the other in file order. `{"op":"scope_check","target":"<name>"}` checks one target. For each target, the gateway connects over SSH as `seawall-read`, accepts only the pinned host key and compares the checksum of the installed helper with the helper that ships with the tool.
+
+Two more refusals come before any connection, each with the refusal form and a `fingerprint`:
+
+*   `scope_file_invalid`: the scope file is missing, unreadable or invalid.
+*   `not_in_scope`: the scope file has no target of that name.
+
+Otherwise the response lists the targets:
+
+```json
+{"ok":true,"targets":[{"target":"<name>","state":"<state>","reason":"<reason or null>","fingerprint":"<fp>"}],"fingerprint":"<fp of the last line>"}
+```
+
+A scope file with no target gives `"targets":[]` and a fingerprint.
+
+| State | Reason | Meaning |
+| --- | --- | --- |
+| `clean` | null | The host key and the helper checksum match. |
+| `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
+| `refused` | `helper_checksum_mismatch` | The installed helper differs from the shipped one. |
+| `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
+| `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
+| `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
+| `check_failed` | `helper_refused` | The helper exited 64. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, or output over 64 KiB or of the wrong form |
+
+The code has one more reason, `invalid_fact`, for a fact outside the closed list. `scope_check` always asks for the fact `helper_checksum`, so it never gives that reason. The connect has a timeout of 10 seconds, and the whole call one of 30 seconds. When a record write fails partway, the response is `record_failed`, and the gateway checks no further target.
+
+## Check your own work
+
+Each response and each command gives the fingerprint of the record. Check the record after each step:
+
+1.  Keep the fingerprint of each response, and the last line or the `fingerprint` field of each command.
+2.  Run `seawall evidence verify`. It exits 0 and prints `record: whole` when the chain is whole. Its fingerprint equals the last fingerprint you kept, unless another caller wrote a line after you.
+3.  Ask the person to run `seawall evidence anchor <file>` and keep the file off the machine.
+4.  Run `seawall evidence export <dir>`, then `python3 scripts/verify_chain.py --anchor <file> <dir>` on that copy. The verifier needs no part of the tool. It reads the record once and never checks again, so a run on the live record fails when the gateway is in the middle of an append.
+
+The exit codes of [scripts/verify_chain.py](../scripts/verify_chain.py):
+
+| Exit | Last line of the output | Meaning |
+| --- | --- | --- |
+| 0 | `verify_chain: OK <fingerprint>` | The chain is whole. |
+| 0 | `verify_chain: OK <fingerprint> anchor matches` | The chain is whole, and its last fingerprint equals the anchor. |
+| 1 | `verify_chain: FAIL <file>:<line>: <reason>` | A line is malformed, or the chain breaks at this line. |
+| 1 | `verify_chain: ANCHOR MISMATCH last <fingerprint> anchor <fingerprint>` | The chain is whole, but its last fingerprint differs from the anchor. |
+| 2 | `verify_chain: ERROR <what>` on standard error | A missing directory, an unreadable file or a malformed anchor file |
+| 2 | `verify_chain: error: <what>` on standard error, after the usage line | A usage error, such as an unknown option or a missing record directory |
+
+Treat every exit other than 0 as a failed step. Report it to the person with the last line of the output.
+
+## Output for people only
+
+These outputs have no machine-readable form. Read their last line and their exit code:
+
+*   `scripts/verify_chain.py` prints text only, with no `--json`.
+*   A usage error of `seawall`, and its `--help`, print text, also with `--json`.
+*   `seawall-gatewayd` prints its start errors as text on standard error: exit 2 for a usage error and 1 for any other error.
+
+A `--json` output for each of them is a follow-up in [docs/tasks/test-2331/followups.md](tasks/test-2331/followups.md).

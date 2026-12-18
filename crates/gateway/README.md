@@ -1,0 +1,36 @@
+# crates/gateway
+
+This crate is `seawall-gatewayd`, the gateway service of Seawall. It listens on a Unix socket, gives each caller a role by group, writes every request to the record and runs `scope_check` over SSH. It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md). The socket protocol is in [docs/agents.md](../../docs/agents.md).
+
+## Run
+
+```text
+seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <file> --read-key <file> [--operators-group <name>] [--approvers-group <name>]
+```
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `--socket` | Required | The Unix socket to listen on, mode 0666 |
+| `--record` | Required | The record folder. The gateway locks `gateway.lock` in it. |
+| `--installation` | Required | The installation identifier that `seawall init` wrote |
+| `--scope` | Required | The scope file, read at each `scope_check` |
+| `--read-key` | Required | The private key of `seawall-read`, read at each `scope_check` |
+| `--operators-group` | `seawall-operators` | The group of the operator role |
+| `--approvers-group` | `seawall-approvers` | The group of the approver role |
+
+It exits 2 for a usage error, and 1 when it cannot start, for example when another gateway holds the record lock.
+
+## Files
+
+*   [src/main.rs](src/main.rs): the service, its socket, the caller's role, the refusals and the record writes.
+*   [src/scope.rs](src/scope.rs): the scope file and its checks, the host-key pin and the expected helper checksum.
+*   [src/read.rs](src/read.rs): runs `seawall-helper inspect` over SSH as `seawall-read` and maps its exit status to a reason.
+*   [tests/gateway_tests.rs](tests/gateway_tests.rs): the framing, the refusals, a failed record write and `scope_check` against a test SSH server.
+
+## Test
+
+Run the tests of this crate from the repository root:
+
+```sh
+cargo test -p gateway --locked
+```
