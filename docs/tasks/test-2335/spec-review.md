@@ -31,3 +31,23 @@ Fix: write the rule into "Record", "Unfinished actions", and have "The helper" r
 Only finding 2 goes to followups.md, for its deferred part. The other fixes are checklist edits.
 
 Final verdict: findings 2 P1, 1 P2, 3 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P3] Change target `take_lock` (the timer's reverse waits with no limit), with the `systemd-run` failure target: a manual `reverse` stops the timer of its plan id but never its service (the comment "Its own service is never stopped"). So when a manual `reverse` of `p1` gets the lock first and removes the saved state, the timer's reverse of `p1` keeps waiting, and `pending` no longer lists `p1`: the timer is stopped and the saved state is gone. If an `apply` of the same plan id with no guard (`account_lock`) gets the lock next, it finds no saved state and no loaded timer, performs the step, and the waiting reverse then reverses that new step and exits 0. Before this change the waiting reverse gave up after 60 seconds. With no limit, it now waits for as long as the lock stays busy. The case needs a plan id that is used again, which the design does not rule out. Fix: a `reverse` that is not the timer's own run (the helper can tell now) also calls `stop_unit "seawall-reverse-$plan_id.service"` before the restore, as `confirm` does. Or state in "The helper" that a plan id is never used again after a reverse.
+
+[P3] Test plan, "Failed reverse marker": the case expects `reverse p4` to exit 0 once `status` is set back to `P`, which holds only when the account `test` has a password before the `apply`. With no password (`NP`), `usermod -U` refuses to unlock, and the reverse exits 2. Fix: give `test` a password before the case, and check that `passwd -S test` gives `P`.
+
+[P3] Test plan, "`mkdir` race": two `apply` runs started together seldom both reach `mkdir` inside the window, so 20 passing runs do not show that the fix works. Fix: also run the path once by hand. Create `/var/lib/seawall-target` as a directory between the `[ ! -d ]` check and the `mkdir`, for example with a wrapper at `/usr/bin/mkdir` that creates the folder and then exits 1. Check that `apply` then goes on to the lock and exits 0.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX, trivial. Confirmed: `reverse` stops the timer of its plan id and never its service (helper/seawall-helper, lines 1379-1380), so with no limit on the timer's wait, a waiting reverse of a plan id can outlive a manual `reverse` and act on a later `apply` of the same plan id. A `reverse` that is not the timer's own run also calls `stop_unit "seawall-reverse-$plan_id.service"` after the lock and before the restore, as `confirm` does, which ends a waiting reverse. A failed stop exits 2 with "cannot stop the reverse service of <plan id>" and writes the marker, as the timer stop does. The timer's own run still never stops its service. The checklist gets the change in the `take_lock` target, the design and `helper/install.md` targets, and a test plan case.
+*   [2] [P3] PROPOSE FIX, trivial. Confirmed: `usermod -U` refuses to unlock an account with no password. The test plan case gives `test` a password first and checks that `passwd -S test` gives `P`.
+*   [3] [P3] PROPOSE FIX, trivial. Confirmed: the window between the `[ ! -d ]` check and the `mkdir` is short. The test plan adds a run by hand with a wrapper at `/usr/bin/mkdir` (restored after) that creates the folder with the real command and then exits 1, and checks that `apply` goes on to the lock and exits 0.
+
+All three fixes are checklist edits. None goes to followups.md.
+
+Final verdict: LGTM
