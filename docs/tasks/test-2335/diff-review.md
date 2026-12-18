@@ -20,3 +20,21 @@ All nine follow-ups are fixed or contested with evidence (code review finding 1 
 Both findings go to followups.md.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 56083fa9313e7d31e34a938b750ccc96f63af47e
+
+[✅ LGTM]
+
+The fix of code review finding 1 is correct and minimal. In helper/seawall-helper, `write_mode_plan` (lines 1357-1376) now sets `timer_run=1` when any line of `/proc/self/cgroup` ends in `:/system.slice/seawall-reverse-<plan id>.service`, which matches the v2 line `0::...`, the hybrid `name=systemd` line and the legacy controller lines. The `$nl` framing anchors the end of a line, so `p10` and a `.service.x` suffix do not match, and a plan id holds no glob character (`valid_plan_id`), so the `case` pattern is literal. When no line matches, the `MainPID` of `seawall-reverse-<plan id>.service` compared with `$$` is a sound fallback: the service runs the helper as its main process, the check runs before `take_lock`, so the 60-second or unlimited wait is chosen right, and a failed `systemctl show` leaves `wm_pid` empty, which falls back to a manual run. A manual `reverse` (over SSH through `sudo`) never has the service's main PID, so it still stops the service and ends a waiting reverse of the timer. `reverse` (lines 1428-1436) skips the stop of the service only for the timer's own run, and the comment says why. The design's lock paragraph of "The helper" (docs/designs/seawall.md line 178) states both checks and that the timer's run stops only the timer, which matches the code. `helper/install.md`, `docs/threat-model.md` and `docs/m0-answers.md` do not name the check, so no other document goes out of date. At the reviewed head, `shellcheck` and `dash -n` on `helper/seawall-helper` pass, and `sh helper/tests/refused_input.sh` passes 343 cases.
+
+[P3] docs/tasks/test-2335/egm_lite_checklist.md, the second change target (`take_lock` and `write_mode_plan`): it still says that the helper tells the timer's run by the one line `0::/system.slice/seawall-reverse-<plan id>.service` and that "any other content, counts as a manual run". The section "Code-review fixes" supersedes it, but a reader of the change target alone gets the old rule. Fix: add to that change target a short pointer, for example "Changed by the code-review fixes: any line that ends in the service, then the MainPID check."
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX, fixed in this round. Confirmed: the second change target of egm_lite_checklist.md (`take_lock` and `write_mode_plan`) still gives the one exact `0::` line as the only test. The checklist is in the records folder, so the fix fits this round: the change target now ends with a pointer to "Code-review fixes", which names the check by any line that ends in the service, then the `MainPID` check.
+
+No finding goes to followups.md.
+
+Final verdict: LGTM
