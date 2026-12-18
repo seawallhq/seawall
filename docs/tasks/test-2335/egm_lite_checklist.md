@@ -30,7 +30,7 @@ M0-G (TEST-2319) merged as 720e4f9, and TEST-2327, which also changed `helper/se
 - [ ] Diff review round 2 (rebase), finding 1 (P3), the CI run: `main` runs the `check` job of `.github/workflows/ci.yml`, which covers `helper/tests/refused_input.sh` and the shellcheck of `helper/seawall-helper`, and it passed on every run since M0-G merged, last on the push of 1139f10 to `main` and on the pull requests of TEST-2327 and TEST-2325 (`gh run list --workflow ci`). The pull request of this task must also pass its first `check` run. A failure there is fixed in the helper or its test in this task.
 - [x] Section "Writing audit" of this checklist (fill during exec): `helper/install.md`, `docs/threat-model.md` and `docs/m0-answers.md` are user-facing documents, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per skill.
 - [x] [docs/tasks/test-2319/followups.md](../test-2319/followups.md) is a merged record and stays as it is. This checklist and the reviews of this task record each item's outcome.
-- [ ] Run `shellcheck helper/seawall-helper helper/tests/refused_input.sh`, `dash -n helper/seawall-helper`, `sh helper/tests/refused_input.sh`, `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] Run `shellcheck helper/seawall-helper helper/tests/refused_input.sh`, `dash -n helper/seawall-helper`, `sh helper/tests/refused_input.sh`, `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`. Result: `check.sh: PASS 013b39aa8d86e12e6b73fe107a220b848cc51f49`.
 
 ## Test plan
 
@@ -84,7 +84,7 @@ Spec review: required
 ## Handoff
 
 *   Step done: exec of the checklist (helper, test, design, install.md, threat-model.md, m0-answers.md, container tests in "Test results").
-*   Head: the commit "fix: helper apply follow-ups of M0-G (TEST-2335)".
+*   Head: the commit "docs: check result of TEST-2335", after 013b39a, which passed scripts/check.sh.
 *   Next step: diff review round 1 on the diff against the merge base with origin/main.
 *   Files to read: egm_lite_checklist.md, then the diff.
 
