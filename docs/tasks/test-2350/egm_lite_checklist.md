@@ -72,12 +72,12 @@ M2-F (TEST-2349, `retest`, its timer and `uninstall`, commit 86cfa6c) is on `mai
 
 ## Known blind spots
 
-*   [⚠️ UNVERIFIED] QEMU's user-mode network binds a host forward to `127.0.0.2` and `127.0.0.3` on the range host and on the runner with no setup. The first range run settles it. Settled: both range runs below bound them, and `tcp_connect` passed in `fix-closes`.
+*   QEMU's user-mode network binds a host forward to `127.0.0.2` and `127.0.0.3` on the range host and on the runner with no setup. The first range run settles it. Settled: both range runs below bound them, and `tcp_connect` passed in `fix-closes`.
 *   [⏳ ACK] A real `tcp_connect` failure is not tested on the range: QEMU's `hostfwd` completes the handshake on the host whatever the guest's firewall does. The unit tests of crates/gateway/src/health.rs cover `connect_failed` and `timeout`.
-*   [⚠️ UNVERIFIED] `ssh_reconnect` with a limit of 1 millisecond always ends in `timeout` against a range machine. The first range run settles it. Settled: `health-fails` passed for all six plans in both runs.
-*   [⚠️ UNVERIFIED] `actions/upload-artifact` v7.0.2 uploads with the read-only token of the job. The first CI run settles it. Settled: run 50405420961 uploaded `m2-record`.
-*   [⏳ ACK] The fact of `account_state guest` after a `reverse` is `unlocked` again, with the prior expiry restored. The helper's own tests do not run on a real target, so the `reverse` case on both distributions is its first check there. Settled: `reverse` passed on both distributions in both runs.
-*   [⏳ ACK] gitleaks can match a 64-digit fingerprint of the published record. When it does, `.gitleaks.toml` gets an allowlist by the path `docs/runs/m2/` and the rule, never by commit. Settled: `gitleaks dir docs/runs/m2` found nothing, so no allowlist.
+*   `ssh_reconnect` with a limit of 1 millisecond always ends in `timeout` against a range machine. The first range run settles it. Settled: `health-fails` passed for all six plans in both runs.
+*   `actions/upload-artifact` v7.0.2 uploads with the read-only token of the job. The first CI run settles it. Settled: run 50405420961 uploaded `m2-record`.
+*   The fact of `account_state guest` after a `reverse` is `unlocked` again, with the prior expiry restored. The helper's own tests do not run on a real target, so the `reverse` case on both distributions is its first check there. Settled: `reverse` passed on both distributions in both runs.
+*   gitleaks can match a 64-digit fingerprint of the published record. When it does, `.gitleaks.toml` gets an allowlist by the path `docs/runs/m2/` and the rule, never by commit. Settled: `gitleaks dir docs/runs/m2` found nothing, so no allowlist.
 
 ## Known risks
 
@@ -104,7 +104,7 @@ None open. Round 2 of the spec review raised one P1 (two out-of-date user-facing
 | helper/README.md | No finding | No finding | No finding |
 | scripts/README.md | No finding | No finding | No finding |
 | README.md | No finding | No finding | No finding |
-| docs/runs/m2/README.md | No finding | No finding | No finding |
+| docs/runs/m2/README.md | No finding. Re-audited after the line count fix of diff review round 1: no finding. | No finding. Re-audited after the line count fix: no finding. | No finding. Re-audited after the line count fix: no finding. |
 
 ## Gate changes
 
@@ -121,8 +121,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec). All change targets done; range run and CI run 50405420961 passed; record in docs/runs/m2/.
-*   Draft pull request #41 exists (opened for the CI run): the publish step edits it instead of creating one.
+*   Step done: triage of diff review round 1 (findings 3, all fixed in this round); record in docs/tasks/test-2350/diff-review.md.
+*   Draft pull request #41 exists: the publish step edits it instead of creating one.
 *   Head: the commit that adds this handoff.
-*   Next step: diff review round 1, diff at the scratchpad file diff-round-1.diff.
-*   Files to read: docs/tasks/test-2350/egm_lite_checklist.md.
+*   Next step: diff review round 2, diff at the scratchpad file diff-round-2.diff.
+*   Files to read: docs/tasks/test-2350/egm_lite_checklist.md, docs/tasks/test-2350/diff-review.md.

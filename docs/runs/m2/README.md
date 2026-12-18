@@ -11,7 +11,7 @@ This folder holds the record of one run of the M2 range test, `range/test-m2.sh`
 
 ## The files
 
-*   `evidence-000001.jsonl`: the record of the run, 644 lines. The gateway of the tree and the gateway `gateway-ssh-health` of the test wrote it, with the installation `test-m2`. The caller of every request is `runner`, the user of the CI runner.
+*   `evidence-000001.jsonl`: the record of the run, 112 lines. The gateway of the tree and the gateway `gateway-ssh-health` of the test wrote it, with the installation `test-m2`. The caller of every request is `runner`, the user of the CI runner.
 
 The last fingerprint of the record is `2927866ddf3cc787431442662db8cb0ab6978a7da484a2d687b9d91068c4579b`.
 

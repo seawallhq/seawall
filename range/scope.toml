@@ -2,7 +2,8 @@
 #
 # range/up.sh writes the copy of each run to <dir>/run/scope.toml, with the host_key of each
 # machine filled in, so that the tool pins the host keys of that run. The machines listen on
-# 127.0.0.1 of the range host only (range/README.md).
+# the loopback of the range host only (range/README.md). range/test-m2.sh puts the planted
+# machines' own addresses in a scratch copy.
 
 [[target]]
 name = "debian-planted"
