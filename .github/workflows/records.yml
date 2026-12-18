@@ -11,11 +11,19 @@
 # A pull request body edit re-runs this workflow, because the check.sh PASS line of rule 7 goes into the body
 # after the push. The ci workflow cancels a running check on each new run, so the records job has a
 # workflow and a concurrency group of its own.
+#
+# A task pull request opens as a draft (AGENTS.md rule 7): the runner opens it before the code review runs, and
+# docs/tasks/<id>/code-review.md exists only after the code review, whose last step marks the pull request
+# ready. So the job is skipped, not failed, while the pull request is a draft, and the ready_for_review event
+# runs it. A merge_group run always runs the job, so the queue still refuses a pull request whose records do
+# not hold. One ordering risk: the body edit just before gh pr ready gives a skipped edited run in the same
+# concurrency group. If that run arrives after the ready_for_review run, it cancels the real run and leaves
+# the check skipped. The merge_group run still refuses bad records.
 name: records
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   merge_group:
 
 permissions:
@@ -32,6 +40,7 @@ defaults:
 
 jobs:
   records:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:

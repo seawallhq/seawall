@@ -450,7 +450,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `CLAUDE.md` (Create): points to `AGENTS.md` and `llms.txt`, for tools that read `CLAUDE.md` and not `AGENTS.md`. It holds no rule of its own.
 *   `llms.txt` (Create): an index of the documents in the llms.txt convention, one link and one line each.
 *   `crates/README.md` and `scripts/README.md` (Create): what the folder holds, its entry points, its test command and the design sections or rules it serves.
-*   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. `scripts/merge.sh` stays the gate.
+*   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. The job is skipped while a pull request is a draft and runs when it is marked ready. `scripts/merge.sh` stays the gate.
 
 #### 2. `helper/` (M0)
 

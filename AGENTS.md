@@ -50,7 +50,7 @@ Each milestone of the design adds its checks to `scripts/check.sh` in the same t
 
 The workflow `.github/workflows/ci.yml` (workflow `ci`, job `check`) runs `scripts/check.sh` on every pull request, in the merge queue and on each push to `main`. It runs on the GitHub-hosted runner `ubuntu-26.04`. A pull request from a fork runs the job too. This repository never uses self-hosted runners, because there fork code runs on the owner's network. The job first installs the Rust toolchain of `rust-toolchain.toml`, cargo-deny, gitleaks, shellcheck, Node.js, jq and python3, each at a pinned version (rule 20), so that CI uses the same versions as a laptop, whatever the image ships. It then only calls `scripts/check.sh`, so every check also runs on a laptop. The job also installs sccache at a pinned version and caches Rust compile output in the GitHub Actions cache. A run can restore the cache of `main`, which the push runs write. A cache miss makes the job slower and does not change its result. The job fails when the result is not a clean PASS: a result with `-dirty` or `tool-skips=` fails it too. It is not the `integration` gate and not a gate file, so `scripts/merge.sh` does not wait for it before a merge. On the path of GitHub's merge queue, `scripts/merge.sh` reads the job's `merge_group` run on the merge commit after the merge, to accept a merged tree that differs from the checked tree. Renaming the workflow file or the job breaks that check.
 
-The workflow `.github/workflows/records.yml` (workflow `records`, job `records`) runs the record checks of `scripts/merge.sh` with `--check-only`. It runs on every pull request and in GitHub's merge queue, and again when the pull request body changes, because the `check.sh: PASS` line of rule 7 goes into the body after the push. It runs the copy of `scripts/merge.sh` on `main`, as rule 8 says, and checks every item of rule 8 except the `integration` run, which GitHub's merge queue requires by its own name. A pull request whose records do not hold fails the job, so GitHub's merge queue refuses it, also for a merge that does not go through `scripts/merge.sh`. `scripts/merge.sh` stays the gate. The workflow is not a gate file: it runs from the pull request, so a pull request can change it, which is the known gap of rule 8.
+The workflow `.github/workflows/records.yml` (workflow `records`, job `records`) runs the record checks of `scripts/merge.sh` with `--check-only`. It runs on every pull request and in GitHub's merge queue, and again when the pull request body changes, because the `check.sh: PASS` line of rule 7 goes into the body after the push. It also runs when a pull request is marked ready. While a pull request is a draft, the job is skipped, not failed, because `code-review.md` exists only after the code review (rule 7). Its `merge_group` runs always run the job. It runs the copy of `scripts/merge.sh` on `main`, as rule 8 says, and checks every item of rule 8 except the `integration` run, which GitHub's merge queue requires by its own name. A pull request whose records do not hold fails the job, so GitHub's merge queue refuses it, also for a merge that does not go through `scripts/merge.sh`. `scripts/merge.sh` stays the gate. The workflow is not a gate file: it runs from the pull request, so a pull request can change it, which is the known gap of rule 8.
 
 When to run the checks in a task:
 
@@ -144,6 +144,8 @@ The pull request body has the `scripts/check.sh` result line for the head commit
 *   Copy the last line of the output onto a line of its own. That line is exactly `check.sh: PASS <full sha>`, with no bullet, backticks or prefix.
 *   `scripts/merge.sh` matches the line exactly. Update it after every push.
 
+A task pull request opens as a draft (`gh pr create --draft`), because it opens before the code review runs. The step that records `Blocking issues: none` and pushes marks it ready with `gh pr ready <pr-number>` as its last action, after the PASS line for the pushed head is in the body.
+
 ### 8. Merging
 
 Merge only with `scripts/merge.sh <pr-number>`, and run the copy that is on `main`:
@@ -163,6 +165,7 @@ fi
 Running the copy on `main` stops a pull request from changing the gate that judges it. The `integration` check cannot work that way: on a pull request it runs the pull request's own copy of `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh`. These three files are the gate files. So a change to a gate file needs the owner's approval, as the last item below says. `scripts/merge.sh` refuses, and prints why, unless all of these hold:
 
 *   The pull request is open, and the fetched branch head is its head commit.
+*   The pull request is not a draft.
 *   The branch is `task/<task-id>`, and the base is `main`.
 *   The pull request body has the clean PASS line for the head commit (rule 7).
 *   The checklist has exactly one `Spec review:` line. When it says required, `spec-review.md` ends with `Final verdict: LGTM`, or with `Final verdict: known risks` and a `## Known risks` section in the checklist.
