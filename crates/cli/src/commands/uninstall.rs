@@ -24,7 +24,9 @@
 //!     that stays applied stays.
 //!
 //! A failed command or removal stops the run with `uninstall_failed`, after the lines of what it
-//! removed so far. A second run goes on from there, and after a whole run it removes nothing.
+//! removed so far, the `placed` lines, the target names and the target commands. The scope file
+//! may be gone by then, so a second run may not name the targets. A second run goes on from
+//! there, and after a whole run it removes nothing.
 //!
 //! See docs/designs/seawall.md, "What the tool places on a target", "Non-Functional
 //! Requirements" (Uninstall), "CUJ 6: Verify the record without the tool" and "Detailed
@@ -309,6 +311,40 @@ fn placed_text(line: &Value) -> String {
     format!("placed {} {} {outputs}", text("target"), text("corr"))
 }
 
+/// What the operator still needs after a run, whole or failed: the lines and the JSON fields of
+/// the unreadable record, the `placed` lines, the unreadable scope file, the target names and
+/// the commands to run on each target. A failed run prints them too, because it may have
+/// removed the scope file already, and a second run can no longer name the targets.
+fn target_part(
+    placed: Vec<Value>,
+    record_error: &Option<String>,
+    targets: Vec<String>,
+    scope_error: Option<String>,
+) -> (Vec<String>, Vec<(&'static str, Value)>) {
+    let mut lines = Vec::new();
+    if let Some(error) = record_error {
+        lines.push(format!("record unreadable: {error}"));
+    }
+    lines.extend(placed.iter().map(placed_text));
+    if let Some(detail) = &scope_error {
+        lines.push(format!("scope file unreadable: {detail}"));
+    }
+    lines.extend(targets.iter().map(|name| format!("target: {name}")));
+    lines.extend(
+        TARGET_COMMANDS
+            .iter()
+            .map(|command| format!("on each target: {command}")),
+    );
+    let fields = vec![
+        ("placed", Value::from(placed)),
+        ("targets", json!(targets)),
+        ("target_commands", json!(TARGET_COMMANDS)),
+        ("record_error", json!(record_error)),
+        ("scope_error", json!(scope_error)),
+    ];
+    (lines, fields)
+}
+
 pub(crate) fn uninstall(root: &Path) -> Outcome {
     if refuses(root, Uid::effective().is_root()) {
         return Outcome::failure(
@@ -334,9 +370,15 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
     let owner_root = match result {
         Ok(owner_root) => owner_root,
         Err(detail) => {
+            let (target_lines, target_json) =
+                target_part(record.placed, &record.error, targets, scope_error);
             let mut outcome = Outcome::failure("uninstall_failed", detail, record.fingerprint);
             outcome.json.insert("removed".into(), removed);
+            for (key, value) in target_json {
+                outcome.json.insert(key.into(), value);
+            }
             outcome.lines = removed_lines;
+            outcome.lines.extend(target_lines);
             return outcome;
         }
     };
@@ -355,36 +397,16 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
         "the record stays so that it can be checked without the tool: copy it off this \
          machine first, then remove it by hand with rm -rf {kept}"
     ));
-    if let Some(error) = &record.error {
-        lines.push(format!("record unreadable: {error}"));
-    }
-    lines.extend(record.placed.iter().map(placed_text));
-    if let Some(detail) = &scope_error {
-        lines.push(format!("scope file unreadable: {detail}"));
-    }
-    lines.extend(targets.iter().map(|name| format!("target: {name}")));
-    lines.extend(
-        TARGET_COMMANDS
-            .iter()
-            .map(|command| format!("on each target: {command}")),
-    );
+    let (target_lines, target_json) =
+        target_part(record.placed, &record.error, targets, scope_error);
+    lines.extend(target_lines);
 
     let mut kept_json = Map::new();
     kept_json.insert("path".into(), Value::from(kept));
     kept_json.insert("owner_root".into(), Value::Bool(owner_root));
-    Outcome::success(
-        vec![
-            ("removed", removed),
-            ("kept", Value::Object(kept_json)),
-            ("placed", Value::from(record.placed)),
-            ("targets", json!(targets)),
-            ("target_commands", json!(TARGET_COMMANDS)),
-            ("record_error", json!(record.error)),
-            ("scope_error", json!(scope_error)),
-        ],
-        lines,
-        record.fingerprint,
-    )
+    let mut fields = vec![("removed", removed), ("kept", Value::Object(kept_json))];
+    fields.extend(target_json);
+    Outcome::success(fields, lines, record.fingerprint)
 }
 
 #[cfg(test)]

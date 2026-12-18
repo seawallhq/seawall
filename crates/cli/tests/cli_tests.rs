@@ -2104,8 +2104,17 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
         ])
         .map(|p| format!("removed <root>/{p}"))
         .collect();
+    // The scope file is gone now, so the failed run names the targets and their commands.
+    let mut tail = uninstall_tail(
+        false,
+        &[r#"placed web-1 p2 {"saved_state":"p2"}"#],
+        &["web-1", "db-1"],
+    );
+    tail.drain(..2);
+    expected.extend(tail);
     expected.push(format!("fingerprint: {fp}"));
     assert_eq!(t.lines(&out), expected);
+    assert!(fs::symlink_metadata(t.path("etc/seawall/scope.toml")).is_err());
     let err = stderr(&out);
     assert!(
         err.starts_with("seawall: uninstall_failed: userdel --root "),
@@ -2125,6 +2134,10 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["error"], "uninstall_failed");
     assert!(json["detail"].as_str().unwrap().contains("userdel"));
     assert_eq!(json["removed"], json!([]));
+    assert_eq!(json["placed"][0]["corr"], "p2");
+    assert_eq!(json["targets"], json!([]));
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 5);
+    assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();
 

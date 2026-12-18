@@ -424,7 +424,7 @@ The last line is the fingerprint of the record, or `fingerprint: unknown` when t
 | --- | --- | --- |
 | None | 0 | Every removal and command succeeded, also when there was nothing to remove. |
 | `not_root` | 1 | `--root` is `/` and the command does not run as root. Nothing changed. |
-| `uninstall_failed` | 1 | A command or a removal failed. `detail` names it with its error. The text output lists what the run removed before it, and the JSON has `removed`. A second run goes on from there. |
+| `uninstall_failed` | 1 | A command or a removal failed. `detail` names it with its error. The text output lists what the run removed before it, then the `placed` lines, the target names and the target commands. The JSON has the same keys as a whole run, without `kept`. A second run goes on from there. If the failed run removed the scope file, the second run names no targets. |
 
 ## The gateway socket
 

@@ -73,10 +73,14 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, verdict LGTM, two P3 findings in followups.md.
-*   Head: the triage commit after 7e3fb8a (reviewed head 7e3fb8a974d39a30f685bc3430233c3ef38afb50).
-*   Next step: open the pull request and run the code review.
-*   Files to read: docs/tasks/test-2349/diff-review.md, docs/tasks/test-2349/followups.md.
+*   Step done: code-review fixes (one finding fixed: the `uninstall_failed` output names the targets).
+*   Head: the code-review fixes commit after 1c35cb6 (last reviewed head 7e3fb8a974d39a30f685bc3430233c3ef38afb50).
+*   Next step: diff review round 2 of git diff 7e3fb8a974d39a30f685bc3430233c3ef38afb50.
+*   Files to read: docs/tasks/test-2349/code-review.md, "## Code-review fixes" below.
+
+## Code-review fixes
+
+*   [important] crates/cli/src/uninstall.rs, the `uninstall_failed` branch printed only the `removed` lines. Fixed: the new `target_part` gives the record error, the `placed` lines, the scope error, the `target:` lines and the `on each target:` lines, and their JSON keys, to both the whole run and the failed run (the failed run has no `kept`). The test `uninstall_stops_at_a_failed_command_and_a_second_run_goes_on` checks the lines of the failed run after the scope file is gone, and the JSON keys. docs/install.md, docs/agents.md and the design's `uninstall.rs` entry say so. The matching P3 in followups.md is closed.
 
 ## Build notes
 
@@ -90,8 +94,8 @@ Spec review: required
 | --- | --- | --- | --- |
 | crates/gateway/README.md | One sentence on the `retest` cases over the limit: split in two. | Detect: no finding. Edit: no change. | No finding. |
 | crates/cli/README.md | The `uninstall.rs` line was one long sentence: split in three. | Detect: no finding. Edit: no change. | No finding. |
-| docs/install.md | Three sentences over 20 words (settle the plans, the chown of the record, the timer step): split. | Detect: a recap closer, "A step that stays applied stays.", repeated an earlier line: cut. | Repeated sentence openings ("An approver ... An approver ..."): the second sentence now starts with the step. |
-| docs/agents.md | Four sentences over the limit (the `retest` limits, skipped lines, response checks, the closed pair): split. "the user is not root" named the reader as "the user": now "the command does not run as root" and "Run by any other account". | Detect: no finding. Edit: no change. | Repeated openings ("Then it has ... Then it has ..."): the second now starts "After those come". |
+| docs/install.md | Three sentences over 20 words (settle the plans, the chown of the record, the timer step): split. Code-review fixes: the new `uninstall_failed` sentence joined two facts with a colon and used a banned modal: now "Note them. If the run removed the scope file before the failed step, the next run cannot name the targets." | Detect: a recap closer, "A step that stays applied stays.", repeated an earlier line: cut. Code-review fixes: detect, no finding. | Repeated sentence openings ("An approver ... An approver ..."): the second sentence now starts with the step. Code-review fixes: no finding. |
+| docs/agents.md | Four sentences over the limit (the `retest` limits, skipped lines, response checks, the closed pair): split. "the user is not root" named the reader as "the user": now "the command does not run as root" and "Run by any other account". Code-review fixes: the `uninstall_failed` row ended with a banned modal: now a condition first, "If the failed run removed the scope file, the second run names no targets." | Detect: no finding. Edit: no change. Code-review fixes: detect, no finding. | Repeated openings ("Then it has ... Then it has ..."): the second now starts "After those come". Code-review fixes: no finding. |
 
 
 ## Known risks

@@ -185,7 +185,7 @@ It keeps the record folder `/var/lib/seawall/record/`, because the record must s
 sudo rm -rf /var/lib/seawall/record
 ```
 
-A second run removes nothing and prints `nothing to remove`. When a step fails, the run stops with `uninstall_failed` and names the step. Fix the cause and run it again: it goes on from there.
+A second run removes nothing and prints `nothing to remove`. When a step fails, the run stops with `uninstall_failed` and names the step. It still prints the target names and the target commands below. Note them. If the run removed the scope file before the failed step, the next run cannot name the targets. Fix the cause and run it again: it goes on from there.
 
 `seawall uninstall` also prints the target names of the scope file and the commands that remove what the tool placed on each target. Run them as root on each target:
 
