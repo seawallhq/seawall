@@ -90,10 +90,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review "## Round 3 (rebase)", LGTM, no findings.
-*   Last reviewed head: a0a974458e298f2524461f384a4e34c36019e926.
+*   Step done: triage of diff review "## Round 4 (rebase)", LGTM, no findings.
+*   Last reviewed head: a625cda51382301700153a5826610d79eb0e48e8.
 *   Next: verify.
-*   Read: docs/tasks/test-2324/code-review.md, docs/tasks/test-2324/diff-review.md ("## Round 3 (rebase)").
+*   Read: docs/tasks/test-2324/code-review.md, docs/tasks/test-2324/diff-review.md ("## Round 4 (rebase)").
 
 ---
 
