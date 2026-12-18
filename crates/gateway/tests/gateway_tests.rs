@@ -2,6 +2,9 @@
 //! The `scope_check` and `check` cases use a test SSH server on `127.0.0.1` and keys made for the test,
 //! never a real server or a key of the user.
 
+#[path = "support/ssh_server.rs"]
+mod ssh_server;
+
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -10,16 +13,13 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use russh::keys::PrivateKey;
 use russh::keys::ssh_key::LineEnding;
-use russh::keys::{Algorithm, PrivateKey, PublicKey};
-use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
+use ssh_server::{Replies, Reply, SshServer, helper_checksum, random_key, target_table};
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-gatewayd");
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -442,210 +442,6 @@ fn second_gateway_on_the_same_record_exits() {
 }
 
 // --- scope_check -------------------------------------------------------------------------
-
-/// What the test SSH server answers to a command.
-#[derive(Clone)]
-struct Reply {
-    exit: u32,
-    stdout: String,
-    stderr: String,
-}
-
-impl Reply {
-    fn checksum(sum: &str) -> Reply {
-        Reply::value(sum)
-    }
-
-    /// Exit 0 with this value on one line.
-    fn value(value: &str) -> Reply {
-        Reply {
-            exit: 0,
-            stdout: format!("{value}\n"),
-            stderr: String::new(),
-        }
-    }
-}
-
-/// The replies of the test SSH server: one for each command it knows, and a default for every
-/// other command.
-#[derive(Clone)]
-struct Replies {
-    by_command: HashMap<String, Reply>,
-    default: Reply,
-}
-
-/// The checksum of the helper in this repository, as 64 lower-case hex digits.
-fn helper_checksum() -> String {
-    let bytes = fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../helper/seawall-helper"
-    ))
-    .unwrap();
-    Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-fn random_key() -> PrivateKey {
-    PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()
-}
-
-/// The per-connection handler of the test SSH server. It accepts only `seawall-read` with the
-/// test's read key.
-#[derive(Clone)]
-struct TestHandler {
-    read_key: PublicKey,
-    replies: Replies,
-    commands: Arc<Mutex<Vec<String>>>,
-}
-
-impl server::Handler for TestHandler {
-    type Error = russh::Error;
-
-    async fn auth_publickey(
-        &mut self,
-        user: &str,
-        key: VerifiedPublicKey<'_>,
-    ) -> Result<Auth, Self::Error> {
-        if user == "seawall-read" && key.public_key.key_data() == self.read_key.key_data() {
-            Ok(Auth::Accept)
-        } else {
-            Ok(Auth::reject())
-        }
-    }
-
-    async fn channel_open_session(
-        &mut self,
-        _channel: Channel<Msg>,
-        reply: ChannelOpenHandle,
-        _session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        reply.accept().await;
-        Ok(())
-    }
-
-    async fn exec_request(
-        &mut self,
-        channel: ChannelId,
-        data: &[u8],
-        session: &mut Session,
-    ) -> Result<(), Self::Error> {
-        let command = String::from_utf8_lossy(data).into_owned();
-        let reply = self
-            .replies
-            .by_command
-            .get(&command)
-            .unwrap_or(&self.replies.default)
-            .clone();
-        self.commands.lock().unwrap().push(command);
-        session.channel_success(channel)?;
-        if !reply.stdout.is_empty() {
-            session.data(channel, reply.stdout.into_bytes())?;
-        }
-        if !reply.stderr.is_empty() {
-            session.extended_data(channel, 1, reply.stderr.into_bytes())?;
-        }
-        session.exit_status_request(channel, reply.exit)?;
-        session.eof(channel)?;
-        session.close(channel)?;
-        Ok(())
-    }
-}
-
-/// A test SSH server on `127.0.0.1` in a thread of the test, with its own `tokio` runtime and a
-/// random Ed25519 host key. It counts connections and keeps the commands it ran.
-struct SshServer {
-    port: u16,
-    host_key: PublicKey,
-    connections: Arc<AtomicUsize>,
-    commands: Arc<Mutex<Vec<String>>>,
-}
-
-impl SshServer {
-    /// A server that gives `reply` to every command.
-    fn start(read_key: &PrivateKey, reply: Reply) -> SshServer {
-        SshServer::start_with(
-            read_key,
-            Replies {
-                by_command: HashMap::new(),
-                default: reply,
-            },
-        )
-    }
-
-    fn start_with(read_key: &PrivateKey, replies: Replies) -> SshServer {
-        let host = random_key();
-        let host_key = host.public_key().clone();
-        let config = Arc::new(server::Config {
-            keys: vec![host],
-            auth_rejection_time: Duration::from_millis(10),
-            auth_rejection_time_initial: Some(Duration::ZERO),
-            inactivity_timeout: Some(Duration::from_secs(30)),
-            ..Default::default()
-        });
-        let connections = Arc::new(AtomicUsize::new(0));
-        let commands = Arc::new(Mutex::new(Vec::new()));
-        let handler = TestHandler {
-            read_key: read_key.public_key().clone(),
-            replies,
-            commands: Arc::clone(&commands),
-        };
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let count = Arc::clone(&connections);
-        thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-                .unwrap();
-            runtime.block_on(async move {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                loop {
-                    let Ok((socket, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    count.fetch_add(1, Ordering::SeqCst);
-                    let config = Arc::clone(&config);
-                    let handler = handler.clone();
-                    tokio::spawn(async move {
-                        if let Ok(session) = server::run_stream(config, socket, handler).await {
-                            let _ = session.await;
-                        }
-                    });
-                }
-            });
-        });
-        SshServer {
-            port,
-            host_key,
-            connections,
-            commands,
-        }
-    }
-
-    fn connections(&self) -> usize {
-        self.connections.load(Ordering::SeqCst)
-    }
-
-    fn commands(&self) -> Vec<String> {
-        self.commands.lock().unwrap().clone()
-    }
-
-    /// A `[[target]]` table for this server that pins `pin`.
-    fn target(&self, name: &str, pin: &PublicKey) -> String {
-        target_table(name, self.port, pin)
-    }
-}
-
-fn target_table(name: &str, port: u16, pin: &PublicKey) -> String {
-    format!(
-        "[[target]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {port}\nhost_key = \"{}\"\n",
-        pin.to_openssh().unwrap()
-    )
-}
 
 /// A port on `127.0.0.1` that nothing listens on.
 fn closed_port() -> u16 {
