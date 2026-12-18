@@ -1,0 +1,89 @@
+# Checklist: Helper: account_lock also blocks SSH key logins
+
+Macro task: 01a289c6-dcd0-7af1-90ea-0f9c4c19b58b
+Task id: test-2342
+Branch: task/test-2342
+Review baseline: d3b169910cef88c4b49f026eec983b5ec978a9aa
+Design sections for the reviewers: [seawall.md](../../designs/seawall.md) "The helper", "Closed lists" and "Check files"
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 3, `crates/checks/tests/format_tests.rs` reads the "Closed lists" bullets, step 6, shellcheck on `helper/seawall-helper`, step 10, `helper/tests/refused_input.sh`), rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change), "Lessons from earlier repositories" (tests stay away from real servers and user keys)
+
+## Goal
+
+Make `account_lock` block every login to the account, not only password logins. Today it runs `usermod -L`, which locks the password only, so with `UsePAM yes` sshd still accepts a key login to a "locked" account (shown in the containers and on the range in TEST-2335). The step also expires the account, and the reverse restores the prior lock state and the exact prior expiry date. The `account_state` fact prints `locked` only for an account that is both password-locked and expired, so a half-locked account stays a finding of `default-account-unlocked.toml`. The modes, their word counts, the fact values (`absent`, `locked`, `unlocked`) and the exit codes 0, 1, 2 and 64 keep their meaning.
+
+## Dependency
+
+None open. TEST-2335, the last task that changed `helper/seawall-helper`, merged as d3b1699, the review baseline, where the branch starts. M1-B also changes `helper/seawall-helper`. Whichever merges second rebases (rule 6).
+
+## Change targets
+
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `fact_account_state`: after `passwd -S`, read field 8 of `getent shadow <name>` (days since 1970-01-01, or empty for never). The account is expired when the field is a decimal of 1 or more and today's day number, `$(( $(date +%s) / 86400 ))`, is equal or greater, as `pam_unix` counts it. An empty field and `0` count as not expired (shadow(5) says `0` can mean "never"). The fact prints `locked` only for letter `L` and expired, `unlocked` for `L` not expired, `P` or `NP`, and `absent` as before. A failed `getent shadow`, or a field that is not empty and not all digits, exits 1 ("cannot read the expiry date"). `inspect` still writes no file and starts no long-running process.
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), a helper function `account_expiry <name>` that sets `expiry` to field 8 of `getent shadow`, or fails on a failed read or a field that is not empty and not all digits. `fact_account_state`, `save_account`, `perform_account` and `restore_account` use it, so the field is read one way.
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `save_account`: also writes the file `expire` into the saved state, one line with the prior field 8 as it was (an empty line for "never"). A failed read refuses the apply with exit 1 and the target as before, as a failed `passwd -S` does now.
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `perform_account`: runs `usermod -L -e 1 <name>` (one shadow write for both), then checks that `passwd -S` gives `L` and field 8 is `1`. Either failing sets `why`, and `apply` restores the saved state as for every step that did not take effect.
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `restore_account`: restores the letter as now, then the expiry: `chage -E -1 <name>` for an empty saved value, `chage -E <days> <name>` otherwise. It then checks that `passwd -S` gives the saved letter and field 8 equals the saved value exactly. A failed command or check sets `why` ("chage -E failed", "the expiry date is not <value> after the restore"). [⚠️ UNVERIFIED] that `chage -E -1` leaves field 8 empty, that `chage -E <days>` writes the number as given, and that `usermod -e 1` writes `1`, with shadow 1:4.17.4 (Debian 13) and 1:4.13 (Ubuntu 24.04): checked in the containers before the code depends on it (see "Test plan").
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), `reverse`: before any change, besides the `status` letter, checks that `$saved/expire` exists and holds one line that is empty or all digits. Otherwise it exits 2 through `fail_reverse` with "the saved expiry date of <plan id> is not valid", like the letter check. A saved state from the helper before this change has no `expire` file, so its reverse exits 2 and keeps the state: see "Pre-review exclusions".
+- [ ] [helper/seawall-helper](../../../helper/seawall-helper) (modify), the header comment and the comments above the changed functions say that `account_lock` locks the password and expires the account, and what `locked` means.
+- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18), "The helper": one sentence that the saved state of `account_lock` holds the `passwd -S` letter and the prior expiry date, and that the reverse restores both exactly, "never" included. "Closed lists": the `account_state` text says that `locked` means password-locked and expired, and anything else of an existing account is `unlocked`. The `account_lock` text says that it runs `usermod -L -e 1`, so sshd refuses a key login too, and loses the `UsePAM yes` limit. Both edits keep the backticked names and the ". " and " (" around them that `design_names` in [crates/checks/tests/format_tests.rs](../../../crates/checks/tests/format_tests.rs) reads, so the format test still finds the same facts and step types. "Check files": the "Finding when" cell of the `default-account-unlocked.toml` row becomes "An account from the file's list exists and is not both password-locked and expired".
+- [ ] [helper/install.md](../../../helper/install.md) (modify, rule 18): the `account_lock` row of the step table: the step runs `usermod -L -e 1 <name>`, the saved prior state is the `passwd -S` letter and the prior expiry date, the reverse restores the letter as now and the expiry date with `chage -E`. The `UsePAM yes` sentence goes. The `account_state` row, or a sentence under the facts table, says when the value is `locked`.
+- [ ] [docs/threat-model.md](../../threat-model.md) (modify, rule 18): the limit "`account_lock` locks the password only ..." goes, or becomes the remaining limit: a session that is open when the step runs stays open.
+- [ ] [docs/m0-answers.md](../../m0-answers.md) (modify, rule 18): the `account_state` and `account_lock` rows of its command tables describe the helper's commands, so they get the `getent shadow` read, `usermod -L -e 1` and the `chage -E` restore. The range sentence about M0's run stays.
+- [ ] [docs/dependencies.md](../../dependencies.md) (modify, rule 18): the `passwd` row lists `chage` too (same package), and the commands `getent` and `date` get their packages (`libc-bin`, `coreutils`) with the versions on both distributions, read in the containers.
+- [ ] [helper/tests/refused_input.sh](../../../helper/tests/refused_input.sh): no change. The input rules do not change, so its cases stay right. It runs with `--on-target` in both containers as a regression check.
+- [ ] Section "Writing audit" of this checklist (fill during exec): `helper/install.md`, `docs/threat-model.md`, `docs/m0-answers.md` and `docs/dependencies.md` are user-facing documents, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per skill.
+- [ ] Run `shellcheck helper/seawall-helper helper/tests/refused_input.sh`, `dash -n helper/seawall-helper`, `sh helper/tests/refused_input.sh`, `cargo test -p checks` (the design-names test), `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+
+## Test plan
+
+The login checks need sshd, PAM and root, so they cannot run in `scripts/check.sh`, and the repository has no `integration` workflow yet. They run by hand in two places, and the results go under "Test results".
+
+Containers: throwaway `debian:13` and `ubuntu:24.04` containers with systemd as PID 1 and `--privileged`, as in TEST-2335, with the helper and the rule installed by the code blocks of `helper/install.md`. The write modes run over SSH as `seawall-write` with the write key. The account `test` gets a password and a throwaway key in its own `authorized_keys`, made in the container. `sshd` runs with `UsePAM yes` (the default of both distributions). Nothing about the containers is committed.
+
+*   First, the commands: `usermod -L -e 1 test` gives field 8 `1`. `chage -E -1 test` gives an empty field 8. `chage -E 20000 test` gives `20000`. This removes the UNVERIFIED tag.
+*   Apply and reverse from "never": `test` with letter `P` and no expiry. `inspect account_state test` gives `unlocked`. `apply account_lock test p1` exits 0. Then a key login as `test` fails, a password login fails, and `account_state` gives `locked`. `reverse p1` exits 0. Then both logins succeed, `passwd -S` gives `P`, field 8 is empty, and `account_state` gives `unlocked`.
+*   A prior expiry date: the same with `chage -E <today + 100> test` first. After `reverse`, field 8 is that number again.
+*   A prior letter `NP` (`passwd -d test`) and `L` with no expiry: after `reverse`, the letter and field 8 are as before. The half-locked account (`L`, no expiry) gives `unlocked` before the apply.
+*   The fact: `L` with field 8 `0` gives `unlocked`. `L` with a past date gives `locked`. `L` with a future date gives `unlocked`. `P` with field 8 `1` gives `unlocked`. A field 8 of `abc` (written with `vipw -s` on the copy) makes `inspect` exit 1.
+*   The timer: `apply account_lock test p2 30` with no `confirm`: after 45 seconds the timer's reverse has restored the letter and the expiry date, and `pending` gives `none`.
+*   Failures: with a wrapper at `/usr/bin/chage` (restored after) that exits 1, `reverse p3` exits 2, keeps the saved state and leaves `reverse-failed`. A saved `expire` file with `x`, or removed, makes `reverse` exit 2 with "the saved expiry date of p3 is not valid" before any change. With a wrapper at `/usr/sbin/usermod` that runs `usermod -L` only, `apply` exits 1 with the target as before.
+*   `helper/tests/refused_input.sh --on-target` passes in both containers.
+
+Range: the acceptance criterion asks for both distributions of the range. The values come from the range settings file and never go into a record. Write `<range host>`, `<range user>` and `<range dir>`. The run follows [range/README.md](../../../range/README.md): `up.sh`, the tests, then `down.sh`, always. On the planted Debian 13 machine and the planted Ubuntu 24.04 machine, the account `guest` has the run's random password:
+
+*   As `guest`, over its password login, put a key made for this run into its own `authorized_keys`, and read `chage -l guest` for the prior expiry date.
+*   `apply account_lock guest <plan id>` as `seawall-write` exits 0. A key login and a password login as `guest` both fail, and `inspect account_state guest` gives `locked`.
+*   `reverse <plan id>` exits 0. Both logins succeed again, `chage -l guest` gives the prior expiry date, and `account_state` gives `unlocked`.
+
+## Test results
+
+(fill during exec)
+
+## Writing audit
+
+(fill during exec)
+
+## Pre-review exclusions
+
+*   A saved state of `account_lock` from the helper before this change has no `expire` file, so its `reverse` exits 2 and keeps the state. No such state exists outside the test containers and the range, which `down.sh` removes. A helper upgrade with a pending `account_lock` plan is out of scope.
+*   An SSH session that is open when the step runs stays open. The step blocks new logins only, as `usermod -L` did before. Ending sessions is not in the Macro task.
+*   No change to `crates/checks`: the values of `account_state` stay `absent`, `locked` and `unlocked`, and `account_lock` still repairs `unlocked`.
+*   The check file `default-account-unlocked.toml` does not exist yet (`checks-library/` is a later task), so only the fact changes here.
+
+## Contested findings
+
+None yet.
+
+Spec review: required
+
+## Handoff
+
+*   Step done: checklist, commit on top of d3b1699.
+*   Next step: spec review round 1 of this checklist.
+*   Files to read: docs/tasks/test-2342/egm_lite_checklist.md.
+
+---
+
+### 🔍 Assumption Lifecycle Legend:
+
+*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
+*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
