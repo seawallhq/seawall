@@ -108,9 +108,13 @@ Fact check of `docs/agents.md` against the code, done by the build step:
 
 Spec review: not required
 
+## Code-review fixes
+
+*   `docs/agents.md`, "Check your own work" step 4: the verifier runs on a copy from `seawall evidence export`, not on the live record, because `scripts/verify_chain.py` does not check again after a failed read during an append. Finding and evidence in [code-review.md](code-review.md).
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, two P3 findings in followups.md).
-*   Reviewed head: 1beb4c50d3ba805956f2f59b2415e772b29d60bb; this step changed only the records folder.
-*   Next: code review.
-*   Read: this checklist; diff-review.md; followups.md.
+*   Step done: code review, one important finding, fixed in `docs/agents.md` step 4 of "Check your own work".
+*   Last reviewed head: 1beb4c50d3ba805956f2f59b2415e772b29d60bb.
+*   Next: fix-diff round (rule 16) on `git diff 1beb4c50d3ba805956f2f59b2415e772b29d60bb`.
+*   Read: code-review.md; this checklist, "Code-review fixes"; diff-review.md.

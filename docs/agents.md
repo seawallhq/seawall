@@ -241,7 +241,7 @@ Each response and each command gives the fingerprint of the record. Check the re
 1.  Keep the fingerprint of each response, and the last line or the `fingerprint` field of each command.
 2.  Run `seawall evidence verify`. It exits 0 and prints `record: whole` when the chain is whole. Its fingerprint equals the last fingerprint you kept, unless another caller wrote a line after you.
 3.  Ask the person to run `seawall evidence anchor <file>` and keep the file off the machine.
-4.  Run `python3 scripts/verify_chain.py --anchor <file> <record dir>` on the record, or on a copy from `seawall evidence export`. The verifier needs no part of the tool.
+4.  Run `seawall evidence export <dir>`, then `python3 scripts/verify_chain.py --anchor <file> <dir>` on that copy. The verifier needs no part of the tool. It reads the record once and never checks again, so a run on the live record fails when the gateway is in the middle of an append.
 
 The exit codes of [scripts/verify_chain.py](../scripts/verify_chain.py):
 
