@@ -1,7 +1,8 @@
 //! Starts `seawall-gatewayd` with a socket and a record in a temporary folder, and talks to it.
-//! The `scope_check` cases use a test SSH server on `127.0.0.1` and keys made for the test,
+//! The `scope_check` and `check` cases use a test SSH server on `127.0.0.1` and keys made for the test,
 //! never a real server or a key of the user.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -224,7 +225,7 @@ fn one_connection_carries_two_requests() {
     // Both requests go out before either response is read.
     client
         .stream
-        .write_all(b"{\"op\":\"status\"}\n{\"op\":\"check\"}\n")
+        .write_all(b"{\"op\":\"status\"}\n{\"op\":\"retest\"}\n")
         .unwrap();
     let first = client.read_response();
     let second = client.read_response();
@@ -269,11 +270,11 @@ fn non_approver_approves() {
     let mut client = gw.connect();
     refused(&client.send(r#"{"op":"fix_approve"}"#), "not_allowed");
     refused(&client.send(r#"{"op":"fix_reverse"}"#), "not_allowed");
-    refused(&client.send(r#"{"op":"check"}"#), "not_available");
+    refused(&client.send(r#"{"op":"retest"}"#), "not_available");
     let lines = gw.records();
     assert_eq!(lines.len(), 3);
     let actions: Vec<&Value> = lines.iter().map(|l| &l["action"]).collect();
-    assert_eq!(actions, ["fix_approve", "fix_reverse", "check"]);
+    assert_eq!(actions, ["fix_approve", "fix_reverse", "retest"]);
     for line in &lines {
         assert_eq!(line["inputs"]["caller"]["role"], "operator");
     }
@@ -442,7 +443,7 @@ fn second_gateway_on_the_same_record_exits() {
 
 // --- scope_check -------------------------------------------------------------------------
 
-/// What the test SSH server answers to every command.
+/// What the test SSH server answers to a command.
 #[derive(Clone)]
 struct Reply {
     exit: u32,
@@ -452,12 +453,25 @@ struct Reply {
 
 impl Reply {
     fn checksum(sum: &str) -> Reply {
+        Reply::value(sum)
+    }
+
+    /// Exit 0 with this value on one line.
+    fn value(value: &str) -> Reply {
         Reply {
             exit: 0,
-            stdout: format!("{sum}\n"),
+            stdout: format!("{value}\n"),
             stderr: String::new(),
         }
     }
+}
+
+/// The replies of the test SSH server: one for each command it knows, and a default for every
+/// other command.
+#[derive(Clone)]
+struct Replies {
+    by_command: HashMap<String, Reply>,
+    default: Reply,
 }
 
 /// The checksum of the helper in this repository, as 64 lower-case hex digits.
@@ -482,7 +496,7 @@ fn random_key() -> PrivateKey {
 #[derive(Clone)]
 struct TestHandler {
     read_key: PublicKey,
-    reply: Reply,
+    replies: Replies,
     commands: Arc<Mutex<Vec<String>>>,
 }
 
@@ -517,18 +531,22 @@ impl server::Handler for TestHandler {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.commands
-            .lock()
-            .unwrap()
-            .push(String::from_utf8_lossy(data).into_owned());
+        let command = String::from_utf8_lossy(data).into_owned();
+        let reply = self
+            .replies
+            .by_command
+            .get(&command)
+            .unwrap_or(&self.replies.default)
+            .clone();
+        self.commands.lock().unwrap().push(command);
         session.channel_success(channel)?;
-        if !self.reply.stdout.is_empty() {
-            session.data(channel, self.reply.stdout.clone().into_bytes())?;
+        if !reply.stdout.is_empty() {
+            session.data(channel, reply.stdout.into_bytes())?;
         }
-        if !self.reply.stderr.is_empty() {
-            session.extended_data(channel, 1, self.reply.stderr.clone().into_bytes())?;
+        if !reply.stderr.is_empty() {
+            session.extended_data(channel, 1, reply.stderr.into_bytes())?;
         }
-        session.exit_status_request(channel, self.reply.exit)?;
+        session.exit_status_request(channel, reply.exit)?;
         session.eof(channel)?;
         session.close(channel)?;
         Ok(())
@@ -545,7 +563,18 @@ struct SshServer {
 }
 
 impl SshServer {
+    /// A server that gives `reply` to every command.
     fn start(read_key: &PrivateKey, reply: Reply) -> SshServer {
+        SshServer::start_with(
+            read_key,
+            Replies {
+                by_command: HashMap::new(),
+                default: reply,
+            },
+        )
+    }
+
+    fn start_with(read_key: &PrivateKey, replies: Replies) -> SshServer {
         let host = random_key();
         let host_key = host.public_key().clone();
         let config = Arc::new(server::Config {
@@ -559,7 +588,7 @@ impl SshServer {
         let commands = Arc::new(Mutex::new(Vec::new()));
         let handler = TestHandler {
             read_key: read_key.public_key().clone(),
-            reply,
+            replies,
             commands: Arc::clone(&commands),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -874,4 +903,325 @@ fn scope_check_with_a_missing_read_key() {
     assert_eq!(lines[0]["state"], "check_failed");
     assert_eq!(lines[0]["outputs"]["reason"], "read_key_invalid");
     assert_eq!(server.connections(), 0);
+}
+
+// --- check -------------------------------------------------------------------------------
+
+/// The accounts of `default-account-unlocked`, in file order.
+const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
+
+/// The built-in check files in file-name order, with their facts.
+const CHECKS: [(&str, &str); 4] = [
+    ("default-account-unlocked", "account_state"),
+    ("management-port-public", "listening"),
+    ("package-below-fixed", "package_version"),
+    ("ssh-password-login", "ssh_password_login"),
+];
+
+/// A server whose helper matches and that answers each read of the four built-in files. The
+/// account `guest` answers the value `guest`, and every other account `absent`. Any other command
+/// exits 1.
+fn check_server(
+    key: &PrivateKey,
+    ssh_password_login: Reply,
+    guest: &str,
+    listening: &str,
+    package: &str,
+) -> SshServer {
+    let mut by_command = HashMap::from([
+        (
+            "inspect helper_checksum".to_string(),
+            Reply::checksum(&helper_checksum()),
+        ),
+        ("inspect os_release".into(), Reply::value("debian 13")),
+        ("inspect ssh_password_login".into(), ssh_password_login),
+        ("inspect listening 8080".into(), Reply::value(listening)),
+        (
+            "inspect package_version libde265-0".into(),
+            Reply::value(package),
+        ),
+    ]);
+    for account in ACCOUNTS {
+        let state = if account == "guest" { guest } else { "absent" };
+        by_command.insert(
+            format!("inspect account_state {account}"),
+            Reply::value(state),
+        );
+    }
+    let default = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "no reply for this command\n".into(),
+    };
+    SshServer::start_with(
+        key,
+        Replies {
+            by_command,
+            default,
+        },
+    )
+}
+
+/// The commands of one target that passed the gate, in order.
+fn check_commands() -> Vec<String> {
+    let mut commands = vec![
+        "inspect helper_checksum".to_string(),
+        "inspect os_release".into(),
+    ];
+    commands.extend(ACCOUNTS.map(|a| format!("inspect account_state {a}")));
+    commands.push("inspect listening 8080".into());
+    commands.push("inspect package_version libde265-0".into());
+    commands.push("inspect ssh_password_login".into());
+    commands
+}
+
+/// Asserts a `check` response whose entries match the record lines one for one, and returns
+/// the lines.
+fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
+    assert_eq!(response["ok"], true, "{response}");
+    let entries = response["lines"].as_array().unwrap();
+    let lines = gw.records();
+    assert_eq!(entries.len(), lines.len(), "{response}");
+    for (entry, line) in entries.iter().zip(&lines) {
+        assert_eq!(line["action"], "check");
+        assert_eq!(line["component"], "gateway");
+        assert_eq!(entry["target"], line["target"]);
+        if line["kind"] == "refusal" {
+            assert_eq!(entry["state"], "refused");
+            assert_eq!(entry["check"], Value::Null);
+            assert_eq!(entry["results"], serde_json::json!([]));
+        } else {
+            assert_eq!(entry["state"], line["state"], "{response}");
+            assert_eq!(entry["check"], line["outputs"]["check"]);
+            assert_eq!(entry["results"], line["outputs"]["results"]);
+        }
+        assert_eq!(entry["reason"], line["outputs"]["reason"]);
+        assert!(entry["fingerprint"].is_string());
+    }
+    let last = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(response["fingerprint"], last);
+    assert_eq!(entries.last().unwrap()["fingerprint"], last);
+    lines
+}
+
+/// Asserts one `check` line of each built-in file on `web-1`, in file-name order, with
+/// these states.
+fn assert_check_lines(lines: &[Value], states: [&str; 4]) {
+    assert_eq!(lines.len(), 4);
+    for ((line, (id, fact)), state) in lines.iter().zip(CHECKS).zip(states) {
+        assert_eq!(line["kind"], "check");
+        assert_eq!(line["target"], "web-1");
+        assert_eq!(line["state"], state, "{line}");
+        assert_eq!(line["outputs"]["check"], id);
+        assert_eq!(line["outputs"]["fact"], fact);
+    }
+}
+
+#[test]
+fn check_of_a_target_with_findings() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("enabled"),
+        "unlocked",
+        "non-local firewall=allowed",
+        "1.0.15-1+deb13u2",
+    );
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_check_lines(&lines, ["finding"; 4]);
+    let accounts = lines[0]["outputs"]["results"].as_array().unwrap();
+    assert_eq!(accounts.len(), 7);
+    for (result, account) in accounts.iter().zip(ACCOUNTS) {
+        assert_eq!(result["argument"], account);
+        let (value, state) = if account == "guest" {
+            ("unlocked", "finding")
+        } else {
+            ("absent", "clean")
+        };
+        assert_eq!(result["value"], value);
+        assert_eq!(result["state"], state);
+    }
+    let port = &lines[1]["outputs"]["results"][0];
+    assert_eq!(port["argument"], "8080");
+    assert_eq!(port["value"], "non-local firewall=allowed");
+    let package = &lines[2]["outputs"];
+    assert_eq!(package["os_release"], "debian 13");
+    assert_eq!(package["class"], "human-only");
+    assert_eq!(package["results"][0]["argument"], "libde265-0");
+    assert_eq!(package["results"][0]["value"], "1.0.15-1+deb13u2");
+    let login = &lines[3]["outputs"]["results"][0];
+    assert_eq!(login["argument"], Value::Null);
+    assert_eq!(login["value"], "enabled");
+    assert_eq!(lines[3]["outputs"]["class"], "reversible");
+    for line in &lines {
+        assert_eq!(line["outputs"]["reason"], Value::Null);
+        assert_eq!(line["inputs"]["request"]["target"], "web-1");
+    }
+    assert_eq!(server.commands(), check_commands());
+}
+
+#[test]
+fn check_of_a_clean_target() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw.connect().send(r#"{"op":"check"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_check_lines(&lines, ["clean"; 4]);
+    for line in &lines {
+        for result in line["outputs"]["results"].as_array().unwrap() {
+            assert_eq!(result["state"], "clean", "{line}");
+            assert_eq!(result["reason"], Value::Null);
+        }
+    }
+    assert_eq!(server.commands(), check_commands());
+}
+
+#[test]
+fn check_when_the_helper_cannot_read_a_fact() {
+    let key = random_key();
+    let cannot = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "sshd -T failed\nmore text\n".into(),
+    };
+    let server = check_server(&key, cannot, "absent", "not-listening", "1.1.3-0+deb13u1");
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_check_lines(&lines, ["clean", "clean", "clean", "check_failed"]);
+    let outputs = &lines[3]["outputs"];
+    assert_eq!(outputs["reason"], "read_failed");
+    let result = &outputs["results"][0];
+    assert_eq!(result["state"], "check_failed");
+    assert_eq!(result["reason"], "read_failed");
+    assert_eq!(result["value"], Value::Null);
+    assert_eq!(result["read_reason"], "cannot_read");
+    assert_eq!(result["detail"], "sshd -T failed");
+    assert_eq!(response["lines"][3]["reason"], "read_failed");
+    assert_eq!(server.commands(), check_commands());
+}
+
+#[test]
+fn check_refuses_another_host_key() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("enabled"),
+        "unlocked",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let other = random_key();
+    let gw = scope_gateway(
+        Some(&server.target("web-1", other.public_key())),
+        Some(&key),
+    );
+    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(lines[0]["target"], "web-1");
+    let outputs = &lines[0]["outputs"];
+    assert_eq!(outputs["reason"], "host_key_mismatch");
+    assert_eq!(
+        outputs["pinned"],
+        other
+            .public_key()
+            .fingerprint(Default::default())
+            .to_string()
+    );
+    assert_eq!(
+        outputs["offered"],
+        server.host_key.fingerprint(Default::default()).to_string()
+    );
+    assert_eq!(response["lines"][0]["reason"], "host_key_mismatch");
+    assert!(server.commands().is_empty());
+}
+
+#[test]
+fn check_refuses_another_helper_checksum() {
+    let key = random_key();
+    let wrong = "0".repeat(64);
+    let server = SshServer::start(&key, Reply::checksum(&wrong));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw.connect().send(r#"{"op":"check"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "refusal");
+    let outputs = &lines[0]["outputs"];
+    assert_eq!(outputs["reason"], "helper_checksum_mismatch");
+    assert_eq!(outputs["expected"], helper_checksum());
+    assert_eq!(outputs["installed"], wrong);
+    assert_eq!(response["lines"][0]["reason"], "helper_checksum_mismatch");
+    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+}
+
+#[test]
+fn check_of_an_unreachable_target_fails_at_the_gate() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let scope = target_table("db-1", closed_port(), &server.host_key);
+    let gw = scope_gateway(Some(&scope), Some(&key));
+    let response = gw.connect().send(r#"{"op":"check"}"#);
+    assert_eq!(response["ok"], true, "{response}");
+    let entry = &response["lines"][0];
+    assert_eq!(entry["state"], "check_failed");
+    assert_eq!(entry["check"], Value::Null);
+    assert_eq!(entry["reason"], "unreachable");
+    assert_eq!(entry["results"], serde_json::json!([]));
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["state"], "check_failed");
+    assert_eq!(lines[0]["outputs"]["reason"], "unreachable");
+    assert!(lines[0]["outputs"].get("check").is_none());
+}
+
+#[test]
+fn check_of_a_target_not_in_scope_and_of_no_target() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let fp = refused(
+        &client.send(r#"{"op":"check","target":"web-2"}"#),
+        "not_in_scope",
+    );
+    refused(
+        &client.send(r#"{"op":"check","target":null}"#),
+        "malformed_request",
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(lines[0]["action"], "check");
+    assert_eq!(lines[0]["target"], "web-2");
+    assert_eq!(lines[0]["outputs"]["reason"], "not_in_scope");
+    assert_eq!(lines[1]["outputs"]["reason"], "malformed_request");
+    assert_ne!(fp, evidence::verify_chain(&gw.record).unwrap());
+    assert_eq!(server.connections(), 0);
+
+    let empty = scope_gateway(Some(""), None);
+    let response = empty.connect().send(r#"{"op":"check"}"#);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["lines"], serde_json::json!([]));
+    let lines = empty.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["action"], "check");
+    assert_eq!(lines[0]["state"], "clean");
+    assert_eq!(lines[0]["outputs"]["targets"], 0);
+    assert_eq!(
+        evidence::verify_chain(&empty.record).unwrap(),
+        response["fingerprint"]
+    );
 }

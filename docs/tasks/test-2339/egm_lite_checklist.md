@@ -37,22 +37,41 @@ M1-B (TEST-2338, the check library and `os_release`) merged to `main` as cc5cf23
 
 ## Change targets
 
-- [ ] [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml) (modify): `checks = { path = "../checks" }`, the order of "Dependencies" in the design (`gateway` uses `evidence` and `checks`). [Cargo.lock](../../../Cargo.lock) gets the path dependency. No new external crate.
-- [ ] crates/gateway/src/check_flow.rs (create): the built-in check files and their unit test, the per-target run of the checks above (reads, `os_release`, the unreachable cut-off, the per-file state and the `outputs` of a line), and unit tests of the state of a line from its reads (finding over `check_failed` over `clean`, the first `check_failed` reason) with no SSH. The per-target run takes the read as a function argument: a synchronous closure that wraps `runtime.block_on(read::inspect(...))` in production, as `main.rs` does for `scope_check`, so the fake read of the unit tests needs no runtime, and unit tests with a fake read cover the cut-off: an `unreachable` read of `os_release`, and a `host_key_mismatch` read of `account_state` after the gate, each give no call after the failure, and the remaining results carry the cut-off `read_reason` and detail.
-- [ ] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): `mod check_flow`, `Verdict::Check` in `decide` with the `target` rule, `check` in `answer`, the scope loading and the refusals shared with `scope_check`, the gate of one target in one function that `check_targets` and the check flow call, and the module comment that names the operations built. The unit test of `decide` that expects `not_available` for `check` uses `retest`, and new cases cover `check` with no `target`, a string, a number and `null`.
-- [ ] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): the test SSH server answers by command (`Reply` per command, with a default), and new tests of `check` against it with the four built-in files:
+- [x] [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml) (modify): `checks = { path = "../checks" }`, the order of "Dependencies" in the design (`gateway` uses `evidence` and `checks`). [Cargo.lock](../../../Cargo.lock) gets the path dependency. No new external crate.
+- [x] crates/gateway/src/check_flow.rs (create): the built-in check files and their unit test, the per-target run of the checks above (reads, `os_release`, the unreachable cut-off, the per-file state and the `outputs` of a line), and unit tests of the state of a line from its reads (finding over `check_failed` over `clean`, the first `check_failed` reason) with no SSH. The per-target run takes the read as a function argument: a synchronous closure that wraps `runtime.block_on(read::inspect(...))` in production, as `main.rs` does for `scope_check`, so the fake read of the unit tests needs no runtime, and unit tests with a fake read cover the cut-off: an `unreachable` read of `os_release`, and a `host_key_mismatch` read of `account_state` after the gate, each give no call after the failure, and the remaining results carry the cut-off `read_reason` and detail.
+- [x] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (modify): `mod check_flow`, `Verdict::Check` in `decide` with the `target` rule, `check` in `answer`, the scope loading and the refusals shared with `scope_check`, the gate of one target in one function that `check_targets` and the check flow call, and the module comment that names the operations built. The unit test of `decide` that expects `not_available` for `check` uses `retest`, and new cases cover `check` with no `target`, a string, a number and `null`.
+- [x] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (modify): the test SSH server answers by command (`Reply` per command, with a default), and new tests of `check` against it with the four built-in files:
     *   finding: `ssh_password_login` gives `enabled`, `account_state guest` `unlocked`, `listening 8080` `non-local firewall=allowed`, `package_version libde265-0` `1.0.15-1+deb13u2` with `os_release` `debian 13`: four lines with state `finding`, each with its check id, target, fact and values, and the response entries match the lines.
     *   clean: `disabled`, `absent` for each account, `not-listening`, `1.1.3-0+deb13u1`: four lines with state `clean`.
     *   check_failed: `ssh_password_login` exits 1 with a stderr line: its line is `check_failed` with reason `read_failed`, `read_reason` `cannot_read` and the stderr line as `detail`. The other three lines still run.
     *   refused: a host-key mismatch gives one `refusal` line with `host_key_mismatch`, no command ran and no `check` line. A helper checksum mismatch gives one `refusal` line with `helper_checksum_mismatch`, the server ran only `inspect helper_checksum` and there is no `check` line.
     *   `not_in_scope`, an empty scope file and a non-string `target` give the forms above. `non_approver_approves`, which sends `check` as an operator and expects `not_available`, sends `retest` instead, so it still checks an unbuilt operation.
-- [ ] [docs/agents.md](../../agents.md) (modify, rule 18 and the acceptance criterion): the first paragraph says the page describes the code on `main` (M0 and the M1 operation `check`) in place of "at milestone M0". Lines 11 and 29 stay, because the approver operations and the `seawall check` command are still not built. "What an agent can do" names `check` as built. The table of operations renames its column "In M0" to "In this version" and marks `check` built. Item 3 of the refusal list extends the non-string `target` rule to `check`. A section "The check operation" with the request, the refusals, the response, the per-result fields, the `os_release` keys of a `package_version` line, the states and reasons, the cut-offs, the worst-case time, and the record line. `not_available` says "this version" in place of "M0".
-- [ ] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify, rule 18): the crate runs `check` too, the scope file and the read key are read at each `scope_check` and `check`, and `src/check_flow.rs` in "Files".
-- [ ] [docs/threat-model.md](../../threat-model.md) (modify, rule 18): the M0 line names `scope_check` only. Add that M1 adds `check`, which reads facts with the read key and changes nothing on a target. No change to the table.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Processes on the tool's machine": the gateway reads the scope file and the read key at each `scope_check` and `check`, the check files are built into the gateway, the Messages bullet says a `check` writes one line per check file and target, and a new `check` bullet after `scope_check` with the rules above, the worst-case time included. "5.": the `gateway_tests.rs` bullet names the M1 cases of `check`. No other section changes.
-- [ ] [crates/checks/README.md](../../../crates/checks/README.md) (modify, rule 18): "The gateway does not use this crate yet" becomes false. Say that the gateway uses the crate in `crates/gateway/src/check_flow.rs` to parse its built-in check files and to give the state of each read, while `read.rs` still keeps its own `FACTS`, which the test holds equal to this crate's list.
-- [ ] Section "Writing audit" of this checklist (fill during exec): `docs/agents.md`, `crates/gateway/README.md`, `docs/threat-model.md` and `crates/checks/README.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill.
-- [ ] Run `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+- [x] [docs/agents.md](../../agents.md) (modify, rule 18 and the acceptance criterion): the first paragraph says the page describes the code on `main` (M0 and the M1 operation `check`) in place of "at milestone M0". Lines 11 and 29 stay, because the approver operations and the `seawall check` command are still not built. "What an agent can do" names `check` as built. The table of operations renames its column "In M0" to "In this version" and marks `check` built. Item 3 of the refusal list extends the non-string `target` rule to `check`. A section "The check operation" with the request, the refusals, the response, the per-result fields, the `os_release` keys of a `package_version` line, the states and reasons, the cut-offs, the worst-case time, and the record line. `not_available` says "this version" in place of "M0".
+- [x] [crates/gateway/README.md](../../../crates/gateway/README.md) (modify, rule 18): the crate runs `check` too, the scope file and the read key are read at each `scope_check` and `check`, and `src/check_flow.rs` in "Files".
+- [x] [docs/threat-model.md](../../threat-model.md) (modify, rule 18): the M0 line names `scope_check` only. Add that M1 adds `check`, which reads facts with the read key and changes nothing on a target. No change to the table.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify, rule 18): "Processes on the tool's machine": the gateway reads the scope file and the read key at each `scope_check` and `check`, the check files are built into the gateway, the Messages bullet says a `check` writes one line per check file and target, and a new `check` bullet after `scope_check` with the rules above, the worst-case time included. "5.": the `gateway_tests.rs` bullet names the M1 cases of `check`. No other section changes.
+- [x] [crates/checks/README.md](../../../crates/checks/README.md) (modify, rule 18): "The gateway does not use this crate yet" becomes false. Say that the gateway uses the crate in `crates/gateway/src/check_flow.rs` to parse its built-in check files and to give the state of each read, while `read.rs` still keeps its own `FACTS`, which the test holds equal to this crate's list.
+- [x] Section "Writing audit" of this checklist (fill during exec): `docs/agents.md`, `crates/gateway/README.md`, `docs/threat-model.md` and `crates/checks/README.md` are user-facing, so each gets the better-writing, no-ai-slop and humanizer skills in full, in that order, with the findings and changes per document and skill.
+- [x] Run `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked` and `scripts/check_docs.py`, then `scripts/check.sh` on a clean tree, which ends with `check.sh: PASS <sha>` with no `-dirty` and no `tool-skips=`.
+
+## Writing audit
+
+*   docs/agents.md:
+    *   better-writing: three sentences over the limit in "The check operation" (the cut-off reads, the 12 calls, the fields of a failed read). Each was split or reordered.
+    *   no-ai-slop: detect found no banned word, contrast, colon reveal or em dash. No change.
+    *   humanizer: two clumsy sentences ("one read each, for each argument", "the gate of `scope_check`: the pinned host key") were reworded.
+*   crates/gateway/README.md:
+    *   better-writing: the `check_flow.rs` bullet had a long noun chain. It was shortened, and it names the host key cut-off too.
+    *   no-ai-slop: no finding.
+    *   humanizer: no finding.
+*   docs/threat-model.md:
+    *   better-writing: no finding.
+    *   no-ai-slop: a colon reveal ("M1 adds `check`: the gateway reads ...") became a relative clause.
+    *   humanizer: no finding.
+*   crates/checks/README.md:
+    *   better-writing: "It parses" had an unclear subject. The two sentences became one with the gateway as subject.
+    *   no-ai-slop: no finding.
+    *   humanizer: no finding.
 
 ## Test plan
 
@@ -71,10 +90,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 2 P2 and 1 P3, all fixed in the checklist).
-*   Head: the triage commit (`git log -1` on task/test-2339).
-*   Next step: exec of the checklist.
-*   Files to read: docs/tasks/test-2339/egm_lite_checklist.md, docs/tasks/test-2339/spec-review.md.
+*   Step done: exec of the checklist (all items done, writing audit recorded).
+*   Head: the exec commit (`git log -1` on task/test-2339).
+*   Next step: diff review round 1.
+*   Files to read: docs/tasks/test-2339/egm_lite_checklist.md, the diff against the merge base with origin/main.
+*   The empty-scope response of `check` is `"lines":[]`, matching its response form, in place of the checklist's `"results":[]`.
 
 ---
 
