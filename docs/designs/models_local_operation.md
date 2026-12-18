@@ -911,7 +911,7 @@ MO1 to MO6 are labels of this document, and the owner keeps the global milestone
 Each task starts only after the tasks it depends on have merged (rule 12). The file list below names the task of every file entry, and a task writes only the files that carry its number.
 
 *   **MO1**
-    *   8.1 Record version 4: the evidence crate, its `v` 4 sample, `verify_chain.py` versions 1 to 4, `test_verify_chain.sh`, `docs/evidence-schema.md`, and the first paragraph of `AGENTS.md`. Depends on the entry conditions.
+    *   8.1 Record version 4: the evidence crate, its `v` 4 sample, `verify_chain.py` versions 1 to 4, `test_verify_chain.sh`, `docs/evidence-schema.md`. Depends on the entry conditions.
     *   8.2 The checks crate: rendering, `triples`, OSV conversion, read counting, the id rule made public, and their tests. Depends on nothing in 8.1.
     *   8.3 The gateway: content store, start-up read, `draft_add`, `check_approve`, `check_withdraw`, the gateway unit's second `StateDirectory=` and `--content`, `test_packaging.sh`, the approver rows of `docs/threat-model.md` and `docs/install.md`. Depends on 8.1 and 8.2.
     *   8.4 The gateway check flow: approved files, one read per pair, `skipped`, the new bounds. Depends on 8.3.

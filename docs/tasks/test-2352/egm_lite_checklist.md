@@ -77,12 +77,18 @@ Spec review: not required
 *   Finding 10 (fixed): models_local_operation.md "Additional Resources" links check_library.md and domain_assessment.md.
 *   Findings 7 and 8: follow-ups in followups.md, as the triage decided.
 
+## Coordinator decisions
+
+*   The fix-diff round (diff review round 2) found a P1 and a P3. The P1: task 8.1 of models_local_operation.md still names the first paragraph of `AGENTS.md`. The P3: the Limit cell of CG1 in check_library.md still calls the count an estimate. The coordinator approves both proposed fixes, and both are fixed: task 8.1 ends its list at `docs/evidence-schema.md`, and the CG1 Limit cell reads "The count is the catalogue's. CL8 records the count that ships." The P3 entry of followups.md is removed. One decision round follows.
+
+Accepted by: coordinator
+
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), final verdict findings 2 (1 P1, 1 P3).
-*   Head: the commit "docs: diff review round 2 and its triage (TEST-2352)" on top of e7699da.
-*   Next step: coordinator decides the P1 proposed fix (models_local_operation.md line 914). The P3 is in followups.md.
-*   Files to read: docs/tasks/test-2352/diff-review.md, docs/tasks/test-2352/followups.md.
+*   Step done: the coordinator's approved fixes of the fix-diff round's P1 and P3.
+*   Head: the commit "docs: coordinator decision fixes after the fix-diff round (TEST-2352)" on top of c285266.
+*   Next step: one decision round (diff review) on the new head.
+*   Files to read: docs/tasks/test-2352/egm_lite_checklist.md "Coordinator decisions", docs/tasks/test-2352/diff-review.md.
 
 ---
 
