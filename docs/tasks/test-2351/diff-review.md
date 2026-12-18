@@ -15,3 +15,22 @@ The README sentence now matches the `case` pattern of step 1 in scripts/check-in
 *   [P3] crates/gateway/src/main.rs line 5, a failed record write: PROPOSE FIX, deferred to `followups.md`. The claim holds: `record_failed()` answers when `write` returns `None` (crates/gateway/src/main.rs lines 411, 617, 669, 710, 760 and 796), so such a request can write no line. The old comment had the same gap, the round passed, and a change outside the records folder after the reviewed head would need a new round (rule 5).
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 8fbe6a29c1d0053c084e70542723e7b5f9f60125
+
+[✅ LGTM]
+
+The fixes since 0e2cab67e437b5158cc97fef58d2aa81fd0df82e change only files in the records folder (docs/tasks/test-2351/): code-review.md, diff-review.md, egm_lite_checklist.md and followups.md. No code, README or gate file changes, so no new writing audit or diff round is owed for them (rule 5).
+
+- docs/tasks/test-2351/diff-review.md: round 1 is recorded with its Reviewed head: line, the LGTM, the triage of the one P3 and "Final verdict: LGTM".
+- docs/tasks/test-2351/followups.md: holds the round 1 P3 (a failed record write can leave no line), as rule 13 asks. The cited lines match crates/gateway/src/main.rs: `record_failed()` at line 411, returned at lines 617, 669, 710, 760 and 796.
+- docs/tasks/test-2351/code-review.md: its claims match the code and the records. It reviewed head 01565aa, and the commits after it (f14cfb1, 3d15b46, 8fbe6a2) touch only the records folder.
+- docs/tasks/test-2351/egm_lite_checklist.md lines 50-55: the Handoff no longer holds a semicolon and names the current step and base commit correctly. `scripts/check_docs.py` reports 0 problems at the reviewed head.
+
+### Triage
+
+The reviewer raised no findings in this round.
+
+Final verdict: LGTM

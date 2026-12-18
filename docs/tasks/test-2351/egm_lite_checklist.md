@@ -49,10 +49,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: publish, check.sh failed on a semicolon in this Handoff. Fixed it.
-*   Head: the Handoff fix commit on top of 3d15b46df9143313c7957b50dcf2e00cfe41235d.
-*   Next step: review of the fixes since 0e2cab67e437b5158cc97fef58d2aa81fd0df82e, then publish.
-*   Files to read: docs/tasks/test-2351/egm_lite_checklist.md.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM, no findings.
+*   Head: the triage commit on top of 8fbe6a29c1d0053c084e70542723e7b5f9f60125.
+*   Next step: publish.
+*   Files to read: docs/tasks/test-2351/egm_lite_checklist.md, docs/tasks/test-2351/diff-review.md.
 
 ---
 
