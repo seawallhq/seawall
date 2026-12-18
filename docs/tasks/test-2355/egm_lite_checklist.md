@@ -58,10 +58,11 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build (exec). The answers document is written, the trial workflow ran (run 50412638081) and is deleted, the writing audit is recorded.
-*   Head: the commit "docs: check library answers, start check, A6, A7 and A14 (TEST-2355)" on task/test-2355.
-*   Next: diff review round 1 of the diff against the merge base with origin/main.
-*   Read: this checklist, "Decisions" and "Writing audit", and docs/check-library-answers.md.
+*   Step done: triage of diff review round 1, Final verdict: LGTM, reviewed head 7b8ca8b3b372fa8cca1de637618e5eaf199624fe.
+*   One P3 is in followups.md. Nothing outside the records folder changed.
+*   Head: the commit "docs: triage of diff review round 1 (TEST-2355)" on task/test-2355.
+*   Next: open the pull request and run the code review.
+*   Read: diff-review.md, followups.md and docs/check-library-answers.md.
 
 ---
 
