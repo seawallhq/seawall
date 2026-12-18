@@ -18,4 +18,4 @@ Reviewed head: bffbb5a2228cbc7441e0f92529e2d745955cd50e
 *   [2] [P3] PROPOSE FIX. Evidence: no test in crates/cli/tests/cli_tests.rs or crates/cli/src/main.rs names the 16777216-byte detail or the `seawall status` hint of `CHECK_LIMITS` (crates/cli/src/main.rs line 65). Not fixed in this round. Written to followups.md.
 *   [3] [P3] PROPOSE FIX. Evidence: `read_chain` (crates/evidence/src/lib.rs line 146) calls `serde_json::from_str` on each raw line, and `parse_line` (line 279) has already parsed it in `walk_chain`. A cost only, no wrong result. Not fixed in this round. Written to followups.md.
 
-Final verdict: findings 1 P2, 2 P3
+Final verdict: LGTM

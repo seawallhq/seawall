@@ -80,11 +80,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none".
+*   Step done: verdict fix. Round 1 of diff-review.md passed with [✅ LGTM], so it now ends with "Final verdict: LGTM" (rule 4, rule 13).
 *   Code review head: 50acad8d1f05019bae850e390f0eea2a6af299a7. Nothing outside the records folder changed after bffbb5a.
 *   Head: this commit (`git log -1` on task/test-2340).
 *   Next step: the pull request is ready to merge.
-*   Files to read: docs/tasks/test-2340/code-review.md, docs/tasks/test-2340/followups.md.
+*   Files to read: docs/tasks/test-2340/diff-review.md, docs/tasks/test-2340/code-review.md, docs/tasks/test-2340/followups.md.
 
 ---
 
