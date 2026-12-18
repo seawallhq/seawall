@@ -62,10 +62,14 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, which passed with `[✅ LGTM]` and two P3 findings, written to [followups.md](followups.md).
-*   Reviewed head: `4449e4463db88af43c47ec8099cba9648e4b11db`. Nothing outside the records folder changed after it.
-*   Next: the runner's next step after a passing diff review (pull request and code review).
-*   Read: this checklist, [diff-review.md](diff-review.md), [followups.md](followups.md).
+*   Step done: code-review fixes (the [nit] on the `scripts/merge.sh` header comment).
+*   Last reviewed head: `4449e4463db88af43c47ec8099cba9648e4b11db`. The fix commit follows it.
+*   Next: the fix-diff round of rule 16 on `git diff 4449e4463db88af43c47ec8099cba9648e4b11db`.
+*   Read: this checklist, [code-review.md](code-review.md), [diff-review.md](diff-review.md).
+
+## Code-review fixes
+
+*   [nit] `scripts/merge.sh` header comment: the `--dry-run` sentence now says that, with GitHub's merge queue, the dry run also checks whether the repository allows auto-merge. Comment only, no change in behavior. This also closes the second P3 in [followups.md](followups.md).
 
 ---
 

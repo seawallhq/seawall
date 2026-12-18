@@ -5,8 +5,8 @@
 # With no option, it runs every check and then merges. When main has GitHub's merge queue, it adds the pull
 # request to the queue, waits until the queue merges or drops it, and only then checks the merged tree.
 # Without the queue, it merges directly with a squash.
-# --dry-run runs every check, finds out whether main has GitHub's merge queue, and prints the merge command
-# instead of running it.
+# --dry-run runs every check, finds out whether main has GitHub's merge queue and, with the queue, whether the
+# repository allows auto-merge, and prints the merge command instead of running it.
 # --check-only runs the record checks only: every rule but the integration rule, which GitHub's merge queue
 # requires by name. It prints "merge.sh: records hold for PR #<n>" and exits 0, or prints its refusals and
 # exits 1. It never merges. The records workflow (.github/workflows/records.yml) runs this mode.
