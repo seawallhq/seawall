@@ -49,10 +49,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: code-review tail. code-review.md already ended with "Blocking issues: none"; no line added.
-*   Head: the code-review tail commit on top of f14cfb1c647e9bc0ad1f92e43a1d42e73520e643.
-*   Next step: push, PASS line for the pushed head in the PR body, then gh pr ready.
-*   Files to read: docs/tasks/test-2351/code-review.md.
+*   Step done: publish, check.sh failed on a semicolon in this Handoff. Fixed it.
+*   Head: the Handoff fix commit on top of 3d15b46df9143313c7957b50dcf2e00cfe41235d.
+*   Next step: review of the fixes since 0e2cab67e437b5158cc97fef58d2aa81fd0df82e, then publish.
+*   Files to read: docs/tasks/test-2351/egm_lite_checklist.md.
 
 ---
 
