@@ -54,9 +54,9 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: checklist written and committed.
-*   Head: the commit "docs: checklist of TEST-2355" on task/test-2355, on 572dee0.
-*   Next: exec (no spec review): macOS trial, temporary runner workflow, then docs/check-library-answers.md.
+*   Step done: exec in progress: macOS trial done (A6 holds on macOS), temporary workflow `.github/workflows/trial-a6-a7.yml` committed.
+*   Head: the commit "ci: temporary trial of A6 and A7" on task/test-2355.
+*   Next: push, wait for the trial run, write docs/check-library-answers.md, delete the workflow.
 *   Read: this checklist, "Decisions" and "Change targets".
 
 ---
