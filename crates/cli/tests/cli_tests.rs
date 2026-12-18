@@ -1058,3 +1058,453 @@ fn evidence_anchor_of_a_broken_record_writes_nothing() {
     assert_eq!(fs::read_to_string(&anchor).unwrap(), "old\n");
     assert!(!dir.path("anchor.tmp").exists());
 }
+
+// ---- fix plan, fix approve, fix reverse, stop and resume ----
+
+const PLAN_ID: &str = "p0123456789abcdef";
+
+/// Runs `seawall <words> --socket <fake gateway> <extra>` and returns the output and the request
+/// that the gateway got, parsed. The request line ends with a line feed.
+fn ask_gateway(words: &[&str], response: String, extra: &[&str]) -> (Output, Value) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = fake_gateway(&socket, response);
+    let mut args = words.to_vec();
+    args.extend_from_slice(&["--socket", socket.to_str().unwrap()]);
+    args.extend_from_slice(extra);
+    let out = run(&args);
+    let request = gateway.join().unwrap();
+    assert!(request.ends_with('\n'), "{request}");
+    (out, serde_json::from_str(&request).unwrap())
+}
+
+/// The JSON that `--json` prints for an accepted response: the response with `error` and
+/// `detail` null.
+fn as_printed(response: &str) -> Value {
+    let mut expected: Value = serde_json::from_str(response).unwrap();
+    expected["error"] = Value::Null;
+    expected["detail"] = Value::Null;
+    expected
+}
+
+fn plan_response(plan: Value, line: Value) -> String {
+    json!({"ok": true, "plan": plan, "lines": [line], "fingerprint": FP2}).to_string()
+}
+
+fn ssh_plan() -> Value {
+    json!({
+        "plan_id": PLAN_ID,
+        "check": "ssh-password-login",
+        "argument": null,
+        "step": "ssh_disable_password_login",
+        "params": [],
+        "reachability_affecting": true,
+        "guard_delay": 300,
+        "health": [{"health": "ssh_reconnect", "argument": null}],
+        "expires": "2026-12-18T12:00:00Z",
+    })
+}
+
+#[test]
+fn fix_plan_with_a_guard_delay() {
+    let response = plan_response(
+        ssh_plan(),
+        check_entry("web-1", Some("ssh-password-login"), "finding", None),
+    );
+    let words = ["fix", "plan", "web-1", "ssh-password-login"];
+    let (out, request) = ask_gateway(&words, response.clone(), &[]);
+    assert_eq!(
+        request,
+        json!({"op": "fix_plan", "target": "web-1", "check": "ssh-password-login", "argument": null})
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 ssh-password-login finding\n\
+             plan: {PLAN_ID}\n\
+             target: web-1\n\
+             finding: ssh-password-login -\n\
+             what changes: password login over SSH is turned off\n\
+             what can break: a person or a program that signs in with a password can no longer sign in\n\
+             health check: ssh_reconnect: a new SSH connection as seawall-read with the pinned host key reads the helper checksum. It does not test other accounts, other services or other clients\n\
+             guard delay: 300 seconds: the target reverses the step by itself when the tool does not confirm it within 300 seconds\n\
+             reverse: seawall fix reverse {PLAN_ID}, by an approver, restores the state that the helper saved before the step. A failed health check reverses the step by itself\n\
+             approve: seawall fix approve {PLAN_ID}, by an approver, before 2026-12-18T12:00:00Z\n\
+             fingerprint: {FP2}\n"
+        )
+    );
+
+    let (out, _) = ask_gateway(&words, response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let mut expected = as_printed(&response);
+    expected["target"] = json!("web-1");
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
+fn fix_plan_with_an_argument_and_no_guard_delay() {
+    let plan = json!({
+        "plan_id": PLAN_ID,
+        "check": "default-account-unlocked",
+        "argument": "admin",
+        "step": "account_lock",
+        "params": ["admin"],
+        "reachability_affecting": false,
+        "guard_delay": null,
+        "health": [{"health": "ssh_reconnect", "argument": null}],
+        "expires": "2026-12-18T12:00:00Z",
+    });
+    let response = plan_response(
+        plan,
+        check_entry("web-1", Some("default-account-unlocked"), "finding", None),
+    );
+    let (out, request) = ask_gateway(
+        &[
+            "--json",
+            "fix",
+            "plan",
+            "web-1",
+            "default-account-unlocked",
+            "admin",
+        ],
+        response.clone(),
+        &[],
+    );
+    assert_eq!(
+        request,
+        json!({"op": "fix_plan", "target": "web-1", "check": "default-account-unlocked", "argument": "admin"})
+    );
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_of(&out)["plan"]["guard_delay"], Value::Null);
+
+    let (out, _) = ask_gateway(
+        &["fix", "plan", "web-1", "default-account-unlocked", "admin"],
+        response,
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let text = stdout(&out);
+    assert!(
+        text.contains("finding: default-account-unlocked admin\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("what can break: every sign-in as admin stops\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("guard delay: none: the step cannot cut the tool's access\n"),
+        "{text}"
+    );
+    assert_eq!(last_line(&out), format!("fingerprint: {FP2}"));
+}
+
+#[test]
+fn fix_plan_not_a_finding() {
+    let response = json!({
+        "ok": false,
+        "error": "not_a_finding",
+        "lines": [check_entry("web-1", Some("ssh-password-login"), "clean", None)],
+        "fingerprint": FP2,
+    })
+    .to_string();
+    let words = ["fix", "plan", "web-1", "ssh-password-login"];
+    let (out, _) = ask_gateway(&words, response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 ssh-password-login clean\nfingerprint: {FP2}\n")
+    );
+    assert_eq!(stderr(&out), "seawall: fix plan refused: not_a_finding\n");
+
+    let (out, _) = ask_gateway(&words, response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["detail"] = Value::Null;
+    expected["target"] = json!("web-1");
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
+fn fix_plan_refusals() {
+    for reason in ["stopped", "target_busy"] {
+        let response = format!(r#"{{"ok":false,"error":"{reason}","fingerprint":"{FP}"}}"#);
+        let (out, _) = ask_gateway(
+            &["fix", "plan", "web-1", "open-port", "8080"],
+            response,
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+        assert_eq!(
+            stderr(&out),
+            format!("seawall: fix plan refused: {reason}\n")
+        );
+    }
+    let response = format!(r#"{{"ok":false,"error":"target_busy","fingerprint":"{FP}"}}"#);
+    let (out, _) = ask_gateway(
+        &["fix", "plan", "web-1", "open-port", "8080"],
+        response,
+        &["--json"],
+    );
+    let json = json_of(&out);
+    assert_eq!(json["error"], "target_busy");
+    assert_eq!(json["fingerprint"], FP);
+    assert_eq!(json["target"], "web-1");
+}
+
+#[test]
+fn m2_commands_with_no_gateway() {
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    let socket = socket.to_str().unwrap();
+    for words in [
+        &["fix", "plan", "web-1", "ssh-password-login"][..],
+        &["fix", "approve", PLAN_ID],
+        &["fix", "reverse", PLAN_ID],
+        &["stop"],
+        &["resume"],
+    ] {
+        let mut args = words.to_vec();
+        args.extend_from_slice(&["--socket", socket]);
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(1), "{words:?}");
+        assert!(
+            stderr(&out).contains("gateway_unreachable"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(last_line(&out), "fingerprint: unknown");
+        args.push("--json");
+        let json = json_of(&run(&args));
+        assert_eq!(json["error"], "gateway_unreachable");
+        assert_eq!(json["fingerprint"], Value::Null);
+    }
+}
+
+#[test]
+fn fix_plan_bad_response() {
+    let mut plan = ssh_plan();
+    plan["step"] = json!("reboot");
+    let response = plan_response(
+        plan,
+        check_entry("web-1", Some("ssh-password-login"), "finding", None),
+    );
+    let words = ["fix", "plan", "web-1", "ssh-password-login"];
+    let (out, _) = ask_gateway(&words, response, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.starts_with("seawall: bad_response: "), "{err}");
+    assert!(err.contains(PLAN_ID), "{err}");
+
+    let (out, _) = ask_gateway(&words, "not json".into(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "bad_response");
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
+fn run_response(state: &str, health: Value) -> String {
+    json!({"ok": true, "plan_id": PLAN_ID, "target": "web-1", "state": state, "health": health, "fingerprint": FP2}).to_string()
+}
+
+#[test]
+fn fix_approve_applied() {
+    let response = run_response(
+        "applied",
+        json!([{"health": "ssh_reconnect", "argument": null, "passed": true, "reason": null, "detail": "ok"}]),
+    );
+    let (out, request) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
+    assert_eq!(request, json!({"op": "fix_approve", "plan_id": PLAN_ID}));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "plan: {PLAN_ID}\ntarget: web-1\nstate: applied\nhealth ssh_reconnect passed\nfingerprint: {FP2}\n"
+        )
+    );
+    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_of(&out), as_printed(&response));
+}
+
+#[test]
+fn fix_approve_reversed_after_a_failed_health_check() {
+    let response = run_response(
+        "reversed",
+        json!([
+            {"health": "ssh_reconnect", "argument": null, "passed": true, "reason": null},
+            {"health": "tcp_connect", "argument": "8080", "passed": false, "reason": "connect_failed"},
+        ]),
+    );
+    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "plan: {PLAN_ID}\ntarget: web-1\nstate: reversed\nhealth ssh_reconnect passed\nhealth tcp_connect 8080 failed connect_failed\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(
+        stderr(&out),
+        format!("seawall: fix approve: plan {PLAN_ID} ended reversed\n")
+    );
+    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out), as_printed(&response));
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn fix_approve_unknown() {
+    let (out, _) = ask_gateway(
+        &["fix", "approve", PLAN_ID],
+        run_response("unknown", json!([])),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("state: unknown\n"));
+    assert_eq!(
+        stderr(&out),
+        format!("seawall: fix approve: plan {PLAN_ID} ended unknown\n")
+    );
+}
+
+#[test]
+fn fix_approve_refusals() {
+    for reason in ["not_allowed", "stopped", "plan_expired"] {
+        let response = format!(r#"{{"ok":false,"error":"{reason}","fingerprint":"{FP}"}}"#);
+        let (out, request) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
+        assert_eq!(request, json!({"op": "fix_approve", "plan_id": PLAN_ID}));
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+        assert_eq!(
+            stderr(&out),
+            format!("seawall: fix approve refused: {reason}\n")
+        );
+        let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response, &["--json"]);
+        assert_eq!(
+            json_of(&out),
+            json!({"ok": false, "error": reason, "detail": null, "fingerprint": FP})
+        );
+    }
+}
+
+#[test]
+fn fix_approve_record_failed_with_the_plan_state() {
+    let response =
+        json!({"ok": false, "error": "record_failed", "plan_id": PLAN_ID, "state": "applied"})
+            .to_string();
+    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!("plan: {PLAN_ID}\nstate: applied\nfingerprint: unknown\n")
+    );
+    assert_eq!(
+        stderr(&out),
+        "seawall: fix approve refused: record_failed\n"
+    );
+    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response, &["--json"]);
+    assert_eq!(
+        json_of(&out),
+        json!({"ok": false, "error": "record_failed", "detail": null, "plan_id": PLAN_ID, "state": "applied", "fingerprint": null})
+    );
+}
+
+fn reverse_response(state: &str) -> String {
+    json!({"ok": true, "plan_id": PLAN_ID, "target": "web-1", "state": state, "fingerprint": FP2})
+        .to_string()
+}
+
+#[test]
+fn fix_reverse_reversed() {
+    let response = reverse_response("reversed");
+    let (out, request) = ask_gateway(&["fix", "reverse", PLAN_ID], response.clone(), &[]);
+    assert_eq!(request, json!({"op": "fix_reverse", "plan_id": PLAN_ID}));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("plan: {PLAN_ID}\ntarget: web-1\nstate: reversed\nfingerprint: {FP2}\n")
+    );
+    let (out, _) = ask_gateway(&["fix", "reverse", PLAN_ID], response.clone(), &["--json"]);
+    assert_eq!(json_of(&out), as_printed(&response));
+}
+
+#[test]
+fn fix_reverse_reverse_failed() {
+    let (out, _) = ask_gateway(
+        &["fix", "reverse", PLAN_ID],
+        reverse_response("reverse_failed"),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stdout(&out).contains("state: reverse_failed\n"));
+    assert_eq!(
+        stderr(&out),
+        format!("seawall: fix reverse: plan {PLAN_ID} ended reverse_failed\n")
+    );
+}
+
+#[test]
+fn fix_reverse_refusals() {
+    for reason in ["not_allowed", "plan_not_applied"] {
+        let response = format!(r#"{{"ok":false,"error":"{reason}","fingerprint":"{FP}"}}"#);
+        let (out, _) = ask_gateway(&["fix", "reverse", PLAN_ID], response, &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+        assert_eq!(
+            stderr(&out),
+            format!("seawall: fix reverse refused: {reason}\n")
+        );
+    }
+}
+
+#[test]
+fn stop_stops_the_gateway() {
+    let response = format!(r#"{{"ok":true,"stopped":true,"fingerprint":"{FP}"}}"#);
+    let (out, request) = ask_gateway(&["stop"], response.clone(), &[]);
+    assert_eq!(request, json!({"op": "stop"}));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        stdout(&out),
+        format!("gateway: stopped\nfingerprint: {FP}\n")
+    );
+    let (out, _) = ask_gateway(&["stop"], response.clone(), &["--json"]);
+    assert_eq!(json_of(&out), as_printed(&response));
+}
+
+#[test]
+fn stop_record_failed() {
+    let (out, _) = ask_gateway(
+        &["stop"],
+        r#"{"ok":false,"error":"record_failed"}"#.into(),
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+    assert_eq!(stderr(&out), "seawall: stop refused: record_failed\n");
+}
+
+#[test]
+fn resume_and_its_refusal() {
+    let response = format!(r#"{{"ok":true,"stopped":false,"fingerprint":"{FP}"}}"#);
+    let (out, request) = ask_gateway(&["resume"], response.clone(), &[]);
+    assert_eq!(request, json!({"op": "resume"}));
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        stdout(&out),
+        format!("gateway: running\nfingerprint: {FP}\n")
+    );
+    let (out, _) = ask_gateway(&["--json", "resume"], response.clone(), &[]);
+    assert_eq!(json_of(&out), as_printed(&response));
+
+    let response = format!(r#"{{"ok":false,"error":"not_allowed","fingerprint":"{FP}"}}"#);
+    let (out, _) = ask_gateway(&["resume"], response, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "seawall: resume refused: not_allowed\n");
+    assert_eq!(last_line(&out), format!("fingerprint: {FP}"));
+}

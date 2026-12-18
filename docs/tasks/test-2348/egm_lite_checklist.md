@@ -55,18 +55,18 @@ M2-D (TEST-2347, recovery, `stop` and `resume` in the gateway, commit 5653113) i
 
 ## Change targets
 
-- [ ] crates/cli/src/fix.rs (create): the five commands, their limits, the form checks of their responses and the fix card, with a module comment that names the design sections. Unit tests on response lines: a plan card for each of the three step types (with and without a guard delay, one and two health checks), `not_a_finding` with its lines, a refusal with and without a fingerprint, an unknown step type and an unknown health type (`bad_response` with the plan id), each bad form (a health entry of `fix_approve` with a bad `argument`, and a failed one without a string `reason`, included), `fix approve` for each plan state and its exit code, a failed health check line, `record_failed` with `plan_id` and `state`, `fix reverse` `reversed` and `unknown`, and `stop` and `resume`.
-- [ ] [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (modify): `mod fix;`, the `Fix` subcommand with `plan`, `approve` and `reverse`, and `Stop` and `Resume`, each with `--socket`. The shared helpers that `fix.rs` uses (`ask`, `Limits`, `refusal`, the fingerprint and item checks) become `pub(crate)` or take the response form as an argument, with no change to `scope check` and `check`. The module comment names the M2 commands. Parser unit tests: `--json` before and after the new command words, `fix plan` with and without an argument, and the refused command lines (`fix plan` with one word, `fix approve` with none, `stop` with a word) exit 2.
-- [ ] [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) (modify), against the fake gateway socket that exists, each case in text and `--json` where the output differs, and each checks the request line that the gateway got:
+- [x] crates/cli/src/fix.rs (create): the five commands, their limits, the form checks of their responses and the fix card, with a module comment that names the design sections. Unit tests on response lines: a plan card for each of the three step types (with and without a guard delay, one and two health checks), `not_a_finding` with its lines, a refusal with and without a fingerprint, an unknown step type and an unknown health type (`bad_response` with the plan id), each bad form (a health entry of `fix_approve` with a bad `argument`, and a failed one without a string `reason`, included), `fix approve` for each plan state and its exit code, a failed health check line, `record_failed` with `plan_id` and `state`, `fix reverse` `reversed` and `unknown`, and `stop` and `resume`.
+- [x] [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) (modify): `mod fix;`, the `Fix` subcommand with `plan`, `approve` and `reverse`, and `Stop` and `Resume`, each with `--socket`. The shared helpers that `fix.rs` uses (`ask`, `Limits`, `refusal`, the fingerprint and item checks) become `pub(crate)` or take the response form as an argument, with no change to `scope check` and `check`. The module comment names the M2 commands. Parser unit tests: `--json` before and after the new command words, `fix plan` with and without an argument, and the refused command lines (`fix plan` with one word, `fix approve` with none, `stop` with a word) exit 2.
+- [x] [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) (modify), against the fake gateway socket that exists, each case in text and `--json` where the output differs, and each checks the request line that the gateway got:
     *   `fix plan`: a plan of `ssh-password-login` with a guard delay (the card lines, exit 0), a plan of `default-account-unlocked` with an argument and no guard delay, `not_a_finding` with lines (exit 1), the refusals `stopped` and `target_busy` (exit 1), no gateway (`gateway_unreachable`) and a bad response.
     *   `fix approve`: `applied` (exit 0), `reversed` after a failed health check (exit 1), `unknown`, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
     *   `fix reverse`: `reversed` (exit 0), `reverse_failed` (exit 1) and the refusals `not_allowed` and `plan_not_applied`.
     *   `stop`: `stopped` true (exit 0) and `record_failed`. `resume`: `stopped` false (exit 0) and the refusal `not_allowed`.
-- [ ] [crates/cli/README.md](../../../crates/cli/README.md) (modify): the M2 commands in the intro and the files, `fix.rs` in the files, and the new test cases.
-- [ ] [docs/agents.md](../../../docs/agents.md) (modify): the commands in the table of "The command line" (twelve), a section for each command with its arguments, output, fix card, JSON and exit codes, and that `fix approve`, `fix reverse` and `resume` are for a person. Also the lines that say otherwise today: the page intro, "There is no other command. The commands of M2 in the design, such as `fix plan`, `retest` and `stop`, are not in the code", and "What an agent can do", which names the operations and not the commands. How to find the argument of a finding with `seawall check --json`. The exit-code table of "Output and exit codes": a row 0 entry for each new command (`fix plan`: a plan was made, `fix approve`: state `applied`, `fix reverse`: state `reversed`, `stop` and `resume`: accepted), and in row 1 that for `fix approve` and `fix reverse`, `state` gives the result when `error` is null. In the `stop` section: a `stop` needs a free connection slot of the user (the gateway serves at most 4 connections per user), and the stop is not in force until the command prints `gateway: stopped`.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (modify): "7. `crates/cli/`": `fix plan <target> <check> [<argument>]`, and a bullet for each M2 command built here with the decisions above (limits, card, form checks, output and exit codes), and the M2 cases of `cli_tests.rs`. `retest` and `uninstall` stay listed as later. In CUJ 2 and CUJ 4, a sentence that a finding is given on the command line as its target, check id and argument.
-- [ ] Writing audit (rule 18) of crates/cli/README.md and docs/agents.md: the skills better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full on each changed document, with each skill's fixes in before the next runs. Findings, or "no finding", for each document and each skill under "## Writing audit".
-- [ ] Checks: `cargo fmt`, `cargo clippy -p cli --all-targets -- -D warnings`, `cargo test -p cli`, `scripts/check_docs.py`, and `scripts/check.sh` before the diff review.
+- [x] [crates/cli/README.md](../../../crates/cli/README.md) (modify): the M2 commands in the intro and the files, `fix.rs` in the files, and the new test cases.
+- [x] [docs/agents.md](../../../docs/agents.md) (modify): the commands in the table of "The command line" (twelve), a section for each command with its arguments, output, fix card, JSON and exit codes, and that `fix approve`, `fix reverse` and `resume` are for a person. Also the lines that say otherwise today: the page intro, "There is no other command. The commands of M2 in the design, such as `fix plan`, `retest` and `stop`, are not in the code", and "What an agent can do", which names the operations and not the commands. How to find the argument of a finding with `seawall check --json`. The exit-code table of "Output and exit codes": a row 0 entry for each new command (`fix plan`: a plan was made, `fix approve`: state `applied`, `fix reverse`: state `reversed`, `stop` and `resume`: accepted), and in row 1 that for `fix approve` and `fix reverse`, `state` gives the result when `error` is null. In the `stop` section: a `stop` needs a free connection slot of the user (the gateway serves at most 4 connections per user), and the stop is not in force until the command prints `gateway: stopped`.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (modify): "7. `crates/cli/`": `fix plan <target> <check> [<argument>]`, and a bullet for each M2 command built here with the decisions above (limits, card, form checks, output and exit codes), and the M2 cases of `cli_tests.rs`. `retest` and `uninstall` stay listed as later. In CUJ 2 and CUJ 4, a sentence that a finding is given on the command line as its target, check id and argument.
+- [x] Writing audit (rule 18) of crates/cli/README.md and docs/agents.md: the skills better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full on each changed document, with each skill's fixes in before the next runs. Findings, or "no finding", for each document and each skill under "## Writing audit".
+- [x] Checks: `cargo fmt`, `cargo clippy -p cli --all-targets -- -D warnings`, `cargo test -p cli`, `scripts/check_docs.py`, and `scripts/check.sh` before the diff review.
 
 ## Test plan
 
@@ -82,14 +82,23 @@ M2-D (TEST-2347, recovery, `stop` and `resume` in the gateway, commit 5653113) i
 *   No range run: the M2 range test is a later task. The CUJ 2 and CUJ 3 runs on the range come with it.
 *   No new external dependency.
 
+## Writing audit
+
+*   crates/cli/README.md, better-writing: one sentence over the 22-word limit of a concept page (the tests bullet, 46 words). Split it into two sentences.
+*   crates/cli/README.md, no-ai-slop (detect, then edit): no finding.
+*   crates/cli/README.md, humanizer: no finding.
+*   docs/agents.md, better-writing: eleven sentences over 22 words in the changed text: the page intro, "What an agent can do", the argument of a finding, the read timeouts of `fix plan`, `fix approve` and `fix reverse`, the form checks of `fix plan` and `fix approve`, a refusal row of `fix approve`, the connection slot of `stop` and the `bad_response` row of `stop`. Split each one, and turned the form checks of `fix plan` into a list.
+*   docs/agents.md, no-ai-slop (detect, then edit): five colon reveals ("does not check the role: the gateway does", the check id and the plan id forms, "gives null there: leave the argument out", the read timeout of `fix reverse`). Rewrote each as plain sentences.
+*   docs/agents.md, humanizer: one repeated word ("still exists ... can still approve"). Changed it to "stays".
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM, six P2 and P3 fixes applied to the checklist).
-*   Head: the records commit of this triage, on 9c22eedc25d4ea7ba02e169e03804ccadb8f9fee.
-*   Next step: implementation (exec).
-*   Files to read: docs/tasks/test-2348/egm_lite_checklist.md, docs/tasks/test-2348/spec-review.md.
+*   Step done: build (exec): fix.rs, main.rs, cli_tests.rs, crates/cli/README.md, docs/agents.md, the design, and the writing audit.
+*   Head: the build commit on ca086ce4.
+*   Next step: diff review round 1.
+*   Files to read: docs/tasks/test-2348/egm_lite_checklist.md.
 
 ---
 

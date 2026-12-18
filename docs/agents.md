@@ -1,6 +1,6 @@
 # Drive Seawall as an agent
 
-This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0, the M1 operation `check`, and the M1 commands `seawall check` and `seawall status`. It also describes the M2-C fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`. Last, it describes the M2-D operations `stop` and `resume`, and the recovery at start. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
+This page is for an agent that runs Seawall for a person: the commands of `seawall`, the gateway socket, the limits of an agent and the checks of its own work. It describes the code on `main`: M0, the M1 operation `check`, and the M1 commands `seawall check` and `seawall status`. It also describes the M2-C fix operations of the gateway: `fix_plan`, `fix_approve` and `fix_reverse`. Then it describes the M2-D operations `stop` and `resume`, and the recovery at start. Last, it describes the M2 commands that send these operations: `seawall fix plan`, `seawall fix approve`, `seawall fix reverse`, `seawall stop` and `seawall resume`. The design is [docs/designs/seawall.md](designs/seawall.md), and the record format is [docs/evidence-schema.md](evidence-schema.md).
 
 ## What an agent can do
 
@@ -8,15 +8,15 @@ An agent acts for the operator, the person who installs and runs the tool. Give 
 
 *   The approver role is a person (design, "Vocabulary" and "Processes on the tool's machine").
 *   Never add the agent's user to the approvers group.
-*   Never approve a plan, never reverse a fix and never resume a stopped gateway. These are the operations `fix_approve`, `fix_reverse` and `resume`. The gateway builds all three, and refuses each to an operator with `not_allowed`.
+*   Never approve a plan, never reverse a fix and never resume a stopped gateway. These are the commands `seawall fix approve`, `seawall fix reverse` and `seawall resume`, and the operations `fix_approve`, `fix_reverse` and `resume`. They are for a person in the approvers group. The gateway refuses each to an operator with `not_allowed`. The gateway checks the role, and the command line does not.
 *   Leave the scope file to the person. It names the targets that the tool can reach.
 *   Leave the anchor file to the person. It is only worth something off the machine, out of the agent's reach.
 
-An agent in the operators group can run `scope_check`, `check`, `fix_plan` and `stop`, which are built. A plan from `fix_plan` waits for a person in the approvers group to run `fix_approve`. An agent can stop the gateway, and only a person in the approvers group can resume it. The gateway refuses the operations `status`, `retest` and `evidence_export` with `not_available` for now. The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them. The gateway operation `status` stays `not_available`, and the command `seawall status` reads the record itself.
+An agent in the operators group can run the commands `seawall scope check`, `seawall check`, `seawall fix plan` and `seawall stop`. They send the operations `scope_check`, `check`, `fix_plan` and `stop`. A plan from `fix plan` waits for a person in the approvers group to run `seawall fix approve`. An agent can stop the gateway, and only a person in the approvers group can resume it. The gateway refuses the operations `status`, `retest` and `evidence_export` with `not_available` for now. The commands `init`, `status`, `evidence verify`, `evidence export` and `evidence anchor` read and write files, not the socket. The files decide who can run them. The gateway operation `status` stays `not_available`, and the command `seawall status` reads the record itself.
 
 ## The command line
 
-The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src/main.rs). It has seven commands:
+The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src/main.rs), and the M2 commands are in [crates/cli/src/fix.rs](../crates/cli/src/fix.rs). It has twelve commands:
 
 | Command | What it does |
 | --- | --- |
@@ -27,8 +27,13 @@ The program is `seawall`. Its code is [crates/cli/src/main.rs](../crates/cli/src
 | `seawall evidence verify` | Checks the chain of the record |
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
+| `seawall fix plan <target> <check> [<argument>]` | Asks the gateway to plan the fix of one finding, and prints the fix card |
+| `seawall fix approve <plan>` | Approves a pending plan and applies it. For a person in the approvers group only |
+| `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
+| `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
+| `seawall resume` | Clears the stop. For a person in the approvers group only |
 
-There is no other command. The commands of M2 in the design, such as `fix plan`, `retest` and `stop`, are not in the code. Send the gateway operations of M2, `stop` and `resume` included, to the gateway socket.
+There is no other command. The commands `retest` and `uninstall` of the design come in a later task. The gateway refuses the operation `retest` with `not_available`.
 
 ### Output and exit codes
 
@@ -39,8 +44,8 @@ Every command accepts the global flag `--json`, before or after the command word
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`. For `check` and `status`, every result is `clean`. |
-| 1 | Any other result. `error` gives the reason. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`. For `check` and `status`, every result is `clean`. For `fix plan`, the gateway made a plan. For `fix approve`, the plan state is `applied`. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. |
+| 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
 A usage error comes from the argument parser. It prints text on standard error, also with `--json`. `seawall --help`, and `--help` after any command words, prints the usage and exits 0.
@@ -202,6 +207,167 @@ The command checks the chain and writes the last fingerprint and a line feed to 
 | --- | --- | --- |
 | A reason of the record | 1 | The record does not verify. The command writes nothing. |
 | `io_error` | 1 | The anchor cannot be written. The fingerprint is known and printed. |
+
+### seawall fix plan
+
+```text
+seawall fix plan <target> <check> [<argument>] [--socket <path>]
+```
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `<target>` | Required | The name of the target of the finding |
+| `<check>` | Required | The check id of the finding, such as `ssh-password-login` |
+| `<argument>` | None | The argument of the finding, such as an account name or a port. Leave it out for a check file with no argument. |
+| `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
+
+A finding is one target, one check id and one argument. The command takes them as three words. To find the argument of a finding, run `seawall check --json`. Each entry of `lines` with state `finding` has `results`. The `argument` of each result with state `finding` is the argument to give. When that argument is null, as for a check file with no argument, leave it out. The text output of `seawall check` does not print the arguments.
+
+The command sends `{"op":"fix_plan","target":"<target>","check":"<check>","argument":"<argument>"}`, with `argument` null when it is left out, and reads one response line. The gateway refuses an unknown check id with `unknown_check`, and the command line does not check its form. The write has a timeout of 60 seconds. The read has a timeout of 420 seconds. The gate and one check file on one target take at most 360 seconds, as one target in `check` does, and the command adds a minute. A response line over 1 MiB, line feed included, is `bad_response`.
+
+When the gateway makes a plan, the command prints the fix card, in this order:
+
+```text example
+<target> <check> <state> [<reason>]
+plan: <plan id>
+target: <target>
+finding: <check> <argument or ->
+what changes: <text>
+what can break: <text>
+health check: <type> [<argument>]: <what it tests. What it does not test>
+guard delay: <n> seconds: the target reverses the step by itself when the tool does not confirm it within <n> seconds
+reverse: seawall fix reverse <plan id>, by an approver, restores the state that the helper saved before the step. A failed health check reverses the step by itself
+approve: seawall fix approve <plan id>, by an approver, before <expires>
+fingerprint: <fp>
+```
+
+*   The first lines are the check lines of `lines`, in the text form of `seawall check`.
+*   `what changes` and `what can break` come from the step type of the plan, with the words of `params`:
+
+    | Step | What changes | What can break |
+    | --- | --- | --- |
+    | `ssh_disable_password_login` | Password login over SSH is turned off. | A person or a program that signs in with a password can no longer sign in. |
+    | `account_lock <name>` | The account's password is locked and the account expires, so SSH refuses it a key login too. | Every sign-in as `<name>` stops. |
+    | `firewall_restrict_port <port> <allowed>` | Only the allowed addresses can open TCP connections to the port. The change is in the running ruleset only, and a reboot removes it. | A client of the port from another address is cut off. |
+
+*   One `health check:` line for each health check of the plan, in order:
+
+    | Health check | What it tests | What it does not test |
+    | --- | --- | --- |
+    | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. | Other accounts, other services or other clients |
+    | `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
+
+*   A plan with no guard delay prints `guard delay: none: the step cannot cut the tool's access`. A plan with one is reachability-affecting (design, CUJ 3).
+
+With `--json`, the output is the gateway's response, with `target` added and any missing `error`, `detail` and `fingerprint` set to null. The card text is not in the JSON. Read the fields of `plan`, which "The fix_plan operation" describes.
+
+The command checks the form of the response. Any other form is `bad_response`. An accepted response has:
+
+*   a `fingerprint`
+*   `lines` in the form of `check`
+*   `plan`, with a string `plan_id`, `check`, `step` and `expires`, a string or null `argument`, and `params`, an array of strings
+*   in `plan`, a bool `reachability_affecting` and `guard_delay`, an integer or null
+*   in `plan`, `health`, an array of objects with a string `health` and a string or null `argument`
+
+Three more cases are `bad_response`: a step type outside the closed list, a step with the wrong number of words, and a health type outside the closed list. Then `detail` holds the plan id. The plan stays in the gateway, so a person can still approve it or let it expire.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The gateway made a plan. |
+| `not_a_finding` | 1 | The target has no finding for that check and argument, or the gate stopped it. The command prints the check lines, and standard error has `seawall: fix plan refused: not_a_finding`. |
+| Another refusal reason of the gateway | 1 | The gateway refused the request, such as `stopped`, `target_busy` or `unknown_check`. Standard error has `seawall: fix plan refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. |
+
+After a timeout, the gateway can still be running the request. The record shows the lines that it wrote: run `seawall evidence verify` and read the record files.
+
+### seawall fix approve
+
+```text
+seawall fix approve <plan> [--socket <path>]
+```
+
+This command is for a person in the approvers group. An agent never runs it. The gateway refuses it to an operator with `not_allowed`.
+
+The command sends `{"op":"fix_approve","plan_id":"<plan>"}` and reads one response line. The gateway refuses an unknown plan id with `unknown_plan`, and the command line does not check its form. The write has a timeout of 60 seconds. The read has a timeout of 570 seconds. The apply, the health checks and the confirm or reverse take at most 510 seconds, and the command adds a minute. A response line over 1 MiB is `bad_response`.
+
+The text output:
+
+```text example
+plan: <plan id>
+target: <target>
+state: <plan state>
+health <type> [<argument>] passed
+health <type> [<argument>] failed <reason>
+fingerprint: <fp>
+```
+
+There is one `health` line for each health check that ran. When the state is not `applied`, standard error has `seawall: fix approve: plan <plan id> ended <state>`. The plan states are in "The fix_approve operation". With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
+
+An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`. Its `health` is an array of objects. Each has a string `health`, a string or null `argument`, a bool `passed`, and a string `reason` when `passed` is false. Any other form is `bad_response`.
+
+When a record write fails after the intent, the gateway answers `record_failed` with `plan_id` and `state`. The command prints `plan:` and `state:`, then `seawall: fix approve refused: record_failed` on standard error, and the record misses a line.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The plan state is `applied`. |
+| None | 1 | The plan state is `reversed`, `failed`, `reverse_failed` or `unknown`. `state` gives the result. |
+| A refusal reason of the gateway | 1 | The gateway refused the request, such as `not_allowed`, `stopped` or `plan_expired`. A failed record write is `record_failed`. Standard error has `seawall: fix approve refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. |
+
+After a timeout, the plan can still be running. The `outcome` line of the plan id in the record gives its end: run `seawall evidence verify` and read the record files.
+
+### seawall fix reverse
+
+```text
+seawall fix reverse <plan> [--socket <path>]
+```
+
+This command is for a person in the approvers group. An agent never runs it. The gateway refuses it to an operator with `not_allowed`.
+
+The command sends `{"op":"fix_reverse","plan_id":"<plan>"}` and reads one response line. The write has a timeout of 60 seconds. The read has a timeout of 300 seconds. One executor request takes at most 240 seconds, and the command adds a minute. A response line over 1 MiB is `bad_response`.
+
+The text output is that of `fix approve` without the `health` lines. When the state is not `reversed`, standard error has `seawall: fix reverse: plan <plan id> ended <state>`. An accepted response has a `fingerprint` and a string `plan_id`, `target` and `state`. `record_failed` with `plan_id` and `state` prints as for `fix approve`.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The plan state is `reversed`. |
+| None | 1 | The plan state is `reverse_failed` or `unknown`. `state` gives the result. |
+| A refusal reason of the gateway | 1 | The gateway refused the request, such as `not_allowed` or `plan_not_applied`. Standard error has `seawall: fix reverse refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. |
+
+After a timeout, the plan can still be running. The `outcome` line of the plan id in the record gives its end.
+
+### seawall stop
+
+```text
+seawall stop [--socket <path>]
+```
+
+An agent can run this command. It sends `{"op":"stop"}` and reads one response line. The write and the read each have a timeout of 60 seconds. A response line over 1 MiB is `bad_response`. While the gateway is stopped, it makes no new plan and runs no further step of a running one. "The stop operation" gives the details.
+
+The text output is `gateway: stopped` and the fingerprint. With `--json`, the output is the gateway's response, `{"ok":true,"error":null,"detail":null,"stopped":true,"fingerprint":"<fp>"}`.
+
+The stop is in force only once the command prints `gateway: stopped`. A `stop` needs a free connection slot of the user. The gateway serves at most 4 connections for each user. It closes a connection over the limit with no response, and the command reports `gateway_unreachable`.
+
+| Reason | Exit | When |
+| --- | --- | --- |
+| None | 0 | The gateway accepted the request. |
+| A refusal reason of the gateway | 1 | The gateway refused the request, such as `record_failed`. The stop state does not change. Standard error has `seawall: stop refused: <reason>`. |
+| `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
+| `bad_response` | 1 | The response is not of the gateway's form. An accepted response has a `fingerprint` and a bool `stopped`. |
+
+### seawall resume
+
+```text
+seawall resume [--socket <path>]
+```
+
+This command is for a person in the approvers group. An agent never runs it. The gateway refuses it to an operator with `not_allowed`.
+
+The command sends `{"op":"resume"}` and reads one response line, with the limits of `stop`. The text output is `gateway: running` and the fingerprint. The JSON is the gateway's response, with `stopped` false. The reasons and exit codes are those of `stop`, and standard error has `seawall: resume refused: <reason>`.
 
 ## The gateway socket
 
