@@ -4,17 +4,18 @@
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
 //! of the record, and every request writes one or more record lines through the `evidence` crate.
 //!
-//! Two operations are built so far. `scope_check` reads the scope file, connects to each target
+//! Five operations are built so far. `scope_check` reads the scope file, connects to each target
 //! over SSH as `seawall-read` with the read key, accepts only the pinned host key and compares
 //! the checksum of the installed helper with the helper that ships with the tool. `check` runs
 //! the same gate on each target, then runs the built-in check files on each target that passed
-//! it (`check_flow.rs`) and writes one record line for each check file and target. The gateway
-//! refuses every other operation with a reason, records the refusal and answers with the
-//! fingerprint of the new record line.
+//! it (`check_flow.rs`) and writes one record line for each check file and target. `fix_plan`
+//! runs the gate and one check file on one target and keeps a plan of the finding. `fix_approve`
+//! sends an approved plan to the executor and runs its health checks, and `fix_reverse` reverses
+//! an applied plan (`fix_flow.rs`). The gateway refuses every other operation with a reason,
+//! records the refusal and answers with the fingerprint of the new record line.
 
 mod check_flow;
-// The fix flow of M2 calls the health checks. The binary has no caller yet.
-#[allow(dead_code)]
+mod fix_flow;
 mod health;
 
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use checks::CheckFile;
+use checks::{CheckFile, HealthCheck};
 use evidence::{Event, Kind, State, Writer};
 use gateway::read::{self, ReadError};
 use gateway::scope;
@@ -60,7 +61,8 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --installation <id> \
                      --scope <file> --read-key <file> \
-                     [--operators-group <name>] [--approvers-group <name>]";
+                     [--operators-group <name>] [--approvers-group <name>] \
+                     [--config <file>] [--executor-socket <path>]";
 
 /// The gateway operations of the design, in its order.
 const OPERATIONS: [&str; 10] = [
@@ -91,6 +93,10 @@ struct Config {
     read_key: PathBuf,
     operators_group: String,
     approvers_group: String,
+    /// The configuration file, read at each `fix_plan` request.
+    config_file: PathBuf,
+    /// The socket of the executor.
+    executor_socket: PathBuf,
 }
 
 /// Parses the arguments after the program name. An unknown, repeated or missing argument is an
@@ -103,6 +109,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut read_key = None;
     let mut operators_group = None;
     let mut approvers_group = None;
+    let mut config_file = None;
+    let mut executor_socket = None;
     let mut args = args.into_iter();
     while let Some(name) = args.next() {
         let slot = match name.as_str() {
@@ -113,6 +121,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--read-key" => &mut read_key,
             "--operators-group" => &mut operators_group,
             "--approvers-group" => &mut approvers_group,
+            "--config" => &mut config_file,
+            "--executor-socket" => &mut executor_socket,
             _ => return Err(format!("unknown argument {name}")),
         };
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -128,6 +138,12 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         read_key: read_key.ok_or("--read-key is required")?.into(),
         operators_group: operators_group.unwrap_or_else(|| "seawall-operators".into()),
         approvers_group: approvers_group.unwrap_or_else(|| "seawall-approvers".into()),
+        config_file: config_file
+            .unwrap_or_else(|| "/etc/seawall/config.toml".into())
+            .into(),
+        executor_socket: executor_socket
+            .unwrap_or_else(|| "/run/seawall-executor/executor.sock".into())
+            .into(),
     })
 }
 
@@ -273,6 +289,16 @@ enum Verdict {
     ScopeCheck(Option<String>),
     /// Run `check` for one named target, or for every target when `None`.
     Check(Option<String>),
+    /// Run `fix_plan` for this target, check id and argument.
+    FixPlan {
+        target: String,
+        check: String,
+        argument: Option<String>,
+    },
+    /// Run `fix_approve` for this plan id.
+    FixApprove(String),
+    /// Run `fix_reverse` for this plan id.
+    FixReverse(String),
 }
 
 /// What the gateway decided about one request.
@@ -300,8 +326,10 @@ fn lossy(bytes: &[u8]) -> Value {
 
 /// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
-/// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`.
-/// Every other operation is not built yet, so it is refused as `not_available`.
+/// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`, and
+/// so is a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
+/// string or `null`, and a `fix_approve` or `fix_reverse` without a `plan_id` string. Every
+/// other operation is not built yet, so it is refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
@@ -342,6 +370,30 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 Ok(name) => Verdict::ScopeCheck(name),
             }
         }
+        (Some(_), Some(op))
+            if matches!(op.as_str(), "fix_plan" | "fix_approve" | "fix_reverse") =>
+        {
+            let field = |name: &str| parsed.as_ref().and_then(|v| v.get(name));
+            let string = |name: &str| field(name).and_then(Value::as_str).map(str::to_owned);
+            let argument = match field("argument") {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(a)) => Ok(Some(a.clone())),
+                Some(_) => Err(()),
+            };
+            match (op.as_str(), string("target"), string("check"), argument) {
+                ("fix_plan", Some(target), Some(check), Ok(argument)) => Verdict::FixPlan {
+                    target,
+                    check,
+                    argument,
+                },
+                ("fix_plan", ..) => Verdict::Refuse("malformed_request"),
+                (op, ..) => match string("plan_id") {
+                    None => Verdict::Refuse("malformed_request"),
+                    Some(id) if op == "fix_approve" => Verdict::FixApprove(id),
+                    Some(id) => Verdict::FixReverse(id),
+                },
+            }
+        }
         _ => Verdict::Refuse("not_available"),
     };
     Decision {
@@ -373,12 +425,16 @@ fn rfc3339(secs: u64) -> String {
     )
 }
 
+/// The current time in seconds since 1970-01-01T00:00:00Z.
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 /// The current time as RFC 3339 in UTC.
 fn now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    rfc3339(secs)
+    rfc3339(unix_secs())
 }
 
 /// Reads a connection until a deadline, which the gateway sets again for each request line.
@@ -524,6 +580,8 @@ struct Gateway {
     /// The record writer. `None` after a failed append or a poisoned lock: the next request
     /// opens the record again, which removes a torn tail and reads the chain state from disk.
     record: Mutex<Option<Writer>>,
+    /// The fix plans.
+    plans: fix_flow::Table,
 }
 
 impl Gateway {
@@ -545,6 +603,16 @@ impl Gateway {
             ),
             Verdict::ScopeCheck(name) => self.scope_check(caller, &request, name),
             Verdict::Check(name) => self.check(caller, &request, name),
+            Verdict::FixPlan {
+                target,
+                check,
+                argument,
+            } => {
+                let fix = Fix::new(self, caller, "fix_plan", &request);
+                fix.plan(&target, &check, argument.as_deref())
+            }
+            Verdict::FixApprove(id) => Fix::new(self, caller, "fix_approve", &request).approve(&id),
+            Verdict::FixReverse(id) => Fix::new(self, caller, "fix_reverse", &request).reverse(&id),
         }
     }
 
@@ -557,10 +625,23 @@ impl Gateway {
         request: &Value,
         entry: Entry,
     ) -> Option<String> {
+        self.write_corr(caller, action, request, None, entry)
+    }
+
+    /// Writes one record line of a request with this `corr`. It returns the fingerprint of the
+    /// line, or `None` when the write failed.
+    fn write_corr(
+        &self,
+        caller: &Caller,
+        action: Option<&str>,
+        request: &Value,
+        corr: Option<&str>,
+        entry: Entry,
+    ) -> Option<String> {
         let mut event = Event {
             installation: self.config.installation.clone(),
             time: String::new(),
-            corr: None,
+            corr: corr.map(str::to_owned),
             kind: entry.kind,
             component: Some("gateway".into()),
             target: entry.target,
@@ -868,6 +949,338 @@ impl Gateway {
     }
 }
 
+/// One fix request: the gateway, the caller, the operation and the request, which every record
+/// line of the request carries.
+struct Fix<'a> {
+    gateway: &'a Gateway,
+    caller: &'a Caller,
+    action: &'static str,
+    request: &'a Value,
+}
+
+impl<'a> Fix<'a> {
+    fn new(
+        gateway: &'a Gateway,
+        caller: &'a Caller,
+        action: &'static str,
+        request: &'a Value,
+    ) -> Self {
+        Fix {
+            gateway,
+            caller,
+            action,
+            request,
+        }
+    }
+
+    /// Writes one line of the request under its own action, with `corr` the plan id when
+    /// there is one.
+    fn write(&self, action: &str, corr: Option<&str>, entry: Entry) -> Option<String> {
+        self.gateway
+            .write_corr(self.caller, Some(action), self.request, corr, entry)
+    }
+
+    /// Writes one `refusal` line and answers with the reason. `detail` goes to the line's
+    /// `outputs` when there is one.
+    fn refuse(
+        &self,
+        target: Option<&str>,
+        corr: Option<&str>,
+        reason: &str,
+        detail: Option<String>,
+    ) -> Value {
+        let mut outputs = json!({ "reason": reason });
+        if let Some(detail) = detail {
+            outputs["detail"] = json!(detail);
+        }
+        let entry = Entry {
+            kind: Kind::Refusal,
+            target: target.map(str::to_owned),
+            outputs,
+            state: None,
+        };
+        match self.write(self.action, corr, entry) {
+            Some(fingerprint) => {
+                json!({ "ok": false, "error": reason, "fingerprint": fingerprint })
+            }
+            None => record_failed(),
+        }
+    }
+
+    /// The target of a plan in the scope file, read again for this request, or the refusal
+    /// response `scope_file_invalid` or `not_in_scope`.
+    fn scope_target(&self, plan: &fix_flow::Plan) -> Result<scope::Target, Value> {
+        let corr = Some(plan.id.as_str());
+        let target = Some(plan.target.as_str());
+        let scope = scope::load(&self.gateway.config.scope)
+            .map_err(|detail| self.refuse(target, corr, "scope_file_invalid", Some(detail)))?;
+        scope
+            .get(&plan.target)
+            .cloned()
+            .ok_or_else(|| self.refuse(target, corr, "not_in_scope", None))
+    }
+
+    /// Runs `fix_plan`: the refusals before any connection, the reservation of the target, then
+    /// the gate and the one check file on the target, as `check` runs them. A finding for the
+    /// argument becomes a pending plan.
+    fn plan(&self, name: &str, check: &str, argument: Option<&str>) -> Value {
+        let gateway = self.gateway;
+        let settings = match fix_flow::load_settings(&gateway.config.config_file) {
+            Ok(settings) => settings,
+            Err(detail) => return self.refuse(None, None, "config_invalid", Some(detail)),
+        };
+        let scope = match scope::load(&gateway.config.scope) {
+            Ok(scope) => scope,
+            Err(detail) => return self.refuse(None, None, "scope_file_invalid", Some(detail)),
+        };
+        let Some(target) = scope.get(name) else {
+            return self.refuse(Some(name), None, "not_in_scope", None);
+        };
+        let Some(file) = gateway.checks.iter().find(|f| f.id == check) else {
+            return self.refuse(Some(name), None, "unknown_check", None);
+        };
+        if file.fix.is_none() {
+            return self.refuse(Some(name), None, "not_reversible", None);
+        }
+        let Some(planned) = file.plan(argument) else {
+            return self.refuse(Some(name), None, "argument_not_in_file", None);
+        };
+        let reservation = match gateway.plans.reserve(name, unix_secs()) {
+            Ok(reservation) => reservation,
+            Err(reason) => return self.refuse(Some(name), None, reason, None),
+        };
+        let id = match fix_flow::new_plan_id() {
+            Ok(id) => id,
+            Err(e) => {
+                let detail = format!("reading /dev/urandom: {e}");
+                return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
+            }
+        };
+        with_ssh(&gateway.config.read_key, |ssh| {
+            let (key, runtime) = match (gate(target, ssh), ssh) {
+                (Gate::Passed(_), Ok((key, runtime))) => (key, runtime),
+                (Gate::Passed(_), Err(_)) => unreachable!("a gate that passed read the target"),
+                (
+                    Gate::Stopped {
+                        entry,
+                        state,
+                        reason,
+                    },
+                    _,
+                ) => {
+                    let Some(fingerprint) = self.write(self.action, None, entry) else {
+                        return record_failed();
+                    };
+                    let line = json!({
+                        "target": name,
+                        "check": null,
+                        "state": state,
+                        "reason": reason,
+                        "results": [],
+                        "fingerprint": fingerprint,
+                    });
+                    return not_a_finding(line);
+                }
+            };
+            let read = |fact: &str, argument: Option<&str>| {
+                runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
+            };
+            let line = check_flow::Run::new(std::slice::from_ref(file), read).check(file);
+            let finding = line.outputs["results"].as_array().is_some_and(|results| {
+                results
+                    .iter()
+                    .any(|r| r["argument"] == json!(argument) && r["state"] == "finding")
+            });
+            let plan = finding
+                .then(|| fix_flow::Plan::new(id, name, planned, argument, settings, unix_secs()));
+            let results = line.outputs["results"].clone();
+            let mut outputs = line.outputs;
+            if let Some(plan) = &plan {
+                outputs["plan"] = plan.json();
+            }
+            let entry = Entry {
+                kind: Kind::Check,
+                target: Some(name.to_string()),
+                outputs,
+                state: Some(match line.state {
+                    "finding" => State::Finding,
+                    "check_failed" => State::CheckFailed,
+                    _ => State::Clean,
+                }),
+            };
+            let corr = plan.as_ref().map(|p| p.id.as_str());
+            let Some(fingerprint) = self.write(self.action, corr, entry) else {
+                return record_failed();
+            };
+            let entry = json!({
+                "target": name,
+                "check": file.id,
+                "state": line.state,
+                "reason": line.reason,
+                "results": results,
+                "fingerprint": fingerprint,
+            });
+            match plan {
+                Some(plan) => {
+                    let shown = plan.json();
+                    reservation.insert(plan);
+                    json!({
+                        "ok": true,
+                        "plan": shown,
+                        "lines": [entry],
+                        "fingerprint": fingerprint,
+                    })
+                }
+                None => not_a_finding(entry),
+            }
+        })
+    }
+
+    /// Runs `fix_approve`: the refusals, the move of the plan to running, then the run of
+    /// `fix_flow::approve`.
+    fn approve(&self, id: &str) -> Value {
+        let gateway = self.gateway;
+        // Read first, because `plan_expired` removes the plan.
+        let target = gateway.plans.get(id).map(|p| p.target);
+        let refused = |reason| self.refuse(target.as_deref(), Some(id), reason, None);
+        if let Err(reason) = gateway.plans.check_approve(id, unix_secs()) {
+            return refused(reason);
+        }
+        let Some(plan) = gateway.plans.get(id) else {
+            return refused("unknown_plan");
+        };
+        let target = match self.scope_target(&plan) {
+            Ok(target) => target,
+            Err(response) => return response,
+        };
+        let key = match read::load_key(&gateway.config.read_key) {
+            Ok(key) => key,
+            Err(e) => {
+                let reason = "read_key_invalid";
+                return self.refuse(Some(&plan.target), Some(id), reason, Some(e.detail()));
+            }
+        };
+        let plan = match gateway.plans.start_approve(id, unix_secs()) {
+            Ok(plan) => plan,
+            Err(reason) => return refused(reason),
+        };
+        let mut executor = fix_flow::SocketExecutor {
+            socket: &gateway.config.executor_socket,
+        };
+        let mut checks = LiveHealth {
+            target,
+            key,
+            runtime: None,
+        };
+        let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
+        fix_flow::approve(
+            &gateway.plans,
+            &plan,
+            &mut executor,
+            &mut checks,
+            &mut write,
+        )
+    }
+
+    /// Runs `fix_reverse`: the refusals, the move of the plan to running, then the run of
+    /// `fix_flow::reverse`.
+    fn reverse(&self, id: &str) -> Value {
+        let gateway = self.gateway;
+        let target = gateway.plans.get(id).map(|p| p.target);
+        let refused = |reason| self.refuse(target.as_deref(), Some(id), reason, None);
+        let plan = match gateway.plans.check_reverse(id, unix_secs()) {
+            Ok(plan) => plan,
+            Err(reason) => return refused(reason),
+        };
+        if let Err(response) = self.scope_target(&plan) {
+            return response;
+        }
+        let plan = match gateway.plans.start_reverse(id, unix_secs()) {
+            Ok(plan) => plan,
+            Err(reason) => return refused(reason),
+        };
+        let mut executor = fix_flow::SocketExecutor {
+            socket: &gateway.config.executor_socket,
+        };
+        let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
+        fix_flow::reverse(&gateway.plans, &plan, &mut executor, &mut write)
+    }
+
+    /// Writes one line of the run of a plan, on the plan's target with `corr` the plan id.
+    fn write_line(&self, plan: &fix_flow::Plan, line: fix_flow::Line) -> Option<String> {
+        let entry = Entry {
+            kind: line.kind,
+            target: Some(plan.target.clone()),
+            outputs: line.outputs,
+            state: line.state,
+        };
+        self.write(line.action, Some(&plan.id), entry)
+    }
+}
+
+/// The response of a `fix_plan` that found no finding for the argument.
+fn not_a_finding(line: Value) -> Value {
+    let fingerprint = line["fingerprint"].clone();
+    json!({
+        "ok": false,
+        "error": "not_a_finding",
+        "lines": [line],
+        "fingerprint": fingerprint,
+    })
+}
+
+/// The health checks of a plan against the target of the scope file, with the read key. The
+/// runtime starts at the first check and ends with the value.
+struct LiveHealth {
+    target: scope::Target,
+    key: Arc<PrivateKey>,
+    runtime: Option<Runtime>,
+}
+
+impl fix_flow::HealthChecks for LiveHealth {
+    fn run(&mut self, check: HealthCheck) -> health::Outcome {
+        let runtime = match &self.runtime {
+            Some(runtime) => runtime,
+            None => match tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+            {
+                Ok(runtime) => self.runtime.insert(runtime),
+                Err(e) => {
+                    return health::Outcome {
+                        passed: false,
+                        reason: Some("unreachable"),
+                        detail: format!("starting the SSH runtime: {e}"),
+                    };
+                }
+            },
+        };
+        match check {
+            HealthCheck::SshReconnect => runtime.block_on(health::ssh_reconnect(
+                &self.target,
+                Arc::clone(&self.key),
+                health::SSH_RECONNECT_TIMEOUT,
+            )),
+            HealthCheck::TcpConnect(port) => runtime.block_on(health::tcp_connect(
+                &self.target,
+                port,
+                health::TCP_CONNECT_TIMEOUT,
+            )),
+        }
+    }
+}
+
+impl Drop for LiveHealth {
+    fn drop(&mut self) {
+        // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
+        // without waiting for it.
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// The connections open now, in total and for each user.
 #[derive(Default)]
 struct Counts {
@@ -1021,6 +1434,7 @@ fn main() {
         config,
         checks,
         record: Mutex::new(Some(writer)),
+        plans: fix_flow::Table::default(),
     });
     let slots = Slots::default();
     for stream in listener.incoming() {
@@ -1103,7 +1517,45 @@ mod tests {
             (&complete(r#"{"op":"fix_reverse"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"resume"}"#), op, "not_allowed"),
             (&complete(r#"{"op":"retest"}"#), op, "not_available"),
-            (&complete(r#"{"op":"fix_approve"}"#), ap, "not_available"),
+            (
+                &complete(r#"{"op":"fix_approve"}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"fix_approve","plan_id":5}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"fix_reverse"}"#),
+                ap,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"fix_plan"}"#), op, "malformed_request"),
+            (
+                &complete(r#"{"op":"fix_plan","target":"web-1"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"fix_plan","check":"ssh-password-login"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"fix_plan","target":"web-1","check":1}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"fix_plan","target":"web-1","check":"c","argument":8080}"#),
+                op,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"fix_plan"}"#), None, "no_role"),
+            (&complete(r#"{"op":"stop"}"#), op, "not_available"),
+            (&complete(r#"{"op":"resume"}"#), ap, "not_available"),
             (&complete(r#"{"op":"scope_check"}"#), None, "no_role"),
             (
                 &complete(r#"{"op":"scope_check","target":5}"#),
@@ -1169,6 +1621,38 @@ mod tests {
     }
 
     #[test]
+    fn fix_operations_carry_their_fields() {
+        for role in [Role::Operator, Role::Approver] {
+            let line = r#"{"op":"fix_plan","target":"web-1","check":"ssh-password-login"}"#;
+            let expected = Verdict::FixPlan {
+                target: "web-1".into(),
+                check: "ssh-password-login".into(),
+                argument: None,
+            };
+            assert_eq!(decide(&complete(line), Some(role)).verdict, expected);
+            let line = r#"{"op":"fix_plan","target":"web-1","check":"c","argument":null}"#;
+            assert!(matches!(
+                decide(&complete(line), Some(role)).verdict,
+                Verdict::FixPlan { argument: None, .. }
+            ));
+            let line = r#"{"op":"fix_plan","target":"web-1","check":"c","argument":"8080"}"#;
+            assert!(matches!(
+                decide(&complete(line), Some(role)).verdict,
+                Verdict::FixPlan { argument: Some(a), .. } if a == "8080"
+            ));
+        }
+        let ap = Some(Role::Approver);
+        assert_eq!(
+            decide(&complete(r#"{"op":"fix_approve","plan_id":"p1"}"#), ap).verdict,
+            Verdict::FixApprove("p1".into())
+        );
+        assert_eq!(
+            decide(&complete(r#"{"op":"fix_reverse","plan_id":"p1"}"#), ap).verdict,
+            Verdict::FixReverse("p1".into())
+        );
+    }
+
+    #[test]
     fn decision_keeps_the_request() {
         let d = decide(&complete(r#"{"op":"status","x":1.5}"#), None);
         assert_eq!(d.action.as_deref(), Some("status"));
@@ -1217,6 +1701,22 @@ mod tests {
         assert_eq!(config.approvers_group, "seawall-approvers");
         assert_eq!(config.scope, PathBuf::from("c"));
         assert_eq!(config.read_key, PathBuf::from("k"));
+        assert_eq!(
+            config.config_file,
+            PathBuf::from("/etc/seawall/config.toml")
+        );
+        assert_eq!(
+            config.executor_socket,
+            PathBuf::from("/run/seawall-executor/executor.sock")
+        );
+        let config = parse_args(args(&format!(
+            "{base} --config f.toml --executor-socket x.sock"
+        )))
+        .unwrap();
+        assert_eq!(config.config_file, PathBuf::from("f.toml"));
+        assert_eq!(config.executor_socket, PathBuf::from("x.sock"));
+        assert!(parse_args(args(&format!("{base} --config a --config b"))).is_err());
+        assert!(parse_args(args(&format!("{base} --executor-socket"))).is_err());
         assert!(parse_args(args("--socket s --record r")).is_err());
         assert!(parse_args(args("--socket s --record r --installation i --read-key k")).is_err());
         assert!(parse_args(args("--socket s --record r --installation i --scope c")).is_err());
@@ -1305,9 +1805,12 @@ mod tests {
                 read_key: dir.join("read-key"),
                 operators_group: "seawall-operators".into(),
                 approvers_group: "seawall-approvers".into(),
+                config_file: dir.join("config.toml"),
+                executor_socket: dir.join("x.sock"),
             },
             checks: check_flow::built_in().unwrap(),
             record: Mutex::new(Some(writer)),
+            plans: fix_flow::Table::default(),
         };
         (gateway, dir)
     }

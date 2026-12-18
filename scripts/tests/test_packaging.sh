@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks that the files in packaging/ agree with each other and with the programs.
-# No program reads packaging/config.toml yet, so this test keeps the values from drifting.
+# The gateway reads the guard delay and the plan expiry from packaging/config.toml, and this test
+# keeps the values from drifting.
 # It reads only repository files.
 set -uo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"

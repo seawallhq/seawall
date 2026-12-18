@@ -37,7 +37,7 @@ const LINE_TIMEOUT: Duration = Duration::from_secs(60);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the refusal of another user may wait before the executor closes its connection.
 const REFUSAL_TIMEOUT: Duration = Duration::from_secs(1);
-/// The most connections served at once. A connection over the limit closes at once.
+/// The most connections served at once. A connection over the limit gets `busy` and closes.
 const MAX_CONNECTIONS: usize = 8;
 /// The pause after a failed accept, so an error such as EMFILE does not spin the loop.
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
@@ -557,6 +557,15 @@ fn refuse_caller(mut stream: UnixStream, uid: u32) {
     let _ = stream.write_all(format!("{refusal}\n").as_bytes());
 }
 
+/// Answers a connection over the limit with `busy` and closes it, before any request is read.
+/// The answer tells the gateway that the target is as before.
+fn refuse_busy(mut stream: UnixStream) {
+    eprintln!("seawall-executord: refused a connection over the limit of {MAX_CONNECTIONS}");
+    let refusal = Failure::new("busy", None).response();
+    let _ = stream.set_write_timeout(Some(REFUSAL_TIMEOUT));
+    let _ = stream.write_all(format!("{refusal}\n").as_bytes());
+}
+
 /// The number of connections served now.
 #[derive(Clone, Default)]
 struct Slots(Arc<Mutex<usize>>);
@@ -662,7 +671,7 @@ fn main() {
             continue;
         }
         let Some(slot) = slots.take() else {
-            drop(stream);
+            refuse_busy(stream);
             continue;
         };
         let config = Arc::clone(&config);

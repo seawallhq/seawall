@@ -1,0 +1,1523 @@
+//! The fix flow of the gateway: the operations `fix_plan`, `fix_approve` and `fix_reverse`.
+//!
+//! This module holds the configuration file, the plan table, the plan id, the executor client,
+//! the map from an executor response to an outcome state, and the run of an approved plan and of
+//! a reverse. `main.rs` keeps the socket, the requests, the roles and the record writer, and
+//! calls this module. The run takes the executor, the health checks and the record write as
+//! arguments, so the unit tests fake each one and can fail one chosen record write.
+//!
+//! The plans live in memory, under one lock. A restart loses them. See docs/designs/seawall.md,
+//! "CUJ 2: Approve and apply a reversible fix", "CUJ 3: A fix that can cut the tool's access",
+//! "Processes on the tool's machine" (the gateway service, the executor service and "One plan
+//! per target at a time"), "Record" (kinds and states, write order) and "Detailed
+//! Implementation Plan", "5. `crates/gateway/`".
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use checks::{HealthCheck, StepType};
+use evidence::{Kind, State};
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::{Value, json};
+
+use crate::health::Outcome;
+
+/// The largest configuration file.
+const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+/// The guard delay range of the executor and the helper, in seconds.
+const GUARD_DELAY: std::ops::RangeInclusive<i64> = 30..=3600;
+/// The plan expiry range, in seconds: up to 7 days.
+const PLAN_EXPIRY: std::ops::RangeInclusive<i64> = 1..=604_800;
+/// The longest executor response line, without its line feed.
+const MAX_RESPONSE: usize = 64 * 1024;
+/// The most plans that run at once. Each run holds at most one executor connection at a time, so
+/// the gateway stays within the executor's limit of 8 connections.
+const MAX_RUNNING: usize = 8;
+/// How long a request to the executor may wait for the executor to take it.
+const EXECUTOR_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the gateway waits for the executor's response: the executor's connect (10 s), gate
+/// (30 s) and mode (90 s), plus margin.
+const EXECUTOR_READ_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// The values of the configuration file that the fix flow uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// Seconds that a target waits for the confirm before it reverses a step by itself.
+    pub guard_delay: u64,
+    /// Seconds before a plan expires.
+    pub plan_expiry: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSettings {
+    guard_delay_seconds: i64,
+    plan_expiry_seconds: i64,
+    // The packaged file holds these two. The gateway takes them from its arguments and a
+    // constant, so it allows them and ignores them.
+    #[serde(rename = "record_dir")]
+    _record_dir: Option<IgnoredAny>,
+    #[serde(rename = "record_file_bytes")]
+    _record_file_bytes: Option<IgnoredAny>,
+}
+
+/// Checks the text of a configuration file. The error is a text for the record.
+pub fn parse_settings(text: &str) -> Result<Settings, String> {
+    let raw: RawSettings = toml::from_str(text).map_err(|e| e.message().to_string())?;
+    if !GUARD_DELAY.contains(&raw.guard_delay_seconds) {
+        return Err(format!(
+            "guard_delay_seconds is {}, not 30 to 3600",
+            raw.guard_delay_seconds
+        ));
+    }
+    if !PLAN_EXPIRY.contains(&raw.plan_expiry_seconds) {
+        return Err(format!(
+            "plan_expiry_seconds is {}, not 1 to 604800",
+            raw.plan_expiry_seconds
+        ));
+    }
+    // Both are positive after the range checks.
+    Ok(Settings {
+        guard_delay: raw.guard_delay_seconds.unsigned_abs(),
+        plan_expiry: raw.plan_expiry_seconds.unsigned_abs(),
+    })
+}
+
+/// Reads and checks the configuration file at `path`. The error is a text for the record.
+pub fn load_settings(path: &Path) -> Result<Settings, String> {
+    let file = File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("reading {}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "the configuration file is over {MAX_CONFIG_BYTES} bytes"
+        ));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| "the configuration file is not UTF-8".to_string())?;
+    parse_settings(&text)
+}
+
+/// A new plan id: `p` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
+pub fn new_plan_id() -> io::Result<String> {
+    let mut bytes = [0u8; 8];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(plan_id_from(bytes))
+}
+
+fn plan_id_from(bytes: [u8; 8]) -> String {
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("p{hex}")
+}
+
+/// The state of a plan in the table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanState {
+    /// Waiting for an approver.
+    Pending,
+    /// An apply or a reverse runs now.
+    Running,
+    /// The step is applied and its health checks passed.
+    Applied,
+    /// The step was reversed.
+    Reversed,
+    /// The apply failed: the step is not applied.
+    Failed,
+    /// A reverse failed: the step is still applied.
+    ReverseFailed,
+    /// The result of the last action is not known.
+    Unknown,
+}
+
+impl PlanState {
+    /// The name in a response.
+    pub fn name(self) -> &'static str {
+        match self {
+            PlanState::Pending => "pending",
+            PlanState::Running => "running",
+            PlanState::Applied => "applied",
+            PlanState::Reversed => "reversed",
+            PlanState::Failed => "failed",
+            PlanState::ReverseFailed => "reverse_failed",
+            PlanState::Unknown => "unknown",
+        }
+    }
+}
+
+/// A plan of one finding on one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub id: String,
+    pub target: String,
+    pub check: String,
+    pub argument: Option<String>,
+    pub step: StepType,
+    pub params: Vec<String>,
+    /// The guard delay of a reachability-affecting step, from the configuration read at
+    /// `fix_plan`. `None` for `account_lock`.
+    pub guard_delay: Option<u64>,
+    pub health: Vec<HealthCheck>,
+    /// Seconds since the epoch at which a pending plan expires.
+    pub expires: u64,
+    pub state: PlanState,
+}
+
+impl Plan {
+    /// A pending plan from the plan of a check file, made at `now` seconds since the epoch.
+    pub fn new(
+        id: String,
+        target: &str,
+        plan: checks::Plan,
+        argument: Option<&str>,
+        settings: Settings,
+        now: u64,
+    ) -> Plan {
+        Plan {
+            id,
+            target: target.to_string(),
+            check: plan.check_id,
+            argument: argument.map(str::to_owned),
+            step: plan.step,
+            params: plan.parameters,
+            guard_delay: plan
+                .step
+                .reachability_affecting()
+                .then_some(settings.guard_delay),
+            health: plan.health,
+            expires: now.saturating_add(settings.plan_expiry),
+            state: PlanState::Pending,
+        }
+    }
+
+    /// The plan as the record and the response show it.
+    pub fn json(&self) -> Value {
+        let health: Vec<Value> = self
+            .health
+            .iter()
+            .map(|&h| {
+                let (name, argument) = health_name(h);
+                json!({ "health": name, "argument": argument })
+            })
+            .collect();
+        json!({
+            "plan_id": self.id,
+            "check": self.check,
+            "argument": self.argument,
+            "step": self.step.as_str(),
+            "params": self.params,
+            "reachability_affecting": self.step.reachability_affecting(),
+            "guard_delay": self.guard_delay,
+            "health": health,
+            "expires": crate::rfc3339(self.expires),
+        })
+    }
+
+    fn expired(&self, now: u64) -> bool {
+        now >= self.expires
+    }
+}
+
+/// The name of a health check and its argument, as a check file and the record write them.
+fn health_name(check: HealthCheck) -> (&'static str, Option<String>) {
+    match check {
+        HealthCheck::SshReconnect => ("ssh_reconnect", None),
+        HealthCheck::TcpConnect(port) => ("tcp_connect", Some(port.to_string())),
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    plans: HashMap<String, Plan>,
+    /// Targets whose `fix_plan` runs now.
+    reserved: HashSet<String>,
+}
+
+impl Inner {
+    /// The number of plans that run now.
+    fn running(&self) -> usize {
+        self.plans
+            .values()
+            .filter(|p| p.state == PlanState::Running)
+            .count()
+    }
+
+    /// Refuses with `executor_busy` when `MAX_RUNNING` plans run now.
+    fn room_to_run(&self) -> Result<(), &'static str> {
+        if self.running() >= MAX_RUNNING {
+            return Err("executor_busy");
+        }
+        Ok(())
+    }
+
+    /// Whether another plan of `target` keeps it from a new plan: a `fix_plan` that runs, or a
+    /// plan that is pending and not expired, running, `reverse_failed` or `unknown`.
+    fn busy_for_plan(&self, target: &str, now: u64) -> bool {
+        self.reserved.contains(target)
+            || self.plans.values().any(|p| {
+                p.target == target
+                    && match p.state {
+                        PlanState::Pending => !p.expired(now),
+                        PlanState::Running | PlanState::ReverseFailed | PlanState::Unknown => true,
+                        PlanState::Applied | PlanState::Reversed | PlanState::Failed => false,
+                    }
+            })
+    }
+
+    /// Whether a plan of `target` other than `id` keeps a reverse of `id` from running: a
+    /// `fix_plan` that runs, or another plan that is pending and not expired, or running.
+    fn busy_for_reverse(&self, target: &str, id: &str, now: u64) -> bool {
+        self.reserved.contains(target)
+            || self.plans.values().any(|p| {
+                p.target == target
+                    && p.id != id
+                    && match p.state {
+                        PlanState::Pending => !p.expired(now),
+                        PlanState::Running => true,
+                        _ => false,
+                    }
+            })
+    }
+
+    /// The pending plan `id`, or why it cannot be approved. An expired plan is removed.
+    fn pending(&mut self, id: &str, now: u64) -> Result<&mut Plan, &'static str> {
+        let plan = self.plans.get(id).ok_or("unknown_plan")?;
+        if plan.state != PlanState::Pending {
+            return Err("plan_not_pending");
+        }
+        if plan.expired(now) {
+            self.plans.remove(id);
+            return Err("plan_expired");
+        }
+        self.plans.get_mut(id).ok_or("unknown_plan")
+    }
+
+    /// The plan `id` that a reverse can run on, or why it cannot.
+    fn reversible(&mut self, id: &str, now: u64) -> Result<&mut Plan, &'static str> {
+        let plan = self.plans.get(id).ok_or("unknown_plan")?;
+        if !matches!(plan.state, PlanState::Applied | PlanState::ReverseFailed) {
+            return Err("plan_not_applied");
+        }
+        if self.busy_for_reverse(&plan.target, id, now) {
+            return Err("target_busy");
+        }
+        self.plans.get_mut(id).ok_or("unknown_plan")
+    }
+}
+
+/// The plans of the gateway, under one lock. No lock is held while a target or the executor
+/// is called.
+#[derive(Default)]
+pub struct Table(Mutex<Inner>);
+
+impl Table {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // Every change of the table is one assignment, so a panic leaves it whole.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reserves `target` for a `fix_plan`, or refuses with `target_busy`. The reservation
+    /// ends when it is dropped or turned into a plan.
+    pub fn reserve(&self, target: &str, now: u64) -> Result<Reservation<'_>, &'static str> {
+        let mut inner = self.lock();
+        if inner.busy_for_plan(target, now) {
+            return Err("target_busy");
+        }
+        inner.reserved.insert(target.to_string());
+        Ok(Reservation {
+            table: self,
+            target: target.to_string(),
+        })
+    }
+
+    /// The plan `id`, in any state.
+    pub fn get(&self, id: &str) -> Option<Plan> {
+        self.lock().plans.get(id).cloned()
+    }
+
+    /// The pending plan `id`, or `unknown_plan`, `plan_expired` or `plan_not_pending`. It
+    /// does not change the plan, apart from removing an expired one.
+    pub fn check_approve(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
+        self.lock().pending(id, now).map(|p| p.clone())
+    }
+
+    /// Checks the plan again as `check_approve` does and moves it to running, or refuses with
+    /// `executor_busy` when `MAX_RUNNING` plans run now.
+    pub fn start_approve(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
+        let mut inner = self.lock();
+        inner.pending(id, now)?;
+        inner.room_to_run()?;
+        let plan = inner.pending(id, now)?;
+        plan.state = PlanState::Running;
+        Ok(plan.clone())
+    }
+
+    /// The plan `id` when a reverse can run on it, or `unknown_plan`, `plan_not_applied` or
+    /// `target_busy`. It does not change the plan.
+    pub fn check_reverse(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
+        self.lock().reversible(id, now).map(|p| p.clone())
+    }
+
+    /// Checks the plan again as `check_reverse` does and moves it to running, or refuses with
+    /// `executor_busy` when `MAX_RUNNING` plans run now.
+    pub fn start_reverse(&self, id: &str, now: u64) -> Result<Plan, &'static str> {
+        let mut inner = self.lock();
+        inner.reversible(id, now)?;
+        inner.room_to_run()?;
+        let plan = inner.reversible(id, now)?;
+        plan.state = PlanState::Running;
+        Ok(plan.clone())
+    }
+
+    /// Sets the state of the plan `id`.
+    pub fn set_state(&self, id: &str, state: PlanState) {
+        if let Some(plan) = self.lock().plans.get_mut(id) {
+            plan.state = state;
+        }
+    }
+}
+
+/// A target reserved for one `fix_plan`.
+pub struct Reservation<'a> {
+    table: &'a Table,
+    target: String,
+}
+
+impl Reservation<'_> {
+    /// Keeps the plan as pending and ends the reservation in one step, so the target is never
+    /// free in between.
+    pub fn insert(self, plan: Plan) {
+        let mut inner = self.table.lock();
+        inner.plans.insert(plan.id.clone(), plan);
+        inner.reserved.remove(&self.target);
+        // Drop runs next and finds the reservation gone.
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.table.lock().reserved.remove(&self.target);
+    }
+}
+
+/// What came back from one executor request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reply {
+    /// The request never reached the executor: the socket did not connect.
+    NotSent(String),
+    /// The request may have reached the executor, and no response of the right form came back:
+    /// a lost connection, a timeout, a line over 64 KiB or a line that is not a JSON object.
+    Lost(String),
+    /// The executor's response.
+    Response(Value),
+}
+
+impl Reply {
+    /// The reply as an outcome line keeps it.
+    pub fn outputs(&self) -> Value {
+        match self {
+            Reply::NotSent(detail) => {
+                json!({ "ok": false, "error": "executor_unreachable", "detail": detail })
+            }
+            Reply::Lost(detail) => {
+                json!({ "ok": false, "error": "executor_no_response", "detail": detail })
+            }
+            Reply::Response(value) => value.clone(),
+        }
+    }
+}
+
+/// The executor's reasons that leave the target as before the request: every refusal before the
+/// mode, `busy` (a connection over the executor's limit), `mode_failed` and `helper_refused`.
+const NOT_CHANGED: [&str; 15] = [
+    "busy",
+    "line_too_long",
+    "malformed_request",
+    "unknown_operation",
+    "not_allowed",
+    "scope_file_invalid",
+    "not_in_scope",
+    "write_key_invalid",
+    "unreachable",
+    "host_key_mismatch",
+    "cannot_read",
+    "helper_failed",
+    "helper_checksum_mismatch",
+    "helper_refused",
+    "mode_failed",
+];
+
+/// What one executor request did to the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    /// The mode ran to its end.
+    Done,
+    /// The target is as before the request.
+    NotChanged,
+    /// The target may have changed.
+    Unknown,
+}
+
+/// The effect of a reply. `mode_failed_changed`, `no_result`, a reason the gateway does not
+/// know, a lost connection and a response of another form all give `Unknown`.
+pub fn effect(reply: &Reply) -> Effect {
+    match reply {
+        Reply::NotSent(_) => Effect::NotChanged,
+        Reply::Lost(_) => Effect::Unknown,
+        Reply::Response(value) => match (value.get("ok"), value.get("error")) {
+            (Some(Value::Bool(true)), _) => Effect::Done,
+            (Some(Value::Bool(false)), Some(Value::String(reason)))
+                if NOT_CHANGED.contains(&reason.as_str()) =>
+            {
+                Effect::NotChanged
+            }
+            _ => Effect::Unknown,
+        },
+    }
+}
+
+/// Sends one request to the executor and returns its reply.
+pub trait Executor {
+    fn send(&mut self, request: &Value) -> Reply;
+}
+
+/// Runs one health check of a plan.
+pub trait HealthChecks {
+    fn run(&mut self, check: HealthCheck) -> Outcome;
+}
+
+/// The executor at a Unix socket: one connection per request, one JSON line out and one in.
+pub struct SocketExecutor<'a> {
+    pub socket: &'a Path,
+}
+
+impl Executor for SocketExecutor<'_> {
+    fn send(&mut self, request: &Value) -> Reply {
+        let stream = match UnixStream::connect(self.socket) {
+            Ok(stream) => stream,
+            Err(e) => {
+                return Reply::NotSent(format!("connecting to {}: {e}", self.socket.display()));
+            }
+        };
+        let timeouts = stream
+            .set_write_timeout(Some(EXECUTOR_WRITE_TIMEOUT))
+            .and_then(|()| stream.set_read_timeout(Some(EXECUTOR_READ_TIMEOUT)));
+        if let Err(e) = timeouts {
+            return Reply::NotSent(format!("setting the socket timeouts: {e}"));
+        }
+        let mut text = request.to_string();
+        text.push('\n');
+        // A write that fails can still have a response to read: the executor answers a caller
+        // that it refuses before it reads the request.
+        let written = (&stream).write_all(text.as_bytes());
+        let response = read_response(&stream);
+        match (written, response) {
+            (_, Ok(value)) => Reply::Response(value),
+            (Err(e), Err(_)) => Reply::Lost(format!("sending the request: {e}")),
+            (Ok(()), Err(detail)) => Reply::Lost(detail),
+        }
+    }
+}
+
+/// Reads one response line of at most `MAX_RESPONSE` bytes that holds a JSON object.
+fn read_response(stream: &UnixStream) -> Result<Value, String> {
+    let mut line = Vec::new();
+    let limit = u64::try_from(MAX_RESPONSE).unwrap_or(u64::MAX) + 1;
+    BufReader::new(stream)
+        .take(limit)
+        .read_until(b'\n', &mut line)
+        .map_err(|e| format!("reading the response: {e}"))?;
+    if line.last() != Some(&b'\n') {
+        return Err(if line.len() > MAX_RESPONSE {
+            format!("a response line over {MAX_RESPONSE} bytes")
+        } else {
+            "the connection ended before a whole response".to_string()
+        });
+    }
+    line.pop();
+    match serde_json::from_slice::<Value>(&line) {
+        Ok(value) if value.is_object() => Ok(value),
+        _ => Err("a response of another form".to_string()),
+    }
+}
+
+/// One record line of the fix flow. `main.rs` adds the caller, the request, the target and
+/// the plan id in `corr`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub kind: Kind,
+    pub action: &'static str,
+    pub outputs: Value,
+    pub state: Option<State>,
+}
+
+/// Writes one record line and returns its fingerprint, or `None` when the write failed.
+pub type WriteLine<'a> = dyn FnMut(Line) -> Option<String> + 'a;
+
+/// The record lines after the intent of a run: a failed write does not stop the run, which
+/// ends and then answers `record_failed`.
+struct Lines<'a, 'b> {
+    write: &'a mut WriteLine<'b>,
+    failed: bool,
+    last: Option<String>,
+}
+
+impl Lines<'_, '_> {
+    fn write(&mut self, line: Line) {
+        match (self.write)(line) {
+            Some(fingerprint) => self.last = Some(fingerprint),
+            None => self.failed = true,
+        }
+    }
+
+    /// The response at the end of a run.
+    fn response(self, plan: &Plan, state: PlanState, health: Option<Vec<Value>>) -> Value {
+        if self.failed {
+            return json!({
+                "ok": false,
+                "error": "record_failed",
+                "plan_id": plan.id,
+                "state": state.name(),
+            });
+        }
+        let mut response = json!({
+            "ok": true,
+            "plan_id": plan.id,
+            "target": plan.target,
+            "state": state.name(),
+            "fingerprint": self.last,
+        });
+        if let Some(health) = health {
+            response["health"] = Value::Array(health);
+        }
+        response
+    }
+}
+
+/// The executor request `op` for a plan.
+fn request(op: &str, plan: &Plan) -> Value {
+    let mut request = json!({ "op": op, "target": plan.target, "plan_id": plan.id });
+    if op == "apply" {
+        request["step"] = json!(plan.step.as_str());
+        request["params"] = json!(plan.params);
+        request["guard_delay"] = json!(plan.guard_delay);
+    }
+    request
+}
+
+/// The outcome state of an apply or a reverse from the effect of its reply.
+fn outcome_state(effect: Effect, done: State) -> State {
+    match effect {
+        Effect::Done => done,
+        Effect::NotChanged => State::Failed,
+        Effect::Unknown => State::Unknown,
+    }
+}
+
+/// The record write failed before any request went to the executor.
+fn not_sent(table: &Table, plan: &Plan, back: PlanState) -> Value {
+    table.set_state(&plan.id, back);
+    json!({ "ok": false, "error": "record_failed" })
+}
+
+/// Runs an approved plan that `Table::start_approve` moved to running: the approval and the
+/// intent lines, the apply, the health checks, then the confirm or the reverse, and the
+/// outcome lines. It sets the end state of the plan and returns the response.
+pub fn approve(
+    table: &Table,
+    plan: &Plan,
+    executor: &mut dyn Executor,
+    checks: &mut dyn HealthChecks,
+    write: &mut WriteLine<'_>,
+) -> Value {
+    for (kind, action) in [(Kind::Approval, "fix_approve"), (Kind::Intent, "apply")] {
+        let line = Line {
+            kind,
+            action,
+            outputs: plan.json(),
+            state: None,
+        };
+        if write(line).is_none() {
+            // Nothing went to the executor: the plan waits for its approval again.
+            return not_sent(table, plan, PlanState::Pending);
+        }
+    }
+    let mut lines = Lines {
+        write,
+        failed: false,
+        last: None,
+    };
+    let apply = executor.send(&request("apply", plan));
+    let applied = effect(&apply);
+    if applied != Effect::Done {
+        let state = outcome_state(applied, State::Applied);
+        lines.write(Line {
+            kind: Kind::Outcome,
+            action: "apply",
+            outputs: json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] }),
+            state: Some(state),
+        });
+        let end = match applied {
+            Effect::NotChanged => PlanState::Failed,
+            _ => PlanState::Unknown,
+        };
+        table.set_state(&plan.id, end);
+        return lines.response(plan, end, Some(Vec::new()));
+    }
+    let mut health = Vec::new();
+    let mut passed = true;
+    for &check in &plan.health {
+        let outcome = checks.run(check);
+        let (name, argument) = health_name(check);
+        health.push(outcome.outputs(name, argument.as_deref()));
+        if !outcome.passed {
+            passed = false;
+            break;
+        }
+    }
+    if passed {
+        let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": health });
+        let mut state = State::Applied;
+        if plan.guard_delay.is_some() {
+            let confirm = executor.send(&request("confirm", plan));
+            if effect(&confirm) != Effect::Done {
+                // The timer on the target can still reverse the step.
+                state = State::Unknown;
+            }
+            outputs["confirm"] = confirm.outputs();
+        }
+        lines.write(Line {
+            kind: Kind::Outcome,
+            action: "apply",
+            outputs,
+            state: Some(state),
+        });
+        let end = if state == State::Applied {
+            PlanState::Applied
+        } else {
+            PlanState::Unknown
+        };
+        table.set_state(&plan.id, end);
+        return lines.response(plan, end, Some(health));
+    }
+    lines.write(Line {
+        kind: Kind::Outcome,
+        action: "apply",
+        outputs: json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": health }),
+        state: Some(State::Failed),
+    });
+    // No confirm went out, so the guard timer of a plan with a guard delay is still armed.
+    let end = run_reverse(plan, plan.guard_delay.is_some(), executor, &mut lines);
+    table.set_state(&plan.id, end);
+    lines.response(plan, end, Some(health))
+}
+
+/// Runs a reverse of a plan that `Table::start_reverse` moved to running: the intent line,
+/// the reverse and the outcome line. It sets the end state of the plan and returns the
+/// response.
+pub fn reverse(
+    table: &Table,
+    plan: &Plan,
+    executor: &mut dyn Executor,
+    write: &mut WriteLine<'_>,
+) -> Value {
+    let mut lines = Lines {
+        write,
+        failed: false,
+        last: None,
+    };
+    let end = run_reverse(plan, false, executor, &mut lines);
+    table.set_state(&plan.id, end);
+    lines.response(plan, end, None)
+}
+
+/// The intent line, the reverse and the outcome line. The reverse runs even when the intent
+/// write fails, because the apply intent authorises it (Record, "Write order"). When the guard
+/// timer on the target is still armed, a reverse that changed nothing ends `unknown`, because
+/// the timer can still reverse the step (CUJ 3).
+fn run_reverse(
+    plan: &Plan,
+    timer_armed: bool,
+    executor: &mut dyn Executor,
+    lines: &mut Lines<'_, '_>,
+) -> PlanState {
+    lines.write(Line {
+        kind: Kind::Intent,
+        action: "reverse",
+        outputs: plan.json(),
+        state: None,
+    });
+    let reply = executor.send(&request("reverse", plan));
+    let effect = match effect(&reply) {
+        Effect::NotChanged if timer_armed => Effect::Unknown,
+        effect => effect,
+    };
+    lines.write(Line {
+        kind: Kind::Outcome,
+        action: "reverse",
+        outputs: json!({ "plan_id": plan.id, "reverse": reply.outputs() }),
+        state: Some(outcome_state(effect, State::Reversed)),
+    });
+    match effect {
+        Effect::Done => PlanState::Reversed,
+        Effect::NotChanged => PlanState::ReverseFailed,
+        Effect::Unknown => PlanState::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::VecDeque;
+    use std::fs;
+
+    const NOW: u64 = 1_000_000;
+    const SETTINGS: Settings = Settings {
+        guard_delay: 30,
+        plan_expiry: 60,
+    };
+
+    fn check_file(id: &str) -> checks::CheckFile {
+        crate::check_flow::built_in()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.id == id)
+            .unwrap()
+    }
+
+    /// A pending plan of the check file `id` with this argument on `target`.
+    fn plan_of(id: &str, argument: Option<&str>, target: &str, plan_id: &str) -> Plan {
+        let planned = check_file(id).plan(argument).unwrap();
+        Plan::new(plan_id.into(), target, planned, argument, SETTINGS, NOW)
+    }
+
+    fn password_plan(plan_id: &str) -> Plan {
+        plan_of("ssh-password-login", None, "web-1", plan_id)
+    }
+
+    /// A table that holds `plan` as pending.
+    fn table_with(plan: &Plan) -> Table {
+        let table = Table::default();
+        table
+            .reserve(&plan.target, NOW)
+            .unwrap()
+            .insert(plan.clone());
+        table
+    }
+
+    fn ok() -> Reply {
+        Reply::Response(json!({ "ok": true, "error": null }))
+    }
+
+    fn error(reason: &str) -> Reply {
+        Reply::Response(json!({ "ok": false, "error": reason, "detail": "x" }))
+    }
+
+    /// An executor that keeps every request and answers from a queue for each operation, or
+    /// `ok` when the queue is empty.
+    #[derive(Default)]
+    struct FakeExecutor {
+        sent: Vec<Value>,
+        replies: HashMap<String, VecDeque<Reply>>,
+    }
+
+    impl FakeExecutor {
+        fn answer(mut self, op: &str, reply: Reply) -> Self {
+            self.replies.entry(op.into()).or_default().push_back(reply);
+            self
+        }
+
+        fn ops(&self) -> Vec<&str> {
+            self.sent
+                .iter()
+                .map(|r| r["op"].as_str().unwrap())
+                .collect()
+        }
+    }
+
+    impl Executor for FakeExecutor {
+        fn send(&mut self, request: &Value) -> Reply {
+            self.sent.push(request.clone());
+            let op = request["op"].as_str().unwrap().to_string();
+            self.replies
+                .get_mut(&op)
+                .and_then(VecDeque::pop_front)
+                .unwrap_or_else(ok)
+        }
+    }
+
+    /// Health checks that pass, apart from the ones named to fail.
+    #[derive(Default)]
+    struct FakeHealth {
+        fail: Vec<HealthCheck>,
+        ran: Vec<HealthCheck>,
+    }
+
+    impl HealthChecks for FakeHealth {
+        fn run(&mut self, check: HealthCheck) -> Outcome {
+            self.ran.push(check);
+            let passed = !self.fail.contains(&check);
+            Outcome {
+                passed,
+                reason: (!passed).then_some("connect_failed"),
+                detail: "fake".into(),
+            }
+        }
+    }
+
+    /// A record that keeps its lines and fails the write with this index, from 0.
+    struct Record {
+        lines: Vec<Line>,
+        fail: Option<usize>,
+        writes: usize,
+    }
+
+    impl Record {
+        fn new(fail: Option<usize>) -> Record {
+            Record {
+                lines: Vec::new(),
+                fail,
+                writes: 0,
+            }
+        }
+
+        fn write(&mut self, line: Line) -> Option<String> {
+            let n = self.writes;
+            self.writes += 1;
+            if self.fail == Some(n) {
+                return None;
+            }
+            self.lines.push(line);
+            Some(format!("fp{n}"))
+        }
+
+        /// Each line as kind, action and state.
+        fn shape(&self) -> Vec<(&str, &str, Option<&str>)> {
+            self.lines
+                .iter()
+                .map(|l| (l.kind.name(), l.action, l.state.map(State::name)))
+                .collect()
+        }
+    }
+
+    fn run_approve(
+        table: &Table,
+        plan: &Plan,
+        executor: &mut FakeExecutor,
+        health: &mut FakeHealth,
+        record: &mut Record,
+    ) -> Value {
+        let plan = table.start_approve(&plan.id, NOW).unwrap();
+        approve(table, &plan, executor, health, &mut |l| record.write(l))
+    }
+
+    fn run_reverse(
+        table: &Table,
+        id: &str,
+        executor: &mut FakeExecutor,
+        record: &mut Record,
+    ) -> Value {
+        let plan = table.start_reverse(id, NOW).unwrap();
+        reverse(table, &plan, executor, &mut |l| record.write(l))
+    }
+
+    fn state(table: &Table, id: &str) -> PlanState {
+        table.get(id).unwrap().state
+    }
+
+    #[test]
+    fn the_packaged_configuration_parses() {
+        let text = include_str!("../../../packaging/config.toml");
+        assert_eq!(
+            parse_settings(text).unwrap(),
+            Settings {
+                guard_delay: 300,
+                plan_expiry: 86_400,
+            }
+        );
+    }
+
+    #[test]
+    fn an_invalid_configuration_is_refused() {
+        let both = "guard_delay_seconds = 30\nplan_expiry_seconds = 1\n";
+        assert!(parse_settings(both).is_ok());
+        let cases = [
+            "plan_expiry_seconds = 60\n",
+            "guard_delay_seconds = 60\n",
+            "guard_delay_seconds = 60\nplan_expiry_seconds = 60\nother = 1\n",
+            "guard_delay_seconds = 29\nplan_expiry_seconds = 60\n",
+            "guard_delay_seconds = 3601\nplan_expiry_seconds = 60\n",
+            "guard_delay_seconds = 60\nplan_expiry_seconds = 0\n",
+            "guard_delay_seconds = 60\nplan_expiry_seconds = 604801\n",
+            "guard_delay_seconds = 60.0\nplan_expiry_seconds = 60\n",
+            "guard_delay_seconds = \"60\"\nplan_expiry_seconds = 60\n",
+        ];
+        for text in cases {
+            assert!(parse_settings(text).is_err(), "{text}");
+        }
+        assert!(load_settings(Path::new("/nonexistent/seawall/config.toml")).is_err());
+    }
+
+    #[test]
+    fn a_plan_id_has_the_form_of_the_helper() {
+        let valid = |s: &str| {
+            let b = s.as_bytes();
+            !b.is_empty()
+                && b.len() <= 64
+                && (b[0].is_ascii_alphabetic() || b[0] == b'_')
+                && b.iter()
+                    .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        };
+        assert_eq!(
+            plan_id_from([0, 1, 2, 0xab, 0xcd, 0xef, 0x10, 0xff]),
+            "p000102abcdef10ff"
+        );
+        let id = new_plan_id().unwrap();
+        assert_eq!(id.len(), 17, "{id}");
+        assert!(
+            id[1..]
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        );
+        assert!(valid(&id), "{id}");
+        assert_ne!(new_plan_id().unwrap(), id);
+    }
+
+    #[test]
+    fn the_plan_shows_its_step_and_health() {
+        let plan = plan_of("management-port-public", Some("8080"), "web-1", "p1");
+        let shown = plan.json();
+        assert_eq!(shown["step"], "firewall_restrict_port");
+        assert_eq!(
+            shown["params"],
+            json!(["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"])
+        );
+        assert_eq!(shown["reachability_affecting"], true);
+        assert_eq!(shown["guard_delay"], 30);
+        assert_eq!(
+            shown["health"],
+            json!([
+                { "health": "ssh_reconnect", "argument": null },
+                { "health": "tcp_connect", "argument": "8080" },
+            ])
+        );
+        assert_eq!(shown["expires"], crate::rfc3339(NOW + 60));
+        let lock = plan_of("default-account-unlocked", Some("guest"), "web-1", "p2").json();
+        assert_eq!(lock["guard_delay"], Value::Null);
+        assert_eq!(lock["reachability_affecting"], false);
+        assert_eq!(lock["params"], json!(["guest"]));
+    }
+
+    #[test]
+    fn a_second_plan_of_a_busy_target_is_refused() {
+        let table = Table::default();
+        let reservation = table.reserve("web-1", NOW).unwrap();
+        assert_eq!(table.reserve("web-1", NOW).err(), Some("target_busy"));
+        assert!(table.reserve("web-2", NOW).is_ok());
+        drop(reservation);
+        // A dropped reservation frees the target.
+        let reservation = table.reserve("web-1", NOW).unwrap();
+        reservation.insert(password_plan("p1"));
+        assert_eq!(table.reserve("web-1", NOW).err(), Some("target_busy"));
+        assert_eq!(state(&table, "p1"), PlanState::Pending);
+    }
+
+    #[test]
+    fn an_expired_plan_frees_its_target() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let later = NOW + 60;
+        assert!(table.reserve("web-1", later - 1).is_err());
+        assert!(table.check_approve("p1", later - 1).is_ok());
+        assert!(table.reserve("web-1", later).is_ok());
+        assert_eq!(table.check_approve("p1", later).err(), Some("plan_expired"));
+        assert!(table.get("p1").is_none());
+        assert_eq!(table.check_approve("p1", later).err(), Some("unknown_plan"));
+    }
+
+    #[test]
+    fn the_end_state_decides_whether_the_target_stays_busy() {
+        for (end, busy) in [
+            (PlanState::Running, true),
+            (PlanState::Unknown, true),
+            (PlanState::ReverseFailed, true),
+            (PlanState::Applied, false),
+            (PlanState::Reversed, false),
+            (PlanState::Failed, false),
+        ] {
+            let table = table_with(&password_plan("p1"));
+            table.set_state("p1", end);
+            // Long after the expiry, so only the state counts.
+            let later = NOW + 1_000;
+            assert_eq!(table.reserve("web-1", later).is_err(), busy, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_plan_is_approved_once() {
+        let table = table_with(&password_plan("p1"));
+        assert!(table.start_approve("p1", NOW).is_ok());
+        assert_eq!(
+            table.start_approve("p1", NOW).err(),
+            Some("plan_not_pending")
+        );
+        assert_eq!(
+            table.check_approve("p1", NOW).err(),
+            Some("plan_not_pending")
+        );
+        assert_eq!(table.check_approve("p2", NOW).err(), Some("unknown_plan"));
+    }
+
+    #[test]
+    fn a_refusal_after_the_plan_checks_leaves_the_plan_pending() {
+        // `main.rs` refuses `scope_file_invalid`, `not_in_scope` and `read_key_invalid`
+        // between `check_approve` and `start_approve`.
+        let table = table_with(&password_plan("p1"));
+        assert!(table.check_approve("p1", NOW).is_ok());
+        assert_eq!(state(&table, "p1"), PlanState::Pending);
+        assert_eq!(
+            table.start_approve("p1", NOW).unwrap().state,
+            PlanState::Running
+        );
+    }
+
+    #[test]
+    fn at_most_eight_plans_run_at_once() {
+        let table = Table::default();
+        for n in 0..=MAX_RUNNING {
+            let plan = plan_of(
+                "ssh-password-login",
+                None,
+                &format!("web-{n}"),
+                &format!("p{n}"),
+            );
+            table.reserve(&plan.target, NOW).unwrap().insert(plan);
+        }
+        for n in 0..MAX_RUNNING {
+            assert!(table.start_approve(&format!("p{n}"), NOW).is_ok());
+        }
+        let last = format!("p{MAX_RUNNING}");
+        assert_eq!(table.start_approve(&last, NOW).err(), Some("executor_busy"));
+        // The refusal leaves the plan pending, and an unknown plan is still `unknown_plan`.
+        assert_eq!(state(&table, &last), PlanState::Pending);
+        assert_eq!(table.start_approve("p99", NOW).err(), Some("unknown_plan"));
+        table.set_state(&last, PlanState::Applied);
+        assert_eq!(table.start_reverse(&last, NOW).err(), Some("executor_busy"));
+        assert_eq!(state(&table, &last), PlanState::Applied);
+        // A run that ends makes room.
+        table.set_state("p0", PlanState::Applied);
+        assert!(table.start_reverse(&last, NOW).is_ok());
+    }
+
+    #[test]
+    fn a_plan_is_reversed_once_and_its_target_is_busy_meanwhile() {
+        let table = table_with(&password_plan("p1"));
+        assert_eq!(
+            table.check_reverse("p1", NOW).err(),
+            Some("plan_not_applied")
+        );
+        table.set_state("p1", PlanState::Applied);
+        assert!(table.check_reverse("p1", NOW).is_ok());
+        assert!(table.start_reverse("p1", NOW).is_ok());
+        assert_eq!(
+            table.start_reverse("p1", NOW).err(),
+            Some("plan_not_applied")
+        );
+        assert_eq!(table.reserve("web-1", NOW).err(), Some("target_busy"));
+        table.set_state("p1", PlanState::Reversed);
+        assert!(table.reserve("web-1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_reverse_waits_for_another_plan_of_the_target() {
+        let table = table_with(&password_plan("p1"));
+        table.set_state("p1", PlanState::Applied);
+        table.reserve("web-1", NOW).unwrap().insert(plan_of(
+            "default-account-unlocked",
+            Some("guest"),
+            "web-1",
+            "p2",
+        ));
+        assert_eq!(table.check_reverse("p1", NOW).err(), Some("target_busy"));
+        table.set_state("p2", PlanState::Failed);
+        assert!(table.check_reverse("p1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_failed_intent_write_sends_nothing() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut health = FakeHealth::default();
+        // Write 0 is the approval, write 1 the intent.
+        let mut record = Record::new(Some(1));
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(response, json!({ "ok": false, "error": "record_failed" }));
+        assert!(executor.sent.is_empty());
+        assert_eq!(record.shape(), [("approval", "fix_approve", None)]);
+        assert_eq!(state(&table, "p1"), PlanState::Pending);
+
+        let mut record = Record::new(Some(0));
+        run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert!(executor.sent.is_empty());
+        assert!(record.lines.is_empty());
+        assert_eq!(state(&table, "p1"), PlanState::Pending);
+    }
+
+    #[test]
+    fn a_failed_write_after_the_intent_answers_with_the_end_state() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut record = Record::new(Some(2));
+        let response = run_approve(
+            &table,
+            &plan,
+            &mut executor,
+            &mut FakeHealth::default(),
+            &mut record,
+        );
+        assert_eq!(
+            response,
+            json!({ "ok": false, "error": "record_failed", "plan_id": "p1", "state": "applied" })
+        );
+        assert_eq!(executor.ops(), ["apply", "confirm"]);
+        assert_eq!(state(&table, "p1"), PlanState::Applied);
+    }
+
+    #[test]
+    fn passed_health_checks_confirm_with_the_guard_delay_of_the_plan() {
+        let dir = std::env::temp_dir().join(format!("gwf-{}-guard", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        fs::write(
+            &config,
+            "guard_delay_seconds = 45\nplan_expiry_seconds = 60\n",
+        )
+        .unwrap();
+        let settings = load_settings(&config).unwrap();
+        let planned = check_file("management-port-public")
+            .plan(Some("8080"))
+            .unwrap();
+        let plan = Plan::new("p1".into(), "web-1", planned, Some("8080"), settings, NOW);
+        // An edit between the plan and the approval does not change the plan.
+        fs::write(
+            &config,
+            "guard_delay_seconds = 600\nplan_expiry_seconds = 60\n",
+        )
+        .unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut health = FakeHealth::default();
+        let mut record = Record::new(None);
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(executor.ops(), ["apply", "confirm"]);
+        assert_eq!(
+            executor.sent[0],
+            json!({
+                "op": "apply",
+                "target": "web-1",
+                "plan_id": "p1",
+                "step": "firewall_restrict_port",
+                "params": ["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"],
+                "guard_delay": 45,
+            })
+        );
+        assert_eq!(
+            executor.sent[1],
+            json!({ "op": "confirm", "target": "web-1", "plan_id": "p1" })
+        );
+        assert_eq!(
+            health.ran,
+            [HealthCheck::SshReconnect, HealthCheck::TcpConnect(8080)]
+        );
+        assert_eq!(
+            record.shape(),
+            [
+                ("approval", "fix_approve", None),
+                ("intent", "apply", None),
+                ("outcome", "apply", Some("applied")),
+            ]
+        );
+        assert_eq!(record.lines[1].outputs, plan.json());
+        let outcome = &record.lines[2].outputs;
+        assert_eq!(outcome["plan_id"], "p1");
+        assert_eq!(outcome["apply"]["ok"], true);
+        assert_eq!(outcome["confirm"]["ok"], true);
+        assert_eq!(outcome["health"].as_array().unwrap().len(), 2);
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["state"], "applied");
+        assert_eq!(response["target"], "web-1");
+        assert_eq!(response["fingerprint"], "fp2");
+        assert_eq!(response["health"], outcome["health"]);
+        assert_eq!(state(&table, "p1"), PlanState::Applied);
+    }
+
+    #[test]
+    fn an_account_lock_has_no_guard_delay_and_no_confirm() {
+        let plan = plan_of("default-account-unlocked", Some("guest"), "web-1", "p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut record = Record::new(None);
+        let response = run_approve(
+            &table,
+            &plan,
+            &mut executor,
+            &mut FakeHealth::default(),
+            &mut record,
+        );
+        assert_eq!(executor.ops(), ["apply"]);
+        assert_eq!(executor.sent[0]["guard_delay"], Value::Null);
+        assert_eq!(response["state"], "applied");
+        assert!(record.lines[2].outputs.get("confirm").is_none());
+    }
+
+    #[test]
+    fn a_failed_confirm_ends_unknown_and_keeps_the_target_busy() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default().answer("confirm", error("no_result"));
+        let mut record = Record::new(None);
+        let response = run_approve(
+            &table,
+            &plan,
+            &mut executor,
+            &mut FakeHealth::default(),
+            &mut record,
+        );
+        assert_eq!(response["state"], "unknown");
+        assert_eq!(record.lines[2].state, Some(State::Unknown));
+        assert_eq!(
+            table.reserve("web-1", NOW + 1_000).err(),
+            Some("target_busy")
+        );
+    }
+
+    #[test]
+    fn a_failed_health_check_reverses() {
+        let plan = plan_of("management-port-public", Some("8080"), "web-1", "p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut health = FakeHealth {
+            fail: vec![HealthCheck::SshReconnect],
+            ran: Vec::new(),
+        };
+        let mut record = Record::new(None);
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(executor.ops(), ["apply", "reverse"]);
+        assert_eq!(
+            executor.sent[1],
+            json!({ "op": "reverse", "target": "web-1", "plan_id": "p1" })
+        );
+        // The first failed check stops the checks after it.
+        assert_eq!(health.ran, [HealthCheck::SshReconnect]);
+        assert_eq!(
+            record.shape(),
+            [
+                ("approval", "fix_approve", None),
+                ("intent", "apply", None),
+                ("outcome", "apply", Some("failed")),
+                ("intent", "reverse", None),
+                ("outcome", "reverse", Some("reversed")),
+            ]
+        );
+        assert_eq!(record.lines[2].outputs["health"][0]["passed"], false);
+        assert_eq!(record.lines[4].outputs["reverse"]["ok"], true);
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["state"], "reversed");
+        assert_eq!(response["health"].as_array().unwrap().len(), 1);
+        assert_eq!(state(&table, "p1"), PlanState::Reversed);
+        assert!(table.reserve("web-1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_failed_reverse_intent_write_still_reverses() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default();
+        let mut health = FakeHealth {
+            fail: vec![HealthCheck::SshReconnect],
+            ran: Vec::new(),
+        };
+        // Writes: approval, intent apply, outcome apply, intent reverse (fails), outcome.
+        let mut record = Record::new(Some(3));
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(executor.ops(), ["apply", "reverse"]);
+        assert_eq!(
+            response,
+            json!({ "ok": false, "error": "record_failed", "plan_id": "p1", "state": "reversed" })
+        );
+        assert_eq!(record.lines.last().unwrap().action, "reverse");
+    }
+
+    #[test]
+    fn an_apply_that_is_not_ok_ends_the_plan() {
+        for (reply, end, outcome) in [
+            (error("mode_failed"), "failed", State::Failed),
+            (error("mode_failed_changed"), "unknown", State::Unknown),
+            (Reply::NotSent("no socket".into()), "failed", State::Failed),
+        ] {
+            let plan = password_plan("p1");
+            let table = table_with(&plan);
+            let mut executor = FakeExecutor::default().answer("apply", reply);
+            let mut health = FakeHealth::default();
+            let mut record = Record::new(None);
+            let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+            assert_eq!(executor.ops(), ["apply"]);
+            assert!(health.ran.is_empty());
+            assert_eq!(record.lines.len(), 3);
+            assert_eq!(record.lines[2].kind, Kind::Outcome);
+            assert_eq!(record.lines[2].action, "apply");
+            assert_eq!(record.lines[2].state, Some(outcome));
+            assert_eq!(response["state"], end);
+            assert_eq!(state(&table, "p1").name(), end);
+        }
+    }
+
+    #[test]
+    fn a_failed_reverse_keeps_the_plan_reversible() {
+        // An account lock has no guard timer that could reverse the step by itself.
+        let plan = plan_of("default-account-unlocked", Some("guest"), "web-1", "p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default().answer("reverse", error("mode_failed"));
+        let mut health = FakeHealth {
+            fail: vec![HealthCheck::SshReconnect],
+            ran: Vec::new(),
+        };
+        let mut record = Record::new(None);
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(response["state"], "reverse_failed");
+        assert_eq!(record.lines[4].action, "reverse");
+        assert_eq!(record.lines[4].state, Some(State::Failed));
+        assert_eq!(
+            table.reserve("web-1", NOW + 1_000).err(),
+            Some("target_busy")
+        );
+
+        let mut record = Record::new(None);
+        let response = run_reverse(&table, "p1", &mut executor, &mut record);
+        assert_eq!(executor.ops(), ["apply", "reverse", "reverse"]);
+        assert_eq!(
+            record.shape(),
+            [
+                ("intent", "reverse", None),
+                ("outcome", "reverse", Some("reversed"))
+            ]
+        );
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["state"], "reversed");
+        assert!(response.get("health").is_none());
+        assert!(table.reserve("web-1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_failed_reverse_under_an_armed_guard_timer_ends_unknown() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default().answer("reverse", error("unreachable"));
+        let mut health = FakeHealth {
+            fail: vec![HealthCheck::SshReconnect],
+            ran: Vec::new(),
+        };
+        let mut record = Record::new(None);
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(executor.ops(), ["apply", "reverse"]);
+        assert_eq!(response["state"], "unknown");
+        assert_eq!(record.lines[4].action, "reverse");
+        assert_eq!(record.lines[4].state, Some(State::Unknown));
+        assert_eq!(
+            table.reserve("web-1", NOW + 1_000).err(),
+            Some("target_busy")
+        );
+        assert_eq!(
+            table.start_reverse("p1", NOW).err(),
+            Some("plan_not_applied")
+        );
+    }
+
+    #[test]
+    fn executor_replies_map_to_effects() {
+        let not_changed = [
+            "busy",
+            "line_too_long",
+            "malformed_request",
+            "unknown_operation",
+            "not_allowed",
+            "scope_file_invalid",
+            "not_in_scope",
+            "write_key_invalid",
+            "unreachable",
+            "host_key_mismatch",
+            "cannot_read",
+            "helper_failed",
+            "helper_checksum_mismatch",
+            "helper_refused",
+            "mode_failed",
+        ];
+        for reason in not_changed {
+            assert_eq!(effect(&error(reason)), Effect::NotChanged, "{reason}");
+        }
+        for reason in ["mode_failed_changed", "no_result", "something_new"] {
+            assert_eq!(effect(&error(reason)), Effect::Unknown, "{reason}");
+        }
+        assert_eq!(effect(&ok()), Effect::Done);
+        assert_eq!(effect(&Reply::NotSent("x".into())), Effect::NotChanged);
+        assert_eq!(effect(&Reply::Lost("x".into())), Effect::Unknown);
+        for value in [json!({}), json!({ "ok": "yes" }), json!({ "ok": false })] {
+            assert_eq!(effect(&Reply::Response(value)), Effect::Unknown);
+        }
+    }
+
+    #[test]
+    fn the_socket_executor_reads_one_response() {
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let dir = std::env::temp_dir().join(format!("gwf-{}-sock", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("x.sock");
+        let mut executor = SocketExecutor { socket: &socket };
+        assert!(matches!(executor.send(&json!({})), Reply::NotSent(_)));
+
+        let listener = UnixListener::bind(&socket).unwrap();
+        let answers: [&[u8]; 4] = [
+            b"{\"ok\":true}\n",
+            b"[1]\n",
+            b"{\"ok\":tr",
+            &[b' '; MAX_RESPONSE + 10],
+        ];
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                requests.push(line);
+                let _ = (&stream).write_all(answer);
+            }
+            requests
+        });
+        let request = json!({ "op": "confirm", "target": "web-1", "plan_id": "p1" });
+        assert_eq!(
+            executor.send(&request),
+            Reply::Response(json!({ "ok": true }))
+        );
+        for _ in 0..3 {
+            assert!(matches!(executor.send(&request), Reply::Lost(_)));
+        }
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0], format!("{request}\n"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
