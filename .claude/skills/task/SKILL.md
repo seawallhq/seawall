@@ -279,6 +279,7 @@ On the path of GitHub's merge queue, `scripts/merge.sh` prints `merge.sh: PR #<n
 
     Repeat the confirmation after each wait (see "Waiting") until the state is `MERGED` or the pull request is open, out of GitHub's merge queue and has no auto-merge request. When it merged, check that the merge holds as above. When it is out, read the reason on the pull request's timeline, fix it (a rebase as in section 8, step 4, after a conflict), and merge it again from the ledger queue.
 *   If the output says `ERROR: ... the merged tree differs from the checked tree`, run `scripts/check.sh` on the new `origin/main` in a clean worktree. Show the user that result and ask what to do. Leave the Macro task status unchanged.
+*   If the output says `REFUSE: auto-merge is off`, nothing was merged or queued. Ask the owner to turn on "Allow auto-merge" in the repository settings, then run the snippet again.
 
 When the merge holds, set the ledger row to `report`, clear its Queue number, start the batch rebase of section 8, step 6, unless GitHub's merge queue is on (section 8), and remove the worktree from the main checkout:
 

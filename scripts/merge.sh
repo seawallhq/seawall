@@ -5,8 +5,8 @@
 # With no option, it runs every check and then merges. When main has GitHub's merge queue, it adds the pull
 # request to the queue, waits until the queue merges or drops it, and only then checks the merged tree.
 # Without the queue, it merges directly with a squash.
-# --dry-run runs every check, finds out whether main has GitHub's merge queue, and prints the merge command
-# instead of running it.
+# --dry-run runs every check, finds out whether main has GitHub's merge queue and, with the queue, whether the
+# repository allows auto-merge, and prints the merge command instead of running it.
 # --check-only runs the record checks only: every rule but the integration rule, which GitHub's merge queue
 # requires by name. It prints "merge.sh: records hold for PR #<n>" and exits 0, or prints its refusals and
 # exits 1. It never merges. The records workflow (.github/workflows/records.yml) runs this mode.
@@ -540,12 +540,14 @@ if [ "$mode" = "check-only" ]; then
 fi
 
 # GitHub's merge queue: Repository.mergeQueue(branch:) is null when main has no merge queue. A failed query
-# refuses, so merge.sh never guesses the path.
+# refuses, so merge.sh never guesses the path. The same query reads Repository.autoMergeAllowed, the
+# repository's "Allow auto-merge" setting: with a queue, gh pr merge joins the queue through auto-merge, and
+# GitHub refuses it when the repository does not allow auto-merge.
 [ -n "$pr_host" ] && [ -n "$pr_repo" ] ||
   refuse_now "cannot tell whether main has a merge queue: no repository in the pull request URL"
 gh_err="$(mktemp "$tmp_base/merge-sh-gh.XXXXXX")" || refuse_now "mktemp failed"
 # shellcheck disable=SC2016 # GraphQL variables, not shell variables.
-queue_query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { mergeQueue(branch: "main") { url } } }'
+queue_query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { autoMergeAllowed mergeQueue(branch: "main") { url } } }'
 if ! queue_json="$(gh api graphql --hostname "$pr_host" -f owner="${pr_repo%%/*}" -f name="${pr_repo#*/}" \
   -f query="$queue_query" 2>"$gh_err" </dev/null)"; then
   msg="$(gh_error "$gh_err")"
@@ -555,6 +557,20 @@ fi
 rm -f "$gh_err"
 if ! queue="$(jq -er '.data.repository | if has("mergeQueue") then (if .mergeQueue == null then "none" else "queue" end) else error("no mergeQueue field") end' <<<"$queue_json" 2>/dev/null)"; then
   refuse_now "cannot tell whether main has a merge queue: unexpected answer $(tr '\n' ' ' <<<"$queue_json")"
+fi
+# Without a queue, the direct squash merge needs no auto-merge, so the setting is read only on the queue path.
+if [ "$queue" = "queue" ]; then
+  auto_merge="$(jq -r '.data.repository.autoMergeAllowed | if type == "boolean" then tostring else "unknown" end' \
+    <<<"$queue_json" 2>/dev/null)"
+  case "$auto_merge" in
+    true) ;;
+    false)
+      refuse_now "auto-merge is off for $pr_repo, and GitHub's merge queue needs it: turn on 'Allow auto-merge' in the repository settings"
+      ;;
+    *)
+      refuse_now "cannot tell whether auto-merge is allowed: unexpected answer $(tr '\n' ' ' <<<"$queue_json")"
+      ;;
+  esac
 fi
 
 if [ "$queue" = "queue" ]; then
