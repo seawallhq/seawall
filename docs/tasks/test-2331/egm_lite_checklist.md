@@ -110,7 +110,7 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build. Every change target is done, and the writing audit and the fact check are under "Writing audit".
-*   Head: the commit "docs: documentation for agents (TEST-2331)" on task/test-2331, on base 3dab3c16ce52301c34e0f825c9ffebc016ad9d83.
-*   Next: diff review round 1 of the whole task diff against the base.
-*   Read: this checklist; docs/agents.md; CLAUDE.md; llms.txt; the six new READMEs; followups.md.
+*   Step done: triage of diff review round 1 (LGTM, two P3 findings in followups.md).
+*   Reviewed head: 1beb4c50d3ba805956f2f59b2415e772b29d60bb; this step changed only the records folder.
+*   Next: code review.
+*   Read: this checklist; diff-review.md; followups.md.
