@@ -374,7 +374,7 @@ The refusals have the refusal form. Each refusal line has `corr` the plan id, an
 | --- | --- |
 | `unknown_plan` | No plan has that id. |
 | `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
-| `plan_not_pending` | The plan was approved before. |
+| `plan_not_pending` | The plan is not pending: it was approved before, it runs, or it has ended. |
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file no longer has the plan's target. |
 | `read_key_invalid` | The read key is missing, unreadable or invalid. The line's `outputs` hold the error in `detail`. |
@@ -386,9 +386,11 @@ A refusal leaves the plan pending. After the checks, the gateway writes these li
 3.  The gateway sends `apply` to the executor with the plan's step, words and guard delay. When the apply fails, the gateway writes one `outcome` line, action `apply`, and stops.
 4.  After an applied step, the gateway runs the health checks of the plan in order, and stops at the first that fails. `ssh_reconnect` has a limit of 20 seconds and `tcp_connect` one of 10 seconds.
 5.  When every health check passes, the gateway sends `confirm` for a plan with a guard delay. Then it writes an `outcome` line, action `apply`, with state `applied`. When the confirm fails, the state is `unknown`, because the timer on the target can still reverse the step.
-6.  When a health check fails, the gateway writes an `outcome` line, action `apply`, with state `failed`. Then it writes an `intent` line, action `reverse`, and sends `reverse` to the executor. Last, it writes an `outcome` line, action `reverse`. The reverse runs even when its intent write fails. No `confirm` goes out.
+6.  When a health check fails, the gateway writes an `outcome` line, action `apply`, with state `failed`. Then it writes an `intent` line, action `reverse`, and sends `reverse` to the executor. Last, it writes an `outcome` line, action `reverse`. The reverse runs even when its intent write fails.
 
 The guard timer on the target starts with the apply. The health checks and the confirm can take longer than a short guard delay. Then the target reverses the step by itself, the confirm fails, and the plan ends `unknown`.
+
+After a failed health check, no `confirm` goes out, so the guard timer of a plan with a guard delay is still armed. When the reverse changes nothing, its outcome state is `unknown`, because the timer can still reverse the step. The plan then ends `unknown`.
 
 An `outcome` line's `outputs` hold `plan_id`, the executor responses under `apply`, `confirm` or `reverse`, and the results of the health checks under `health`. The gateway maps each executor response to an outcome state:
 
@@ -407,7 +409,7 @@ The plan ends in one of five states:
 | `applied` | The step is applied and its health checks passed. | Free |
 | `reversed` | The step was reversed. | Free |
 | `failed` | The apply failed. The step is not applied. | Free |
-| `reverse_failed` | A reverse failed. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
+| `reverse_failed` | A reverse failed, and no guard timer can reverse the step. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
 | `unknown` | The result is not known. | Busy until a later version settles it, or the gateway restarts |
 
 The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`. `health` lists only the checks that ran. When a record write after the intent fails, the gateway finishes the flow and answers `{"ok":false,"error":"record_failed","plan_id":"<id>","state":"<plan state>"}`. The record then misses the line that failed.

@@ -687,7 +687,8 @@ pub fn approve(
         outputs: json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": health }),
         state: Some(State::Failed),
     });
-    let end = run_reverse(plan, executor, &mut lines);
+    // No confirm went out, so the guard timer of a plan with a guard delay is still armed.
+    let end = run_reverse(plan, plan.guard_delay.is_some(), executor, &mut lines);
     table.set_state(&plan.id, end);
     lines.response(plan, end, Some(health))
 }
@@ -706,14 +707,21 @@ pub fn reverse(
         failed: false,
         last: None,
     };
-    let end = run_reverse(plan, executor, &mut lines);
+    let end = run_reverse(plan, false, executor, &mut lines);
     table.set_state(&plan.id, end);
     lines.response(plan, end, None)
 }
 
 /// The intent line, the reverse and the outcome line. The reverse runs even when the intent
-/// write fails, because the apply intent authorises it (Record, "Write order").
-fn run_reverse(plan: &Plan, executor: &mut dyn Executor, lines: &mut Lines<'_, '_>) -> PlanState {
+/// write fails, because the apply intent authorises it (Record, "Write order"). When the guard
+/// timer on the target is still armed, a reverse that changed nothing ends `unknown`, because
+/// the timer can still reverse the step (CUJ 3).
+fn run_reverse(
+    plan: &Plan,
+    timer_armed: bool,
+    executor: &mut dyn Executor,
+    lines: &mut Lines<'_, '_>,
+) -> PlanState {
     lines.write(Line {
         kind: Kind::Intent,
         action: "reverse",
@@ -721,7 +729,10 @@ fn run_reverse(plan: &Plan, executor: &mut dyn Executor, lines: &mut Lines<'_, '
         state: None,
     });
     let reply = executor.send(&request("reverse", plan));
-    let effect = effect(&reply);
+    let effect = match effect(&reply) {
+        Effect::NotChanged if timer_armed => Effect::Unknown,
+        effect => effect,
+    };
     lines.write(Line {
         kind: Kind::Outcome,
         action: "reverse",
@@ -1321,7 +1332,8 @@ mod tests {
 
     #[test]
     fn a_failed_reverse_keeps_the_plan_reversible() {
-        let plan = password_plan("p1");
+        // An account lock has no guard timer that could reverse the step by itself.
+        let plan = plan_of("default-account-unlocked", Some("guest"), "web-1", "p1");
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default().answer("reverse", error("mode_failed"));
         let mut health = FakeHealth {
@@ -1352,6 +1364,31 @@ mod tests {
         assert_eq!(response["state"], "reversed");
         assert!(response.get("health").is_none());
         assert!(table.reserve("web-1", NOW).is_ok());
+    }
+
+    #[test]
+    fn a_failed_reverse_under_an_armed_guard_timer_ends_unknown() {
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default().answer("reverse", error("unreachable"));
+        let mut health = FakeHealth {
+            fail: vec![HealthCheck::SshReconnect],
+            ran: Vec::new(),
+        };
+        let mut record = Record::new(None);
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(executor.ops(), ["apply", "reverse"]);
+        assert_eq!(response["state"], "unknown");
+        assert_eq!(record.lines[4].action, "reverse");
+        assert_eq!(record.lines[4].state, Some(State::Unknown));
+        assert_eq!(
+            table.reserve("web-1", NOW + 1_000).err(),
+            Some("target_busy")
+        );
+        assert_eq!(
+            table.start_reverse("p1", NOW).err(),
+            Some("plan_not_applied")
+        );
     }
 
     #[test]
