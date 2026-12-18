@@ -52,3 +52,28 @@ Checked and found sound:
 *   [2] [P3] PROPOSE FIX: the header comment of scripts/tests/test_check_integration.sh line 7 runs to about 130 columns, while the lines around it wrap near 100. The round passed and rule 5 forbids a change outside the records folder after the reviewed head, so the fix goes to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 3963af2e8dc4e20c26608982f573ccbaaa17ea42
+
+[✅ LGTM]
+
+Rebase round against the new origin/main (cfa11b7, "open task pull requests as drafts"). The diff file matches `git diff cfa11b7 HEAD` at the reviewed head 3963af2e8dc4e20c26608982f573ccbaaa17ea42 byte for byte.
+
+What this round checked:
+
+- The files that both sides touch merge into consistent text. AGENTS.md "The integration check" sits next to the new records.yml paragraph and the new draft rule of rule 7 and rule 8. scripts/README.md keeps the `merge.sh` draft wording of main, adds the `check-integration.sh` row, and the closing paragraph names all three workflows and keeps "The `records` job skips a draft pull request". docs/designs/seawall.md keeps the records.yml draft sentence of main.
+- The draft flow of main and the new workflow work together. `integration.yml` runs on the default `pull_request` types, so a draft pull request gets its run on every push. `ready_for_review` does not change the head, so the run on the head that `scripts/merge.sh` `integration_state` reads (check name `integration`, path `.github/workflows/integration.yml`) already exists. The workflow and job names match what merge.sh looks for.
+- The cancel note in `.claude/skills/task/SKILL.md` ("a newer push to `main` cancels a run on `main` that is still queued") matches the workflow's concurrency: `cancel-in-progress` is false for `push`, so GitHub replaces only a pending run.
+- Known risks: the `seawall-range-broken` entry in range/provision.sh comes right before "Step 3, last: the helper", and the helper install is still the last command. `scripts/tests/test_check_integration.sh` passes all cases, the two `GIT_DIR` cases included.
+- Checks run at the head: `bash scripts/tests/test_check_integration.sh` passes all cases. `shellcheck` is clean on the five new and changed shell files. `scripts/check_docs.py` reports 0 problems. `scripts/check.sh` step 9 picks the new test up through its `scripts/tests/*.sh` loop.
+- Versions (rule 20): the rustup pin 1.29.4 and its SHA-256 match `static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init.sha256`. The checkout pin is the one in ci.yml. Earlier rounds already saw both pins.
+
+[P3] docs/tasks/test-2341/egm_lite_checklist.md, the unchecked change targets (docs/dependencies.md and the CI run): the open checklist items (the CI run, the runner's package versions in docs/dependencies.md, and the two [⚠️ UNVERIFIED] tags on the `ubuntu-26.04` firmware paths and `/dev/kvm`) still wait for the first `integration` run of the pull request. That is expected at this step. The builder must not mark the task done until "## CI run" is filled in and the tags are resolved.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX: the open checklist items (the CI run, the runner's package versions in docs/dependencies.md and the two `[⚠️ UNVERIFIED]` tags) wait for the first `integration` run of the pull request. `followups.md` already holds this as the P2 entry from round 1, and this round adds a line there that the task is not done until "## CI run" is filled in and both tags are resolved. No file outside the records folder changes.
+
+Final verdict: LGTM

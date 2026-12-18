@@ -116,10 +116,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added to code-review.md (both findings fixed in c1f7fcf).
-*   Head: the commit that adds this handoff.
-*   Next step: the runner's step after the code-review tail.
-*   Files to read: code-review.md, followups.md.
+*   Step done: triage of diff review round 3 (rebase), LGTM, one P3 to followups.md.
+*   Head: the commit that adds this handoff. Reviewed head: 3963af2e8dc4e20c26608982f573ccbaaa17ea42.
+*   Next step: the runner's step after the rebase diff review.
+*   Files to read: diff-review.md, followups.md.
 
 ---
 
