@@ -117,10 +117,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (fix-diff), Final verdict: LGTM, reviewed head 7ce81222337598c7a66e3c83a59d4ea160a0c75a.
+*   Step done: code-review tail, `Blocking issues: none` added to code-review.md.
 *   Head: this commit (`git log -1` on task/test-2346).
-*   Next step: the code-review tail step.
-*   Files to read: docs/tasks/test-2346/diff-review.md (## Round 3 (fix-diff)), docs/tasks/test-2346/code-review.md, docs/tasks/test-2346/followups.md.
+*   Next step: the runner's next step after the code-review tail.
+*   Files to read: docs/tasks/test-2346/code-review.md.
 
 ---
 
