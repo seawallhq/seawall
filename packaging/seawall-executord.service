@@ -1,0 +1,34 @@
+# The Seawall executor service. Install as /etc/systemd/system/seawall-executord.service.
+# Do not install or enable it before milestone M2 ships seawall-executord: until then the
+# program does not exist and its arguments may change.
+[Unit]
+Description=Seawall executor
+Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=seawall-exec
+Group=seawall-exec
+UMask=0077
+RuntimeDirectory=seawall-executor
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/bin/seawall-executord --socket /run/seawall-executor/executor.sock --write-key /var/lib/seawall/keys/exec/write
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

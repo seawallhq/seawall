@@ -82,7 +82,7 @@ A closed finding means: a check that failed on this target now passes, at this t
 ### CUJ 1: Install and first check
 
 *   **Given**: An operator with one Linux machine for the tool. On each of three servers the operator has administrator access.
-*   **When**: The operator runs `seawall init`. Follows `helper/install.md` on each server to create the two accounts and install the helper and its permission rule. Writes the scope file. Runs `seawall scope check` and then `seawall check`.
+*   **When**: The operator runs `seawall init`. Follows `docs/install.md` on the tool's machine and `helper/install.md` on each server to create the two accounts and install the helper and its permission rule. Writes the scope file. Runs `seawall scope check` and then `seawall check`.
 *   **Then**: The tool confirms each server's pinned host key and that the installed helper matches the expected checksum. It runs every check file through the helper's read-only mode and prints each finding with its state. Nothing on the targets has changed. Every step is in the record.
 
 ### CUJ 2: Approve and apply a reversible fix
@@ -211,7 +211,7 @@ A check file is TOML with: `id`, `class`, `detect` (a fact and the value that co
         seawall-gatewayd   (user seawall-gw)
         scope file, read-only SSH key, approval state, the record
         owns the check flow and the fix flow
-                 │ /run/seawall/executor.sock (only seawall-gw can connect)
+                 │ /run/seawall-executor/executor.sock (only seawall-gw can connect)
                  ▼
         seawall-executord  (user seawall-exec)
         write SSH key
@@ -412,7 +412,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `Cargo.lock` (Create): produced by the first build and committed.
 *   `rust-toolchain.toml` (Create): pins the compiler.
 *   `LICENSE` (Create): Apache-2.0.
-*   `README.md` (Create): what the tool claims and does not claim. Install steps.
+*   `README.md` (Create): what the tool claims and does not claim. A link to the install steps in `docs/install.md`.
 *   `SECURITY.md` (Create): how to report a flaw.
 *   `CONTRIBUTING.md` (Create): contribution terms.
 *   `deny.toml` (Create): allowed licenses.
@@ -488,12 +488,14 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 
 #### 8. `packaging/` (M0)
 
-*   `packaging/seawall-gatewayd.service` (Create).
-*   `packaging/seawall-executord.service` (Create).
+*   Programs: `seawall` and `seawall-gatewayd`, built with `cargo build --release --locked`, go to `/usr/local/bin/` (root, 0755). `seawall-executord` goes there too from M2. `seawall-helper` goes on the targets only.
+*   `packaging/seawall-gatewayd.service` (Create): installed in `/etc/systemd/system/`. It runs the gateway as user `seawall-gw` and group `seawall-operators`, with `UMask=0027`. `StateDirectory=seawall/record` with mode 0750 makes the record folder `/var/lib/seawall/record`, owner `seawall-gw` and group `seawall-operators`, so the record files are 0640 and members of `seawall-operators` can run the evidence commands. `RuntimeDirectory=seawall` (0755) holds `/run/seawall/gateway.sock`. The gateway takes the installation identifier as a value, so `ExecStart=` reads `/etc/seawall/installation` in `/bin/sh` and fails on a missing or empty file, and `AssertPathExists=` names the missing file. The unit starts after `network-online.target`, restarts on failure and carries systemd hardening that keeps SSH and the Unix socket working.
+*   `packaging/seawall-executord.service` (Create): runs the executor as user and group `seawall-exec`, with `UMask=0077`. Two units cannot share one `RuntimeDirectory=`, so its socket is `/run/seawall-executor/executor.sock`, in `RuntimeDirectory=seawall-executor` (0755). Its arguments, `--socket` and `--write-key /var/lib/seawall/keys/exec/write`, wait for the M2 executor, and the unit is not installed before M2.
 *   `packaging/seawall-retest.service` and `packaging/seawall-retest.timer` (Create, M2).
-*   `packaging/sysusers.conf` (Create): the two service users and two groups.
-*   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml`: guard delay (default 300 seconds), plan expiry (default 24 hours), record directory, record file size.
-*   `docs/install.md` (Create): layout: programs, `/etc/seawall/` for configuration and the scope file, `/var/lib/seawall/record/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`.
+*   `packaging/sysusers.conf` (Create): installed as `/etc/sysusers.d/seawall.conf` for `systemd-sysusers`. The two service users `seawall-gw` and `seawall-exec`, each with a group of its own name, home `/var/lib/seawall`, shell `/usr/sbin/nologin` and no password, and the two role groups `seawall-operators` and `seawall-approvers`.
+*   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`). No program reads it in M0: the guard delay and the plan expiry serve the fix flow of M2, and the gateway takes its record folder from `--record` and its file size from its constant.
+*   `scripts/tests/test_packaging.sh` (Create): checks that the values of `config.toml`, the units, `sysusers.conf`, the gateway's `RECORD_FILE_BYTES` and the command line's default socket agree.
+*   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/` and `/run/seawall-executor/`.
 
 #### 9. `range/` (M0)
 
