@@ -73,10 +73,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM, one P3 to followups.md.
-*   Head: the triage commit after 12752fb (last reviewed head 12752fb8179a1bef92b129e25d420d26ebdf9d75).
-*   Next step: the code-review tail step.
-*   Files to read: docs/tasks/test-2349/diff-review.md "## Round 2 (fix-diff)", docs/tasks/test-2349/code-review.md.
+*   Step done: code-review tail, added "Blocking issues: none" to code-review.md.
+*   Head: the code-review tail commit after cad4230.
+*   Next step: push and mark the pull request ready.
+*   Files to read: docs/tasks/test-2349/code-review.md.
 
 ## Code-review fixes
 

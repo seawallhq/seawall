@@ -19,3 +19,5 @@ Run: `code-review medium 40`. The output below is verbatim.
 ## Triage
 
 1.  [important] crates/cli/src/uninstall.rs:333, the `uninstall_failed` branch of `uninstall` prints no `target:` lines and no `on each target:` lines. FIX. Confirmed at the reviewed head: `Removal::run` removes `etc/seawall/` (with `scope.toml`) before `chown`, `userdel` and `groupdel`, and the `Err(detail)` arm returns an outcome with only `removed` in its JSON and only the `removed` lines. `scope_targets` already read the names before the removal, so the failure path holds them and drops them. A rerun reads no scope file, so it prints no target names. The test `uninstall_stops_at_a_failed_command_and_a_second_run_goes_on` fails at `userdel`, which is this case. Fix: on the `uninstall_failed` path, also add the `placed` lines, the `target:` lines, the `on each target:` lines and their JSON keys (`placed`, `targets`, `target_commands`, `record_error`, `scope_error`), and extend that test to check them. Diff review round 1 rated the same gap [P3] and sent it to followups.md; the fix also closes that follow-up.
+
+Blocking issues: none
