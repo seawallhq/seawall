@@ -292,9 +292,9 @@ fact() {
 
 # read_fact <variable> <machine> <check>: the fact into the variable, or the case fails.
 read_fact() {
-  local value
-  value=$(fact "$2" "$3") || fail "inspect ${fact_words[$3]} failed on $2"
-  printf -v "$1" '%s' "$value"
+  local read_value
+  read_value=$(fact "$2" "$3") || fail "inspect ${fact_words[$3]} failed on $2"
+  printf -v "$1" '%s' "$read_value"
 }
 
 # expect_not_pending <machine> <plan id>...: pending on the machine lists none of the plan ids.

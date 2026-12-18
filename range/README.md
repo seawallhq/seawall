@@ -2,18 +2,21 @@
 
 The range is four virtual machines that the milestone tests of the design check and fix like any target. Each machine has the helper and both Seawall accounts installed, as [helper/install.md](../helper/install.md) says. Two machines run Debian 13 and two run Ubuntu 24.04 LTS. On each distribution, one machine has every planted weakness and one has none. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "Test range".
 
-| Machine | Distribution | Planted | Forward |
+| Machine | Distribution | Planted | Forwards |
 | --- | --- | --- | --- |
-| `debian-planted` | Debian 13 | Every weakness | `127.0.0.1:2201` |
+| `debian-planted` | Debian 13 | Every weakness | `127.0.0.1:2201`, and `127.0.0.2:2201` and `127.0.0.2:8080` |
 | `debian-clean` | Debian 13 | None | `127.0.0.1:2202` |
-| `ubuntu-planted` | Ubuntu 24.04 | Every weakness | `127.0.0.1:2203` |
+| `ubuntu-planted` | Ubuntu 24.04 | Every weakness | `127.0.0.1:2203`, and `127.0.0.3:2203` and `127.0.0.3:8080` |
 | `ubuntu-clean` | Ubuntu 24.04 | None | `127.0.0.1:2204` |
+
+Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`, with two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the M2 range test connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
 
 The files:
 
-*   `machines.toml`: the cloud images, the planted package and the four machines.
+*   `machines.toml`: the cloud images, the planted package and the four machines, with the address of each planted machine.
 *   `up.sh` and `down.sh`: start and stop the range.
 *   `test-m1.sh`: the M1 range test, which "The M1 range test" describes.
+*   `test-m2.sh`: the M2 range test, which "The M2 range test" describes.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
 
@@ -57,7 +60,8 @@ range/down.sh
 
 *   `SEAWALL_RANGE_DIR` is not set.
 *   A tool or `/dev/kvm` is missing.
-*   A forward port is in use.
+*   A forward port is in use. For the forwards of a planted machine's address, that means a listener on that address or on a wildcard address.
+*   An address in `machines.toml` is not `127.0.0.<n>` with n from 2 to 254, or two machines have the same address.
 *   `<dir>/run/` exists from an earlier run.
 
 Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It writes the keys and the cloud-init data of the run to `<dir>/run/`. Then it starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
@@ -81,14 +85,14 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 
 *   `<dir>/run/scope.toml`: the scope file of this run, with the host key of each machine filled in.
 *   `<dir>/run/read_key` and `<dir>/run/write_key`: the run's private keys for `seawall-read` and `seawall-write`, mode 0600. They exist only for the run, and never go into the repository.
-*   `<dir>/run/known_hosts`: the four host keys of the run, one line for each forward.
+*   `<dir>/run/known_hosts`: the four host keys of the run, one line for each forward on `127.0.0.1`.
 *   `<dir>/run/guest_password`: the random password of the planted account `guest`.
 *   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`.
 *   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs after a failed `up.sh` or after `down.sh`.
 
 ## Reach the machines
 
-Each machine listens on `127.0.0.1` of the range host only, because a planted machine takes password logins. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
+Each machine listens on the loopback of the range host only, because a planted machine takes password logins. The tunnel below carries the forwards on `127.0.0.1`, which the M1 range test uses. The forwards on the addresses of the planted machines are for the M2 range test, which runs on the range host itself. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
 
 ```sh
 ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202 -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 "$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"
@@ -129,6 +133,40 @@ The fixture of `helper-fails` is on `debian-clean`: `provision.sh` adds a `dpkg`
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m1: PASS` (exit 0) or `test-m1: FAIL <case>` (exit 1). A usage error exits 2.
 
 The `integration` workflow runs the test on a GitHub-hosted runner through `scripts/check-integration.sh`, as [AGENTS.md](../AGENTS.md) "The integration check" says.
+
+## The M2 range test
+
+`test-m2.sh` checks the M2 pass condition of the design on a running range. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. It takes the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`, and an optional export folder, which must not exist:
+
+```sh
+range/up.sh
+range/test-m1.sh <dir>/run
+range/test-m2.sh <dir>/run [<export folder>]
+range/down.sh
+```
+
+The test never writes to the run folder. It reads the address of each planted machine from `machines.toml`, or from the file that `SEAWALL_RANGE_MACHINES` names, the one that `up.sh` read. It stops with `FAIL setup` when a planted machine has no address. In a scratch copy of the scope file, each planted machine gets its address as its host. The test's own SSH calls go to the forwards on `127.0.0.1`, with the run's keys and `known_hosts`.
+
+The test changes the planted machines and reverses each change. It builds the gateway, the executor and the command line of the tree. Then it builds a second gateway, `gateway-ssh-health`, from a scratch copy of the tree in which the time limit of `ssh_reconnect` is 1 millisecond, so that the health check fails with `timeout`. It starts one executor and one gateway at a time. Each gateway gives both roles to the primary group of the user that runs the test, and has a guard delay of 120 seconds. Both gateways write to one record. The cases, in order:
+
+| Case | What it does | What passes |
+| --- | --- | --- |
+| `build` | The four builds | Each build works, and `gateway-ssh-health` differs from the gateway of the tree |
+| `check` | `seawall check` on the four targets | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
+| `fix-closes` | For each of those three files on each planted machine: `fix plan`, `fix approve`, then `seawall check --target` | The plan state is `applied`, and the check file is `clean` |
+| `reverse` | `fix reverse` of each of those six plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each file on each planted machine | The plan state is `reversed`, and `ssh_reconnect` failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `guard-reverse` | The two reachability-affecting steps, `ssh_disable_password_login` and `firewall_restrict_port 8080 10.0.0.0/8`, applied over SSH as `seawall-write` with a guard delay of 30 seconds and no `confirm`, on each planted machine | Each fact changes after the apply. Within 120 seconds, `pending` lists neither plan id, and each fact equals its value before the apply |
+| `refused-input` | Each case of `helper/tests/refused_input.sh --list` that the forced command can carry, sent over SSH to `debian-clean` and `ubuntu-clean` | A case whose first word is `inspect`, `apply`, `confirm` or `reverse` exits 64 with no output and one line on standard error. Any other case gets the refusal of `sudo`: exit 1 and no output. Afterwards, `pending` is `none` on both machines |
+| `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0. With an export folder, the test copies the checked export there |
+
+The `guard-reverse` case stands for a tool that is gone: the test sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it.
+
+The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word would reach the helper as another input, and some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. `scripts/check.sh` runs every case with its exact words.
+
+Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
+
+The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`, and uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## How a machine is provisioned
 
