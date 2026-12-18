@@ -84,10 +84,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: exec of all targets. Linux check passed on Debian 13 and Ubuntu 24.04. Writing audit done.
-*   Head: the commit "feat: packaging units, users, configuration and install document (TEST-2324)" on task/test-2324.
-*   Next: diff review round 1.
-*   Read: docs/tasks/test-2324/egm_lite_checklist.md, the diff against the merge base with origin/main.
+*   Step done: triage of diff review round 1 (LGTM, two P3 in followups.md).
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2324" on task/test-2324. Last reviewed head: 70a502cf51d2c0a432449cb66d945f47f681c839.
+*   Next: code review.
+*   Read: docs/tasks/test-2324/egm_lite_checklist.md, docs/tasks/test-2324/diff-review.md, the diff against the merge base with origin/main.
 
 ---
 
