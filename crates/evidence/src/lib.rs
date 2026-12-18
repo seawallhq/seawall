@@ -11,8 +11,9 @@
 //!
 //! The design's `append` is [`Writer::append`]: open a [`Writer`] with [`Writer::open`], then
 //! append each event. `append` returns only after the line is on disk, and an error means that
-//! the caller must not start the action. [`read_all`] reads every line, and [`verify_chain`]
-//! checks the whole chain. One writer per directory: the crate takes no lock.
+//! the caller must not start the action. [`read_all`] reads every line, [`verify_chain`]
+//! checks the whole chain, and [`read_chain`] does both in one pass. One writer per directory:
+//! the crate takes no lock.
 
 mod event;
 mod writer;
@@ -132,9 +133,32 @@ pub fn read_all(dir: impl AsRef<Path>) -> Result<Vec<Value>, Error> {
 /// from 1, and its `prev` the fingerprint of the previous line. The error names the first
 /// failure with its file and line number.
 pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
+    walk_chain(dir.as_ref(), |_, _, _| Ok(()))
+}
+
+/// Checks the chain as [`verify_chain`] does and calls `f` with each line, parsed as JSON, in
+/// the same pass. Returns the last fingerprint, or 64 zeros for a record with no lines.
+///
+/// One pass means that the fingerprint covers exactly the lines that `f` saw, also while the
+/// gateway appends. `f` sees each line after it has passed its checks, so on an error it has
+/// already seen the lines before the failure: a caller keeps nothing of a failed read.
+pub fn read_chain(dir: impl AsRef<Path>, mut f: impl FnMut(Value)) -> Result<String, Error> {
+    walk_chain(dir.as_ref(), |file, line_no, raw| {
+        let value = serde_json::from_str(raw).map_err(|e| malformed(file, line_no, e))?;
+        f(value);
+        Ok(())
+    })
+}
+
+/// Checks every line and the chain, calls `f` with each line that passed, and returns the last
+/// fingerprint.
+fn walk_chain(
+    dir: &Path,
+    mut f: impl FnMut(&Path, usize, &str) -> Result<(), Error>,
+) -> Result<String, Error> {
     let mut last_seq = 0u64;
     let mut last_fp = ZERO_FINGERPRINT.to_string();
-    for_each_line(dir.as_ref(), |file, line_no, raw| {
+    for_each_line(dir, |file, line_no, raw| {
         let (_, seq, prev) = parse_line(file, line_no, raw)?;
         let broken = |reason: String| Error::BrokenChain {
             file: file.to_path_buf(),
@@ -149,6 +173,7 @@ pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
                 "prev {prev} is not the fingerprint {last_fp} of the previous line"
             )));
         }
+        f(file, line_no, raw)?;
         last_seq = seq;
         last_fp = fingerprint(raw);
         Ok(())

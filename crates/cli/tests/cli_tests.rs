@@ -518,6 +518,325 @@ fn scope_check_bad_response() {
     assert_eq!(last_line(&out), "fingerprint: unknown");
 }
 
+// ---- check ----
+
+fn check(response: String, extra: &[&str]) -> (Output, String) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = fake_gateway(&socket, response);
+    let mut args = vec!["check", "--socket", socket.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let out = run(&args);
+    (out, gateway.join().unwrap())
+}
+
+fn check_entry(target: &str, check: Option<&str>, state: &str, reason: Option<&str>) -> Value {
+    json!({
+        "target": target,
+        "check": check,
+        "state": state,
+        "reason": reason,
+        "results": [],
+        "fingerprint": FP,
+    })
+}
+
+fn check_response(lines: Vec<Value>) -> String {
+    json!({"ok": true, "lines": lines, "fingerprint": FP2}).to_string()
+}
+
+#[test]
+fn check_all_clean() {
+    let response = check_response(vec![
+        check_entry("web-1", Some("open-port"), "clean", None),
+        check_entry("web-1", Some("ssh-password-login"), "clean", None),
+    ]);
+    let (out, request) = check(response.clone(), &[]);
+    assert_eq!(request, "{\"op\":\"check\"}\n");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 open-port clean\nweb-1 ssh-password-login clean\nfingerprint: {FP2}\n")
+    );
+
+    let (out, _) = check(response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["error"] = Value::Null;
+    expected["detail"] = Value::Null;
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
+fn check_with_a_finding_and_a_gate_entry() {
+    let response = check_response(vec![
+        check_entry("web-1", Some("open-port"), "clean", None),
+        check_entry("web-1", Some("ssh-password-login"), "finding", None),
+        check_entry("db-1", None, "check_failed", Some("unreachable")),
+    ]);
+    let (out, _) = check(response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 open-port clean\nweb-1 ssh-password-login finding\ndb-1 - check_failed unreachable\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(stderr(&out), "");
+
+    let (out, _) = check(response, &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["lines"][2]["check"], Value::Null);
+    assert_eq!(json["fingerprint"], FP2);
+}
+
+#[test]
+fn check_one_target() {
+    let response = check_response(vec![check_entry("web-1", Some("open-port"), "clean", None)]);
+    let (out, request) = check(response, &["--target", "web-1"]);
+    assert_eq!(request, "{\"op\":\"check\",\"target\":\"web-1\"}\n");
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn check_refused() {
+    let response = format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#);
+    let (out, _) = check(response.clone(), &["--target", "web-9"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "seawall: check refused: not_in_scope\n");
+    assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+
+    let (out, _) = check(response, &["--json", "--target", "web-9"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "not_in_scope");
+    assert_eq!(json["detail"], Value::Null);
+    assert_eq!(json["fingerprint"], FP);
+
+    let (out, _) = check(r#"{"ok":false,"error":"record_failed"}"#.into(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+    let (out, _) = check(
+        r#"{"ok":false,"error":"record_failed"}"#.into(),
+        &["--json"],
+    );
+    assert_eq!(json_of(&out)["fingerprint"], Value::Null);
+}
+
+#[test]
+fn check_with_no_gateway() {
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    let out = run(&["check", "--socket", socket.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("gateway_unreachable"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+
+    let out = run(&["check", "--json", "--socket", socket.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "gateway_unreachable");
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
+#[test]
+fn check_bad_response() {
+    let (out, _) = check(r#"{"ok":true,"targets":[]}"#.into(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("bad_response"), "{}", stderr(&out));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+
+    let (out, _) = check("not json".into(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "bad_response");
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
+/// A response over the 1 MiB of `scope check` still fits the limit of `check`.
+#[test]
+fn check_takes_a_response_over_one_mib() {
+    let detail = "x".repeat(64 * 1024);
+    let lines: Vec<Value> = (0..20)
+        .map(|n| {
+            let mut entry = check_entry(&format!("web-{n}"), Some("open-port"), "clean", None);
+            entry["results"] = json!([{"argument": null, "value": null, "detail": detail}]);
+            entry
+        })
+        .collect();
+    let response = check_response(lines);
+    assert!(response.len() > 1024 * 1024);
+    let (out, _) = check(response, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out).lines().count(), 21);
+    assert_eq!(last_line(&out), format!("fingerprint: {FP2}"));
+}
+
+// ---- status ----
+
+fn check_event(target: &str, check: &str, state: State, reason: Option<&str>) -> Event {
+    Event {
+        installation: "test-installation".into(),
+        time: "2026-12-18T00:00:00Z".into(),
+        corr: None,
+        kind: Kind::Check,
+        component: Some("gateway".into()),
+        target: Some(target.into()),
+        action: Some("check".into()),
+        inputs: json!({"op": "check"}),
+        outputs: json!({"check": check, "class": "human-only", "fact": "listening", "reason": reason, "results": []}),
+        state: Some(state),
+    }
+}
+
+fn status(record: &Path, extra: &[&str]) -> Output {
+    let mut args = vec!["status", "--record", record.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    run(&args)
+}
+
+#[test]
+fn status_shows_the_latest_state_of_each_check() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let mut writer = Writer::open(&record, 1 << 20).unwrap();
+    // The first run.
+    writer
+        .append(&check_event("web-1", "open-port", State::Finding, None))
+        .unwrap();
+    writer
+        .append(&check_event("db-1", "open-port", State::Clean, None))
+        .unwrap();
+    // Lines that do not count: a scope_check line, a gate line of check and a refusal.
+    writer.append(&event(1)).unwrap();
+    let mut gate = check_event("web-2", "x", State::CheckFailed, Some("unreachable"));
+    gate.outputs = json!({"reason": "unreachable", "detail": "timeout"});
+    writer.append(&gate).unwrap();
+    let mut refusal = check_event("web-3", "x", State::Clean, None);
+    refusal.kind = Kind::Refusal;
+    refusal.state = None;
+    refusal.outputs = json!({"reason": "host_key_mismatch"});
+    writer.append(&refusal).unwrap();
+    // The second run: the finding is gone and a read fails.
+    writer
+        .append(&check_event("web-1", "open-port", State::Clean, None))
+        .unwrap();
+    let fp = writer
+        .append(&check_event(
+            "web-1",
+            "account-lock",
+            State::CheckFailed,
+            Some("read_failed"),
+        ))
+        .unwrap();
+    drop(writer);
+
+    let out = status(&record, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "db-1 open-port clean\nweb-1 account-lock check_failed read_failed\nweb-1 open-port clean\nfingerprint: {fp}\n"
+        )
+    );
+
+    let out = status(&record, &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        json_of(&out),
+        json!({
+            "ok": true,
+            "error": null,
+            "detail": null,
+            "checks": [
+                {"target": "db-1", "check": "open-port", "state": "clean", "reason": null, "seq": 2, "time": "2026-12-18T00:00:00Z"},
+                {"target": "web-1", "check": "account-lock", "state": "check_failed", "reason": "read_failed", "seq": 7, "time": "2026-12-18T00:00:00Z"},
+                {"target": "web-1", "check": "open-port", "state": "clean", "reason": null, "seq": 6, "time": "2026-12-18T00:00:00Z"},
+            ],
+            "fingerprint": fp,
+        })
+    );
+}
+
+#[test]
+fn status_all_clean() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let mut writer = Writer::open(&record, 1 << 20).unwrap();
+    writer
+        .append(&check_event("web-1", "open-port", State::Finding, None))
+        .unwrap();
+    let fp = writer
+        .append(&check_event("web-1", "open-port", State::Clean, None))
+        .unwrap();
+    drop(writer);
+    let out = status(&record, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!("web-1 open-port clean\nfingerprint: {fp}\n")
+    );
+    let out = status(&record, &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(json_of(&out)["checks"][0]["state"], "clean");
+}
+
+#[test]
+fn status_of_an_empty_record() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    fs::create_dir(&record).unwrap();
+    let out = status(&record, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(stdout(&out), format!("fingerprint: {ZERO_FINGERPRINT}\n"));
+    let out = status(&record, &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let json = json_of(&out);
+    assert_eq!(json["checks"], json!([]));
+    assert_eq!(json["fingerprint"], ZERO_FINGERPRINT);
+}
+
+#[test]
+fn status_of_a_broken_record() {
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    write_record(&record);
+    break_record(&record);
+    let out = status(&record, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("record_broken"), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+    let out = status(&record, &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["ok"], false);
+    assert_eq!(json["error"], "record_broken");
+    assert!(json["detail"].is_string());
+    assert_eq!(json["fingerprint"], Value::Null);
+    assert!(json.get("checks").is_none());
+}
+
+#[test]
+fn status_of_a_missing_folder() {
+    let dir = TempDir::new();
+    let missing = dir.path("missing");
+    let out = status(&missing, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("record_io"), "{}", stderr(&out));
+    assert_eq!(last_line(&out), "fingerprint: unknown");
+    let out = status(&missing, &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = json_of(&out);
+    assert_eq!(json["error"], "record_io");
+    assert_eq!(json["fingerprint"], Value::Null);
+}
+
 // ---- evidence ----
 
 #[test]

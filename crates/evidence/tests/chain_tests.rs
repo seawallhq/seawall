@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use evidence::{
-    Error, Event, Kind, State, Writer, ZERO_FINGERPRINT, fingerprint, read_all, verify_chain,
+    Error, Event, Kind, State, Writer, ZERO_FINGERPRINT, fingerprint, read_all, read_chain,
+    verify_chain,
 };
 use serde_json::json;
 
@@ -426,4 +427,44 @@ fn sample_verified_by_the_crate() {
         verify_chain(sample.join("record")).unwrap(),
         expected.trim_end_matches('\n')
     );
+}
+
+/// `read_chain` on the fixed sample passes the lines of `read_all` to its function, in order,
+/// and returns the fingerprint of `verify_chain`.
+#[test]
+fn read_chain_agrees_with_read_all_and_verify_chain_on_the_sample() {
+    if std::env::var("EVIDENCE_BLESS").as_deref() == Ok("1") {
+        return;
+    }
+    let record = sample_dir().join("record");
+    let mut seen = Vec::new();
+    let fp = read_chain(&record, |line| seen.push(line)).unwrap();
+    assert_eq!(seen, read_all(&record).unwrap());
+    assert_eq!(seen.len(), 7);
+    assert_eq!(fp, verify_chain(&record).unwrap());
+
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    fs::create_dir_all(&dir).unwrap();
+    let mut calls = 0;
+    assert_eq!(read_chain(&dir, |_| calls += 1).unwrap(), ZERO_FINGERPRINT);
+    assert_eq!(calls, 0);
+}
+
+/// `read_chain` on a broken record gives the error of `verify_chain`.
+#[test]
+fn read_chain_fails_as_verify_chain_does() {
+    let tmp = TempDir::new();
+    let dir = three_lines(&tmp);
+    let path = file(&dir, 1);
+    let mut l = lines(&path);
+    l[1] = l[1].replace("host-b", "host-x");
+    fs::write(&path, l.concat()).unwrap();
+    let expected = verify_chain(&dir).unwrap_err().to_string();
+    let err = read_chain(&dir, |_| {}).unwrap_err();
+    assert!(matches!(&err, Error::BrokenChain { line: 3, .. }), "{err}");
+    assert_eq!(err.to_string(), expected);
+
+    let missing = tmp.0.join("missing");
+    assert!(matches!(read_chain(&missing, |_| {}), Err(Error::Io(_))));
 }
