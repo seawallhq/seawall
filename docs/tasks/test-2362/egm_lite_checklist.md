@@ -112,11 +112,11 @@ The three P3 findings of `followups.md` are the same as [3], [4] and [5], so the
 
 ## Handoff
 
-*   Step done: code-review fixes [3] to [7], see "## Code-review fixes".
-*   Reviewed head: 5481ccdd5d764cbbb8b5e5407a97d05f9356089e.
-*   Head: the commit "fix: code-review findings of TEST-2362".
-*   Next: diff review of the fixes (rule 16), input `git diff 5481ccdd5d764cbbb8b5e5407a97d05f9356089e`.
-*   Read: this checklist, `code-review.md`.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM, one P3 to `followups.md`.
+*   Reviewed head: 19376200fbee78c9d04f1c2dda168ebf3f789e07.
+*   Head: the commit "docs: triage of diff review round 2 of TEST-2362".
+*   Next: the code-review tail step.
+*   Read: this checklist, `diff-review.md`, `code-review.md`.
 
 ---
 

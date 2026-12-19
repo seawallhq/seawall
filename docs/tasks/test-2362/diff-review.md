@@ -21,3 +21,28 @@ Checked: the gateway gate (`helper_decision`, `gate_outcome`, every `gate` calle
 3. [P3] `docs/agents.md` gate-stop response: PROPOSE FIX. Confirmed: line 614 gives the response as `"lines":[]`, while `gate_stopped_response` answers with one line (state `refused`, reason `helper_too_old`). Written to `followups.md` for the same reason.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 19376200fbee78c9d04f1c2dda168ebf3f789e07
+
+[✅ LGTM]
+
+Scope: the fixes since 5481ccdd (code-review findings [3] to [7] of `docs/tasks/test-2362/code-review.md`), at head 19376200fbee78c9d04f1c2dda168ebf3f789e07.
+
+Checked:
+*   `crates/gateway/src/main.rs` 1479-1493: the line "The response of a `fix_plan` that found no finding for the argument." now sits directly above `fn not_a_finding`, and `gate_stopped_response` keeps only its own doc. Comment-only move, no code change.
+*   `docs/agents.md` 614: the gate-stop response now shows `"lines":[...]` and says that `lines` holds one gate line with state `refused` and the reason. This matches `gate_stopped_response` (one line, `check` null, `results` empty, `state`, `reason`) and the `helper_too_old` paragraph below it.
+*   `helper/install.md` step 3: `sha256sum -c - &&` continued onto the `install` line is valid sh. The pipeline's status is that of `sha256sum`, which exits non-zero on FAILED and on empty input (grep finds no line), so `install` does not run in either case, as the new prose says. The pointer to "Replace a shell helper" now comes before the install block.
+*   `range/up.sh` 342 and `range/README.md` 189: the "a static binary of a few MiB" claim is gone from both. The seed stays 16 MiB, and the comment above `mkfs.vfat` still gives the reason for the size.
+*   Writing audit: `helper/install.md`, `range/README.md` and `docs/agents.md` each have a record of the fixes for all three skills in "## Writing audit". The audit changed no fact, command or path.
+*   `scripts/check_docs.py`: 281 files, 0 problems.
+*   The records (`code-review.md` triage, `followups.md`, the checklist "## Code-review fixes" and "## Handoff") match the diff. Contested [1] and [2] are nits recorded under rule 17 and are not raised again.
+
+[P3] docs/designs/check_library.md:995 ("The range seed") still says the seed grows to 16 MiB "because a static helper of a few MiB does not fit the 1024 KiB seed in base64". The fix dropped this claim from `range/up.sh` and `range/README.md` because the x86_64 binary is about 570 KiB, so the design now holds the only copy of the wrong figure. Fix: in a later design edit, give the real reason (the binary in base64 next to the other `write_files` entries leaves too little room in the 1024 KiB seed) or drop the size.
+
+### Triage
+
+1. [P3] `docs/designs/check_library.md` "The range seed" size claim: PROPOSE FIX. Confirmed: line 995 still says that "a static helper of a few MiB" does not fit the 1024 KiB seed in base64, while the x86_64 binary is about 570 KiB. Written to `followups.md`: the round passed and a change after the reviewed head needs a new round (rule 5).
+
+Final verdict: LGTM
