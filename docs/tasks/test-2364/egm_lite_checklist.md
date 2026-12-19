@@ -87,12 +87,17 @@ M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the
 
 Spec review: required
 
+## Code-review fixes
+
+*   [x] Finding 1 (nit), `crates/range-test/src/main.rs`: `check_run_folder` also requires `std::fs::metadata(..).is_file()`, so a directory in place of `scope.toml`, `read_key` or `write_key` gives the usage error and exit 2. The unit test `a_run_folder_needs_its_three_files` asserts that a directory named `write_key` fails. Closes diff review round 1, finding [3], in `followups.md`.
+*   [x] Finding 2 (nit), `AGENTS.md` "The integration check": the test checks both steps "with stub range scripts and a stub `cargo`". Closes diff review round 1, finding [2], in `followups.md`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1, Final verdict: LGTM, reviewed head 46d7b01.
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2364".
-*   Next: the step after a passed diff review (pull request and its integration run).
-*   Read: diff-review.md, followups.md, this checklist.
+*   Step done: code-review fixes of both findings in code-review.md.
+*   Head: the commit "fix: code-review fixes of TEST-2364".
+*   Next: diff review round 2 of the fixes since 46d7b01.
+*   Read: code-review.md, "## Code-review fixes" in this checklist, the round-2 diff.
 
 ---
 

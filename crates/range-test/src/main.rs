@@ -81,6 +81,12 @@ fn check_run_folder(run: &Path) -> Result<(), String> {
         let path = run.join(name);
         std::fs::File::open(&path)
             .map_err(|e| format!("{} has no readable {name}: {e}", run.display()))?;
+        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+            return Err(format!(
+                "{} has no readable {name}: not a file",
+                run.display()
+            ));
+        }
     }
     Ok(())
 }
@@ -617,6 +623,8 @@ mod tests {
         }
         assert!(check_run_folder(&dir).is_ok());
         std::fs::remove_file(dir.join("write_key")).unwrap();
+        assert!(check_run_folder(&dir).is_err());
+        std::fs::create_dir(dir.join("write_key")).unwrap();
         assert!(check_run_folder(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
