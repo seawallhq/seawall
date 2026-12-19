@@ -94,10 +94,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes of both findings in code-review.md.
-*   Head: the commit "fix: code-review fixes of TEST-2364".
-*   Next: diff review round 2 of the fixes since 46d7b01.
-*   Read: code-review.md, "## Code-review fixes" in this checklist, the round-2 diff.
+*   Step done: triage of diff review round 2 (fix-diff), reviewed head e837f5e. One P3, fixed in followups.md.
+*   Head: the commit "docs: triage of diff review round 2 of TEST-2364".
+*   Next: the code-review tail step, then the pull request's `integration` run (P2 in followups.md).
+*   Read: diff-review.md "## Round 2 (fix-diff)", followups.md, code-review.md.
 
 ---
 

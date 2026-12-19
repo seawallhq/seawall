@@ -21,3 +21,19 @@ Checked at head 46d7b01: `cargo test -p range-test --locked` (7 passed), `cargo 
 *   [3] [P3] Written to [followups.md](followups.md): confirmed. `check_run_folder` in [crates/range-test/src/main.rs](../../../crates/range-test/src/main.rs) checks each run file only with `std::fs::File::open`, which succeeds on a directory on Linux, so such a run folder fails later with exit 1 instead of exit 2.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: e837f5e23dbf017b733502c5d41a02dafbfd6a4e
+
+[✅ LGTM]
+
+Checked at head e837f5e: `cargo test -p range-test --locked` (7 passed) and `cargo fmt -p range-test --check` (clean). `check_run_folder` in crates/range-test/src/main.rs:79-92 now opens each run file and then requires `metadata().is_file()`, so a directory named `scope.toml`, `read_key` or `write_key` gets the usage error and exit 2. That matches the exit-2 row at crates/range-test/README.md:23. `metadata` follows symlinks, so a symlink to a regular file still passes, as `File::open` already allowed. The unit test `a_run_folder_needs_its_three_files` adds the directory case. The AGENTS.md:77 edit ("with stub range scripts and a stub `cargo`") is accurate. AGENTS.md is outside the writing-audit scope of rule 18, so it needs no audit entry.
+
+[P3] docs/tasks/test-2364/diff-review.md, Round 1 triage items [2] and [3], and docs/tasks/test-2364/code-review.md, triage items 1 and 2 (also "## Code-review fixes" in egm_lite_checklist.md): these say the round-1 P3 findings were written to `followups.md`, and that the fixes "close" those entries. docs/tasks/test-2364/followups.md has no such entries. It holds only the two spec-review P3 items, the spec-review P2 and the round-1 P2 [1]. Fix: in the triage, say the two P3s were fixed in "fix: code-review fixes of TEST-2364" (e837f5e) instead of "Written to followups.md", and drop the "Closes ... in followups.md" clauses. Or add the two entries to followups.md marked as closed.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX, fixed in this round in the records folder: confirmed. Commit e837f5e removed the two round-1 P3 entries (findings [2] and [3]) from [followups.md](followups.md), so the "Written to followups.md" lines of round 1, the "closes ... in followups.md" clauses of [code-review.md](code-review.md) and "## Code-review fixes" of [egm_lite_checklist.md](egm_lite_checklist.md) point at entries that were gone. This round takes the reviewer's second fix: [followups.md](followups.md) has both entries again, each marked closed by e837f5e. The fix changes only the records folder and leaves code-review.md as it is, since only the code-review steps write it.
+
+Final verdict: findings 1 P3
