@@ -103,7 +103,7 @@ It prints the SHA-256 checksum of the installed helper. It equals `sha256sum hel
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact on one line and changes nothing on the target.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, which prints one plan id per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |

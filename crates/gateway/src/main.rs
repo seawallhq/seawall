@@ -1149,7 +1149,8 @@ impl<'a> Fix<'a> {
 
     /// Runs `fix_plan`: the refusals before any connection, the reservation of the target, then
     /// the gate and the one check file on the target, as `check` runs them. A finding for the
-    /// argument becomes a pending plan.
+    /// argument becomes a pending plan. A human-only file takes the path of `advise` after the
+    /// refusals before any connection.
     fn plan(&self, name: &str, check: &str, argument: Option<&str>) -> Value {
         let gateway = self.gateway;
         if gateway.plans.stopped() {
@@ -1170,7 +1171,10 @@ impl<'a> Fix<'a> {
             return self.refuse(Some(name), None, "unknown_check", None);
         };
         if file.fix.is_none() {
-            return self.refuse(Some(name), None, "not_reversible", None);
+            if !check_flow::fits(file, argument) {
+                return self.refuse(Some(name), None, "argument_not_in_file", None);
+            }
+            return self.advise(name, target, file, argument);
         }
         let Some(planned) = file.plan(argument) else {
             return self.refuse(Some(name), None, "argument_not_in_file", None);
@@ -1187,69 +1191,17 @@ impl<'a> Fix<'a> {
             }
         };
         with_ssh(&gateway.config.read_key, |ssh| {
-            let (key, runtime) = match (gate(target, ssh), ssh) {
-                (Gate::Passed(_), Ok((key, runtime))) => (key, runtime),
-                (Gate::Passed(_), Err(_)) => unreachable!("a gate that passed read the target"),
-                (
-                    Gate::Stopped {
-                        entry,
-                        state,
-                        reason,
-                    },
-                    _,
-                ) => {
-                    let Some(fingerprint) = self.write(self.action, None, entry) else {
-                        return record_failed();
-                    };
-                    let line = json!({
-                        "target": name,
-                        "check": null,
-                        "state": state,
-                        "reason": reason,
-                        "results": [],
-                        "fingerprint": fingerprint,
-                    });
-                    return not_a_finding(line);
-                }
+            let line = match self.gate_and_check(name, target, file, ssh) {
+                Ok(line) => line,
+                Err(response) => return response,
             };
-            let read = |fact: &str, argument: Option<&str>| {
-                runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
-            };
-            let line = check_flow::Run::new(std::slice::from_ref(file), read).check(file);
-            let finding = line.outputs["results"].as_array().is_some_and(|results| {
-                results
-                    .iter()
-                    .any(|r| r["argument"] == json!(argument) && r["state"] == "finding")
-            });
+            let finding = check_flow::finding_result(&line.outputs, argument).is_some();
             let plan = finding
                 .then(|| fix_flow::Plan::new(id, name, planned, argument, settings, unix_secs()));
-            let results = line.outputs["results"].clone();
-            let mut outputs = line.outputs;
-            if let Some(plan) = &plan {
-                outputs["plan"] = plan.json();
-            }
-            let entry = Entry {
-                kind: Kind::Check,
-                target: Some(name.to_string()),
-                outputs,
-                state: Some(match line.state {
-                    "finding" => State::Finding,
-                    "check_failed" => State::CheckFailed,
-                    _ => State::Clean,
-                }),
-            };
-            let corr = plan.as_ref().map(|p| p.id.as_str());
-            let Some(fingerprint) = self.write(self.action, corr, entry) else {
+            let Some((entry, fingerprint)) = self.write_check(name, file, line, plan.as_ref())
+            else {
                 return record_failed();
             };
-            let entry = json!({
-                "target": name,
-                "check": file.id,
-                "state": line.state,
-                "reason": line.reason,
-                "results": results,
-                "fingerprint": fingerprint,
-            });
             match plan {
                 Some(plan) => {
                     let shown = plan.json();
@@ -1268,6 +1220,118 @@ impl<'a> Fix<'a> {
                 None => not_a_finding(entry),
             }
         })
+    }
+
+    /// The `fix_plan` of a human-only file: the gate and the one check file on the target, as
+    /// `check` runs them, with no reservation and no plan id, because a human-only finding never
+    /// becomes a plan. A finding for the argument is refused as `not_reversible`, with the
+    /// advice of the finding as `detail` and the check line in `lines`.
+    fn advise(
+        &self,
+        name: &str,
+        target: &scope::Target,
+        file: &CheckFile,
+        argument: Option<&str>,
+    ) -> Value {
+        with_ssh(&self.gateway.config.read_key, |ssh| {
+            let line = match self.gate_and_check(name, target, file, ssh) {
+                Ok(line) => line,
+                Err(response) => return response,
+            };
+            let advice = check_flow::advice(file, &line.outputs, argument);
+            let Some((entry, _)) = self.write_check(name, file, line, None) else {
+                return record_failed();
+            };
+            let Some(detail) = advice else {
+                return not_a_finding(entry);
+            };
+            let mut response =
+                self.refuse(Some(name), None, "not_reversible", Some(detail.clone()));
+            if response["error"] == "not_reversible" {
+                response["detail"] = json!(detail);
+                response["lines"] = json!([entry]);
+            }
+            response
+        })
+    }
+
+    /// The gate and one check file on the target, as `check` runs them. `Err` is the response
+    /// when the gate stopped the target: `not_a_finding` with the gate's line, which is written
+    /// here.
+    fn gate_and_check(
+        &self,
+        name: &str,
+        target: &scope::Target,
+        file: &CheckFile,
+        ssh: &Ssh,
+    ) -> Result<check_flow::Line, Value> {
+        let (key, runtime) = match (gate(target, ssh), ssh) {
+            (Gate::Passed(_), Ok((key, runtime))) => (key, runtime),
+            (Gate::Passed(_), Err(_)) => unreachable!("a gate that passed read the target"),
+            (
+                Gate::Stopped {
+                    entry,
+                    state,
+                    reason,
+                },
+                _,
+            ) => {
+                let Some(fingerprint) = self.write(self.action, None, entry) else {
+                    return Err(record_failed());
+                };
+                let line = json!({
+                    "target": name,
+                    "check": null,
+                    "state": state,
+                    "reason": reason,
+                    "results": [],
+                    "fingerprint": fingerprint,
+                });
+                return Err(not_a_finding(line));
+            }
+        };
+        let read = |fact: &str, argument: Option<&str>| {
+            runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
+        };
+        Ok(check_flow::Run::new(std::slice::from_ref(file), read).check(file))
+    }
+
+    /// Writes the check line of a `fix_plan`, with the plan in its `outputs` and its id as
+    /// `corr` when there is one. Gives the entry of the response's `lines` and the fingerprint,
+    /// or `None` when the record write failed.
+    fn write_check(
+        &self,
+        name: &str,
+        file: &CheckFile,
+        line: check_flow::Line,
+        plan: Option<&fix_flow::Plan>,
+    ) -> Option<(Value, String)> {
+        let results = line.outputs["results"].clone();
+        let mut outputs = line.outputs;
+        if let Some(plan) = plan {
+            outputs["plan"] = plan.json();
+        }
+        let entry = Entry {
+            kind: Kind::Check,
+            target: Some(name.to_string()),
+            outputs,
+            state: Some(match line.state {
+                "finding" => State::Finding,
+                "check_failed" => State::CheckFailed,
+                _ => State::Clean,
+            }),
+        };
+        let corr = plan.map(|p| p.id.as_str());
+        let fingerprint = self.write(self.action, corr, entry)?;
+        let entry = json!({
+            "target": name,
+            "check": file.id,
+            "state": line.state,
+            "reason": line.reason,
+            "results": results,
+            "fingerprint": fingerprint,
+        });
+        Some((entry, fingerprint))
     }
 
     /// Runs `fix_approve`: the refusals, the move of the plan to running, then the run of

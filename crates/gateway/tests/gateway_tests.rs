@@ -1353,11 +1353,16 @@ fn fix_plan_refusals() {
             "unknown_check",
         ),
         (
-            r#"{"op":"fix_plan","target":"web-1","check":"package-below-fixed","argument":"libde265-0"}"#,
-            "not_reversible",
+            r#"{"op":"fix_plan","target":"web-1","check":"default-account-unlocked","argument":"root"}"#,
+            "argument_not_in_file",
+        ),
+        // A human-only file checks its argument before any connection too.
+        (
+            r#"{"op":"fix_plan","target":"web-1","check":"package-below-fixed","argument":"openssl"}"#,
+            "argument_not_in_file",
         ),
         (
-            r#"{"op":"fix_plan","target":"web-1","check":"default-account-unlocked","argument":"root"}"#,
+            r#"{"op":"fix_plan","target":"web-1","check":"package-below-fixed"}"#,
             "argument_not_in_file",
         ),
         (r#"{"op":"fix_approve","plan_id":"p0"}"#, "unknown_plan"),
@@ -1369,9 +1374,70 @@ fn fix_plan_refusals() {
     fs::write(gw.dir.path("config.toml"), config(29, 60)).unwrap();
     refused(&client.send(PLAN), "config_invalid");
     let lines = gw.records();
-    assert_eq!(lines[4]["corr"], "p0");
-    assert!(lines[6]["outputs"]["detail"].is_string());
+    assert_eq!(lines[5]["corr"], "p0");
+    assert!(lines[7]["outputs"]["detail"].is_string());
     assert_eq!(server.connections(), 0);
+}
+
+const ADVICE: &str =
+    r#"{"op":"fix_plan","target":"web-1","check":"package-below-fixed","argument":"libde265-0"}"#;
+
+#[test]
+fn fix_plan_of_a_human_only_finding() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    server.set_reply(
+        "inspect package_version libde265-0",
+        Reply::value("1.0.11-1"),
+    );
+    let mut client = gw.connect();
+    let response = client.send(ADVICE);
+    let fingerprint = refused(&response, "not_reversible");
+    let detail = "libde265-0 1.0.11-1 is installed, and 1.1.3-0+deb13u1 fixes it on debian 13";
+    assert_eq!(response["detail"], detail, "{response}");
+    let entries = response["lines"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{response}");
+    assert_eq!(entries[0]["target"], "web-1");
+    assert_eq!(entries[0]["check"], "package-below-fixed");
+    assert_eq!(entries[0]["state"], "finding");
+    assert_eq!(entries[0]["results"][0]["value"], "1.0.11-1");
+    assert_ne!(entries[0]["fingerprint"], fingerprint.as_str());
+    assert_eq!(
+        server.commands(),
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect package_version libde265-0",
+        ]
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["action"], "fix_plan");
+    assert_eq!(lines[0]["state"], "finding");
+    assert_eq!(lines[0]["corr"], Value::Null);
+    assert!(lines[0]["outputs"].get("plan").is_none());
+    assert_eq!(lines[1]["kind"], "refusal");
+    assert_eq!(lines[1]["action"], "fix_plan");
+    assert_eq!(lines[1]["target"], "web-1");
+    assert_eq!(lines[1]["corr"], Value::Null);
+    assert_eq!(
+        lines[1]["outputs"],
+        json!({ "reason": "not_reversible", "detail": detail })
+    );
+
+    // No plan and no reservation: a reversible plan of the same target is not target_busy.
+    plan_id(&mut client);
+
+    // At the fixed version, the package is not a finding.
+    server.set_reply(
+        "inspect package_version libde265-0",
+        Reply::value("1.1.3-0+deb13u1"),
+    );
+    let response = client.send(ADVICE);
+    refused(&response, "not_a_finding");
+    assert!(response.get("detail").is_none(), "{response}");
+    assert_eq!(response["lines"][0]["check"], "package-below-fixed");
+    assert_eq!(response["lines"][0]["state"], "clean");
 }
 
 // --- stop, resume and recovery ---------------------------------------------------------------

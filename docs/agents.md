@@ -272,12 +272,24 @@ The command checks the form of the response. Any other form is `bad_response`. A
 *   in `plan`, a bool `reachability_affecting` and `guard_delay`, an integer or null
 *   in `plan`, `health`, an array of objects with a string `health` and a string or null `argument`
 
+A finding of a human-only check file, such as `package-below-fixed`, gets no plan. The gateway answers `not_reversible` with the advice in `detail`, and the command prints:
+
+```text example
+<target> <check> finding
+advice: <detail>
+a person must fix this: seawall applies no fix for a human-only check
+fingerprint: <fp>
+```
+
+For a package, the advice names the package, the installed version and the version that fixes it, such as `advice: libde265-0 1.0.11-1 is installed, and 1.1.3-0+deb13u1 fixes it on debian 13`. A gateway that sends no `detail` gets no `advice:` line. With `--json`, the output is the response with `target` added.
+
 Three more cases are `bad_response`: a step type outside the closed list, a step with the wrong number of words, and a health type outside the closed list. Then `detail` holds the plan id. The plan stays in the gateway, so a person can still approve it or let it expire.
 
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | The gateway made a plan. |
 | `not_a_finding` | 1 | The target has no finding for that check and argument, or the gate stopped it. The command prints the check lines, and standard error has `seawall: fix plan refused: not_a_finding`. |
+| `not_reversible` | 1 | The finding is of a human-only check file, so a person must fix it. The command prints the advice as shown above, and standard error has `seawall: fix plan refused: not_reversible`. |
 | Another refusal reason of the gateway | 1 | The gateway refused the request, such as `stopped`, `target_busy` or `unknown_check`. Standard error has `seawall: fix plan refused: <reason>`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response` | 1 | The response is not of the gateway's form. |
@@ -505,12 +517,12 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | --- | --- | --- |
 | `clean` | null | The host key and the helper checksum match. |
 | `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
-| `refused` | `helper_checksum_mismatch` | The installed helper differs from the shipped one. |
+| `refused` | `helper_checksum_mismatch` | The installed helper differs from the shipped one. The helper printed one line that is not the checksum of the shipped helper, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
 | `check_failed` | `helper_refused` | The helper exited 64. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, or output over 64 KiB or of the wrong form |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over 64 KiB, output that is not UTF-8, no value, or more than one line |
 
 The code has one more reason, `invalid_fact`, for a fact outside the closed list. `scope_check` always asks for the fact `helper_checksum`, so it never gives that reason. The connect has a timeout of 10 seconds, and the whole call one of 30 seconds. When a record write fails partway, the response is `record_failed`, and the gateway checks no further target.
 
@@ -567,12 +579,11 @@ The gateway reads the configuration file of `--config` (`/etc/seawall/config.tom
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file has no target of that name. |
 | `unknown_check` | No built-in check file has that id. |
-| `not_reversible` | The check file is human-only: it has no fix. |
-| `argument_not_in_file` | The check file does not list the argument, or needs one that is missing. |
-| `target_busy` | The target has another plan that is pending and not expired, that runs, or that ended `reverse_failed` or `unknown`. Another `fix_plan` of the target can also run now. One plan per target at a time. |
-| `plan_id_failed` | The gateway cannot read `/dev/urandom` for the plan id. |
+| `argument_not_in_file` | The check file does not list the argument, or needs one that is missing. For `package-below-fixed`, the argument is a package of `detect.below`. |
+| `target_busy` | For a reversible check file only. The target has another plan that is pending and not expired, that runs, or that ended `reverse_failed` or `unknown`. Another `fix_plan` of the target can also run now. One plan per target at a time. |
+| `plan_id_failed` | For a reversible check file only. The gateway cannot read `/dev/urandom` for the plan id. |
 
-Then the gateway runs the gate and the one check file on the target, as `check` runs them, and writes the same lines with action `fix_plan`. When the read for the argument is a finding, the gateway keeps a pending plan and answers:
+Then the gateway runs the gate and the one check file on the target, as `check` runs them, and writes the same lines with action `fix_plan`. For a reversible check file, when the read for the argument is a finding, the gateway keeps a pending plan and answers:
 
 ```json
 {"ok":true,"plan":{"plan_id":"<id>","check":"<check id>","argument":"<argument or null>","step":"<step type>","params":[],"reachability_affecting":true,"guard_delay":300,"health":[{"health":"ssh_reconnect","argument":null}],"expires":"<RFC 3339 UTC>"},"lines":[],"fingerprint":"<fp>"}
@@ -585,6 +596,17 @@ Then the gateway runs the gate and the one check file on the target, as `check` 
 *   `health` lists the health checks in the order of the check file. `tcp_connect` has the port as its argument.
 *   The plan expires at `expires`, which is `plan_expiry_seconds` after the plan was made.
 *   The check line holds the plan under `plan` in its `outputs`, and its `corr` is the plan id.
+
+A human-only check file, such as `package-below-fixed`, has no fix, so its finding never becomes a plan. The gateway reserves no target for it and makes no plan id, and its check line has `corr` null. When the read for the argument is a finding, the gateway writes a `refusal` line with `not_reversible`. The line holds the advice in `detail`. The gateway answers:
+
+```json
+{"ok":false,"error":"not_reversible","detail":"<advice>","lines":[],"fingerprint":"<fp of the refusal line>"}
+```
+
+*   `lines` has the form of the `check` response.
+*   For a `package_version` check file, the advice is `<package> <installed version> is installed, and <fixed version> fixes it on <distribution>`. The fixed version is the one of `detect.below` for the `os_release` of the check line.
+*   For a check file of another fact, the advice is `<fact> [<argument>] is <value>`.
+*   The check line with state `finding` opens a human-only pair for `retest`, as a `check` line does.
 
 When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[],"fingerprint":"<fp>"}`, with the lines written.
 
@@ -602,14 +624,14 @@ The refusals have the refusal form. Each refusal line has `corr` the plan id, an
 | --- | --- |
 | `stopped` | The gateway is stopped. See "The stop operation". |
 | `unknown_plan` | No plan has that id. |
-| `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
 | `plan_not_pending` | The plan is not pending: it was approved before, it runs, or it has ended. |
+| `plan_expired` | The plan expired. The gateway removes it, and the target is free. |
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file no longer has the plan's target. |
 | `read_key_invalid` | The read key is missing, unreadable or invalid. The line's `outputs` hold the error in `detail`. |
 | `executor_busy` | 8 plans run now, the most that the executor serves at once. Try again when one ends. |
 
-A refusal leaves the plan pending. The gateway checks `stopped` again when it moves the plan to running. So a `stop` that arrives during the other checks refuses the approval too. After the checks, the gateway writes these lines, each with `corr` the plan id, in this order:
+A refusal leaves the plan pending. The gateway checks `executor_busy` only when it moves the plan to running, after the other reasons. That move checks again that the plan is pending and not expired, then `stopped`, then `executor_busy`. So a `stop` that arrives during the other checks refuses the approval too. After the checks, the gateway writes these lines, each with `corr` the plan id, in this order:
 
 1.  An `approval` line, action `fix_approve`, with the plan in `outputs`.
 2.  An `intent` line, action `apply`, with the plan in `outputs`. When the approval or the intent write fails, nothing goes to the executor, the plan is pending again, and the response is `{"ok":false,"error":"record_failed"}`.

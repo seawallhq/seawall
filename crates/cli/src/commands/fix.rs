@@ -72,6 +72,9 @@ pub(crate) fn plan(socket: &Path, target: &str, check: &str, argument: Option<&s
     })
 }
 
+/// The line after the advice of a human-only finding.
+const HUMAN_ONLY: &str = "a person must fix this: seawall applies no fix for a human-only check";
+
 /// The outcome of a `fix_plan` response line. `target` is the target of the command line, which
 /// the plan does not hold.
 fn plan_outcome(line: &[u8], target: &str) -> Outcome {
@@ -83,8 +86,18 @@ fn plan_outcome(line: &[u8], target: &str) -> Outcome {
     let mut json = response.clone();
     json.insert("target".into(), Value::from(target));
     if let Some(mut outcome) = refusal(&response, "fix plan") {
-        if str_of(response.get("error")) == "not_a_finding" {
-            outcome.lines = lines;
+        match str_of(response.get("error")) {
+            "not_a_finding" => outcome.lines = lines,
+            // A human-only finding: the check line, the advice and who fixes it. A gateway
+            // older than the advice sends no detail, and then no advice line is printed.
+            "not_reversible" => {
+                outcome.lines = lines;
+                if let Some(detail) = response.get("detail").and_then(Value::as_str) {
+                    outcome.lines.push(format!("advice: {detail}"));
+                }
+                outcome.lines.push(HUMAN_ONLY.to_string());
+            }
+            _ => {}
         }
         outcome.json = json;
         return outcome;
@@ -548,6 +561,33 @@ mod tests {
         let json: Value = serde_json::from_str(&o.json_line()).unwrap();
         assert_eq!(json["target"], "web-1");
         assert_eq!(json["error"], "not_a_finding");
+    }
+
+    #[test]
+    fn not_reversible_prints_its_lines_and_the_advice() {
+        let detail = "libde265-0 1.0.11-1 is installed, and 1.1.3-0+deb13u1 fixes it on debian 13";
+        let response = json!({"ok": false, "error": "not_reversible", "detail": detail, "lines": [line("web-1", "package-below-fixed", "finding")], "fingerprint": FP}).to_string();
+        let o = plan_of(&response);
+        assert_eq!(o.code, 1);
+        assert_eq!(
+            o.lines,
+            [
+                "web-1 package-below-fixed finding".to_string(),
+                format!("advice: {detail}"),
+                HUMAN_ONLY.to_string(),
+            ]
+        );
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("fix plan refused: not_reversible")
+        );
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+
+        // An older gateway sends no detail and no lines.
+        let o = plan_of(
+            &json!({"ok": false, "error": "not_reversible", "fingerprint": FP}).to_string(),
+        );
+        assert_eq!(o.lines, [HUMAN_ONLY]);
     }
 
     #[test]

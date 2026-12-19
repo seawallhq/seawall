@@ -39,7 +39,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 
 ## What exists in M0
 
-M0 builds the helper, the gateway with `scope_check`, the record and the command line. M1 adds `check`, which reads facts with the read key and changes nothing on a target. M2 adds the executor `seawall-executord`: it is in the code from M2-A. The fix flow through the gateway and the health checks come later in M2, and the gateway does not call the executor yet. No service on the tool's machine uses the write key until the operator installs the executor's unit, which waits for the fix flow. The executor rows of the table describe M2.
+M0 builds the helper, the gateway with `scope_check`, the record and the command line. M1 adds `check`, which reads facts with the read key and changes nothing on a target. M2 adds the executor `seawall-executord`, the fix flow through the gateway and the health checks. The gateway calls the executor from `fix_approve` and `fix_reverse`. No service on the tool's machine uses the write key until the operator installs the executor's unit. The executor rows of the table describe M2.
 
 ## Limits found in M0
 
