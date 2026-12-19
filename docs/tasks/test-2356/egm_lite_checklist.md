@@ -82,7 +82,7 @@ Spec review: required
 
 *   Step done: build. Every change target is done. Targeted checks pass (fmt, clippy and tests of `protocol`, `cargo deny check`, `check_docs.py`).
 *   Head: the commit "feat: crates/protocol with the first slice's lists (TEST-2356)" on task/test-2356.
-*   Next: diff review round 1 of /private/tmp/claude-501/s/785841251112/scratchpad/task-runner/test-2356/diff-round-1.diff.
+*   Next: diff review round 1 of `diff-round-1.diff` in the runner's scratch folder.
 *   Read: this checklist, the diff, docs/designs/check_library.md "CL0 Rust helper".
 
 ## Known risks
