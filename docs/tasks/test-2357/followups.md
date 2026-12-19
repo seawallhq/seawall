@@ -1,0 +1,4 @@
+# Follow-ups: TEST-2357
+
+*   [P2] From diff review round 1: design "Rules of the helper" rule 3 asks for secrets in every parsed fixture file, but the `ss` fixtures carry no token. `ss::listening` and `ss_awk` ignore fields after the fifth, so a sixth field `seawall-fixture-secret-<n>` on one line of each `crates/protocol/tests/fixtures/ss/*.ss` file costs nothing. Fix: add the token there, and narrow the exemption in `fixtures_hold_no_secret_in_any_output` of `crates/protocol/tests/parse_tests.rs` and in the checklist to `dpkg_status`.
+*   [P3] From diff review round 1: `Ruleset::walk` in `crates/protocol/src/parse/nft.rs` is exponential when each of the 16 levels fans out to many jumps, as `nft_awk`'s `walk` is. Only root can write the ruleset. Fix: memoise per (chain, saddr, depth) when task 5 or CL3 touches the module.
