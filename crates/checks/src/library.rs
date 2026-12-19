@@ -180,13 +180,15 @@ pub enum ReadOutcome {
     },
 }
 
-/// The state of a required check on the target.
+/// The state of a required check on the target. Only `clean` lets the checks that require it
+/// run: a finding under an exception counts as accepted for the exit code, but it is not
+/// `clean`, so it is `NotClean` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequirementState {
-    /// The required check counts as accepted.
-    Accepted,
-    /// The required check does not count as accepted.
-    NotAccepted {
+    /// The required check is `clean` on the target.
+    Clean,
+    /// The required check is in another state.
+    NotClean {
         /// Its state.
         state: State,
         /// Its reason.
@@ -365,8 +367,7 @@ impl Check {
 
     /// The state of the check on a target. A distribution that is not known is `check_failed`
     /// with `no_distribution`, and one that the check does not list is `skipped`. A required
-    /// check that does not count as accepted makes it `not_checked` with
-    /// `requirement_not_met`. Then each read gives a finding, `clean` or a failure, and
+    /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each read gives a finding, `clean` or a failure, and
     /// `combine` joins them. `clean` needs every read complete.
     pub fn evaluate(&self, context: &Context<'_>) -> Evaluation {
         let ended = |state, reason: &str, reads| Evaluation {
@@ -390,7 +391,7 @@ impl Check {
         }
         let reads = self.needed_reads();
         for id in &self.requires {
-            if context.requirements.get(id) != Some(&RequirementState::Accepted) {
+            if context.requirements.get(id) != Some(&RequirementState::Clean) {
                 return Evaluation {
                     requirement: Some(id.clone()),
                     ..ended(State::NotChecked, "requirement_not_met", reads)
@@ -416,7 +417,7 @@ impl Check {
             for result in results {
                 if let ReadResult::Finding(found) = result {
                     for item in found {
-                        if !items.iter().any(|i| i.key == item.key) {
+                        if !items.contains(&item) {
                             items.push(item);
                         }
                     }
@@ -531,6 +532,10 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
             // may be cut, and a comparison that is not a line comparison may find on the cut.
             let complete_lines = value.rsplit_once('\n').map(|(lines, _)| lines);
             match complete_lines {
+                // Lines that the fact cannot print are a failed read, as for a complete value.
+                Some(lines) if !read.key.fact.can_print(lines) => {
+                    ReadResult::Failed("unexpected_value".to_string())
+                }
                 Some(lines) if comparison.proves_on_partial() => {
                     match comparison.evaluate(&key, lines) {
                         Ok(items) if !items.is_empty() => ReadResult::Finding(items),

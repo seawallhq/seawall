@@ -1406,6 +1406,17 @@ fn area_requires() {
     );
     let error = area_refused("ssh", &text, &["ssh", "requires", "cycle"]);
     assert!(matches!(error, FormatError::BadRequires(_)));
+    let text = with(
+        SSH_AREA,
+        "requires = [\"ssh-password-login\"]",
+        "requires = [\"ssh-password-login\", \"ssh-password-login\"]",
+    );
+    let error = area_refused(
+        "ssh",
+        &text,
+        &["ssh-no-pending-plan", "requires", "repeated"],
+    );
+    assert!(matches!(error, FormatError::BadRequires(_)));
 }
 
 #[test]
@@ -1535,7 +1546,10 @@ fn area_unknown_keys() {
     ] {
         let text = with(SSH_AREA, from, to);
         assert!(
-            matches!(area_refused("ssh", &text, &[key]), FormatError::Toml(_)),
+            matches!(
+                area_refused("ssh", &text, &[key, "line"]),
+                FormatError::Toml(_)
+            ),
             "{key}"
         );
     }

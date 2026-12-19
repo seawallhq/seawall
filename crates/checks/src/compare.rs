@@ -264,7 +264,8 @@ impl Comparison {
     /// Whether the comparison fits a fact of this value form, the check of the loader.
     /// `equals`, `not_equals`, `in` and `not_in` need values that the form can print.
     /// `version_below` needs [`ValueForm::DebianVersionOrNotInstalled`] and a Debian version.
-    /// `has_line`, `lacks_line` and `not_empty` need a form of several lines. Every other
+    /// `has_line`, `lacks_line` and `not_empty` need a form of several lines, and the text of
+    /// `has_line` and `lacks_line` must be a line that the form can print. Every other
     /// comparison reads fields or numbers that no value form of today's facts has, so it fits
     /// none of them.
     pub fn fits(&self, form: ValueForm) -> bool {
@@ -275,7 +276,10 @@ impl Comparison {
             Self::VersionBelow(v) => {
                 form == ValueForm::DebianVersionOrNotInstalled && valid_debian_version(v)
             }
-            Self::HasLine(_) | Self::LacksLine(_) | Self::NotEmpty => multi_line,
+            // The text of a line comparison is one line that the form can print, so a typo is
+            // refused at load and cannot fix the result.
+            Self::HasLine(text) | Self::LacksLine(text) => multi_line && form.check(text),
+            Self::NotEmpty => multi_line,
             Self::IntBelow(_)
             | Self::IntAbove(_)
             | Self::ModeExceeds(_)
@@ -402,7 +406,9 @@ impl Comparison {
                 let listed: Vec<&str> = value.split(',').map(str::trim).collect();
                 given.iter().any(|g| listed.contains(&g.as_str()))
             }
-            Self::NotEmpty => value.split('\n').any(|line| line != "none"),
+            Self::NotEmpty => value
+                .split('\n')
+                .any(|line| !line.is_empty() && line != "none"),
             Self::VersionBelow(fixed) => {
                 if value == "not-installed" {
                     false

@@ -314,7 +314,12 @@ fn value_comparisons() {
         &["aes128-ctr,3des-cbc", "arcfour"],
         &[],
     );
-    compares("{ not_empty = true }", &["none"], &["p1", "p1\np2"], &[]);
+    compares(
+        "{ not_empty = true }",
+        &["none", "", "\n"],
+        &["p1", "p1\np2", "\np1"],
+        &[],
+    );
     compares(
         "{ version_below = \"1.0.15-1+deb13u1\" }",
         &["1.0.15-1+deb13u1", "1.0.16-1", "not-installed"],
@@ -424,7 +429,7 @@ fn comparisons_fit_the_value_forms() {
     .map(|f| (f, f.value_form()));
     // The facts that each comparison fits, of today's 8. A single word such as `enabled` is
     // also a plan id, a value that `pending` can print.
-    let cases: [(&str, &[Fact]); 22] = [
+    let cases: [(&str, &[Fact]); 25] = [
         (
             "{ equals = \"enabled\" }",
             &[Fact::SshPasswordLogin, Fact::Pending],
@@ -446,14 +451,15 @@ fn comparisons_fit_the_value_forms() {
         ("{ word_missing = \"a\" }", &[]),
         ("{ word_present = \"a\" }", &[]),
         ("{ list_has_any = [\"a\"] }", &[]),
+        // The text of a line comparison must be a line that the form can print.
+        ("{ has_line = \"p1\" }", &[Fact::Pending]),
+        ("{ lacks_line = \"p1\" }", &[Fact::Pending]),
         (
-            "{ has_line = \"p1\" }",
+            "{ has_line = \"none\" }",
             &[Fact::Pending, Fact::ApproverKeys],
         ),
-        (
-            "{ lacks_line = \"p1\" }",
-            &[Fact::Pending, Fact::ApproverKeys],
-        ),
+        ("{ has_line = \"plan 1\" }", &[]),
+        ("{ lacks_line = \"plan 1\" }", &[]),
         ("{ any_line = { 1 = { equals = \"a\" } } }", &[]),
         ("{ no_line = { 1 = { equals = \"a\" } } }", &[]),
         ("{ not_empty = true }", &[Fact::Pending, Fact::ApproverKeys]),
@@ -556,12 +562,7 @@ fn evaluate_distribution_and_requirements() {
     let check = one_check(&text, "needs-base");
     let password = key(Fact::SshPasswordLogin, &[]);
     let reads = [(password.clone(), complete("disabled"))];
-    let e = evaluate(
-        &check,
-        None,
-        &reads,
-        &[("base", RequirementState::Accepted)],
-    );
+    let e = evaluate(&check, None, &reads, &[("base", RequirementState::Clean)]);
     assert_eq!(e.state, library::State::CheckFailed);
     assert_eq!(e.reason.as_deref(), Some("no_distribution"));
     assert!(e.reads.is_empty());
@@ -569,12 +570,12 @@ fn evaluate_distribution_and_requirements() {
         &check,
         Some("debian 12"),
         &reads,
-        &[("base", RequirementState::Accepted)],
+        &[("base", RequirementState::Clean)],
     );
     assert_eq!(e.state, library::State::Skipped);
     assert_eq!(e.state.as_str(), "skipped");
     assert!(e.reads.is_empty() && e.reason.is_none());
-    let not_accepted = RequirementState::NotAccepted {
+    let not_accepted = RequirementState::NotClean {
         state: library::State::Finding,
         reason: None,
     };
@@ -590,7 +591,7 @@ fn evaluate_distribution_and_requirements() {
         &check,
         Some("debian 13"),
         &reads,
-        &[("base", RequirementState::Accepted)],
+        &[("base", RequirementState::Clean)],
     );
     assert_eq!(e.state, library::State::Clean);
     assert_eq!(e.state.as_str(), "clean");
@@ -693,6 +694,21 @@ fn evaluate_partial_values() {
         let e = run(&check, value);
         assert_eq!(e.state, library::State::CheckFailed, "{value:?}");
         assert_eq!(e.reason.as_deref(), Some("output_limit"));
+        assert!(e.items.is_empty());
+    }
+    // Complete lines that the fact cannot print are a failed read, as for a complete value.
+    let check = one_check(&ssh_check("c", "", &[PENDING]), "c");
+    let not_empty =
+        "{ fact = \"pending\", finding_when = { not_empty = true }, unset_is = \"clean\" }";
+    let not_empty = one_check(&ssh_check("c", "", &[not_empty]), "c");
+    for (check, value) in [
+        (&check, "plan 1\np1\np2"),
+        (&not_empty, "plan 1\np"),
+        (&not_empty, "\np1"),
+    ] {
+        let e = run(check, value);
+        assert_eq!(e.state, library::State::CheckFailed, "{value:?}");
+        assert_eq!(e.reason.as_deref(), Some("unexpected_value"));
         assert!(e.items.is_empty());
     }
 }
@@ -843,6 +859,20 @@ fn evaluate_combine() {
     assert_eq!(
         (e.state, e.reason.as_deref()),
         (library::State::CheckFailed, Some("output_limit"))
+    );
+
+    // Two items with one key and different fields both stay.
+    let lacks = |line: &str| {
+        format!(
+            "{{ fact = \"pending\", finding_when = {{ lacks_line = \"{line}\" }}, unset_is = \"clean\" }}"
+        )
+    };
+    let two = one_check(&ssh_check("c", "", &[&lacks("p1"), &lacks("p2")]), "c");
+    let e = evaluate(&two, d, &[(key(Fact::Pending, &[]), complete("p3"))], &[]);
+    assert_eq!(e.state, library::State::Finding);
+    assert_eq!(
+        e.items,
+        [item("pending", &["p1"]), item("pending", &["p2"])]
     );
 }
 

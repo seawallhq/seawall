@@ -45,7 +45,7 @@ pub enum FormatError {
     BadId(String),
     /// The file name is not `<id>.toml`.
     FileName(String),
-    /// `detect.fact` is not in [`FACTS`].
+    /// `detect.fact` is not in [`FACTS`](crate::FACTS).
     UnknownFact(String),
     /// `detect.arguments` or a package name of `detect.below` is missing, extra, repeated or
     /// breaks the helper's form.
@@ -57,7 +57,7 @@ pub enum FormatError {
     /// to fixed version, has a distribution key that `os_release` cannot print, or holds a fixed
     /// version that is not a Debian version.
     BadFixedVersion(String),
-    /// `fix.step` is not in [`STEP_TYPES`].
+    /// `fix.step` is not in [`STEP_TYPES`](crate::STEP_TYPES).
     UnknownStep(String),
     /// `fix.step` does not fit `detect.fact`.
     StepMismatch(String),
@@ -69,7 +69,7 @@ pub enum FormatError {
     MissingHealth,
     /// A `human-only` file has `fix` or `health`.
     HumanOnly(String),
-    /// A health type is not in [`HEALTH_TYPES`], is repeated, or does not fit `detect.fact`.
+    /// A health type is not in [`HEALTH_TYPES`](crate::HEALTH_TYPES), is repeated, or does not fit `detect.fact`.
     BadHealth(String),
     /// The name of an area file, or the `area` of a check, is not one of the 17 areas, or
     /// `area` is not the file's area.
@@ -242,7 +242,7 @@ pub(crate) fn parse_area(name: &str, text: &str) -> Result<Vec<Check>, FormatErr
         )));
     }
     let raw: RawArea =
-        toml::from_str(text).map_err(|e| FormatError::Toml(format!("{name}: {}", e.message())))?;
+        toml::from_str(text).map_err(|e| FormatError::Toml(format!("{name}: {e}")))?;
     let defaults = raw.defaults.unwrap_or_default();
     let mut checks: Vec<Check> = Vec::new();
     for check in raw.check {
@@ -619,6 +619,11 @@ pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), For
             if *id == check.id {
                 return Err(FormatError::BadRequires(
                     at.key("requires", "a check cannot require itself"),
+                ));
+            }
+            if check.requires.iter().filter(|r| *r == id).count() > 1 {
+                return Err(FormatError::BadRequires(
+                    at.key("requires", format_args!("{id:?} is repeated")),
                 ));
             }
             if !checks.contains_key(id) {
