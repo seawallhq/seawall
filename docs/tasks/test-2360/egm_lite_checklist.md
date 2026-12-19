@@ -96,10 +96,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: implementation (egm-lite 3) of every Target, targeted checks and Linux container tests pass.
-*   Head: the commit that adds the write side.
-*   Next: diff review round 1 (egm-lite 4) of `git diff fbf551b`.
-*   Read: this checklist, `crates/helper/src/write.rs`, `fsops.rs`, `lib.rs`, `tests/`.
+*   Step done: triage of diff review round 1, Final verdict: LGTM, 1 P2 in `followups.md`.
+*   Round 1 reviewed c4fd868 (the write side). Head: the commit that records round 1.
+*   Next: the step after a passing diff review (pull request and code review).
+*   Read: this checklist, `diff-review.md`, `followups.md`.
 
 ## Known risks
 

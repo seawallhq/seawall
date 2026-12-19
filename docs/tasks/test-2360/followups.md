@@ -1,0 +1,3 @@
+# Follow-ups: TEST-2360
+
+*   [P2] From diff review round 1: the `ssh_disable_password_login` precondition in `crates/helper/src/write.rs` checks the drop-in folder with `fsops::is_directory`, which follows links, while every later change opens it with `RESOLVE_NO_SYMLINKS`. When `/etc/ssh/sshd_config.d` is a link to a folder with no prior drop-in, `apply` creates the saved state and the timer, the write fails, the restore fails too, and the run exits 2 and leaves `reverse-failed`. Fix: in the precondition, also refuse a folder that the no-follow open cannot reach (for example `fsops::is_dir_no_follow`), quit 1 with "<drop-in folder> is not a directory" before the saved state exists, and add a unit test with a linked `sshd_config.d`.
