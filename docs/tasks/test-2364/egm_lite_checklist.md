@@ -100,14 +100,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (rebase), verdict LGTM, with records-only fixes of its P2 and P3 [3].
-*   Head: the commit "docs: triage of diff review round 3 of TEST-2364".
-*   Next: merge.
-*   Read: diff-review.md (Round 3), followups.md.
+*   Step done: clean rebase onto 6ef2e63, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2364 onto 6ef2e63" on task/test-2364, after the reviewed head 540c56e3e59334b6f9c5428ef4cb7743b724f6eb.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
--   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
--   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.

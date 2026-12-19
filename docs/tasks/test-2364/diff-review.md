@@ -59,3 +59,41 @@ Rebase round on the new origin/main 7835d0e (M3-I, TEST-2363, task 9), reviewed 
 *   [3] [P3] PROPOSE FIX, fixed in this round in the records folder: confirmed. "## Dependency" of [egm_lite_checklist.md](egm_lite_checklist.md) now records the rebase onto 7835d0e, the files both tasks change, and that the owner's `Accepted by: owner` line came after the rebase. [followups.md](followups.md) holds the entry, marked closed.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: 540c56e3e59334b6f9c5428ef4cb7743b724f6eb
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 13 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: 7835d0ebf1ae78d6e810b4d5f6ca19a6e1cb1437
+*   Old head: ff4d3d5e76a88ad22977e8dea911335cd5aa2529
+*   New base: 6ef2e6325eeeb6d660990967123d04f99aed0422
+*   New head: 540c56e3e59334b6f9c5428ef4cb7743b724f6eb
+*   Last reviewed head: 05f7ecf34364d9b349edd38ec36ffdae26af27e6
+*   Range-diff file: rebase-clean-test-2364-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  7d00610 =  1:  b9e5798 docs: checklist of TEST-2364
+     2:  5a2af1b =  2:  00337ed docs: triage of spec review round 1 of TEST-2364
+     3:  76699c8 =  3:  0d499b8 docs: triage of spec review round 2 of TEST-2364
+     4:  637e9e1 !  4:  34a5376 feat: seawall-range-test with refused-forced (TEST-2364)
+     5:  a6532fb =  5:  be70d54 docs: writing audit placement in the checklist of TEST-2364
+     6:  2cf0f9f =  6:  10ec715 docs: triage of diff review round 1 of TEST-2364
+     7:  f68ee8a =  7:  6cc4352 docs: code review of TEST-2364
+     8:  7195ce9 =  8:  14180de fix: code-review fixes of TEST-2364
+     9:  3c07782 =  9:  06b5b7b docs: triage of diff review round 2 of TEST-2364
+    10:  f9109c6 = 10:  32ad30b docs: code-review tail of TEST-2364
+    11:  343661b = 11:  7df2caf docs: diff review verdict line (TEST-2364)
+    12:  05f7ecf = 12:  9994bb7 docs: owner accepts the gate changes (TEST-2364)
+    13:  ff4d3d5 = 13:  540c56e docs: triage of diff review round 3 of TEST-2364
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM
