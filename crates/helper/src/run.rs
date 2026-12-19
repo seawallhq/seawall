@@ -150,9 +150,16 @@ mod tests {
             status(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap(),
             Some(2)
         );
+        // `getent` never reads its input. With an empty input nothing is written, so the result
+        // is the exit code whenever `getent` exits. A short input would race the exit of
+        // `getent`: a write after it gives a broken pipe.
         assert_eq!(
-            run_with_input(Program::Getent, &["passwd", "root"], b"input\n").unwrap(),
+            run_with_input(Program::Getent, &["passwd", "root"], b"").unwrap(),
             Some(0)
         );
+        // An input larger than the pipe holds blocks the write until `getent` exits, so the
+        // write always fails. That failure is the error, even though `getent` exited 0.
+        let unread = run_with_input(Program::Getent, &["passwd", "root"], &[b'x'; 1 << 20]);
+        assert_eq!(unread.unwrap_err().0.kind(), io::ErrorKind::BrokenPipe);
     }
 }

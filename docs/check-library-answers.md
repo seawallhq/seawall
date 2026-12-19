@@ -81,7 +81,7 @@ The trial builds have different SHA-256 sums on macOS and on the runner. The tri
 
 ### The helper's bytes on each host
 
-CL0 task 7 built the real helper with `cargo run --locked -p xtask -- helper-build`, with the flags of "Reproducible builds". The bytes depend on the host. They do not depend on the folder of the clone.
+CL0 task 7 built the real helper with `cargo run --locked -p xtask -- helper-build`, with the flags of "Reproducible builds". The first build gave other bytes on each host. The folder of the clone did not change them:
 
 | Host | Folder | `seawall-helper-x86_64` | `seawall-helper-aarch64` |
 | --- | --- | --- | --- |
@@ -89,7 +89,35 @@ CL0 task 7 built the real helper with `cargo run --locked -p xtask -- helper-bui
 | macOS, aarch64 | a copy at another path | `f839b99f…8377` | `00df777d…0398` |
 | Linux, aarch64, the `rust:1.100.1` container | a copy at another path | `33cdcfda…576c` | `331b8b45…1d54` |
 
-The build has not run yet on x86_64 Linux, the host of `ci.yml` and the `integration` job. Docker on the task's Mac has no amd64 emulation. So `helper-build --check` fails on macOS against sums written on Linux, and the reverse. The "macOS and A6" branch of the design falls back only when the link fails, so it does not cover this case. CL0 task 11 owns the cross-host comparison.
+A comparison of the binaries of macOS and Linux found two causes:
+
+*   The `.comment` section. `rust-lld` writes `Linker: LLD 23.1.5` into it, with the source of its build. The `rust-lld` of macOS writes `(https://github.com/rust-lang/llvm-project.git 0a5579eb…)`, and the one of Linux writes `(/checkout/src/llvm-project/llvm 0a5579eb…)`. The length differs too, so every byte after the section moves.
+*   The `-C metadata` value of cargo. We repeated the build with `-C save-temps` on both hosts and compared the object files. Eight crates have no build script in their dependencies. They gave the same object file and the same cargo hash on both hosts: `bitflags`, `block-buffer`, `cfg-if`, `const-oid`, `crypto-common`, `digest`, `hybrid-array` and `typenum`. `libc` and `rustix` have build scripts. They and the crates that depend on them, `cpufeatures`, `sha2`, `protocol` and `helper`, gave another hash and another object file. Cargo builds a build script for the host, and the hash of a host unit holds the `host:` line of `rustc -vV`. The hash of a crate mixes in the hashes of its build script and its dependencies (cargo issue 8140, still open in Rust 1.100.1). rustc derives the symbol names from that hash, and the names decide the order of the code and the strings in the helper. The stripped binary has no symbol names, but the order of its code and strings differed.
+
+The paths of the cargo home and the toolchain were not a cause. `strings` shows no path of the build host. The paths in the binary start with `/rustc/<commit>/`, `/cargo/registry/` or `/checkout/`, and they come from the prebuilt standard library, the same on both hosts.
+
+The fix is in the fixed build settings of `xtask`, see [crates/xtask/README.md](../crates/xtask/README.md):
+
+*   The flag `-C link-arg=-T<workspace>/crates/xtask/no-comment.ld` adds a linker script that drops the `.comment` section.
+*   `xtask` is the `RUSTC_WRAPPER` of the child `cargo`. For each crate built with `--target`, it replaces the `-C metadata` value with a fixed hash. The hash covers the package name and version, the crate name, the crate types, the target and `--test`. The caller's own wrapper, such as `sccache`, still runs inside it.
+
+With the fix, each host gives the same bytes. Each run started from an empty `target` folder:
+
+| Host | Folder | `seawall-helper-x86_64` | `seawall-helper-aarch64` |
+| --- | --- | --- | --- |
+| macOS, aarch64 | the task's worktree | `d0a1b8ca…0774` | `ddd435db…28cf` |
+| macOS, aarch64 | a copy at another path | `d0a1b8ca…0774` | `ddd435db…28cf` |
+| Linux, aarch64, the `rust:1.100.1` container | a copy at another path, cargo home `/usr/local/cargo` | `d0a1b8ca…0774` | `ddd435db…28cf` |
+| Linux, aarch64, the `rust:1.100.1` container | a copy at another path, a normal user, another cargo home | `d0a1b8ca…0774` | `ddd435db…28cf` |
+
+The full sums are in [helper/SHA256SUMS](../helper/SHA256SUMS):
+
+```text
+d0a1b8ca7d625452fc0287dfe3a3fbf5ee81cfff991d013a197fa0bcc1f90774  seawall-helper-x86_64
+ddd435db8576975732c448d9030ee88a306758d484c3002a054948319be628cf  seawall-helper-aarch64
+```
+
+x86_64 Linux, the host of `ci.yml` and the `integration` job, did not run here: Docker on the task's Mac has no amd64 emulation. The `ci` job checks it. It runs `scripts/check.sh` on `ubuntu-26.04`, an x86_64 host, and `scripts/check.sh` runs `helper-build --check` from CL0 task 8 on. [⚠️ UNVERIFIED] until that run: the same bytes on x86_64 Linux.
 
 ## A7
 

@@ -134,6 +134,13 @@ fn cargo_home(vars: &[(OsString, OsString)]) -> Option<PathBuf> {
     get("CARGO_HOME").or_else(|| get("HOME").map(|home| home.join(".cargo")))
 }
 
+/// The linker script that drops the `.comment` section, relative to the workspace root.
+const NO_COMMENT_LD: &str = "crates/xtask/no-comment.ld";
+
+/// The variable that makes xtask run as the rustc wrapper of the child `cargo`. Its value is the
+/// caller's own wrapper, such as sccache, or empty.
+const WRAPPER_VAR: &str = "XTASK_INNER_RUSTC_WRAPPER";
+
 /// The value of `CARGO_ENCODED_RUSTFLAGS`: the flags of "Reproducible builds", one per
 /// field, separated by the 0x1f byte, so that a folder name with a space stays one flag.
 fn encoded_rustflags(workspace: &Path, cargo_home: &Path) -> OsString {
@@ -143,11 +150,15 @@ fn encoded_rustflags(workspace: &Path, cargo_home: &Path) -> OsString {
     let mut remap_cargo_home = OsString::from("--remap-path-prefix=");
     remap_cargo_home.push(cargo_home);
     remap_cargo_home.push("=/cargo");
+    let mut no_comment = OsString::from("link-arg=-T");
+    no_comment.push(workspace.join(NO_COMMENT_LD));
     let flags = [
         OsString::from("-C"),
         OsString::from("target-feature=+crt-static"),
         OsString::from("-C"),
         OsString::from("linker=rust-lld"),
+        OsString::from("-C"),
+        no_comment,
         remap_workspace,
         remap_cargo_home,
     ];
@@ -162,10 +173,10 @@ fn encoded_rustflags(workspace: &Path, cargo_home: &Path) -> OsString {
 }
 
 /// Whether the child `cargo` must not see a variable of the caller, because it could change the
-/// bytes of the helper or move the outputs. `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` pass
-/// through on purpose: sccache gives the same bytes, and `--check` catches any difference.
+/// bytes of the helper or move the outputs. `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` are
+/// removed too, but their value runs inside the wrapper of xtask (see `child_env`).
 fn is_removed(name: &str) -> bool {
-    const EXACT: [&str; 9] = [
+    const EXACT: [&str; 11] = [
         "RUSTFLAGS",
         "CARGO_BUILD_RUSTFLAGS",
         "CARGO_INCREMENTAL",
@@ -173,6 +184,8 @@ fn is_removed(name: &str) -> bool {
         "CARGO_BUILD_RUSTC",
         "RUSTC_WORKSPACE_WRAPPER",
         "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+        "RUSTC_WRAPPER",
+        "CARGO_BUILD_RUSTC_WRAPPER",
         "CARGO_TARGET_DIR",
         "CARGO_BUILD_TARGET_DIR",
     ];
@@ -192,17 +205,122 @@ struct ChildEnv {
 
 /// Builds the environment of the child `cargo` from the caller's variables. `helper-build` and
 /// `helper-test` both call it, so the flags live in one place.
-fn child_env(vars: &[(OsString, OsString)], workspace: &Path, cargo_home: &Path) -> ChildEnv {
+///
+/// `xtask` is the path of this program. It becomes `RUSTC_WRAPPER`, so that every rustc run of
+/// the child goes through `wrapped_rustc_args`. The caller's `RUSTC_WRAPPER`, else its
+/// `CARGO_BUILD_RUSTC_WRAPPER`, goes in `XTASK_INNER_RUSTC_WRAPPER`, and the wrapper runs rustc
+/// through it.
+fn child_env(
+    vars: &[(OsString, OsString)],
+    workspace: &Path,
+    cargo_home: &Path,
+    xtask: &Path,
+) -> ChildEnv {
     let remove = vars
         .iter()
         .filter(|(k, _)| k.to_str().is_some_and(is_removed))
         .map(|(k, _)| k.clone())
         .collect();
-    let set = vec![(
-        OsString::from("CARGO_ENCODED_RUSTFLAGS"),
-        encoded_rustflags(workspace, cargo_home),
-    )];
+    let get = |name: &str| {
+        vars.iter()
+            .find(|(k, v)| k == name && !v.is_empty())
+            .map(|(_, v)| v.clone())
+    };
+    let inner = get("RUSTC_WRAPPER")
+        .or_else(|| get("CARGO_BUILD_RUSTC_WRAPPER"))
+        .unwrap_or_default();
+    let set = vec![
+        (
+            OsString::from("CARGO_ENCODED_RUSTFLAGS"),
+            encoded_rustflags(workspace, cargo_home),
+        ),
+        (
+            OsString::from("RUSTC_WRAPPER"),
+            xtask.as_os_str().to_owned(),
+        ),
+        (OsString::from(WRAPPER_VAR), inner),
+    ];
     ChildEnv { remove, set }
+}
+
+/// The arguments that the wrapper gives rustc. For a crate built with `--target`, the value of
+/// `-C metadata` becomes a hash of the package name and version, the crate name, the crate types,
+/// the target and `--test`. Cargo's own value mixes in the hashes of the build scripts, which
+/// are built for the host and hash the host triple (cargo issue 8140), and the value decides the
+/// symbol names and so the order of the code in the helper. Every other run of rustc, such as a
+/// build script or `rustc -vV`, keeps its arguments.
+fn wrapped_rustc_args(args: &[OsString], pkg_name: &str, pkg_version: &str) -> Vec<OsString> {
+    let value_of = |flag: &str| -> Vec<&OsStr> {
+        args.windows(2)
+            .filter(|w| w[0] == flag)
+            .map(|w| w[1].as_os_str())
+            .collect()
+    };
+    let Some(target) = value_of("--target").first().copied() else {
+        return args.to_vec();
+    };
+    let mut key = OsString::new();
+    for part in [OsStr::new(pkg_name), OsStr::new(pkg_version), target] {
+        key.push(part);
+        key.push("\n");
+    }
+    for name in value_of("--crate-name") {
+        key.push("crate-name=");
+        key.push(name);
+        key.push("\n");
+    }
+    for kind in value_of("--crate-type") {
+        key.push("crate-type=");
+        key.push(kind);
+        key.push("\n");
+    }
+    if args.iter().any(|a| a == "--test") {
+        key.push("--test\n");
+    }
+    let hash = sha256_hex(key.as_encoded_bytes());
+    let metadata = format!("metadata={}", &hash[..16]);
+    let mut out = Vec::with_capacity(args.len());
+    let mut after_c = false;
+    for arg in args {
+        let text = arg.to_str().unwrap_or("");
+        if after_c && text.starts_with("metadata=") {
+            out.push(OsString::from(&metadata));
+        } else if text.starts_with("-Cmetadata=") {
+            out.push(OsString::from(format!("-C{metadata}")));
+        } else {
+            out.push(arg.clone());
+        }
+        after_c = arg == "-C";
+    }
+    out
+}
+
+/// Runs as the rustc wrapper of the child `cargo`: `args` are the rustc path and its arguments.
+fn rustc_wrapper(inner: OsString, args: &[OsString]) -> ExitCode {
+    let Some((rustc, rest)) = args.split_first() else {
+        eprintln!("xtask: the rustc wrapper got no rustc");
+        return ExitCode::from(1);
+    };
+    let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let rest = wrapped_rustc_args(rest, &var("CARGO_PKG_NAME"), &var("CARGO_PKG_VERSION"));
+    let mut cmd = if inner.is_empty() {
+        Command::new(rustc)
+    } else {
+        let mut cmd = Command::new(&inner);
+        cmd.arg(rustc);
+        cmd
+    };
+    cmd.args(rest);
+    match cmd.status() {
+        Ok(status) => match status.code() {
+            Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+            None => ExitCode::from(1),
+        },
+        Err(err) => {
+            eprintln!("xtask: cannot start rustc: {err}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 /// The runner variable that `helper-test` sets: `qemu-aarch64` for aarch64, none for x86_64.
@@ -342,7 +460,9 @@ impl Ctx {
             return Err(fail("neither CARGO_HOME nor HOME is set".to_string()));
         };
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
-        let env = child_env(&vars, &workspace, &home);
+        let xtask = std::env::current_exe()
+            .map_err(|err| fail(format!("cannot find the path of xtask: {err}")))?;
+        let env = child_env(&vars, &workspace, &home, &xtask);
         Ok(Self {
             workspace,
             cargo,
@@ -446,6 +566,10 @@ fn helper_test(target: Target) -> Result<(), Failure> {
 }
 
 fn main() -> ExitCode {
+    if let Some(inner) = std::env::var_os(WRAPPER_VAR) {
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        return rustc_wrapper(inner, &args);
+    }
     let args: Vec<String> = match std::env::args_os()
         .skip(1)
         .map(OsString::into_string)
@@ -606,6 +730,8 @@ mod tests {
                 "target-feature=+crt-static",
                 "-C",
                 "linker=rust-lld",
+                "-C",
+                "link-arg=-T/w s/clone/crates/xtask/no-comment.ld",
                 "--remap-path-prefix=/w s/clone=/seawall",
                 "--remap-path-prefix=/h/.cargo=/cargo",
             ]
@@ -640,12 +766,12 @@ mod tests {
             "CARGO_BUILD_RUSTC",
             "RUSTC_WORKSPACE_WRAPPER",
             "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
+            "RUSTC_WRAPPER",
+            "CARGO_BUILD_RUSTC_WRAPPER",
             "CARGO_TARGET_DIR",
             "CARGO_BUILD_TARGET_DIR",
         ];
         let kept = [
-            "RUSTC_WRAPPER",
-            "CARGO_BUILD_RUSTC_WRAPPER",
             "HOME",
             "PATH",
             "RUSTUP_TOOLCHAIN",
@@ -657,16 +783,107 @@ mod tests {
             .chain(kept.iter())
             .map(|k| (os(k), os("v")))
             .collect();
-        let env = child_env(&vars, Path::new("/w"), Path::new("/c"));
+        let env = child_env(
+            &vars,
+            Path::new("/w"),
+            Path::new("/c"),
+            Path::new("/x/xtask"),
+        );
         let expected: Vec<OsString> = removed.iter().map(|k| os(k)).collect();
         assert_eq!(env.remove, expected);
         assert_eq!(
             env.set,
-            vec![(
-                os("CARGO_ENCODED_RUSTFLAGS"),
-                encoded_rustflags(Path::new("/w"), Path::new("/c"))
-            )]
+            vec![
+                (
+                    os("CARGO_ENCODED_RUSTFLAGS"),
+                    encoded_rustflags(Path::new("/w"), Path::new("/c"))
+                ),
+                (os("RUSTC_WRAPPER"), os("/x/xtask")),
+                (os("XTASK_INNER_RUSTC_WRAPPER"), os("v")),
+            ]
         );
+    }
+
+    #[test]
+    fn runs_the_callers_wrapper_inside_its_own() {
+        let inner = |vars: &[(OsString, OsString)]| {
+            child_env(vars, Path::new("/w"), Path::new("/c"), Path::new("/x"))
+                .set
+                .into_iter()
+                .find(|(k, _)| k == "XTASK_INNER_RUSTC_WRAPPER")
+                .map(|(_, v)| v)
+        };
+        let both = [
+            (os("CARGO_BUILD_RUSTC_WRAPPER"), os("b")),
+            (os("RUSTC_WRAPPER"), os("sccache")),
+        ];
+        assert_eq!(inner(&both), Some(os("sccache")));
+        assert_eq!(inner(&both[..1]), Some(os("b")));
+        assert_eq!(inner(&[(os("RUSTC_WRAPPER"), os(""))]), Some(os("")));
+        assert_eq!(inner(&[]), Some(os("")));
+    }
+
+    fn rustc_args(words: &[&str]) -> Vec<OsString> {
+        words.iter().map(|w| os(w)).collect()
+    }
+
+    #[test]
+    fn fixes_the_metadata_of_target_crates_only() {
+        let unit = |meta: &str, extra: &str| {
+            rustc_args(&[
+                "--crate-name",
+                "libc",
+                "--crate-type",
+                "lib",
+                "-C",
+                meta,
+                "-C",
+                extra,
+                "--target",
+                A,
+                "-Cmetadata=0123",
+            ])
+        };
+        let mac = wrapped_rustc_args(
+            &unit("metadata=aaaa", "extra-filename=-aaaa"),
+            "libc",
+            "0.2.191",
+        );
+        let linux = wrapped_rustc_args(
+            &unit("metadata=bbbb", "extra-filename=-bbbb"),
+            "libc",
+            "0.2.191",
+        );
+        assert_eq!(mac[5], linux[5]);
+        assert_ne!(mac[5], os("metadata=aaaa"));
+        assert!(mac[5].to_str().unwrap().starts_with("metadata="));
+        assert_eq!(mac[5].len(), "metadata=".len() + 16);
+        assert_eq!(mac[10], os(&format!("-C{}", mac[5].to_str().unwrap())));
+        // The extra file name, which names cargo's outputs, stays.
+        assert_eq!(mac[7], os("extra-filename=-aaaa"));
+        assert_eq!(linux[7], os("extra-filename=-bbbb"));
+
+        // Another version, target, crate type or a test build gets another value.
+        let other = |args: &[OsString], name: &str, version: &str| {
+            wrapped_rustc_args(args, name, version)[5].clone()
+        };
+        let base = unit("metadata=aaaa", "extra-filename=-aaaa");
+        assert_ne!(other(&base, "libc", "0.2.192"), mac[5]);
+        let mut x86 = base.clone();
+        x86[9] = os(X);
+        assert_ne!(other(&x86, "libc", "0.2.191"), mac[5]);
+        let mut rlib = base.clone();
+        rlib[3] = os("rlib");
+        assert_ne!(other(&rlib, "libc", "0.2.191"), mac[5]);
+        let mut test = base.clone();
+        test.push(os("--test"));
+        assert_ne!(other(&test, "libc", "0.2.191"), mac[5]);
+
+        // A build script, built for the host with no --target, and rustc -vV keep their arguments.
+        let host = rustc_args(&["--crate-name", "build_script_build", "-C", "metadata=cccc"]);
+        assert_eq!(wrapped_rustc_args(&host, "libc", "0.2.191"), host);
+        let version = rustc_args(&["-vV"]);
+        assert_eq!(wrapped_rustc_args(&version, "", ""), version);
     }
 
     #[test]
