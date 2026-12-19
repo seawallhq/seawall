@@ -102,10 +102,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM, two P3 findings sent to `followups.md`.
-*   Head: the commit "docs: diff review round 2 triage of TEST-2360". Last reviewed code head: 76fed8c864e7218f081159e80a6900eeb2b350b1.
-*   Next: the code-review tail step.
-*   Read: this checklist, `code-review.md`, `diff-review.md` ("Round 2 (fix-diff)"), `followups.md`.
+*   Step done: code-review tail, `code-review.md` ends with "Blocking issues: none".
+*   Head: the commit "docs: code review tail of TEST-2360". Last reviewed code head: 76fed8c864e7218f081159e80a6900eeb2b350b1.
+*   Next: the verify step.
+*   Read: this checklist, `code-review.md`, `diff-review.md`, `spec-review.md`.
 
 ## Known risks
 

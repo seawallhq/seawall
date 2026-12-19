@@ -21,3 +21,5 @@ Note: the `code-review` skill (level medium, pull request #48) ran forked and re
 ## Fixes
 
 *   [1] Fixed. `fsops::is_dir_no_follow` opens the folder as `open_dir` does, and the `ssh_disable_password_login` precondition uses it, so a drop-in folder that only a link reaches quits 1 with "<drop-in folder> is not a directory" before the saved state exists. `apply_preconditions` in `crates/helper/src/write.rs` tests a linked `sshd_config.d`.
+
+Blocking issues: none
