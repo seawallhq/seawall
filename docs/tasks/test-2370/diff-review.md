@@ -30,3 +30,28 @@ Checked for this round: `cargo fmt --all --check` and `cargo clippy -p protocol 
 *   [P3] `PublicKey::from_blob` in `crates/protocol/src/sshsig.rs` refuses an `sk-ssh-ed25519@openssh.com` application that is not valid UTF-8: PROPOSE FIX, deferred to followups.md. Lines 143-151 check OpenSSH's C-string rule (not empty, no NUL byte), then `String::from_utf8(...).ok()?` refuses any other non-UTF-8 application. The approvers file then reads as `invalid bad_line`, which fails closed. The round passed, so the code does not change after the reviewed head (rule 5).
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 9612a86378338d9d6cfc76ec06a3a4d5a2bd57ec
+
+[✅ LGTM]
+
+[P3] crates/protocol/src/sshsig.rs:141-142 (`PublicKey::from_blob`): the new check refuses 32 bytes that do not decode as a point, but it still accepts a small-order point such as the identity (`0x01` and 31 zero bytes). `verify_strict` refuses every signature under a weak key, so an enrolled small-order key fails in the same way the code-review nit [2] describes: the key is listed in `approver_keys`, and every signature it makes is refused with `signature_invalid`. The comment on line 141 ("A key that is not a point could verify no signature") is also true of these keys. Fix, if wanted: `VerifyingKey::from_bytes(&key).ok().filter(|k| !k.is_weak())?;`, plus one refused key line in `approvers_lines`. The identity-point test in `crates/protocol/tests/sshsig_tests.rs` (around line 472) builds `PublicKey::Ed25519(identity)` directly, not through `from_blob`, so that test would keep working.
+
+[P3] docs/tasks/test-2370/egm_lite_checklist.md, "## Decisions", the plan block bullet: it still says `guard: u64` and "`guard` by `valid_guard_delay`". The "## Code-review fixes" section records the change, so this is only stale text in the records. Fix: change these to `guard: Option<u64>` and "`guard` `-` or by `valid_guard_delay`".
+
+Checked in this round:
+- The fixes run in two directions. Parse maps `guard -` to `None`, and `to_bytes` writes `None` as `-`. `guard --` and `guard 0` are refused. `Some(0)`, `Some(29)` and `Some(3601)` are not written, because `to_bytes` parses its own text back. The round trip with `guard -` holds.
+- No other crate constructs `PlanBlock` yet. The gateway's `Plan.guard_delay` is `Option<u64>`, so task 4 maps onto it directly.
+- The design's plan block (docs/designs/check_library.md lines 281 and 286) matches the code. The `plan_mismatch` row (line 301) still reads correctly with `-`.
+- The approvers tests now use real points made with `point(n)`, and a key line whose key is not a point is `bad_line`.
+- `cargo test -p protocol --locked` passes. `cargo fmt --all --check` and `cargo clippy -p protocol --all-targets --locked -- -D warnings` are clean.
+- No dependency changes, and no user-facing document outside docs/designs/ and docs/tasks/ changes, so neither rule 20 nor the writing audit applies.
+
+### Triage
+
+*   [P3] `PublicKey::from_blob` in `crates/protocol/src/sshsig.rs` accepts a small-order Ed25519 point such as the identity: PROPOSE FIX, deferred to followups.md. Line 141 refuses only bytes that do not decode as a point, and `check` uses `verify_strict` (line 288), which refuses every signature under a weak key. Such an enrolled key is listed in `approver_keys` and every signature it makes is refused with `signature_invalid`, so it fails closed. The round passed, so the code does not change after the reviewed head (rule 5).
+*   [P3] The plan block bullet of "## Decisions" in egm_lite_checklist.md still says `guard: u64` and "`guard` by `valid_guard_delay`": PROPOSE FIX, applied in the records. It now says `guard: Option<u64>` and "`guard` `-` or by `valid_guard_delay`", the form that "## Code-review fixes" item [1] records. Only the records folder changes.
+
+Final verdict: findings 2 (P3 2)
