@@ -1058,6 +1058,20 @@ fn approvers_lines() {
     }
 }
 
+/// The key id `invalid` is legal, and the value it gives passes the shared form check.
+#[test]
+fn approvers_key_id_invalid() {
+    for text in [
+        format!("{}\n", key_line("invalid", 1)),
+        format!("{}\n{}\n", key_line("invalid", 1), key_line("bob", 2)),
+    ] {
+        let list = approvers::parse(text.as_bytes()).unwrap();
+        let value = approvers::approver_keys_value(&list);
+        assert!(value.starts_with("invalid SHA256:"), "{value:?}");
+        assert!(ValueForm::ApproverKeys.check(&value), "{value:?}");
+    }
+}
+
 #[test]
 fn approvers_limits_and_repeats() {
     let lines = |n: u8| -> String {

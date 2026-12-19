@@ -98,8 +98,13 @@ fn valid_approver_keys(value: &str) -> bool {
     if value == "none" {
         return true;
     }
-    if let Some(reason) = value.strip_prefix("invalid ") {
-        return REASONS.contains(&reason);
+    // A reason never carries a `SHA256:` fingerprint and a key line always does, so a value
+    // that starts with the key id `invalid` falls through to the key lines.
+    if value
+        .strip_prefix("invalid ")
+        .is_some_and(|reason| REASONS.contains(&reason))
+    {
+        return true;
     }
     let mut ids = Vec::new();
     let mut fingerprints = Vec::new();
@@ -345,6 +350,8 @@ mod tests {
             "invalid bad_line".to_string(),
             "invalid bad_mode".to_string(),
             format!("alice {a}"),
+            format!("invalid {a}"),
+            format!("alice {a}\ninvalid {b}"),
             two.clone(),
             many(64),
         ];

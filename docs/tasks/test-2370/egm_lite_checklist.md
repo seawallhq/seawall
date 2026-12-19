@@ -76,7 +76,7 @@ CL0 (M3) is merged: its last task, TEST-2365, merged as 1678ada, the review base
 
 ## Unverified blind-spot risks
 
-*   `[⚠️ UNVERIFIED]` The `sk-ssh-ed25519@openssh.com` message layout and wire forms (the public key with its application, the signature blob with flags and counter, the message of SHA-256 of the application, flags, counter and SHA-256 of the data). No hardware key is at hand to make a real vector. Evidence path at exec: read OpenSSH's `PROTOCOL.u2f`, `PROTOCOL.sshsig` and `ssh-ed25519-sk.c` at the tag of OpenSSH 10.x and cite the lines in the checklist. If OpenSSH's test provider `regress/misc/sk-dummy` can be built on the build machine, the builder also makes a real `ssh-keygen -t ed25519-sk` vector with it and commits it. Otherwise the risk stays recorded here, and the range test of CL1 task 6 covers only `ssh-ed25519`.
+*   `[⏳ ACK]` The `sk-ssh-ed25519@openssh.com` message layout and wire forms (the public key with its application, the signature blob with flags and counter, the message of SHA-256 of the application, flags, counter and SHA-256 of the data). The layout in `crates/protocol/src/sshsig.rs` (`check`, `sk_message`) matches the source lines cited in "Exec evidence", and a layout error fails closed. No real vector exists: no hardware key is at hand and no `sk-dummy` provider was built. Scheduled empirical test: a real `ssh-keygen -t ed25519-sk` vector made with OpenSSH's `regress/misc/sk-dummy` provider, owned by the task of the range test (CL1 task 6), recorded in followups.md. Until then the range test of CL1 task 6 covers only `ssh-ed25519`.
 
 ## Exec evidence
 
@@ -100,10 +100,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite 3), every change target done, targeted checks green.
-*   Head: the build commit on top of d7660d4.
-*   Next: diff review round 1 of diff-round-1.diff in the runner's scratchpad folder.
-*   Read: this checklist ("Decisions", "Exec evidence"), the diff.
+*   Step done: triage of diff review round 1 (P1 fixed in `facts.rs` with a test, P2 tag now `[⏳ ACK]`).
+*   Head: the triage commit on top of 84e5342.
+*   Next: diff review round 2 of diff-round-2.diff in the runner's scratchpad folder.
+*   Read: diff-review.md "## Round 1", followups.md, the diff.
 
 ---
 
