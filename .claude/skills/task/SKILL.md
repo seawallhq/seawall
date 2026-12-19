@@ -23,8 +23,10 @@ Input: a Macro task link (`https://macro.com/app/task/<uuid>`) or the task's UUI
 
 Keep your state for every task in `.claude/state/ledger.md` in the main checkout. `.gitignore` ignores `.claude/state/`. The file is one Markdown table with one row per task and these columns:
 
-| Macro | Task id | Phase | Queue | Branch | PR | Round | Last reviewed head | Blocker | Next action |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Macro | Task id | Group | Phase | Queue | Branch | PR | Round | Last reviewed head | Blocker | Next action |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+The Group column holds the name of the task's group (section 11), or is empty when the task is in no group. Below the table, one line per group, in the order the owner gave the groups, records the group: `Group <name>: <Macro task link>, <Macro task link>, ...`. Add a group's line and fill its rows' Group column when the owner names the group, before you start any of its tasks. A group's line lists every Macro task of the group, also one that has no row yet.
 
 The Round column holds the number and the kind of the last round, such as `4 (fix-diff)`. The Phase column holds one of these:
 
@@ -40,7 +42,7 @@ The Round column holds the number and the kind of the last round, such as `4 (fi
 | `done` | The Macro report is done. For a group close row, the follow-up task exists, or the report found no real contradiction. |
 | `group-close` | The group close of section 11 runs: the drift report and its follow-up task. |
 
-*   A group close (section 11) gets one row with the task id `<group>-close`, such as `docs-close`. It has no Macro task, Queue, Branch, PR, Round or Last reviewed head. Its Next action holds the report path and the follow-up task link.
+*   A group close (section 11) gets one row with the task id `<group>-close`, such as `docs-close`, and the group's name in the Group column. It has no Macro task, Queue, Branch, PR, Round or Last reviewed head. Its Next action holds the report path and the follow-up task link.
 *   Run one coordinator session for each main checkout. The ledger has one writer, that coordinator. A second session that runs `/task` must not share the ledger: give it its own main checkout.
 *   Update the row at every phase change, before you do anything else.
 *   The Queue column holds the task's place in the merge queue. A row gets a number only on its first entry to `merge` or `gate-approval`, whichever comes first. That number is the next one, one higher than any number given before. It keeps that number through `rebase`, `gate-approval` and `manual`, and back in `merge`.
@@ -92,7 +94,7 @@ git worktree list
 
 Start a task only when every task that it depends on has merged to `main` (AGENTS.md rule 12). Never create its worktree on another task's branch.
 
-Before you create the worktree of the first task of a group, check that every group the owner ordered before it is closed (section 11). When such a group is complete but not closed, run its close first. When it cannot close, stop and tell the user (see "When to ask the user").
+Before you create the worktree of the first task of a group, check that every group whose line comes before its group's line in the ledger is closed (section 11). When such a group is complete but not closed, run its close first. When it cannot close, stop and tell the user (see "When to ask the user").
 
 ```sh
 git worktree add --no-track -b "task/<task-id>" "<worktrees_dir>/<task-id>" origin/main
@@ -331,7 +333,7 @@ Reply to the user with the pull request URL, the merge commit, the Macro task li
 
 A group is a set of Macro tasks that the owner names as one group, with a short name such as `docs`. Close every group with one documentation drift check. AGENTS.md rule 18 keeps the documents current in each change. The group close catches the contradictions that tasks running in parallel leave between the design, the READMEs and the code. Run it once for the group, never once per task.
 
-The owner says which Macro tasks belong to a group. The ledger's Task id column does not show the group, so keep the list from the owner's message. Two kinds of task do not count toward the group: the close's own follow-up task, `<group> close: documentation drift`, and a task that the owner deferred or dropped, such as a task stopped under AGENTS.md rule 15. A group with a `done` `<group>-close` row stays closed. The group is complete when the ledger has no row of that group outside `done`, and every Macro task of that group in the configured initiative is completed. Then:
+The owner says which Macro tasks belong to a group, and in which order the groups run. Record both in the ledger at once (see "The ledger"): the group's line under the table and the Group column of its rows. Read the group's tasks and the order of the groups from the ledger, never from the owner's message, which a compaction or a restart loses. Two kinds of task do not count toward the group: the close's own follow-up task, `<group> close: documentation drift`, and a task that the owner deferred or dropped, such as a task stopped under AGENTS.md rule 15. A group with a `done` `<group>-close` row stays closed. The group is complete when the ledger has no row of that group outside `done`, and every Macro task on the group's line is completed. Then:
 
 1.  Add the ledger row `<group>-close`, such as `docs-close`, in the phase `group-close` (see "The ledger").
 2.  Scope the run, so that it stays cheap. Collect the design sections that the group's tasks touched, from the `docs/designs/` files that its merge commits changed and from the `Design sections for the reviewers:` line of each checklist whose round folder still exists. Collect the README of each folder that the group's merge commits changed (`git diff --name-only <merge commit>^ <merge commit>`), where that folder or a parent folder up to the root has one.
