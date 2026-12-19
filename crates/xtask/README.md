@@ -25,7 +25,7 @@ cargo run --locked -p xtask -- helper-test --target <triple>
 cargo build --locked -p helper --bin seawall-helper --profile helper --target <triple> --target-dir <workspace>/target
 ```
 
-`cargo` is the `CARGO` variable that `cargo run` sets, or `cargo` when it is not set. The explicit `--target-dir` keeps the outputs under `<workspace>/target`, whatever a `build.target-dir` setting says.
+`cargo` is the `cargo` on `PATH`, normally the rustup proxy, and not the `CARGO` variable that `cargo run` sets. "The toolchain" below says why. The explicit `--target-dir` keeps the outputs under `<workspace>/target`, whatever a `build.target-dir` setting says.
 
 `helper-build` copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
 
@@ -75,11 +75,11 @@ The child `cargo` gets `CARGO_ENCODED_RUSTFLAGS` with the flags of "Reproducible
 
 *   `-C target-feature=+crt-static`: a static binary with no shared library.
 *   `-C linker=rust-lld`: the linker of the toolchain, so the build needs no C toolchain.
-*   `-C link-arg=-T<workspace>/crates/xtask/no-comment.ld`: the linker script [no-comment.ld](no-comment.ld) drops the `.comment` section. `rust-lld` writes its version and source into that section, and the text differs between the `rust-lld` of macOS and of Linux.
+*   `-C link-arg=-T<workspace>/target/xtask/no-comment-<hash>.ld`: a copy of the linker script [no-comment.ld](no-comment.ld), which drops the `.comment` section. `rust-lld` writes its version and source into that section, and the text differs between the `rust-lld` of macOS and of Linux. "Rebuilds after a change" below says why the flag names a copy.
 *   `--remap-path-prefix=<workspace>=/seawall`: the folder of the clone does not reach the binary.
 *   `--remap-path-prefix=<cargo home>=/cargo`: the cargo home does not reach the binary.
 
-`<cargo home>` is `CARGO_HOME` when it is set, else `$HOME/.cargo`. `<workspace>` is the repository root. `xtask` takes it from the path of this crate at compile time and removes the `..` parts by hand. It resolves no symbolic link, so the path is the one that cargo passes to rustc. On macOS, `/tmp` and `/var` are links, and a resolved path does not match the one that cargo passes.
+`<cargo home>` is `CARGO_HOME` when it is set, else `$HOME/.cargo`. A relative `CARGO_HOME`, such as `.cargo`, is joined onto the current folder, as cargo does, so that the remap matches the paths that rustc sees. The child `cargo` gets that absolute path as its `CARGO_HOME`, because it runs from the repository root. `<workspace>` is the repository root. `xtask` takes it from the `CARGO_MANIFEST_DIR` that `cargo run` sets when `xtask` starts, so a moved clone gives its new folder. Without that variable, `xtask` exits 1. It removes the `..` parts of the path by hand. It resolves no symbolic link, so the path is the one that cargo passes to rustc. On macOS, `/tmp` and `/var` are links, and a resolved path does not match the one that cargo passes.
 
 The encoded form separates the flags with the 0x1f byte. A folder whose name holds a space stays one flag, where `RUSTFLAGS` splits it. `helper-build` and `helper-test` build this environment with one function, so the flags live in one place.
 
@@ -87,7 +87,23 @@ The encoded form separates the flags with the 0x1f byte. A folder whose name hol
 
 Cargo passes each crate a `-C metadata` hash, and rustc derives the symbol names from it. The symbol names decide the order of the code and the strings in the helper. `libc` and `rustix` have build scripts. Their hash, and the hash of every crate that depends on them, mixes in the hash of the build script. Cargo builds the build script for the host and hashes the host triple, so each build host gives other bytes. Cargo issue 8140 tracks this.
 
-So `xtask` sets itself as `RUSTC_WRAPPER` of the child `cargo`. For each crate built with `--target`, the wrapper replaces the value of `-C metadata` with the first 16 hex digits of a SHA-256. The hash covers the package name and version, the crate name, the crate types, the target and `--test`. It keeps `-C extra-filename`, which names the outputs of cargo. Build scripts and every other rustc run keep their arguments.
+So `xtask` sets itself as `RUSTC_WRAPPER` of the child `cargo`. For each crate built with `--target`, the wrapper replaces the value of `-C metadata` with the first 16 hex digits of a SHA-256. The hash covers these values:
+
+*   the version of the scheme, `SCHEME` in [src/main.rs](src/main.rs)
+*   the package name and version, the target, the crate name and the crate types
+*   `--test` and the `--emit` values
+*   the enabled features, sorted
+*   every `-C` value, sorted, such as `opt-level`, `panic`, `debuginfo`, `lto` and `codegen-units`
+
+So two builds of one crate that differ in their features or codegen settings never share a value, as with cargo's own value. `cargo test --profile helper` builds some crates twice, with `panic=abort` for the binary and `panic=unwind` for the tests, and each build gets its own value. Five `-C` values stay out of the hash: `metadata` and `extra-filename`, and `incremental`, `link-arg` and `link-args`, which hold paths of the build host. The wrapper keeps `-C extra-filename`, which names the outputs of cargo. Build scripts and every other rustc run keep their arguments.
+
+### Rebuilds after a change
+
+Cargo rebuilds a crate when its flags change, but it does not read the linker script or the code of the wrapper. So `xtask` copies the linker script to `target/xtask/no-comment-<hash>.ld` and passes the copy in the `-T` flag. `<hash>` is the first 16 hex digits of a SHA-256 of `SCHEME` and of the script. A change to the script, or a new `SCHEME`, gives a new flag, and cargo rebuilds every crate of the helper. A change to the metadata scheme of the wrapper raises `SCHEME` in the same commit.
+
+### The toolchain
+
+`cargo +<toolchain> run` sets `RUSTUP_TOOLCHAIN` and `CARGO` to that toolchain. `xtask` removes both from the child `cargo` and runs the `cargo` on `PATH` from the repository root. The rustup proxy then takes the toolchain from [rust-toolchain.toml](../../rust-toolchain.toml). `xtask` also passes the `channel` of that file to its wrapper in `XTASK_TOOLCHAIN`. Cargo runs `rustc -vV` through the wrapper before it builds. When the `release` line differs from the channel, the wrapper prints `xtask: rustc is <release>, rust-toolchain.toml pins <channel>` and cargo fails. A `rustup override` of the folder, which rustup puts before the file, then stops the build too.
 
 ### Variables removed and kept
 
@@ -99,6 +115,7 @@ So `xtask` sets itself as `RUSTC_WRAPPER` of the child `cargo`. For each crate b
 *   `RUSTC`, `CARGO_BUILD_RUSTC`, `RUSTC_WORKSPACE_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`.
 *   `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER`. The child gets `xtask` as its `RUSTC_WRAPPER` instead.
 *   `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`. The explicit `--target-dir` wins anyway, so their removal only keeps the environment plain.
+*   `RUSTUP_TOOLCHAIN` and `CARGO`, so that `rust-toolchain.toml` picks the toolchain.
 
 The caller's wrapper still runs. `xtask` passes the value of `RUSTC_WRAPPER`, else of `CARGO_BUILD_RUSTC_WRAPPER`, to its wrapper in `XTASK_INNER_RUSTC_WRAPPER`, and its wrapper runs rustc through it. `ci.yml` sets `RUSTC_WRAPPER` to `sccache`. It caches by the full rustc arguments, after the metadata change, and gives the same bytes. `--check` catches any difference.
 
@@ -115,8 +132,8 @@ Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` be
 ## Files
 
 *   [Cargo.toml](Cargo.toml): the package `xtask`, not published, with `sha2` as its only dependency.
-*   [no-comment.ld](no-comment.ld): the linker script that drops the `.comment` section.
-*   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file. The tests cover the arguments, the workspace root, the flags and the environment changes. They also cover the metadata change, the `cargo` argument lists, the sums lines and the `--check` comparison. The parts that run `cargo` and rustc stay thin.
+*   [no-comment.ld](no-comment.ld): the linker script that drops the `.comment` section. `xtask` passes a copy of it under `target/xtask/`.
+*   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file. The tests cover the arguments, the workspace root, the cargo home, the flags and the environment changes. They also cover the pinned channel, the name of the linker script's copy, the metadata change, the `cargo` argument lists, the sums lines and the `--check` comparison. The parts that run `cargo` and rustc stay thin.
 
 ## Test
 

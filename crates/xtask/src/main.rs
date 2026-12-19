@@ -119,23 +119,86 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// The workspace root: two folders above this crate.
-fn workspace_root() -> PathBuf {
-    normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+/// The workspace root: two folders above this crate. `manifest_dir` is the `CARGO_MANIFEST_DIR`
+/// that `cargo run` sets when xtask starts, so a moved clone gives its new folder. A value fixed
+/// at compile time would keep the old folder until cargo rebuilds xtask.
+fn workspace_root(manifest_dir: Option<&OsStr>) -> Result<PathBuf, String> {
+    match manifest_dir {
+        Some(dir) if !dir.is_empty() && Path::new(dir).is_absolute() => {
+            Ok(normalize(&Path::new(dir).join("../..")))
+        }
+        _ => Err(
+            "CARGO_MANIFEST_DIR is not an absolute path: run xtask with cargo run -p xtask"
+                .to_string(),
+        ),
+    }
 }
 
-/// The cargo home: `CARGO_HOME` when set, else `$HOME/.cargo`.
-fn cargo_home(vars: &[(OsString, OsString)]) -> Option<PathBuf> {
+/// The cargo home: `CARGO_HOME` when set, else `$HOME/.cargo`. A relative `CARGO_HOME` is joined
+/// onto `cwd`, the current folder, as cargo does, so that the remap matches the absolute paths
+/// that rustc sees.
+fn cargo_home(vars: &[(OsString, OsString)], cwd: &Path) -> Option<PathBuf> {
     let get = |name: &str| {
         vars.iter()
             .find(|(k, v)| k == name && !v.is_empty())
             .map(|(_, v)| PathBuf::from(v))
     };
-    get("CARGO_HOME").or_else(|| get("HOME").map(|home| home.join(".cargo")))
+    let home = get("CARGO_HOME").or_else(|| get("HOME").map(|home| home.join(".cargo")))?;
+    Some(if home.is_absolute() {
+        home
+    } else {
+        cwd.join(home)
+    })
+}
+
+/// The channel that `rust-toolchain.toml` pins: the value of its `channel` line.
+fn pinned_channel(toml: &str) -> Option<String> {
+    toml.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        if key.trim() != "channel" {
+            return None;
+        }
+        let value = value.trim().strip_prefix('"')?.strip_suffix('"')?;
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+/// Why the output of `rustc -vV` shows another toolchain than the pinned channel, if it does.
+fn toolchain_mismatch(version: &str, channel: &str) -> Option<String> {
+    let release = version
+        .lines()
+        .find_map(|line| line.strip_prefix("release: "))
+        .map(str::trim);
+    match release {
+        Some(release) if release == channel => None,
+        Some(release) => Some(format!(
+            "rustc is {release}, rust-toolchain.toml pins {channel}"
+        )),
+        None => Some(format!(
+            "rustc -vV gave no release line, rust-toolchain.toml pins {channel}"
+        )),
+    }
 }
 
 /// The linker script that drops the `.comment` section, relative to the workspace root.
 const NO_COMMENT_LD: &str = "crates/xtask/no-comment.ld";
+
+/// The version of the fixed build settings that cargo cannot see: the contents of the linker
+/// script and the `-C metadata` scheme of `wrapped_rustc_args`. Raise it with every change to
+/// `wrapped_rustc_args`. It goes into the metadata key and into the name of the linker script's
+/// copy, so a change gives new `CARGO_ENCODED_RUSTFLAGS` and cargo rebuilds every crate.
+const SCHEME: &str = "2";
+
+/// The file name of the linker script's copy under `target/xtask/`: a hash of `SCHEME` and of the
+/// script, so that a change to either changes the `-T` flag, which cargo fingerprints.
+fn linker_script_name(scheme: &str, script: &[u8]) -> String {
+    let mut input = format!("scheme={scheme}\n").into_bytes();
+    input.extend_from_slice(script);
+    format!("no-comment-{}.ld", &sha256_hex(&input)[..16])
+}
+
+/// The variable that tells the rustc wrapper the pinned channel.
+const CHANNEL_VAR: &str = "XTASK_TOOLCHAIN";
 
 /// The variable that makes xtask run as the rustc wrapper of the child `cargo`. Its value is the
 /// caller's own wrapper, such as sccache, or empty.
@@ -143,7 +206,7 @@ const WRAPPER_VAR: &str = "XTASK_INNER_RUSTC_WRAPPER";
 
 /// The value of `CARGO_ENCODED_RUSTFLAGS`: the flags of "Reproducible builds", one per
 /// field, separated by the 0x1f byte, so that a folder name with a space stays one flag.
-fn encoded_rustflags(workspace: &Path, cargo_home: &Path) -> OsString {
+fn encoded_rustflags(workspace: &Path, cargo_home: &Path, linker_script: &Path) -> OsString {
     let mut remap_workspace = OsString::from("--remap-path-prefix=");
     remap_workspace.push(workspace);
     remap_workspace.push("=/seawall");
@@ -151,7 +214,7 @@ fn encoded_rustflags(workspace: &Path, cargo_home: &Path) -> OsString {
     remap_cargo_home.push(cargo_home);
     remap_cargo_home.push("=/cargo");
     let mut no_comment = OsString::from("link-arg=-T");
-    no_comment.push(workspace.join(NO_COMMENT_LD));
+    no_comment.push(linker_script);
     let flags = [
         OsString::from("-C"),
         OsString::from("target-feature=+crt-static"),
@@ -176,7 +239,7 @@ fn encoded_rustflags(workspace: &Path, cargo_home: &Path) -> OsString {
 /// bytes of the helper or move the outputs. `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` are
 /// removed too, but their value runs inside the wrapper of xtask (see `child_env`).
 fn is_removed(name: &str) -> bool {
-    const EXACT: [&str; 11] = [
+    const EXACT: [&str; 13] = [
         "RUSTFLAGS",
         "CARGO_BUILD_RUSTFLAGS",
         "CARGO_INCREMENTAL",
@@ -188,12 +251,23 @@ fn is_removed(name: &str) -> bool {
         "CARGO_BUILD_RUSTC_WRAPPER",
         "CARGO_TARGET_DIR",
         "CARGO_BUILD_TARGET_DIR",
+        "RUSTUP_TOOLCHAIN",
+        "CARGO",
     ];
     EXACT.contains(&name)
         || name.starts_with("CARGO_PROFILE_HELPER_")
         || name.starts_with("CARGO_PROFILE_RELEASE_")
         || (name.starts_with("CARGO_TARGET_")
             && (name.ends_with("_RUSTFLAGS") || name.ends_with("_LINKER")))
+}
+
+/// The folders and files that the flags of the child `cargo` name.
+#[derive(Debug)]
+struct Paths {
+    workspace: PathBuf,
+    cargo_home: PathBuf,
+    /// The copy of the linker script under `target/xtask/`, named by `linker_script_name`.
+    linker_script: PathBuf,
 }
 
 /// The environment changes of a child `cargo`.
@@ -210,11 +284,16 @@ struct ChildEnv {
 /// the child goes through `wrapped_rustc_args`. The caller's `RUSTC_WRAPPER`, else its
 /// `CARGO_BUILD_RUSTC_WRAPPER`, goes in `XTASK_INNER_RUSTC_WRAPPER`, and the wrapper runs rustc
 /// through it.
+///
+/// `RUSTUP_TOOLCHAIN` and `CARGO` are removed, so that the rustup proxy of the child takes the
+/// toolchain from `rust-toolchain.toml` and not from a `cargo +<toolchain> run`. `XTASK_TOOLCHAIN`
+/// holds the pinned `channel`, and the wrapper refuses a rustc of another release. `CARGO_HOME`
+/// gets the absolute cargo home, because the child runs in another folder.
 fn child_env(
     vars: &[(OsString, OsString)],
-    workspace: &Path,
-    cargo_home: &Path,
+    paths: &Paths,
     xtask: &Path,
+    channel: &str,
 ) -> ChildEnv {
     let remove = vars
         .iter()
@@ -232,23 +311,42 @@ fn child_env(
     let set = vec![
         (
             OsString::from("CARGO_ENCODED_RUSTFLAGS"),
-            encoded_rustflags(workspace, cargo_home),
+            encoded_rustflags(&paths.workspace, &paths.cargo_home, &paths.linker_script),
         ),
         (
             OsString::from("RUSTC_WRAPPER"),
             xtask.as_os_str().to_owned(),
         ),
         (OsString::from(WRAPPER_VAR), inner),
+        (OsString::from(CHANNEL_VAR), OsString::from(channel)),
+        (
+            OsString::from("CARGO_HOME"),
+            paths.cargo_home.as_os_str().to_owned(),
+        ),
     ];
     ChildEnv { remove, set }
 }
 
+/// The `-C` values that stay out of the metadata key: the two that the wrapper replaces or keeps
+/// for cargo, and those that hold a path of the build host. `link-arg` acts only at the final
+/// link, and the name of the linker script's copy already reaches cargo's fingerprint.
+const UNKEYED_C: [&str; 5] = [
+    "metadata=",
+    "extra-filename=",
+    "incremental=",
+    "link-arg=",
+    "link-args=",
+];
+
 /// The arguments that the wrapper gives rustc. For a crate built with `--target`, the value of
-/// `-C metadata` becomes a hash of the package name and version, the crate name, the crate types,
-/// the target and `--test`. Cargo's own value mixes in the hashes of the build scripts, which
-/// are built for the host and hash the host triple (cargo issue 8140), and the value decides the
-/// symbol names and so the order of the code in the helper. Every other run of rustc, such as a
-/// build script or `rustc -vV`, keeps its arguments.
+/// `-C metadata` becomes a hash of `SCHEME`, the package name and version, the target, the crate
+/// name, the crate types, `--test`, the `--emit` values, the enabled features (sorted) and every
+/// `-C` value but those of `UNKEYED_C` (sorted), such as `opt-level`, `panic`, `debuginfo`,
+/// `lto` and `codegen-units`. So two builds of one crate that differ in features or codegen
+/// settings never share a value, as with cargo's own. Cargo's own value mixes in the hashes of
+/// the build scripts, which are built for the host and hash the host triple (cargo issue 8140),
+/// and the value decides the symbol names and so the order of the code in the helper. Every other
+/// run of rustc, such as a build script or `rustc -vV`, keeps its arguments.
 fn wrapped_rustc_args(args: &[OsString], pkg_name: &str, pkg_version: &str) -> Vec<OsString> {
     let value_of = |flag: &str| -> Vec<&OsStr> {
         args.windows(2)
@@ -260,7 +358,12 @@ fn wrapped_rustc_args(args: &[OsString], pkg_name: &str, pkg_version: &str) -> V
         return args.to_vec();
     };
     let mut key = OsString::new();
-    for part in [OsStr::new(pkg_name), OsStr::new(pkg_version), target] {
+    for part in [
+        OsStr::new(SCHEME),
+        OsStr::new(pkg_name),
+        OsStr::new(pkg_version),
+        target,
+    ] {
         key.push(part);
         key.push("\n");
     }
@@ -276,6 +379,45 @@ fn wrapped_rustc_args(args: &[OsString], pkg_name: &str, pkg_version: &str) -> V
     }
     if args.iter().any(|a| a == "--test") {
         key.push("--test\n");
+    }
+    let emit = args
+        .iter()
+        .filter_map(|a| a.to_str()?.strip_prefix("--emit="))
+        .map(OsStr::new)
+        .chain(value_of("--emit"));
+    for value in emit {
+        key.push("emit=");
+        key.push(value);
+        key.push("\n");
+    }
+    let mut features: Vec<&OsStr> = value_of("--cfg")
+        .into_iter()
+        .filter(|v| v.to_str().is_some_and(|s| s.starts_with("feature=")))
+        .collect();
+    features.sort();
+    for feature in features {
+        key.push("cfg=");
+        key.push(feature);
+        key.push("\n");
+    }
+    let joined = args
+        .iter()
+        .filter_map(|a| a.to_str()?.strip_prefix("-C"))
+        .filter(|v| !v.is_empty())
+        .map(OsStr::new);
+    let mut codegen: Vec<&OsStr> = value_of("-C")
+        .into_iter()
+        .chain(joined)
+        .filter(|v| {
+            let text = v.to_str().unwrap_or("");
+            !UNKEYED_C.iter().any(|p| text.starts_with(p))
+        })
+        .collect();
+    codegen.sort();
+    for value in codegen {
+        key.push("-C");
+        key.push(value);
+        key.push("\n");
     }
     let hash = sha256_hex(key.as_encoded_bytes());
     let metadata = format!("metadata={}", &hash[..16]);
@@ -302,6 +444,7 @@ fn rustc_wrapper(inner: OsString, args: &[OsString]) -> ExitCode {
         return ExitCode::from(1);
     };
     let var = |name: &str| std::env::var(name).unwrap_or_default();
+    let version_query = rest.len() == 1 && rest[0] == "-vV";
     let rest = wrapped_rustc_args(rest, &var("CARGO_PKG_NAME"), &var("CARGO_PKG_VERSION"));
     let mut cmd = if inner.is_empty() {
         Command::new(rustc)
@@ -311,6 +454,9 @@ fn rustc_wrapper(inner: OsString, args: &[OsString]) -> ExitCode {
         cmd
     };
     cmd.args(rest);
+    if version_query {
+        return check_toolchain(&mut cmd, &var(CHANNEL_VAR));
+    }
     match cmd.status() {
         Ok(status) => match status.code() {
             Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
@@ -321,6 +467,31 @@ fn rustc_wrapper(inner: OsString, args: &[OsString]) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Runs `rustc -vV` for cargo and passes its output on when its release is the pinned channel.
+/// Cargo asks every rustc for `-vV` before it builds, so another toolchain stops the build here.
+fn check_toolchain(cmd: &mut Command, channel: &str) -> ExitCode {
+    use std::io::Write as _;
+    let output = match cmd.output() {
+        Ok(output) => output,
+        Err(err) => {
+            eprintln!("xtask: cannot start rustc: {err}");
+            return ExitCode::from(1);
+        }
+    };
+    // A failed write to cargo's pipes leaves cargo with a short output, which it reports.
+    let _ = std::io::stderr().write_all(&output.stderr);
+    if !output.status.success() {
+        return ExitCode::from(1);
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    if let Some(reason) = toolchain_mismatch(&text, channel) {
+        eprintln!("xtask: {reason}");
+        return ExitCode::from(1);
+    }
+    let _ = std::io::stdout().write_all(&output.stdout);
+    ExitCode::SUCCESS
 }
 
 /// The runner variable that `helper-test` sets: `qemu-aarch64` for aarch64, none for x86_64.
@@ -455,17 +626,41 @@ struct Ctx {
 impl Ctx {
     fn new() -> Result<Self, Failure> {
         let vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-        let workspace = workspace_root();
-        let Some(home) = cargo_home(&vars) else {
+        let workspace =
+            workspace_root(std::env::var_os("CARGO_MANIFEST_DIR").as_deref()).map_err(fail)?;
+        let cwd = std::env::current_dir()
+            .map_err(|err| fail(format!("cannot read the current folder: {err}")))?;
+        let Some(cargo_home) = cargo_home(&vars, &cwd) else {
             return Err(fail("neither CARGO_HOME nor HOME is set".to_string()));
         };
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
+        let read = |rel: &str| {
+            let path = workspace.join(rel);
+            fs::read(&path).map_err(|err| fail(format!("cannot read {}: {err}", path.display())))
+        };
+        let toml = read("rust-toolchain.toml")?;
+        let Some(channel) = pinned_channel(&String::from_utf8_lossy(&toml)) else {
+            return Err(fail("rust-toolchain.toml has no channel line".to_string()));
+        };
+        let script = read(NO_COMMENT_LD)?;
+        let dir = workspace.join("target").join("xtask");
+        let linker_script = dir.join(linker_script_name(SCHEME, &script));
+        if fs::read(&linker_script).ok().as_deref() != Some(&script[..]) {
+            fs::create_dir_all(&dir)
+                .map_err(|err| fail(format!("cannot create {}: {err}", dir.display())))?;
+            fs::write(&linker_script, &script)
+                .map_err(|err| fail(format!("cannot write {}: {err}", linker_script.display())))?;
+        }
         let xtask = std::env::current_exe()
             .map_err(|err| fail(format!("cannot find the path of xtask: {err}")))?;
-        let env = child_env(&vars, &workspace, &home, &xtask);
-        Ok(Self {
+        let paths = Paths {
             workspace,
-            cargo,
+            cargo_home,
+            linker_script,
+        };
+        let env = child_env(&vars, &paths, &xtask, &channel);
+        Ok(Self {
+            workspace: paths.workspace,
+            cargo: OsString::from("cargo"),
             env,
         })
     }
@@ -715,13 +910,39 @@ mod tests {
         );
         assert_eq!(normalize(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
         assert_eq!(normalize(Path::new("../x")), PathBuf::from("../x"));
-        assert!(workspace_root().join("Cargo.toml").is_file());
-        assert!(!workspace_root().to_string_lossy().contains(".."));
+    }
+
+    #[test]
+    fn takes_the_workspace_root_at_run_time() {
+        // A moved clone: the value of the run, not of the build, decides.
+        assert_eq!(
+            workspace_root(Some(OsStr::new("/moved/clone/crates/xtask"))),
+            Ok(PathBuf::from("/moved/clone"))
+        );
+        let here = std::env::var_os("CARGO_MANIFEST_DIR");
+        let root = workspace_root(here.as_deref()).unwrap();
+        assert!(root.join("Cargo.toml").is_file());
+        assert!(!root.to_string_lossy().contains(".."));
+        let refused =
+            "CARGO_MANIFEST_DIR is not an absolute path: run xtask with cargo run -p xtask";
+        assert_eq!(workspace_root(None), Err(refused.to_string()));
+        assert_eq!(
+            workspace_root(Some(OsStr::new(""))),
+            Err(refused.to_string())
+        );
+        assert_eq!(
+            workspace_root(Some(OsStr::new("crates/xtask"))),
+            Err(refused.to_string())
+        );
     }
 
     #[test]
     fn encodes_the_flags_with_a_space_in_a_path() {
-        let flags = encoded_rustflags(Path::new("/w s/clone"), Path::new("/h/.cargo"));
+        let flags = encoded_rustflags(
+            Path::new("/w s/clone"),
+            Path::new("/h/.cargo"),
+            Path::new("/w s/clone/target/xtask/no-comment-0123456789abcdef.ld"),
+        );
         let parts: Vec<&str> = flags.to_str().unwrap().split('\u{1f}').collect();
         assert_eq!(
             parts,
@@ -731,7 +952,7 @@ mod tests {
                 "-C",
                 "linker=rust-lld",
                 "-C",
-                "link-arg=-T/w s/clone/crates/xtask/no-comment.ld",
+                "link-arg=-T/w s/clone/target/xtask/no-comment-0123456789abcdef.ld",
                 "--remap-path-prefix=/w s/clone=/seawall",
                 "--remap-path-prefix=/h/.cargo=/cargo",
             ]
@@ -740,10 +961,71 @@ mod tests {
 
     #[test]
     fn finds_the_cargo_home() {
+        let cwd = Path::new("/cwd");
         let vars = [(os("HOME"), os("/h")), (os("CARGO_HOME"), os("/c"))];
-        assert_eq!(cargo_home(&vars), Some(PathBuf::from("/c")));
-        assert_eq!(cargo_home(&vars[..1]), Some(PathBuf::from("/h/.cargo")));
-        assert_eq!(cargo_home(&[]), None);
+        assert_eq!(cargo_home(&vars, cwd), Some(PathBuf::from("/c")));
+        assert_eq!(
+            cargo_home(&vars[..1], cwd),
+            Some(PathBuf::from("/h/.cargo"))
+        );
+        assert_eq!(cargo_home(&[], cwd), None);
+        // A relative CARGO_HOME, as cargo reads it: joined onto the current folder.
+        let relative = [(os("CARGO_HOME"), os(".cargo"))];
+        assert_eq!(
+            cargo_home(&relative, cwd),
+            Some(PathBuf::from("/cwd/.cargo"))
+        );
+        let flags = encoded_rustflags(
+            Path::new("/w"),
+            &cargo_home(&relative, cwd).unwrap(),
+            Path::new("/w/t.ld"),
+        );
+        assert!(
+            flags
+                .to_str()
+                .unwrap()
+                .ends_with("--remap-path-prefix=/cwd/.cargo=/cargo")
+        );
+    }
+
+    #[test]
+    fn reads_the_pinned_channel() {
+        let toml = "[toolchain]\nchannel = \"1.100.1\"\nprofile = \"minimal\"\n";
+        assert_eq!(pinned_channel(toml), Some("1.100.1".to_string()));
+        assert_eq!(pinned_channel("[toolchain]\nprofile = \"minimal\"\n"), None);
+        let file = include_str!("../../../rust-toolchain.toml");
+        let manifest = include_str!("../../../Cargo.toml");
+        let channel = pinned_channel(file).unwrap();
+        assert!(manifest.contains(&format!("rust-version = \"{channel}\"")));
+    }
+
+    #[test]
+    fn refuses_a_rustc_of_another_release() {
+        let version = |release: &str| {
+            format!(
+                "rustc {release} (abc 2026-12-01)\nbinary: rustc\nhost: x\nrelease: {release}\n"
+            )
+        };
+        assert_eq!(toolchain_mismatch(&version("1.100.1"), "1.100.1"), None);
+        assert_eq!(
+            toolchain_mismatch(&version("1.101.0-nightly"), "1.100.1"),
+            Some("rustc is 1.101.0-nightly, rust-toolchain.toml pins 1.100.1".to_string())
+        );
+        assert_eq!(
+            toolchain_mismatch("", "1.100.1"),
+            Some("rustc -vV gave no release line, rust-toolchain.toml pins 1.100.1".to_string())
+        );
+    }
+
+    #[test]
+    fn names_the_linker_script_copy_by_its_contents_and_scheme() {
+        let name = linker_script_name("2", b"SECTIONS {}");
+        assert!(name.starts_with("no-comment-") && name.ends_with(".ld"));
+        assert_eq!(name.len(), "no-comment-".len() + 16 + ".ld".len());
+        assert_eq!(name, linker_script_name("2", b"SECTIONS {}"));
+        // A changed script or a new scheme gives another -T flag, so cargo rebuilds.
+        assert_ne!(name, linker_script_name("2", b"SECTIONS { }"));
+        assert_ne!(name, linker_script_name("3", b"SECTIONS {}"));
     }
 
     #[test]
@@ -770,11 +1052,13 @@ mod tests {
             "CARGO_BUILD_RUSTC_WRAPPER",
             "CARGO_TARGET_DIR",
             "CARGO_BUILD_TARGET_DIR",
+            "RUSTUP_TOOLCHAIN",
+            "CARGO",
         ];
         let kept = [
             "HOME",
             "PATH",
-            "RUSTUP_TOOLCHAIN",
+            "RUSTUP_HOME",
             "CARGO_HOME",
             "CARGO_PROFILE_DEV_OPT_LEVEL",
         ];
@@ -783,12 +1067,7 @@ mod tests {
             .chain(kept.iter())
             .map(|k| (os(k), os("v")))
             .collect();
-        let env = child_env(
-            &vars,
-            Path::new("/w"),
-            Path::new("/c"),
-            Path::new("/x/xtask"),
-        );
+        let env = child_env(&vars, &paths(), Path::new("/x/xtask"), "1.100.1");
         let expected: Vec<OsString> = removed.iter().map(|k| os(k)).collect();
         assert_eq!(env.remove, expected);
         assert_eq!(
@@ -796,18 +1075,28 @@ mod tests {
             vec![
                 (
                     os("CARGO_ENCODED_RUSTFLAGS"),
-                    encoded_rustflags(Path::new("/w"), Path::new("/c"))
+                    encoded_rustflags(Path::new("/w"), Path::new("/c"), Path::new("/w/t.ld"))
                 ),
                 (os("RUSTC_WRAPPER"), os("/x/xtask")),
                 (os("XTASK_INNER_RUSTC_WRAPPER"), os("v")),
+                (os("XTASK_TOOLCHAIN"), os("1.100.1")),
+                (os("CARGO_HOME"), os("/c")),
             ]
         );
+    }
+
+    fn paths() -> Paths {
+        Paths {
+            workspace: PathBuf::from("/w"),
+            cargo_home: PathBuf::from("/c"),
+            linker_script: PathBuf::from("/w/t.ld"),
+        }
     }
 
     #[test]
     fn runs_the_callers_wrapper_inside_its_own() {
         let inner = |vars: &[(OsString, OsString)]| {
-            child_env(vars, Path::new("/w"), Path::new("/c"), Path::new("/x"))
+            child_env(vars, &paths(), Path::new("/x"), "1.100.1")
                 .set
                 .into_iter()
                 .find(|(k, _)| k == "XTASK_INNER_RUSTC_WRAPPER")
@@ -878,6 +1167,37 @@ mod tests {
         let mut test = base.clone();
         test.push(os("--test"));
         assert_ne!(other(&test, "libc", "0.2.191"), mac[5]);
+
+        // The scheme goes into the key.
+        assert_eq!(mac[5].to_str().unwrap().len(), "metadata=".len() + 16);
+
+        // Features and codegen settings: each difference gets another value, the order does not.
+        let with = |extra: &[&str]| {
+            let mut args = base.clone();
+            args.extend(extra.iter().map(|w| os(w)));
+            other(&args, "libc", "0.2.191")
+        };
+        let std_feature = with(&["--cfg", "feature=\"std\""]);
+        assert_ne!(std_feature, mac[5]);
+        let two = with(&["--cfg", "feature=\"std\"", "--cfg", "feature=\"extra\""]);
+        assert_ne!(two, std_feature);
+        assert_eq!(
+            two,
+            with(&["--cfg", "feature=\"extra\"", "--cfg", "feature=\"std\""])
+        );
+        let abort = with(&["-C", "panic=abort"]);
+        assert_ne!(abort, mac[5]);
+        assert_ne!(abort, with(&["-C", "panic=unwind"]));
+        assert_eq!(abort, with(&["-Cpanic=abort"]));
+        assert_ne!(with(&["-C", "opt-level=z"]), with(&["-C", "opt-level=3"]));
+        assert_ne!(with(&["-C", "debuginfo=2"]), mac[5]);
+        assert_ne!(with(&["-C", "lto"]), mac[5]);
+        assert_ne!(with(&["-C", "codegen-units=1"]), mac[5]);
+        assert_ne!(with(&["--emit=dep-info,metadata,link"]), mac[5]);
+        // A cfg that is not a feature, and the values that hold host paths, stay out of the key.
+        assert_eq!(with(&["--cfg", "linux_raw"]), mac[5]);
+        assert_eq!(with(&["-C", "link-arg=-T/mac/target/xtask/a.ld"]), mac[5]);
+        assert_eq!(with(&["-C", "incremental=/mac/target/incr"]), mac[5]);
 
         // A build script, built for the host with no --target, and rustc -vV keep their arguments.
         let host = rustc_args(&["--crate-name", "build_script_build", "-C", "metadata=cccc"]);
