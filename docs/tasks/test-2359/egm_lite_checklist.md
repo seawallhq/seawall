@@ -123,10 +123,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes 5, 6 and 7 (code-review.md triage).
-*   Last reviewed head: 1597c85073164e231fd4f0089909ff9b702c8a39.
-*   Next: fix-diff review round 2 of git diff 1597c85 (diff-round-2.diff).
-*   Read: code-review.md, "## Code-review fixes" of this checklist.
+*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM, one P3 to followups.md.
+*   Last reviewed head: c01d2d7900a35fa66f0f0699319be8cc1d0fb99e.
+*   Next: the next runner step after a passed fix-diff round (code-review tail).
+*   Read: diff-review.md "## Round 2 (fix-diff)", code-review.md.
 
 ---
 
