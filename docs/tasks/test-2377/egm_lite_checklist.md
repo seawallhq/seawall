@@ -142,9 +142,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (fix-diff), Final verdict: LGTM. Its P3 is in followups.md.
-*   Last reviewed head: 0bc5a5ed12035ab6e3bbf1f8d88125fcced3d31c. Head: the commit "docs: triage diff review round 3 of TEST-2377".
-*   Next: the code-review tail step, then the full scripts/check.sh and the pull request update.
+*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
+*   Last reviewed head: 0bc5a5ed12035ab6e3bbf1f8d88125fcced3d31c. Head: the commit "docs: close the code review of TEST-2377".
+*   Next: the full scripts/check.sh and the pull request update.
 *   Read: this checklist, docs/tasks/test-2377/code-review.md, docs/tasks/test-2377/diff-review.md, docs/tasks/test-2377/followups.md.
 
 ## Known risks
