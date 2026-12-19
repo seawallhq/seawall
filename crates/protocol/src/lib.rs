@@ -5,8 +5,9 @@
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it.
 //!
-//! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md. docs/designs/check_library.md, "The Rust helper", says why one crate
-//! holds them: the tool and the helper then have one copy of each.
+//! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
+//! docs/designs/check_library.md, "The Rust helper", says why one crate holds them: the tool and
+//! the helper then have one copy of each.
 
 #![forbid(unsafe_code)]
 
