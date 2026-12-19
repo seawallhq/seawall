@@ -16,6 +16,13 @@ where the list item ends. A fence line has at most three spaces of indentation, 
 content of the list item that holds it. With more, the line is part of an indented code block.
 A block left open at the end of a file is a finding. In a review record, only an open example
 block is.
+The verdict rule reads the review rounds of docs/tasks/*/spec-review.md and diff-review.md (AGENTS.md
+rule 4). A round runs from its "## Round " heading to the next one outside a fenced block, or to
+the end of the file. Its reviewer output starts at the first non-blank line after the heading,
+after a "Reviewed head:" line when there is one. When that line is [✅ LGTM], the last
+"Final verdict:" line of the round must be exactly "Final verdict: LGTM", P2 and P3 findings
+included. Otherwise that line must not be "Final verdict: LGTM". A round with no "Final verdict:"
+line is a finding too. Lines inside fenced code blocks do not count.
 Prints one line per problem as PATH:LINE: RULE: TEXT and exits 1 when it finds any.
 """
 
@@ -63,6 +70,12 @@ LOCAL_PATH = re.compile(
     r"|(?<![\w])[A-Za-z]:\\Users\\"
 )
 LEGEND = "### 🔍 Assumption Lifecycle Legend:"
+# The records whose rounds the verdict rule reads, and the lines it compares (AGENTS.md rule 4).
+VERDICT_RECORD = re.compile(r"^docs/tasks/[^/]+/(spec-review|diff-review)\.md$")
+ROUND_HEADING = "## Round "
+LGTM = "[✅ LGTM]"
+VERDICT = "Final verdict:"
+VERDICT_LGTM = "Final verdict: LGTM"
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^( *)(`{3,}|~{3,})(.*)$")
@@ -209,13 +222,56 @@ class FenceTracker:
         return True
 
 
+def check_verdicts(rel: str, lines: list[str]) -> list[str]:
+    """Checks that each review round ends with the verdict line that its first line calls for."""
+    problems: list[str] = []
+    rounds: list[dict] = []
+    fences = FenceTracker()
+    for number, line in enumerate(lines, start=1):
+        fences.end_with_item(line)
+        inside = fences.feed(number, line) or fences.is_open()
+        if not inside and line.startswith(ROUND_HEADING):
+            rounds.append({"heading": (number, line), "head": False, "first": None, "verdict": None})
+            continue
+        if not rounds:
+            continue
+        current = rounds[-1]
+        if current["first"] is None:
+            if not line.strip():
+                continue
+            # A "Reviewed head:" line right after the heading comes before the reviewer output.
+            if line.startswith("Reviewed head:") and not current["head"]:
+                current["head"] = True
+            else:
+                current["first"] = line.strip()
+            continue
+        if not inside and line.startswith(VERDICT):
+            current["verdict"] = (number, line)
+    for current in rounds:
+        heading_number, heading = current["heading"]
+        if not current["verdict"]:
+            problems.append(f"{rel}:{heading_number}: verdict: no '{VERDICT}' line in '{heading}'")
+            continue
+        number, line = current["verdict"]
+        if current["first"] == LGTM and line != VERDICT_LGTM:
+            problems.append(
+                f"{rel}:{number}: verdict: the round opens with {LGTM}, so it ends with '{VERDICT_LGTM}', not {line!r}"
+            )
+        elif current["first"] != LGTM and line == VERDICT_LGTM:
+            problems.append(
+                f"{rel}:{number}: verdict: the round does not open with {LGTM}, so it does not end with '{VERDICT_LGTM}'"
+            )
+    return problems
+
+
 def check_file(root: Path, rel: str) -> list[str]:
     problems: list[str] = []
     path = root / rel
     # Review records get only the local path rule.
     wording = not is_review_record(rel)
     fences = FenceTracker()
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines, start=1):
         fences.end_with_item(line)
         if not fences.example:
             match = LOCAL_PATH.search(line)
@@ -244,6 +300,8 @@ def check_file(root: Path, rel: str) -> list[str]:
     # A plain block that never closes would turn the wording rules off for the rest of the file.
     elif fences.is_open() and not is_review_record(rel):
         problems.append(f"{rel}:{fences.start}: unclosed fence: {fences.marker}")
+    if VERDICT_RECORD.search(rel):
+        problems.extend(check_verdicts(rel, lines))
     return problems
 
 

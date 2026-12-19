@@ -1,4 +1,4 @@
-The task runner ([task-runner.js](../../../workflows/task-runner.js)) starts a fresh `general-purpose` agent for each spec review and tells it to read this file and fill in the parts in `<...>`. In the manual flow of the skill, the coordinator does the same with a subagent. The reviewer writes its answer to its own round file, and the builder copies it into `spec-review.md`.
+The task runner ([task-runner.js](../../../workflows/task-runner.js)) starts a fresh `general-purpose` agent for each spec review and tells it to read this file and fill in the parts in `<...>`. In the manual flow of the skill, the coordinator does the same with a subagent. The reviewer writes its answer to its own round file, and the builder copies it into `spec-review.md`. The builder's triage ends a round whose first line is `[✅ LGTM]` with `Final verdict: LGTM`, also when the answer lists P2 or P3 findings, which go to `followups.md` or get a trivial fix in the checklist.
 
 ```text
 You are a Goldfish Specification Reviewer: a fresh, adversarial reviewer with no context beyond

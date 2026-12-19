@@ -188,6 +188,199 @@ out="$(python3 "$root/scripts/check_docs.py" bare-after-heading.md)" || { echo "
 printf 'See docs/tmp/x, ~/tmp/x, ../home/x and https://example.com/home/x.\n' >path-relative.md
 out="$(python3 "$root/scripts/check_docs.py" path-relative.md)" || { echo "FAIL check_docs: relative paths reported problems: $out"; exit 1; }
 
+# The verdict rule: the last "Final verdict:" line of each round of spec-review.md and diff-review.md
+# follows the first line of its reviewer output (AGENTS.md rule 4).
+lgtm='[✅ LGTM]'
+reviewed="Reviewed head: $(printf '%040d' 0)"
+n=0
+# verdict_case NAME RECORD WANT: reads the record text from stdin, writes it to docs/tasks/v-N/RECORD and
+# checks the result. WANT is "clean", or the line number of the verdict finding.
+verdict_case() {
+  n=$((n + 1))
+  local file="docs/tasks/v-$n/$2"
+  mkdir -p "docs/tasks/v-$n"
+  cat >"$file"
+  out="$(python3 "$root/scripts/check_docs.py" "$file")"
+  local status=$?
+  if [ "$3" = clean ]; then
+    [ "$status" -eq 0 ] || { echo "FAIL check_docs: verdict case $1 reported problems: $out"; exit 1; }
+  else
+    [ "$status" -ne 0 ] || { echo "FAIL check_docs: verdict case $1 passed"; exit 1; }
+    grep -q "^$file:$3: verdict: " <<<"$out" || { echo "FAIL check_docs: no verdict finding on line $3 in case $1: $out"; exit 1; }
+  fi
+}
+verdict_case 'a passing round with P3 findings that ends with findings' diff-review.md 15 <<EOF
+# Diff review: v
+
+## Round 1
+
+$reviewed
+
+$lgtm
+
+[P3] a nit.
+
+### Triage
+
+1.  [P3] a nit: written to followups.md.
+
+Final verdict: findings 1 P3
+EOF
+verdict_case 'a passing round with P3 findings that ends with LGTM' spec-review.md clean <<EOF
+# Spec review: v
+
+## Round 1
+
+$lgtm
+
+[P3] a nit.
+
+### Triage
+
+1.  [P3] a nit: written to followups.md.
+
+Final verdict: LGTM
+EOF
+verdict_case 'a Reviewed head line before the LGTM line' diff-review.md clean <<EOF
+## Round 1
+
+$reviewed
+
+$lgtm
+
+### Triage
+
+None.
+
+Final verdict: LGTM
+EOF
+verdict_case 'a failing round that ends with LGTM' diff-review.md 11 <<EOF
+## Round 1
+
+$reviewed
+
+[P1] a defect.
+
+### Triage
+
+1.  [P1] a defect: PROPOSE FIX, fixed.
+
+Final verdict: LGTM
+EOF
+verdict_case 'a round with no verdict line' diff-review.md 9 <<EOF
+## Round 1
+
+$reviewed
+
+$lgtm
+
+Final verdict: LGTM
+
+## Round 2
+
+$reviewed
+
+$lgtm
+
+### Triage
+
+None.
+EOF
+verdict_case 'a reviewer heading and a fenced round heading in a passing round' diff-review.md clean <<EOF
+## Round 1
+
+$reviewed
+
+$lgtm
+
+## Findings
+
+\`\`\`text
+## Round 9
+Final verdict: findings 1 P1
+\`\`\`
+
+[P3] a nit.
+
+### Triage
+
+1.  [P3] a nit: written to followups.md.
+
+Final verdict: LGTM
+EOF
+verdict_case 'a verdict line in a fenced block only' spec-review.md 1 <<EOF
+## Round 1
+
+$lgtm
+
+\`\`\`text
+Final verdict: LGTM
+\`\`\`
+EOF
+verdict_case 'known risks after the last spec round' spec-review.md clean <<EOF
+## Round 1
+
+[P1] a gap.
+
+### Triage
+
+1.  [P1] a gap: PROPOSE FIX, applied.
+
+Final verdict: findings 1 P1
+
+## Round 2
+
+[P1] another gap.
+
+### Triage
+
+1.  [P1] another gap: recorded under Known risks.
+
+Final verdict: known risks
+EOF
+verdict_case 'a scripted (rebase) round' diff-review.md clean <<EOF
+## Round 1
+
+$reviewed
+
+$lgtm
+
+### Triage
+
+None.
+
+Final verdict: LGTM
+
+## Round 2 (rebase)
+
+$reviewed
+
+$lgtm
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6.
+
+*   Old base: $(printf '%040d' 1)
+*   Commit pairs:
+
+    \`\`\`text
+    1:  $(printf '%07d' 2) = 1:  $(printf '%07d' 3) feat: a change
+    \`\`\`
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM
+EOF
+verdict_case 'a code-review.md, which the rule does not read' code-review.md clean <<EOF
+## Round 1
+
+$lgtm
+
+Final verdict: findings 1 P3
+EOF
+rm -r docs/tasks/v-*
+
 # Review records skip the wording rules, but not the local path rule, also with no arguments.
 mkdir -p docs/reviews docs/tasks/t-1
 printf 'It%ss fine here.\n' "'" >docs/tasks/t-1/diff-review.md
