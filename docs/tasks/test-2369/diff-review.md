@@ -63,3 +63,39 @@ No findings.
 None: the reviewer reported no findings.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: b879a309ae3e32579a3d3e561472837c4b33d79c
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 11 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: a9d859c96eddd04fb8d27c5463454f27d903bce1
+*   Old head: 2aea2d8f997904de7e631d63d0a1833769589343
+*   New base: dd9b94eaf77a551a778c748516b92848cc721516
+*   New head: b879a309ae3e32579a3d3e561472837c4b33d79c
+*   Last reviewed head: 0a68eaa8c24d747495e6b84e7ea777f59ce8b716
+*   Range-diff file: rebase-clean-test-2369-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  67b6710 =  1:  6d639bd TEST-2369 checklist: record version 2
+     2:  85c030e =  2:  bd02214 docs: triage spec review round 1 of TEST-2369
+     3:  105e08e =  3:  c42e5ee docs: triage spec review round 2 of TEST-2369
+     4:  5234204 =  4:  d14cd78 feat: record version 2 (TEST-2369)
+     5:  54e369c =  5:  2746ac1 docs: fix the writing audit record of TEST-2369
+     6:  e06c374 =  6:  42e7c77 docs: triage diff review round 1 of TEST-2369
+     7:  d73f682 =  7:  a901e2c docs: record the code review of TEST-2369
+     8:  552b382 =  8:  2abfb42 fix: code-review fixes of TEST-2369
+     9:  5344e6a =  9:  376618d docs: triage diff review round 2 of TEST-2369
+    10:  0a68eaa = 10:  7f690f9 docs: record no blocking issues for TEST-2369
+    11:  2aea2d8 = 11:  b879a30 docs: triage diff review round 3 (rebase) of TEST-2369
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM

@@ -76,10 +76,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review "## Round 3 (rebase)", LGTM, no findings.
-*   Last reviewed head: 0a68eaa8c24d747495e6b84e7ea777f59ce8b716.
-*   Next: verify step of the runner.
-*   Read: code-review.md, diff-review.md "## Round 3 (rebase)".
+*   Step done: clean rebase onto dd9b94e, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2369 onto dd9b94e" on task/test-2369, after the reviewed head b879a309ae3e32579a3d3e561472837c4b33d79c.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
 ## Writing audit
 
