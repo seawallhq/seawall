@@ -1,0 +1,691 @@
+//! The area-file format of the check library: "Check format" of docs/designs/check_library.md.
+//!
+//! An area file is `checks-library/<area>.toml`: a `[defaults]` table and `[[check]]` entries.
+//! A check inherits each key of `[defaults]` that it does not set. Every level refuses an
+//! unknown key.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use protocol::args::{valid_addresses, valid_distribution};
+use protocol::facts::Fact;
+use protocol::steps::StepType;
+use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
+use serde::Deserialize;
+
+use crate::Class;
+use crate::compare::Comparison;
+use crate::library::{Check, Fix, Read, ReadKey, UNSET_WORDS};
+
+/// The 17 areas, one per line: the names of the area files.
+const AREAS: &str = include_str!("areas.txt");
+
+/// The built-in profiles.
+pub(crate) const PROFILES: [&str; 2] = ["baseline", "strict"];
+
+const EXPOSURES: [&str; 4] = [
+    "initial-access",
+    "privilege-escalation",
+    "detection",
+    "hardening",
+];
+
+/// The most reads of one check.
+const MAX_READS: usize = 8;
+
+/// Why a check file or an area file was refused. The message names the key, and for an area
+/// file also the area and the check id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatError {
+    /// The file cannot be read.
+    Read(String),
+    /// The text is not TOML, a key is unknown, or a key is missing or has the wrong type.
+    Toml(String),
+    /// `id` does not match `^[a-z0-9][a-z0-9-]{0,63}$`.
+    BadId(String),
+    /// The file name is not `<id>.toml`.
+    FileName(String),
+    /// `detect.fact` is not in [`FACTS`].
+    UnknownFact(String),
+    /// `detect.arguments` or a package name of `detect.below` is missing, extra, repeated or
+    /// breaks the helper's form.
+    BadArgument(String),
+    /// `detect.finding` is missing, extra, a value that the fact cannot print, or a value that
+    /// `fix.step` does not repair.
+    BadFinding(String),
+    /// `detect.below` is missing, extra, not a table from package to a table from distribution
+    /// to fixed version, has a distribution key that `os_release` cannot print, or holds a fixed
+    /// version that is not a Debian version.
+    BadFixedVersion(String),
+    /// `fix.step` is not in [`STEP_TYPES`].
+    UnknownStep(String),
+    /// `fix.step` does not fit `detect.fact`.
+    StepMismatch(String),
+    /// A parameter of `fix` is missing, extra or breaks the helper's rules.
+    BadParameter(String),
+    /// A `reversible` file has no `fix`.
+    MissingFix,
+    /// A `reversible` file has no `health`, or an empty one.
+    MissingHealth,
+    /// A `human-only` file has `fix` or `health`.
+    HumanOnly(String),
+    /// A health type is not in [`HEALTH_TYPES`], is repeated, or does not fit `detect.fact`.
+    BadHealth(String),
+    /// The name of an area file, or the `area` of a check, is not one of the 17 areas, or
+    /// `area` is not the file's area.
+    BadArea(String),
+    /// An id is repeated across the library.
+    RepeatedId(String),
+    /// `title` is not 1 to 100 characters.
+    BadTitle(String),
+    /// `advice` is not 1 to 600 characters.
+    BadAdvice(String),
+    /// `class` is missing or not `reversible` or `human-only`.
+    BadClass(String),
+    /// `exposure` is missing or not one of the four exposures.
+    BadExposure(String),
+    /// `distributions` is missing, empty, repeats a value, or holds a value that `os_release`
+    /// cannot print.
+    BadDistributions(String),
+    /// `profiles` is missing, empty, repeats a value, holds a value other than `baseline` and
+    /// `strict`, or lacks `strict`.
+    BadProfiles(String),
+    /// `read` holds no read or more than 8.
+    BadReads(String),
+    /// `finding_when` or an entry of `finding_when_by_distribution` is not one comparison, or
+    /// does not fit the value form of the fact, or names a distribution that the check does not
+    /// list.
+    BadComparison(String),
+    /// `unset_is` is missing for a fact that can print an unset word, present for one that
+    /// cannot, or not `finding` or `clean`.
+    BadUnsetIs(String),
+    /// `combine` is not `any` or `all`.
+    BadCombine(String),
+    /// `retest` is not `findings` or `always`.
+    BadRetest(String),
+    /// `requires` names an id that is not in the library or the check itself, or the
+    /// requirements form a cycle.
+    BadRequires(String),
+    /// A `reversible` check has no `fix`.
+    NoFix(String),
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(m)
+            | Self::Toml(m)
+            | Self::BadId(m)
+            | Self::FileName(m)
+            | Self::UnknownFact(m)
+            | Self::BadArgument(m)
+            | Self::BadFinding(m)
+            | Self::BadFixedVersion(m)
+            | Self::UnknownStep(m)
+            | Self::StepMismatch(m)
+            | Self::BadParameter(m)
+            | Self::HumanOnly(m)
+            | Self::BadHealth(m)
+            | Self::BadArea(m)
+            | Self::RepeatedId(m)
+            | Self::BadTitle(m)
+            | Self::BadAdvice(m)
+            | Self::BadClass(m)
+            | Self::BadExposure(m)
+            | Self::BadDistributions(m)
+            | Self::BadProfiles(m)
+            | Self::BadReads(m)
+            | Self::BadComparison(m)
+            | Self::BadUnsetIs(m)
+            | Self::BadCombine(m)
+            | Self::BadRetest(m)
+            | Self::BadRequires(m)
+            | Self::NoFix(m) => f.write_str(m),
+            Self::MissingFix => f.write_str("fix: a reversible check file needs a fix"),
+            Self::MissingHealth => {
+                f.write_str("health: a reversible check file needs one or more health types")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+/// A check id: `^[a-z0-9][a-z0-9-]{0,63}$`.
+pub(crate) fn valid_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+fn is_area(name: &str) -> bool {
+    AREAS.lines().any(|l| l == name)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawArea {
+    defaults: Option<RawDefaults>,
+    #[serde(default)]
+    check: Vec<RawCheck>,
+}
+
+/// The keys that a check can inherit.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawDefaults {
+    area: Option<String>,
+    class: Option<String>,
+    exposure: Option<String>,
+    distributions: Option<Vec<String>>,
+    profiles: Option<Vec<String>>,
+    combine: Option<String>,
+    retest: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCheck {
+    id: String,
+    title: String,
+    area: Option<String>,
+    class: Option<String>,
+    exposure: Option<String>,
+    distributions: Option<Vec<String>>,
+    profiles: Option<Vec<String>>,
+    read: Vec<RawRead>,
+    combine: Option<String>,
+    retest: Option<String>,
+    requires: Option<Vec<String>>,
+    fix: Option<RawFix>,
+    advice: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRead {
+    fact: String,
+    argument: Option<String>,
+    finding_when: toml::Value,
+    unset_is: Option<String>,
+    finding_when_by_distribution: Option<toml::Table>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFix {
+    step: String,
+    allowed: Option<String>,
+}
+
+/// Where a refusal is: the area, the check id and the key.
+struct At<'a> {
+    area: &'a str,
+    id: &'a str,
+}
+
+impl At<'_> {
+    fn key(&self, key: &str, detail: impl fmt::Display) -> String {
+        format!("{}: {}: {key}: {detail}", self.area, self.id)
+    }
+}
+
+/// Parses one area file into its checks. `requires` is checked over the whole library by
+/// [`check_requires`].
+pub(crate) fn parse_area(name: &str, text: &str) -> Result<Vec<Check>, FormatError> {
+    if !is_area(name) {
+        return Err(FormatError::BadArea(format!(
+            "{name}: not one of the 17 areas"
+        )));
+    }
+    let raw: RawArea =
+        toml::from_str(text).map_err(|e| FormatError::Toml(format!("{name}: {}", e.message())))?;
+    let defaults = raw.defaults.unwrap_or_default();
+    let mut checks: Vec<Check> = Vec::new();
+    for check in raw.check {
+        let check = parse_check(name, &defaults, check)?;
+        if checks.iter().any(|c| c.id == check.id) {
+            return Err(FormatError::RepeatedId(format!(
+                "{name}: {}: id: repeated in the library",
+                check.id
+            )));
+        }
+        checks.push(check);
+    }
+    Ok(checks)
+}
+
+/// A list of distinct values of a closed or checked set.
+fn checked_list(
+    at: &At<'_>,
+    key: &str,
+    values: Option<Vec<String>>,
+    valid: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let values = values.ok_or_else(|| at.key(key, "missing"))?;
+    if values.is_empty() {
+        return Err(at.key(key, "needs one or more values"));
+    }
+    for (i, value) in values.iter().enumerate() {
+        if !valid(value) {
+            return Err(at.key(key, format_args!("{value:?} is not allowed")));
+        }
+        if values[..i].contains(value) {
+            return Err(at.key(key, format_args!("{value:?} is repeated")));
+        }
+    }
+    Ok(values)
+}
+
+fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Check, FormatError> {
+    let at = At { area, id: &raw.id };
+    if !valid_id(&raw.id) {
+        return Err(FormatError::BadId(
+            at.key("id", "does not match ^[a-z0-9][a-z0-9-]{0,63}$"),
+        ));
+    }
+    let title_len = raw.title.chars().count();
+    if !(1..=100).contains(&title_len) {
+        return Err(FormatError::BadTitle(at.key(
+            "title",
+            format_args!("needs 1 to 100 characters, not {title_len}"),
+        )));
+    }
+    let advice_len = raw.advice.chars().count();
+    if !(1..=600).contains(&advice_len) {
+        return Err(FormatError::BadAdvice(at.key(
+            "advice",
+            format_args!("needs 1 to 600 characters, not {advice_len}"),
+        )));
+    }
+    let check_area = raw
+        .area
+        .or_else(|| defaults.area.clone())
+        .ok_or_else(|| FormatError::BadArea(at.key("area", "missing")))?;
+    if !is_area(&check_area) {
+        return Err(FormatError::BadArea(at.key(
+            "area",
+            format_args!("{check_area:?} is not one of the 17 areas"),
+        )));
+    }
+    if check_area != area {
+        return Err(FormatError::BadArea(at.key(
+            "area",
+            format_args!("{check_area:?} is not the area of the file"),
+        )));
+    }
+    let class = match raw.class.or_else(|| defaults.class.clone()).as_deref() {
+        Some("reversible") => Class::Reversible,
+        Some("human-only") => Class::HumanOnly,
+        Some(other) => {
+            return Err(FormatError::BadClass(at.key(
+                "class",
+                format_args!("{other:?} is not reversible or human-only"),
+            )));
+        }
+        None => return Err(FormatError::BadClass(at.key("class", "missing"))),
+    };
+    let exposure = raw
+        .exposure
+        .or_else(|| defaults.exposure.clone())
+        .ok_or_else(|| FormatError::BadExposure(at.key("exposure", "missing")))?;
+    if !EXPOSURES.contains(&exposure.as_str()) {
+        return Err(FormatError::BadExposure(at.key(
+            "exposure",
+            format_args!("{exposure:?} is not one of {}", EXPOSURES.join(", ")),
+        )));
+    }
+    let distributions = checked_list(
+        &at,
+        "distributions",
+        raw.distributions.or_else(|| defaults.distributions.clone()),
+        valid_distribution,
+    )
+    .map_err(FormatError::BadDistributions)?;
+    let profiles = checked_list(
+        &at,
+        "profiles",
+        raw.profiles.or_else(|| defaults.profiles.clone()),
+        |p| PROFILES.contains(&p),
+    )
+    .map_err(FormatError::BadProfiles)?;
+    if !profiles.iter().any(|p| p == "strict") {
+        return Err(FormatError::BadProfiles(
+            at.key("profiles", "every check is in strict"),
+        ));
+    }
+    if raw.read.is_empty() || raw.read.len() > MAX_READS {
+        return Err(FormatError::BadReads(at.key(
+            "read",
+            format_args!("needs 1 to {MAX_READS} reads, not {}", raw.read.len()),
+        )));
+    }
+    let mut reads = Vec::new();
+    for (i, read) in raw.read.into_iter().enumerate() {
+        reads.push(parse_read(
+            &at,
+            &format!("read[{i}]"),
+            &distributions,
+            read,
+        )?);
+    }
+    let combine_all = match raw.combine.or_else(|| defaults.combine.clone()).as_deref() {
+        None | Some("any") => false,
+        Some("all") => true,
+        Some(other) => {
+            return Err(FormatError::BadCombine(
+                at.key("combine", format_args!("{other:?} is not any or all")),
+            ));
+        }
+    };
+    let retest = raw
+        .retest
+        .or_else(|| defaults.retest.clone())
+        .unwrap_or_else(|| "findings".to_string());
+    if retest != "findings" && retest != "always" {
+        return Err(FormatError::BadRetest(at.key(
+            "retest",
+            format_args!("{retest:?} is not findings or always"),
+        )));
+    }
+    let fix = parse_fix(&at, class, raw.fix, &reads)?;
+    Ok(Check {
+        id: raw.id.clone(),
+        title: raw.title,
+        area: check_area,
+        class,
+        exposure,
+        distributions,
+        profiles,
+        reads,
+        combine_all,
+        retest,
+        requires: raw.requires.unwrap_or_default(),
+        fix,
+        advice: raw.advice,
+    })
+}
+
+fn parse_read(
+    at: &At<'_>,
+    key: &str,
+    distributions: &[String],
+    raw: RawRead,
+) -> Result<Read, FormatError> {
+    let fact = Fact::from_name(&raw.fact).ok_or_else(|| {
+        FormatError::UnknownFact(at.key(
+            &format!("{key}.fact"),
+            format_args!("unknown fact {:?}", raw.fact),
+        ))
+    })?;
+    let argument_key = format!("{key}.argument");
+    let words: Vec<String> = match (fact.arguments().is_empty(), raw.argument) {
+        (true, None) => Vec::new(),
+        (true, Some(_)) => {
+            return Err(FormatError::BadArgument(at.key(
+                &argument_key,
+                format_args!("{} takes no argument", fact.name()),
+            )));
+        }
+        (false, None) => {
+            return Err(FormatError::BadArgument(at.key(
+                &argument_key,
+                format_args!("{} needs an argument", fact.name()),
+            )));
+        }
+        (false, Some(argument)) => {
+            let words: Vec<&str> = argument.split(' ').collect();
+            if fact.check_arguments(&words).is_err() {
+                return Err(FormatError::BadArgument(at.key(
+                    &argument_key,
+                    format_args!("{argument:?} is not a valid argument of {}", fact.name()),
+                )));
+            }
+            words.into_iter().map(str::to_string).collect()
+        }
+    };
+    let comparison = |name: &str, value: &toml::Value| {
+        let comparison =
+            Comparison::parse(value).map_err(|e| FormatError::BadComparison(at.key(name, e)))?;
+        if !comparison.fits(fact.value_form()) {
+            return Err(FormatError::BadComparison(at.key(
+                name,
+                format_args!(
+                    "{} does not fit the values of {}",
+                    comparison.name(),
+                    fact.name()
+                ),
+            )));
+        }
+        Ok(comparison)
+    };
+    let finding_when = comparison(&format!("{key}.finding_when"), &raw.finding_when)?;
+    let mut by_distribution = BTreeMap::new();
+    for (distribution, value) in raw.finding_when_by_distribution.unwrap_or_default() {
+        let name = format!("{key}.finding_when_by_distribution.{distribution}");
+        if !distributions.contains(&distribution) {
+            return Err(FormatError::BadComparison(
+                at.key(&name, "the check does not list this distribution"),
+            ));
+        }
+        let parsed = comparison(&name, &value)?;
+        by_distribution.insert(distribution, parsed);
+    }
+    let unset_key = format!("{key}.unset_is");
+    let can_print_unset = UNSET_WORDS.iter().any(|w| fact.can_print(w));
+    let unset_is_finding = match (can_print_unset, raw.unset_is.as_deref()) {
+        (true, None) => {
+            return Err(FormatError::BadUnsetIs(at.key(
+                &unset_key,
+                format_args!(
+                    "{} can print an unset value, so it needs unset_is",
+                    fact.name()
+                ),
+            )));
+        }
+        (false, Some(_)) => {
+            return Err(FormatError::BadUnsetIs(at.key(
+                &unset_key,
+                format_args!("{} prints no unset value", fact.name()),
+            )));
+        }
+        (false, None) => None,
+        (true, Some("finding")) => Some(true),
+        (true, Some("clean")) => Some(false),
+        (true, Some(other)) => {
+            return Err(FormatError::BadUnsetIs(at.key(
+                &unset_key,
+                format_args!("{other:?} is not finding or clean"),
+            )));
+        }
+    };
+    Ok(Read {
+        key: ReadKey { fact, words },
+        finding_when,
+        by_distribution,
+        unset_is_finding,
+    })
+}
+
+/// The fact that a step type changes, which its check must read.
+fn fact_of(step: StepType) -> Fact {
+    match step {
+        StepType::SshDisablePasswordLogin => Fact::SshPasswordLogin,
+        StepType::AccountLock => Fact::AccountState,
+        StepType::FirewallRestrictPort => Fact::Listening,
+    }
+}
+
+fn parse_fix(
+    at: &At<'_>,
+    class: Class,
+    raw: Option<RawFix>,
+    reads: &[Read],
+) -> Result<Option<Fix>, FormatError> {
+    let raw = match (class, raw) {
+        (Class::HumanOnly, None) => return Ok(None),
+        (Class::HumanOnly, Some(_)) => {
+            return Err(FormatError::HumanOnly(
+                at.key("fix", "a human-only check has no fix"),
+            ));
+        }
+        (Class::Reversible, None) => {
+            return Err(FormatError::NoFix(
+                at.key("fix", "a reversible check needs a fix"),
+            ));
+        }
+        (Class::Reversible, Some(raw)) => raw,
+    };
+    let step = StepType::from_name(&raw.step).ok_or_else(|| {
+        FormatError::UnknownStep(
+            at.key("fix.step", format_args!("unknown step type {:?}", raw.step)),
+        )
+    })?;
+    let fact = fact_of(step);
+    let arguments: Vec<&ReadKey> = reads
+        .iter()
+        .map(|r| &r.key)
+        .filter(|k| k.fact == fact)
+        .collect();
+    if arguments.is_empty() {
+        return Err(FormatError::StepMismatch(at.key(
+            "fix.step",
+            format_args!("{} needs a read of {}", step.name(), fact.name()),
+        )));
+    }
+    match (step, &raw.allowed) {
+        (StepType::FirewallRestrictPort, None) => {
+            return Err(FormatError::BadParameter(at.key(
+                "fix.allowed",
+                "firewall_restrict_port needs the allowed addresses",
+            )));
+        }
+        (StepType::FirewallRestrictPort, Some(allowed)) if !valid_addresses(allowed) => {
+            return Err(FormatError::BadParameter(at.key(
+                "fix.allowed",
+                format_args!("{allowed:?} is not a valid list of allowed addresses"),
+            )));
+        }
+        (StepType::SshDisablePasswordLogin | StepType::AccountLock, Some(_)) => {
+            return Err(FormatError::BadParameter(at.key(
+                "fix.allowed",
+                format_args!("{} takes no allowed addresses", step.name()),
+            )));
+        }
+        _ => {}
+    }
+    for key in arguments {
+        let argument = key.words.join(" ");
+        let refused = match step {
+            StepType::AccountLock if NEVER_LOCKED.contains(&argument.as_str()) => {
+                Some(format!("account_lock may not lock {argument}"))
+            }
+            StepType::AccountLock if !ACCOUNTS.contains(&argument.as_str()) => {
+                Some(format!("{argument} is not in the helper's account list"))
+            }
+            StepType::FirewallRestrictPort
+                if step
+                    .check_words(&[argument.as_str(), raw.allowed.as_deref().unwrap_or("")])
+                    .is_err() =>
+            {
+                Some(format!("{argument:?} is not a port"))
+            }
+            _ => None,
+        };
+        if let Some(detail) = refused {
+            return Err(FormatError::BadParameter(
+                at.key(&format!("read.argument of {}", fact.name()), detail),
+            ));
+        }
+    }
+    Ok(Some(Fix {
+        step,
+        allowed: raw.allowed,
+    }))
+}
+
+/// Checks `requires` over the whole library: every id exists and is not the check itself,
+/// and the requirements form no cycle.
+pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), FormatError> {
+    for check in checks.values() {
+        for id in &check.requires {
+            let at = At {
+                area: &check.area,
+                id: &check.id,
+            };
+            if *id == check.id {
+                return Err(FormatError::BadRequires(
+                    at.key("requires", "a check cannot require itself"),
+                ));
+            }
+            if !checks.contains_key(id) {
+                return Err(FormatError::BadRequires(
+                    at.key("requires", format_args!("{id:?} is not in the library")),
+                ));
+            }
+        }
+    }
+    // Depth-first search: a check met again while it is on the path closes a cycle.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mark {
+        OnPath,
+        Done,
+    }
+    fn visit<'a>(
+        id: &'a str,
+        checks: &'a BTreeMap<String, Check>,
+        marks: &mut BTreeMap<&'a str, Mark>,
+    ) -> Result<(), FormatError> {
+        match marks.get(id) {
+            Some(Mark::Done) => return Ok(()),
+            Some(Mark::OnPath) => {
+                let check = &checks[id];
+                return Err(FormatError::BadRequires(
+                    At {
+                        area: &check.area,
+                        id,
+                    }
+                    .key("requires", "the requirements form a cycle"),
+                ));
+            }
+            None => {}
+        }
+        marks.insert(id, Mark::OnPath);
+        for next in &checks[id].requires {
+            visit(next, checks, marks)?;
+        }
+        marks.insert(id, Mark::Done);
+        Ok(())
+    }
+    let mut marks = BTreeMap::new();
+    for id in checks.keys() {
+        visit(id, checks, &mut marks)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids() {
+        let long = format!("a{}", "-".repeat(64));
+        for id in ["", "-a", "A", "a_b", "a.b", long.as_str()] {
+            assert!(!valid_id(id), "{id:?}");
+        }
+        for id in ["a", "0", "management-port-public"] {
+            assert!(valid_id(id), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn areas() {
+        assert_eq!(AREAS.lines().count(), 17);
+        assert!(is_area("ssh") && is_area("packages"));
+        assert!(!is_area("") && !is_area("network"));
+    }
+}

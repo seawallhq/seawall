@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use checks::Library;
 use checks::{
     ACCOUNTS, CheckFailed, Class, FACTS, FormatError, HEALTH_TYPES, HealthCheck, ReadFailed,
     STEP_TYPES, State, StepType, load, parse,
@@ -923,4 +924,619 @@ fn one_list_matches_the_design() {
     assert_eq!(built("built"), Some(true));
     assert_eq!(built("not built yet"), Some(false));
     assert_eq!(built("later"), None);
+}
+
+// --- Area files ------------------------------------------------------------------------------
+
+/// An area file of today's facts: `[defaults]`, a check that takes them all, and a check that
+/// overrides some.
+const SSH_AREA: &str = r#"
+[defaults]
+area = "ssh"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "ssh-password-login"
+title = "The SSH server refuses password login"
+class = "reversible"
+advice = "A person who logs in with a password and has no key can no longer log in."
+read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
+fix = { step = "ssh_disable_password_login" }
+
+[[check]]
+id = "ssh-no-pending-plan"
+title = "No plan waits on the target"
+class = "human-only"
+exposure = "detection"
+distributions = ["debian 13"]
+profiles = ["strict"]
+retest = "always"
+requires = ["ssh-password-login"]
+advice = "Confirm or reverse the plan that waits."
+read = [{ fact = "pending", finding_when = { not_equals = "none" }, unset_is = "clean" }]
+"#;
+
+const ACCOUNTS_AREA: &str = r#"
+[defaults]
+area = "accounts"
+class = "reversible"
+distributions = ["debian 13"]
+profiles = ["strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "default-account-unlocked"
+title = "No default account is unlocked"
+advice = "Locking an account stops its logins."
+read = [
+  { fact = "account_state", argument = "guest", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "admin", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+]
+fix = { step = "account_lock" }
+"#;
+
+const FIREWALL_AREA: &str = r#"
+[[check]]
+id = "management-port-public"
+area = "firewall"
+title = "The management port is not open to every address"
+class = "reversible"
+exposure = "initial-access"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+advice = "A client outside the allowed addresses can no longer connect."
+read = [{ fact = "listening", argument = "8080", finding_when = { in = ["non-local firewall=allowed", "non-local firewall=restricted"] } }]
+fix = { step = "firewall_restrict_port", allowed = "10.0.0.0/8,fd00::/8" }
+"#;
+
+const PACKAGES_AREA: &str = r#"
+[[check]]
+id = "package-below-fixed"
+area = "packages"
+title = "No package is below its fixed version"
+class = "human-only"
+exposure = "initial-access"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+retest = "always"
+advice = "Upgrade the package to its fixed version."
+read = [{ fact = "package_version", argument = "libde265-0", finding_when = { version_below = "1.0.15-1+deb13u1" }, finding_when_by_distribution = { "ubuntu 24.04" = { version_below = "1.0.15-1ubuntu0.1" } } }]
+"#;
+
+/// Parses the area file and returns the error, failing when the file is accepted. The message
+/// must name each of `names`: the area, the check id and the key.
+fn area_refused(area: &str, text: &str, names: &[&str]) -> FormatError {
+    let error = match Library::parse_area(area, text) {
+        Ok(library) => panic!("accepted: {library:?}"),
+        Err(e) => e,
+    };
+    let message = error.to_string();
+    for name in names {
+        assert!(message.contains(name), "{name:?} not in {message:?}");
+    }
+    error
+}
+
+/// Replaces one text of the file, which must be there.
+fn with(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "{from:?}");
+    text.replacen(from, to, 1)
+}
+
+#[test]
+fn area_files_load_with_defaults_and_overrides() {
+    let library = Library::parse_area("ssh", SSH_AREA).unwrap();
+    let ssh = library.check("ssh-password-login").unwrap();
+    assert_eq!(ssh.area(), "ssh");
+    assert_eq!(ssh.class(), Class::Reversible);
+    assert_eq!(ssh.exposure(), "initial-access");
+    assert_eq!(ssh.distributions(), ["debian 13", "ubuntu 24.04"]);
+    assert_eq!(ssh.profiles(), ["baseline", "strict"]);
+    assert_eq!(ssh.retest(), "findings");
+    assert!(ssh.requires().is_empty());
+    assert_eq!(ssh.title(), "The SSH server refuses password login");
+    let pending = library.check("ssh-no-pending-plan").unwrap();
+    assert_eq!(pending.class(), Class::HumanOnly);
+    assert_eq!(pending.exposure(), "detection");
+    assert_eq!(pending.distributions(), ["debian 13"]);
+    assert_eq!(pending.profiles(), ["strict"]);
+    assert_eq!(pending.retest(), "always");
+    assert_eq!(pending.requires(), ["ssh-password-login"]);
+    assert_eq!(pending.advice(), "Confirm or reverse the plan that waits.");
+    assert!(library.check("nothing").is_none());
+
+    for (area, text) in [
+        ("accounts", ACCOUNTS_AREA),
+        ("firewall", FIREWALL_AREA),
+        ("packages", PACKAGES_AREA),
+    ] {
+        let library = Library::parse_area(area, text).unwrap_or_else(|e| panic!("{area}: {e}"));
+        assert_eq!(library.profile("strict").unwrap().len(), 1, "{area}");
+    }
+}
+
+#[test]
+fn area_name_and_area_key() {
+    area_refused("network", SSH_AREA, &["network"]);
+    assert!(matches!(
+        area_refused("network", SSH_AREA, &[]),
+        FormatError::BadArea(_)
+    ));
+    let error = area_refused("sudo", SSH_AREA, &["sudo", "ssh-password-login", "area"]);
+    assert!(matches!(error, FormatError::BadArea(_)));
+    let text = with(SSH_AREA, "area = \"ssh\"", "area = \"network\"");
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "area"]);
+    assert!(matches!(error, FormatError::BadArea(_)));
+    let text = with(SSH_AREA, "area = \"ssh\"\n", "");
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "area"]);
+    assert!(matches!(error, FormatError::BadArea(_)));
+}
+
+#[test]
+fn area_id() {
+    let text = with(
+        SSH_AREA,
+        "id = \"ssh-password-login\"",
+        "id = \"SSH_login\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "SSH_login", "id"]);
+    assert!(matches!(error, FormatError::BadId(_)));
+    let text = with(
+        SSH_AREA,
+        "id = \"ssh-no-pending-plan\"",
+        "id = \"ssh-password-login\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "id"]);
+    assert!(matches!(error, FormatError::RepeatedId(_)));
+}
+
+#[test]
+fn area_title_and_advice() {
+    let names = ["ssh", "ssh-password-login", "title"];
+    for title in [String::new(), "t".repeat(101)] {
+        let text = with(
+            SSH_AREA,
+            "title = \"The SSH server refuses password login\"",
+            &format!("title = \"{title}\""),
+        );
+        assert!(matches!(
+            area_refused("ssh", &text, &names),
+            FormatError::BadTitle(_)
+        ));
+    }
+    let text = with(
+        SSH_AREA,
+        "title = \"The SSH server refuses password login\"",
+        &format!("title = \"{}\"", "é".repeat(100)),
+    );
+    assert!(Library::parse_area("ssh", &text).is_ok());
+    let names = ["ssh", "ssh-password-login", "advice"];
+    for advice in [String::new(), "a".repeat(601)] {
+        let text = with(
+            SSH_AREA,
+            "advice = \"A person who logs in with a password and has no key can no longer log in.\"",
+            &format!("advice = \"{advice}\""),
+        );
+        assert!(matches!(
+            area_refused("ssh", &text, &names),
+            FormatError::BadAdvice(_)
+        ));
+    }
+    let text = with(
+        SSH_AREA,
+        "title = \"The SSH server refuses password login\"\n",
+        "",
+    );
+    assert!(matches!(
+        area_refused("ssh", &text, &["title"]),
+        FormatError::Toml(_)
+    ));
+}
+
+#[test]
+fn area_class_and_exposure() {
+    let names = ["ssh", "ssh-password-login", "class"];
+    let text = with(SSH_AREA, "class = \"reversible\"", "class = \"automatic\"");
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadClass(_)
+    ));
+    let text = with(SSH_AREA, "class = \"reversible\"\n", "");
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadClass(_)
+    ));
+    let names = ["ssh", "ssh-password-login", "exposure"];
+    let text = with(
+        SSH_AREA,
+        "exposure = \"initial-access\"",
+        "exposure = \"remote\"",
+    );
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadExposure(_)
+    ));
+    let text = with(SSH_AREA, "exposure = \"initial-access\"\n", "");
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadExposure(_)
+    ));
+}
+
+#[test]
+fn area_distributions_and_profiles() {
+    let names = ["ssh", "ssh-password-login", "distributions"];
+    for value in [
+        "[]",
+        "[\"debian 13\", \"debian 13\"]",
+        "[\"Debian 13\"]",
+        "[\"debian\"]",
+    ] {
+        let text = with(
+            SSH_AREA,
+            "distributions = [\"debian 13\", \"ubuntu 24.04\"]",
+            &format!("distributions = {value}"),
+        );
+        assert!(
+            matches!(
+                area_refused("ssh", &text, &names),
+                FormatError::BadDistributions(_)
+            ),
+            "{value}"
+        );
+    }
+    let names = ["ssh", "ssh-password-login", "profiles"];
+    for value in [
+        "[]",
+        "[\"strict\", \"strict\"]",
+        "[\"strict\", \"custom\"]",
+        "[\"baseline\"]",
+    ] {
+        let text = with(
+            SSH_AREA,
+            "profiles = [\"baseline\", \"strict\"]",
+            &format!("profiles = {value}"),
+        );
+        assert!(
+            matches!(
+                area_refused("ssh", &text, &names),
+                FormatError::BadProfiles(_)
+            ),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn area_reads() {
+    let names = ["ssh", "ssh-password-login", "read"];
+    let read =
+        "read = [{ fact = \"ssh_password_login\", finding_when = { equals = \"enabled\" } }]";
+    let text = with(SSH_AREA, read, "read = []");
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadReads(_)
+    ));
+    let one = "{ fact = \"ssh_password_login\", finding_when = { equals = \"enabled\" } }";
+    let nine = [one; 9].join(", ");
+    let text = with(SSH_AREA, read, &format!("read = [{nine}]"));
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadReads(_)
+    ));
+    let eight = [one; 8].join(", ");
+    let text = with(SSH_AREA, read, &format!("read = [{eight}]"));
+    let library = Library::parse_area("ssh", &text).unwrap();
+    assert_eq!(
+        library
+            .check("ssh-password-login")
+            .unwrap()
+            .needed_reads()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn area_fact_and_argument() {
+    let text = with(
+        SSH_AREA,
+        "fact = \"ssh_password_login\"",
+        "fact = \"ssh_root_login\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "read[0].fact"]);
+    assert!(matches!(error, FormatError::UnknownFact(_)));
+    let names = ["accounts", "default-account-unlocked", "read[0].argument"];
+    for (from, to) in [
+        ("argument = \"guest\", ", ""),
+        ("argument = \"guest\"", "argument = \"Guest\""),
+        ("argument = \"guest\"", "argument = \"guest admin\""),
+    ] {
+        let text = with(ACCOUNTS_AREA, from, to);
+        assert!(
+            matches!(
+                area_refused("accounts", &text, &names),
+                FormatError::BadArgument(_)
+            ),
+            "{to}"
+        );
+    }
+    let text = with(
+        SSH_AREA,
+        "fact = \"ssh_password_login\",",
+        "fact = \"ssh_password_login\", argument = \"22\",",
+    );
+    let error = area_refused(
+        "ssh",
+        &text,
+        &["ssh", "ssh-password-login", "read[0].argument"],
+    );
+    assert!(matches!(error, FormatError::BadArgument(_)));
+}
+
+#[test]
+fn area_finding_when() {
+    let names = ["ssh", "ssh-password-login", "read[0].finding_when"];
+    for value in [
+        "{ equals = \"enabled\", not_equals = \"disabled\" }",
+        "{}",
+        "{ matches = \"enabled\" }",
+        "\"enabled\"",
+        "{ equals = 1 }",
+        "{ equals = \"maybe\" }",
+        "{ mode_exceeds = \"0644\" }",
+        "{ has_line = \"enabled\" }",
+    ] {
+        let text = with(
+            SSH_AREA,
+            "finding_when = { equals = \"enabled\" }",
+            &format!("finding_when = {value}"),
+        );
+        assert!(
+            matches!(
+                area_refused("ssh", &text, &names),
+                FormatError::BadComparison(_)
+            ),
+            "{value}"
+        );
+    }
+    let text = with(SSH_AREA, "finding_when = { equals = \"enabled\" } ", "");
+    assert!(matches!(
+        area_refused("ssh", &text, &["finding_when"]),
+        FormatError::Toml(_)
+    ));
+}
+
+#[test]
+fn area_finding_when_by_distribution() {
+    let names = [
+        "packages",
+        "package-below-fixed",
+        "read[0].finding_when_by_distribution.debian 12",
+    ];
+    let text = with(PACKAGES_AREA, "\"ubuntu 24.04\" = {", "\"debian 12\" = {");
+    assert!(matches!(
+        area_refused("packages", &text, &names),
+        FormatError::BadComparison(_)
+    ));
+    let text = with(
+        PACKAGES_AREA,
+        "{ version_below = \"1.0.15-1ubuntu0.1\" }",
+        "{ version_below = \"not a version\" }",
+    );
+    let error = area_refused("packages", &text, &["read[0].finding_when_by_distribution"]);
+    assert!(matches!(error, FormatError::BadComparison(_)));
+}
+
+#[test]
+fn area_unset_is() {
+    let names = ["accounts", "default-account-unlocked", "read[0].unset_is"];
+    let text = with(ACCOUNTS_AREA, ", unset_is = \"clean\"", "");
+    assert!(matches!(
+        area_refused("accounts", &text, &names),
+        FormatError::BadUnsetIs(_)
+    ));
+    let text = with(
+        ACCOUNTS_AREA,
+        "unset_is = \"clean\"",
+        "unset_is = \"unknown\"",
+    );
+    assert!(matches!(
+        area_refused("accounts", &text, &names),
+        FormatError::BadUnsetIs(_)
+    ));
+    let text = with(
+        SSH_AREA,
+        "finding_when = { equals = \"enabled\" }",
+        "finding_when = { equals = \"enabled\" }, unset_is = \"clean\"",
+    );
+    let error = area_refused(
+        "ssh",
+        &text,
+        &["ssh", "ssh-password-login", "read[0].unset_is"],
+    );
+    assert!(matches!(error, FormatError::BadUnsetIs(_)));
+}
+
+#[test]
+fn area_combine_and_retest() {
+    let text = with(SSH_AREA, "retest = \"always\"", "retest = \"never\"");
+    let error = area_refused("ssh", &text, &["ssh", "ssh-no-pending-plan", "retest"]);
+    assert!(matches!(error, FormatError::BadRetest(_)));
+    let text = with(SSH_AREA, "retest = \"always\"", "combine = \"most\"");
+    let error = area_refused("ssh", &text, &["ssh", "ssh-no-pending-plan", "combine"]);
+    assert!(matches!(error, FormatError::BadCombine(_)));
+    for combine in ["any", "all"] {
+        let text = with(
+            SSH_AREA,
+            "retest = \"always\"",
+            &format!("combine = \"{combine}\""),
+        );
+        assert!(Library::parse_area("ssh", &text).is_ok(), "{combine}");
+    }
+}
+
+#[test]
+fn area_requires() {
+    let names = ["ssh", "ssh-no-pending-plan", "requires"];
+    let text = with(
+        SSH_AREA,
+        "requires = [\"ssh-password-login\"]",
+        "requires = [\"ssh-root-login\"]",
+    );
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadRequires(_)
+    ));
+    let text = with(
+        SSH_AREA,
+        "requires = [\"ssh-password-login\"]",
+        "requires = [\"ssh-no-pending-plan\"]",
+    );
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::BadRequires(_)
+    ));
+    let text = with(
+        SSH_AREA,
+        "class = \"reversible\"\n",
+        "class = \"reversible\"\nrequires = [\"ssh-no-pending-plan\"]\n",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "requires", "cycle"]);
+    assert!(matches!(error, FormatError::BadRequires(_)));
+}
+
+#[test]
+fn area_fix() {
+    let names = ["ssh", "ssh-password-login", "fix"];
+    let text = with(
+        SSH_AREA,
+        "fix = { step = \"ssh_disable_password_login\" }\n",
+        "",
+    );
+    assert!(matches!(
+        area_refused("ssh", &text, &names),
+        FormatError::NoFix(_)
+    ));
+    let text = with(
+        PACKAGES_AREA,
+        "retest = \"always\"\n",
+        "retest = \"always\"\nfix = { step = \"account_lock\" }\n",
+    );
+    let error = area_refused(
+        "packages",
+        &text,
+        &["packages", "package-below-fixed", "fix"],
+    );
+    assert!(matches!(error, FormatError::HumanOnly(_)));
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"ssh_disable_login\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.step"]);
+    assert!(matches!(error, FormatError::UnknownStep(_)));
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"account_lock\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.step"]);
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"ssh_disable_password_login\", allowed = \"10.0.0.0/8\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.allowed"]);
+    assert!(matches!(error, FormatError::BadParameter(_)));
+    let names = ["firewall", "management-port-public", "fix.allowed"];
+    for to in ["", ", allowed = \"10.0.0.1/8\""] {
+        let text = with(FIREWALL_AREA, ", allowed = \"10.0.0.0/8,fd00::/8\"", to);
+        assert!(
+            matches!(
+                area_refused("firewall", &text, &names),
+                FormatError::BadParameter(_)
+            ),
+            "{to}"
+        );
+    }
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"ssh_disable_password_login\", delay = 30",
+    );
+    assert!(matches!(
+        area_refused("ssh", &text, &["delay"]),
+        FormatError::Toml(_)
+    ));
+}
+
+#[test]
+fn area_fix_arguments() {
+    for account in ["root", "nobody"] {
+        let text = with(
+            ACCOUNTS_AREA,
+            "argument = \"admin\"",
+            &format!("argument = \"{account}\""),
+        );
+        let error = area_refused(
+            "accounts",
+            &text,
+            &[
+                "accounts",
+                "default-account-unlocked",
+                "account_state",
+                account,
+            ],
+        );
+        assert!(matches!(error, FormatError::BadParameter(_)), "{account}");
+    }
+    // The fact's own form refuses a port first, before the step's words.
+    let text = with(FIREWALL_AREA, "argument = \"8080\"", "argument = \"http\"");
+    let error = area_refused(
+        "firewall",
+        &text,
+        &["firewall", "management-port-public", "read[0].argument"],
+    );
+    assert!(matches!(error, FormatError::BadArgument(_)));
+}
+
+#[test]
+fn area_unknown_keys() {
+    for (from, to, key) in [
+        (
+            "advice = \"Confirm",
+            "evaluator = \"advisories_below_fixed\"\nadvice = \"Confirm",
+            "evaluator",
+        ),
+        (
+            "advice = \"Confirm",
+            "refs = [\"cis-5.1\"]\nadvice = \"Confirm",
+            "refs",
+        ),
+        (
+            "advice = \"Confirm",
+            "refs_reason = \"none\"\nadvice = \"Confirm",
+            "refs_reason",
+        ),
+        (
+            "exposure = \"initial-access\"\n",
+            "exposure = \"initial-access\"\nseverity = \"high\"\n",
+            "severity",
+        ),
+        (
+            "finding_when = { not_equals = \"none\" }",
+            "finding_when = { not_equals = \"none\" }, weight = 2",
+            "weight",
+        ),
+    ] {
+        let text = with(SSH_AREA, from, to);
+        assert!(
+            matches!(area_refused("ssh", &text, &[key]), FormatError::Toml(_)),
+            "{key}"
+        );
+    }
 }

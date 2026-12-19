@@ -1,0 +1,433 @@
+//! The comparisons of an area file: the closed list of "Check format" in
+//! docs/designs/check_library.md.
+//!
+//! A comparison reads the value that it is given. On its own, that is the whole value of a read.
+//! Inside `any_line` and `no_line`, it is one field of a line: a line splits into fields on
+//! single spaces, and the table of the comparison names each field by its number, from 1.
+
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
+
+use protocol::debver::{compare_debian_versions, valid_debian_version};
+use protocol::facts::ValueForm;
+
+use crate::format::FormatError;
+use crate::library::FindingItem;
+
+/// A value that a comparison cannot read: a number comparison on a value that is not a whole
+/// number, a mode that is not four octal digits, a line without the field that a table names,
+/// or a value that is not a Debian version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unexpected;
+
+/// One comparison of `finding_when`. Each variant gives when the value is a finding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Comparison {
+    /// `equals`: the value is the text.
+    Equals(String),
+    /// `not_equals`: the value is not the text.
+    NotEquals(String),
+    /// `in`: the value is one of the list.
+    In(Vec<String>),
+    /// `not_in`: the value is none of the list.
+    NotIn(Vec<String>),
+    /// `int_below`: the value is a whole number below the bound.
+    IntBelow(i64),
+    /// `int_above`: the value is a whole number above the bound.
+    IntAbove(i64),
+    /// `mode_exceeds`: the mode, four octal digits, has a bit outside the given mode.
+    ModeExceeds(u32),
+    /// `owner_not`: the owner is not the given one.
+    OwnerNot(String),
+    /// `group_not_in`: the group is none of the list.
+    GroupNotIn(Vec<String>),
+    /// `word_missing`: the word is missing from the value split on blanks and commas.
+    WordMissing(String),
+    /// `word_present`: the word is in the value split on blanks and commas.
+    WordPresent(String),
+    /// `list_has_any`: the value split on commas holds any word of the list.
+    ListHasAny(Vec<String>),
+    /// `has_line`: a line equals the text.
+    HasLine(String),
+    /// `lacks_line`: no line equals the text.
+    LacksLine(String),
+    /// `any_line`: a line matches every field comparison of the table.
+    AnyLine(BTreeMap<usize, Comparison>),
+    /// `no_line`: no line matches every field comparison of the table.
+    NoLine(BTreeMap<usize, Comparison>),
+    /// `not_empty`: the value has a line other than `none`.
+    NotEmpty,
+    /// `duplicate_field`: two lines share the value of this field.
+    DuplicateField(usize),
+    /// `version_below`: the installed version is below this Debian version. `not-installed`
+    /// is never below it.
+    VersionBelow(String),
+}
+
+/// The names of the comparisons, in the order of the table of "Check format".
+pub const COMPARISONS: [&str; 19] = [
+    "equals",
+    "not_equals",
+    "in",
+    "not_in",
+    "int_below",
+    "int_above",
+    "mode_exceeds",
+    "owner_not",
+    "group_not_in",
+    "word_missing",
+    "word_present",
+    "list_has_any",
+    "has_line",
+    "lacks_line",
+    "any_line",
+    "no_line",
+    "not_empty",
+    "duplicate_field",
+    "version_below",
+];
+
+fn refused(message: String) -> FormatError {
+    FormatError::BadComparison(message)
+}
+
+fn text(name: &str, value: &toml::Value) -> Result<String, FormatError> {
+    value
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| refused(format!("{name} takes a string")))
+}
+
+fn list(name: &str, value: &toml::Value) -> Result<Vec<String>, FormatError> {
+    let toml::Value::Array(values) = value else {
+        return Err(refused(format!("{name} takes a list of strings")));
+    };
+    if values.is_empty() {
+        return Err(refused(format!(
+            "{name} takes a list of one or more strings"
+        )));
+    }
+    values.iter().map(|v| text(name, v)).collect()
+}
+
+fn integer(name: &str, value: &toml::Value) -> Result<i64, FormatError> {
+    value
+        .as_integer()
+        .ok_or_else(|| refused(format!("{name} takes a whole number")))
+}
+
+fn field_number(name: &str, value: &str) -> Result<usize, FormatError> {
+    value
+        .parse::<usize>()
+        .ok()
+        .filter(|&n| n >= 1 && value.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| refused(format!("{name}: {value:?} is not a field number from 1")))
+}
+
+/// A mode of four octal digits, such as `0644`.
+fn mode(value: &str) -> Option<u32> {
+    if value.len() != 4 || !value.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return None;
+    }
+    u32::from_str_radix(value, 8).ok()
+}
+
+fn fields(line: &str) -> Vec<&str> {
+    line.split(' ').collect()
+}
+
+impl Comparison {
+    /// Parses the TOML table of one comparison, such as `{ not_equals = "0" }`. It refuses a
+    /// value that is not a table of exactly one comparison, an unknown comparison, an argument
+    /// of the wrong type, an empty list, and for `any_line` and `no_line` a field number of 0
+    /// or a nested `any_line`, `no_line` or `duplicate_field`.
+    pub fn parse(value: &toml::Value) -> Result<Comparison, FormatError> {
+        Self::parse_at(value, false)
+    }
+
+    fn parse_at(value: &toml::Value, in_field: bool) -> Result<Comparison, FormatError> {
+        let toml::Value::Table(table) = value else {
+            return Err(refused("needs a table of one comparison".to_string()));
+        };
+        let mut entries = table.iter();
+        let (Some((name, argument)), None) = (entries.next(), entries.next()) else {
+            return Err(refused(format!(
+                "needs exactly one comparison, not {}",
+                table.len()
+            )));
+        };
+        let name = name.as_str();
+        if in_field && matches!(name, "any_line" | "no_line" | "duplicate_field") {
+            return Err(refused(format!("{name} cannot compare one field")));
+        }
+        Ok(match name {
+            "equals" => Self::Equals(text(name, argument)?),
+            "not_equals" => Self::NotEquals(text(name, argument)?),
+            "in" => Self::In(list(name, argument)?),
+            "not_in" => Self::NotIn(list(name, argument)?),
+            "int_below" => Self::IntBelow(integer(name, argument)?),
+            "int_above" => Self::IntAbove(integer(name, argument)?),
+            "mode_exceeds" => {
+                let given = text(name, argument)?;
+                Self::ModeExceeds(mode(&given).ok_or_else(|| {
+                    refused(format!("{name}: {given:?} is not four octal digits"))
+                })?)
+            }
+            "owner_not" => Self::OwnerNot(text(name, argument)?),
+            "group_not_in" => Self::GroupNotIn(list(name, argument)?),
+            "word_missing" => Self::WordMissing(text(name, argument)?),
+            "word_present" => Self::WordPresent(text(name, argument)?),
+            "list_has_any" => Self::ListHasAny(list(name, argument)?),
+            "has_line" => Self::HasLine(text(name, argument)?),
+            "lacks_line" => Self::LacksLine(text(name, argument)?),
+            "any_line" | "no_line" => {
+                let toml::Value::Table(by_field) = argument else {
+                    return Err(refused(format!(
+                        "{name} takes a table from field number to comparison"
+                    )));
+                };
+                if by_field.is_empty() {
+                    return Err(refused(format!(
+                        "{name} takes one or more field comparisons"
+                    )));
+                }
+                let mut table = BTreeMap::new();
+                for (field, comparison) in by_field {
+                    let number = field_number(name, field)?;
+                    let comparison = Self::parse_at(comparison, true)
+                        .map_err(|e| refused(format!("{name}.{field}: {e}")))?;
+                    table.insert(number, comparison);
+                }
+                if name == "any_line" {
+                    Self::AnyLine(table)
+                } else {
+                    Self::NoLine(table)
+                }
+            }
+            "not_empty" => match argument.as_bool() {
+                Some(true) => Self::NotEmpty,
+                _ => return Err(refused(format!("{name} takes true"))),
+            },
+            "duplicate_field" => {
+                let number = integer(name, argument)?;
+                Self::DuplicateField(
+                    usize::try_from(number)
+                        .ok()
+                        .filter(|&n| n >= 1)
+                        .ok_or_else(|| {
+                            refused(format!("{name}: {number} is not a field number from 1"))
+                        })?,
+                )
+            }
+            "version_below" => Self::VersionBelow(text(name, argument)?),
+            _ => return Err(refused(format!("unknown comparison {name:?}"))),
+        })
+    }
+
+    /// The name of the comparison, as an area file writes it.
+    pub fn name(&self) -> &'static str {
+        let index = match self {
+            Self::Equals(_) => 0,
+            Self::NotEquals(_) => 1,
+            Self::In(_) => 2,
+            Self::NotIn(_) => 3,
+            Self::IntBelow(_) => 4,
+            Self::IntAbove(_) => 5,
+            Self::ModeExceeds(_) => 6,
+            Self::OwnerNot(_) => 7,
+            Self::GroupNotIn(_) => 8,
+            Self::WordMissing(_) => 9,
+            Self::WordPresent(_) => 10,
+            Self::ListHasAny(_) => 11,
+            Self::HasLine(_) => 12,
+            Self::LacksLine(_) => 13,
+            Self::AnyLine(_) => 14,
+            Self::NoLine(_) => 15,
+            Self::NotEmpty => 16,
+            Self::DuplicateField(_) => 17,
+            Self::VersionBelow(_) => 18,
+        };
+        COMPARISONS[index]
+    }
+
+    /// Whether the comparison fits a fact of this value form, the check of the loader.
+    /// `equals`, `not_equals`, `in` and `not_in` need values that the form can print.
+    /// `version_below` needs [`ValueForm::DebianVersionOrNotInstalled`] and a Debian version.
+    /// `has_line`, `lacks_line` and `not_empty` need a form of several lines. Every other
+    /// comparison reads fields or numbers that no value form of today's facts has, so it fits
+    /// none of them.
+    pub fn fits(&self, form: ValueForm) -> bool {
+        let multi_line = matches!(form, ValueForm::PlanIdsOrNone | ValueForm::ApproverKeys);
+        match self {
+            Self::Equals(v) | Self::NotEquals(v) => form.check(v),
+            Self::In(values) | Self::NotIn(values) => values.iter().all(|v| form.check(v)),
+            Self::VersionBelow(v) => {
+                form == ValueForm::DebianVersionOrNotInstalled && valid_debian_version(v)
+            }
+            Self::HasLine(_) | Self::LacksLine(_) | Self::NotEmpty => multi_line,
+            Self::IntBelow(_)
+            | Self::IntAbove(_)
+            | Self::ModeExceeds(_)
+            | Self::OwnerNot(_)
+            | Self::GroupNotIn(_)
+            | Self::WordMissing(_)
+            | Self::WordPresent(_)
+            | Self::ListHasAny(_)
+            | Self::AnyLine(_)
+            | Self::NoLine(_)
+            | Self::DuplicateField(_) => false,
+        }
+    }
+
+    /// Compares the value of a read. `key` is the key of the read: its argument words joined
+    /// by one space, or the fact name for a fact without an argument. The result is empty for a
+    /// clean value and holds the items of a finding:
+    ///
+    /// *   `has_line`: one item per matching line, keyed by the line.
+    /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields.
+    /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
+    ///     that shares it.
+    /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the
+    ///     field numbers of the table.
+    /// *   Every other comparison: one item keyed by `key`, with the value.
+    pub fn evaluate(&self, key: &str, value: &str) -> Result<Vec<FindingItem>, Unexpected> {
+        let one = |field: String| {
+            vec![FindingItem {
+                key: key.to_string(),
+                fields: vec![field],
+            }]
+        };
+        Ok(match self {
+            Self::HasLine(given) => value
+                .split('\n')
+                .filter(|line| line == given)
+                .map(|line| FindingItem {
+                    key: line.to_string(),
+                    fields: Vec::new(),
+                })
+                .collect(),
+            Self::LacksLine(given) => {
+                if value.split('\n').any(|line| line == given) {
+                    Vec::new()
+                } else {
+                    one(given.clone())
+                }
+            }
+            Self::AnyLine(table) => {
+                let mut items = Vec::new();
+                for line in value.split('\n') {
+                    if line_matches(table, line)? {
+                        let fields = fields(line);
+                        items.push(FindingItem {
+                            key: fields[0].to_string(),
+                            fields: fields.into_iter().map(str::to_string).collect(),
+                        });
+                    }
+                }
+                items
+            }
+            Self::NoLine(table) => {
+                let mut any = false;
+                for line in value.split('\n') {
+                    any |= line_matches(table, line)?;
+                }
+                if any {
+                    Vec::new()
+                } else {
+                    vec![FindingItem {
+                        key: key.to_string(),
+                        fields: table.keys().map(usize::to_string).collect(),
+                    }]
+                }
+            }
+            Self::DuplicateField(number) => {
+                let mut by_value: Vec<(String, Vec<String>)> = Vec::new();
+                for line in value.split('\n') {
+                    let fields = fields(line);
+                    let shared = fields.get(number - 1).ok_or(Unexpected)?;
+                    match by_value.iter_mut().find(|(v, _)| v == shared) {
+                        Some((_, names)) => names.push(fields[0].to_string()),
+                        None => by_value.push((shared.to_string(), vec![fields[0].to_string()])),
+                    }
+                }
+                by_value
+                    .into_iter()
+                    .filter(|(_, names)| names.len() > 1)
+                    .map(|(key, fields)| FindingItem { key, fields })
+                    .collect()
+            }
+            _ => {
+                if self.finds(value)? {
+                    one(value.to_string())
+                } else {
+                    Vec::new()
+                }
+            }
+        })
+    }
+
+    /// Whether a comparison that reads one value finds it.
+    fn finds(&self, value: &str) -> Result<bool, Unexpected> {
+        let words = |separators: &[char]| {
+            value
+                .split(separators)
+                .filter(|w| !w.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        Ok(match self {
+            Self::Equals(given) => value == given,
+            Self::NotEquals(given) => value != given,
+            Self::In(values) => values.iter().any(|v| v == value),
+            Self::NotIn(values) => !values.iter().any(|v| v == value),
+            Self::IntBelow(bound) => whole_number(value)? < *bound,
+            Self::IntAbove(bound) => whole_number(value)? > *bound,
+            Self::ModeExceeds(given) => mode(value).ok_or(Unexpected)? & !given != 0,
+            Self::OwnerNot(given) => value != given,
+            Self::GroupNotIn(values) => !values.iter().any(|v| v == value),
+            Self::WordMissing(word) => !words(&[' ', '\t', ',']).contains(word),
+            Self::WordPresent(word) => words(&[' ', '\t', ',']).contains(word),
+            Self::ListHasAny(given) => {
+                let listed: Vec<&str> = value.split(',').map(str::trim).collect();
+                given.iter().any(|g| listed.contains(&g.as_str()))
+            }
+            Self::NotEmpty => value.split('\n').any(|line| line != "none"),
+            Self::VersionBelow(fixed) => {
+                if value == "not-installed" {
+                    false
+                } else if valid_debian_version(value) {
+                    compare_debian_versions(value, fixed) == Ordering::Less
+                } else {
+                    return Err(Unexpected);
+                }
+            }
+            Self::HasLine(_)
+            | Self::LacksLine(_)
+            | Self::AnyLine(_)
+            | Self::NoLine(_)
+            | Self::DuplicateField(_) => !self.evaluate("", value)?.is_empty(),
+        })
+    }
+}
+
+/// A whole number, with an optional leading `-`.
+fn whole_number(value: &str) -> Result<i64, Unexpected> {
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(Unexpected);
+    }
+    value.parse().map_err(|_| Unexpected)
+}
+
+/// Whether the line matches every field comparison of the table. A line without a field that
+/// the table names, or a field that its comparison cannot read, cannot be read. Every field is
+/// compared, so the result does not depend on the order of the table.
+fn line_matches(table: &BTreeMap<usize, Comparison>, line: &str) -> Result<bool, Unexpected> {
+    let fields = fields(line);
+    let mut matches = true;
+    for (number, comparison) in table {
+        let field = fields.get(number - 1).ok_or(Unexpected)?;
+        matches &= comparison.finds(field)?;
+    }
+    Ok(matches)
+}

@@ -1,15 +1,28 @@
-//! The check files of Seawall: load and validate a check file, turn the value of a fact into a
-//! state, and build the plan of a finding.
+//! The checks of Seawall.
 //!
-//! A check file is TOML. [`parse`] checks the text, and [`load`] reads a file, checks it and also
-//! checks that the file name is `<id>.toml`. The format is in "Check files" of
-//! docs/designs/seawall.md. The closed lists of facts, step types, health types and accounts are
-//! [`FACTS`], [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`]. They live in crates/protocol,
-//! the one copy of each in the tool, and this crate re-exports them with the types [`Fact`],
-//! [`StepType`] and [`Health`]. The argument forms and Debian version order also come from
-//! crates/protocol. tests/format_tests.rs checks the lists against "Closed lists" of
-//! docs/designs/seawall.md, and against the Status column of the fact, health type and step type
-//! tables of docs/designs/check_library.md.
+//! The crate has two APIs. The gateway uses the first, the check files of the base design: one
+//! file per check. [`parse`] checks the text, and [`load`] reads a file, checks it and also
+//! checks that the file name is `<id>.toml`. [`CheckFile::state`] turns the value of a fact into
+//! a state, and [`CheckFile::plan`] builds the plan of a finding. The format is in "Check files"
+//! of docs/designs/seawall.md.
+//!
+//! The second is the check library of "Check format" in docs/designs/check_library.md, which the
+//! gateway does not use yet. Its checks are `[[check]]` entries of area files, one file per
+//! area. build.rs embeds the area files of checks-library/, and [`Library::built_in`] loads them.
+//! A check lists its reads ([`Check::needed_reads`]), gives its state on a target from their
+//! outcomes ([`Check::evaluate`]) and the plan of a finding item ([`Check::plan`]). Each read
+//! compares the value of a fact with one [`Comparison`]. [`Library::profile`] gives the checks
+//! of the built-in profiles `baseline` and `strict`, and [`counts_as_accepted`] is the rule of
+//! "Exit codes". The types of this API are in [`library`] and re-exported here, except
+//! [`library::State`], whose name the first API uses.
+//!
+//! The closed lists of facts, step types, health types and accounts are [`FACTS`],
+//! [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`]. They live in crates/protocol, the one copy
+//! of each in the tool, and this crate re-exports them with the types [`Fact`], [`StepType`] and
+//! [`Health`]. The argument forms and Debian version order also come from crates/protocol.
+//! tests/format_tests.rs checks the lists against "Closed lists" of docs/designs/seawall.md, and
+//! against the Status column of the fact, health type and step type tables of
+//! docs/designs/check_library.md.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -25,74 +38,21 @@ pub use protocol::tables::ACCOUNTS;
 use protocol::tables::NEVER_LOCKED;
 use serde::Deserialize;
 
+mod compare;
+mod format;
+pub mod library;
+
+pub use compare::{Comparison, Unexpected};
+pub use format::FormatError;
+use format::valid_id;
+pub use library::{
+    Check, CheckLine, Context, Cover, Covers, Evaluation, FindingItem, HealthSpec, Library, NoPlan,
+    PlanInputs, PlanSpec, ReadKey, ReadOutcome, RequirementState, counts_as_accepted,
+};
+
 /// The most arguments of one check file, the most packages of `detect.below`, and the most
 /// distributions of one package.
 const MAX_ARGUMENTS: usize = 64;
-
-/// Why a check file was refused. The message names the key.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FormatError {
-    /// The file cannot be read.
-    Read(String),
-    /// The text is not TOML, a key is unknown, or a key is missing or has the wrong type.
-    Toml(String),
-    /// `id` does not match `^[a-z0-9][a-z0-9-]{0,63}$`.
-    BadId(String),
-    /// The file name is not `<id>.toml`.
-    FileName(String),
-    /// `detect.fact` is not in [`FACTS`].
-    UnknownFact(String),
-    /// `detect.arguments` or a package name of `detect.below` is missing, extra, repeated or
-    /// breaks the helper's form.
-    BadArgument(String),
-    /// `detect.finding` is missing, extra, a value that the fact cannot print, or a value that
-    /// `fix.step` does not repair.
-    BadFinding(String),
-    /// `detect.below` is missing, extra, not a table from package to a table from distribution
-    /// to fixed version, has a distribution key that `os_release` cannot print, or holds a fixed
-    /// version that is not a Debian version.
-    BadFixedVersion(String),
-    /// `fix.step` is not in [`STEP_TYPES`].
-    UnknownStep(String),
-    /// `fix.step` does not fit `detect.fact`.
-    StepMismatch(String),
-    /// A parameter of `fix` is missing, extra or breaks the helper's rules.
-    BadParameter(String),
-    /// A `reversible` file has no `fix`.
-    MissingFix,
-    /// A `reversible` file has no `health`, or an empty one.
-    MissingHealth,
-    /// A `human-only` file has `fix` or `health`.
-    HumanOnly(String),
-    /// A health type is not in [`HEALTH_TYPES`], is repeated, or does not fit `detect.fact`.
-    BadHealth(String),
-}
-
-impl fmt::Display for FormatError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read(m)
-            | Self::Toml(m)
-            | Self::BadId(m)
-            | Self::FileName(m)
-            | Self::UnknownFact(m)
-            | Self::BadArgument(m)
-            | Self::BadFinding(m)
-            | Self::BadFixedVersion(m)
-            | Self::UnknownStep(m)
-            | Self::StepMismatch(m)
-            | Self::BadParameter(m)
-            | Self::HumanOnly(m)
-            | Self::BadHealth(m) => f.write_str(m),
-            Self::MissingFix => f.write_str("fix: a reversible check file needs a fix"),
-            Self::MissingHealth => {
-                f.write_str("health: a reversible check file needs one or more health types")
-            }
-        }
-    }
-}
-
-impl std::error::Error for FormatError {}
 
 /// The class of a check file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -693,31 +653,5 @@ impl CheckFile {
             parameters,
             health,
         })
-    }
-}
-
-/// A check id: `^[a-z0-9][a-z0-9-]{0,63}$`.
-fn valid_id(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids() {
-        let long = format!("a{}", "-".repeat(64));
-        for id in ["", "-a", "A", "a_b", "a.b", long.as_str()] {
-            assert!(!valid_id(id), "{id:?}");
-        }
-        for id in ["a", "0", "management-port-public"] {
-            assert!(valid_id(id), "{id:?}");
-        }
     }
 }
