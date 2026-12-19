@@ -21,8 +21,8 @@ TEST-2367 (dd9b94e), TEST-2368 (a9d859c), M4-A (TEST-2369, eb393c9) and M4-B (TE
 
 *   **Checklist.** `<round folder>/checklist.md`, the round folder that the coordinator already passes to the runner as `round_dir` (SKILL.md section 5). Never committed. Same content as today: header, `Spec review:` line, `## Handoff
 
-*   Step done: exec of every target, then the contract probe (see "Contract probe" below).
-*   Head: the commit "feat: move task records to the pull request (TEST-2377)" or the probe commits after it on task/test-2377.
+*   Step done: exec of every target and the contract probe (run 50481282506 passed, the probe file deleted).
+*   Head: the commit "chore: remove the contract probe and record its answers (TEST-2377)" on task/test-2377.
 *   Next: scripts/check.sh, then diff review round 1.
 *   Read: this checklist, scripts/merge.sh, scripts/rebase-clean.sh, scripts/check-comment.sh, .claude/workflows/task-runner.js.
 
@@ -119,10 +119,16 @@ It keeps every check of today and reads the pull request instead of files. `gh p
 
 ## Unverified blind-spot risks
 
-*   `[⚠️ UNVERIFIED]` The `GITHUB_TOKEN` of the `records` workflow, with `contents: read` and `pull-requests: read`, can read the issue comments of a pull request and `repos/<repo>/collaborators/<login>/permission`. Exec checks the GitHub REST documentation for the permissions each endpoint needs (for example `issues: read`, `metadata`) and sets `permissions` to them. The first `records` run on this pull request cannot confirm it, because that run uses the copy of `scripts/merge.sh` on `main`. So exec verifies it before the diff review with a temporary workflow `.github/workflows/contract-probe.yml` on this branch (`on: push` to `task/test-2377`, the planned `permissions`, the same runner image), which prints `git --version` and calls `gh api repos/$GH_REPO/issues/59/comments` and `gh api repos/$GH_REPO/collaborators/$GITHUB_ACTOR/permission`, with no login in the file. Exec pushes the branch, waits with `gh run watch <run id> --exit-status`, records the run id and the answers in this checklist, deletes the file and drops this tag. The probe also confirms the git version of the risk below.
-*   `[⚠️ UNVERIFIED]` `created_at` and `updated_at` of an issue comment that was never edited are equal strings in the REST answer. Exec confirms on a real comment of an earlier pull request with `gh api`.
-*   `[⚠️ UNVERIFIED]` The `git` of the `records` runner (`ubuntu-26.04`) is 2.39 or later, so it has `git patch-id --verbatim`. The installed git 2.54 has it: the one-line diffs `+b` and `+  b` give the same `--stable` id and different `--verbatim` ids. Exec checks the runner image's git version in its documentation, and the `contract-probe` run above confirms it.
-*   `[⚠️ UNVERIFIED]` `git patch-id --verbatim` of an empty diff prints nothing, so two empty gate diffs compare equal as empty strings. merge.sh only compares when the head's gate diff is not empty, and refuses an accepted sha whose gate diff is empty. Exec checks the output on the installed git.
+*   Verified: The `GITHUB_TOKEN` of the `records` workflow, with `contents: read` and `pull-requests: read`, can read the issue comments of a pull request and `repos/<repo>/collaborators/<login>/permission`. Exec checks the GitHub REST documentation for the permissions each endpoint needs (for example `issues: read`, `metadata`) and sets `permissions` to them. The first `records` run on this pull request cannot confirm it, because that run uses the copy of `scripts/merge.sh` on `main`. So exec verifies it before the diff review with a temporary workflow `.github/workflows/contract-probe.yml` on this branch (`on: push` to `task/test-2377`, the planned `permissions`, the same runner image), which prints `git --version` and calls `gh api repos/$GH_REPO/issues/59/comments` and `gh api repos/$GH_REPO/collaborators/$GITHUB_ACTOR/permission`, with no login in the file. Exec pushes the branch, waits with `gh run watch <run id> --exit-status`, records the run id and the answers in this checklist, deletes the file and drops this tag. The probe also confirms the git version of the risk below.
+*   Verified: `created_at` and `updated_at` of an issue comment that was never edited are equal strings in the REST answer. Exec confirms on a real comment of an earlier pull request with `gh api`.
+*   Verified: The `git` of the `records` runner (`ubuntu-26.04`) is 2.39 or later, so it has `git patch-id --verbatim`. The installed git 2.54 has it: the one-line diffs `+b` and `+  b` give the same `--stable` id and different `--verbatim` ids. Exec checks the runner image's git version in its documentation, and the `contract-probe` run above confirms it.
+*   Verified: `git patch-id --verbatim` of an empty diff prints nothing, so two empty gate diffs compare equal as empty strings. merge.sh only compares when the head's gate diff is not empty, and refuses an accepted sha whose gate diff is empty. Exec checks the output on the installed git.
+
+### Contract probe
+
+*   Run 50481282506 of the temporary `.github/workflows/contract-probe.yml` (permissions `contents: read`, `issues: read`, `pull-requests: read`, runner `ubuntu-26.04`), on the probe commit f4f9cf5278a338b9e34c3e470904631454f953df, passed. It printed `git version 2.56.1`, so `git patch-id --verbatim` exists there. `gh api repos/$GH_REPO/issues/59/comments` answered a list (length 0: pull request 59 has no comment), and `gh api repos/$GH_REPO/collaborators/$GITHUB_ACTOR/permission` answered `admin`. The token reads both endpoints with these permissions, which `.github/workflows/records.yml` sets. The probe file is deleted in the next commit.
+*   `created_at` and `updated_at`: seawallhq/seawall has no issue comment yet, so the check ran on the newest 30 issue comments of the public repository cli/cli with `gh api`. Every unedited comment had equal strings, such as `2026-12-18T22:22:33Z` twice, and the one edited comment differed (`2026-12-18T03:01:46Z` and `2026-12-18T03:02:17Z`).
+*   `printf '' | git patch-id --verbatim` prints nothing (0 bytes) on the installed git 2.54.0.
 
 ## Pre-review exclusions
 
@@ -149,7 +155,7 @@ Spec review: required
 The spec review ran out of rounds (rule 14). The three P1 findings of round 2 have fixes in this checklist that no spec round has reviewed. The diff reviewer checks each against the code.
 
 *   [P1] Record comments by a bot or a non-collaborator: the permission lookup only for record comments, `user.type` `User`, a 404, `none` or `read` as "does not count" ("Which comments count"), with the test cases in the `test_merge_gate.sh` target.
-*   [P1] The `GITHUB_TOKEN` endpoint permissions and `git patch-id --verbatim` on the `records` runner are still `[⚠️ UNVERIFIED]`: exec verifies them with the `contract-probe` workflow before the diff review. The recovery when the new `scripts/merge.sh` fails on `main` is in "Deferred empirical tests".
+*   [P1] The `GITHUB_TOKEN` endpoint permissions and `git patch-id --verbatim` on the `records` runner: exec verified them with the `contract-probe` workflow (see "Contract probe"). The recovery when the new `scripts/merge.sh` fails on `main` is in "Deferred empirical tests".
 *   [P1] Comments are scanned for secrets, local paths and AI attribution before posting: `scripts/check-comment.sh` ("Comment check before posting").
 
 ---
