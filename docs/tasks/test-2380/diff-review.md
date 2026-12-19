@@ -64,3 +64,37 @@ The code part of the diff covers the three rtk lines (runner `diffInstruction`, 
 No change outside the records folder follows from this round.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: d127b3c0124be54cd85b053712f5718ca26a2e10
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 9 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: eb393c91c677deeef7dfb78841c53e4b9dbf1a71
+*   Old head: bf5b02dfbe56cb6a0cace40cbd02fb31816623c3
+*   New base: 314ebd37e9f5d0998a2bfcb60251eac6ee209edc
+*   New head: d127b3c0124be54cd85b053712f5718ca26a2e10
+*   Last reviewed head: 6af06439f1d1ee091d083598437a187439af351c
+*   Range-diff file: rebase-clean-test-2380-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  004c7d3 =  1:  c4c8fc9 docs: checklist for removing rtk from the task process (TEST-2380)
+     2:  2177d81 =  2:  0096837 chore: remove rtk from the task process, add the whole-file read rule (TEST-2380)
+     3:  908de41 =  3:  89cd78d docs: handoff without a semicolon (TEST-2380)
+     4:  0a77b32 =  4:  cd460d3 docs: diff review round 1 triage (TEST-2380)
+     5:  62599c9 =  5:  0479765 docs: code review of the pull request and its triage (TEST-2380)
+     6:  641bb7c =  6:  0eefc61 fix: read whole files part by part, accept the contest of code-review finding 1 (TEST-2380)
+     7:  ab52b9e =  7:  f868ffc docs: name the fix of code-review finding 2 (TEST-2380)
+     8:  6af0643 =  8:  048b0af docs: fix-diff review round 2 and blocking issues none (TEST-2380)
+     9:  bf5b02d =  9:  d127b3c docs: diff review round 3 (rebase) triage (TEST-2380)
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM

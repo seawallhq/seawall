@@ -61,14 +61,8 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: diff review round 3 (rebase) passed (LGTM, one P3 to followups.md, one P3 fixed in the records).
-*   Head: the records commit after 6af0643, the last reviewed head.
-*   Next: the rebase push and result line, then the coordinator merges.
-*   Read: diff-review.md, followups.md.
+*   Step done: clean rebase onto 314ebd3, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2380 onto 314ebd3" on task/test-2380, after the reviewed head d127b3c0124be54cd85b053712f5718ca26a2e10.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
