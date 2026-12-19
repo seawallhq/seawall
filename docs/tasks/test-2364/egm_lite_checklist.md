@@ -85,6 +85,8 @@ M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the
 
 *   `scripts/check-integration.sh`
 
+The owner's acceptance line goes here.
+
 Spec review: required
 
 ## Code-review fixes
@@ -94,8 +96,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, `Blocking issues: none` added to code-review.md.
-*   Head: the commit "docs: code-review tail of TEST-2364".
+*   Step done: diff review verdict line set to `Final verdict: LGTM` (the round-2 P3 is closed in followups.md), placeholder line added under "## Gate changes".
+*   Head: the commit "docs: diff review verdict line (TEST-2364)".
 *   Next: the pull request's `integration` run (P2 in followups.md).
 *   Read: code-review.md, followups.md.
 

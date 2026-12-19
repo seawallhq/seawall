@@ -36,4 +36,4 @@ Checked at head e837f5e: `cargo test -p range-test --locked` (7 passed) and `car
 
 *   [1] [P3] PROPOSE FIX, fixed in this round in the records folder: confirmed. Commit e837f5e removed the two round-1 P3 entries (findings [2] and [3]) from [followups.md](followups.md), so the "Written to followups.md" lines of round 1, the "closes ... in followups.md" clauses of [code-review.md](code-review.md) and "## Code-review fixes" of [egm_lite_checklist.md](egm_lite_checklist.md) point at entries that were gone. This round takes the reviewer's second fix: [followups.md](followups.md) has both entries again, each marked closed by e837f5e. The fix changes only the records folder and leaves code-review.md as it is, since only the code-review steps write it.
 
-Final verdict: findings 1 P3
+Final verdict: LGTM
