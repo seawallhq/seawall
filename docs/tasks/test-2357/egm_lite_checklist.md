@@ -118,11 +118,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM. The P2 is fixed in the checklist, the P3 is in followups.md.
-*   Head: the commit "docs: triage diff review round 2 of TEST-2357" on task/test-2357.
-*   Reviewed head of round 2: 8940e295c9171f0dfd7a8ee068e37db0c3d2d573.
-*   Next: the code-review tail step.
-*   Read: code-review.md, diff-review.md "## Round 2 (fix-diff)".
+*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
+*   Head: the commit "docs: record no blocking issues in the code review of TEST-2357" on task/test-2357.
+*   Next: the verify step of the runner.
+*   Read: code-review.md, diff-review.md, spec-review.md.
 
 ---
 
