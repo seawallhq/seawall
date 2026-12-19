@@ -64,11 +64,11 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: code-review fixes. Finding 1 fixed in docs/check-library-answers.md (A7). Finding 2 is in followups.md.
-*   Head: the commit "docs: code-review fixes (TEST-2355)" on task/test-2355.
-*   Last reviewed head: 7b8ca8b3b372fa8cca1de637618e5eaf199624fe. Fix diff: diff-round-2.diff in the runner scratchpad.
-*   Next: diff review round 2 of the fixes.
-*   Read: "## Code-review fixes" in this checklist, code-review.md and docs/check-library-answers.md.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM, no findings.
+*   Head: the commit "docs: triage of diff review round 2 (TEST-2355)" on task/test-2355.
+*   Last reviewed head: 63c46e7ef980712fc47792daf056376d791c0d6c.
+*   Next: code-review tail step.
+*   Read: code-review.md and "## Round 2 (fix-diff)" in diff-review.md.
 
 ---
 
