@@ -1,0 +1,43 @@
+//! What the helper and the tool must agree on: the closed lists of facts, step types and health
+//! types, the forms of their arguments, the tables of accounts and of `listening` values, the exit
+//! codes, Debian version order and the form of `helper/SHA256SUMS`.
+//!
+//! The values are the first slice's, from "Closed lists" and "The helper" of
+//! docs/designs/seawall.md. docs/designs/check_library.md, "The Rust helper", says why one crate
+//! holds them: the tool and the helper then have one copy of each.
+
+#![forbid(unsafe_code)]
+
+use std::ops::RangeInclusive;
+
+pub mod args;
+pub mod debver;
+pub mod facts;
+pub mod steps;
+pub mod sums;
+pub mod tables;
+
+/// The number of the last milestone of the check library whose pass condition has been met: 0
+/// for the first slice. docs/designs/check_library.md, "How the tasks are cut", rule MS1, says
+/// which milestone raises it.
+pub const MILESTONE: u8 = 0;
+
+/// Exit 0: the mode succeeded. For `inspect`, the fact is on stdout.
+pub const EXIT_OK: i32 = 0;
+
+/// Exit 1: for `inspect`, the helper cannot read the fact. For `apply`, `confirm` and
+/// `reverse`, the mode failed and the target is as before. One line on stderr gives the reason.
+pub const EXIT_CANNOT: i32 = 1;
+
+/// Exit 2: for `apply`, `confirm` and `reverse`, the mode failed and the target can be changed.
+/// The saved state stays for a later `reverse`. One line on stderr gives the reason.
+pub const EXIT_CHANGED: i32 = 2;
+
+/// Exit 64: the helper refused the input, and no command ran. One line on stderr gives the reason.
+pub const EXIT_REFUSED: i32 = 64;
+
+/// The most characters of a plan id. [`args::valid_plan_id`] gives the whole form.
+pub const PLAN_ID_MAX_LEN: usize = 64;
+
+/// The guard delay in seconds. [`args::valid_guard_delay`] gives the form of the word.
+pub const GUARD_DELAY_SECONDS: RangeInclusive<u64> = 30..=3600;

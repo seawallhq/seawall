@@ -4,13 +4,13 @@ This page lists every library that the Rust workspace uses directly, and the old
 
 ## Libraries
 
-Checked on 2026-12-18. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
+Checked on 2026-12-19. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
 
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway`, `executor` | Apache-2.0 | 0.66.2 |
 | Async runtime | `tokio` | 1.54.2 | `rt`, `net`, `time` | `gateway`, `executor`, `russh` | MIT | 1.54.2 |
-| Fingerprint, helper checksum | `sha2` | 0.11.3 | Default | `evidence`, `gateway`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
+| Fingerprint, helper checksum | `sha2` | 0.11.3 | Default | `evidence`, `gateway`, `protocol`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `checks`, `gateway` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip` | `evidence`, `gateway`, `executor`, `cli` | MIT OR Apache-2.0 | 1.0.157 |
 | TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
