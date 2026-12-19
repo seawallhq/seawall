@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# range/test-m2.sh: the M2 range test. It runs the M2 pass condition of the design
-# (docs/designs/seawall.md, "Milestones") against the four range machines of one run of
-# range/up.sh. range/README.md, "The M2 range test", describes it.
+# range/test-fixes.sh: the fix range test. It plans, approves and reverses the fixes, and sends the
+# refused inputs, against the four range machines of one run of range/up.sh. range/README.md,
+# "The fix range test", describes it.
 #
-# Usage: range/test-m2.sh <run folder> [<export folder>]
+# Usage: range/test-fixes.sh <run folder> [<export folder>]
 #
 # The run folder holds the scope.toml, read_key, write_key and known_hosts of a range run:
 # <dir>/run/ on the range host or on the CI runner. The test never writes to it. With an export
@@ -30,7 +30,7 @@
 #   verify-chain   seawall evidence export of the record of both gateways, scripts/verify_chain.py
 #                  on the copy, and the copy to the export folder when one is given
 # The first failure prints "FAIL <case>: <what differed>" and stops the run. The last line is
-# "test-m2: PASS" (exit 0) or "test-m2: FAIL <case>" (exit 1). A usage error exits 2.
+# "test-fixes: PASS" (exit 0) or "test-fixes: FAIL <case>" (exit 1). A usage error exits 2.
 #
 # Each planted machine needs the key address in the machines file, so that tcp_connect reaches
 # its port 8080 (range/README.md). Variables:
@@ -45,7 +45,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: range/test-m2.sh <run folder> [<export folder>]" >&2
+  echo "usage: range/test-fixes.sh <run folder> [<export folder>]" >&2
   exit 2
 }
 
@@ -54,21 +54,21 @@ run_dir=$1
 export_dir=${2:-}
 for f in scope.toml read_key write_key known_hosts; do
   if [ ! -r "$run_dir/$f" ]; then
-    echo "test-m2.sh: $run_dir has no readable $f" >&2
+    echo "test-fixes.sh: $run_dir has no readable $f" >&2
     exit 2
   fi
 done
 if [ -n "$export_dir" ] && [ -e "$export_dir" ]; then
-  echo "test-m2.sh: the export folder $export_dir exists" >&2
+  echo "test-fixes.sh: the export folder $export_dir exists" >&2
   exit 2
 fi
 if [ "$(uname -s)" != Linux ]; then
-  echo "test-m2.sh: runs on Linux only" >&2
+  echo "test-fixes.sh: runs on Linux only" >&2
   exit 2
 fi
 for tool in cargo python3 ssh; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "test-m2.sh: $tool is missing" >&2
+    echo "test-fixes.sh: $tool is missing" >&2
     exit 2
   fi
 done
@@ -78,7 +78,7 @@ repo=$(dirname "$here")
 machines_file=${SEAWALL_RANGE_MACHINES:-$here/machines.toml}
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$repo/target}
 
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/seawall-test-m2.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/seawall-test-fixes.XXXXXX")
 gw_pid=""
 ex_pid=""
 case_name=setup
@@ -118,11 +118,11 @@ fail() {
   echo "FAIL $case_name: $*"
   for log in gateway executor; do
     if [ -s "$scratch/$log.log" ]; then
-      echo "test-m2.sh: the last lines of the $log's output:"
+      echo "test-fixes.sh: the last lines of the $log's output:"
       tail -n 20 "$scratch/$log.log"
     fi
   done
-  echo "test-m2: FAIL $case_name"
+  echo "test-fixes: FAIL $case_name"
   exit 1
 }
 
@@ -248,7 +248,7 @@ start_executor() {
 # the record before it binds the socket, and stop_gateway removes the socket, so the socket is
 # there only once this gateway listens.
 start_gateway() {
-  "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-m2 \
+  "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-fixes \
     --scope "$scratch/scope.toml" --read-key "$scratch/read_key" \
     --operators-group "$group" --approvers-group "$group" \
     --config "$scratch/config.toml" --executor-socket "$executor_socket" \
@@ -326,7 +326,7 @@ expect() {
 }
 
 cat >"$scratch/assert.py" <<'EOF'
-"""The assertions of range/test-m2.sh on the JSON of one seawall command."""
+"""The assertions of range/test-fixes.sh on the JSON of one seawall command."""
 import json
 import re
 import sys
@@ -554,7 +554,7 @@ while IFS= read -r line; do
   done
   sent=$((sent + 1))
 done <"$scratch/refused.list"
-echo "test-m2.sh: refused-input sent $sent cases to each clean machine; $not_sent cases cannot pass the forced command and were not sent"
+echo "test-fixes.sh: refused-input sent $sent cases to each clean machine; $not_sent cases cannot pass the forced command and were not sent"
 [ "$sent" -gt 0 ] || fail "no case was sent"
 for machine in $clean; do
   pending=$(target_ssh seawall-read "$machine" "inspect pending") || fail "inspect pending failed on $machine"
@@ -575,4 +575,4 @@ if [ -n "$export_dir" ]; then
 fi
 ok
 
-echo "test-m2: PASS"
+echo "test-fixes: PASS"

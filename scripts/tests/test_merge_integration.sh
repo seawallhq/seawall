@@ -2,7 +2,7 @@
 # Tests how scripts/merge.sh reads the integration check, with a stand-in gh and a fixture repository
 # whose origin is a local bare repository, so it needs neither GitHub nor the network. The fixture's main
 # has this tree's scripts/merge.sh and an integration workflow, so merge.sh runs its own copy and applies
-# the M3 rule. Every case runs with --dry-run, and every other merge rule holds, so the integration check
+# the integration rule. Every case runs with --dry-run, and every other merge rule holds, so the integration check
 # alone decides the result.
 set -uo pipefail
 

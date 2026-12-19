@@ -2,7 +2,7 @@
 
 This crate is `seawall-range-test`, the Rust range test. It runs its cases over SSH against the machines of one run of `range/up.sh`. It uses the keys and the pinned host keys of the run folder.
 
-"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. This crate has one of them, `refused-forced`. The other cases are not built yet, and the cases of `range/test-m1.sh` and `range/test-m2.sh` are still shell scripts.
+"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. This crate has one of them, `refused-forced`. The other cases are not built yet, and the cases of `range/test-inspect.sh` and `range/test-fixes.sh` are still shell scripts.
 
 ## Run
 
@@ -12,7 +12,7 @@ Run it on Linux, from the repository root, after `range/up.sh`:
 cargo run --locked --release -p range-test -- --run <run folder> [--case <name>]
 ```
 
-The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key` and `write_key`. The test never writes to it. Without `--case`, the program runs every case, which is `refused-forced` alone for now. `scripts/check-integration.sh` runs `--case refused-forced` after `range/test-m2.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
+The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key` and `write_key`. The test never writes to it. Without `--case`, the program runs every case, which is `refused-forced` alone for now. `scripts/check-integration.sh` runs `--case refused-forced` after `range/test-fixes.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
 Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 

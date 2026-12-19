@@ -21,7 +21,7 @@ use crate::gateway::{
 };
 use crate::output::Outcome;
 
-/// The longest response line of each M2 command. One check file on one target reads at most
+/// The longest response line of each fix command. One check file on one target reads at most
 /// 9 facts of 64 KiB of `detail`.
 pub(crate) const MAX_RESPONSE: u64 = 1024 * 1024;
 

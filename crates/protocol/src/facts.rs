@@ -20,7 +20,8 @@ pub const FACTS: [&str; 7] = [
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]. The
-/// helper reads the fact from CL1 task 3 on, which adds it to [`FACTS`] and [`Fact`].
+/// helper does not read the fact yet. The change that makes it read the fact adds it to [`FACTS`]
+/// and [`Fact`].
 pub const APPROVER_KEYS: &str = "approver_keys";
 
 /// The most bytes that one `inspect` prints. The tool treats a longer output as
@@ -234,7 +235,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_list_is_the_first_slices() {
+    fn the_list_is_the_helpers_facts() {
         assert_eq!(
             FACTS,
             [

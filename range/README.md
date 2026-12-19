@@ -15,8 +15,8 @@ The files:
 
 *   `machines.toml`: the cloud images, the planted package and the four machines, with the address of each planted machine.
 *   `up.sh` and `down.sh`: start and stop the range.
-*   `test-m1.sh`: the check range test, which "The check range test" describes.
-*   `test-m2.sh`: the fix range test, which "The fix range test" describes.
+*   `test-inspect.sh`: the check range test, which "The check range test" describes.
+*   `test-fixes.sh`: the fix range test, which "The fix range test" describes.
 *   The Rust range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The Rust range test" describes it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
@@ -123,11 +123,11 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o
 
 ## The check range test
 
-`test-m1.sh` runs the checks of the tool against a running range and changes nothing on a machine. It needs Linux, `cargo` and `python3`, and no root. It takes the run folder of `up.sh` as its one argument, or a copy of the run's `scope.toml` and `read_key`:
+`test-inspect.sh` runs the checks of the tool against a running range and changes nothing on a machine. It needs Linux, `cargo` and `python3`, and no root. It takes the run folder of `up.sh` as its one argument, or a copy of the run's `scope.toml` and `read_key`:
 
 ```sh
 range/up.sh
-range/test-m1.sh <dir>/run
+range/test-inspect.sh <dir>/run
 range/down.sh
 ```
 
@@ -147,18 +147,18 @@ The test runs from a scratch folder and never changes a machine or the shipped c
 
 The fixture of `helper-fails` is on `debian-clean`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check file names the package, so the full check of `debian-clean` stays `clean`.
 
-Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m1: PASS` (exit 0) or `test-m1: FAIL <case>` (exit 1). A usage error exits 2.
+Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-inspect: PASS` (exit 0) or `test-inspect: FAIL <case>` (exit 1). A usage error exits 2.
 
 The `integration` workflow runs the test on a GitHub-hosted runner through `scripts/check-integration.sh`, as [AGENTS.md](../AGENTS.md) "The integration check" says.
 
 ## The fix range test
 
-`test-m2.sh` runs the fixes of the tool on a running range. Each fix closes its finding, and its reverse restores the fact. A failed health check reverses the fix, and the helper refuses every bad input that SSH carries. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
+`test-fixes.sh` runs the fixes of the tool on a running range. Each fix closes its finding, and its reverse restores the fact. A failed health check reverses the fix, and the helper refuses every bad input that SSH carries. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
 
 ```sh
 range/up.sh
-range/test-m1.sh <dir>/run
-range/test-m2.sh <dir>/run [<export folder>]
+range/test-inspect.sh <dir>/run
+range/test-fixes.sh <dir>/run [<export folder>]
 range/down.sh
 ```
 
@@ -181,9 +181,9 @@ The `guard-reverse` case stands for a tool that is gone. The test sends the step
 
 The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input. Some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. The tests of `crates/helper`, which `scripts/check.sh` runs, run every case with its exact words.
 
-Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
+Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-fixes: PASS` (exit 0) or `test-fixes: FAIL <case>` (exit 1). A usage error exits 2.
 
-The `integration` workflow runs the test after the check range test, with the export folder `<dir>/m2-record`. It uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
+The `integration` workflow runs the test after the check range test, with the export folder `<dir>/fixes-record`. It uploads that folder as the artifact `fixes-record`. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## The Rust range test
 

@@ -12,8 +12,8 @@
 # grants nothing else. The job "build" runs the build scripts and proc macros of every dependency, so it
 # has contents: read only, and the job "publish" runs no cargo. It runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret
 # other than the job's own token. It is not a gate file of scripts/merge.sh (AGENTS.md rule 8), but the
-# design marks it gate (docs/designs/check_library.md, CL0 task 12), so a change needs the owner's
-# acceptance.
+# workflow holds the only write token, so a change needs the owner's acceptance, as for a gate file
+# (AGENTS.md, "Build and test").
 name: release
 
 on:

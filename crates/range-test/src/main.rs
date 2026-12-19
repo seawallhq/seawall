@@ -1,7 +1,7 @@
 //! `seawall-range-test`: the Rust range test of check_library.md, "Testing", "On the range".
 //!
 //! It runs its cases against the machines of one run of `range/up.sh`, over SSH, with the
-//! keys and the pinned host keys of the run folder. CL0 task 10 gives it one case,
+//! keys and the pinned host keys of the run folder. It has one case so far,
 //! `refused-forced`: every refused case of the helper's tests, sent through the forced commands
 //! of `seawall-read` and `seawall-write` on each machine, must be refused. The README gives the
 //! usage, the exit codes and the last lines.
@@ -327,7 +327,7 @@ mod linux {
 
     /// How long the TCP connect, the SSH handshake and the sign-in may take.
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-    /// How long one call may take, as `target_ssh` of `range/test-m2.sh`.
+    /// How long one call may take, as `target_ssh` of `range/test-fixes.sh`.
     const CALL_TIMEOUT: Duration = Duration::from_secs(120);
     /// The most bytes of standard output, and of standard error, that a call keeps.
     const MAX_OUTPUT: usize = 64 * 1024;

@@ -8,7 +8,7 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): the modules, `MILESTONE`, the exit codes 0, 1, 2 and 64, and the plan id and guard delay limits.
+*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2 and 64, and the plan id and guard delay limits.
 *   [src/facts.rs](src/facts.rs): `FACTS` and `Fact`, with the form of each fact's arguments and of its value, and the 64 KiB output limit. Also `APPROVER_KEYS` and the form of its value. That fact is not built yet: it is not in `FACTS`, and the helper does not read it.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the nine lines of the plan block, and `format_utc` and `parse_utc` for its `not-after` time. Like the parsers, it asks no clock.
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a block against the enrolled keys and returns the key id. It also holds `PublicKey` with its fingerprint, `KeyId` and `SigError`. It accepts `ssh-ed25519` and `sk-ssh-ed25519@openssh.com` keys, and checks with `ed25519-dalek`.

@@ -6,7 +6,7 @@
 #
 # A planted machine has an address of its own on the range host's loopback, 127.0.0.<n> with n
 # from 2 to 254. up.sh forwards <address>:<ssh_port> to its port 22 and <address>:8080 to its
-# port 8080, and range/test-m2.sh names the machine by that address in its scope file, so that
+# port 8080, and range/test-fixes.sh names the machine by that address in its scope file, so that
 # the health check tcp_connect reaches port 8080. Two machines cannot share an address, because
 # both forward port 8080.
 
