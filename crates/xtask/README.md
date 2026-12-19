@@ -1,0 +1,118 @@
+# crates/xtask
+
+This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It also writes and checks [helper/SHA256SUMS](../../helper/SHA256SUMS), the SHA-256 sums of the two binaries.
+
+It implements CL0 task 7 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "Reproducible builds" in "The Rust helper" gives the flags.
+
+Nothing calls `xtask` yet. CL0 task 8 switches `scripts/check.sh`, `range/up.sh` and `helper/install.md` to it, and task 9 adds `helper-test` to `scripts/check-integration.sh`.
+
+## Commands
+
+Run each command from the repository root:
+
+```sh
+cargo run --locked -p xtask -- helper-build [--target <triple>] [--check]
+cargo run --locked -p xtask -- helper-test --target <triple>
+```
+
+`<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `rust-toolchain.toml` lists both targets, so rustup installs them with the toolchain.
+
+### helper-build
+
+`helper-build` builds `seawall-helper` for each target: x86_64 first, then aarch64. With `--target`, it builds only that target. For each target, it runs this command from the repository root:
+
+```sh
+cargo build --locked -p helper --bin seawall-helper --profile helper --target <triple> --target-dir <workspace>/target
+```
+
+`cargo` is the `CARGO` variable that `cargo run` sets, or `cargo` when it is not set. The explicit `--target-dir` keeps the outputs under `<workspace>/target`, whatever a `build.target-dir` setting says.
+
+`helper-build` copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
+
+```text example
+<64 lower-case hex>  seawall-helper-x86_64
+```
+
+What happens next depends on the options:
+
+*   With no option, `helper-build` writes `helper/SHA256SUMS`. The file has exactly two lines, x86_64 first, each ending in a newline. `helper-build` writes it to `helper/SHA256SUMS.new` and then renames it over the file.
+*   With `--target` alone, `helper-build` leaves `helper/SHA256SUMS` alone. A file with one fresh line and one stale line passes no check.
+*   With `--check`, `helper-build` reads `helper/SHA256SUMS` and never writes it. Without `--target`, the file must be exactly the two lines of the build. With `--target`, the line of that target must be one of the file's lines, word for word.
+
+For each target whose line differs, `--check` prints this line on standard error:
+
+```text example
+xtask: the SHA-256 of seawall-helper-<arch> is <hex>, helper/SHA256SUMS says <hex or "no line">
+```
+
+When both lines match but the file holds more, `--check` prints `xtask: helper/SHA256SUMS is not exactly the 2 lines of the build`.
+
+### helper-test
+
+`helper-test` runs the tests of the helper for one target. It uses the profile `helper`, so the tests run on the binary as it ships:
+
+```sh
+cargo test --locked -p helper --profile helper --target <triple> --target-dir <workspace>/target
+```
+
+For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`, so the host needs `qemu-aarch64`. For `x86_64-unknown-linux-musl`, it sets no runner.
+
+`helper-test` runs on Linux only. On another host, it prints `xtask: helper-test runs on Linux only` and exits 1 before it starts `cargo`.
+
+### Exit codes
+
+| Code | When |
+| --- | --- |
+| 0 | The command succeeded. |
+| 1 | A `cargo` run failed, an output is missing, `helper/SHA256SUMS` cannot be read or written, a `--check` line differs, or `helper-test` runs off Linux. |
+| 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. |
+
+Each failure prints one `xtask: <reason>` line on standard error, after the output of the `cargo` run. A usage error also prints the usage. The standard output and standard error of the child `cargo` go through to the caller.
+
+## The flags
+
+The child `cargo` gets `CARGO_ENCODED_RUSTFLAGS` with the flags of "Reproducible builds":
+
+*   `-C target-feature=+crt-static`: a static binary with no shared library.
+*   `-C linker=rust-lld`: the linker of the toolchain, so the build needs no C toolchain.
+*   `--remap-path-prefix=<workspace>=/seawall`: the folder of the clone does not reach the binary.
+*   `--remap-path-prefix=<cargo home>=/cargo`: the cargo home does not reach the binary.
+
+`<cargo home>` is `CARGO_HOME` when it is set, else `$HOME/.cargo`. `<workspace>` is the repository root. `xtask` takes it from the path of this crate at compile time and removes the `..` parts by hand. It resolves no symbolic link, so the path is the one that cargo passes to rustc. On macOS, `/tmp` and `/var` are links, and a resolved path does not match the one that cargo passes.
+
+The encoded form separates the flags with the 0x1f byte. A folder whose name holds a space stays one flag, where `RUSTFLAGS` splits it. `helper-build` and `helper-test` build this environment with one function, so the flags live in one place.
+
+### Variables removed and kept
+
+`xtask` removes these variables from the environment of the child `cargo`, so that no outside variable changes the bytes:
+
+*   `RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` and every `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`. Cargo already ignores them once `CARGO_ENCODED_RUSTFLAGS` is set, so their removal only keeps the environment plain.
+*   Every `CARGO_PROFILE_HELPER_*` and `CARGO_PROFILE_RELEASE_*` variable. The profile `helper` inherits `release`, so a variable such as `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS` reaches the helper build when it is set.
+*   `CARGO_INCREMENTAL` and every `CARGO_TARGET_<TRIPLE>_LINKER`.
+*   `RUSTC`, `CARGO_BUILD_RUSTC`, `RUSTC_WORKSPACE_WRAPPER` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`.
+*   `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`. The explicit `--target-dir` wins anyway, so their removal only keeps the environment plain.
+
+`RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` pass through on purpose. `ci.yml` sets `RUSTC_WRAPPER` to `sccache`, which caches by the full rustc arguments and gives the same bytes. `--check` catches any difference.
+
+### Settings that still change the bytes
+
+A `.cargo/config.toml` in a parent folder of the clone, or in the cargo home, can still change the bytes through these settings:
+
+*   `[profile.helper]` or `[profile.release]`
+*   `target.<triple>.linker`
+*   `build.rustc-wrapper` and `build.rustc`
+
+Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` before any of them. Its `build.target-dir` cannot move the outputs, because of the explicit `--target-dir`. The comparison of `--check` assumes that no such file sets these settings.
+
+## Files
+
+*   [Cargo.toml](Cargo.toml): the package `xtask`, not published, with `sha2` as its only dependency.
+*   [src/main.rs](src/main.rs): the program. The pure parts have unit tests in the same file. The tests cover the arguments, the workspace root, the flags and the environment changes. They also cover the `cargo` argument lists, the sums lines and the `--check` comparison. The parts that run `cargo` stay thin.
+
+## Test
+
+Run the tests of this crate from the repository root:
+
+```sh
+cargo test -p xtask --locked
+```

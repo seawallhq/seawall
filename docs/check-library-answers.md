@@ -79,6 +79,18 @@ The `x86_64` binary ran on the runner and printed `trial x86_64`.
 
 The trial builds have different SHA-256 sums on macOS and on the runner. The trial does not set the `--remap-path-prefix` flags of "Reproducible builds", so its bytes hold the build folders. The byte comparison of `helper-build --check` in two folders is CL0 task 11, with the real helper.
 
+### The helper's bytes on each host
+
+CL0 task 7 built the real helper with `cargo run --locked -p xtask -- helper-build`, with the flags of "Reproducible builds". The bytes depend on the host. They do not depend on the folder of the clone.
+
+| Host | Folder | `seawall-helper-x86_64` | `seawall-helper-aarch64` |
+| --- | --- | --- | --- |
+| macOS, aarch64 | the task's worktree | `f839b99f…8377` | `00df777d…0398` |
+| macOS, aarch64 | a copy at another path | `f839b99f…8377` | `00df777d…0398` |
+| Linux, aarch64, the `rust:1.100.1` container | a copy at another path | `33cdcfda…576c` | `331b8b45…1d54` |
+
+The build has not run yet on x86_64 Linux, the host of `ci.yml` and the `integration` job. Docker on the task's Mac has no amd64 emulation. So `helper-build --check` fails on macOS against sums written on Linux, and the reverse. The "macOS and A6" branch of the design falls back only when the link fails, so it does not cover this case. CL0 task 11 owns the cross-host comparison.
+
 ## A7
 
 A7 holds. `qemu-aarch64` from the runner's packages ran the aarch64 test. The binfmt entry let the test start the aarch64 binary as a child process.

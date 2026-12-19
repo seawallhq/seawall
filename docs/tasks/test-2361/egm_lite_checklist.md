@@ -34,19 +34,19 @@ M3-F (TEST-2360, CL0 task 6, the write side) is on `main` at 9add0dd, the review
 
 ## Targets
 
-- [ ] [Cargo.toml](../../../Cargo.toml) (Modify): `members` adds `crates/xtask`, in name order.
-- [ ] [Cargo.lock](../../../Cargo.lock) (Modify): the `xtask` package, by `cargo build --locked` failing first and then `cargo update -p xtask` or a plain `cargo build`. No new third-party crate.
-- [ ] `crates/xtask/Cargo.toml` (Create): package `xtask`, `version = "0.1.0"`, `publish = false`, `edition`, `license` and `rust-version` from the workspace, the dependency `sha2 = "0.11.3"` only.
-- [ ] `crates/xtask/src/main.rs` (Create): `helper-build [--target <triple>] [--check]` and `helper-test --target <triple>` as the decisions say, with unit tests. Every usage error with its reason and exit 2. The two triples accepted and `x86_64-unknown-linux-gnu` refused. The lexical normalization of the workspace root. The encoded flags for a workspace path with a space. The removed variables, each group of the decision "The flags" (`CARGO_PROFILE_RELEASE_*`, `CARGO_BUILD_RUSTC` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` included), and `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` kept. The argument lists of `cargo build` and `cargo test` with `--target-dir <workspace>/target`. The runner set for aarch64 only. The sums text of two known hashes. `--check` equal, one line different, a line missing, an extra line, and with `--target` a match on one line while the other differs.
-- [ ] `crates/xtask/README.md` (Create): what the crate is, the two subcommands with their options, outputs and exit codes, the flags and why, the removed variables and the two that pass through, the config-file settings that still change the bytes (`[profile.helper]`, `[profile.release]`, `target.<triple>.linker`, `build.rustc-wrapper` and `build.rustc`), where the outputs go, how `helper/SHA256SUMS` is written and checked, that `helper-test` runs on Linux only and uses `qemu-aarch64` for aarch64, and the file list.
-- [ ] [rust-toolchain.toml](../../../rust-toolchain.toml) (Modify): `targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]`.
+- [x] [Cargo.toml](../../../Cargo.toml) (Modify): `members` adds `crates/xtask`, in name order.
+- [x] [Cargo.lock](../../../Cargo.lock) (Modify): the `xtask` package, by `cargo build --locked` failing first and then `cargo update -p xtask` or a plain `cargo build`. No new third-party crate.
+- [x] `crates/xtask/Cargo.toml` (Create): package `xtask`, `version = "0.1.0"`, `publish = false`, `edition`, `license` and `rust-version` from the workspace, the dependency `sha2 = "0.11.3"` only.
+- [x] `crates/xtask/src/main.rs` (Create): `helper-build [--target <triple>] [--check]` and `helper-test --target <triple>` as the decisions say, with unit tests. Every usage error with its reason and exit 2. The two triples accepted and `x86_64-unknown-linux-gnu` refused. The lexical normalization of the workspace root. The encoded flags for a workspace path with a space. The removed variables, each group of the decision "The flags" (`CARGO_PROFILE_RELEASE_*`, `CARGO_BUILD_RUSTC` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` included), and `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER` kept. The argument lists of `cargo build` and `cargo test` with `--target-dir <workspace>/target`. The runner set for aarch64 only. The sums text of two known hashes. `--check` equal, one line different, a line missing, an extra line, and with `--target` a match on one line while the other differs.
+- [x] `crates/xtask/README.md` (Create): what the crate is, the two subcommands with their options, outputs and exit codes, the flags and why, the removed variables and the two that pass through, the config-file settings that still change the bytes (`[profile.helper]`, `[profile.release]`, `target.<triple>.linker`, `build.rustc-wrapper` and `build.rustc`), where the outputs go, how `helper/SHA256SUMS` is written and checked, that `helper-test` runs on Linux only and uses `qemu-aarch64` for aarch64, and the file list.
+- [x] [rust-toolchain.toml](../../../rust-toolchain.toml) (Modify): `targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]`.
 - [ ] `helper/SHA256SUMS` (Create): written by `cargo run --locked -p xtask -- helper-build` after every other change of this task, then checked with `--check`.
-- [ ] `helper/SHA256SUMS.previous` (Create): zero bytes.
-- [ ] [docs/dependencies.md](../../dependencies.md) (Modify): `xtask` in the "Used by" cell of the `sha2` row, and the "Checked on" date if the check runs again.
-- [ ] [crates/README.md](../../../crates/README.md) (Modify): the `xtask/` row (Program `xtask`, "The build tool: builds and tests the static helper and checks `helper/SHA256SUMS`", design section "The Rust helper" of check_library.md), "seven crates" becomes "eight crates".
-- [ ] [llms.txt](../../../llms.txt) (Modify): "seven crates" becomes "eight crates", and a line for `crates/xtask/README.md` after the `crates/protocol/README.md` line.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): "Reproducible builds" and "The aarch64 test" say `CARGO_ENCODED_RUSTFLAGS` for the flags, as the decision "The flags" says.
-- [ ] Writing audit (rule 18) of `crates/xtask/README.md`, `crates/README.md` and `docs/dependencies.md`, and `docs/check-library-answers.md` when it changes, recorded under "## Writing audit": better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, one record per document and skill.
+- [x] `helper/SHA256SUMS.previous` (Create): zero bytes.
+- [x] [docs/dependencies.md](../../dependencies.md) (Modify): `xtask` in the "Used by" cell of the `sha2` row, and the "Checked on" date if the check runs again.
+- [x] [crates/README.md](../../../crates/README.md) (Modify): the `xtask/` row (Program `xtask`, "The build tool: builds and tests the static helper and checks `helper/SHA256SUMS`", design section "The Rust helper" of check_library.md), "seven crates" becomes "eight crates".
+- [x] [llms.txt](../../../llms.txt) (Modify): "seven crates" becomes "eight crates", and a line for `crates/xtask/README.md` after the `crates/protocol/README.md` line.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): "Reproducible builds" and "The aarch64 test" say `CARGO_ENCODED_RUSTFLAGS` for the flags, as the decision "The flags" says.
+- [x] Writing audit (rule 18) of `crates/xtask/README.md`, `crates/README.md` and `docs/dependencies.md`, and `docs/check-library-answers.md` when it changes, recorded under "## Writing audit": better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, one record per document and skill.
 - [ ] Targeted checks while iterating: `cargo fmt --all --check`, `cargo clippy -p xtask --all-targets --locked -- -D warnings`, `cargo test -p xtask --locked`, `cargo deny check`, `scripts/check_docs.py`. Then the runs of "Deferred empirical tests", and `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
@@ -68,14 +68,32 @@ M3-F (TEST-2360, CL0 task 6, the write side) is on `main` at 9add0dd, the review
 *   The TEST-2360 follow-ups (the README sentence on the linked `sshd_config.d`, the drain of shell-helper plans) are helper changes outside this task.
 *   Any use of `xtask` by `scripts/check.sh`, the range or CI: tasks 8 and 9.
 
+## Test runs
+
+*   macOS (aarch64 host), the task's worktree: `cargo run --locked -p xtask -- helper-build` exit 0, then `helper-build --check` exit 0. `file`: `seawall-helper-x86_64` is "static-pie linked", `seawall-helper-aarch64` is "statically linked", both stripped. Sums: x86_64 `f839b99f0b2fa3ac6c3a8f12d4538ecbb0bc297a47b46b657313a32e19be8377`, aarch64 `00df777d73bccf8f8858f8093eb1e87395ef18d7bcd1ed82b4d82ae6bd730398`. The nested `cargo build` did not wait on a lock.
+*   macOS, a copy of the tree at `<scratchpad>/copy`: `helper-build --check` exit 0, the same two sums. The folder does not change the bytes.
+*   macOS, `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true` in the caller's environment: `helper-build --check` exit 0 (no rebuild). A plain `cargo build` with the same encoded flags in another target folder: x86_64 `f839b99f…8377` without the variable, `20c93ce1dbf4a0a65a6d5f8b4fc1da0740339d088a87e2d9d005e5b098b6fa2f` with it. The removal matters.
+*   macOS: `helper-build --target x86_64-unknown-linux-gnu` exit 2 with `xtask: unknown target: x86_64-unknown-linux-gnu` and the usage. No subcommand: exit 2. `helper-test --target aarch64-unknown-linux-musl`: exit 1, `xtask: helper-test runs on Linux only`. In the copy, a changed first character of the x86_64 line: `--check` exit 1 with `xtask: the SHA-256 of seawall-helper-x86_64 is f839b99f…, helper/SHA256SUMS says 0839b99f…`.
+*   `rust:1.100.1` container, `linux/arm64` (aarch64 host), a copy at `/build/other/seawall`, as a normal user: `helper-build --check` exit 1. Linux sums: x86_64 `33cdcfda16d10d95a8c30f679e8b862db2d2cfb6685a472ac1f8ec899037576c`, aarch64 `331b8b45e40a54f6ad2bb68710ab31515f3f926870a1a101e44aa98776471d54`. The bytes differ between macOS and aarch64 Linux. Recorded under A6 in docs/check-library-answers.md.
+*   Same container, `helper-test --target aarch64-unknown-linux-musl` with `qemu-user`: exit 1, 3 runs of 3. 57 passed, 1 failed: `run::tests::status_and_run_with_input_give_the_exit_code` panics at crates/helper/src/run.rs:154 with `BrokenPipe` (`getent` exits before it reads the input). A helper test, out of scope: in followups.md. `helper-test --target x86_64-unknown-linux-musl` there: "Exec format error" (no amd64 binfmt), left to task 9.
+*   `--platform linux/amd64`: not run. Docker on this Mac has no amd64 emulation (`exec /usr/bin/sh: exec format error`, also for `alpine`). So `helper/SHA256SUMS` still holds the macOS build, not the x86_64 Linux build that the decision asks for when hosts differ. `[⚠️ UNVERIFIED]`: the x86_64 Linux sums.
+
+## Writing audit
+
+*   crates/xtask/README.md: better-writing: four banned modals that check_docs found became present tense, and the 32-word sentence of "Files" became three sentences. no-ai-slop (detect, then edit): no finding. humanizer: no finding.
+*   crates/README.md (the `xtask/` row, "eight crates"): better-writing, no-ai-slop, humanizer: no finding.
+*   docs/dependencies.md (the "Used by" cell): better-writing, no-ai-slop, humanizer: no finding.
+*   docs/check-library-answers.md (A6, "The helper's bytes on each host"): better-writing: a 25-word sentence with a colon became two sentences. no-ai-slop: no finding. humanizer: no finding.
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 5 findings fixed in this checklist, one P3 in followups.md).
-*   Head: the commit "docs: triage of spec review round 2 of TEST-2361".
-*   Next: build (exec) of the Targets.
-*   Read: this checklist, spec-review.md, followups.md.
+*   Step done: build of every Target except `helper/SHA256SUMS` (holds the macOS build; hosts differ, see "## Test runs").
+*   Head: the commit "feat: xtask builds and checks the static helper (TEST-2361)".
+*   Blocked: no x86_64 Linux run (Docker here has no amd64 emulation); escalated.
+*   Next: an x86_64 Linux `helper-build` writes `helper/SHA256SUMS`, then the diff review.
+*   Read: this checklist ("## Test runs"), followups.md, docs/check-library-answers.md A6.
 
 ---
 
