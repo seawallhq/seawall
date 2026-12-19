@@ -35,7 +35,7 @@ The file holds the command's standard output, byte for byte. When the command al
 
 *   `/etc/shadow`: the script `cat-shadow.clean` replaces each password hash with the text `<hash>` before the output leaves the machine. The lock markers before the hash stay, so `!$6$...` becomes `!<hash>`, and `*`, `!*` and an empty field stay as they are. The `accounts` fact reads those markers.
 *   `sysctl -a`: the script `sysctl-a.clean` replaces the value of `net.ipv4.tcp_fastopen_key` with `<key>`.
-*   `auditd-sighup.max-log-file-changed`: the script drops the fields `auid`, `ses`, `subj` and `pid` from the audit log line.
+*   `auditd-sighup.max-log-file-changed`: the script drops the fields `auid`, `ses`, `subj` and `pid` from the audit log line. The pattern matches lowercase names only. So auditd's enriched field `AUID="root"` stays, after the `0x1d` separator byte that auditd writes before enriched fields.
 
 Parser fixtures under `crates/protocol/tests/fixtures/` put a fake secret `seawall-fixture-secret-<n>` where these files have `<hash>` or `<key>`. Before the commit, we searched the files for the range host, its user, its folders and local paths, and ran `gitleaks dir` on them. Nothing matched, so no other text changed.
 
@@ -70,7 +70,8 @@ The files whose state is not `clean` come from changes made on the same machines
 *   `audit-rulesets-written` and `audit-rulesets-loaded`: the rules of the 13 `audit_rulesets` entries written to `/etc/audit/rules.d/zz-seawall-<ruleset>.rules`, then `augenrules --load`.
 *   `max-log-file-changed`: `max_log_file` changed from 8 to 32 in `/etc/audit/auditd.conf`, then `SIGHUP` to `auditd`, then `systemctl reload auditd.service`.
 *   `boot-efi-dropin` and `boot-efi`: a drop-in for `boot-efi.mount` with `Options=umask=0077,nodev,nosuid,noexec`, `systemctl daemon-reload`, and three ways to apply it at runtime. They ran in this order: `mount-o-remount` (a plain `mount -o remount`), `systemctl-reload` (`systemctl reload boot-efi.mount`), then `mount-o-remount-options` (`mount -o remount,nodev,nosuid,noexec`). The plain remount left the fstab options in place, so the options that `systemctl-reload` shows come from the reload.
-*   `after-reboot`: the same machines after one reboot through the agent, with the drop-in and the audit rules still in place.
+*   `dropin-before-remount`: the read of `/boot/efi` after the drop-in and `daemon-reload`, before the first remount. The `boot-efi-dropin` read of `systemctl show` ran right before it.
+*   `after-reboot`: the same machines after one reboot through the agent, with the drop-in and the audit rules still in place. `dropin-after-reboot` and `boot-efi-after-reboot` are the reads of `/boot/efi` and `boot-efi.mount` in this state. `systemctl-cat.boot-efi-dropin` also ran after the reboot.
 
 ## Files
 
@@ -137,8 +138,7 @@ The exit codes are those of Debian 13 and Ubuntu 24.04. A dash means that the di
 | `command-v-getent` | `clean` | script `command-v-getent.clean` below | 0 | 0 | `scan` |
 | `cvtsudoers` | `clean` | `cvtsudoers -f sudoers /etc/sudoers` | 0 | 0 | `sudo_defaults`, `sudo_rules` (A8) |
 | `dpkg-info-list-count` | `clean` | script `dpkg-info-list-count.clean` below | 0 | 0 | `scan` |
-| `dpkg-query-linux-image` | `clean` | `dpkg-query -W -f '${Package} ${Version} ${db:Status-Abbrev}
-' 'linux-image-*'` | 0 | 0 | `package_versions` (AA3) |
+| `dpkg-query-linux-image` | `clean` | `dpkg-query -W -f '${Package} ${Version} ${db:Status-Abbrev}\n' 'linux-image-*'` | 0 | 0 | `package_versions` (AA3) |
 | `dpkg-verify` | `clean` | `dpkg --verify` | 0 | 0 | `scan` |
 | `findmnt-fstab` | `clean` | `findmnt --fstab` | 0 | 0 | `mount_persisted` |
 | `findmnt` | `clean` | `findmnt -rn -o TARGET,FSTYPE,OPTIONS` | 0 | 0 | `mount` |
@@ -183,7 +183,7 @@ The exit codes are those of Debian 13 and Ubuntu 24.04. A dash means that the di
 | `sysctl-a` | `clean` | script `sysctl-a.clean` below | 0 | 0 | `sysctl` |
 | `systemctl-list-units-services` | `clean` | `systemctl list-units --type=service --state=active,activating,failed --no-legend --plain --full` | 0 | 0 | `active_units` |
 | `systemctl-show-active-services` | `clean` | script `systemctl-show-active-services.clean` below | 0 | 0 | `active_units` |
-| `systemctl-show-mount-units` | `clean` | script `systemctl-show-mount-units.clean` below | 0 | 0 | `mount_persisted` |
+| `systemctl-show-mount-units` | `clean` | script `systemctl-show-mount-units.clean` below | 0 | 0 | `mount` (A3: the running options of each mount unit) |
 | `systemctl-show-units` | `clean` | script `systemctl-show-units.clean` below | 0 | 0 | `unit` |
 | `systemd-analyze-cat-config-coredump` | `clean` | `systemd-analyze cat-config systemd/coredump.conf` | 0 | 0 | `config_value` |
 | `systemd-analyze-cat-config-journald` | `clean` | `systemd-analyze cat-config systemd/journald.conf` | 0 | 0 | `config_value` |
