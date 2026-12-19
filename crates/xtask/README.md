@@ -79,7 +79,7 @@ The child `cargo` gets `CARGO_ENCODED_RUSTFLAGS` with the flags of "Reproducible
 *   `--remap-path-prefix=<workspace>=/seawall`: the folder of the clone does not reach the binary.
 *   `--remap-path-prefix=<cargo home>=/cargo`: the cargo home does not reach the binary.
 
-`<cargo home>` is `CARGO_HOME` when it is set, else `$HOME/.cargo`. A relative `CARGO_HOME`, such as `.cargo`, is joined onto the current folder, as cargo does, so that the remap matches the paths that rustc sees. The child `cargo` gets that absolute path as its `CARGO_HOME`, because it runs from the repository root. `<workspace>` is the repository root. `xtask` takes it from the `CARGO_MANIFEST_DIR` that `cargo run` sets when `xtask` starts, so a moved clone gives its new folder. Without that variable, `xtask` exits 1. It removes the `..` parts of the path by hand. It resolves no symbolic link, so the path is the one that cargo passes to rustc. On macOS, `/tmp` and `/var` are links, and a resolved path does not match the one that cargo passes.
+`<cargo home>` is `CARGO_HOME` when it is set, else `$HOME/.cargo`. `xtask` joins a relative `CARGO_HOME`, such as `.cargo`, onto the current folder, as cargo does. The remap then matches the paths that rustc sees. The child `cargo` gets that absolute path as its `CARGO_HOME`, because it runs from the repository root. `<workspace>` is the repository root. `xtask` takes it from the `CARGO_MANIFEST_DIR` that `cargo run` sets when `xtask` starts, so a moved clone gives its new folder. Without that variable, `xtask` exits 1. It removes the `..` parts of the path by hand. It resolves no symbolic link, so the path is the one that cargo passes to rustc. On macOS, `/tmp` and `/var` are links, and a resolved path does not match the one that cargo passes.
 
 The encoded form separates the flags with the 0x1f byte. A folder whose name holds a space stays one flag, where `RUSTFLAGS` splits it. `helper-build` and `helper-test` build this environment with one function, so the flags live in one place.
 
@@ -95,7 +95,7 @@ So `xtask` sets itself as `RUSTC_WRAPPER` of the child `cargo`. For each crate b
 *   the enabled features, sorted
 *   every `-C` value, sorted, such as `opt-level`, `panic`, `debuginfo`, `lto` and `codegen-units`
 
-So two builds of one crate that differ in their features or codegen settings never share a value, as with cargo's own value. `cargo test --profile helper` builds some crates twice, with `panic=abort` for the binary and `panic=unwind` for the tests, and each build gets its own value. Five `-C` values stay out of the hash: `metadata` and `extra-filename`, and `incremental`, `link-arg` and `link-args`, which hold paths of the build host. The wrapper keeps `-C extra-filename`, which names the outputs of cargo. Build scripts and every other rustc run keep their arguments.
+So two builds of one crate that differ in their features or codegen settings never share a value, as with cargo's own value. `cargo test --profile helper` builds some crates twice, with `panic=abort` for the binary and `panic=unwind` for the tests. Each build gets its own value. Five `-C` values stay out of the hash: `metadata` and `extra-filename`, and `incremental`, `link-arg` and `link-args`, which hold paths of the build host. The wrapper keeps `-C extra-filename`, which names the outputs of cargo. Build scripts and every other rustc run keep their arguments.
 
 ### Rebuilds after a change
 
