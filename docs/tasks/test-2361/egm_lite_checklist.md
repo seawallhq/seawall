@@ -105,11 +105,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 1 of head 069437b, LGTM. Its P2 and three P3 are in followups.md.
-*   Head: the commit "docs: diff review of TEST-2361".
-*   Same bytes on macOS, aarch64 Linux and x86_64 Linux, and in two folders.
-*   Next: the draft pull request, then the code review.
-*   Read: diff-review.md, followups.md, this checklist ("## Decisions", "## Test runs").
+*   Step done: code review of PR #49 (`code-review medium 49`), saved and triaged in code-review.md.
+*   Head: the commit "docs: code review of TEST-2361".
+*   To fix: findings [1], [3], [4], [5]. Contested: [2], which waits for the coordinator's decision.
+*   Next: the coordinator's decision on [2], the fixes, then one fix-diff round (rule 16).
+*   Read: code-review.md, followups.md, this checklist ("## Decisions", "## Test runs").
 
 ---
 
