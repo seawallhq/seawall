@@ -499,6 +499,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `crates/README.md` and `scripts/README.md` (Create): what the folder holds, its entry points, its test command and the design sections or rules it serves.
 *   `.github/workflows/integration.yml` and `scripts/check-integration.sh` (Create, M1): the `integration` workflow and its script. They run the range tests on a GitHub-hosted Linux runner, as "Test range" says. They are gate files of AGENTS.md.
 *   `.github/workflows/records.yml` (Create): runs the record checks of `scripts/merge.sh` (`--check-only`, from the copy on `main`) on pull requests and in GitHub's merge queue, so that the queue refuses a pull request whose records do not hold. The job is skipped while a pull request is a draft and runs when it is marked ready. `scripts/merge.sh` stays the gate.
+*   `.github/workflows/release.yml` (Create, CL0 of [check_library.md](check_library.md)): on a pushed version tag `vX.Y.Z`, rebuilds both helpers, checks them against `helper/SHA256SUMS` and publishes a GitHub release. Its one job has `contents: write`. `CONTRIBUTING.md` says how a release is made.
 
 #### 2. `helper/` (M0)
 

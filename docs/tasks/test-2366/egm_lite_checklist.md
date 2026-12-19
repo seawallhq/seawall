@@ -31,14 +31,14 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 
 ## Targets
 
-- [ ] `.github/workflows/release.yml` (Create): as "Decisions" says, with a header comment in the style of `integration.yml` (what it does, who triggers it, the write token in one job, the design task).
-- [ ] [CONTRIBUTING.md](../../../CONTRIBUTING.md) (Modify): the section "Releases" of "Decisions".
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): task 12 says `ubuntu-26.04`.
-- [ ] [AGENTS.md](../../../AGENTS.md) (Modify): one paragraph on `release.yml` in "Build and test": the trigger, the one job with `contents: write`, not a gate file of `scripts/merge.sh`, accepted by the owner.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (Modify): one bullet for `.github/workflows/release.yml` in the workflow list of "1. Repository root (M0)".
-- [ ] The newest release of `actions/checkout` and its commit sha checked at the project's release page on the day of the change, and the rustup pin compared with `integration.yml`.
-- [ ] Writing audit (rule 18) of `CONTRIBUTING.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next, recorded under "## Writing audit".
-- [ ] Targeted checks while iterating: a YAML parse of `release.yml` (`python3 -c` with `yaml`, or `ruby -ryaml`), `actionlint` when it is installed, `shellcheck` on the `run:` scripts extracted to a temporary file, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
+- [x] `.github/workflows/release.yml` (Create): as "Decisions" says, with a header comment in the style of `integration.yml` (what it does, who triggers it, the write token in one job, the design task).
+- [x] [CONTRIBUTING.md](../../../CONTRIBUTING.md) (Modify): the section "Releases" of "Decisions".
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): task 12 says `ubuntu-26.04`.
+- [x] [AGENTS.md](../../../AGENTS.md) (Modify): one paragraph on `release.yml` in "Build and test": the trigger, the one job with `contents: write`, not a gate file of `scripts/merge.sh`, accepted by the owner.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (Modify): one bullet for `.github/workflows/release.yml` in the workflow list of "1. Repository root (M0)".
+- [x] The newest release of `actions/checkout` and its commit sha checked at the project's release page on the day of the change, and the rustup pin compared with `integration.yml`.
+- [x] Writing audit (rule 18) of `CONTRIBUTING.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next, recorded under "## Writing audit".
+- [x] Targeted checks while iterating: a YAML parse of `release.yml` (`python3 -c` with `yaml`, or `ruby -ryaml`), `actionlint` when it is installed, `shellcheck` on the `run:` scripts extracted to a temporary file, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -47,8 +47,8 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 
 ## Unverified blind-spot risks
 
-*   [⚠️ UNVERIFIED] GitHub accepts an empty file as a release asset, since `helper/SHA256SUMS.previous` has no line before the first release that changes the helper. Exec checks GitHub's REST documentation for release assets and the `gh release create` source. If an empty asset is refused, the workflow uploads `.previous` only when it is non-empty, and `CONTRIBUTING.md` and the release notes say so.
-*   [⚠️ UNVERIFIED] The tag filter `v[0-9]+.[0-9]+.[0-9]+` matches `v1.2.3` and `v10.0.1` and not `v1.2` or `v1.2.3-rc1`, by GitHub's filter pattern cheat sheet. Exec quotes the documentation.
+*   [✅ VERIFIED: refused] GitHub accepts an empty file as a release asset, since `helper/SHA256SUMS.previous` has no line before the first release that changes the helper. Exec checks GitHub's REST documentation for release assets and the `gh release create` source. If an empty asset is refused, the workflow uploads `.previous` only when it is non-empty, and `CONTRIBUTING.md` and the release notes say so. Exec: GitHub's REST documentation does not state it, and public reports say the upload of a zero-byte asset fails with `HTTP 400: Bad Content-Length` (softprops/action-gh-release issue 89, foundation50/classroom50 pull request 1131), and that `gh release create` then fails the whole command. The fallback applies: the workflow attaches `helper/SHA256SUMS.previous` only when it is non-empty, and the notes say when it is left out.
+*   [✅ VERIFIED] The tag filter `v[0-9]+.[0-9]+.[0-9]+` matches `v1.2.3` and `v10.0.1` and not `v1.2` or `v1.2.3-rc1`, by GitHub's filter pattern cheat sheet. Exec quotes the documentation. GitHub's "Workflow syntax", "Filter pattern cheat sheet": "`+`: Matches one or more of the preceding character.", and the row `v[12].[0-9]+.[0-9]+`, "Matches all semantic versioning branches and tags with major version 1 or 2.", with the examples `v1.10.1` and `v2.0.0`. `.` is not among the special characters.
 *   [⏳ ACK] The workflow cannot run before it is on `main` without pushing a version tag, and that publishes a release of the public repository. The first real release is its first run. Risk accepted: the `ci` job runs `helper-build --check` on `ubuntu-26.04` in every run, with rustup 1.29.3, and the toolchain comes from `rust-toolchain.toml` with either rustup pin, and a failure before `gh release create` publishes nothing.
 
 ## Pre-review exclusions
@@ -58,6 +58,19 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 *   Adding `release.yml` to the gate list of `scripts/merge.sh` or to AGENTS.md rule 8: the design does not ask for it.
 *   Signed or annotated tags: the pre-push hook refuses a tag object that is not `HEAD`, and changing the hook is outside the task.
 *   The HS2 rotation itself and the version line of `docs/install.md`: they belong to the release task of a version.
+
+## Exec notes
+
+*   `actions/checkout`: newest release v7.0.1 (2026-07-20), tag commit `3d3c42e5aac5ba805825da76410c181273ba90b1`, checked with `gh api repos/actions/checkout/releases/latest` on 2026-12-19. The same pin as `ci.yml` and `integration.yml`.
+*   rustup: `RUSTUP_VERSION: 1.29.4` and its `RUSTUP_SHA256` copied from `integration.yml`.
+*   The tagged-commit check reads `origin/main` from the checkout: `fetch-depth: 0` fetches every branch, so no second fetch with credentials is needed.
+*   Targeted checks: `ruby -ryaml` parses `release.yml`. `actionlint` (with its `shellcheck` on the `run:` scripts) passes, apart from the label `ubuntu-26.04` that its label list does not know yet, as for `ci.yml`. `scripts/check_docs.py`: 0 problems.
+
+## Writing audit
+
+*   `CONTRIBUTING.md`, better-writing: class task (20 words). Three sentences over the limit or joined by a colon were split (the push from a clean checkout, the empty `.previous`, the leftover draft). No jargon change: every name is one the owner types.
+*   `CONTRIBUTING.md`, no-ai-slop: detect first. One finding: the inverted "Only when they match does it publish the release" stages the point. Edited to "It publishes the release only when they match". No banned word, contrast or closer.
+*   `CONTRIBUTING.md`, humanizer: no finding. The section is plain reference prose with numbered steps, and its repeated "It" openings carry the steps.
 
 ## Gate changes
 
@@ -73,10 +86,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM, 5 findings fixed in this checklist).
-*   Head: the commit "docs: triage spec review round 1 of TEST-2366", parent b1e7e3755e8ea84ec6985429a89977ac3d6a87e5.
-*   Next: exec of the targets.
-*   Read: this checklist, spec-review.md, followups.md.
+*   Step done: build (exec of every target), committed as "feat: release workflow (TEST-2366)".
+*   Head: that commit. `scripts/check.sh` runs once after it.
+*   Next: diff review round 1, with the diff against the merge base of HEAD and origin/main.
+*   Read: this checklist ("Decisions", "Exec notes", "Gate changes"), `.github/workflows/release.yml`, `CONTRIBUTING.md` "Releases".
 
 ---
 

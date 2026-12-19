@@ -1,0 +1,108 @@
+# release: publishes a GitHub release for a pushed version tag vX.Y.Z. CONTRIBUTING.md, "Releases", says
+# how the owner makes a release, and AGENTS.md, "Build and test", describes this workflow.
+#
+# Only the owner pushes a version tag, on a commit of main. The job checks that the tagged commit is on
+# main, rebuilds both static helpers with the reproducible build of crates/xtask and fails when a SHA-256
+# differs from helper/SHA256SUMS. Only then does it publish the release, with both helpers,
+# helper/SHA256SUMS and helper/SHA256SUMS.previous as assets. A failed check publishes nothing.
+#
+# This is the one workflow with a write token: the job "release" has contents: write, and the workflow
+# grants nothing else. It runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret
+# other than the job's own token. It is not a gate file of scripts/merge.sh (AGENTS.md rule 8), but the
+# design marks it gate (docs/designs/check_library.md, CL0 task 12), so a change needs the owner's
+# acceptance.
+name: release
+
+on:
+  push:
+    tags:
+      # GitHub's filter pattern: "+" matches one or more of the preceding character, so v1.2.3 and
+      # v10.0.1 match, and v1.2 and v1.2.3-rc1 do not.
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+# Two pushes of the same tag never publish at the same time.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    # A cold release build of both helpers. A stuck build does not hold a write token for 6 hours.
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      # The rustup pin of integration.yml. Change both together.
+      RUSTUP_VERSION: 1.29.4
+      RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Fetches every branch, so the next step can read origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A release only ships code that was reviewed and merged.
+      - name: Check that the tagged commit is on main
+        run: |
+          if ! git rev-parse --verify --quiet origin/main >/dev/null; then
+            echo "::error::origin/main is missing from the checkout."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag $GITHUB_REF_NAME points to $GITHUB_SHA, which is not a commit of main."
+            exit 1
+          fi
+
+      - name: Install Rust
+        run: |
+          dir="${RUNNER_TEMP}/rustup"
+          mkdir -p "$dir"
+          curl -fsSL --proto '=https' --tlsv1.2 -o "$dir/rustup-init" \
+            "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
+          echo "${RUSTUP_SHA256}  $dir/rustup-init" | sha256sum -c -
+          chmod +x "$dir/rustup-init"
+          "$dir/rustup-init" -y --no-modify-path --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
+          # Installs the channel, components and both musl targets of rust-toolchain.toml.
+          "${HOME}/.cargo/bin/rustup" toolchain install
+          "${HOME}/.cargo/bin/rustc" --version
+
+      # Builds both helpers into target/helper/ and fails when a SHA-256 differs from helper/SHA256SUMS.
+      - name: Build and check the helpers
+        run: |
+          cargo run --locked -p xtask -- helper-build --check
+          for f in target/helper/seawall-helper-x86_64 target/helper/seawall-helper-aarch64; do
+            if [ ! -s "$f" ]; then
+              echo "::error::$f is missing after the build."
+              exit 1
+            fi
+          done
+
+      # GitHub refuses a release asset of zero bytes, and helper/SHA256SUMS.previous stays empty until a
+      # release task first moves lines into it. An empty file is therefore left out, and the notes say so.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(
+            target/helper/seawall-helper-x86_64
+            target/helper/seawall-helper-aarch64
+            helper/SHA256SUMS
+          )
+          notes='Check the helper binaries with helper/install.md, "Rebuild and compare".'
+          if [ -s helper/SHA256SUMS.previous ]; then
+            assets+=(helper/SHA256SUMS.previous)
+          else
+            notes="$notes helper/SHA256SUMS.previous is empty, so this release does not attach it."
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes "$notes" \
+            "${assets[@]}"
