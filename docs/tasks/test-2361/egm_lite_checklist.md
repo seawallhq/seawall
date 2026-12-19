@@ -89,9 +89,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build of every Target except `helper/SHA256SUMS` (holds the macOS build; hosts differ, see "## Test runs").
+*   Step done: build of every Target except `helper/SHA256SUMS` (it holds the macOS build, and the hosts differ: see "## Test runs").
 *   Head: the commit "feat: xtask builds and checks the static helper (TEST-2361)".
-*   Blocked: no x86_64 Linux run (Docker here has no amd64 emulation); escalated.
+*   Blocked: no x86_64 Linux run, because Docker here has no amd64 emulation. Escalated.
 *   Next: an x86_64 Linux `helper-build` writes `helper/SHA256SUMS`, then the diff review.
 *   Read: this checklist ("## Test runs"), followups.md, docs/check-library-answers.md A6.
 
