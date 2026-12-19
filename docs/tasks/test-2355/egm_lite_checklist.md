@@ -64,11 +64,11 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM, no findings.
-*   Head: the commit "docs: triage of diff review round 2 (TEST-2355)" on task/test-2355.
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md.
+*   Head: the commit "docs: code-review tail (TEST-2355)" on task/test-2355.
 *   Last reviewed head: 63c46e7ef980712fc47792daf056376d791c0d6c.
-*   Next: code-review tail step.
-*   Read: code-review.md and "## Round 2 (fix-diff)" in diff-review.md.
+*   Next: the runner's next step (push, PR body, verify).
+*   Read: code-review.md and diff-review.md.
 
 ---
 

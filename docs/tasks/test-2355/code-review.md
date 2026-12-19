@@ -31,3 +31,5 @@ Note: the code-review skill ran forked and returned no text ("this skill ended w
 Checked and found sound: each start-check sha is an ancestor of origin/main and `git show --stat` lists the path of its row; `crates/cli/src/commands/control.rs` exists and `crates/cli/src/fix.rs` does not; run 50412638081 concluded success on head 8f93bdb of task/test-2355, with image version 20261214.36.1, both SHA-256 sums, `trial x86_64`, `test the_binary_runs ... ok` and `trial aarch64` as quoted; 7b8ca8b deleted `.github/workflows/trial-a6-a7.yml`, so the pull request changes only Markdown; `scripts/check_docs.py` reports 0 problems.
 
 *   Code-review fixes: finding 1 fixed (A7 wording in docs/check-library-answers.md). Finding 2 is in followups.md.
+
+Blocking issues: none
