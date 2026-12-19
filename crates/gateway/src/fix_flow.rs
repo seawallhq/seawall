@@ -633,14 +633,22 @@ pub enum Effect {
     Unknown,
 }
 
-/// The effect of a reply. `mode_failed_changed`, `no_result`, a reason the gateway does not
-/// know, a lost connection and a response of another form all give `Unknown`.
+/// The executor's reason when the helper's `apply` exits 3: another run of the helper held the
+/// plan id or its nonce, such as a copy of the same signed block. That run can change the target,
+/// so the apply outcome is `unknown` and carries this reason.
+pub const PLAN_IN_USE: &str = "plan_in_use";
+
+/// The effect of a reply. `mode_failed_changed`, `plan_in_use`, `no_result`, a reason the
+/// gateway does not know, a lost connection and a response of another form all give `Unknown`.
 pub fn effect(reply: &Reply) -> Effect {
     match reply {
         Reply::NotSent(_) => Effect::NotChanged,
         Reply::Lost(_) => Effect::Unknown,
         Reply::Response(value) => match (value.get("ok"), value.get("error")) {
             (Some(Value::Bool(true)), _) => Effect::Done,
+            (Some(Value::Bool(false)), Some(Value::String(reason))) if reason == PLAN_IN_USE => {
+                Effect::Unknown
+            }
             (Some(Value::Bool(false)), Some(Value::String(reason)))
                 if NOT_CHANGED.contains(&reason.as_str()) =>
             {
@@ -868,10 +876,19 @@ pub fn approve(
     let applied = effect(&apply);
     if applied != Effect::Done {
         let state = outcome_state(applied, State::Applied);
+        let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] });
+        // Another run held the plan id or its nonce: the step can be applied by that run, so the
+        // record and the response say why the outcome is `unknown`. The next start or a
+        // `fix_reverse` settles it.
+        let in_use = matches!(&apply, Reply::Response(value)
+            if value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE));
+        if in_use {
+            outputs["reason"] = json!(PLAN_IN_USE);
+        }
         lines.write(Line {
             kind: Kind::Outcome,
             action: "apply",
-            outputs: json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] }),
+            outputs,
             state: Some(state),
         });
         let end = match applied {
@@ -879,7 +896,11 @@ pub fn approve(
             _ => PlanState::Unknown,
         };
         table.set_state(&plan.id, end);
-        return lines.response(plan, end, Some(Vec::new()));
+        let mut response = lines.response(plan, end, Some(Vec::new()));
+        if in_use {
+            response["reason"] = json!(PLAN_IN_USE);
+        }
+        return response;
     }
     let mut health = Vec::new();
     let mut passed = true;
@@ -1672,8 +1693,10 @@ mod tests {
         for (reply, end, outcome) in [
             (error("mode_failed"), "failed", State::Failed),
             (error("mode_failed_changed"), "unknown", State::Unknown),
+            (error("plan_in_use"), "unknown", State::Unknown),
             (Reply::NotSent("no socket".into()), "failed", State::Failed),
         ] {
+            let in_use = reply == error("plan_in_use");
             let plan = password_plan("p1");
             let table = table_with(&plan);
             let mut executor = FakeExecutor::default().answer("apply", reply);
@@ -1688,7 +1711,56 @@ mod tests {
             assert_eq!(record.lines[2].state, Some(outcome));
             assert_eq!(response["state"], end);
             assert_eq!(state(&table, "p1").name(), end);
+            // Only `plan_in_use` puts a reason in the outcome and in the response.
+            let reason = &record.lines[2].outputs["reason"];
+            if in_use {
+                assert_eq!(reason, "plan_in_use");
+                assert_eq!(response["reason"], "plan_in_use");
+            } else {
+                assert_eq!(reason, &Value::Null);
+                assert_eq!(response["reason"], Value::Null);
+            }
+            if end == "unknown" {
+                // The target stays busy, and an approver can reverse the plan.
+                assert_eq!(
+                    table.reserve("web-1", NOW + 1_000).err(),
+                    Some("target_busy")
+                );
+                assert!(table.check_reverse("p1", NOW).is_ok());
+            }
         }
+    }
+
+    #[test]
+    fn a_reverse_that_changes_nothing_keeps_a_plan_in_use_unknown() {
+        // A copy of the block claimed the nonce, and its step failed and was restored, so the
+        // target holds no saved state for it: the reverse exits 1, and only the next start
+        // settles the plan.
+        let plan = password_plan("p1");
+        let table = table_with(&plan);
+        let mut executor = FakeExecutor::default()
+            .answer("apply", error("plan_in_use"))
+            .answer("reverse", error("mode_failed"));
+        let mut health = FakeHealth::default();
+        let mut record = Record::new(None);
+        let response = run_approve(&table, &plan, &mut executor, &mut health, &mut record);
+        assert_eq!(response["state"], "unknown");
+
+        let mut record = Record::new(None);
+        let response = run_reverse(&table, "p1", &mut executor, &mut record);
+        assert_eq!(executor.ops(), ["apply", "reverse"]);
+        assert_eq!(
+            record.shape(),
+            [
+                ("intent", "reverse", None),
+                ("outcome", "reverse", Some("unknown"))
+            ]
+        );
+        assert_eq!(response["state"], "unknown");
+        assert_eq!(
+            table.reserve("web-1", NOW + 1_000).err(),
+            Some("target_busy")
+        );
     }
 
     #[test]
@@ -1987,7 +2059,12 @@ mod tests {
         for reason in not_changed {
             assert_eq!(effect(&error(reason)), Effect::NotChanged, "{reason}");
         }
-        for reason in ["mode_failed_changed", "no_result", "something_new"] {
+        for reason in [
+            "mode_failed_changed",
+            "plan_in_use",
+            "no_result",
+            "something_new",
+        ] {
             assert_eq!(effect(&error(reason)), Effect::Unknown, "{reason}");
         }
         assert_eq!(effect(&ok()), Effect::Done);

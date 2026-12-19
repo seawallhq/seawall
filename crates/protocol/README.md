@@ -8,7 +8,7 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2 and 64, and the plan id and guard delay limits. Also `SIGNED_PLANS_REQUIRED`, which is `true`: the helper's `apply` refuses a plan that comes with no signature.
+*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2, 3 and 64, and the plan id and guard delay limits. Also `SIGNED_PLANS_REQUIRED`, which is `true`: the helper's `apply` refuses a plan that comes with no signature.
 *   [src/facts.rs](src/facts.rs): `FACTS` and `Fact`, with the form of each fact's arguments and of its value, and the 64 KiB output limit. The fact `approver_keys` (`APPROVER_KEYS`) prints the keys of a target's approvers file.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the nine lines of the plan block, and `format_utc` and `parse_utc` for its `not-after` time. Like the parsers, it asks no clock.
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a block against the enrolled keys and returns the key id. It also holds `PublicKey` with its fingerprint, `KeyId`, `SigError` and the armor lines `BEGIN` and `END`. `fingerprint_of_blob` and `fingerprint_of_public_key_line` give the fingerprint of a public key of any type. The helper compares it with a block's `host-key`. It accepts `ssh-ed25519` and `sk-ssh-ed25519@openssh.com` keys, and checks with `ed25519-dalek`.

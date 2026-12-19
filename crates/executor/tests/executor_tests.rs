@@ -805,6 +805,31 @@ fn mode_exits_map_to_reasons() {
 }
 
 #[test]
+fn an_apply_exit_3_is_plan_in_use() {
+    let reason = "seawall-helper: plan p1 already has a saved state";
+    let replies = HashMap::from([(
+        "apply ssh_disable_password_login p1".to_string(),
+        Reply::exit(3, &format!("{reason}\n")),
+    )]);
+    let (server, executor) = setup(replies);
+    let response = executor.connect().send(&apply_request(
+        "p1",
+        "ssh_disable_password_login",
+        &[],
+        None,
+    ));
+    refused(&response, "plan_in_use");
+    assert_eq!(response["detail"], reason, "{response}");
+    assert_eq!(
+        server.take_commands(),
+        [
+            GATE.to_string(),
+            "apply ssh_disable_password_login p1".to_string()
+        ]
+    );
+}
+
+#[test]
 fn a_missing_write_key_is_write_key_invalid() {
     let key = random_key();
     let server = SshServer::start(&key, Reply::value(&helper_checksum()), HashMap::new());

@@ -35,6 +35,12 @@ pub const EXIT_CANNOT: i32 = 1;
 /// The saved state stays for a later `reverse`. One line on stderr gives the reason.
 pub const EXIT_CHANGED: i32 = 2;
 
+/// Exit 3: for `apply` only, another run of the helper holds the plan id. The plan id has a
+/// saved state or a loaded reverse timer, or the wait for the lock ended and another run had
+/// claimed the nonce of the plan's signed block. This run changed nothing, but the other run can
+/// change the target. One line on stderr gives the reason.
+pub const EXIT_IN_USE: i32 = 3;
+
 /// Exit 64: the helper refused the input, and no command ran. One line on stderr gives the reason.
 pub const EXIT_REFUSED: i32 = 64;
 

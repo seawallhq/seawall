@@ -307,15 +307,15 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
 | `plan_replayed` | The block's nonce was used before |
 
-`plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. It also read the clock again, because the wait for the lock can last up to 60 seconds. A plan whose `not-after` passed during the wait gets `plan_expired`.
+`plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. A saved state or a timer exits 3, as the list of exit codes below says. It also read the clock again, because the wait for the lock can last up to 60 seconds. A plan whose `not-after` passed during the wait gets `plan_expired`.
 
-Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again.
+Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again. An `apply` whose wait for the lock ends creates the nonce file too, so a later copy gets `plan_replayed`.
 
 ## The saved states, the lock and the timers
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
 *   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds and then exits 1.
+*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds. Then `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text
@@ -339,6 +339,7 @@ The exit code of `apply`, `confirm` and `reverse` tells the result:
 *   0: the mode succeeded. It prints nothing.
 *   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state.
 *   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2.
+*   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or the 60-second wait for the lock ended, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
 *   64: the helper refused the input, as for `inspect`, or `apply` refused a signed plan ("A signed plan").
 
 Each exit code but 0 prints one line with the reason on stderr.
