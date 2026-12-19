@@ -102,10 +102,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes, finding [1] of `code-review.md` fixed.
-*   Head: the commit "fix: refuse a linked drop-in folder before apply (TEST-2360)". Fix-diff base: c4fd8681e6dadb669841f07fd8b4b696172cd767.
-*   Next: the fix-diff review round (rule 16) on `git diff c4fd8681e6dadb669841f07fd8b4b696172cd767`.
-*   Read: this checklist ("Code-review fixes"), `code-review.md`, `diff-review.md`.
+*   Step done: triage of diff review round 2 (fix-diff), LGTM, two P3 findings sent to `followups.md`.
+*   Head: the commit "docs: diff review round 2 triage of TEST-2360". Last reviewed code head: 76fed8c864e7218f081159e80a6900eeb2b350b1.
+*   Next: the code-review tail step.
+*   Read: this checklist, `code-review.md`, `diff-review.md` ("Round 2 (fix-diff)"), `followups.md`.
 
 ## Known risks
 
