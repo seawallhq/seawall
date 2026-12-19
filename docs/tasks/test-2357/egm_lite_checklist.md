@@ -115,13 +115,14 @@ Spec review: required
 *   Finding 1 (important), `.gitleaks.toml`: fixed. The fixture allowlist drops `regexTarget = "match"`, so its regex is tested against the captured secret, and its comment says why. `scripts/tests/test_check_gitleaks.sh` adds case 6: `curl -H 'X-Note: seawall-fixture-secret-1' -u admin:<real password> ...` in a fixture fails check.sh. With the old config the case fails, because check.sh passed. With the fix the whole test passes. AGENTS.md "Build and test" step 5 names the new case.
 *   Findings 2 and 3: follow-ups, already in followups.md.
 *   check.sh failed at gitleaks: `docs/tasks/test-2357/code-review.md` quotes the made-up values `admin:RealPassw0rdQ7` and `admin:seawall-fixture-secret-1`, which `curl-auth-user` flags. `.gitleaks.toml` gets an allowlist for that file and those two secrets only, as for the checklist of TEST-2322.
+*   check.sh failed at gitleaks in the publish step: `docs/tasks/test-2357/diff-review.md` (round 2) quotes `admin:seawall-fixture-secret-1` too. The same allowlist now covers `code-review.md` and `diff-review.md`, with the same rule and the same two secrets.
 
 ## Handoff
 
-*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
-*   Head: the commit "docs: record no blocking issues in the code review of TEST-2357" on task/test-2357.
-*   Next: the verify step of the runner.
-*   Read: code-review.md, diff-review.md, spec-review.md.
+*   Step done: publish found check.sh FAIL gitleaks (diff-review.md). The code-review allowlist in .gitleaks.toml now covers diff-review.md too.
+*   Head: the commit "fix: allow the made-up curl value of the diff review of TEST-2357" on task/test-2357.
+*   Next: diff review round 3 of the fixes since 8940e295c9171f0dfd7a8ee068e37db0c3d2d573.
+*   Read: .gitleaks.toml, diff-review.md, the checklist "Fixes" lines.
 
 ---
 
