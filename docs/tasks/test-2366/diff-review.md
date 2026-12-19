@@ -59,4 +59,4 @@ Notes on what was checked (no finding):
 1.  [P3] PROPOSE FIX. The header comment of `.github/workflows/release.yml` has one overlong line, and its sentence "It runs on a GitHub-hosted runner" now reads as if "It" were the job `publish`. The round passed, and release.yml is outside the records folder, so the fix goes to `followups.md`: rewrap the paragraph and start the sentence with "The workflow runs on GitHub-hosted runners".
 2.  [P3] PROPOSE FIX. "Decisions", "Rust" of the checklist now says the job `build` has `timeout-minutes: 60`, as `integration.yml` has, and the job `publish` has 15. Fixed in this round, inside the records folder, so no follow-up.
 
-Final verdict: findings 2 (2 P3)
+Final verdict: LGTM

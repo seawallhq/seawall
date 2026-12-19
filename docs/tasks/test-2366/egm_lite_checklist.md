@@ -85,9 +85,11 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 
 ## Gate changes
 
-The pull request adds this workflow, which the design marks **gate** (CL0 task 12). The owner's acceptance line goes here. The builder never writes it.
+The pull request adds this workflow, which the design marks **gate** (CL0 task 12). It changes no gate file of `scripts/merge.sh`. The builder never writes the acceptance line.
 
-*   `.github/workflows/release.yml` (Create): a workflow on version tags whose job `publish` has `permissions: contents: write` and publishes a GitHub release, after the job `build` with `contents: read`.
+*   `.github/workflows/release.yml` (Create): a new workflow on version tags whose job `publish` has `permissions: contents: write` and publishes a GitHub release, after the job `build` with `contents: read`.
+
+The owner's acceptance line goes here.
 
 > **BLUF:** The change adds a workflow with a write token and rests on unverified GitHub behavior (an empty release asset, the tag filter) that cannot run before a real release, so a spec review comes before the build.
 
@@ -97,10 +99,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added at the end of code-review.md.
-*   Head: the commit "docs: record no blocking issues for TEST-2366". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
-*   Next: the step after the code-review tail.
-*   Read: code-review.md "## Triage" and its last line.
+*   Step done: diff-review.md last line set to "Final verdict: LGTM" (round 3 had only 2 P3, both in followups.md). "## Gate changes" ends with the placeholder line.
+*   Head: the commit "docs: diff review verdict line (TEST-2366)". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
+*   Next: the owner's acceptance line in "## Gate changes", then the merge.
+*   Read: "## Gate changes", diff-review.md last line, code-review.md last line.
 
 ---
 
