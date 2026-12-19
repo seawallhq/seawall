@@ -1,0 +1,35 @@
+{
+  "tracker": { "kind": "macro", "initiative_id": "01a283af-76ae-7cc0-9d43-c82d8031545d", "project_id": null },
+  "github_repository": "seawallhq/seawall",
+  "worktrees_dir": "../seawall-worktrees",
+  "commit_email": "144428646+filipeaaoliveira@users.noreply.github.com",
+  "rules_file": "AGENTS.md",
+  "design_docs": [
+    "docs/designs/seawall.md",
+    "docs/designs/check_library.md",
+    "docs/designs/check_library_catalogue.md",
+    "docs/designs/check_library_advisories.md",
+    "docs/designs/check_library_profiles.md",
+    "docs/designs/domain_assessment.md",
+    "docs/designs/models_local_operation.md"
+  ],
+  "scripts": {
+    "check": "scripts/check.sh",
+    "merge": "scripts/merge.sh",
+    "rebase_clean": "scripts/rebase-clean.sh",
+    "check_comment": "scripts/check-comment.sh",
+    "setup_hooks": "scripts/setup-hooks.sh"
+  },
+  "gate_files": [".github/workflows/integration.yml", "scripts/check-integration.sh", "scripts/lib/git-env.sh"],
+  "records": "pull-request",
+  "state_dir": ".claude/state",
+  "writing_audit": {
+    "skills": ["better-writing", "no-ai-slop", "humanizer"],
+    "exclude": ["docs/designs/", ".claude/", "AGENTS.md"]
+  },
+  "workflows": {
+    "ci": ".github/workflows/ci.yml",
+    "records": ".github/workflows/records.yml",
+    "integration": ".github/workflows/integration.yml"
+  }
+}

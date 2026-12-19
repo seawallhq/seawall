@@ -170,8 +170,7 @@ set_run() {
 }
 
 # new_fixture [onto]: a fresh bare origin and a clone whose main has two commits: a.txt (the lines 1 to 12),
-# the stub scripts/check.sh, this tree's scripts/merge.sh, an integration workflow and a task skill file, whose
-# commit is the task process that scripts/rebase-clean.sh records, then b.txt. Then the
+# the stub scripts/check.sh, this tree's scripts/merge.sh and an integration workflow, then b.txt. Then the
 # branch task/t-1 with one code commit (with "onto", first the commit of another task) and its records,
 # pushed. heads[0] is that head, O0, and it has a passing run.
 new_fixture() {
@@ -185,9 +184,8 @@ new_fixture() {
   git -C "$origin" config uploadpack.allowAnySHA1InWant true
   git init -q -b main "$work"
   seq 1 12 >"$work/a.txt"
-  mkdir -p "$work/scripts" "$work/.github/workflows" "$work/.claude/skills/task"
+  mkdir -p "$work/scripts" "$work/.github/workflows"
   cp "$root/scripts/merge.sh" "$work/scripts/merge.sh"
-  echo "# The task skill" >"$work/.claude/skills/task/SKILL.md"
   echo "name: integration" >"$work/.github/workflows/integration.yml"
   # shellcheck disable=SC2016 # the stub expands it when it runs
   printf '#!/usr/bin/env bash\necho "check.sh: PASS $(git rev-parse HEAD)"\n' >"$work/scripts/check.sh"

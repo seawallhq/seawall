@@ -7,7 +7,7 @@
 #   2. python3 scripts/check_docs.py --comment finds no local absolute path and no AI attribution line.
 #   3. The file has at most 65,536 characters, GitHub's limit for a comment body.
 # Every task step that posts a comment runs it first: the runner's steps, scripts/rebase-clean.sh and the
-# manual flow of .claude/skills/task/SKILL.md.
+# manual flow of the global task skill.
 #
 # The last line is the result, with its exit code:
 #   check-comment: OK                                                  0

@@ -15,7 +15,7 @@ This folder holds the checks and the gates of the development process, and the s
 | [setup-hooks.sh](setup-hooks.sh) | Points the clone at the hooks in `.githooks/` | AGENTS.md "Before you begin", rule 9 |
 | [check-integration.sh](check-integration.sh) | The integration check. A change of light paths only passes at once. Any other change first runs the aarch64 tests of the helper under `qemu-aarch64` (`xtask helper-test`). When they fail, the last line is `check-integration.sh: FAIL aarch64`. Then the change runs the check range test and the fix range test on a range of its own, then the case `refused-forced` of `seawall-range-test` (step label `range-test`). The fix range test writes the checked export of its record to `<dir>/fixes-record`. The last line is `check-integration.sh: PASS light`, `check-integration.sh: PASS range` or `check-integration.sh: FAIL <step>`. | AGENTS.md "The integration check", rule 8, a gate file |
 | [lib/git-env.sh](lib/git-env.sh) | Clears the git variables of a hook before git runs in another folder | AGENTS.md rule 8, a gate file |
-| [tests/](tests/) | The shell tests of these scripts, and the stub test of the task runner in `tests/task-runner/` | AGENTS.md "Build and test" steps 8 and 9 |
+| [tests/](tests/) | The shell tests of these scripts | AGENTS.md "Build and test" step 8 |
 
 In the design, "1. Repository root" of [docs/designs/seawall.md](../docs/designs/seawall.md), `.github/workflows/ci.yml` runs `check.sh`, `.github/workflows/records.yml` runs `merge.sh --check-only`, and `.github/workflows/integration.yml` runs `check-integration.sh`. The `records` job skips a draft pull request.
 

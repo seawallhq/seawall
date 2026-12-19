@@ -64,7 +64,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # cc and libc6-dev link the Rust build. The Node build of actions/setup-node needs libatomic1.
+      # cc and libc6-dev link the Rust build.
       # These are packages of the image's distribution, not version pins. When the image has them, the
       # step installs nothing.
       - name: Install system packages
@@ -72,16 +72,11 @@ jobs:
           packages=()
           command -v cc >/dev/null 2>&1 || packages+=(build-essential)
           dpkg -s libc6-dev >/dev/null 2>&1 || packages+=(libc6-dev)
-          dpkg -s libatomic1 >/dev/null 2>&1 || packages+=(libatomic1)
           if [ "${#packages[@]}" -gt 0 ]; then
             # The runner image deletes /var/lib/apt/lists, so update first.
             sudo apt-get update
             sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${packages[@]}"
           fi
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26.15.0
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -166,7 +161,6 @@ jobs:
           CARGO_INCREMENTAL: "0"
           SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
         run: |
-          node --version
           python3 --version
           log="${RUNNER_TEMP}/check.log"
           status=0

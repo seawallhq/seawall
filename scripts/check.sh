@@ -94,15 +94,6 @@ fi
 step docs
 python3 scripts/check_docs.py || fail docs
 
-# The runner stub test runs .claude/workflows/task-runner.js with a fake agent().
-# It lives in a subfolder, so the shell-tests loop below does not run it again.
-if command -v node >/dev/null 2>&1; then
-  step runner
-  bash scripts/tests/task-runner/test_task_runner.sh || fail runner
-else
-  tool_skip runner "node is not installed"
-fi
-
 step shell-tests
 for test in scripts/tests/*.sh; do
   [ -e "$test" ] || continue
