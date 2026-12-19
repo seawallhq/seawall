@@ -5,16 +5,7 @@ Task id: test-2364
 Branch: task/test-2364
 Review baseline: cfe74a978d5144acfc1f8eeffecc33b7393c49cb
 Design sections for the reviewers: [check_library.md](../../designs/check_library.md) "How the tasks are cut" (HS1, DOC1, AN1), "Order and dependencies", "Shared interfaces and where they are first defined", "CL0 Rust helper" ("Pass when", "Interfaces": "Linux-only code", "Tasks." task 10, and task 9, which changes `scripts/check-integration.sh` too), "Testing" ("On the range": the `seawall-range-test` paragraph and the `refused-forced` row), "The Rust helper", "Threat model"
-AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`, and "The integration check", step 2, which this task extends), rule 3 (Records), rule 8 (gate file `scripts/check-integration.sh`: "## Writing audit
-
-*   `crates/range-test/README.md` (new). better-writing: split five sentences over 22 words (the opening, the case's first sentence, the usage-error row, the SSH client, the files line), replaced the modals "may" and "would", split the opening and the files paragraphs to four sentences at most. no-ai-slop (detect, then edit): bold labels on four long bullets of "The case refused-forced" became `###` sections, the 6-sentence "What passes" became two paragraphs. humanizer: no stock phrases, staged reveals or closers found. No change.
-*   `crates/README.md` (the `range-test/` row, "nine crates"). better-writing: row under the limit, no change. no-ai-slop: no finding. humanizer: no finding.
-*   `scripts/README.md` (the `check-integration.sh` row). better-writing: the added clause stays within the row's sentence. No change. no-ai-slop: no finding. humanizer: no finding.
-*   `range/README.md` (file list line, section "The Rust range test"). better-writing: split the 25-word sentence on what the case sends. no-ai-slop: no finding. humanizer: no finding.
-*   `helper/README.md` (the `refused_input.sh` line). better-writing: split the added 24-word sentence in two. no-ai-slop: no finding. humanizer: no finding.
-*   `crates/helper/README.md` (the `tests/common/mod.rs` line). better-writing: replaced "may", split the added sentence. no-ai-slop: no finding. humanizer: no finding.
-
-## Gate changes" and the owner's `Accepted by: owner`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the direct dependencies of `crates/range-test`)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`, and "The integration check", step 2, which this task extends), rule 3 (Records), rule 8 (gate file `scripts/check-integration.sh`: "## Gate changes" and the owner's `Accepted by: owner`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the direct dependencies of `crates/range-test`)
 
 ## Goal
 
@@ -81,6 +72,15 @@ M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the
 *   `range/test-m2.sh`'s own `refused-input` case stays as it is ("Pass when": M2's range test passes unchanged). CL2 task 10 deletes it.
 *   `.github/workflows/integration.yml` does not change: the job already installs the Rust toolchain that `range/up.sh` uses to build the helper.
 
+## Writing audit
+
+*   `crates/range-test/README.md` (new). better-writing: split five sentences over 22 words (the opening, the case's first sentence, the usage-error row, the SSH client, the files line), replaced three banned modals, split the opening and the files paragraphs to four sentences at most. no-ai-slop (detect, then edit): bold labels on four long bullets of "The case refused-forced" became `###` sections, the 6-sentence "What passes" became two paragraphs. humanizer: no stock phrases, staged reveals or closers found. No change.
+*   `crates/README.md` (the `range-test/` row, "nine crates"). better-writing: row under the limit, no change. no-ai-slop: no finding. humanizer: no finding.
+*   `scripts/README.md` (the `check-integration.sh` row). better-writing: the added clause stays within the row's sentence. No change. no-ai-slop: no finding. humanizer: no finding.
+*   `range/README.md` (file list line, section "The Rust range test"). better-writing: split the 25-word sentence on what the case sends. no-ai-slop: no finding. humanizer: no finding.
+*   `helper/README.md` (the `refused_input.sh` line). better-writing: split the added 24-word sentence in two. no-ai-slop: no finding. humanizer: no finding.
+*   `crates/helper/README.md` (the `tests/common/mod.rs` line). better-writing: replaced a banned modal, split the added sentence. no-ai-slop: no finding. humanizer: no finding.
+
 ## Gate changes
 
 *   `scripts/check-integration.sh`
@@ -90,7 +90,7 @@ Spec review: required
 ## Handoff
 
 *   Step done: build (egm-lite exec), every change target done, targeted checks pass.
-*   Head: the commit "feat: seawall-range-test with refused-forced (TEST-2364)".
+*   Head: the commit "docs: writing audit placement in the checklist of TEST-2364".
 *   Next: diff review round 1 of the diff against the merge base with origin/main.
 *   Read: this checklist, crates/range-test/, scripts/check-integration.sh, scripts/tests/test_check_integration.sh.
 
