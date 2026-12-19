@@ -21,3 +21,32 @@
 *   [5] [P3] PROPOSE FIX (trivial, applied): confirmed. `sha2` in `crates/executor/tests/executor_tests.rs` serves only the SHA-256 of the shell helper (lines 22 and 241). The gateway's `sha2` serves only `HELPER` in `scope.rs` and the test server's checksum, so both go. The Cargo.toml target now removes `sha2` from the gateway and the executor's dev-dependencies in one `Cargo.lock` change, and `helper/SHA256SUMS` is written again under HS1.
 
 Final verdict: findings 1 P1, 3 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Decision "The gate in the gateway": the checklist gives the response of `fix_plan` on `Previous` (`refused`, `helper_too_old`, `not_a_finding`), but not the `outputs` of its `refusal` record line. "CL0 Rust helper", "Interfaces." says that version 1 gate lines keep `outputs.expected` as "the line that matched", and on `Previous` that is the previous line. Fix: state the outputs, for example `{"reason":"helper_too_old","expected":<the matched previous line>,"installed":<hex>}`. Have the `fix_plan` unit test on `Previous` assert them, and have `docs/agents.md` name them next to the `Unknown` case.
+
+[P2] Decision "Documents (DOC1)", `range/README.md`: the list leaves out two passages that this task makes stale. Line 67 says that up.sh waits for "the checksum of `helper/seawall-helper`". The `helper-checksum` row of the case table (line 139) says "A gateway whose built-in helper has one more comment line", which O1 replaces with a zeroed `x86_64` line in `helper/SHA256SUMS`. Fix: name both passages in the `range/README.md` item.
+
+[P2] "Deferred empirical tests", the `SEAWALL_RANGE_HELPER` refusal runs: the checklist does not say where the SHA-256 check sits in up.sh, or on which host the runs happen. up.sh checks `/dev/kvm`, `qemu-kvm` and the tool list first. If the new check comes after them, the two runs die at `/dev/kvm` on macOS and prove nothing. Fix: say that the helper check runs after the tool and file checks, and that both runs happen on the range host (or on another Linux host with KVM). Or put the absolute-path and SHA-256 checks before the KVM check, and say so.
+
+[P2] "Unverified blind-spot risks", third item: runs 50443383115 and 50446440022 came from task 7's temporary workflow. They did not run in the `ci` job, which sets `RUSTC_WRAPPER: sccache` with the GHA backend. So `helper-build --check` with sccache inside xtask's wrapper has no run on record yet. Fix: tag the item [⚠️ UNVERIFIED], verified by the pull request's `ci` run, or cite a run that used sccache.
+
+[P3] Decision "Documents (DOC1)", `docs/designs/seawall.md`: the `scripts/tests/test_helper_os_release.sh` (Create) entry of the file list (line 508) names a file that this task deletes. Fix: add it to the list of entries that get a pointer to CL0.
+
+[P3] Decision "Out of scope": `crates/protocol/src/parse/mod.rs` line 3 also names `helper/seawall-helper` in a doc comment. A change there touches `crates/protocol` (HS1), the same reason the checklist gives for `crates/helper/src`. Fix: add it to that exclusion so the diff review does not raise it.
+
+### Triage
+
+1. [P2] `fix_plan` outputs on `Previous`: PROPOSE FIX. The decision "The gate in the gateway" now gives the `refusal` outputs `{"reason":"helper_too_old","expected":<the matched previous line>,"installed":<hex>}`, the unit test asserts them, and `docs/agents.md` names them next to the `Unknown` case.
+2. [P2] `range/README.md` stale passages: PROPOSE FIX. Confirmed: the up.sh paragraph names "the checksum of `helper/seawall-helper`", and the `helper-checksum` row names "one more comment line". The `range/README.md` item of "Documents (DOC1)" now names both.
+3. [P2] Place of the helper check in up.sh: PROPOSE FIX. Confirmed: up.sh checks `/dev/kvm` (line 68), `qemu-kvm` and the tools before anything else. The `range/up.sh` decision now puts the helper checks after the tool and file checks and before the `<dir>/run/` check, and "Deferred empirical tests" runs both refusal runs on <range host>.
+4. [P2] sccache in the `ci` job: PROPOSE FIX. Confirmed: `.github/workflows/ci.yml` uses sccache with the GHA backend. The item is tagged [⚠️ UNVERIFIED], verified by the `ci` run of the pull request.
+5. [P3] `scripts/tests/test_helper_os_release.sh` entry of seawall.md: PROPOSE FIX. Confirmed at line 508. Added to the entries that get a pointer to CL0.
+6. [P3] `crates/protocol/src/parse/mod.rs` doc comment: PROPOSE FIX. Confirmed at line 3. Added to the "Out of scope" exclusion with HS1 as the reason.
+
+All six fixes are checklist text, trivial and clearly right, so none goes to `followups.md`.
+
+Final verdict: LGTM
