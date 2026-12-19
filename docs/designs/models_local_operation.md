@@ -868,7 +868,7 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | `gpt-oss-120b` MXFP4 GGUF | The file's digest goes into `docs/model.md` | Downloaded by the operator |
 | OpenRouter, Nous Portal, direct providers | Their documentation and terms on the day of the build, linked in `docs/model.md` | The operator's account and key |
 
-Crate order, each depending only on those before it: `evidence`. `checks`. `model` (uses `checks`). `gateway` (uses all three). `modeld` (uses `model`). `cli` (uses `evidence`, `checks`, `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
+Crate order, each depending only on those before it: `evidence`. `protocol`. `checks` (uses `protocol`). `model` (uses `checks`). `gateway` (uses `evidence`, `checks` and `model`). `modeld` (uses `model`). `cli` (uses `evidence`, `checks`, `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
 
 ### Target Files to Create/Modify
 
