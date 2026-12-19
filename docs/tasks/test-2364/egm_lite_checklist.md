@@ -15,6 +15,8 @@ Create the crate `crates/range-test` with the program `seawall-range-test` and i
 
 M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the review baseline. The branch starts at cfe74a9 with a clean tree. Task 9 (aarch64 tests) also changes `scripts/check-integration.sh` but is not a dependency: the two changes touch different lines, and whichever merges second rebases (rule 6).
 
+Rebase: task 9 (M3-I, TEST-2363) merged first as 7835d0e, and the branch was rebased onto it. Both sides are kept in the files the two tasks share: `scripts/check-integration.sh`, `scripts/tests/test_check_integration.sh`, `AGENTS.md`, `scripts/README.md` and `docs/designs/check_library.md`. The owner's `Accepted by: owner` line under "## Gate changes" was written after that rebase, so it covers the merged `scripts/check-integration.sh`. Diff review round 3 (rebase) reviewed the rebased head 05f7ecf.
+
 ## Decisions
 
 *   **The program.** Package `range-test`, bin `seawall-range-test`, `publish = false`, workspace `edition`, `license` and `rust-version`. Usage: `seawall-range-test --run <run folder> [--case <name>]`. Without `--case`, it runs every case, which is `refused-forced` alone in this task. A missing `--run`, an unknown case, a repeated or unknown flag, or a run folder without a readable `scope.toml`, `read_key` or `write_key` is a usage error: one stderr line and exit 2. Off Linux, `main` prints `seawall-range-test: Linux only` to standard error and exits 64 (design "Linux-only code"). Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops. The last line is `range-test: PASS` (exit 0) or `range-test: FAIL <case>` (exit 1), as `test-m1.sh` and `test-m2.sh` end.
@@ -61,9 +63,9 @@ M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the
 
 ## Unverified blind-spot risks
 
-*   [⚠️ UNVERIFIED] `sudo -n` on Debian 13 and Ubuntu 24.04 refuses a command outside the account's rule with exit 1 and a standard error line that starts with `sudo: `, through `exec` in the forced command. `test-m2.sh` relies on the exit 1 only. Verified by the range run.
-*   [⚠️ UNVERIFIED] The `russh` client reports the remote exit status and the standard error stream (extended data 1) of an `exec` channel before the channel closes, so each call yields one exit code, its stdout and its stderr. Verified by the range run and the `integration` run.
-*   [⚠️ UNVERIFIED] The case's time stays small next to the job's limit: about 340 cases, two accounts and four machines are about 2,700 channels over eight sessions, and `cargo run --release -p range-test` compiles `russh` once more in release while the machines run. Measured in the range run and in the `integration` run. If the case takes more than 10 minutes, the builder records it as a known risk and raises it to the coordinator.
+*   Verified by the `integration` run 50460614089 at 8020fca (before the rebase onto 7835d0e): `ok refused-forced`, `range-test: PASS` and `check-integration.sh: PASS range`. `sudo -n` on Debian 13 and Ubuntu 24.04 refuses a command outside the account's rule with exit 1 and a standard error line that starts with `sudo: `, through `exec` in the forced command. `test-m2.sh` relies on the exit 1 only. The case checks the exit 1 and the `sudo: ` prefix for the words outside each rule, and they held on all four machines.
+*   Verified by the same run. The `russh` client reports the remote exit status and the standard error stream (extended data 1) of an `exec` channel before the channel closes, so each call yields one exit code, its stdout and its stderr. The case's checks of exit 64 with empty stdout, and of exit 1 with `sudo: ` on stderr, passed for each call.
+*   Verified by the same run. The case's time stays small next to the job's limit: about 340 cases, two accounts and four machines are about 2,700 channels over eight sessions, and `cargo run --release -p range-test` compiles `russh` once more in release while the machines run. Measured: the case ran from 07:42:42 to 07:44:52 UTC, about 2 min 10 s for 288 cases as each account on each of 4 machines, far below the 10-minute mark and the 60-minute job limit.
 
 ## Pre-review exclusions
 
@@ -98,10 +100,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: the owner accepted the gate changes ("Accepted by: owner" under "## Gate changes").
-*   Head: the commit "docs: owner accepts the gate changes (TEST-2364)".
+*   Step done: triage of diff review round 3 (rebase), verdict LGTM, with records-only fixes of its P2 and P3 [3].
+*   Head: the commit "docs: triage of diff review round 3 of TEST-2364".
 *   Next: merge.
-*   Read: code-review.md, followups.md.
+*   Read: diff-review.md (Round 3), followups.md.
 
 ---
 
