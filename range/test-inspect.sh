@@ -105,9 +105,12 @@ fail() {
 
 # ---------------------------------------------------------------------------------------
 # The run's files, copied: the read key with mode 0600, and the scope file with the host of
-# each target replaced.
+# each target replaced. The gateway needs its two approvers files, and this test approves no
+# plan, so both hold a comment only.
 
 install -m 0600 "$run_dir/read_key" "$scratch/read_key"
+printf '# This test approves no plan.\n' >"$scratch/approvers"
+printf '# This test approves no plan.\n' >"$scratch/approvers-revoked"
 sed "s/^host = \".*\"$/host = \"$target_host\"/" "$run_dir/scope.toml" >"$scratch/scope.base"
 cp "$scratch/scope.base" "$scratch/scope.toml"
 group=$(id -gn)
@@ -173,7 +176,8 @@ record=$scratch/record
 # so the socket is there only once this gateway listens.
 start_gateway() {
   "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-inspect \
-    --scope "$scratch/scope.toml" --read-key "$scratch/read_key" \
+    --scope "$scratch/scope.toml" --approvers "$scratch/approvers" \
+    --approvers-revoked "$scratch/approvers-revoked" --read-key "$scratch/read_key" \
     --operators-group "$group" --approvers-group "$group" >>"$scratch/gateway.log" 2>&1 &
   gw_pid=$!
   local i=0

@@ -5,8 +5,10 @@
 #
 # Usage: range/test-fixes.sh <run folder> [<export folder>]
 #
-# The run folder holds the scope.toml, read_key, write_key and known_hosts of a range run:
-# <dir>/run/ on the range host or on the CI runner. The test never writes to it. With an export
+# The run folder holds the scope.toml, read_key, write_key, known_hosts, approvers and
+# approver_ed25519 of a range run: <dir>/run/ on the range host or on the CI runner. Every fix
+# approve signs with approver_ed25519, the range's approver key, which range/up.sh enrolled in
+# approvers for the user that ran it, and on each machine. The test never writes to it. With an export
 # folder, which must not exist, the test copies the checked export of its record there.
 #
 # The test changes the planted machines and reverses each change. The cases, in order, each with
@@ -15,16 +17,18 @@
 #                  built from a changed scratch copy whose ssh_reconnect limit is 1 millisecond
 #   check          seawall check: each of the three reversible check files gives finding on
 #                  each planted machine
-#   fix-closes     for each reversible file and planted machine: fix plan and fix approve end
-#                  applied, and seawall check --target gives clean for that file
+#   fix-closes     for each reversible file and planted machine: fix plan and fix approve, signed
+#                  with the range's approver key, end applied, and seawall check --target gives
+#                  clean for that file
 #   reverse        fix reverse of each of those plans ends reversed, the fact read over SSH
 #                  equals its value before the plan, and pending does not list the plan id
 #   health-fails   with the changed gateway, for each reversible file and planted machine: fix
 #                  approve ends reversed after ssh_reconnect fails with timeout, the fact equals
 #                  its prior value, and pending does not list the plan id
 #   guard-reverse  the two reachability-affecting steps, applied directly as seawall-write with a
-#                  guard delay of 30 seconds and no confirm: each fact changes, and within 120
-#                  seconds each target reverses both steps by itself
+#                  plan block signed by ssh-keygen and a guard delay of 30 seconds and no
+#                  confirm: each fact changes, and within 120 seconds each target reverses both
+#                  steps by itself
 #   refused-input  each case of helper/tests/refused_input.sh --list that SSH can carry, sent
 #                  through the forced command to each clean machine: refused, and pending none
 #   verify-chain   seawall evidence export of the record of both gateways, scripts/verify_chain.py
@@ -52,7 +56,7 @@ usage() {
 [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage
 run_dir=$1
 export_dir=${2:-}
-for f in scope.toml read_key write_key known_hosts; do
+for f in scope.toml read_key write_key known_hosts approvers approver_ed25519; do
   if [ ! -r "$run_dir/$f" ]; then
     echo "test-fixes.sh: $run_dir has no readable $f" >&2
     exit 2
@@ -66,7 +70,7 @@ if [ "$(uname -s)" != Linux ]; then
   echo "test-fixes.sh: runs on Linux only" >&2
   exit 2
 fi
-for tool in cargo python3 ssh; do
+for tool in cargo python3 ssh ssh-keygen; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "test-fixes.sh: $tool is missing" >&2
     exit 2
@@ -132,7 +136,10 @@ fail() {
 
 install -m 0600 "$run_dir/read_key" "$scratch/read_key"
 install -m 0600 "$run_dir/write_key" "$scratch/write_key"
+install -m 0600 "$run_dir/approver_ed25519" "$scratch/approver_ed25519"
 cp "$run_dir/known_hosts" "$scratch/known_hosts"
+cp "$run_dir/approvers" "$scratch/approvers"
+printf '# No key is revoked in the range test.\n' >"$scratch/approvers-revoked"
 [ -r "$machines_file" ] || fail "the machines file $machines_file is missing"
 
 # One "<name> <planted> <address or ->" line for each [[machine]] of the machines file.
@@ -249,7 +256,8 @@ start_executor() {
 # there only once this gateway listens.
 start_gateway() {
   "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-fixes \
-    --scope "$scratch/scope.toml" --read-key "$scratch/read_key" \
+    --scope "$scratch/scope.toml" --approvers "$scratch/approvers" \
+    --approvers-revoked "$scratch/approvers-revoked" --read-key "$scratch/read_key" \
     --operators-group "$group" --approvers-group "$group" \
     --config "$scratch/config.toml" --executor-socket "$executor_socket" \
     >>"$scratch/gateway.log" 2>&1 &
@@ -266,6 +274,36 @@ target_ssh() {
     -o UserKnownHostsFile="$scratch/known_hosts" -o GlobalKnownHostsFile=/dev/null \
     -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o LogLevel=ERROR \
     -i "$key" -p "${port[$2]}" "$1@127.0.0.1" "$3" </dev/null
+}
+
+# target_ssh_in <file> <account> <machine> <command>: target_ssh with the file on the standard
+# input of the command.
+target_ssh_in() {
+  local key=$scratch/read_key
+  [ "$2" = seawall-write ] && key=$scratch/write_key
+  timeout 120 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
+    -o UserKnownHostsFile="$scratch/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+    -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o LogLevel=ERROR \
+    -i "$key" -p "${port[$3]}" "$2@127.0.0.1" "$4" <"$1"
+}
+
+# signed_plan <machine> <plan id> <step> <args or -> <guard>: writes $scratch/signed.in, the
+# input of a direct apply: the plan block, as the gateway builds it, then its signature by the
+# range's approver key. The host key is the machine's entry in the run's known hosts, the
+# not-after time one hour from now, and the nonce 16 random bytes in hex.
+signed_plan() {
+  local machine=$1 entry host_key not_after nonce
+  entry=$(awk -v h="[127.0.0.1]:${port[$machine]}" '$1 == h { print $2, $3; exit }' "$scratch/known_hosts")
+  [ -n "$entry" ] || fail "the known hosts have no entry for $machine"
+  host_key=$(ssh-keygen -lf /dev/stdin <<<"$entry" | awk '{ print $2 }')
+  not_after=$(date -u -d "@$(($(date +%s) + 3600))" +%Y-%m-%dT%H:%M:%SZ)
+  nonce=$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')
+  rm -f "$scratch/plan.block" "$scratch/plan.block.sig"
+  printf 'seawall-plan 1\ntarget %s\nhost-key %s\nplan %s\nstep %s\nargs %s\nguard %s\nnot-after %s\nnonce %s\n' \
+    "$machine" "$host_key" "$2" "$3" "$4" "$5" "$not_after" "$nonce" >"$scratch/plan.block"
+  ssh-keygen -q -Y sign -n seawall-plan -f "$scratch/approver_ed25519" "$scratch/plan.block" ||
+    fail "ssh-keygen could not sign the plan block of $2"
+  cat "$scratch/plan.block" "$scratch/plan.block.sig" >"$scratch/signed.in"
 }
 
 # The fact that each reversible check file reads, and the argument of its finding.
@@ -418,7 +456,7 @@ for machine in $planted; do
     read_fact value "$machine" "$check"
     prior[$machine/$check]=$value
     plan "$machine" "$check"
-    sw 0 fix approve "$plan_id"
+    sw 0 fix approve "$plan_id" --key "$scratch/approver_ed25519"
     expect ended "$plan_id" applied
     applied_plan[$machine/$check]=$plan_id
     # The other check files can still give findings, so the check exits 0 or 1.
@@ -457,7 +495,7 @@ for machine in $planted; do
   for check in $reversible; do
     read_fact before "$machine" "$check"
     plan "$machine" "$check"
-    sw 1 fix approve "$plan_id"
+    sw 1 fix approve "$plan_id" --key "$scratch/approver_ed25519"
     expect ended "$plan_id" reversed
     expect health-timeout
     read_fact now "$machine" "$check"
@@ -483,9 +521,13 @@ for machine in $planted; do
     read_fact value "$machine" "$check"
     guard_prior[$machine/$check]=$value
   done
-  target_ssh seawall-write "$machine" "apply ssh_disable_password_login $guard_ssh 30" >/dev/null ||
+  signed_plan "$machine" "$guard_ssh" ssh_disable_password_login - 30
+  target_ssh_in "$scratch/signed.in" seawall-write "$machine" \
+    "apply ssh_disable_password_login $guard_ssh 30" >/dev/null ||
     fail "apply ssh_disable_password_login with a guard delay failed on $machine"
-  target_ssh seawall-write "$machine" "apply firewall_restrict_port 8080 10.0.0.0/8 $guard_fw 30" >/dev/null ||
+  signed_plan "$machine" "$guard_fw" firewall_restrict_port "8080 10.0.0.0/8" 30
+  target_ssh_in "$scratch/signed.in" seawall-write "$machine" \
+    "apply firewall_restrict_port 8080 10.0.0.0/8 $guard_fw 30" >/dev/null ||
     fail "apply firewall_restrict_port with a guard delay failed on $machine"
   for check in ssh-password-login management-port-public; do
     read_fact now "$machine" "$check"

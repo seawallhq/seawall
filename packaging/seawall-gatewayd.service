@@ -1,6 +1,7 @@
 # The Seawall gateway service. Install as /etc/systemd/system/seawall-gatewayd.service.
 # Run `seawall init` first: the service reads the installation identifier from
-# /etc/seawall/installation and the read key from /var/lib/seawall/keys/gw/read.
+# /etc/seawall/installation and the read key from /var/lib/seawall/keys/gw/read. It reads the
+# approvers files /etc/seawall/approvers and /etc/seawall/approvers-revoked at each fix_approve.
 [Unit]
 Description=Seawall gateway
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
@@ -17,7 +18,7 @@ StateDirectory=seawall/record
 StateDirectoryMode=0750
 RuntimeDirectory=seawall
 RuntimeDirectoryMode=0755
-ExecStart=/bin/sh -c 'read -r id < /etc/seawall/installation && [ -n "$$id" ] && exec /usr/local/bin/seawall-gatewayd --socket /run/seawall/gateway.sock --record /var/lib/seawall/record --installation "$$id" --scope /etc/seawall/scope.toml --read-key /var/lib/seawall/keys/gw/read'
+ExecStart=/bin/sh -c 'read -r id < /etc/seawall/installation && [ -n "$$id" ] && exec /usr/local/bin/seawall-gatewayd --socket /run/seawall/gateway.sock --record /var/lib/seawall/record --installation "$$id" --scope /etc/seawall/scope.toml --approvers /etc/seawall/approvers --approvers-revoked /etc/seawall/approvers-revoked --read-key /var/lib/seawall/keys/gw/read'
 Restart=on-failure
 RestartSec=5s
 NoNewPrivileges=yes

@@ -126,18 +126,22 @@ The steps above set them.
 
 ## 6. Enroll the approvers
 
-An approver is a person who approves fixes. When a plan comes with an approver's signature, `apply` checks it against the keys in `/etc/seawall-target/approvers`. Seawall never writes this file, so a compromised tool cannot enroll a key of its own.
+An approver is a person who approves fixes. `apply` runs a plan only with an approver's signature, and checks it against the keys in `/etc/seawall-target/approvers`. Seawall never writes this file, so a compromised tool cannot enroll a key of its own.
 
-Each approver makes an Ed25519 key on their own machine, with a passphrase:
+Each approver picks a key id that matches `^[a-z0-9][a-z0-9-]{0,31}$`, such as `alice`, and makes an Ed25519 key with a passphrase:
+
+```sh
+seawall key create --id alice
+seawall key show
+```
+
+`seawall key create` writes `~/.config/seawall/approver_ed25519` and its `.pub` file, and asks twice for the passphrase. `seawall key show` prints the approver's line `<key id> <key type> <base64 public key> <user>`. The approver sends you that line. It is a valid line of the target's file, with the user name as its comment.
+
+An approver who signs on another machine makes the key there with `ssh-keygen`. A FIDO hardware key works too, made with `ssh-keygen -t ed25519-sk`. The line is then the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
 
 ```sh
 mkdir -p ~/.config/seawall
-ssh-keygen -t ed25519 -f ~/.config/seawall/approver_ed25519
-```
-
-A FIDO hardware key works too, made with `ssh-keygen -t ed25519-sk`. The approver picks a key id that matches `^[a-z0-9][a-z0-9-]{0,31}$`, such as `alice`, and sends you the enrollment line. That line is the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
-
-```sh
+ssh-keygen -t ed25519 -C alice -f ~/.config/seawall/approver_ed25519
 printf '%s %s\n' alice "$(cut -d' ' -f1,2 ~/.config/seawall/approver_ed25519.pub)"
 ```
 
@@ -155,7 +159,9 @@ The file must follow these rules:
 *   At most 64 key lines. No key id and no key appears twice.
 *   The file is a regular file, not a link, owned by root and writable by root only.
 
-A file that is missing or breaks a rule is invalid. `apply` then refuses every signed plan with `approvers_file_invalid`. `confirm` and `reverse` still work. Today the tool sends its plans without a signature, and `apply` still runs such a plan ("A signed plan" below).
+A file that is missing or breaks a rule is invalid. `apply` then refuses every plan with `approvers_file_invalid`. `confirm` and `reverse` still work.
+
+Enroll each key on the tool's machine too, in `/etc/seawall/approvers`, as [docs/install.md](../docs/install.md) describes. The gateway checks each signature there before it calls a target.
 
 To see the keys that a target has enrolled:
 
@@ -273,7 +279,7 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 
 ### A signed plan
 
-`apply` reads its standard input after it checked the words. Empty input runs the plan without a signature, which is how the tool sends every plan today. Any other input is a signed plan of at most 8192 bytes. It holds the nine lines of the plan block, then the approver's armored signature and a line feed. The signature runs from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----`. The approver signs the block with `ssh-keygen -Y sign -n seawall-plan`. The block is:
+`apply` reads its standard input after it checked the words. It needs a signed plan there, at most 8192 bytes: empty input is refused with `signature_missing`, so no plan runs without a signature. It holds the nine lines of the plan block, then the approver's armored signature and a line feed. The signature runs from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----`. The approver signs the block with `ssh-keygen -Y sign -n seawall-plan`. The block is:
 
 ```text
 seawall-plan 1
@@ -291,7 +297,7 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 
 | Reason | When |
 | --- | --- |
-| `signature_missing` | A block with nothing after it |
+| `signature_missing` | Empty input, or a block with nothing after it |
 | `plan_malformed` | More than 8192 bytes, a block that is not of the form above, or bytes after the block that are not one armored signature |
 | `plan_mismatch` | The block's plan id, step type, parameter words or guard delay differ from the words of the call |
 | `host_key_mismatch` | The block's `host-key` is the fingerprint of none of the files `/etc/ssh/ssh_host_*_key.pub` |

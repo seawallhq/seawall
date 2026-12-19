@@ -2,7 +2,8 @@
 //!
 //! The gateway runs `inspect` as `seawall-read` with the read key. The executor connects as
 //! `seawall-write` with the write key, runs the gate's `inspect helper_checksum` and then one
-//! mode on the same session, through `connect`, `gate_checksum` and `run_command`.
+//! mode on the same session, through `connect`, `gate_checksum` and `run_command`. Only the mode
+//! `apply` gets bytes on its standard input: the signed plan block.
 //!
 //! On a target, the `authorized_keys` line of each account forces
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
@@ -272,12 +273,15 @@ pub async fn connect(
 }
 
 /// Runs one command on a connected session and returns its exit status and output, for the
-/// caller to map. The command has `timeout` from the moment it is sent. The channel's end of
-/// input follows the command at once, so a helper mode that reads its standard input, such as
-/// `apply`, reads nothing and goes on.
+/// caller to map. The command has `timeout` from the moment it is sent, which covers the write
+/// of `stdin` too. The bytes of `stdin` go to the command's standard input, and the end of input
+/// follows them. With `None`, the end of input follows the command at once, so a helper mode that
+/// reads its standard input reads nothing. The executor's `apply` sends the plan block and its
+/// signature this way, and every other caller passes `None`.
 pub async fn run_command(
     connection: &mut Connection,
     command: &str,
+    stdin: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Output, RunError> {
     let mut channel = connection
@@ -289,10 +293,13 @@ pub async fn run_command(
         .exec(true, command)
         .await
         .map_err(|e| RunError::NotStarted(format!("starting the command: {e}")))?;
-    // A command that ended at once can have closed the channel already, and then the end of input
-    // has no reader: the result below tells what happened.
-    let _ = channel.eof().await;
     let read = async {
+        // A command that ended at once can have closed the channel already, and then the input
+        // and the end of input have no reader: the result below tells what happened.
+        if let Some(input) = stdin {
+            let _ = channel.data(input).await;
+        }
+        let _ = channel.eof().await;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut exit = None;
@@ -342,7 +349,7 @@ async fn read_fact(
     fact: &str,
     command: &str,
 ) -> Result<String, ReadError> {
-    let output = run_command(connection, command, CALL_TIMEOUT)
+    let output = run_command(connection, command, None, CALL_TIMEOUT)
         .await
         .map_err(read_failed)?;
     outcome(fact, output.exit, &output.stdout, &output.stderr)

@@ -4,7 +4,7 @@
 //! turn the raw outputs behind the helper's facts into their values, and the parser of the
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it. [`SIGNED_PLANS_REQUIRED`] says
-//! whether the helper's `apply` still runs a plan that comes with no signature.
+//! that the helper's `apply` refuses a plan that comes with no signature.
 //!
 //! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
 //! docs/designs/check_library.md, "The Rust helper", says why one crate holds them: the tool and
@@ -43,12 +43,10 @@ pub const PLAN_ID_MAX_LEN: usize = 64;
 
 /// Whether the helper's `apply` needs a signed plan block on its standard input.
 ///
-/// `false`: an `apply` with empty standard input runs unsigned, as the base design's `apply`
-/// does, and a plan block that comes is checked in full ("Approver-signed plans" of
-/// docs/designs/check_library.md). `true`: an `apply` with empty standard input is refused with
-/// `signature_missing`. It stays `false` until the gateway, the executor and the command line sign
-/// and send every plan.
-pub const SIGNED_PLANS_REQUIRED: bool = false;
+/// `true`: an `apply` with empty standard input is refused with `signature_missing`, and a plan
+/// block that comes is checked in full ("Approver-signed plans" of docs/designs/check_library.md).
+/// The gateway, the executor and the command line sign and send every plan.
+pub const SIGNED_PLANS_REQUIRED: bool = true;
 
 /// The guard delay in seconds. [`args::valid_guard_delay`] gives the form of the word.
 pub const GUARD_DELAY_SECONDS: RangeInclusive<u64> = 30..=3600;

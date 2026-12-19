@@ -612,13 +612,42 @@ mod tests {
             guard_delay: 45,
             plan_expiry: 60,
         };
+        let seal = crate::fix_flow::Seal {
+            host_key: format!("SHA256:{}", "A".repeat(43)),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
+        };
         let planned = file.plan(Some("8080")).unwrap();
-        let plan = Plan::new("p1".into(), "web-1", planned, Some("8080"), settings, 1_000);
+        let plan = Plan::new(
+            "p1".into(),
+            "web-1",
+            planned,
+            Some("8080"),
+            settings,
+            1_000,
+            &seal,
+        )
+        .unwrap();
         let restored = Plan::from_json("web-1", &plan.json()).unwrap();
         let mut expected = plan.clone();
         expected.expires = 0;
         expected.state = PlanState::Unknown;
         assert_eq!(restored, expected);
+        assert!(!restored.block.is_empty());
+        // An intent line without a block, or with a null one, restores a plan without one.
+        for block in [None, Some(Value::Null)] {
+            let mut outputs = plan.json();
+            let object = outputs.as_object_mut().unwrap();
+            object.remove("block");
+            if let Some(block) = block {
+                object.insert("block".into(), block);
+            }
+            let restored = Plan::from_json("web-1", &outputs).unwrap();
+            assert!(restored.block.is_empty());
+            assert_eq!(restored.json()["block"], Value::Null);
+        }
+        let mut outputs = plan.json();
+        outputs["block"] = json!(5);
+        assert!(Plan::from_json("web-1", &outputs).is_none());
         let lock = crate::check_flow::built_in()
             .unwrap()
             .into_iter()
@@ -631,7 +660,9 @@ mod tests {
             Some("guest"),
             settings,
             1_000,
-        );
+            &seal,
+        )
+        .unwrap();
         let restored = Plan::from_json("web-2", &plan.json()).unwrap();
         assert_eq!(restored.guard_delay, None);
         assert_eq!(restored.params, ["guest"]);

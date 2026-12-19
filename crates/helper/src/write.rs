@@ -1218,29 +1218,45 @@ mod tests {
         })
     }
 
+    /// The standard input of a signed `apply` of the call, with a nonce of its own, so that a
+    /// test can apply the same plan id again on one fake.
+    fn signed_call(step: StepType, words: &[String], delay: Option<u32>) -> Vec<u8> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let block = protocol::plan_block::PlanBlock {
+            step,
+            args: words.to_vec(),
+            nonce: format!("{:032x}", NEXT.fetch_add(1, Ordering::Relaxed)),
+            ..testing::block(delay.map(u64::from))
+        };
+        testing::input(&block, testing::APPROVER)
+    }
+
+    /// `apply` of the call with a signed plan block of its own on standard input.
+    fn apply_call(
+        fake: &Fake,
+        step: StepType,
+        words: &[String],
+        delay: Option<u32>,
+    ) -> Result<(), Failure> {
+        let input = signed_call(step, words, delay);
+        apply(fake, step, words, P, delay, &input)
+    }
+
     fn apply_ssh(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
-        apply(fake, StepType::SshDisablePasswordLogin, &[], P, delay, &[])
+        apply_call(fake, StepType::SshDisablePasswordLogin, &[], delay)
     }
 
     fn apply_account(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
-        apply(
-            fake,
-            StepType::AccountLock,
-            &words(&["admin"]),
-            P,
-            delay,
-            &[],
-        )
+        apply_call(fake, StepType::AccountLock, &words(&["admin"]), delay)
     }
 
     fn apply_firewall(fake: &Fake, addresses: &str) -> Result<(), Failure> {
-        apply(
+        apply_call(
             fake,
             StepType::FirewallRestrictPort,
             &words(&["22", addresses]),
-            P,
             None,
-            &[],
         )
     }
 
@@ -2179,7 +2195,7 @@ mod tests {
         let fake = Fake::new("signed-ok").fact("ssh_password_login", &["disabled"]);
         let input = signed(Some(300));
         assert_eq!(apply_signed(&fake, Some(300), &input), Ok(()));
-        // The same programs as an unsigned apply.
+        // The programs of the step, as for every signed apply.
         assert_eq!(
             fake.calls(),
             [
@@ -2225,11 +2241,15 @@ mod tests {
     }
 
     #[test]
-    fn an_unsigned_apply_writes_no_signature_file() {
+    fn an_unsigned_apply_is_refused() {
         let fake = Fake::new("unsigned").fact("ssh_password_login", &["disabled"]);
-        assert_eq!(apply_ssh(&fake, None), Ok(()));
-        assert!(!fake.saved().join("signature").exists());
-        assert!(!fake.state().join("signed").exists());
+        assert_eq!(
+            apply_signed(&fake, None, &[]),
+            fail(64, "refused: signature_missing")
+        );
+        assert!(!fake.state().exists());
+        assert!(fake.calls().is_empty());
+        assert!(!fake.drop_in().exists());
     }
 
     #[test]
@@ -2376,6 +2396,11 @@ mod tests {
     fn the_plan_id_signed_is_reserved() {
         let fake = Fake::new("reserved");
         let reason = "plan signed is a reserved name";
+        let block = protocol::plan_block::PlanBlock {
+            plan_id: "signed".to_string(),
+            ..testing::block(None)
+        };
+        let input = testing::input(&block, testing::APPROVER);
         assert_eq!(
             apply(
                 &fake,
@@ -2383,7 +2408,7 @@ mod tests {
                 &[],
                 "signed",
                 None,
-                &[]
+                &input
             ),
             fail(1, reason)
         );

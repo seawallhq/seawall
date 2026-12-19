@@ -1,15 +1,18 @@
 //! Runs the built `seawall-helper` on every case of `helper/tests/refused_input.sh`, from
 //! `common`. Each refused case must exit 64 with no stdout and exactly one stderr line,
-//! `seawall-helper: <reason>`. Each accepted case must exit with another code.
+//! `seawall-helper: <reason>`. Each accepted case must pass the checks of its words: an accepted
+//! `apply`, which gets no standard input here, is then refused with exactly
+//! `seawall-helper: refused: signature_missing`, and every other accepted case exits with another
+//! code than 64.
 //!
 //! A case that the helper wrongly accepts runs a command and can change the machine, so the test
 //! refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the
 //! accepted write cases, as the shell test does with `--on-target`. As a normal user, an accepted
-//! write case fails at the state folder (exit 1) and changes nothing.
+//! `confirm` or `reverse` fails at the state folder (exit 1) and changes nothing.
 //!
-//! `apply` also reads its standard input: a long input, a malformed block and a block with no
-//! signature are refused with exit 64 and one line `seawall-helper: refused: <reason>`, before
-//! anything else, as any user.
+//! `apply` also reads its standard input: empty input, a long input, a malformed block and a block
+//! with no signature are refused with exit 64 and one line `seawall-helper: refused: <reason>`,
+//! before anything else, as any user.
 
 #![cfg(target_os = "linux")]
 
@@ -72,7 +75,16 @@ fn the_binary_accepts_every_accepted_case() {
     let mut failed = Vec::new();
     for words in &calls {
         let out = run(words);
-        if out.status.code() == Some(64) || out.status.code().is_none() {
+        // An apply passed its word checks when the next check, the signature, refuses it.
+        let passed = if words[0] == "apply" {
+            out.status.code() == Some(64)
+                && out.stderr
+                    == b"seawall-helper: refused: signature_missing
+"
+        } else {
+            out.status.code().is_some() && out.status.code() != Some(64)
+        };
+        if !passed {
             failed.push(format!(
                 "{words:?}: exit {:?}, stderr {:?}",
                 out.status.code(),
@@ -116,7 +128,8 @@ fn the_binary_refuses_a_bad_signed_plan() {
     .to_bytes()
     .unwrap();
     let words = ["ssh_disable_password_login", "p1", "300"];
-    let cases: [(&str, Vec<u8>); 3] = [
+    let cases: [(&str, Vec<u8>); 4] = [
+        ("signature_missing", Vec::new()),
         ("plan_malformed", vec![b'x'; 8193]),
         ("plan_malformed", b"seawall-plan 1\ntarget web-1\n".to_vec()),
         ("signature_missing", block),
@@ -132,15 +145,16 @@ fn the_binary_refuses_a_bad_signed_plan() {
     }
 }
 
-/// An `apply` with empty standard input runs unsigned, as before: as a normal user it fails at
-/// the state folder.
+/// An `apply` with empty standard input is refused with `signature_missing`, as any user.
 #[test]
-fn an_apply_with_empty_input_runs_unsigned() {
-    if !write_cases_run() {
-        return;
-    }
+fn an_apply_with_empty_input_is_signature_missing() {
+    write_cases_run();
     let out = apply_with(&["ssh_disable_password_login", "p1"], b"");
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!stderr.contains("refused"), "{stderr}");
+    assert_eq!(out.status.code(), Some(64));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        out.stderr,
+        b"seawall-helper: refused: signature_missing
+"
+    );
 }

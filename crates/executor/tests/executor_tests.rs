@@ -256,12 +256,33 @@ fn random_key() -> PrivateKey {
 }
 
 /// The per-connection handler of the test SSH server. It accepts only `seawall-write` with the
-/// test's write key.
+/// test's write key. A command gets its reply after the end of its input, as a helper mode that
+/// reads its standard input to the end does, and the server keeps what came on it.
 #[derive(Clone)]
 struct TestHandler {
     write_key: PublicKey,
     replies: HashMap<String, Reply>,
     commands: Arc<Mutex<Vec<String>>>,
+    /// The standard input of each command, in the order of `commands`.
+    inputs: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The commands that wait for the end of their input: the index in `inputs` and the reply.
+    waiting: HashMap<ChannelId, (usize, Reply)>,
+}
+
+/// Sends the reply on the channel and closes it.
+fn send_reply(channel: ChannelId, reply: Reply, session: &mut Session) -> Result<(), russh::Error> {
+    if !reply.stdout.is_empty() {
+        session.data(channel, reply.stdout.into_bytes())?;
+    }
+    if !reply.stderr.is_empty() {
+        session.extended_data(channel, 1, reply.stderr.into_bytes())?;
+    }
+    if let Some(exit) = reply.exit {
+        session.exit_status_request(channel, exit)?;
+    }
+    session.eof(channel)?;
+    session.close(channel)?;
+    Ok(())
 }
 
 impl server::Handler for TestHandler {
@@ -303,19 +324,37 @@ impl server::Handler for TestHandler {
             .cloned()
             .unwrap_or(Reply::exit(0, ""));
         self.commands.lock().unwrap().push(command);
+        let index = {
+            let mut inputs = self.inputs.lock().unwrap();
+            inputs.push(Vec::new());
+            inputs.len() - 1
+        };
         session.channel_success(channel)?;
-        if !reply.stdout.is_empty() {
-            session.data(channel, reply.stdout.into_bytes())?;
-        }
-        if !reply.stderr.is_empty() {
-            session.extended_data(channel, 1, reply.stderr.into_bytes())?;
-        }
-        if let Some(exit) = reply.exit {
-            session.exit_status_request(channel, exit)?;
-        }
-        session.eof(channel)?;
-        session.close(channel)?;
+        self.waiting.insert(channel, (index, reply));
         Ok(())
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if let Some((index, _)) = self.waiting.get(&channel) {
+            self.inputs.lock().unwrap()[*index].extend_from_slice(data);
+        }
+        Ok(())
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        match self.waiting.remove(&channel) {
+            Some((_, reply)) => send_reply(channel, reply, session),
+            None => Ok(()),
+        }
     }
 }
 
@@ -325,6 +364,7 @@ struct SshServer {
     port: u16,
     host_key: PublicKey,
     commands: Arc<Mutex<Vec<String>>>,
+    inputs: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl SshServer {
@@ -345,10 +385,13 @@ impl SshServer {
             ..Default::default()
         });
         let commands = Arc::new(Mutex::new(Vec::new()));
+        let inputs = Arc::new(Mutex::new(Vec::new()));
         let handler = TestHandler {
             write_key: write_key.public_key().clone(),
             replies,
             commands: Arc::clone(&commands),
+            inputs: Arc::clone(&inputs),
+            waiting: HashMap::new(),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -379,12 +422,21 @@ impl SshServer {
             port,
             host_key,
             commands,
+            inputs,
         }
     }
 
     /// The commands run so far, and none from now on.
     fn take_commands(&self) -> Vec<String> {
+        std::mem::take(&mut *self.inputs.lock().unwrap());
         std::mem::take(&mut *self.commands.lock().unwrap())
+    }
+
+    /// Each command run so far with its standard input, and none from now on.
+    fn take_runs(&self) -> Vec<(String, Vec<u8>)> {
+        let inputs = std::mem::take(&mut *self.inputs.lock().unwrap());
+        let commands = std::mem::take(&mut *self.commands.lock().unwrap());
+        commands.into_iter().zip(inputs).collect()
     }
 
     /// A scope file with the target `web-1` on this server, pinned to `pin`.
@@ -516,38 +568,60 @@ fn a_line_over_64_kib_closes_the_connection() {
     sender.join().unwrap();
 }
 
+/// The plan block and the signature of the `apply` requests of these tests. The executor passes
+/// them on and does not check them: the helper does.
+const BLOCK: &str = "seawall-plan 1\ntarget web-1\n";
+const SIGNATURE: &str = "-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n";
+
+/// An `apply` request on `web-1` with the block and the signature.
+fn apply_request(plan: &str, step: &str, params: &[&str], guard_delay: Option<u64>) -> String {
+    serde_json::json!({
+        "op": "apply",
+        "target": "web-1",
+        "plan_id": plan,
+        "step": step,
+        "params": params,
+        "guard_delay": guard_delay,
+        "block": BLOCK,
+        "signature": SIGNATURE,
+    })
+    .to_string()
+}
+
 #[test]
 fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
     let (server, executor) = setup(HashMap::new());
     let mut client = executor.connect();
+    let ssh = "ssh_disable_password_login";
+    let fw = "firewall_restrict_port";
     let cases = [
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null}"#,
+            apply_request("p1", ssh, &[], None),
             "apply ssh_disable_password_login p1",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p2","step":"ssh_disable_password_login","params":[],"guard_delay":300}"#,
+            apply_request("p2", ssh, &[], Some(300)),
             "apply ssh_disable_password_login p2 300",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p3","step":"account_lock","params":["guest"],"guard_delay":null}"#,
+            apply_request("p3", "account_lock", &["guest"], None),
             "apply account_lock guest p3",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p4","step":"account_lock","params":["guest"],"guard_delay":30}"#,
+            apply_request("p4", "account_lock", &["guest"], Some(30)),
             "apply account_lock guest p4 30",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p5","step":"firewall_restrict_port","params":["5432","10.0.0.0/8"],"guard_delay":null}"#,
+            apply_request("p5", fw, &["5432", "10.0.0.0/8"], None),
             "apply firewall_restrict_port 5432 10.0.0.0/8 p5",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p6","step":"firewall_restrict_port","params":["5432","10.0.0.0/8,fd00::/8"],"guard_delay":3600}"#,
+            apply_request("p6", fw, &["5432", "10.0.0.0/8,fd00::/8"], Some(3600)),
             "apply firewall_restrict_port 5432 10.0.0.0/8,fd00::/8 p6 3600",
         ),
-        (CONFIRM, "confirm p1"),
+        (CONFIRM.to_string(), "confirm p1"),
         (
-            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#,
+            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#.to_string(),
             "reverse p1",
         ),
     ];
@@ -556,16 +630,50 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
         .fingerprint(russh::keys::HashAlg::Sha256)
         .to_string();
     for (request, command) in cases {
-        let response = client.send(request);
+        let response = client.send(&request);
         assert_eq!(response["ok"], true, "{response}");
         assert_eq!(response["error"], Value::Null, "{response}");
         assert_eq!(response["detail"], Value::Null, "{response}");
-        assert_eq!(response["op"], command.split(' ').next().unwrap());
+        let op = command.split(' ').next().unwrap();
+        assert_eq!(response["op"], op);
         assert_eq!(response["target"], "web-1");
         assert_eq!(response["host_key"], pin.as_str());
         assert_eq!(response["helper_checksum"], helper_checksum().as_str());
-        assert_eq!(server.take_commands(), [GATE, command]);
+        // The gate gets no input. `apply` gets the exact bytes of the block and the signature,
+        // and `confirm` and `reverse` get none.
+        let input: Vec<u8> = if op == "apply" {
+            [BLOCK, SIGNATURE].concat().into_bytes()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            server.take_runs(),
+            [(GATE.to_string(), Vec::new()), (command.to_string(), input)]
+        );
     }
+}
+
+#[test]
+fn an_apply_without_a_signature_connects_nowhere() {
+    let (server, executor) = setup(HashMap::new());
+    let mut client = executor.connect();
+    let base = r#""op":"apply","target":"web-1","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null"#;
+    let too_long = "b".repeat(8192);
+    for fields in [
+        String::new(),
+        format!(r#","block":{}"#, serde_json::json!(BLOCK)),
+        format!(r#","signature":{}"#, serde_json::json!(SIGNATURE)),
+        format!(
+            r#","block":"{too_long}","signature":{}"#,
+            serde_json::json!(SIGNATURE)
+        ),
+    ] {
+        refused(
+            &client.send(&format!("{{{base}{fields}}}")),
+            "malformed_request",
+        );
+    }
+    assert!(server.take_commands().is_empty());
 }
 
 #[test]

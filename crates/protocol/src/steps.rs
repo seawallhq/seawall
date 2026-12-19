@@ -152,6 +152,44 @@ impl StepType {
             Self::SshDisablePasswordLogin | Self::FirewallRestrictPort
         )
     }
+
+    /// What the step does on the target, one sentence for the fix card that an approver reads
+    /// before signing.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::SshDisablePasswordLogin => {
+                "Turns off password login to the SSH server, with the drop-in \
+                 /etc/ssh/sshd_config.d/00-seawall.conf, and reloads the server."
+            }
+            Self::AccountLock => {
+                "Locks the password of the account and expires it (usermod -L -e 1), so the SSH \
+                 server refuses password and key logins to it."
+            }
+            Self::FirewallRestrictPort => {
+                "Adds the nftables table inet seawall-<plan id>, which drops new TCP connections \
+                 to the port from addresses outside the allowed list."
+            }
+        }
+    }
+
+    /// The worst that the step can do when it is wrong for the machine, one sentence for the fix
+    /// card.
+    pub fn worst_effect(self) -> &'static str {
+        match self {
+            Self::SshDisablePasswordLogin => {
+                "A person or program that logs in over SSH with a password and has no key can no \
+                 longer log in."
+            }
+            Self::AccountLock => {
+                "A person or program that logs in as this account can no longer log in. Sessions \
+                 that are open stay open."
+            }
+            Self::FirewallRestrictPort => {
+                "A client outside the allowed addresses can no longer open a connection to the \
+                 port, so the service stops for it."
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -291,5 +329,19 @@ mod tests {
         assert!(StepType::SshDisablePasswordLogin.reachability_affecting());
         assert!(!StepType::AccountLock.reachability_affecting());
         assert!(StepType::FirewallRestrictPort.reachability_affecting());
+    }
+
+    #[test]
+    fn every_step_has_a_card_text() {
+        for step in StepType::ALL {
+            for text in [step.description(), step.worst_effect()] {
+                assert!(!text.is_empty(), "{step:?}");
+                assert!(text.ends_with('.'), "{step:?}: {text}");
+                assert!(
+                    !text.contains("  ") && !text.contains('\n'),
+                    "{step:?}: {text}"
+                );
+            }
+        }
     }
 }

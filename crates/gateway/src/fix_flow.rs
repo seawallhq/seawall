@@ -26,6 +26,8 @@ use std::time::Duration;
 
 use checks::{HealthCheck, StepType};
 use evidence::{Kind, State};
+use gateway::approvers::Signer;
+use protocol::plan_block::{PlanBlock, PlanError};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::{Value, json};
@@ -120,8 +122,34 @@ pub fn new_plan_id() -> io::Result<String> {
 }
 
 fn plan_id_from(bytes: [u8; 8]) -> String {
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("p{hex}")
+    format!("p{}", hex(&bytes))
+}
+
+/// A new nonce of a plan block: 32 lower-case hex digits from 16 bytes of `/dev/urandom`.
+pub fn new_nonce() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(hex(&bytes))
+}
+
+/// Lower-case hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The SHA-256 of the bytes, as 64 lower-case hex digits.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex(&Sha256::digest(bytes))
+}
+
+/// The fields of a plan block that do not come from the plan itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Seal {
+    /// The SHA-256 fingerprint of the target's pinned host key, as `ssh-keygen -l` prints it.
+    pub host_key: String,
+    /// 32 lower-case hex digits from [`new_nonce`].
+    pub nonce: String,
 }
 
 /// The state of a plan in the table.
@@ -174,10 +202,18 @@ pub struct Plan {
     /// Seconds since the epoch at which a pending plan expires.
     pub expires: u64,
     pub state: PlanState,
+    /// The plan block that an approver signs, built at `fix_plan`. Empty for a plan that
+    /// recovery restored from an intent line without one: such a plan is never pending, and no
+    /// signature can verify over it.
+    pub block: Vec<u8>,
 }
 
 impl Plan {
-    /// A pending plan from the plan of a check file, made at `now` seconds since the epoch.
+    /// A pending plan from the plan of a check file, made at `now` seconds since the epoch, with
+    /// its plan block: the target, the fingerprint of the target's pinned host key, the plan id,
+    /// the step, its words, the guard delay, the expiry as `not-after` and the nonce. An error
+    /// when a field does not have the block's form, which the forms of the scope file, the plan
+    /// id, the check files and the configuration rule out.
     pub fn new(
         id: String,
         target: &str,
@@ -185,8 +221,9 @@ impl Plan {
         argument: Option<&str>,
         settings: Settings,
         now: u64,
-    ) -> Plan {
-        Plan {
+        seal: &Seal,
+    ) -> Result<Plan, PlanError> {
+        let mut plan = Plan {
             id,
             target: target.to_string(),
             check: plan.check_id,
@@ -200,7 +237,33 @@ impl Plan {
             health: plan.health,
             expires: now.saturating_add(settings.plan_expiry),
             state: PlanState::Pending,
+            block: Vec::new(),
+        };
+        plan.block = PlanBlock {
+            target: plan.target.clone(),
+            host_key: seal.host_key.clone(),
+            plan_id: plan.id.clone(),
+            step: plan.step,
+            args: plan.params.clone(),
+            guard: plan.guard_delay,
+            not_after: plan.expires,
+            nonce: seal.nonce.clone(),
         }
+        .to_bytes()?;
+        Ok(plan)
+    }
+
+    /// The block as text, which is ASCII. `None` for a restored plan without a block.
+    pub fn block_text(&self) -> Option<&str> {
+        if self.block.is_empty() {
+            return None;
+        }
+        std::str::from_utf8(&self.block).ok()
+    }
+
+    /// The SHA-256 of the block, or `None` for a restored plan without a block.
+    pub fn block_sha256(&self) -> Option<String> {
+        (!self.block.is_empty()).then(|| sha256_hex(&self.block))
     }
 
     /// The plan as the record and the response show it.
@@ -223,13 +286,16 @@ impl Plan {
             "guard_delay": self.guard_delay,
             "health": health,
             "expires": crate::rfc3339(self.expires),
+            "block": self.block_text(),
+            "block_sha256": self.block_sha256(),
         })
     }
 
     /// The plan that `json` shows, read back from the `outputs` of an intent line, with the
     /// target from the line's `target` field. `expires` is 0 and the state `unknown`: a
-    /// restored plan is `unknown` or `reverse_failed`, and neither expires. `None` when the
-    /// outputs do not hold a plan.
+    /// restored plan is `unknown` or `reverse_failed`, and neither expires. The block is read back
+    /// when the line has one, and is empty otherwise: a restored plan is only reversed, which
+    /// needs no block. `None` when the outputs do not hold a plan.
     pub fn from_json(target: &str, outputs: &Value) -> Option<Plan> {
         let text = |key: &str| outputs.get(key).and_then(Value::as_str).map(str::to_owned);
         let step_name = text("step")?;
@@ -264,6 +330,11 @@ impl Plan {
                 }
             })
             .collect::<Option<Vec<_>>>()?;
+        let block = match outputs.get("block") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::String(block)) => block.clone().into_bytes(),
+            Some(_) => return None,
+        };
         Some(Plan {
             id: text("plan_id")?,
             target: target.to_string(),
@@ -275,6 +346,7 @@ impl Plan {
             health,
             expires: 0,
             state: PlanState::Unknown,
+            block,
         })
     }
 
@@ -697,15 +769,30 @@ impl Lines<'_, '_> {
     }
 }
 
-/// The executor request `op` for a plan.
+/// The executor request `op`, `confirm` or `reverse`, for a plan.
 fn request(op: &str, plan: &Plan) -> Value {
-    let mut request = json!({ "op": op, "target": plan.target, "plan_id": plan.id });
-    if op == "apply" {
-        request["step"] = json!(plan.step.name());
-        request["params"] = json!(plan.params);
-        request["guard_delay"] = json!(plan.guard_delay);
-    }
+    json!({ "op": op, "target": plan.target, "plan_id": plan.id })
+}
+
+/// The executor's `apply` request for a plan, with its block and the approver's signature,
+/// which the executor writes to the helper's standard input.
+fn apply_request(plan: &Plan, signature: &str) -> Value {
+    let mut request = request("apply", plan);
+    request["step"] = json!(plan.step.name());
+    request["params"] = json!(plan.params);
+    request["guard_delay"] = json!(plan.guard_delay);
+    request["block"] = json!(plan.block_text());
+    request["signature"] = json!(signature);
     request
+}
+
+/// The approval of a plan: the key that signed its block and the armored signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    /// The key that `approvers::Approvers::check` found.
+    pub signer: Signer,
+    /// The armored `SSHSIG` signature over the block.
+    pub signature: String,
 }
 
 /// The outcome state of an apply or a reverse from the effect of its reply.
@@ -736,15 +823,25 @@ fn not_sent(table: &Table, plan: &Plan, back: PlanState) -> Value {
 pub fn approve(
     table: &Table,
     plan: &Plan,
+    approval: &Approval,
     executor: &mut dyn Executor,
     checks: &mut dyn HealthChecks,
     write: &mut WriteLine<'_>,
 ) -> Value {
-    for (kind, action) in [(Kind::Approval, "fix_approve"), (Kind::Intent, "apply")] {
+    // The approval line names the key that signed the block and keeps the signature, so the
+    // record alone shows who approved the exact change.
+    let mut approved = plan.json();
+    approved["key_id"] = json!(approval.signer.key_id);
+    approved["key_fingerprint"] = json!(approval.signer.fingerprint);
+    approved["signature"] = json!(approval.signature);
+    for (kind, action, outputs) in [
+        (Kind::Approval, "fix_approve", approved),
+        (Kind::Intent, "apply", plan.json()),
+    ] {
         let line = Line {
             kind,
             action,
-            outputs: plan.json(),
+            outputs,
             state: None,
         };
         if write(line).is_none() {
@@ -767,7 +864,7 @@ pub fn approve(
         table.set_state(&plan.id, PlanState::Failed);
         return lines.response(plan, PlanState::Failed, Some(Vec::new()));
     }
-    let apply = executor.send(&request("apply", plan));
+    let apply = executor.send(&apply_request(plan, &approval.signature));
     let applied = effect(&apply);
     if applied != Effect::Done {
         let state = outcome_state(applied, State::Applied);
@@ -933,10 +1030,39 @@ mod tests {
             .unwrap()
     }
 
+    /// The host key fingerprint and the nonce of the test plans.
+    fn seal() -> Seal {
+        Seal {
+            host_key: format!("SHA256:{}", "A".repeat(43)),
+            nonce: "0123456789abcdef0123456789abcdef".into(),
+        }
+    }
+
     /// A pending plan of the check file `id` with this argument on `target`.
     fn plan_of(id: &str, argument: Option<&str>, target: &str, plan_id: &str) -> Plan {
         let planned = check_file(id).plan(argument).unwrap();
-        Plan::new(plan_id.into(), target, planned, argument, SETTINGS, NOW)
+        Plan::new(
+            plan_id.into(),
+            target,
+            planned,
+            argument,
+            SETTINGS,
+            NOW,
+            &seal(),
+        )
+        .unwrap()
+    }
+
+    /// The approval of the tests: a key id, its fingerprint and a signature, which this module
+    /// only passes on.
+    fn approval() -> Approval {
+        Approval {
+            signer: Signer {
+                key_id: "alice".into(),
+                fingerprint: format!("SHA256:{}", "B".repeat(43)),
+            },
+            signature: "-----BEGIN SSH SIGNATURE-----\nx\n-----END SSH SIGNATURE-----\n".into(),
+        }
     }
 
     fn password_plan(plan_id: &str) -> Plan {
@@ -1057,7 +1183,9 @@ mod tests {
         record: &mut Record,
     ) -> Value {
         let plan = table.start_approve(&plan.id, NOW).unwrap();
-        approve(table, &plan, executor, health, &mut |l| record.write(l))
+        approve(table, &plan, &approval(), executor, health, &mut |l| {
+            record.write(l)
+        })
     }
 
     fn run_reverse(
@@ -1356,7 +1484,16 @@ mod tests {
         let planned = check_file("management-port-public")
             .plan(Some("8080"))
             .unwrap();
-        let plan = Plan::new("p1".into(), "web-1", planned, Some("8080"), settings, NOW);
+        let plan = Plan::new(
+            "p1".into(),
+            "web-1",
+            planned,
+            Some("8080"),
+            settings,
+            NOW,
+            &seal(),
+        )
+        .unwrap();
         // An edit between the plan and the approval does not change the plan.
         fs::write(
             &config,
@@ -1380,8 +1517,29 @@ mod tests {
                 "step": "firewall_restrict_port",
                 "params": ["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"],
                 "guard_delay": 45,
+                "block": plan.block_text(),
+                "signature": approval().signature,
             })
         );
+        // The block is the one that the plan was made with, and names the same change.
+        let block = protocol::plan_block::PlanBlock::parse(&plan.block).unwrap();
+        assert_eq!(block.target, "web-1");
+        assert_eq!(block.plan_id, "p1");
+        assert_eq!(block.step, StepType::FirewallRestrictPort);
+        assert_eq!(block.args, plan.params);
+        assert_eq!(block.guard, Some(45));
+        assert_eq!(block.not_after, NOW + 60);
+        assert_eq!(block.host_key, seal().host_key);
+        assert_eq!(block.nonce, seal().nonce);
+        // The approval line names the key and keeps the signature.
+        let approved = &record.lines[0].outputs;
+        assert_eq!(approved["plan_id"], "p1");
+        assert_eq!(approved["key_id"], "alice");
+        assert_eq!(approved["key_fingerprint"], approval().signer.fingerprint);
+        assert_eq!(approved["signature"], approval().signature);
+        assert_eq!(approved["block"], plan.block_text().unwrap());
+        assert_eq!(approved["block_sha256"], sha256_hex(&plan.block));
+        assert_eq!(approved["block_sha256"].as_str().unwrap().len(), 64);
         assert_eq!(
             executor.sent[1],
             json!({ "op": "confirm", "target": "web-1", "plan_id": "p1" })
@@ -1634,9 +1792,14 @@ mod tests {
         let mut executor = FakeExecutor::default();
         let mut health = FakeHealth::default();
         let mut record = Record::new(None);
-        let response = approve(&table, &running, &mut executor, &mut health, &mut |l| {
-            record.write(l)
-        });
+        let response = approve(
+            &table,
+            &running,
+            &approval(),
+            &mut executor,
+            &mut health,
+            &mut |l| record.write(l),
+        );
         assert!(executor.sent.is_empty());
         assert!(health.ran.is_empty());
         assert_eq!(
@@ -1663,9 +1826,14 @@ mod tests {
         let mut health = FakeHealth::default();
         let mut record = Record::new(None);
         let running = table.start_approve("p1", NOW).unwrap();
-        let response = approve(&table, &running, &mut executor, &mut health, &mut |l| {
-            record.write(l)
-        });
+        let response = approve(
+            &table,
+            &running,
+            &approval(),
+            &mut executor,
+            &mut health,
+            &mut |l| record.write(l),
+        );
         assert_eq!(executor.inner.ops(), ["apply"]);
         assert!(health.ran.is_empty());
         assert_eq!(record.lines[2].action, "apply");
@@ -1703,6 +1871,7 @@ mod tests {
         let response = approve(
             &table,
             &running,
+            &approval(),
             &mut executor,
             &mut StopThenPass(&table),
             &mut |l| record.write(l),
@@ -1726,6 +1895,7 @@ mod tests {
         let response = approve(
             &table,
             &running,
+            &approval(),
             &mut executor,
             &mut StopThenFail { table: &table },
             &mut |l| record.write(l),

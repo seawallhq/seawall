@@ -2,16 +2,19 @@
 //!
 //! It listens on a Unix socket and answers one JSON object per line. It reads the caller's user
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
-//! of the record, and every request writes one or more record lines through the `evidence` crate.
+//! of the record, and every request but `plan_show` writes one or more record lines through the
+//! `evidence` crate.
 //!
-//! Eight operations are built so far. `scope_check` reads the scope file, connects to each
+//! Nine operations are built so far, of the eleven that the gateway knows. `scope_check` reads the scope file, connects to each
 //! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
 //! compares the checksum of the installed helper with the helper that ships with the tool.
 //! `check` runs the same gate on each target, then runs the built-in check files on each target
 //! that passed it (`check_flow.rs`) and writes one record line for each check file and target.
-//! `fix_plan` runs the gate and one check file on one target and keeps a plan of the finding.
-//! `fix_approve` sends an approved plan to the executor and runs its health checks, and
-//! `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
+//! `fix_plan` runs the gate and one check file on one target and keeps a plan of the finding,
+//! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
+//! line. `fix_approve` checks the approver's signature of the block against the approvers files
+//! (`gateway::approvers`), sends the plan with the block and the signature to the executor and
+//! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
 //! plans and finish no further steps of running ones, and `resume`, by an approver, clears it.
 //! Each writes one `control` line. `retest` reads the record and runs the gate and the check
 //! files behind closed findings and open human-only findings again, with action `retest`
@@ -42,6 +45,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use checks::{CheckFile, HealthCheck};
 use evidence::{Event, Kind, State, VERSION, Writer};
+use gateway::approvers::Approvers;
 use gateway::read::{self, ReadError};
 use gateway::scope;
 use nix::errno::Errno;
@@ -72,16 +76,18 @@ const MAX_CONNECTIONS_PER_USER: usize = 4;
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --installation <id> \
-                     --scope <file> --read-key <file> \
+                     --scope <file> --approvers <file> --approvers-revoked <file> \
+                     --read-key <file> \
                      [--operators-group <name>] [--approvers-group <name>] \
                      [--config <file>] [--executor-socket <path>]";
 
 /// The gateway operations of the design, in its order.
-const OPERATIONS: [&str; 10] = [
+const OPERATIONS: [&str; 11] = [
     "scope_check",
     "check",
     "status",
     "fix_plan",
+    "plan_show",
     "fix_approve",
     "fix_reverse",
     "retest",
@@ -104,6 +110,10 @@ struct Config {
     /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
     /// request.
     read_key: PathBuf,
+    /// The tool-side approvers file, read at each `fix_approve` request.
+    approvers: PathBuf,
+    /// The fingerprints of the revoked approver keys, read at each `fix_approve` request.
+    approvers_revoked: PathBuf,
     operators_group: String,
     approvers_group: String,
     /// The configuration file, read at each `fix_plan` request.
@@ -120,6 +130,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut installation = None;
     let mut scope = None;
     let mut read_key = None;
+    let mut approvers = None;
+    let mut approvers_revoked = None;
     let mut operators_group = None;
     let mut approvers_group = None;
     let mut config_file = None;
@@ -132,6 +144,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--installation" => &mut installation,
             "--scope" => &mut scope,
             "--read-key" => &mut read_key,
+            "--approvers" => &mut approvers,
+            "--approvers-revoked" => &mut approvers_revoked,
             "--operators-group" => &mut operators_group,
             "--approvers-group" => &mut approvers_group,
             "--config" => &mut config_file,
@@ -149,6 +163,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
         installation: installation.ok_or("--installation is required")?,
         scope: scope.ok_or("--scope is required")?.into(),
         read_key: read_key.ok_or("--read-key is required")?.into(),
+        approvers: approvers.ok_or("--approvers is required")?.into(),
+        approvers_revoked: approvers_revoked
+            .ok_or("--approvers-revoked is required")?
+            .into(),
         operators_group: operators_group.unwrap_or_else(|| "seawall-operators".into()),
         approvers_group: approvers_group.unwrap_or_else(|| "seawall-approvers".into()),
         config_file: config_file
@@ -308,8 +326,14 @@ enum Verdict {
         check: String,
         argument: Option<String>,
     },
-    /// Run `fix_approve` for this plan id.
-    FixApprove(String),
+    /// Run `plan_show` for this plan id.
+    PlanShow(String),
+    /// Run `fix_approve` for this plan id, with the signature when the request has a string
+    /// that is not empty.
+    FixApprove {
+        plan_id: String,
+        signature: Option<String>,
+    },
     /// Run `fix_reverse` for this plan id.
     FixReverse(String),
     /// Run `stop`.
@@ -347,9 +371,10 @@ fn lossy(bytes: &[u8]) -> Value {
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
 /// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`, and
 /// so is a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
-/// string or `null`, and a `fix_approve` or `fix_reverse` without a `plan_id` string. `stop`,
-/// `resume` and `retest` take no field, and other fields are ignored. Every other operation is not built
-/// yet, so it is refused as `not_available`.
+/// string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id`
+/// string. A `fix_approve` without a `signature` string that is not empty is refused later, with
+/// `signature_missing`. `stop`, `resume` and `retest` take no field, and other fields are
+/// ignored. Every other operation is not built yet, so it is refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
@@ -391,7 +416,10 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             }
         }
         (Some(_), Some(op))
-            if matches!(op.as_str(), "fix_plan" | "fix_approve" | "fix_reverse") =>
+            if matches!(
+                op.as_str(),
+                "fix_plan" | "plan_show" | "fix_approve" | "fix_reverse"
+            ) =>
         {
             let field = |name: &str| parsed.as_ref().and_then(|v| v.get(name));
             let string = |name: &str| field(name).and_then(Value::as_str).map(str::to_owned);
@@ -409,7 +437,11 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 ("fix_plan", ..) => Verdict::Refuse("malformed_request"),
                 (op, ..) => match string("plan_id") {
                     None => Verdict::Refuse("malformed_request"),
-                    Some(id) if op == "fix_approve" => Verdict::FixApprove(id),
+                    Some(id) if op == "plan_show" => Verdict::PlanShow(id),
+                    Some(plan_id) if op == "fix_approve" => Verdict::FixApprove {
+                        plan_id,
+                        signature: string("signature").filter(|s| !s.is_empty()),
+                    },
                     Some(id) => Verdict::FixReverse(id),
                 },
             }
@@ -728,7 +760,11 @@ impl Gateway {
                 let fix = Fix::new(self, caller, "fix_plan", &request);
                 fix.plan(&target, &check, argument.as_deref())
             }
-            Verdict::FixApprove(id) => Fix::new(self, caller, "fix_approve", &request).approve(&id),
+            Verdict::PlanShow(id) => self.plan_show(&id),
+            Verdict::FixApprove { plan_id, signature } => {
+                Fix::new(self, caller, "fix_approve", &request)
+                    .approve(&plan_id, signature.as_deref())
+            }
             Verdict::FixReverse(id) => Fix::new(self, caller, "fix_reverse", &request).reverse(&id),
             Verdict::Stop => self.control(caller, &request, "stop", true),
             Verdict::Resume => self.control(caller, &request, "resume", false),
@@ -756,6 +792,42 @@ impl Gateway {
             self.plans.resume();
         }
         json!({ "ok": true, "stopped": stop, "fingerprint": fingerprint })
+    }
+
+    /// Runs `plan_show`: the plan block of a plan and the fix card that the command line prints
+    /// from it, for an approver to read before signing. It writes no record line, because it
+    /// changes nothing and reads no target. A plan that the table does not hold, or a plan that
+    /// recovery restored without a block, is `unknown_plan`.
+    fn plan_show(&self, id: &str) -> Value {
+        let Some(plan) = self.plans.get(id) else {
+            return json!({ "ok": false, "error": "unknown_plan" });
+        };
+        let Some(block) = plan.block_text() else {
+            return json!({ "ok": false, "error": "unknown_plan" });
+        };
+        let health: Vec<String> = plan
+            .health
+            .iter()
+            .map(|check| match check {
+                HealthCheck::SshReconnect => "ssh_reconnect".to_string(),
+                HealthCheck::TcpConnect(port) => format!("tcp_connect {port}"),
+            })
+            .collect();
+        json!({
+            "ok": true,
+            "plan_id": plan.id,
+            "target": plan.target,
+            "block": block,
+            "block_sha256": plan.block_sha256(),
+            "card": {
+                "check": plan.check,
+                "step": plan.step.name(),
+                "words": plan.params,
+                "health": health,
+                "worst_effect": plan.step.worst_effect(),
+            },
+            "not_after": rfc3339(plan.expires),
+        })
     }
 
     /// Writes one record line of a request. It returns the fingerprint of the line, or `None`
@@ -1278,12 +1350,17 @@ impl<'a> Fix<'a> {
             Ok(reservation) => reservation,
             Err(reason) => return self.refuse(Some(name), None, reason, None),
         };
-        let id = match fix_flow::new_plan_id() {
-            Ok(id) => id,
-            Err(e) => {
-                let detail = format!("reading /dev/urandom: {e}");
-                return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
-            }
+        let (id, nonce) =
+            match fix_flow::new_plan_id().and_then(|id| Ok((id, fix_flow::new_nonce()?))) {
+                Ok(both) => both,
+                Err(e) => {
+                    let detail = format!("reading /dev/urandom: {e}");
+                    return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
+                }
+            };
+        let seal = fix_flow::Seal {
+            host_key: scope::fingerprint(&target.host_key),
+            nonce,
         };
         with_ssh(&gateway.config.read_key, |ssh| {
             let line = match self.gate_and_check(name, target, file, ssh) {
@@ -1291,8 +1368,19 @@ impl<'a> Fix<'a> {
                 Err(response) => return response,
             };
             let finding = check_flow::finding_result(&line.outputs, argument).is_some();
-            let plan = finding
-                .then(|| fix_flow::Plan::new(id, name, planned, argument, settings, unix_secs()));
+            let plan = if finding {
+                let made =
+                    fix_flow::Plan::new(id, name, planned, argument, settings, unix_secs(), &seal);
+                match made {
+                    Ok(plan) => Some(plan),
+                    Err(e) => {
+                        let detail = format!("the plan block: {e}");
+                        return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
+                    }
+                }
+            } else {
+                None
+            };
             let Some((entry, fingerprint)) = self.write_check(name, file, line, plan.as_ref())
             else {
                 return record_failed();
@@ -1421,9 +1509,17 @@ impl<'a> Fix<'a> {
         Some((entry, fingerprint))
     }
 
-    /// Runs `fix_approve`: the refusals, the move of the plan to running, then the run of
-    /// `fix_flow::approve`.
-    fn approve(&self, id: &str) -> Value {
+    /// Runs `fix_approve`: the refusals, the check of the approver's signature over the plan
+    /// block, the move of the plan to running, then the run of `fix_flow::approve`.
+    ///
+    /// The refusals come in this order, each before any target call: `stopped`,
+    /// `signature_missing`, the plan's `unknown_plan`, `plan_expired` and `plan_not_pending`,
+    /// `signature_invalid` for a plan with no block, `approvers_file_invalid`, then `key_unknown`,
+    /// `signature_invalid`, `key_revoked` and `key_not_yours` from `approvers::Approvers::check`,
+    /// then the scope file and the read key, and last `stopped` and `executor_busy` of the move to
+    /// running. The tool-side approver files are read at each request, so a revocation takes effect
+    /// at once.
+    fn approve(&self, id: &str, signature: Option<&str>) -> Value {
         let gateway = self.gateway;
         // Read first, because `plan_expired` removes the plan.
         let target = gateway.plans.get(id).map(|p| p.target);
@@ -1431,11 +1527,30 @@ impl<'a> Fix<'a> {
         if gateway.plans.stopped() {
             return refused("stopped");
         }
+        let Some(signature) = signature else {
+            return refused("signature_missing");
+        };
         if let Err(reason) = gateway.plans.check_approve(id, unix_secs()) {
             return refused(reason);
         }
         let Some(plan) = gateway.plans.get(id) else {
             return refused("unknown_plan");
+        };
+        if plan.block.is_empty() {
+            // No signature can verify over a plan that has no block.
+            return refused("signature_invalid");
+        }
+        let approvers =
+            match Approvers::load(&gateway.config.approvers, &gateway.config.approvers_revoked) {
+                Ok(approvers) => approvers,
+                Err(detail) => {
+                    let reason = "approvers_file_invalid";
+                    return self.refuse(Some(&plan.target), Some(id), reason, Some(detail));
+                }
+            };
+        let signer = match approvers.check(&plan.block, signature, self.caller.user.as_deref()) {
+            Ok(signer) => signer,
+            Err(reason) => return refused(reason),
         };
         let target = match self.scope_target(&plan) {
             Ok(target) => target,
@@ -1460,10 +1575,15 @@ impl<'a> Fix<'a> {
             key,
             runtime: None,
         };
+        let approval = fix_flow::Approval {
+            signer,
+            signature: signature.to_string(),
+        };
         let mut write = |line: fix_flow::Line| self.write_line(&plan, line);
         fix_flow::approve(
             &gateway.plans,
             &plan,
+            &approval,
             &mut executor,
             &mut checks,
             &mut write,
@@ -2132,6 +2252,17 @@ mod tests {
                 ap,
                 "malformed_request",
             ),
+            (&complete(r#"{"op":"plan_show"}"#), op, "malformed_request"),
+            (
+                &complete(r#"{"op":"plan_show","plan_id":1}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"plan_show","plan_id":"p1"}"#),
+                None,
+                "no_role",
+            ),
             (&complete(r#"{"op":"fix_plan"}"#), op, "malformed_request"),
             (
                 &complete(r#"{"op":"fix_plan","target":"web-1"}"#),
@@ -2245,8 +2376,43 @@ mod tests {
         let ap = Some(Role::Approver);
         assert_eq!(
             decide(&complete(r#"{"op":"fix_approve","plan_id":"p1"}"#), ap).verdict,
-            Verdict::FixApprove("p1".into())
+            Verdict::FixApprove {
+                plan_id: "p1".into(),
+                signature: None,
+            }
         );
+        // A signature that is not a string that is not empty is refused later, with the plan id.
+        for signature in [r#""""#, "5", "null"] {
+            let line = format!(r#"{{"op":"fix_approve","plan_id":"p1","signature":{signature}}}"#);
+            assert_eq!(
+                decide(&complete(&line), ap).verdict,
+                Verdict::FixApprove {
+                    plan_id: "p1".into(),
+                    signature: None,
+                }
+            );
+        }
+        assert_eq!(
+            decide(
+                &complete(r#"{"op":"fix_approve","plan_id":"p1","signature":"sig"}"#),
+                ap
+            )
+            .verdict,
+            Verdict::FixApprove {
+                plan_id: "p1".into(),
+                signature: Some("sig".into()),
+            }
+        );
+        for role in [Role::Operator, Role::Approver] {
+            assert_eq!(
+                decide(
+                    &complete(r#"{"op":"plan_show","plan_id":"p1"}"#),
+                    Some(role)
+                )
+                .verdict,
+                Verdict::PlanShow("p1".into())
+            );
+        }
         assert_eq!(
             decide(&complete(r#"{"op":"fix_reverse","plan_id":"p1"}"#), ap).verdict,
             Verdict::FixReverse("p1".into())
@@ -2334,8 +2500,11 @@ mod tests {
     #[test]
     fn arguments_parse() {
         let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
-        let base = "--socket s --record r --installation i --scope c --read-key k";
+        let base = "--socket s --record r --installation i --scope c --approvers a \
+                    --approvers-revoked v --read-key k";
         let config = parse_args(args(base)).unwrap();
+        assert_eq!(config.approvers, PathBuf::from("a"));
+        assert_eq!(config.approvers_revoked, PathBuf::from("v"));
         assert_eq!(config.operators_group, "seawall-operators");
         assert_eq!(config.approvers_group, "seawall-approvers");
         assert_eq!(config.scope, PathBuf::from("c"));
@@ -2357,8 +2526,23 @@ mod tests {
         assert!(parse_args(args(&format!("{base} --config a --config b"))).is_err());
         assert!(parse_args(args(&format!("{base} --executor-socket"))).is_err());
         assert!(parse_args(args("--socket s --record r")).is_err());
-        assert!(parse_args(args("--socket s --record r --installation i --read-key k")).is_err());
-        assert!(parse_args(args("--socket s --record r --installation i --scope c")).is_err());
+        // Each required argument is required.
+        for left_out in [
+            "--socket s ",
+            "--record r ",
+            "--installation i ",
+            "--scope c ",
+            "--approvers a ",
+            "--approvers-revoked v ",
+            " --read-key k",
+        ] {
+            let without = base.replacen(left_out, "", 1);
+            assert_ne!(without, base, "{left_out}");
+            let error = parse_args(args(without.trim())).unwrap_err();
+            assert!(error.ends_with("is required"), "{left_out}: {error}");
+        }
+        assert!(parse_args(args(&format!("{base} --approvers b"))).is_err());
+        assert!(parse_args(args(&format!("{base} --approvers-revoked"))).is_err());
         assert!(parse_args(args(&format!("{base} --scope d"))).is_err());
         assert!(parse_args(args(&format!("{base} --read-key"))).is_err());
         assert!(parse_args(args(&format!("{base} --x y"))).is_err());
@@ -2442,6 +2626,8 @@ mod tests {
                 installation: "test-install".into(),
                 scope: dir.join("scope.toml"),
                 read_key: dir.join("read-key"),
+                approvers: dir.join("approvers"),
+                approvers_revoked: dir.join("approvers-revoked"),
                 operators_group: "seawall-operators".into(),
                 approvers_group: "seawall-approvers".into(),
                 config_file: dir.join("config.toml"),

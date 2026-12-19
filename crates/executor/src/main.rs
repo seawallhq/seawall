@@ -11,6 +11,11 @@
 //! line of `helper/SHA256SUMS`, the helper that ships with the tool. A line of
 //! `helper/SHA256SUMS.previous` does not pass. A gate that fails runs no mode. The executor
 //! writes no record: the gateway is the only writer of the record.
+//!
+//! An `apply` request carries the plan block and the approver's armored signature over it. The
+//! executor writes both to the helper's standard input, which checks them before any change
+//! ("Approver-signed plans" of docs/designs/check_library.md). `confirm` and `reverse` send no
+//! input.
 
 use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
@@ -50,6 +55,9 @@ const WRITE_USER: &str = "seawall-write";
 /// How long a mode command may take once it is sent: the helper waits up to 60 seconds for its
 /// lock, plus the 30 seconds of a call.
 const MODE_TIMEOUT: Duration = Duration::from_secs(90);
+/// The most bytes of the standard input of `apply`, the block and the signature together: the
+/// helper reads no more.
+const MAX_INPUT: usize = 8192;
 
 /// The executor operations of the design.
 const OPERATIONS: [&str; 3] = ["apply", "confirm", "reverse"];
@@ -182,6 +190,9 @@ struct Request {
     step: Option<(StepType, Vec<String>)>,
     /// For `apply`: the guard delay in seconds.
     guard_delay: Option<u64>,
+    /// For `apply`: the standard input of the helper, the block's bytes and then the armored
+    /// signature, which ends in one line feed.
+    input: Option<Vec<u8>>,
 }
 
 impl Request {
@@ -210,7 +221,9 @@ fn string<'a>(object: &'a Map<String, Value>, name: &str) -> Result<&'a str, &'s
 
 /// Checks one request line. The reasons come in this order: `line_too_long`,
 /// `malformed_request` (not a JSON object, or `op` not a string), `unknown_operation`, then
-/// `malformed_request` for a missing field or a field of the wrong form.
+/// `malformed_request` for a missing field or a field of the wrong form. An `apply` needs
+/// `block` and `signature`, strings that are not empty and hold at most [`MAX_INPUT`] bytes
+/// together, with the line feed that ends the signature.
 fn parse_request(line: &Line) -> Result<Request, &'static str> {
     let Line::Complete(bytes) = line else {
         return Err("line_too_long");
@@ -236,6 +249,7 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
         plan_id: plan_id.to_string(),
         step: None,
         guard_delay: None,
+        input: None,
     };
     if op != "apply" {
         return Ok(request);
@@ -263,7 +277,27 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
         None => return Err("malformed_request"),
     };
     request.step = Some((step, words));
+    request.input = Some(apply_input(object)?);
     Ok(request)
+}
+
+/// The helper's standard input of an `apply`: the block's bytes, then the armored signature with
+/// one line feed at its end. The helper checks both, so here only their presence and their size.
+fn apply_input(object: &Map<String, Value>) -> Result<Vec<u8>, &'static str> {
+    let block = string(object, "block")?;
+    let signature = string(object, "signature")?;
+    let signature = signature.strip_suffix('\n').unwrap_or(signature);
+    if block.is_empty() || signature.is_empty() {
+        return Err("malformed_request");
+    }
+    let mut input = Vec::with_capacity(block.len() + signature.len() + 1);
+    input.extend_from_slice(block.as_bytes());
+    input.extend_from_slice(signature.as_bytes());
+    input.push(b'\n');
+    if input.len() > MAX_INPUT {
+        return Err("malformed_request");
+    }
+    Ok(input)
 }
 
 /// Why a request failed, with what the gate learned before it stopped.
@@ -361,9 +395,14 @@ fn gate_failure(error: ReadError, target: &Target) -> Failure {
     failure
 }
 
-/// Runs the gate and then the mode command on one SSH session. It returns the installed
-/// helper checksum.
-async fn execute(target: &Target, key: Arc<PrivateKey>, command: &str) -> Result<String, Failure> {
+/// Runs the gate and then the mode command on one SSH session, with `input` on the mode's
+/// standard input. It returns the installed helper checksum.
+async fn execute(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    command: &str,
+    input: Option<&[u8]>,
+) -> Result<String, Failure> {
     let gate = async {
         let mut connection = read::connect(target, WRITE_USER, key, session_config()).await?;
         match read::gate_checksum(&mut connection).await {
@@ -397,7 +436,7 @@ async fn execute(target: &Target, key: Arc<PrivateKey>, command: &str) -> Result
             helper_checksum: Some(installed),
         });
     }
-    let result = read::run_command(&mut connection, command, MODE_TIMEOUT).await;
+    let result = read::run_command(&mut connection, command, input, MODE_TIMEOUT).await;
     connection.disconnect().await;
     mode_outcome(result).map_err(|(reason, detail)| Failure {
         reason,
@@ -440,7 +479,12 @@ fn run(config: &Config, request: &Request) -> Result<Value, Failure> {
                 Some(format!("starting the SSH runtime: {e}")),
             )
         })?;
-    let result = runtime.block_on(execute(target, key, &request.command()));
+    let result = runtime.block_on(execute(
+        target,
+        key,
+        &request.command(),
+        request.input.as_deref(),
+    ));
     // A DNS lookup can still run in a blocking task after a timeout, so the runtime ends
     // without waiting for it.
     runtime.shutdown_background();
@@ -717,10 +761,62 @@ mod tests {
         parse_request(&Line::Complete(text.as_bytes().to_vec()))
     }
 
+    /// The block and the signature fields of the `apply` requests of the tests. The executor
+    /// does not check their content, which the helper does.
+    const SIGNED: &str = r#""block":"seawall-plan 1\n","signature":"-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n""#;
+
     fn apply(step: &str, params: &str, delay: &str) -> Result<Request, &'static str> {
         parse(&format!(
-            r#"{{"op":"apply","target":"web-1","plan_id":"p1","step":"{step}","params":{params},"guard_delay":{delay}}}"#
+            r#"{{"op":"apply","target":"web-1","plan_id":"p1","step":"{step}","params":{params},"guard_delay":{delay},{SIGNED}}}"#
         ))
+    }
+
+    #[test]
+    fn apply_takes_the_block_and_the_signature_as_input() {
+        let request = apply("ssh_disable_password_login", "[]", "300").unwrap();
+        assert_eq!(
+            request.input.as_deref(),
+            Some(
+                b"seawall-plan 1\n-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
+                    .as_slice()
+            )
+        );
+        // A signature without its last line feed gets one, and confirm and reverse take none.
+        let without = parse(
+            r#"{"op":"apply","target":"w","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null,"block":"b\n","signature":"s"}"#,
+        )
+        .unwrap();
+        assert_eq!(without.input.as_deref(), Some(b"b\ns\n".as_slice()));
+        assert_eq!(
+            parse(r#"{"op":"confirm","target":"w","plan_id":"p1","block":"b","signature":"s"}"#)
+                .unwrap()
+                .input,
+            None
+        );
+        let base = r#""op":"apply","target":"w","plan_id":"p1","step":"ssh_disable_password_login","params":[],"guard_delay":null"#;
+        for fields in [
+            String::new(),
+            r#","block":"b\n""#.to_string(),
+            r#","signature":"s""#.to_string(),
+            r#","block":"","signature":"s""#.to_string(),
+            r#","block":"b\n","signature":"""#.to_string(),
+            r#","block":"b\n","signature":"\n""#.to_string(),
+            r#","block":1,"signature":"s""#.to_string(),
+            r#","block":"b\n","signature":null"#.to_string(),
+        ] {
+            assert_eq!(
+                parse(&format!("{{{base}{fields}}}")),
+                Err("malformed_request"),
+                "{fields}"
+            );
+        }
+        // At most 8192 bytes in all, the line feed after the signature included.
+        let fits = |block: usize| {
+            let block = "b".repeat(block);
+            parse(&format!(r#"{{{base},"block":"{block}","signature":"s"}}"#))
+        };
+        assert_eq!(fits(MAX_INPUT - 2).unwrap().input.unwrap().len(), MAX_INPUT);
+        assert_eq!(fits(MAX_INPUT - 1), Err("malformed_request"));
     }
 
     #[test]

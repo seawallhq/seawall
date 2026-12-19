@@ -1,0 +1,4 @@
+# /etc/seawall/approvers-revoked: the revoked approver keys, which the gateway refuses with
+# key_revoked at once. Install it owned by root with mode 0644. One line for each key: its
+# SHA-256 fingerprint, as ssh-keygen -lf prints it, such as SHA256:<43 base64 characters>.
+# Lines that start with # are comments. Empty lines are not allowed.

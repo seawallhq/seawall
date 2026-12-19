@@ -1,10 +1,10 @@
 //! The checks of a signed plan before `apply`, as "Approver-signed plans" of
 //! docs/designs/check_library.md gives them, and the store of the nonces that the helper used.
 //!
-//! [`check`] reads what `apply` got on its standard input: nothing, or the plan block and the
-//! approver's armored `SSHSIG` signature over it. With nothing, the plan runs unsigned while
-//! [`protocol::SIGNED_PLANS_REQUIRED`] is `false`. Anything else must pass every check, in the
-//! order of [`REASONS`] up to `plan_expired`. The checks ask the machine through the [`SigEnv`]
+//! [`check`] reads what `apply` got on its standard input: the plan block and the approver's
+//! armored `SSHSIG` signature over it. Nothing at all is refused with `signature_missing`, as
+//! [`protocol::SIGNED_PLANS_REQUIRED`] says. Anything else must pass every check, in the order of
+//! [`REASONS`] up to `plan_expired`. The checks ask the machine through the [`SigEnv`]
 //! trait, so they build and run on every host.
 //!
 //! On Linux, [`claim_nonce`] creates `<state folder>/signed/<nonce>` under the lock of the write
@@ -56,7 +56,7 @@ pub const APPROVERS_FILE: &str = "/etc/seawall-target/approvers";
 /// Why a signed plan is refused: exit 64 and the line `seawall-helper: refused: <reason>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
-    /// A block with no signature after it, or no input at all once signed plans are required.
+    /// A block with no signature after it, or no input at all.
     SignatureMissing,
     /// More than [`MAX_INPUT`] bytes, a block that is not of the form, or bytes after the block
     /// that are not one armored signature.
@@ -132,7 +132,7 @@ pub trait SigEnv {
 }
 
 /// Checks the standard input of `apply` against the call. `Ok(None)`: the input is empty and the
-/// plan runs unsigned, as [`SIGNED_PLANS_REQUIRED`] allows.
+/// plan runs unsigned, which happens only while [`SIGNED_PLANS_REQUIRED`] is `false`.
 pub fn check(input: &[u8], call: &Call<'_>, env: &dyn SigEnv) -> Result<Option<Signed>, Reason> {
     if input.is_empty() {
         return if SIGNED_PLANS_REQUIRED {
@@ -579,9 +579,12 @@ mod tests {
     }
 
     #[test]
-    fn no_input_runs_unsigned() {
-        const { assert!(!SIGNED_PLANS_REQUIRED) };
-        assert_eq!(check(b"", &call(None), &Env::new()), Ok(None));
+    fn no_input_is_signature_missing() {
+        assert_eq!(reason(b"", &call(None), &Env::new()), "signature_missing");
+        assert_eq!(
+            reason(b"", &call(Some(300)), &Env::new()),
+            "signature_missing"
+        );
     }
 
     #[test]

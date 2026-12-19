@@ -1,9 +1,10 @@
 //! `seawall`: the command line of Seawall.
 //!
 //! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
-//! <dir>` and `evidence anchor <file>`. The check commands are `check`, which asks the gateway to
+//! <dir>` and `evidence anchor <file>`. The approver's key commands are `key create` and `key
+//! show`. The check commands are `check`, which asks the gateway to
 //! run the check files, and `status`, which reads the latest state of each check from the record.
-//! The fix commands are `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`, `retest`, which
+//! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run the checks behind closed findings again, and `uninstall`, which
 //! removes the tool's own files. Every command accepts `--json` and ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
@@ -27,7 +28,7 @@ mod record;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";
 const DEFAULT_RECORD: &str = "/var/lib/seawall/record";
@@ -66,6 +67,11 @@ enum Command {
         /// The user of the executor service, owner of the write key.
         #[arg(long, default_value = DEFAULT_EXECUTOR_USER)]
         executor_user: String,
+    },
+    /// Create or show the approver's signing key.
+    Key {
+        #[command(subcommand)]
+        command: KeyCommand,
     },
     /// Ask the gateway about the scope.
     Scope {
@@ -141,10 +147,33 @@ enum FixCommand {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Approve a pending plan and apply it. Only a person in the approvers group can run it.
+    /// Sign pending plans and apply them, one after the other. Only a person in the approvers
+    /// group can run it.
     Approve {
-        /// The plan id.
-        plan: String,
+        /// The plan ids, in the order to apply them.
+        #[arg(required = true)]
+        plans: Vec<String>,
+        /// The approver's key file. Without it, ~/.config/seawall/approver_ed25519.
+        #[arg(long, conflicts_with = "signatures")]
+        key: Option<PathBuf>,
+        /// Sign with /usr/bin/ssh-keygen instead, for a hardware key.
+        #[arg(long, value_enum, conflicts_with = "signatures")]
+        signer: Option<Signer>,
+        /// Take each signature from <folder>/<plan id>.plan.sig, made on another machine.
+        #[arg(long)]
+        signatures: Option<PathBuf>,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
+    },
+    /// Write the block of each plan to <folder>/<plan id>.plan, to sign on another machine.
+    Export {
+        /// The plan ids.
+        #[arg(required = true)]
+        plans: Vec<String>,
+        /// The folder of the files. It is created when it is missing.
+        #[arg(long)]
+        out: PathBuf,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
@@ -157,6 +186,43 @@ enum FixCommand {
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
+}
+
+/// The program that signs with `--signer`.
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+enum Signer {
+    /// /usr/bin/ssh-keygen -Y sign.
+    #[value(name = "ssh-keygen")]
+    SshKeygen,
+}
+
+#[derive(Debug, Subcommand)]
+enum KeyCommand {
+    /// Write a new Ed25519 key pair, encrypted with a passphrase that it asks for twice.
+    Create {
+        /// The key id: 1 to 32 of a-z, 0-9 and -, not starting with -.
+        #[arg(long, value_parser = key_id)]
+        id: String,
+        /// The key file, and <file>.pub. Without it, ~/.config/seawall/approver_ed25519.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+    /// Print the approver line of the key: <key id> <key type> <base64 public key> <user>.
+    Show {
+        /// The key file, whose <file>.pub is read. Without it,
+        /// ~/.config/seawall/approver_ed25519.
+        #[arg(long)]
+        key: Option<PathBuf>,
+    },
+}
+
+/// Checks a key id for clap.
+fn key_id(id: &str) -> Result<String, String> {
+    if protocol::sshsig::valid_key_id(id) {
+        Ok(id.to_string())
+    } else {
+        Err("a key id is 1 to 32 of a-z, 0-9 and -, not starting with -".into())
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -198,6 +264,24 @@ enum EvidenceCommand {
     },
 }
 
+/// Where `fix approve` takes its signatures from.
+fn approve_source(
+    key: Option<&std::path::Path>,
+    signer: Option<Signer>,
+    signatures: Option<PathBuf>,
+) -> Result<commands::approve::Source, output::Outcome> {
+    use commands::approve::Source;
+    if let Some(folder) = signatures {
+        return Ok(Source::Folder(folder));
+    }
+    let path = commands::key::key_path(key)
+        .map_err(|detail| output::Outcome::failure("key_invalid", detail, None))?;
+    Ok(match signer {
+        Some(Signer::SshKeygen) => Source::SshKeygen(path),
+        None => Source::Key(path),
+    })
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let outcome = match cli.command {
@@ -208,6 +292,10 @@ fn main() -> ExitCode {
             gateway_user,
             executor_user,
         } => commands::init::init(&etc, &keys, &record, &gateway_user, &executor_user),
+        Command::Key { command } => match command {
+            KeyCommand::Create { id, key } => commands::key::create(key.as_deref(), &id),
+            KeyCommand::Show { key } => commands::key::show(key.as_deref()),
+        },
         Command::Scope {
             command: ScopeCommand::Check { target, socket },
         } => commands::scope::scope_check(&socket, target.as_deref()),
@@ -229,7 +317,19 @@ fn main() -> ExitCode {
                 argument,
                 socket,
             } => commands::fix::plan(&socket, &target, &check, argument.as_deref()),
-            FixCommand::Approve { plan, socket } => commands::fix::approve(&socket, &plan),
+            FixCommand::Approve {
+                plans,
+                key,
+                signer,
+                signatures,
+                socket,
+            } => match approve_source(key.as_deref(), signer, signatures) {
+                Ok(source) => commands::approve::approve(&socket, &plans, &source, cli.json),
+                Err(outcome) => outcome,
+            },
+            FixCommand::Export { plans, out, socket } => {
+                commands::approve::export(&socket, &plans, &out, cli.json)
+            }
             FixCommand::Reverse { plan, socket } => commands::fix::reverse(&socket, &plan),
         },
         Command::Stop { socket } => commands::control::stop(&socket),
@@ -251,8 +351,16 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 17] = [
+        let commands: [&[&str]; 25] = [
             &["init"],
+            &["key", "create", "--id", "alice-laptop"],
+            &["key", "show"],
+            &["key", "show", "--key", "k"],
+            &["fix", "approve", "p1", "p2", "--key", "k"],
+            &["fix", "approve", "p1", "--signer", "ssh-keygen"],
+            &["fix", "approve", "p1", "--signatures", "sigs"],
+            &["fix", "export", "p1", "p2", "--out", "plans"],
+            &["fix", "export", "p1", "--out", "plans"],
             &["scope", "check", "web-1"],
             &["check"],
             &["check", "--target", "web-1"],
@@ -299,7 +407,25 @@ mod tests {
             &["fix", "plan", "web-1", "open-port", "8080", "extra"],
             &["fix", "approve"],
             &["fix", "reverse"],
-            &["fix", "approve", "p1", "p2"],
+            &["fix", "approve", "p1", "--signatures", "s", "--key", "k"],
+            &[
+                "fix",
+                "approve",
+                "p1",
+                "--signatures",
+                "s",
+                "--signer",
+                "ssh-keygen",
+            ],
+            &["fix", "approve", "p1", "--signer", "gpg"],
+            &["fix", "export", "p1"],
+            &["fix", "export", "--out", "plans"],
+            &["key"],
+            &["key", "create"],
+            &["key", "create", "--id", "Alice"],
+            &["key", "create", "--id", "-a"],
+            &["key", "create", "--id", &"a".repeat(33)],
+            &["key", "show", "extra"],
             &["stop", "now"],
             &["resume", "now"],
             &["retest", "now"],
@@ -375,14 +501,59 @@ mod tests {
     #[test]
     fn fix_approve_reverse_stop_and_resume_parse() {
         let Command::Fix {
-            command: FixCommand::Approve { plan, socket },
-        } = parse(&["fix", "approve", "p1", "--socket", "gw.sock"])
+            command:
+                FixCommand::Approve {
+                    plans,
+                    key,
+                    signer,
+                    signatures,
+                    socket,
+                },
+        } = parse(&["fix", "approve", "p1", "p2", "--socket", "gw.sock"])
             .unwrap()
             .command
         else {
             panic!("not fix approve");
         };
-        assert_eq!((plan.as_str(), socket), ("p1", PathBuf::from("gw.sock")));
+        assert_eq!(plans, ["p1", "p2"]);
+        assert_eq!(socket, PathBuf::from("gw.sock"));
+        assert_eq!((key, signer, signatures), (None, None, None));
+        let Command::Fix {
+            command: FixCommand::Approve { key, signer, .. },
+        } = parse(&[
+            "fix",
+            "approve",
+            "p1",
+            "--key",
+            "k",
+            "--signer",
+            "ssh-keygen",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("not fix approve");
+        };
+        assert_eq!(
+            (key, signer),
+            (Some(PathBuf::from("k")), Some(Signer::SshKeygen))
+        );
+        let Command::Fix {
+            command: FixCommand::Export { plans, out, .. },
+        } = parse(&["fix", "export", "p1", "--out", "o"])
+            .unwrap()
+            .command
+        else {
+            panic!("not fix export");
+        };
+        assert_eq!((plans, out), (vec!["p1".to_string()], PathBuf::from("o")));
+        let Command::Key {
+            command: KeyCommand::Create { id, key },
+        } = parse(&["key", "create", "--id", "a-1"]).unwrap().command
+        else {
+            panic!("not key create");
+        };
+        assert_eq!((id.as_str(), key), ("a-1", None));
         let Command::Fix {
             command: FixCommand::Reverse { plan, .. },
         } = parse(&["fix", "reverse", "p2"]).unwrap().command
