@@ -18,3 +18,27 @@ Reviewed head a705f7af2553cb8c70cd851f9c5d948bb32cd222 against baseline 5ab8f82 
 2.  [P3] `crates/README.md`: "The design sections are in docs/designs/seawall.md" no longer holds for the `protocol/` row. PROPOSE FIX, deferred to `followups.md`. Evidence: the `protocol/` row names "The Rust helper" of check_library.md, and the paragraph under the table names only seawall.md. The round passed, so the fix waits for the same reason as item 1.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: b7a8b2d900c2fa50a26f2e802839a7cb3dc13426
+
+[✅ LGTM]
+
+Reviewed only the fixes since a705f7af2553cb8c70cd851f9c5d948bb32cd222, at head b7a8b2d900c2fa50a26f2e802839a7cb3dc13426.
+
+Checked:
+- `crates/protocol/src/debver.rs` lines 10-12: the epoch now has to be non-empty, all ASCII digits and fit a `u32`, so `+1:2.0-1` is refused. `compare_debian_versions` only runs on valid versions, so its epoch parse needs no change. `tests/debver_tests.rs` line 23 adds the refused case.
+- `crates/protocol/src/args.rs` lines 29-36: `ArgError::Count` prints "argument" when `expected == 1` and "arguments" otherwise. `tests/args_tests.rs` line 250 expects "takes 1 argument, got 2".
+- `crates/README.md` line 14: the paragraph now matches the `protocol/` row, which links check_library.md. The writing audit has an entry for this edit that covers all three skills, and the edit changes no fact, path or link.
+- `followups.md` keeps only finding 1, which the triage made a follow-up. The two fixed P3s from round 1 are gone from it.
+- `cargo test -p protocol --locked` (29 passed), `cargo clippy -p protocol --all-targets -- -D warnings` and `cargo fmt --check -p protocol` all pass at the head.
+- No dependency or pin changes in these fixes.
+
+[P3] `docs/tasks/test-2356/egm_lite_checklist.md`, "## Decisions", the bullets "**Sources.**" ("Each item is copied from the code that holds it on `main`") and "**`debver.rs`.**" ("The five functions copied unchanged"): these no longer hold. After code-review fix 2, `valid_debian_version` is stricter than the copy in `crates/checks/src/lib.rs`, which still accepts a signed epoch until task 4 moves `crates/checks` onto this crate. Fix: in the `debver.rs` bullet, say the five functions are copied except that `valid_debian_version` refuses a non-digit epoch (code-review finding 2). In "## Pre-review exclusions", say task 4 also brings this stricter epoch form to `crates/checks`, the same way that bullet already covers `valid_plan_id`.
+
+### Triage
+
+1.  [P3] `egm_lite_checklist.md` "## Decisions" says the `debver.rs` functions are copied unchanged, which no longer holds after code-review fix 2. PROPOSE FIX, fixed in this round inside the records folder. Evidence: `crates/protocol/src/debver.rs` lines 10-12 refuse a non-digit epoch, while `crates/checks/src/lib.rs` still accepts `+1`. The "**`debver.rs`.**" bullet now names the stricter epoch, the "**Sources.**" bullet points to it, and "## Pre-review exclusions" says task 4 brings the stricter form to `crates/checks`. No change outside the records folder.
+
+Final verdict: LGTM
