@@ -1074,23 +1074,33 @@ mod linux {
             println!("range-test: signed-plans: {} refused", plan.reason);
         }
 
-        // The signed plan applies, and its reverse restores the object. The reverse runs also
-        // when the read of the account fails, so that the account is not left locked.
+        // The signed plan applies, and its reverse restores the object. Once the apply is sent,
+        // the reverse always runs, also when the apply or the read of the account fails, so that
+        // the account is not left locked. The errors are reported after it, in that order.
         let apply = apply_command(LOCKED, plan_id);
-        let out = session.call(&apply, Some(signed)).await?;
-        check_done(out.exit, &out.stdout, &out.stderr)
-            .map_err(|e| format!("{}: {apply:?}: {e}", session.what))?;
-        let state = inspect(
-            machine,
-            Arc::clone(read_key),
-            &format!("inspect account_state {LOCKED}"),
-        )
-        .await;
+        let applied = session.call(&apply, Some(signed)).await.and_then(|out| {
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {apply:?}: {e}", session.what))
+        });
+        let state = match applied {
+            Ok(()) => Some(
+                inspect(
+                    machine,
+                    Arc::clone(read_key),
+                    &format!("inspect account_state {LOCKED}"),
+                )
+                .await,
+            ),
+            Err(_) => None,
+        };
         let reverse = format!("reverse {plan_id}");
-        let out = session.call(&reverse, None).await?;
-        check_done(out.exit, &out.stdout, &out.stderr)
-            .map_err(|e| format!("{}: {reverse:?}: {e}", session.what))?;
-        let state = state?;
+        let reversed = session.call(&reverse, None).await.and_then(|out| {
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {reverse:?}: {e}", session.what))
+        });
+        applied?;
+        reversed?;
+        let state = state.expect("the account is read after a successful apply")?;
         if state != b"locked\n" {
             return Err(format!(
                 "{}: account_state {LOCKED} after the signed apply is {:?}, not locked",
