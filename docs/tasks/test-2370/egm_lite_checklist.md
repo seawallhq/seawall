@@ -100,10 +100,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (P1 fixed in `facts.rs` with a test, P2 tag now `[⏳ ACK]`).
-*   Head: the triage commit on top of 84e5342.
-*   Next: diff review round 2 of diff-round-2.diff in the runner's scratchpad folder.
-*   Read: diff-review.md "## Round 1", followups.md, the diff.
+*   Step done: triage of diff review round 2, LGTM (one P3 written to followups.md).
+*   Head: the triage commit on top of f70ba55.
+*   Next: open the pull request and run the code review.
+*   Read: diff-review.md "## Round 2", followups.md.
 
 ---
 

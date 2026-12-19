@@ -14,3 +14,19 @@ Reviewed head: 84e5342a44aff01c2dfae9d18aa64fcc6633940f
 *   [P2] The `[⚠️ UNVERIFIED]` tag on the `sk-ssh-ed25519@openssh.com` layout is still there after exec: PROPOSE FIX, applied in this round. No real `ed25519-sk` vector exists, so the source lines alone do not verify it empirically. The checklist entry is now `[⏳ ACK]`: the layout matches the cited lines of `PROTOCOL.u2f`, `PROTOCOL.sshsig` and `ssh-ed25519-sk.c`, the code fails closed, and the scheduled empirical test is a real `ssh-keygen -t ed25519-sk` vector made with OpenSSH's `sk-dummy` provider, recorded in followups.md for the task that owns the range test (CL1 task 6).
 
 Final verdict: findings 2 (P1 1, P2 1)
+
+## Round 2
+
+Reviewed head: f70ba5560c5910e86edac5946afb51f0ec2ffdde
+
+[✅ LGTM]
+
+[P3] crates/protocol/src/sshsig.rs:146-155 (`PublicKey::from_blob`): an `sk-ssh-ed25519@openssh.com` key's application must be valid UTF-8 here, while OpenSSH accepts any non-empty application with no NUL byte. A hardware key made with a non-UTF-8 `-O application=` would then make the approvers file `invalid bad_line`, which fails closed. Fix, if wanted: hold the application as `Vec<u8>` (it is only hashed and written back into the blob), or say in the doc comment that a non-UTF-8 application is refused on purpose.
+
+Checked for this round: `cargo fmt --all --check` and `cargo clippy -p protocol --all-targets --locked -- -D warnings` are clean, and `cargo test -p protocol --locked` passes. `cargo deny check` is ok. `gitleaks dir crates/protocol/tests` finds no leaks. `helper-build --check` reproduces both lines of `helper/SHA256SUMS`. The committed `block.plan.sig` verifies with `ssh-keygen -Y verify -n seawall-plan`, and `ssh-keygen -lf` of the three `.pub` files matches the committed `.fingerprint` files. `ed25519-dalek` 3.0.0 is the newest stable release on crates.io (max_stable_version 3.0.0), and `Cargo.lock` resolves that version. The `[⏳ ACK]` on the `sk` layout has its empirical test scheduled in `docs/tasks/test-2370/followups.md` (CL1 task 6).
+
+### Triage
+
+*   [P3] `PublicKey::from_blob` in `crates/protocol/src/sshsig.rs` refuses an `sk-ssh-ed25519@openssh.com` application that is not valid UTF-8: PROPOSE FIX, deferred to followups.md. Lines 143-151 check OpenSSH's C-string rule (not empty, no NUL byte), then `String::from_utf8(...).ok()?` refuses any other non-UTF-8 application. The approvers file then reads as `invalid bad_line`, which fails closed. The round passed, so the code does not change after the reviewed head (rule 5).
+
+Final verdict: LGTM
