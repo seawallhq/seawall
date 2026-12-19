@@ -32,24 +32,24 @@ M3-A (TEST-2355, CL0 task 1) is on `main` at 5ab8f82, the review baseline: `docs
 
 ## Change targets
 
-- [ ] `Cargo.toml` (modify): `members` adds `crates/protocol`, in alphabetical order.
-- [ ] `Cargo.lock` (modify): the `protocol` package, by `cargo build`.
-- [ ] `crates/protocol/Cargo.toml` (create): as the decisions say.
-- [ ] `crates/protocol/src/lib.rs` (create): modules, `MILESTONE`, exit codes, plan id and guard delay forms.
-- [ ] `crates/protocol/src/facts.rs` (create): `Fact`, `FACTS`, `ArgForm`, `ValueForm`, `MAX_OUTPUT`, with a `#[cfg(test)]` module for `can_print` and `value_form` of each fact.
-- [ ] `crates/protocol/src/steps.rs` (create): `StepType`, `STEP_TYPES`, `IMPLEMENTED_STEPS`, `WordForm`, `StepObject`, `HealthType`, `HEALTH_TYPES`, with a `#[cfg(test)]` module for `words`, `check_words`, `health`, `object`.
-- [ ] `crates/protocol/src/tables.rs` (create).
-- [ ] `crates/protocol/src/args.rs` (create).
-- [ ] `crates/protocol/src/sums.rs` (create).
-- [ ] `crates/protocol/src/debver.rs` (create).
-- [ ] `crates/protocol/tests/args_tests.rs` (create): each `valid_*` at its edges (empty, longest, one over, first character, leading zero, 0, 65535, 65536, 29, 30, 3600, 3601, `030`), `valid_plan_id` refusing `0abc`, `300` and `-a` and accepting `_a`, the address cases of `refused_address_lists` in `crates/checks`, and `Fact::check_arguments` with no, one and two words for each fact and a bad form.
-- [ ] `crates/protocol/tests/sums_tests.rs` (create): parse of the two-line file and of an empty `previous`, each refused form of the decisions (an empty, one-line or out-of-order `current` included), `matches` for current, previous, both, unknown and upper-case, and `sha256_hex` of `b"abc"` against the FIPS 180-2 value.
-- [ ] `crates/protocol/tests/debver_tests.rs` (create): the Debian version cases of `crates/checks` (valid and refused forms, epoch, `~`, letters before other characters, digit runs, revisions), plus a sort of a list against `dpkg --compare-versions` order taken from `deb-version(7)`.
-- [ ] `crates/protocol/README.md` (create), `crates/README.md` (modify), `llms.txt` (modify): as DOC1 above.
-- [ ] `docs/dependencies.md` (modify): as DOC1 above.
-- [ ] `deny.toml` (modify): the two musl targets and the comment clause.
-- [ ] Writing audit (rule 18) of `crates/protocol/README.md`, `crates/README.md` and `docs/dependencies.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
-- [ ] Checks while iterating: `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test -p protocol --locked`, `cargo deny check`, `scripts/check_docs.py`. Before the diff review: `scripts/check.sh`.
+- [x] `Cargo.toml` (modify): `members` adds `crates/protocol`, in alphabetical order.
+- [x] `Cargo.lock` (modify): the `protocol` package, by `cargo build`.
+- [x] `crates/protocol/Cargo.toml` (create): as the decisions say.
+- [x] `crates/protocol/src/lib.rs` (create): modules, `MILESTONE`, exit codes, plan id and guard delay forms.
+- [x] `crates/protocol/src/facts.rs` (create): `Fact`, `FACTS`, `ArgForm`, `ValueForm`, `MAX_OUTPUT`, with a `#[cfg(test)]` module for `can_print` and `value_form` of each fact.
+- [x] `crates/protocol/src/steps.rs` (create): `StepType`, `STEP_TYPES`, `IMPLEMENTED_STEPS`, `WordForm`, `StepObject`, `HealthType`, `HEALTH_TYPES`, with a `#[cfg(test)]` module for `words`, `check_words`, `health`, `object`.
+- [x] `crates/protocol/src/tables.rs` (create).
+- [x] `crates/protocol/src/args.rs` (create).
+- [x] `crates/protocol/src/sums.rs` (create).
+- [x] `crates/protocol/src/debver.rs` (create).
+- [x] `crates/protocol/tests/args_tests.rs` (create): each `valid_*` at its edges (empty, longest, one over, first character, leading zero, 0, 65535, 65536, 29, 30, 3600, 3601, `030`), `valid_plan_id` refusing `0abc`, `300` and `-a` and accepting `_a`, the address cases of `refused_address_lists` in `crates/checks`, and `Fact::check_arguments` with no, one and two words for each fact and a bad form.
+- [x] `crates/protocol/tests/sums_tests.rs` (create): parse of the two-line file and of an empty `previous`, each refused form of the decisions (an empty, one-line or out-of-order `current` included), `matches` for current, previous, both, unknown and upper-case, and `sha256_hex` of `b"abc"` against the FIPS 180-2 value.
+- [x] `crates/protocol/tests/debver_tests.rs` (create): the Debian version cases of `crates/checks` (valid and refused forms, epoch, `~`, letters before other characters, digit runs, revisions), plus a sort of a list against `dpkg --compare-versions` order taken from `deb-version(7)`.
+- [x] `crates/protocol/README.md` (create), `crates/README.md` (modify), `llms.txt` (modify): as DOC1 above.
+- [x] `docs/dependencies.md` (modify): as DOC1 above.
+- [x] `deny.toml` (modify): the two musl targets and the comment clause.
+- [x] Writing audit (rule 18) of `crates/protocol/README.md`, `crates/README.md` and `docs/dependencies.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
+- [x] Checks while iterating: `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test -p protocol --locked`, `cargo deny check`, `scripts/check_docs.py`. Before the diff review: `scripts/check.sh`.
 
 ## Test plan
 
@@ -70,12 +70,20 @@ M3-A (TEST-2355, CL0 task 1) is on `main` at 5ab8f82, the review baseline: `docs
 
 Spec review: required
 
+## Writing audit
+
+*   `crates/protocol/README.md`, better-writing: the opening sentence that listed eight items ran past the 22-word limit for a concept page. Split it into two sentences. Every other sentence is within the limit.
+*   `crates/protocol/README.md`, no-ai-slop: detect mode found no pattern. Edit: no change.
+*   `crates/protocol/README.md`, humanizer: no finding.
+*   `crates/README.md` (the `protocol/` row, "six crates"), better-writing: no finding. no-ai-slop: detect mode found no pattern, no change. humanizer: no finding.
+*   `docs/dependencies.md` (the "Checked on" date, the `sha2` "Used by" cell), better-writing: no finding. no-ai-slop: detect mode found no pattern, no change. humanizer: no finding.
+
 ## Handoff
 
-*   Step done: triage of spec review round 2 (3 findings, all fixed in this checklist. Last round, Final verdict: known risks).
-*   Head: the commit "docs: triage of spec review round 2 (TEST-2356)" on task/test-2356.
-*   Next: implement the change targets of this checklist.
-*   Read: this checklist, spec-review.md "## Round 2", then docs/designs/check_library.md "CL0 Rust helper".
+*   Step done: build. Every change target is done. Targeted checks pass (fmt, clippy and tests of `protocol`, `cargo deny check`, `check_docs.py`).
+*   Head: the commit "feat: crates/protocol with the first slice's lists (TEST-2356)" on task/test-2356.
+*   Next: diff review round 1 of /private/tmp/claude-501/s/785841251112/scratchpad/task-runner/test-2356/diff-round-1.diff.
+*   Read: this checklist, the diff, docs/designs/check_library.md "CL0 Rust helper".
 
 ## Known risks
 

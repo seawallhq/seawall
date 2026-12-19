@@ -1,11 +1,14 @@
 # cargo-deny configuration. A task that adds a crate with another license adds that license here.
 
 [graph]
-# The tool runs on Linux. macOS is where it is built and tested during development. Windows-only
+# The tool runs on Linux. macOS is where it is built and tested during development. The two musl
+# targets are those of the static helper binary (check_library.md, "The Rust helper"). Windows-only
 # crates, such as the ones `ring` and `russh` pull for Windows, stay out of the checks.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
     "x86_64-apple-darwin",
     "aarch64-apple-darwin",
 ]

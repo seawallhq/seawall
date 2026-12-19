@@ -1,0 +1,308 @@
+//! The facts of the helper's `inspect`, with the forms of their arguments and of their values.
+
+use crate::args::{
+    ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id, valid_port,
+};
+use crate::debver::valid_debian_version;
+use crate::tables::LISTENING_VALUES;
+
+/// The facts that the helper's `inspect` prints, in the order of "Closed lists".
+pub const FACTS: [&str; 7] = [
+    "ssh_password_login",
+    "account_state",
+    "listening",
+    "package_version",
+    "helper_checksum",
+    "pending",
+    "os_release",
+];
+
+/// The most bytes that one `inspect` prints. The tool treats a longer output as
+/// `helper_failed`.
+pub const MAX_OUTPUT: usize = 64 * 1024;
+
+/// The form of the argument word of a fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArgForm {
+    /// An account name: [`valid_account_name`].
+    AccountName,
+    /// A port: [`valid_port`].
+    Port,
+    /// A package name: [`valid_package_name`].
+    PackageName,
+}
+
+impl ArgForm {
+    /// Whether the word has this form.
+    pub fn check(self, word: &str) -> bool {
+        match self {
+            Self::AccountName => valid_account_name(word),
+            Self::Port => valid_port(word),
+            Self::PackageName => valid_package_name(word),
+        }
+    }
+}
+
+/// The form of the value that the helper prints for a fact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueForm {
+    /// One of these words.
+    OneOf(&'static [&'static str]),
+    /// A Debian version or `not-installed`.
+    DebianVersionOrNotInstalled,
+    /// 64 lower-case hexadecimal digits of SHA-256.
+    Sha256Hex,
+    /// `none`, or plan ids one per line, sorted and with no repeat.
+    PlanIdsOrNone,
+    /// `<id> <version>`: [`valid_distribution`].
+    Distribution,
+}
+
+impl ValueForm {
+    /// Whether the value has this form.
+    pub fn check(self, value: &str) -> bool {
+        match self {
+            Self::OneOf(values) => values.contains(&value),
+            Self::DebianVersionOrNotInstalled => {
+                value == "not-installed" || valid_debian_version(value)
+            }
+            Self::Sha256Hex => {
+                value.len() == 64
+                    && value
+                        .bytes()
+                        .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+            }
+            Self::PlanIdsOrNone => {
+                value == "none" || {
+                    let lines: Vec<&str> = value.split('\n').collect();
+                    lines.iter().all(|l| valid_plan_id(l)) && lines.windows(2).all(|w| w[0] < w[1])
+                }
+            }
+            Self::Distribution => valid_distribution(value),
+        }
+    }
+}
+
+/// A fact of the helper's `inspect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fact {
+    /// `ssh_password_login`
+    SshPasswordLogin,
+    /// `account_state <name>`
+    AccountState,
+    /// `listening <port>`
+    Listening,
+    /// `package_version <name>`
+    PackageVersion,
+    /// `helper_checksum`
+    HelperChecksum,
+    /// `pending`
+    Pending,
+    /// `os_release`
+    OsRelease,
+}
+
+impl Fact {
+    /// Every fact, in the order of [`FACTS`].
+    pub const ALL: [Self; 7] = [
+        Self::SshPasswordLogin,
+        Self::AccountState,
+        Self::Listening,
+        Self::PackageVersion,
+        Self::HelperChecksum,
+        Self::Pending,
+        Self::OsRelease,
+    ];
+
+    /// The name of the fact, as in [`FACTS`].
+    pub fn name(self) -> &'static str {
+        FACTS[self as usize]
+    }
+
+    /// The fact of this name, if there is one.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    /// The forms of the argument words of the fact, one for each word. Empty for a fact that
+    /// takes none.
+    pub fn arguments(self) -> &'static [ArgForm] {
+        match self {
+            Self::AccountState => &[ArgForm::AccountName],
+            Self::Listening => &[ArgForm::Port],
+            Self::PackageVersion => &[ArgForm::PackageName],
+            Self::SshPasswordLogin | Self::HelperChecksum | Self::Pending | Self::OsRelease => &[],
+        }
+    }
+
+    /// The form of the value that the helper prints for the fact.
+    pub fn value_form(self) -> ValueForm {
+        match self {
+            Self::SshPasswordLogin => ValueForm::OneOf(&["enabled", "disabled"]),
+            Self::AccountState => ValueForm::OneOf(&["absent", "locked", "unlocked"]),
+            Self::Listening => ValueForm::OneOf(&LISTENING_VALUES),
+            Self::PackageVersion => ValueForm::DebianVersionOrNotInstalled,
+            Self::HelperChecksum => ValueForm::Sha256Hex,
+            Self::Pending => ValueForm::PlanIdsOrNone,
+            Self::OsRelease => ValueForm::Distribution,
+        }
+    }
+
+    /// Whether the helper can print the value for this fact: the value has the fact's
+    /// [`ValueForm`].
+    pub fn can_print(self, value: &str) -> bool {
+        self.value_form().check(value)
+    }
+
+    /// The most bytes of the fact's output, [`MAX_OUTPUT`] for every fact.
+    pub fn max_output(self) -> usize {
+        MAX_OUTPUT
+    }
+
+    /// Checks the argument words of the fact: first their number, then the form of each.
+    pub fn check_arguments(self, words: &[&str]) -> Result<(), ArgError> {
+        check_words(self.arguments(), words, |form, word| form.check(word))
+    }
+}
+
+/// Checks the number of words against the forms, then each word against its form.
+pub(crate) fn check_words<F: Copy>(
+    forms: &[F],
+    words: &[&str],
+    check: impl Fn(F, &str) -> bool,
+) -> Result<(), ArgError> {
+    if words.len() != forms.len() {
+        return Err(ArgError::Count {
+            expected: forms.len(),
+            got: words.len(),
+        });
+    }
+    match forms
+        .iter()
+        .zip(words)
+        .position(|(&form, word)| !check(form, word))
+    {
+        Some(i) => Err(ArgError::Form { index: i + 1 }),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_is_the_first_slices() {
+        assert_eq!(
+            FACTS,
+            [
+                "ssh_password_login",
+                "account_state",
+                "listening",
+                "package_version",
+                "helper_checksum",
+                "pending",
+                "os_release",
+            ]
+        );
+        assert_eq!(Fact::ALL.map(Fact::name), FACTS);
+        for fact in Fact::ALL {
+            assert_eq!(Fact::from_name(fact.name()), Some(fact));
+        }
+        assert_eq!(Fact::from_name("ssh_password"), None);
+        assert_eq!(MAX_OUTPUT, 65_536);
+        assert!(Fact::ALL.iter().all(|f| f.max_output() == 65_536));
+    }
+
+    #[test]
+    fn value_forms() {
+        assert_eq!(
+            Fact::SshPasswordLogin.value_form(),
+            ValueForm::OneOf(&["enabled", "disabled"])
+        );
+        assert_eq!(
+            Fact::AccountState.value_form(),
+            ValueForm::OneOf(&["absent", "locked", "unlocked"])
+        );
+        assert_eq!(
+            Fact::Listening.value_form(),
+            ValueForm::OneOf(&[
+                "not-listening",
+                "local-only",
+                "non-local firewall=allowed",
+                "non-local firewall=restricted",
+                "non-local firewall=blocked",
+            ])
+        );
+        assert_eq!(
+            Fact::PackageVersion.value_form(),
+            ValueForm::DebianVersionOrNotInstalled
+        );
+        assert_eq!(Fact::HelperChecksum.value_form(), ValueForm::Sha256Hex);
+        assert_eq!(Fact::Pending.value_form(), ValueForm::PlanIdsOrNone);
+        assert_eq!(Fact::OsRelease.value_form(), ValueForm::Distribution);
+    }
+
+    #[test]
+    fn can_print() {
+        let hex = "0123456789abcdef".repeat(4);
+        let cases: [(Fact, &[&str], &[&str]); 7] = [
+            (
+                Fact::SshPasswordLogin,
+                &["enabled", "disabled"],
+                &["", "Enabled", "yes", "enabled\n"],
+            ),
+            (
+                Fact::AccountState,
+                &["absent", "locked", "unlocked"],
+                &["", "expired", "locked "],
+            ),
+            (
+                Fact::Listening,
+                &["not-listening", "local-only", "non-local firewall=blocked"],
+                &["", "non-local", "non-local firewall=open"],
+            ),
+            (
+                Fact::PackageVersion,
+                &["not-installed", "1:2.3-4", "2.36-9+deb12u7"],
+                &["", "installed", "a1.0", "1.0-"],
+            ),
+            (Fact::HelperChecksum, &[hex.as_str()], &["", "abc"]),
+            (
+                Fact::Pending,
+                &["none", "p1", "a\nb", "A_1-b\n_x"],
+                &["", "b\na", "a\na", "0p", "-p", "p1\n"],
+            ),
+            (
+                Fact::OsRelease,
+                &["debian 13", "ubuntu 24.04"],
+                &["", "debian", "Debian 13", "debian  13"],
+            ),
+        ];
+        for (fact, good, bad) in cases {
+            for value in good {
+                assert!(fact.can_print(value), "{fact:?} {value:?}");
+            }
+            for value in bad {
+                assert!(!fact.can_print(value), "{fact:?} {value:?}");
+            }
+        }
+        assert!(!Fact::HelperChecksum.can_print(&hex.to_uppercase()));
+        assert!(!Fact::HelperChecksum.can_print(&hex[..63]));
+    }
+
+    #[test]
+    fn arguments() {
+        assert_eq!(Fact::AccountState.arguments(), &[ArgForm::AccountName]);
+        assert_eq!(Fact::Listening.arguments(), &[ArgForm::Port]);
+        assert_eq!(Fact::PackageVersion.arguments(), &[ArgForm::PackageName]);
+        for fact in [
+            Fact::SshPasswordLogin,
+            Fact::HelperChecksum,
+            Fact::Pending,
+            Fact::OsRelease,
+        ] {
+            assert!(fact.arguments().is_empty(), "{fact:?}");
+        }
+    }
+}
