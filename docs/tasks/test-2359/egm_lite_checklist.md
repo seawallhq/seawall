@@ -115,10 +115,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (all targets implemented, Linux tests run in a container, writing audit recorded).
-*   Head: the commit "feat: the Rust helper, read side (TEST-2359)" on task/test-2359.
-*   Next: diff review round 1 on the diff of the merge base with origin/main.
-*   Read: this checklist ("Decisions", "Program paths", "Linux test run"), followups.md.
+*   Step done: triage of diff review round 1 (LGTM, two P3 findings in followups.md).
+*   Reviewed head: 1597c85073164e231fd4f0089909ff9b702c8a39.
+*   Next: open the pull request and run the code review.
+*   Read: diff-review.md, followups.md.
 
 ---
 
