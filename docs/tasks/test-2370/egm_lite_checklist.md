@@ -105,14 +105,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 5 (rebase) triage, Final verdict: LGTM.
-*   Head: the records commit on top of 09337a9 (base dd9b94e, origin/main).
-*   Next: the step after the rebase round (push, PASS line, PR ready).
-*   Read: diff-review.md "## Round 5 (rebase)".
+*   Step done: clean rebase onto eb393c9, checked and recorded by scripts/rebase-clean.sh as round 6 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2370 onto eb393c9" on task/test-2370, after the reviewed head 537044f8311f172481fef7e50bfba1e3490fe3b3.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 6 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.

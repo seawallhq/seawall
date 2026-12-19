@@ -101,3 +101,41 @@ Rebase round, whole task diff against the new origin/main (dd9b94e) at head 0933
 No findings to triage: the reviewer read the whole task diff against the new origin/main (dd9b94e), found no overlap with the TEST-2367 changes, and listed no P0 to P3 finding.
 
 Final verdict: LGTM
+
+## Round 6 (rebase)
+
+Reviewed head: 537044f8311f172481fef7e50bfba1e3490fe3b3
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 13 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: dd9b94eaf77a551a778c748516b92848cc721516
+*   Old head: e63d3172c761ea4c05b15bc048cc650f893b755c
+*   New base: eb393c91c677deeef7dfb78841c53e4b9dbf1a71
+*   New head: 537044f8311f172481fef7e50bfba1e3490fe3b3
+*   Last reviewed head: 09337a99762f618de6a14a8b1c984e833137feb7
+*   Range-diff file: rebase-clean-test-2370-round-6.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  9fe92ef =  1:  b8124e8 docs: checklist of TEST-2370, plan block and signature checking
+     2:  8ab3d37 =  2:  c117047 docs: spec review round 1 triage of TEST-2370
+     3:  dd12539 =  3:  a31f451 docs: spec review round 2 triage of TEST-2370
+     4:  62e7e3d =  4:  18095d8 feat: plan block and SSHSIG signature checking in protocol (TEST-2370)
+     5:  89ea02c =  5:  899323c fix(protocol): accept the approver key id invalid in the approver_keys form (TEST-2370)
+     6:  dade445 =  6:  9403351 docs: diff review round 2 triage of TEST-2370
+     7:  a3cccbc =  7:  525def6 docs: code review of TEST-2370
+     8:  2bfa972 =  8:  2ee8837 fix(protocol): plan block guard may be -, approver keys must be Ed25519 points (TEST-2370)
+     9:  40c402a =  9:  8e41559 docs: diff review round 3 triage of TEST-2370
+    10:  3ad7d84 = 10:  7b7445c docs: code review of TEST-2370 has no blocking issues
+    11:  cd0038e = 11:  5058855 docs: diff review round 4 (rebase) of TEST-2370 is LGTM
+    12:  09337a9 = 12:  b341bad docs: round 3 verdict of TEST-2370 is LGTM under the new verdict rule
+    13:  e63d317 = 13:  537044f docs: diff review round 5 (rebase) of TEST-2370 is LGTM
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM
