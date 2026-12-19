@@ -124,10 +124,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code review fixes [1] to [5] (commit 2e2b614), new helper/SHA256SUMS, the same bytes on macOS, aarch64 Linux and x86_64 Linux (run 50446440022), the temporary workflow deleted, the records updated.
-*   Head: the commit "docs: code review fixes and helper sums of TEST-2361".
-*   Next: one fix-diff round (rule 16), then `Blocking issues: none`.
-*   Read: "## Coordinator decisions", "## Code review fixes", "## Test runs" (the last six entries), code-review.md.
+*   Step done: diff review round 2 (fix-diff) of head d9328f0, LGTM, its P2 in followups.md, and `Blocking issues: none` in code-review.md.
+*   Head: the commit "docs: fix-diff review of TEST-2361".
+*   Next: verify, then the merge by the coordinator.
+*   Read: diff-review.md "## Round 2 (fix-diff)", followups.md, code-review.md.
 
 ---
 

@@ -76,3 +76,5 @@ The findings are numbered [1] to [5] in the order of the output. Each was checke
     Fix: commit `2e2b614` ("fix: code review findings of TEST-2361").
 
 To fix: [1], [3], [4], [5]. Contested, for the coordinator to decide: [2].
+
+Blocking issues: none

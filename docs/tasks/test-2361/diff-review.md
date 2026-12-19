@@ -26,3 +26,29 @@ The findings were checked against `crates/xtask/src/main.rs` (`wrapped_rustc_arg
 *   [4] [P3] PROPOSE FIX. Confirmed: the list of crates in A6 of `docs/check-library-answers.md` leaves out `linux-raw-sys`. Fix in a follow-up: put `linux-raw-sys` in the group it belongs to.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: d9328f04223f40d636f565844fbb34ef377e8eb6
+
+[✅ LGTM]
+
+Scope: the fixes of code-review findings [1] to [5] (crates/xtask/src/main.rs, crates/xtask/README.md, HS1 in docs/designs/check_library.md, A6 in docs/check-library-answers.md), the new helper/SHA256SUMS and the records of the three hosts, at d9328f04.
+
+Checked:
+- [1] The `-T` flag names `target/xtask/no-comment-<hash>.ld`, with the hash over `SCHEME` and the script, so `CARGO_ENCODED_RUSTFLAGS` changes and cargo rebuilds. `SCHEME` is also in the metadata key. HS1 (docs/designs/check_library.md line 920) names `crates/xtask`.
+- [2] The key now holds the sorted `feature=` cfgs, `--emit` and the sorted `-C` values minus `metadata`, `extra-filename`, `incremental`, `link-arg` and `link-args`. `-Cx` and `-C x` give the same key. The unit tests cover order, abort and unwind, and the excluded host-path values. `--check-cfg` stays out of the key, as it should.
+- [3] A relative `CARGO_HOME` is joined onto the current folder, and the child gets the absolute path. There is a unit test.
+- [4] `RUSTUP_TOOLCHAIN` and `CARGO` are removed, and `cargo` comes from `PATH`. Cargo does run `rustc -vV` through the wrapper. Reproduced: `RUSTC_WRAPPER=target/debug/xtask XTASK_INNER_RUSTC_WRAPPER= XTASK_TOOLCHAIN=9.9.9 cargo build -p protocol` fails with "xtask: rustc is 1.100.1, rust-toolchain.toml pins 9.9.9".
+- [5] The root comes from the run-time `CARGO_MANIFEST_DIR`. A missing, empty or relative value is refused with exit 1. Wrapper mode returns before `Ctx::new`, so the `CARGO_MANIFEST_DIR` that cargo sets for each crate does not matter there.
+- `cargo test --locked -p xtask`: 19 passed. `cargo run --locked -p xtask -- helper-build --check` on this macOS aarch64 worktree: exit 0 with `37d8f30b…f0e2` and `ddffacba…9b57`, the same as helper/SHA256SUMS and the A6 table. The records of the aarch64 container (two cargo homes, two copies) and of x86_64 run 50446440022 agree with the file. The `helper-test` record shows that the abort and unwind builds now get separate values.
+
+[P2] crates/xtask/src/main.rs lines 311-326 and 474-495, crates/xtask/README.md line 106: cargo's rustc info cache can skip the toolchain check of [4]. Cargo caches the `rustc -vV` output in `<target>/.rustc_info.json`. The cache key covers the rustc, its rustup toolchain and the wrapper's path and mtime. It does not cover `XTASK_TOOLCHAIN`. Once a run with a matching release fills the cache, a later run with the same rustc and wrapper but another pinned channel does not call the wrapper's `-vV`, so nothing refuses the build. Reproduced: a build with `XTASK_TOOLCHAIN=1.100.1` and then one with `XTASK_TOOLCHAIN=9.9.9` in the same target folder: the second finished in 0.01s with exit 0. The same pair with `CARGO_CACHE_RUSTC_INFO=0` failed as it should. This is the README's own case: a `rustup override` set to the old pin, then a pin bump with no rebuild of xtask, would build with the old toolchain and `helper-build` would write its sums. The bypass is narrow, because the child no longer inherits `+<toolchain>`, and CI's `--check` would catch the wrong sums. So it does not block. Fix: add `("CARGO_CACHE_RUSTC_INFO", "0")` to `ChildEnv.set` in `child_env`, with the unit test, or run `rustc -vV` from the workspace root in `Ctx::new` and compare there. Then say so in README "The toolchain". Until then, the README sentence "A `rustup override` of the folder ... then stops the build too" claims more than the code does.
+
+### Triage
+
+The finding was checked against `child_env` and `Ctx::new` in `crates/xtask/src/main.rs` and the section "The toolchain" of `crates/xtask/README.md`. It is not fixed in this round: the round passed, and a change outside the records folder after the reviewed head needs a new round (rule 5). It goes to `followups.md` (rule 13).
+
+*   [1] [P2] PROPOSE FIX. Confirmed: cargo caches the `rustc -vV` output in `<target>/.rustc_info.json`, and the cache key does not cover `XTASK_TOOLCHAIN`, so a run after a pin bump can skip the wrapper's toolchain check. CI's `--check` builds from a clean target and would catch wrong sums. Fix in a follow-up: set `CARGO_CACHE_RUSTC_INFO=0` in `child_env` with its unit test, or compare `rustc -vV` in `Ctx::new`, and correct the README sentence on `rustup override`.
+
+Final verdict: LGTM
