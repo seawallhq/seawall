@@ -24,3 +24,30 @@
 *   [6] [P3] Written to [followups.md](followups.md): running the four machines concurrently is an optimization that depends on the measured time. The checklist already measures it in the range and `integration` runs and raises it past 10 minutes.
 
 Final verdict: findings 1 P1, 4 P2, 1 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] "The machines": the case ends by requiring `inspect pending` to be `none` on every machine, the two planted machines included. `range/test-m2.sh` checks `none` only on the clean machines after its refused-input case, and on the planted machines, where it applies, reverses and lets guard plans expire, it checks only that its own plan ids are gone. If test-m2 ever leaves a saved state on a planted machine, `refused-forced` fails for a reason that is not its own. Fix: read `inspect pending` as `seawall-read` on each machine before the first case and require the same value after the last one, or state in the checklist why `none` holds on the planted machines after `test-m2.sh`.
+
+[P2] "Unverified blind-spot risks", the second item, and "SSH": the assumption says that the `russh` client reports the exit status and stderr "before `Eof`/`Close`". OpenSSH's server usually sends the channel EOF first and the `exit-status` request after it, then the close. So a loop that stops at `ChannelMsg::Eof` loses the exit status. Fix: in "SSH", say that each call reads channel messages until `channel.wait()` returns `None` (the close), as `run_command` in `crates/gateway/src/read.rs` does, and that a call with no exit status fails the case. Then reword the assumption as "before the channel closes".
+
+[P2] "SSH" and "The machines": `crates/gateway` already exports, as a library, the pinned-key client (`Pin`, `scope::same_key`), `call_config`, the 10-second connect and `run_command` with its timeout and output cap. The checklist rewrites each of these in `crates/range-test`, which makes a second SSH client to keep in step. Fix: either depend on `gateway` by path and call its connect and `run_command` (the case tests the forced commands, not the gateway), or add one sentence to "Decisions" that says why the range test keeps its own client, for example independence from the code under test.
+
+[P3] `crates/helper/tests/common/mod.rs`, lines 5 and 6, says the module is "in one place for `refused_input.rs` and `binary.rs`". Once `crates/range-test` includes it with `#[path]`, that comment is out of date, and a later edit to the module (for example a `use` of one of the helper's dev-dependencies) would break `range-test` without warning. Fix: allow a one-line comment change in that file, which does not touch the helper's binary or `helper/SHA256SUMS`, or record the coupling in `crates/range-test/README.md`.
+
+[P3] `docs/designs/domain_assessment.md`, the crate-order line (about line 1497), ends with "`range-test` (CL1)", and the "CL1 has merged" item treats `crates/range-test` as a CL1 deliverable. Fix: the planned edit of that file also changes "(CL1)" to "(CL0)".
+
+[P3] `.github/workflows/integration.yml`: the comment on `timeout-minutes: 60` lists "the release builds of the M1 and M2 range tests and the range run". It leaves out the `range-test` release build. The checklist excludes the file, which is right for a gate change of this size, so record it in followups.md for the next task that changes the workflow (task 9).
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX (trivial, applied): confirmed. [range/test-m2.sh](../../../range/test-m2.sh) checks `inspect pending` is `none` only on the clean machines (lines 559 to 562). On the planted machines it checks only that its own guard plans are gone (lines 497 to 501). The "machines" decision now reads `inspect pending` as `seawall-read` on each machine before the first case and requires the same answer after the last one, so a state that `test-m2.sh` leaves does not fail `refused-forced`.
+*   [2] [P2] PROPOSE FIX (trivial, applied): confirmed. `run_command` in [crates/gateway/src/read.rs](../../../crates/gateway/src/read.rs) reads with `while let Some(msg) = channel.wait().await` and records `ChannelMsg::ExitStatus` wherever it comes, so it does not stop at `Eof`. The "SSH" decision now says that each call reads channel messages until `channel.wait()` returns `None`, and that a call with no exit status fails the case. The assumption now says "before the channel closes".
+*   [3] [P2] PROPOSE FIX (trivial, applied): the reviewer's second option. `gateway` depends on `evidence`, `checks`, `nix` and `serde_json` ([crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml)), and its `scope::load` is the gateway's own scope loader. The CL1 cases test the gateway's behaviour from the range test, so the range test keeps its own small client and does not link the code under test. A new sentence in "SSH" says so, and says that the client follows `connect` and `run_command` of `read.rs`.
+*   [4] [P3] PROPOSE FIX (trivial, applied): HS1 ties any change under `crates/helper` to `helper/SHA256SUMS`, so the task leaves [crates/helper/tests/common/mod.rs](../../../crates/helper/tests/common/mod.rs) as it is. The "cases" decision and the `crates/range-test/README.md` change target now record the coupling: `range-test` includes that module with `#[path]`, so the module must not use a dev-dependency of the helper that `range-test` lacks.
+*   [5] [P3] PROPOSE FIX (trivial, applied): confirmed at [domain_assessment.md](../../designs/domain_assessment.md) line 1497, "`range-test` (CL1)", and line 1399, "`crates/range-test` exists" under "CL1 has merged". The domain_assessment.md change target now changes "(CL1)" to "(CL0)" and moves "`crates/range-test` exists" out of the CL1 item.
+*   [6] [P3] Written to [followups.md](followups.md): the `timeout-minutes` comment of `.github/workflows/integration.yml` (line 41) leaves out the `range-test` release build. The file stays out of this task, so the next task that changes the workflow (task 9) updates it.
+
+Final verdict: LGTM
