@@ -35,7 +35,7 @@ The tool does not address the gap "nobody is on watch when an attacker arrives".
 ## What the tool does
 
 *   Setup: `seawall init` creates the installation identifier and the two SSH key pairs.
-*   Scope checks: `seawall scope check` asks the gateway to check each target over SSH. The target must answer with its pinned host key and the checksum of the shipped helper.
+*   Scope checks: `seawall scope check` asks the gateway to check each target over SSH. The target must answer with its pinned host key and the checksum of the shipped helper. The scope check also lists, for each target, the approver keys that it lacks and the revoked keys that it still holds.
 *   Checks: `seawall check` asks the gateway to run the four check files against each target and prints the state of each check. `seawall status` prints the latest state of each check and target from the record.
 *   Fixes: `seawall fix plan` plans the fix of one finding and prints the fix card. `seawall fix approve` applies the plan through the executor service `seawall-executord`, runs its health checks and reverses the step when one fails. `seawall fix reverse` restores the state from before the step. `seawall stop` makes the gateway refuse new plans and run no further step of a running plan, while the gateway keeps running. `seawall resume`, by an approver, lifts the stop.
 *   Re-test and uninstall: `seawall retest` runs the checks behind closed findings and open human-only findings again. `seawall uninstall` removes the tool's own files from its machine.

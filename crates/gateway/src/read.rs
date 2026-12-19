@@ -104,7 +104,8 @@ fn first_line(stderr: &[u8]) -> String {
     }
 }
 
-/// The value of a finished call from the exit status and the output of the helper.
+/// The value of a finished call from the exit status and the output of the helper. Only the
+/// values of `pending` and `approver_keys` can have more than one line.
 pub fn outcome(
     fact: &str,
     exit: Option<u32>,
@@ -126,7 +127,7 @@ pub fn outcome(
             "the helper printed no value".into(),
         ));
     }
-    if fact != "pending" && value.contains('\n') {
+    if fact != "pending" && fact != protocol::facts::APPROVER_KEYS && value.contains('\n') {
         return Err(ReadError::HelperFailed(
             "the helper printed more than one line".into(),
         ));
@@ -520,6 +521,10 @@ mod tests {
         assert_eq!(
             outcome("pending", Some(0), b"a\nb\n", b""),
             Ok("a\nb".to_string())
+        );
+        assert_eq!(
+            outcome("approver_keys", Some(0), b"a x\nb y\n", b""),
+            Ok("a x\nb y".to_string())
         );
     }
 

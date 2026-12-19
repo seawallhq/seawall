@@ -490,6 +490,31 @@ fn scope_check_json_is_the_response() {
 }
 
 #[test]
+fn scope_check_lists_a_missing_and_a_revoked_key() {
+    let revoked = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU";
+    let response = format!(
+        r#"{{"ok":true,"targets":[{{"target":"web-1","state":"clean","reason":null,"approver_keys":{{"missing":["alice"],"revoked":["{revoked}"],"invalid":null,"error":null,"detail":null}},"fingerprint":"{FP}"}},{}],"fingerprint":"{FP2}"}}"#,
+        clean_target("db-1")
+    );
+    let (out, _) = scope_check(response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 clean\nweb-1 key_missing alice\nweb-1 key_revoked {revoked}\ndb-1 clean\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(stderr(&out), "");
+
+    let (out, _) = scope_check(response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["error"] = Value::Null;
+    expected["detail"] = Value::Null;
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
 fn scope_check_with_no_gateway() {
     let dir = TempDir::new();
     let socket = dir.path("none.sock");

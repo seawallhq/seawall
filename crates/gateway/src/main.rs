@@ -7,7 +7,9 @@
 //!
 //! Nine operations are built so far, of the eleven that the gateway knows. `scope_check` reads the scope file, connects to each
 //! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
-//! compares the checksum of the installed helper with the helper that ships with the tool.
+//! compares the checksum of the installed helper with the helper that ships with the tool. On
+//! each target that passes, it then reads `approver_keys` and compares it with the approvers
+//! files (`scope::approver_report`).
 //! `check` runs the same gate on each target, then runs the built-in check files on each target
 //! that passed it (`check_flow.rs`) and writes one record line for each check file and target.
 //! `fix_plan` runs the gate and one check file on one target and keeps a plan of the finding,
@@ -110,9 +112,10 @@ struct Config {
     /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
     /// request.
     read_key: PathBuf,
-    /// The tool-side approvers file, read at each `fix_approve` request.
+    /// The tool-side approvers file, read at each `fix_approve` and `scope_check` request.
     approvers: PathBuf,
-    /// The fingerprints of the revoked approver keys, read at each `fix_approve` request.
+    /// The fingerprints of the revoked approver keys, read at each `fix_approve` and
+    /// `scope_check` request.
     approvers_revoked: PathBuf,
     operators_group: String,
     approvers_group: String,
@@ -653,6 +656,30 @@ fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse) -> Gate {
     gate_outcome(target, result, use_, scope::expected_helper_checksums())
 }
 
+/// The `approver_keys` object of a target that passed the gate: a second read as
+/// `seawall-read`, with the call bound of `inspect`, compared with the approvers files. When
+/// the files did not load, no read is made.
+fn approver_keys(target: &scope::Target, ssh: &Ssh, tool: &Result<Approvers, String>) -> Value {
+    let tool = tool.as_ref().map_err(String::as_str);
+    let value = match (&tool, ssh) {
+        (Err(_), _) => Err(("", String::new())),
+        (Ok(_), Err(e)) => Err((e.reason(), e.detail())),
+        (Ok(_), Ok((key, runtime))) => runtime
+            .block_on(read::inspect(
+                target,
+                Arc::clone(key),
+                protocol::facts::APPROVER_KEYS,
+                None,
+            ))
+            .map_err(|e| (e.reason(), e.detail())),
+    };
+    let value = match &value {
+        Ok(value) => Ok(value.as_str()),
+        Err((reason, detail)) => Err((*reason, detail.as_str())),
+    };
+    scope::approver_report(value, tool)
+}
+
 /// The gate's result for the outcome of the `helper_checksum` read, against these checksums.
 fn gate_outcome(
     target: &scope::Target,
@@ -962,7 +989,8 @@ impl Gateway {
     }
 
     /// Runs `scope_check` for the named target, or for every target of the scope file in file
-    /// order.
+    /// order. It loads the approvers files once, after the scope file and before any connection.
+    /// A load error does not refuse the request: each target that passes the gate reports it.
     fn scope_check(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
         let action = Some("scope_check");
         let targets = match self.targets(caller, action, request, name) {
@@ -972,32 +1000,43 @@ impl Gateway {
         if targets.is_empty() {
             return self.no_target(caller, action, request, "targets");
         }
+        let tool = Approvers::load(&self.config.approvers, &self.config.approvers_revoked);
         with_ssh(&self.config.read_key, |ssh| {
-            self.check_targets(caller, request, &targets, ssh)
+            self.check_targets(caller, request, &targets, ssh, &tool)
         })
     }
 
-    /// Checks the host key and the helper of each target, one after the other, and writes one
-    /// record line for each. A failed record write ends the request.
+    /// Checks the host key and the helper of each target, one after the other, reads
+    /// `approver_keys` on each target that passed, and writes one record line for each. A failed
+    /// record write ends the request.
     fn check_targets(
         &self,
         caller: &Caller,
         request: &Value,
         targets: &[scope::Target],
         ssh: &Ssh,
+        tool: &Result<Approvers, String>,
     ) -> Value {
         let mut results = Vec::with_capacity(targets.len());
         let mut last = None;
         for target in targets {
-            let (entry, state, reason) = match gate(target, ssh, GateUse::Read) {
-                Gate::Passed { entry, previous } => {
-                    (entry, "clean", previous.then_some("previous_helper"))
+            let (entry, state, reason, keys) = match gate(target, ssh, GateUse::Read) {
+                Gate::Passed {
+                    mut entry,
+                    previous,
+                } => {
+                    let keys = approver_keys(target, ssh, tool);
+                    if let Value::Object(outputs) = &mut entry.outputs {
+                        outputs.insert("approver_keys".into(), keys.clone());
+                    }
+                    let reason = previous.then_some("previous_helper");
+                    (entry, "clean", reason, keys)
                 }
                 Gate::Stopped {
                     entry,
                     state,
                     reason,
-                } => (entry, state, Some(reason)),
+                } => (entry, state, Some(reason), Value::Null),
             };
             let Some(fingerprint) = self.write(caller, Some("scope_check"), request, entry) else {
                 return record_failed();
@@ -1006,6 +1045,7 @@ impl Gateway {
                 "target": target.name,
                 "state": state,
                 "reason": reason,
+                "approver_keys": keys,
                 "fingerprint": fingerprint,
             }));
             last = Some(fingerprint);

@@ -54,7 +54,7 @@ Install the two approvers files too. They hold no key yet: step 9 adds the keys.
 sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
 ```
 
-The gateway reads both at each `fix_approve`. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`.
+The gateway reads both at each `fix_approve` and each `scope_check`. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`, and makes `seawall scope check` print `approver_keys_unread approvers_file_invalid` for each target that passes.
 
 ## 4. Create the installation and the keys
 
@@ -137,7 +137,7 @@ seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | 
 
 Run the first command as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 10.
 
-To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says.
+To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
 ## 10. Prepare each target
 
@@ -150,6 +150,15 @@ seawall scope check
 ```
 
 It prints each target with its state. A target is `clean` when its host key matches the scope file. Its helper must also match the helper that ships with the tool.
+
+For each target that passes, it also compares the target's approvers file with the files of step 3. It adds a line for each finding:
+
+*   `key_missing <key id>`: the target lacks the key of an approver in `/etc/seawall/approvers`.
+*   `key_revoked <fingerprint>`: the target still holds a key in `/etc/seawall/approvers-revoked`.
+*   `target_approvers_invalid <reason>`: the target's approvers file is invalid.
+*   `approver_keys_unread <reason>`: the gateway did not compare the keys, and the reason says why.
+
+The command exits 1 when it prints any of these lines, also when every target is `clean`.
 
 Then run the checks:
 
