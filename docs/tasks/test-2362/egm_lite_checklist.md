@@ -100,11 +100,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec). Every Target done, targeted checks pass, writing audit recorded, `--list` output byte for byte the same as at 80ff5fd.
-*   Head: the commit "feat: switch to the Rust helper (TEST-2362)".
-*   Next: diff review round 1 of the diff against the merge base with origin/main.
-*   Not run here: the range runs of "Deferred empirical tests" (the integration run of the pull request covers them).
-*   Read: this checklist, the diff.
+*   Step done: triage of diff review round 1: `[✅ LGTM]`, three P3 findings written to `followups.md`, no change outside the records folder.
+*   Reviewed head: 5481ccdd5d764cbbb8b5e5407a97d05f9356089e.
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2362".
+*   Next: open the pull request and run the code review.
+*   Read: this checklist, `diff-review.md`, `followups.md`.
 
 ---
 
