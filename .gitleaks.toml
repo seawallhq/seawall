@@ -11,6 +11,18 @@ useDefault = true
 description = "the Cargo build folder, which git does not track"
 paths = ['''(^|/)target/''']
 
+# The parser fixtures of crates/protocol carry only the fake secrets seawall-fixture-secret-<n>, in place of
+# the password hashes of the range machines and in lines that the parsers ignore. The regex is tested
+# against the secret that a rule captured, the default target, and not against the whole match: a rule such
+# as curl-auth-user matches across several lines, so a fake secret inside its match would otherwise hide the
+# real value it captured. No targetRules: the allowlist covers whichever default rule flags a fake secret,
+# such as curl-auth-user.
+[[allowlists]]
+description = "the fake secrets seawall-fixture-secret-<n> of the parser fixtures of crates/protocol"
+condition = "AND"
+paths = ['''(^|/)crates/protocol/tests/fixtures/''']
+regexes = ['''seawall-fixture-secret-[0-9]+''']
+
 # The cipher name chacha20-poly1305 in the checklist of TEST-2322 matches the generic-api-key rule.
 [[allowlists]]
 description = "the cipher name chacha20-poly1305 in the checklist of TEST-2322"
@@ -19,3 +31,12 @@ condition = "AND"
 paths = ['''(^|/)docs/tasks/test-2322/egm_lite_checklist\.md$''']
 regexTarget = "match"
 regexes = ['''chacha20-poly1305''']
+
+# The code review and the diff review of TEST-2357 quote two made-up curl -u values, which match the
+# curl-auth-user rule.
+[[allowlists]]
+description = "the made-up curl -u values in the code review and the diff review of TEST-2357"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['''(^|/)docs/tasks/test-2357/(code|diff)-review\.md$''']
+regexes = ['''^admin:(RealPassw0rdQ7|seawall-fixture-secret-1)$''']

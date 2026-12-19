@@ -1,0 +1,690 @@
+//! `listening`, second half: the output of `nft list ruleset`, as `nft_awk` of the shell helper
+//! reads it, for a port that [`super::ss`] found listening beyond the loopback.
+//!
+//! Only accept rules in base chains with `hook input` and `policy drop`, and in the chains they
+//! reach by `jump` or `goto`, count. A rule that cannot be fully classified counts as matching
+//! the port, so that the answer errs toward `allowed`.
+
+use std::collections::{HashMap, HashSet};
+
+use super::{ParseError, all_digits, decimal, lines};
+
+/// How the firewall treats a new connection to the port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Firewall {
+    /// A counted accept with no source-address match lets anyone in, in some family.
+    Allowed,
+    /// Each family is blocked or lets in only the sources that its accepts name.
+    Restricted,
+    /// Every family has a drop-policy input chain with no counted accept.
+    Blocked,
+}
+
+impl Firewall {
+    /// The word of the `listening` value: `non-local firewall=<name>`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Restricted => "restricted",
+            Self::Blocked => "blocked",
+        }
+    }
+}
+
+const FORM: ParseError = ParseError("nft printed a ruleset of an unexpected form");
+
+/// The deepest `jump` and `goto` walk. A deeper walk counts as an open accept.
+const MAX_JUMP_DEPTH: usize = 16;
+
+/// Removes one pair of double quotes around the whole token.
+fn unq(s: &str) -> &str {
+    if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
+        &s[1..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+/// Removes each quoted string `"[^"]*"`, as awk's `gsub(/"[^"]*"/, "")` does.
+fn drop_quoted(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('"') {
+        match rest[start + 1..].find('"') {
+            Some(len) => {
+                out.push_str(&rest[..start]);
+                rest = &rest[start + 1 + len + 1..];
+            }
+            None => break,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The open braces minus the close braces outside quoted strings.
+fn bal(s: &str) -> i64 {
+    let t = drop_quoted(s);
+    let open = t.matches('{').count() as i64;
+    let close = t.matches('}').count() as i64;
+    open - close
+}
+
+/// Replaces each quoted string with one token, so that a brace, a comma or a blank inside it does
+/// not change how the rule is split. A string of plain name characters, such as `"lo"` or a chain
+/// name, is kept, so that `iif`, `iifname`, `jump` and `goto` still read their values.
+fn quoted(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find('"') {
+        let Some(len) = rest[start + 1..].find('"') else {
+            break;
+        };
+        let inner = &rest[start + 1..start + 1 + len];
+        out.push_str(&rest[..start]);
+        if inner
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_.@/:-".contains(&c))
+        {
+            out.push('"');
+            out.push_str(inner);
+            out.push('"');
+        } else {
+            out.push_str("\"q\"");
+        }
+        rest = &rest[start + 1 + len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Removes each `comment "..."`, as `gsub(/comment "[^"]*"/, "")` does.
+fn drop_comments(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("comment \"") {
+        let body = start + "comment \"".len();
+        match rest[body..].find('"') {
+            Some(len) => {
+                out.push_str(&rest[..start]);
+                rest = &rest[body + len + 1..];
+            }
+            None => {
+                // No closing quote here, so awk's match moves on to the next "comment \"".
+                out.push_str(&rest[..body]);
+                rest = &rest[body..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `^[0-9]+-[0-9]+$`: the two ends of a range.
+fn range(e: &str) -> Option<(u64, u64)> {
+    let (lo, hi) = e.split_once('-')?;
+    (all_digits(lo) && all_digits(hi)).then(|| (decimal(lo), decimal(hi)))
+}
+
+/// The tokens of a rule, with awk's view of a token past the end: an empty string.
+struct Tokens<'a>(Vec<&'a str>);
+
+impl<'a> Tokens<'a> {
+    /// The token at the 1-based index `i`, or `""` past either end, as awk's `t[i]`.
+    fn at(&self, i: usize) -> &'a str {
+        if i == 0 {
+            return "";
+        }
+        self.0.get(i - 1).copied().unwrap_or("")
+    }
+
+    fn n(&self) -> usize {
+        self.0.len()
+    }
+
+    /// The index of the value after a match keyword at `i`, skipping `==` or `eq`. 0 for any
+    /// other operator.
+    fn vat(&self, mut i: usize) -> usize {
+        let n = self.n();
+        if i > n {
+            return 0;
+        }
+        if matches!(self.at(i), "==" | "eq") {
+            i += 1;
+        }
+        if i > n {
+            return 0;
+        }
+        if matches!(
+            self.at(i),
+            "!=" | "ne" | "<" | ">" | "<=" | ">=" | "lt" | "gt" | "le" | "ge"
+        ) {
+            return 0;
+        }
+        i
+    }
+
+    /// The elements of the value at `j`: a literal set `{ a, b }`, a list `a,b` or one value.
+    /// Empty for a named set, a map or a form it cannot read.
+    fn elems(&self, mut j: usize) -> Vec<&'a str> {
+        let n = self.n();
+        let mut e = Vec::new();
+        if self.at(j) == "{" {
+            j += 1;
+            while j <= n && self.at(j) != "}" {
+                if self.at(j) != "," {
+                    e.push(unq(self.at(j)));
+                }
+                j += 1;
+            }
+            if j > n {
+                return Vec::new();
+            }
+            return e;
+        }
+        if self.at(j).starts_with('@') || matches!(self.at(j), "vmap" | "map") {
+            return e;
+        }
+        e.push(unq(self.at(j)));
+        while j + 2 <= n && self.at(j + 1) == "," {
+            j += 2;
+            e.push(unq(self.at(j)));
+        }
+        e
+    }
+
+    /// Whether the verdict map at `j` (`vmap`) of a `ct state` match can accept a packet of a
+    /// new connection. A literal map whose keys that map to accept are only `established` and
+    /// `related`, with no other verdict than accept, drop, continue or return, cannot. Any other
+    /// form, such as a named map, a jump or goto value or a key form it cannot read, can.
+    fn ctvmap(&self, mut j: usize) -> bool {
+        let n = self.n();
+        if j + 1 > n || self.at(j + 1) != "{" {
+            return true;
+        }
+        j += 2;
+        while j + 2 <= n {
+            let (k, v) = (self.at(j), self.at(j + 2));
+            if self.at(j + 1) != ":" || k.is_empty() || !k.bytes().all(|c| c.is_ascii_lowercase()) {
+                return true;
+            }
+            if v == "accept" {
+                if k != "established" && k != "related" {
+                    return true;
+                }
+            } else if !matches!(v, "drop" | "continue" | "return") {
+                return true;
+            }
+            j += 3;
+            if j > n {
+                return true;
+            }
+            if self.at(j) == "}" {
+                return false;
+            }
+            if self.at(j) != "," {
+                return true;
+            }
+            j += 1;
+        }
+        true
+    }
+}
+
+/// Whether one of the elements can hold the port.
+fn port_in(e: &[&str], port: u64) -> bool {
+    e.iter().any(|x| {
+        if all_digits(x) {
+            decimal(x) == port
+        } else if let Some((lo, hi)) = range(x) {
+            lo <= port && port <= hi
+        } else {
+            true
+        }
+    })
+}
+
+/// Whether one of the elements can be TCP.
+fn tcp_in(e: &[&str]) -> bool {
+    e.iter().any(|x| {
+        if *x == "tcp" || *x == "6" {
+            true
+        } else if all_digits(x) {
+            false
+        } else if let Some((lo, hi)) = range(x) {
+            lo <= 6 && 6 <= hi
+        } else {
+            // ^[a-z][a-z0-9-]*$: the name of another protocol.
+            !(x.starts_with(|c: char| c.is_ascii_lowercase())
+                && x.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-'))
+        }
+    })
+}
+
+/// The fields of the ip and ip6 headers. A match on one of them limits a rule to IPv4 (`ip`) or
+/// IPv6 (`ip6`).
+fn hfield(f: &str) -> bool {
+    matches!(
+        f,
+        "saddr"
+            | "daddr"
+            | "protocol"
+            | "version"
+            | "hdrlength"
+            | "dscp"
+            | "ecn"
+            | "length"
+            | "id"
+            | "frag-off"
+            | "ttl"
+            | "checksum"
+            | "nexthdr"
+            | "flowlabel"
+            | "hoplimit"
+    )
+}
+
+/// What a rule does when it matches.
+#[derive(Debug, Clone)]
+enum Kind {
+    /// No verdict that counts.
+    Other,
+    /// `accept`, or a verdict map that can accept.
+    Accept,
+    /// `jump` or `goto` to the chain of that name in the same table.
+    Jump(String),
+}
+
+#[derive(Debug, Clone)]
+struct Rule {
+    /// The rule does not match the port.
+    no_match: bool,
+    /// The rule carries a source-address match.
+    saddr: bool,
+    /// 4 or 6 when an ip or ip6 header match limits the rule, 0 when none does, and 3 when it has
+    /// both, which no packet matches.
+    family: u8,
+    kind: Kind,
+}
+
+/// A chain: family, table and name.
+type ChainKey = (String, String, String);
+
+#[derive(Debug, Default)]
+struct Chain {
+    rules: Vec<Rule>,
+    input: bool,
+    drop: bool,
+}
+
+fn classify(r: &str, port: u64) -> Rule {
+    let s = quoted(&drop_comments(r))
+        .replace('{', " { ")
+        .replace('}', " } ")
+        .replace(',', " , ");
+    let t = Tokens(s.split([' ', '\t']).filter(|x| !x.is_empty()).collect());
+    let n = t.n();
+    let mut d: i64 = 0;
+    let (mut acc, mut nm, mut sa, mut vm, mut f4, mut f6) =
+        (false, false, false, false, false, false);
+    let mut tgt = String::new();
+    for i in 1..=n {
+        let k = t.at(i);
+        let next = t.at(i + 1);
+        if k == "{" {
+            d += 1;
+            continue;
+        }
+        if k == "}" {
+            d -= 1;
+            continue;
+        }
+        if k == "vmap" {
+            // A ct state verdict map that accepts only established and related packets matches
+            // no new connection, as "ct state established,related accept" does not.
+            if !(d == 0 && i > 2 && t.at(i - 2) == "ct" && t.at(i - 1) == "state" && !t.ctvmap(i)) {
+                vm = true;
+            }
+            continue;
+        }
+        if d > 0 {
+            continue;
+        }
+        if k == "ip" && hfield(next) {
+            f4 = true;
+        } else if k == "ip6" && hfield(next) {
+            f6 = true;
+        }
+        if k == "accept" {
+            acc = true;
+        } else if (k == "jump" || k == "goto") && i < n {
+            tgt = unq(next).to_string();
+        } else if k == "tcp" && next == "dport" {
+            let j = t.vat(i + 2);
+            if j > 0 {
+                let e = t.elems(j);
+                if !e.is_empty() && !port_in(&e, port) {
+                    nm = true;
+                }
+            }
+        } else if k == "iif" || k == "iifname" {
+            let j = t.vat(i + 1);
+            if j > 0 {
+                let e = t.elems(j);
+                if !e.is_empty() && e.iter().all(|x| *x == "lo") {
+                    nm = true;
+                }
+            }
+        } else if k == "ct" && next == "state" {
+            let j = t.vat(i + 2);
+            if j > 0 {
+                let e = t.elems(j);
+                if !e.is_empty() && e.iter().all(|x| *x == "established" || *x == "related") {
+                    nm = true;
+                }
+            }
+        } else if matches!(k, "udp" | "udplite" | "sctp" | "dccp" | "icmp" | "icmpv6")
+            && matches!(
+                next,
+                "sport"
+                    | "dport"
+                    | "length"
+                    | "checksum"
+                    | "csumcov"
+                    | "vtag"
+                    | "chunk"
+                    | "type"
+                    | "code"
+                    | "id"
+                    | "sequence"
+                    | "mtu"
+                    | "gateway"
+                    | "max-delay"
+                    | "taddr"
+                    | "daddr"
+            )
+        {
+            nm = true;
+        } else if (k == "meta" && next == "l4proto")
+            || (k == "ip" && next == "protocol")
+            || (k == "ip6" && next == "nexthdr")
+        {
+            let j = t.vat(i + 2);
+            if j > 0 {
+                let e = t.elems(j);
+                if !e.is_empty() && !tcp_in(&e) {
+                    nm = true;
+                }
+            }
+        } else if (k == "ip" || k == "ip6") && next == "saddr" {
+            let j = t.vat(i + 2);
+            if j > 0 && !matches!(t.at(j), "vmap" | "map" | "0.0.0.0/0" | "::/0") {
+                sa = true;
+            }
+        }
+    }
+    let family = match (f4, f6) {
+        (true, true) => 3,
+        (true, false) => 4,
+        (false, true) => 6,
+        (false, false) => 0,
+    };
+    let kind = if vm || acc {
+        Kind::Accept
+    } else if !tgt.is_empty() {
+        Kind::Jump(tgt)
+    } else {
+        Kind::Other
+    };
+    Rule {
+        no_match: nm,
+        saddr: sa,
+        family,
+        kind,
+    }
+}
+
+/// The parsed ruleset.
+#[derive(Default)]
+struct Ruleset {
+    chains: HashMap<ChainKey, Chain>,
+    dormant: HashSet<(String, String)>,
+}
+
+/// What a walk found: a counted rule matches (`any`), and one with no source-address match does
+/// (`open`).
+#[derive(Default)]
+struct Found {
+    any: bool,
+    open: bool,
+}
+
+impl Ruleset {
+    /// Walks chain `c` for family `fam` (4 or 6) with the source-address match of the jump path.
+    /// A rule limited to the other family, or to both, does not match, and nor does a jump path
+    /// through it.
+    fn walk(&self, c: &ChainKey, fam: u8, sa: bool, depth: usize, found: &mut Found) {
+        if depth > MAX_JUMP_DEPTH {
+            found.any = true;
+            found.open = true;
+            return;
+        }
+        let Some(chain) = self.chains.get(c) else {
+            return;
+        };
+        for rule in &chain.rules {
+            if rule.no_match || (rule.family != 0 && rule.family != fam) {
+                continue;
+            }
+            let s = sa || rule.saddr;
+            match &rule.kind {
+                Kind::Accept => {
+                    found.any = true;
+                    if !s {
+                        found.open = true;
+                    }
+                }
+                Kind::Jump(target) => {
+                    let key = (c.0.clone(), c.1.clone(), target.clone());
+                    if self.chains.contains_key(&key) {
+                        self.walk(&key, fam, s, depth + 1, found);
+                    } else {
+                        // A jump to a chain that does not exist counts as an open accept.
+                        found.any = true;
+                        found.open = true;
+                    }
+                }
+                Kind::Other => {}
+            }
+        }
+    }
+
+    /// The state of family `fam` (4 or 6).
+    fn family_state(&self, fam: u8) -> Firewall {
+        let mut st = Firewall::Allowed;
+        for (key, chain) in &self.chains {
+            if !chain.input || !chain.drop {
+                continue;
+            }
+            if self.dormant.contains(&(key.0.clone(), key.1.clone())) {
+                continue;
+            }
+            let f = key.0.as_str();
+            let applies = match fam {
+                4 => f == "ip" || f == "inet",
+                _ => f == "ip6" || f == "inet",
+            };
+            if !applies {
+                continue;
+            }
+            let mut found = Found::default();
+            self.walk(key, fam, false, 0, &mut found);
+            if !found.any {
+                return Firewall::Blocked;
+            }
+            if !found.open {
+                st = Firewall::Restricted;
+            }
+        }
+        st
+    }
+}
+
+/// Splits a trimmed line on blanks and tabs.
+fn words(line: &str) -> Vec<&str> {
+    line.split([' ', '\t']).filter(|x| !x.is_empty()).collect()
+}
+
+/// Reads the output of `nft list ruleset` for `port` and the families that listen beyond the
+/// loopback (`v4`, `v6`, from [`super::ss::listening`]). Per family, `blocked` when a drop-policy
+/// input chain has no counted accept, `restricted` when every counted accept carries a
+/// source-address match. Over the families: `blocked` when all are blocked, `restricted` when
+/// each is blocked or restricted, else `allowed`. Both families false is refused.
+///
+/// The structure is that of `nft list ruleset`: `table <family> <name> {`, then `chain <name> {`
+/// or other blocks such as sets, which are skipped, and `flags dormant`. In a chain, the
+/// `type ... hook ...` line, `comment` and `devices` lines, and rules, which can span lines while
+/// their braces are open. Braces inside quoted strings do not count. Any other structure is
+/// refused.
+pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall, ParseError> {
+    let port = u64::from(port);
+    let mut rs = Ruleset::default();
+    let mut depth = 0;
+    let (mut fam, mut tab) = (String::new(), String::new());
+    let mut cur: Option<ChainKey> = None;
+    let mut in_rule = false;
+    let mut buf = String::new();
+    let mut rb: i64 = 0;
+    let mut skip: i64 = 0;
+    for raw in lines(ruleset) {
+        let line = raw
+            .trim_start_matches([' ', '\t'])
+            .trim_end_matches([' ', '\t']);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if in_rule {
+            buf.push(' ');
+            buf.push_str(line);
+            rb += bal(line);
+            if rb > 0 {
+                continue;
+            }
+            in_rule = false;
+            let rule = classify(&buf, port);
+            if let Some(c) = &cur {
+                rs.chains.entry(c.clone()).or_default().rules.push(rule);
+            }
+            continue;
+        }
+        if skip > 0 {
+            skip += bal(line);
+            continue;
+        }
+        if depth == 0 {
+            let w = words(line);
+            if w.len() == 4 && w[0] == "table" && w[3] == "{" {
+                fam = w[1].to_string();
+                tab = unq(w[2]).to_string();
+                depth = 1;
+                continue;
+            }
+            return Err(FORM);
+        }
+        if depth == 1 {
+            if line == "}" {
+                depth = 0;
+                continue;
+            }
+            let w = words(line);
+            if w[0] == "chain" {
+                if w.len() != 3 || w[2] != "{" {
+                    return Err(FORM);
+                }
+                let key = (fam.clone(), tab.clone(), unq(w[1]).to_string());
+                rs.chains.entry(key.clone()).or_default();
+                cur = Some(key);
+                depth = 2;
+                continue;
+            }
+            // A dormant table filters no packet, so its chains do not count.
+            if w[0] == "flags" {
+                let t = line.replace([',', ';'], " ");
+                if format!(" {t} ").contains(" dormant ") {
+                    rs.dormant.insert((fam.clone(), tab.clone()));
+                }
+                continue;
+            }
+            let b = bal(line);
+            if b > 0 {
+                skip = b;
+            } else if b < 0 {
+                return Err(FORM);
+            }
+            continue;
+        }
+        if line == "}" {
+            depth = 1;
+            continue;
+        }
+        if is_hook_line(line) {
+            if let Some(c) = &cur {
+                let chain = rs.chains.entry(c.clone()).or_default();
+                if line.contains(" hook input ") {
+                    chain.input = true;
+                }
+                if line.contains("policy drop;") {
+                    chain.drop = true;
+                }
+            }
+            continue;
+        }
+        if line.starts_with("comment ") || line.starts_with("devices ") {
+            continue;
+        }
+        let b = bal(line);
+        if b > 0 {
+            in_rule = true;
+            buf = line.to_string();
+            rb = b;
+            continue;
+        }
+        if b < 0 {
+            return Err(FORM);
+        }
+        let rule = classify(line, port);
+        if let Some(c) = &cur {
+            rs.chains.entry(c.clone()).or_default().rules.push(rule);
+        }
+    }
+    if depth != 0 || in_rule || skip > 0 {
+        return Err(FORM);
+    }
+    let mut states = Vec::new();
+    if v4 {
+        states.push(rs.family_state(4));
+    }
+    if v6 {
+        states.push(rs.family_state(6));
+    }
+    if states.is_empty() {
+        return Err(FORM);
+    }
+    Ok(if states.iter().all(|s| *s == Firewall::Blocked) {
+        Firewall::Blocked
+    } else if states.iter().all(|s| *s != Firewall::Allowed) {
+        Firewall::Restricted
+    } else {
+        Firewall::Allowed
+    })
+}
+
+/// `^type [a-z]+ hook `: the line of a base chain.
+fn is_hook_line(line: &str) -> bool {
+    let Some(rest) = line.strip_prefix("type ") else {
+        return false;
+    };
+    let name_len = rest.bytes().take_while(|c| c.is_ascii_lowercase()).count();
+    name_len > 0 && rest[name_len..].starts_with(" hook ")
+}
