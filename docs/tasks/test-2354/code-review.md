@@ -48,3 +48,5 @@ Evidence: the finding holds against the code at this head.
 * The paragraph names only `read_key`, `write_key`, `<name>.host_key` and "the guest password", with no file for the password.
 
 Fix to make: name `guest_password`, `<name>.provision.env`, `<name>.user-data` and `<name>.seed.img` in the paragraph on secrets in range/README.md.
+
+Blocking issues: none
