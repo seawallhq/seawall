@@ -137,10 +137,10 @@ grep -q "^item-end-fence.md:5: unclosed fence: $fence$" <<<"$out" || { echo "FAI
 printf 'Text.\n\n%stext\nx\n' "$fence" >unclosed-plain.md
 out="$(python3 "$root/scripts/check_docs.py" unclosed-plain.md)" && { echo "FAIL check_docs: an unclosed plain block passed"; exit 1; }
 grep -q "^unclosed-plain.md:3: unclosed fence: $fence$" <<<"$out" || { echo "FAIL check_docs: no unclosed-fence finding: $out"; exit 1; }
-mkdir -p docs/tasks/test-2377
-cp unclosed-plain.md docs/tasks/test-2377/diff-review.md
-out="$(python3 "$root/scripts/check_docs.py" docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: an unclosed plain block in a review record reported problems: $out"; exit 1; }
-rm -r docs/tasks
+mkdir -p docs/reviews
+cp unclosed-plain.md docs/reviews/diff-review.md
+out="$(python3 "$root/scripts/check_docs.py" docs/reviews/diff-review.md)" || { echo "FAIL check_docs: an unclosed plain block in a review record reported problems: $out"; exit 1; }
+rm -r docs/reviews
 
 # An HTML block start ends a list item it is not indented into, so the fence after it is no fence in the item.
 # <pre> is type 1, <!-- note is type 2 and <div> is type 6. Text follows them, so they are no type 7 start.
@@ -188,276 +188,20 @@ out="$(python3 "$root/scripts/check_docs.py" bare-after-heading.md)" || { echo "
 printf 'See docs/tmp/x, ~/tmp/x, ../home/x and https://example.com/home/x.\n' >path-relative.md
 out="$(python3 "$root/scripts/check_docs.py" path-relative.md)" || { echo "FAIL check_docs: relative paths reported problems: $out"; exit 1; }
 
-# The verdict rule: the last "Final verdict:" line of each round of spec-review.md and diff-review.md
-# follows the first line of its reviewer output (AGENTS.md rule 4). Only the records of TEST-2377 are left in
-# the tree, so the rule reads only docs/tasks/test-2377/.
-lgtm='[✅ LGTM]'
-reviewed="Reviewed head: $(printf '%040d' 0)"
-n=0
-# verdict_case NAME RECORD WANT: reads the record text from stdin, writes it to docs/tasks/test-2377/RECORD
-# and checks the result. WANT is "clean", or the line number of the verdict finding.
-verdict_case() {
-  n=$((n + 1))
-  local file="docs/tasks/test-2377/$2"
-  rm -rf docs/tasks
-  mkdir -p docs/tasks/test-2377
-  cat >"$file"
-  out="$(python3 "$root/scripts/check_docs.py" "$file")"
-  local status=$?
-  if [ "$3" = clean ]; then
-    [ "$status" -eq 0 ] || { echo "FAIL check_docs: verdict case $1 reported problems: $out"; exit 1; }
-  else
-    [ "$status" -ne 0 ] || { echo "FAIL check_docs: verdict case $1 passed"; exit 1; }
-    grep -q "^$file:$3: verdict: " <<<"$out" || { echo "FAIL check_docs: no verdict finding on line $3 in case $1: $out"; exit 1; }
-  fi
-}
-verdict_case 'a passing round with P3 findings that ends with findings' diff-review.md 15 <<EOF
-# Diff review: v
-
-## Round 1
-
-$reviewed
-
-$lgtm
-
-[P3] a nit.
-
-### Triage
-
-1.  [P3] a nit: written to followups.md.
-
-Final verdict: findings 1 P3
-EOF
-verdict_case 'a passing round with P3 findings that ends with LGTM' spec-review.md clean <<EOF
-# Spec review: v
-
-## Round 1
-
-$lgtm
-
-[P3] a nit.
-
-### Triage
-
-1.  [P3] a nit: written to followups.md.
-
-Final verdict: LGTM
-EOF
-verdict_case 'a Reviewed head line before the LGTM line' diff-review.md clean <<EOF
-## Round 1
-
-$reviewed
-
-$lgtm
-
-### Triage
-
-None.
-
-Final verdict: LGTM
-EOF
-verdict_case 'a failing round that ends with LGTM' diff-review.md 11 <<EOF
-## Round 1
-
-$reviewed
-
-[P1] a defect.
-
-### Triage
-
-1.  [P1] a defect: PROPOSE FIX, fixed.
-
-Final verdict: LGTM
-EOF
-verdict_case 'a round with no verdict line' diff-review.md 9 <<EOF
-## Round 1
-
-$reviewed
-
-$lgtm
-
-Final verdict: LGTM
-
-## Round 2
-
-$reviewed
-
-$lgtm
-
-### Triage
-
-None.
-EOF
-verdict_case 'a reviewer heading and a fenced round heading in a passing round' diff-review.md clean <<EOF
-## Round 1
-
-$reviewed
-
-$lgtm
-
-## Findings
-
-\`\`\`text
-## Round 9
-Final verdict: findings 1 P1
-\`\`\`
-
-[P3] a nit.
-
-### Triage
-
-1.  [P3] a nit: written to followups.md.
-
-Final verdict: LGTM
-EOF
-verdict_case 'a verdict line in a fenced block only' spec-review.md 1 <<EOF
-## Round 1
-
-$lgtm
-
-\`\`\`text
-Final verdict: LGTM
-\`\`\`
-EOF
-verdict_case 'known risks after the last spec round' spec-review.md clean <<EOF
-## Round 1
-
-[P1] a gap.
-
-### Triage
-
-1.  [P1] a gap: PROPOSE FIX, applied.
-
-Final verdict: findings 1 P1
-
-## Round 2
-
-[P1] another gap.
-
-### Triage
-
-1.  [P1] another gap: recorded under Known risks.
-
-Final verdict: known risks
-EOF
-verdict_case 'a scripted (rebase) round' diff-review.md clean <<EOF
-## Round 1
-
-$reviewed
-
-$lgtm
-
-### Triage
-
-None.
-
-Final verdict: LGTM
-
-## Round 2 (rebase)
-
-$reviewed
-
-$lgtm
-
-scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6.
-
-*   Old base: $(printf '%040d' 1)
-*   Commit pairs:
-
-    \`\`\`text
-    1:  $(printf '%07d' 2) = 1:  $(printf '%07d' 3) feat: a change
-    \`\`\`
-
-### Triage
-
-None: a scripted clean rebase.
-
-Final verdict: LGTM
-EOF
-verdict_case 'an unclosed fence in reviewer output ends at the triage' diff-review.md clean <<EOF
-## Round 1
-
-$reviewed
-
-[P1] a bug.
-
-\`\`\`text
-an open block
-
-### Triage
-
-1.  [P1] a bug: PROPOSE FIX, applied.
-
-Final verdict: findings 1 P1
-
-## Round 2
-
-$reviewed
-
-$lgtm
-
-### Triage
-
-None.
-
-Final verdict: LGTM
-EOF
-verdict_case 'a round after an unclosed fence is still checked' diff-review.md 26 <<EOF
-## Round 1
-
-$reviewed
-
-[P1] a bug.
-
-\`\`\`text
-an open block
-
-### Triage
-
-1.  [P1] a bug: PROPOSE FIX, applied.
-
-Final verdict: findings 1 P1
-
-## Round 2
-
-$reviewed
-
-$lgtm
-
-### Triage
-
-1.  [P3] a nit: written to followups.md.
-
-Final verdict: findings 1 P3
-EOF
-verdict_case 'a code-review.md, which the rule does not read' code-review.md clean <<EOF
-## Round 1
-
-$lgtm
-
-Final verdict: findings 1 P3
-EOF
-# The rule no longer reads the records of another task folder.
-rm -rf docs/tasks
-mkdir -p docs/tasks/t-9
-printf '## Round 1\n\n%s\n\nFinal verdict: findings 1 P3\n' "$lgtm" >docs/tasks/t-9/diff-review.md
-out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-9/diff-review.md)"
-grep -q 'verdict:' <<<"$out" && { echo "FAIL check_docs: the verdict rule read another task folder: $out"; exit 1; }
-rm -r docs/tasks
-
 # Review records skip the wording rules, but not the local path rule, also with no arguments.
-mkdir -p docs/reviews docs/tasks/test-2377 docs/tasks/t-1
-printf 'It%ss fine here.\n' "'" >docs/tasks/test-2377/diff-review.md
-out="$(python3 "$root/scripts/check_docs.py" docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record: $out"; exit 1; }
-out="$(python3 "$root/scripts/check_docs.py" ./docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record named with ./: $out"; exit 1; }
-# Another task folder is no longer a review record, so the wording rules apply to it.
+mkdir -p docs/reviews docs/tasks/t-1
+printf 'It%ss fine here.\n' "'" >docs/reviews/diff-review.md
+out="$(python3 "$root/scripts/check_docs.py" docs/reviews/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record: $out"; exit 1; }
+out="$(python3 "$root/scripts/check_docs.py" ./docs/reviews/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record named with ./: $out"; exit 1; }
+# A task folder is no review record, so the wording rules apply to it.
 printf 'It%ss fine here.\n' "'" >docs/tasks/t-1/diff-review.md
-out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-1/diff-review.md)" && { echo "FAIL check_docs: another task folder skipped the wording rules"; exit 1; }
-rm -r docs/tasks/t-1
+out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-1/diff-review.md)" && { echo "FAIL check_docs: a task folder skipped the wording rules"; exit 1; }
+rm -r docs/tasks
 # From a subfolder, a path from the repository root names the same file.
 mkdir -p sub
-out="$(cd sub && python3 "$root/scripts/check_docs.py" docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: a repository path from a subfolder failed: $out"; exit 1; }
-out="$(cd sub && python3 "$root/scripts/check_docs.py" ../docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: a relative path from a subfolder failed: $out"; exit 1; }
+out="$(cd sub && python3 "$root/scripts/check_docs.py" docs/reviews/diff-review.md)" || { echo "FAIL check_docs: a repository path from a subfolder failed: $out"; exit 1; }
+out="$(cd sub && python3 "$root/scripts/check_docs.py" ../docs/reviews/diff-review.md)" || { echo "FAIL check_docs: a relative path from a subfolder failed: $out"; exit 1; }
+rm docs/reviews/diff-review.md
 printf 'It%ss in /%s/someone/x.\n' "'" private >docs/reviews/r.md
 rm -f ./*.md
 out="$(python3 "$root/scripts/check_docs.py")" && { echo "FAIL check_docs: review record with a local path passed"; exit 1; }

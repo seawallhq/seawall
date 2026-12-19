@@ -1,6 +1,6 @@
 # The test range
 
-The range is four virtual machines that the milestone tests of the design check and fix like any target. Each machine has the helper and both Seawall accounts installed, as [helper/install.md](../helper/install.md) says. Two machines run Debian 13 and two run Ubuntu 24.04 LTS. On each distribution, one machine has every planted weakness and one has none. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "Test range".
+The range is four virtual machines that the range tests check and fix like any target. Each machine has the helper and both Seawall accounts installed, as [helper/install.md](../helper/install.md) says. Two machines run Debian 13 and two run Ubuntu 24.04 LTS. On each distribution, one machine has every planted weakness and one has none. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "Test range".
 
 | Machine | Distribution | Planted | Forwards |
 | --- | --- | --- | --- |
@@ -9,14 +9,14 @@ The range is four virtual machines that the milestone tests of the design check 
 | `ubuntu-planted` | Ubuntu 24.04 | Every weakness | `127.0.0.1:2203`, and `127.0.0.3:2203` and `127.0.0.3:8080` |
 | `ubuntu-clean` | Ubuntu 24.04 | None | `127.0.0.1:2204` |
 
-Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`. That address has two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the M2 range test connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
+Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`. That address has two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the fix range test connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
 
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the four machines, with the address of each planted machine.
 *   `up.sh` and `down.sh`: start and stop the range.
-*   `test-m1.sh`: the M1 range test, which "The M1 range test" describes.
-*   `test-m2.sh`: the M2 range test, which "The M2 range test" describes.
+*   `test-m1.sh`: the check range test, which "The check range test" describes.
+*   `test-m2.sh`: the fix range test, which "The fix range test" describes.
 *   The Rust range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The Rust range test" describes it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
@@ -30,7 +30,7 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`, the paths on RHEL and its rebuilds. On another distribution, set `SEAWALL_RANGE_OVMF_CODE` and `SEAWALL_RANGE_OVMF_VARS` to its paths, for example `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` from Ubuntu's `ovmf` package.
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
 *   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper. With `SEAWALL_RANGE_HELPER`, `up.sh` builds nothing and needs no `cargo`.
-*   About 4.5 GiB of free memory: each machine has 1 vCPU and 1 GiB.
+*   4 vCPUs and about 4.5 GiB of free memory: each machine has 1 vCPU and 1 GiB. The four QEMU processes use about 2.9 GB resident.
 *   About 3 GB of disk in the range folder: 1 GB for the two images and up to 2 GB for a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
 
 The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository. The owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
@@ -109,7 +109,7 @@ The `integration` job sets `SEAWALL_RANGE_DIR` to `$RUNNER_TEMP/seawall-range`. 
 
 ## Reach the machines
 
-Each machine listens on the loopback of the range host only, because a planted machine takes password logins. The tunnel below carries the forwards on `127.0.0.1`, which the M1 range test uses. The forwards on the addresses of the planted machines are for the M2 range test, which runs on the range host itself. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
+Each machine listens on the loopback of the range host only, because a planted machine takes password logins. The tunnel below carries the forwards on `127.0.0.1`, which the check range test uses. The forwards on the addresses of the planted machines are for the fix range test, which runs on the range host itself. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
 
 ```sh
 ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202 -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 "$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"
@@ -121,9 +121,9 @@ A test of the tool's own connection uses the keys and the host keys of the run, 
 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201 seawall-read@127.0.0.1 inspect helper_checksum
 ```
 
-## The M1 range test
+## The check range test
 
-`test-m1.sh` checks the M1 pass condition of the design on a running range. It needs Linux, `cargo` and `python3`, and no root. It takes the run folder of `up.sh` as its one argument, or a copy of the run's `scope.toml` and `read_key`:
+`test-m1.sh` runs the checks of the tool against a running range and changes nothing on a machine. It needs Linux, `cargo` and `python3`, and no root. It takes the run folder of `up.sh` as its one argument, or a copy of the run's `scope.toml` and `read_key`:
 
 ```sh
 range/up.sh
@@ -151,9 +151,9 @@ Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what diffe
 
 The `integration` workflow runs the test on a GitHub-hosted runner through `scripts/check-integration.sh`, as [AGENTS.md](../AGENTS.md) "The integration check" says.
 
-## The M2 range test
+## The fix range test
 
-`test-m2.sh` checks the M2 pass condition of the design on a running range. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
+`test-m2.sh` runs the fixes of the tool on a running range. Each fix closes its finding, and its reverse restores the fact. A failed health check reverses the fix, and the helper refuses every bad input that SSH carries. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
 
 ```sh
 range/up.sh
@@ -183,7 +183,7 @@ The forced command of the key files splits the command on blanks. A case with an
 
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
 
-The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`. It uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
+The `integration` workflow runs the test after the check range test, with the export folder `<dir>/m2-record`. It uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## The Rust range test
 
@@ -193,7 +193,7 @@ The `integration` workflow runs the test after the M1 range test, with the expor
 cargo run --locked --release -p range-test -- --run <dir>/run --case refused-forced
 ```
 
-The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs the case after the M2 range test. [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
+The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs the case after the fix range test. [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
 
 ## How a machine is provisioned
 
@@ -203,7 +203,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the list of `default-account-unlocked.toml`, so with it a clean machine has a finding.
 *   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and a staging copy of the permission rule under `/var/lib/seawall-range/`, and `runcmd` runs the script.
-*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The M1 range test". As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The check range test". As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Each machine is one `qemu-kvm` process of the account that runs the range, with user-mode networking, so the range needs no bridge, no tap device and no root.
 

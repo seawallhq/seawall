@@ -1,6 +1,6 @@
 # Dependencies
 
-This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that M0 uses on a target and on the range host. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper).
+This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper).
 
 ## Libraries
 

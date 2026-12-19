@@ -23,8 +23,10 @@ Input: a Macro task link (`https://macro.com/app/task/<uuid>`) or the task's UUI
 
 Keep your state for every task in `.claude/state/ledger.md` in the main checkout. `.gitignore` ignores `.claude/state/`. The file is one Markdown table with one row per task and these columns:
 
-| Macro | Task id | Phase | Queue | Branch | PR | Round | Last reviewed head | Blocker | Next action |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Macro | Task id | Group | Phase | Queue | Branch | PR | Round | Last reviewed head | Blocker | Next action |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+
+The Group column holds the name of the task's group (section 11), or is empty when the task is in no group. Below the table, one line per group, in the order the owner gave the groups, records the group: `Group <name>: <Macro task link>, <Macro task link>, ...`. Add a group's line and fill its rows' Group column when the owner names the group, before you start any of its tasks. A group's line lists every Macro task of the group, also one that has no row yet.
 
 The Round column holds the number and the kind of the last round, such as `4 (fix-diff)`. The Phase column holds one of these:
 
@@ -37,10 +39,10 @@ The Round column holds the number and the kind of the last round, such as `4 (fi
 | `merge` | The work is complete, and the task waits for its turn in the merge queue (section 8). |
 | `rebase` | The task's rebase-mode runner runs (section 8). |
 | `report` | The merge holds, and the Macro report is not done. |
-| `done` | The Macro report is done. For a milestone close row, the follow-up task exists, or the report found no real contradiction. |
-| `milestone-close` | The milestone close of section 11 runs: the drift report and its follow-up task. |
+| `done` | The Macro report is done. For a group close row, the follow-up task exists, or the report found no real contradiction. |
+| `group-close` | The group close of section 11 runs: the drift report and its follow-up task. |
 
-*   A milestone close (section 11) gets one row with the task id `m<n>-close`, such as `m1-close`. It has no Macro task, Queue, Branch, PR, Round or Last reviewed head. Its Next action holds the report path and the follow-up task link.
+*   A group close (section 11) gets one row with the task id `<group>-close`, such as `docs-close`, and the group's name in the Group column. It has no Macro task, Queue, Branch, PR, Round or Last reviewed head. Its Next action holds the report path and the follow-up task link.
 *   Run one coordinator session for each main checkout. The ledger has one writer, that coordinator. A second session that runs `/task` must not share the ledger: give it its own main checkout.
 *   Update the row at every phase change, before you do anything else.
 *   The Queue column holds the task's place in the merge queue. A row gets a number only on its first entry to `merge` or `gate-approval`, whichever comes first. That number is the next one, one higher than any number given before. It keeps that number through `rebase`, `gate-approval` and `manual`, and back in `merge`.
@@ -92,7 +94,7 @@ git worktree list
 
 Start a task only when every task that it depends on has merged to `main` (AGENTS.md rule 12). Never create its worktree on another task's branch.
 
-Before you create the worktree of the first task of a milestone, check that the milestone before it is closed (section 11). When it is complete but not closed, run its close first. When it cannot close, stop and tell the user (see "When to ask the user").
+Before you create the worktree of the first task of a group, check that every group whose line comes before its group's line in the ledger is closed (section 11). When such a group is complete but not closed, run its close first. When it cannot close, stop and tell the user (see "When to ask the user").
 
 ```sh
 git worktree add --no-track -b "task/<task-id>" "<worktrees_dir>/<task-id>" origin/main
@@ -327,20 +329,20 @@ Read `TaskNamespace.byId`, `PropertiedEntity.properties`, `PropertiedEntity.setP
 
 Reply to the user with the pull request URL, the merge commit, the Macro task link and the verdicts.
 
-## 11. Milestone close
+## 11. Group close
 
-Close every milestone with one documentation drift check. AGENTS.md rule 18 keeps the documents current in each change. The milestone close catches the contradictions that tasks running in parallel leave between the design, the READMEs and the code. Run it once for the milestone, never once per task.
+A group is a set of Macro tasks that the owner names as one group, with a short name such as `docs`. Close every group with one documentation drift check. AGENTS.md rule 18 keeps the documents current in each change. The group close catches the contradictions that tasks running in parallel leave between the design, the READMEs and the code. Run it once for the group, never once per task.
 
-A task belongs to a milestone by the prefix of its Macro task name, such as `M1-A`. The ledger's Task id column does not show the milestone, so read it from the Macro task name. Two kinds of task do not count toward the milestone: the close's own follow-up task, `M<n> close: documentation drift`, and a task that the owner deferred or dropped, such as a task stopped under AGENTS.md rule 15. A milestone with a `done` `m<n>-close` row stays closed. The milestone is complete when the ledger has no row of that milestone outside `done`, and every Macro task of that milestone in the configured initiative is completed. Then:
+The owner says which Macro tasks belong to a group, and in which order the groups run. Record both in the ledger at once (see "The ledger"): the group's line under the table and the Group column of its rows. Read the group's tasks and the order of the groups from the ledger, never from the owner's message, which a compaction or a restart loses. Two kinds of task do not count toward the group: the close's own follow-up task, `<group> close: documentation drift`, and a task that the owner deferred or dropped, such as a task stopped under AGENTS.md rule 15. A group with a `done` `<group>-close` row stays closed. The group is complete when the ledger has no row of that group outside `done`, and every Macro task on the group's line is completed. Then:
 
-1.  Add the ledger row `m<n>-close`, such as `m1-close`, in the phase `milestone-close` (see "The ledger").
-2.  Scope the run, so that it stays cheap. Collect the design sections that the milestone's tasks touched, from the `docs/designs/` files that its merge commits changed and from the `Design sections for the reviewers:` line of each checklist whose round folder still exists. Collect the README of each folder that the milestone's merge commits changed (`git diff --name-only <merge commit>^ <merge commit>`), where that folder or a parent folder up to the root has one.
+1.  Add the ledger row `<group>-close`, such as `docs-close`, in the phase `group-close` (see "The ledger").
+2.  Scope the run, so that it stays cheap. Collect the design sections that the group's tasks touched, from the `docs/designs/` files that its merge commits changed and from the `Design sections for the reviewers:` line of each checklist whose round folder still exists. Collect the README of each folder that the group's merge commits changed (`git diff --name-only <merge commit>^ <merge commit>`), where that folder or a parent folder up to the root has one.
 3.  Run the egm `egm-drift-report` skill once, on `docs/designs/` and the READMEs of step 2. Tell it to read only the design sections of step 2, and to write its report to the absolute path `<main checkout>/.claude/state/<YYYY-MM-DD>_DRIFT_REPORT.md`. The skill compares each document with the code it names, reports only the differences ("Missing Features", "Incomplete Models", "Logic Shortcuts" and "Architectural Divergence"), and by default writes `{YYYY-MM-DD}_DRIFT_REPORT.md` in the folder it runs from. Afterwards, check that the report is at that path and that `git status --short` in the main checkout shows no new file. Move a report that landed elsewhere into `.claude/state/`. Git ignores `.claude/state/`, so the report is never committed and `scripts/check_docs.py` never reads it.
-4.  Read the report and keep only real contradictions: a document and the code, or two documents, that disagree on `main`. A difference that the design plans for a later milestone, in its milestone table, is not a contradiction.
-5.  Create one follow-up Macro task in the configured initiative, as in section 1, named `M<n> close: documentation drift`. List each contradiction with the document, the section and the code path. The task runs through `/task` like any other task. When the report has no real contradiction, create no task.
+4.  Read the report and keep only real contradictions: a document and the code, or two documents, that disagree on `main`. A feature that the design marks "not built yet" is not a contradiction.
+5.  Create one follow-up Macro task in the configured initiative, as in section 1, named `<group> close: documentation drift`. List each contradiction with the document, the section and the code path. The task runs through `/task` like any other task. When the report has no real contradiction, create no task.
 6.  Put the report path and the follow-up task link, or "no drift", in the Next action column, and set the row to `done`.
 
-The next milestone's tasks start (section 5) only after the follow-up task exists, or after the report found no real contradiction. They need not wait for the follow-up task to merge. A contradiction that only a design or scope change can fix goes into the follow-up task too, which asks the user as any task does.
+The tasks of the next group start (section 5) only after the follow-up task exists, or after the report found no real contradiction. They need not wait for the follow-up task to merge. A contradiction that only a design or scope change can fix goes into the follow-up task too, which asks the user as any task does.
 
 ## Waiting
 
@@ -354,7 +356,7 @@ Never poll a runner, a check or a CI run. Start every runner you can start, reco
 *   A runner escalates a P0 or P1, and you cannot decide it. The finding is open after diff-review round 3, or a fix-diff or rebase round found it. You can decide it by contesting it, which gives its entry in a `## Coordinator decisions` comment the line `Accepted by: coordinator`, or by approving a fix. One decision round follows.
 *   A P0 or P1 is open after a decision round. It always goes to the user.
 *   A contested P0 or P1 has no `Accepted by:` line in a `## Coordinator decisions` comment, and you do not accept it.
-*   A milestone cannot close, because one of its Macro tasks is open, no runner works on it, and the owner has not deferred or dropped it.
+*   A group cannot close, because one of its Macro tasks is open, no runner works on it, and the owner has not deferred or dropped it.
 *   `scripts/check.sh` keeps failing in the manual flow after the builder's fix.
 *   `scripts/merge.sh` refuses for a reason that you cannot fix within the task, or the merge does not hold.
 *   A step needs `--no-verify`, a push to `main`, or a merge without `scripts/merge.sh`.

@@ -2,7 +2,7 @@
 
 > Seawall is a self-hosted tool that checks Linux servers from the inside for a small set of weaknesses, applies a reversible fix after a person approves it, and writes every action to a record that anyone can verify without the tool.
 
-The links are relative to the repository root. M2, the last milestone of the first slice, is complete. The next slice is the check library (docs/designs/check_library.md).
+The links are relative to the repository root. The specs in docs/designs/ describe the tool and mark each part that is not built yet.
 
 ## Start here
 
@@ -18,13 +18,13 @@ The links are relative to the repository root. M2, the last milestone of the fir
 
 ## Design
 
-- [docs/designs/seawall.md](docs/designs/seawall.md): the design of the first slice
-- [docs/designs/check_library.md](docs/designs/check_library.md): the design of the check library, the next slice: the Rust helper, signed plans and reversible fixes
+- [docs/designs/seawall.md](docs/designs/seawall.md): the spec of the tool as a whole: the gateway, the executor, the record and the test range
+- [docs/designs/check_library.md](docs/designs/check_library.md): the spec of the check library: the Rust helper, signed plans and reversible fixes
 - [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md): every check of the check library, one row each
 - [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md): the package advisories of the check library
 - [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md): the profiles, benchmark mappings and exceptions of the check library
-- [docs/designs/domain_assessment.md](docs/designs/domain_assessment.md): the design of domain assessment, the slice after the check library
-- [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md): the design of models and local operation, the slice after domain assessment
+- [docs/designs/domain_assessment.md](docs/designs/domain_assessment.md): the spec of domain assessment
+- [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md): the spec of models and local operation
 - [docs/dagger-pilot.md](docs/dagger-pilot.md): the Dagger and sccache pilot and its recommendation
 
 ## Code

@@ -2,7 +2,7 @@
 
 This crate is `seawall-range-test`, the Rust range test. It runs its cases over SSH against the machines of one run of `range/up.sh`. It uses the keys and the pinned host keys of the run folder.
 
-It implements CL0 task 10 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "Testing", "On the range", gives the cases. This crate has one of them, `refused-forced`. CL1 and CL2 add the others, and CL2 ports the cases of `range/test-m1.sh` and `range/test-m2.sh` into it.
+"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. This crate has one of them, `refused-forced`. The other cases are not built yet, and the cases of `range/test-m1.sh` and `range/test-m2.sh` are still shell scripts.
 
 ## Run
 
