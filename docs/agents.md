@@ -801,4 +801,4 @@ These outputs have no machine-readable form. Read their last line and their exit
 *   A usage error of `seawall`, and its `--help`, print text, also with `--json`.
 *   `seawall-gatewayd` prints its start errors as text on standard error: exit 2 for a usage error and 1 for any other error.
 
-A `--json` output for each of them is a follow-up in [docs/tasks/test-2331/followups.md](tasks/test-2331/followups.md).
+A `--json` output for each of them is a follow-up in [docs/tasks/test-2331/followups.md](https://github.com/seawallhq/seawall/blob/262b83f29bbfdc431fa668d2efe4d305e3901303/docs/tasks/test-2331/followups.md).

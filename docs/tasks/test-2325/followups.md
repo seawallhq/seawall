@@ -1,6 +1,0 @@
-# Follow-ups: TEST-2325
-
-*   [P2] From the range run of the build: the `evidence` writer creates the record files with mode 0644 (`evidence-000001.jsonl` in the run), while `gateway.lock` is 0600. Who can read the record then depends on the mode of the record folder. The packaging task sets that folder's mode, or the writer creates the files with mode 0600. `docs/threat-model.md` names the limit.
-*   [P2] From diff review round 1: `docs/threat-model.md`, "Limits found in M0", last bullet. No M0 step sets the record folder's mode, and the writer opens the record files with the default mode, so 0644 is what the run saw under umask 022. Fix: say that the run saw 0644 under the default umask, that no M0 step sets the folder mode yet, and that the operator keeps the record folder at 0700 owned by `seawall-gw` until the follow-up above settles it.
-*   [P3] From diff review round 1: `docs/m0-answers.md`, "The smallest machine that runs the tool", first bullet. The run made four more checks after the first `scope check`, not three. Fix: "four more checks". Fixed in the code-review fixes.
-*   [P2] From diff review round 3 (rebase): `llms.txt`, the index of the documents for agents, has no line for `docs/m0-answers.md`, `docs/threat-model.md` or `docs/dependencies.md`. Fix: add one line for each document to llms.txt.

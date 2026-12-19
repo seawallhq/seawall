@@ -123,7 +123,7 @@ The owner decided these questions. This table is the decision record that the "R
 ### Still open
 
 *   **O2. The fact count.** The owner's brief speaks of 8 existing facts. The helper on `main` has 7: `ssh_password_login`, `account_state`, `listening`, `package_version`, `helper_checksum`, `pending` and `os_release`. This design ports those 7.
-*   **O3. Gate files.** CL0, CL1, CL2 and CL9 change `.github/workflows/integration.yml` and `scripts/check-integration.sh`, gate files of AGENTS.md rule 8. Each task records the change in its checklist under `## Gate changes` with `Accepted by: owner`, as rule 8 requires.
+*   **O3. Gate files.** CL0, CL1, CL2 and CL9 change `.github/workflows/integration.yml` and `scripts/check-integration.sh`, gate files of AGENTS.md rule 8. Each task's pull request body names the change under `## Gate changes`, and the owner posts the comment `Accepted by: owner <full sha>`, as rule 8 requires.
 *   **O4. The outside review.** CL8's pass condition needs an outside security review of `crates/helper` and `crates/protocol` before the first release that ships the CL7 step types. The owner chooses the reviewer.
 
 ### Assumptions
@@ -913,7 +913,7 @@ Paths are relative to the repository root. The plan of CL5 is in [check_library_
 
 ### How the tasks are cut
 
-Each task below is one `/task` under AGENTS.md rule 12: one coherent change of a few files, merged on its own, with `scripts/check.sh` and the `integration` job green after the merge. A task names the tasks it needs. A task marked **atomic** cannot be split further without a red merge, and the reason is given. A task marked **gate** changes a gate file of AGENTS.md rule 8, so its checklist carries `## Gate changes` with `Accepted by: owner`. A milestone's last task records the pass condition's evidence in `docs/check-library-answers.md` and raises `protocol::MILESTONE`.
+Each task below is one `/task` under AGENTS.md rule 12: one coherent change of a few files, merged on its own, with `scripts/check.sh` and the `integration` job green after the merge. A task names the tasks it needs. A task marked **atomic** cannot be split further without a red merge, and the reason is given. A task marked **gate** changes a gate file of AGENTS.md rule 8, so its pull request body carries `## Gate changes` and needs the owner's `Accepted by: owner <full sha>` comment. A milestone's last task records the pass condition's evidence in `docs/check-library-answers.md` and raises `protocol::MILESTONE`.
 
 These rules hold for every task of the three plans:
 
@@ -1190,5 +1190,5 @@ CL0 starts after the first slice's M2 has met its pass condition. That is this p
 *   **Build:** `cargo build --workspace --locked` and `cargo run --locked -p xtask -- helper-build --check`.
 *   **`scripts/check.sh`**, by step name: `fmt` (`cargo fmt --all --check`), `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `helper-build` (from CL0), and `release-check` (from CL6).
 *   **`integration` job:** the aarch64 helper tests under `qemu-aarch64` (from CL0), `range/test-m1.sh`, `range/test-m2.sh` and `seawall-range-test --case refused-forced` (from CL0) until CL2, then `range/up.sh`, `seawall-range-test` and `range/down.sh`. From CL2, every range part of a pass condition is a named case of `seawall-range-test`: `refused-forced` (CL0), `signed-plans` (CL1), `default-expected`, `one-sudo` and the ported cases (CL2), `detect` and `time` (CL3), `scan` (CL4), the cases of the companion documents (CL5, CL6), `fix-<step type>`, `guard-reboot`, `two-keys`, `group-run`, `allow-file` and `restart-queued` (CL7), `symlink-swap`, `delayed`, `watch` and `firewall-persist` (CL8).
-*   **Owner decisions:** gate-file changes in each task's checklist under `## Gate changes` with `Accepted by: owner` (rule 8). CIS's answer and any lowered coverage target in the answers document.
+*   **Owner decisions:** gate-file changes under `## Gate changes` in each task's pull request body, with the owner's `Accepted by: owner <full sha>` comment (rule 8). CIS's answer and any lowered coverage target in the answers document.
 *   **Weekly:** the drift job (from CL3) and the advisory feed job (from CL5), each opening an issue on failure.

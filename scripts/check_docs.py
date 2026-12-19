@@ -2,6 +2,7 @@
 """Check links and wording in the repository's Markdown files.
 
 Usage: scripts/check_docs.py [FILE ...]
+       scripts/check_docs.py --comment FILE
 
 Each FILE is a path from the current folder. When no file exists at that path, the script reads
 the path from the repository root, so a docs/... path also works from a subfolder.
@@ -16,8 +17,8 @@ where the list item ends. A fence line has at most three spaces of indentation, 
 content of the list item that holds it. With more, the line is part of an indented code block.
 A block left open at the end of a file is a finding. In a review record, only an open example
 block is.
-The verdict rule reads the review rounds of docs/tasks/*/spec-review.md and diff-review.md (AGENTS.md
-rule 4). A round runs from its "## Round " heading to the next one outside a fenced block, or to
+The verdict rule reads the review rounds of docs/tasks/test-2377/spec-review.md and diff-review.md
+(AGENTS.md rule 4). A round runs from its "## Round " heading to the next one outside a fenced block, or to
 the end of the file. Its reviewer output starts at the first non-blank line after the heading,
 after a "Reviewed head:" line when there is one. When that line is [✅ LGTM], the last
 "Final verdict:" line of the round must be exactly "Final verdict: LGTM", P2 and P3 findings
@@ -25,6 +26,14 @@ included. Otherwise that line must not be "Final verdict: LGTM". A round with no
 line is a finding too. Lines inside fenced code blocks do not count. A fence that the reviewer
 output leaves open ends at the "### Triage" heading, or at a round heading when it does not close
 before the next "### Triage" heading.
+Task records live in pull request comments and the round folder (AGENTS.md rule 3). The one record
+folder left in the tree, docs/tasks/test-2377/, holds the records of the task that moved them out:
+the review record exclusion and the verdict rule cover only that folder, and the next task deletes
+the folder and these two rules with it. scripts/merge.sh checks the verdict rule on the round comments.
+With --comment FILE, the script checks one pull request comment before it is posted
+(scripts/check-comment.sh): only the local path rule and the ai attribution rule, on every line,
+fenced code included, because a comment is published as written. The other wording rules stay off,
+because a round comment quotes the reviewer verbatim.
 Prints one line per problem as PATH:LINE: RULE: TEXT and exits 1 when it finds any.
 """
 
@@ -35,10 +44,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Review records quote reviewers verbatim, so wording rules do not apply to them.
+# Review records quote reviewers verbatim, so wording rules do not apply to them. The docs/tasks/ rule
+# covers only the records of TEST-2377, which the next task deletes with this rule.
 EXCLUDED = (
     re.compile(r"^docs/reviews/"),
-    re.compile(r"^docs/tasks/[^/]+/(spec-review|diff-review|code-review|baseline-[^/]+)\.md$"),
+    re.compile(r"^docs/tasks/test-2377/(spec-review|diff-review|code-review|baseline-[^/]+)\.md$"),
 )
 
 # Wording rules from the better-writing, no-ai-slop and humanizer skills that a script can check.
@@ -73,7 +83,7 @@ LOCAL_PATH = re.compile(
 )
 LEGEND = "### 🔍 Assumption Lifecycle Legend:"
 # The records whose rounds the verdict rule reads, and the lines it compares (AGENTS.md rule 4).
-VERDICT_RECORD = re.compile(r"^docs/tasks/[^/]+/(spec-review|diff-review)\.md$")
+VERDICT_RECORD = re.compile(r"^docs/tasks/test-2377/(spec-review|diff-review)\.md$")
 ROUND_HEADING = "## Round "
 TRIAGE_HEADING = "### Triage"
 LGTM = "[✅ LGTM]"
@@ -343,7 +353,35 @@ def repo_relative(root: Path, arg: str) -> str:
         return arg
 
 
+def check_comment(arg: str) -> list[str]:
+    """Checks a comment file for a local path or an AI attribution line, on every line."""
+    attribution = dict(WORD_RULES)["ai attribution"]
+    problems: list[str] = []
+    lines = Path(arg).read_text(encoding="utf-8").splitlines()
+    for number, line in enumerate(lines, start=1):
+        match = LOCAL_PATH.search(line)
+        if match:
+            problems.append(f"{arg}:{number}: local path: {match.group(0)!r}")
+        match = attribution.search(line)
+        if match:
+            problems.append(f"{arg}:{number}: ai attribution: {match.group(0)!r}")
+    return problems
+
+
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["--comment"]:
+        if len(argv) != 2:
+            print("usage: scripts/check_docs.py --comment FILE", file=sys.stderr)
+            return 2
+        try:
+            problems = check_comment(argv[1])
+        except (OSError, UnicodeDecodeError) as error:
+            print(f"check_docs: cannot read {argv[1]}: {error}", file=sys.stderr)
+            return 2
+        for problem in problems:
+            print(problem)
+        print(f"check_docs: comment, {len(problems)} problems")
+        return 1 if problems else 0
     root = repo_root()
     files = [repo_relative(root, a) for a in argv] if argv else markdown_files(root)
     problems = [p for rel in files for p in check_file(root, rel)]

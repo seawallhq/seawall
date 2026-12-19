@@ -17,6 +17,9 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=test GI
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/merge-integration-test.XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT
+export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh" GH_RECORDS="$tmp/records"
+# shellcheck disable=SC1090,SC1091 # the stand-in records, read at run time
+. "$RECORDS_LIB"
 
 git init -q --bare -b main "$tmp/origin.git" || exit 1
 work="$tmp/work"
@@ -25,28 +28,29 @@ mkdir -p "$work/scripts" "$work/.github/workflows"
 cp "$root/scripts/merge.sh" "$work/scripts/merge.sh"
 echo "name: integration" >"$work/.github/workflows/integration.yml"
 git -C "$work" add -A && git -C "$work" commit -qm "main" || exit 1
-main_sha="$(git -C "$work" rev-parse HEAD)"
 git -C "$work" remote add origin "$tmp/origin.git"
 git -C "$work" push -q origin main || exit 1
 
-records="$work/docs/tasks/t-1"
 git -C "$work" checkout -q -b task/t-1
-mkdir -p "$records"
-printf 'Spec review: not required\n' >"$records/egm_lite_checklist.md"
-printf 'Reviewed head: %s\n\nFinal verdict: LGTM\n' "$main_sha" >"$records/diff-review.md"
-printf 'Blocking issues: none\n' >"$records/code-review.md"
-git -C "$work" add -A && git -C "$work" commit -qm "records" || exit 1
+echo "change" >"$work/change.txt"
+git -C "$work" add -A && git -C "$work" commit -qm "change" || exit 1
 head="$(git -C "$work" rev-parse HEAD)"
 git -C "$work" push -q origin task/t-1 || exit 1
+records_pass "$head"
 
 bin="$tmp/bin"
 mkdir -p "$bin"
 cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
+# shellcheck disable=SC1090,SC1091
+. "$RECORDS_LIB"
+records_gh "$@"
+status=$?
+[ "$status" = 10 ] || exit "$status"
 case "$1 $2" in
   "pr view")
-    jq -n --arg head "$HEAD_SHA" '{state: "OPEN", baseRefName: "main", headRefName: "task/t-1",
-      headRefOid: $head, body: ("Summary\n\ncheck.sh: PASS " + $head), url: "https://github.com/\(env.PR_REPO)/pull/1"}'
+    jq -n --arg head "$HEAD_SHA" --arg body "$(cat "$GH_RECORDS/body")" '{state: "OPEN", baseRefName: "main",
+      headRefName: "task/t-1", headRefOid: $head, body: $body, url: "https://github.com/\(env.PR_REPO)/pull/1"}'
     ;;
   "pr checks")
     # merge.sh must name the pull request's repository, which can differ from gh's default repository.

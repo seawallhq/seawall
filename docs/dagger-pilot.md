@@ -122,7 +122,7 @@ The last five `pull_request` runs of `ci` before TEST-2333 ran without sccache. 
 | 50073919391 | `task/test-2323` | 102 | 69 |
 | 50073440665 | `task/test-2330` | 89 | 66 |
 
-The times with sccache, a cold run and a warm rerun with their statistics, are in the records of TEST-2333: [ci-times.md](tasks/test-2333/ci-times.md).
+The times with sccache, a cold run and a warm rerun with their statistics, are in the records of TEST-2333: [ci-times.md](https://github.com/seawallhq/seawall/blob/262b83f29bbfdc431fa668d2efe4d305e3901303/docs/tasks/test-2333/ci-times.md).
 
 ## Method
 

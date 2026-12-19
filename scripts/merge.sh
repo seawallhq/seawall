@@ -86,80 +86,259 @@ pr_repo="$(jq -r .url <<<"$info" | sed -n 's#^https://[^/]*/\([^/]*/[^/]*\)/pull
 [ "$is_draft" != "true" ] || refuse_now "PR #$pr is a draft: mark it ready with gh pr ready $pr after the code review is recorded"
 [ "$base" = "main" ] || refuse_later "the PR base is $base, not main"
 [[ "$branch" =~ ^task/[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]] || refuse_later "the branch $branch is not task/<task-id> (AGENTS.md rule 2)"
-task_id="${branch#task/}"
-records="docs/tasks/$task_id"
-
 git fetch --quiet origin "refs/heads/$branch" || refuse_now "git fetch of $branch failed"
 fetched="$(git rev-parse FETCH_HEAD)"
 [ "$fetched" = "$head" ] || refuse_now "the fetched branch head $fetched differs from the PR head $head"
+
+# The body without carriage returns, as GitHub can store a body edited in the browser with CRLF line ends.
+body="$(tr -d '\r' <<<"$body")"
 
 # Rule 7: the PR body has the exact PASS line for the head commit.
 if ! grep -qx "check.sh: PASS $head" <<<"$body"; then
   refuse_later "the PR body has no line 'check.sh: PASS $head' (AGENTS.md rule 7)"
 fi
 
-# show <path>: prints a file at the PR head, or nothing.
-show() {
-  git show "$head:$1" 2>/dev/null
+# gh_error <file>: gh's error lines from a stderr file, joined with spaces. It leaves out gh's "hint:" blocks,
+# their indented lines and empty lines.
+gh_error() {
+  grep -v -e '^hint:' -e '^[[:space:]]' -e '^$' "$1" | paste -sd ' ' -
 }
 
-# Rule 3: records.
-checklist="$(show "$records/egm_lite_checklist.md")"
-if [ -z "$checklist" ]; then
-  refuse_later "$records/egm_lite_checklist.md is missing (AGENTS.md rule 3)"
-else
-  spec_lines="$(grep -cE '^Spec review: (required|not required)$' <<<"$checklist")"
-  [ "$spec_lines" = "1" ] || refuse_later "the checklist needs exactly one 'Spec review:' line, found $spec_lines"
-  if grep -qx 'Spec review: required' <<<"$checklist"; then
-    spec="$(show "$records/spec-review.md")"
-    if [ -z "$spec" ]; then
-      refuse_later "$records/spec-review.md is missing, and the checklist says the spec review is required"
-    else
-      verdict="$(grep -E '^Final verdict: ' <<<"$spec" | tail -n 1)"
-      case "$verdict" in
-        "Final verdict: LGTM") ;;
-        "Final verdict: known risks")
-          grep -q '^## Known risks' <<<"$checklist" || refuse_later "spec-review.md ends with known risks, but the checklist has no '## Known risks' section (AGENTS.md rule 14)"
-          ;;
-        *) refuse_later "the last spec-review verdict is '$verdict', not LGTM or known risks" ;;
-      esac
-    fi
-  fi
-fi
+# have_commit <sha>: true when the commit is in the clone, after one git fetch of it from origin if needed.
+have_commit() {
+  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  git fetch --quiet origin "$1" >/dev/null 2>&1
+  git cat-file -e "$1^{commit}" 2>/dev/null
+}
 
-diff_review="$(show "$records/diff-review.md")"
-if [ -z "$diff_review" ]; then
-  refuse_later "$records/diff-review.md is missing (AGENTS.md rule 3)"
-else
-  verdict="$(grep -E '^Final verdict: ' <<<"$diff_review" | tail -n 1)"
-  [ "$verdict" = "Final verdict: LGTM" ] || refuse_later "the last diff-review verdict is '$verdict', not 'Final verdict: LGTM'"
-  reviewed="$(grep -E '^Reviewed head: [0-9a-f]{40}$' <<<"$diff_review" | tail -n 1 | awk '{print $3}')"
-  if [ -z "$reviewed" ]; then
-    refuse_later "diff-review.md has no 'Reviewed head: <full sha>' line (AGENTS.md rule 4)"
-  elif ! git merge-base --is-ancestor "$reviewed" "$head" 2>/dev/null; then
-    refuse_later "the last reviewed head $reviewed is not an ancestor of the PR head"
+# The records of AGENTS.md rule 3 are the "## Records" block of the pull request body and the record comments
+# of the pull request. A record comment is one whose first line is a "## Spec review round ", "## Diff review
+# round ", "## Code review", "## Code review (continued)" or "## Coordinator decisions" heading, or whose whole
+# body is "Accepted by: owner <full sha>". Every other comment is ignored. A record comment counts only when
+# its author is a user, not a bot, with the write, maintain or admin permission on the repository, so a
+# passer-by or a bot can neither post a round nor block a merge. A 404 of the permission lookup means "not a
+# collaborator", which does not count. Any other failed or unreadable gh answer refuses.
+rec_tmp="$(mktemp -d "$tmp_base/merge-sh-records.XXXXXX")" || refuse_now "mktemp failed"
+trap 'rm -rf "$rec_tmp"' EXIT
+[ -n "$pr_host" ] && [ -n "$pr_repo" ] ||
+  refuse_now "cannot read the comments of PR #$pr: no repository in the pull request URL"
+if ! raw_comments="$(gh api "repos/$pr_repo/issues/$pr/comments?per_page=100" --hostname "$pr_host" --paginate \
+  2>"$rec_tmp/err" </dev/null)"; then
+  refuse_now "cannot read the comments of PR #$pr: $(gh_error "$rec_tmp/err")"
+fi
+# --paginate prints one JSON array for each page.
+if ! comments="$(jq -cs '
+    [.[] | if type == "array" then .[] else error("not a list") end]
+    | map(if (.id | type) == "number" and (.user.login | type) == "string" and (.created_at | type) == "string"
+            and (.updated_at | type) == "string" and ((.body // "") | type) == "string"
+          then {id, type: (.user.type // ""), login: .user.login, created: .created_at, updated: .updated_at,
+            body: ((.body // "") | gsub("\r"; "") | sub("\n$"; ""))}
+          else error("a comment without its fields") end)
+    | sort_by(.created, .id)' <<<"$raw_comments" 2>/dev/null)"; then
+  refuse_now "the comments of PR #$pr are unreadable"
+fi
+comment_count="$(jq length <<<"$comments")"
+
+# record_kind <body>: spec, diff, code, decisions or accept for a record comment, nothing for any other comment.
+record_kind() {
+  local first="${1%%$'\n'*}"
+  case "$first" in
+    "## Spec review round "*) echo spec ;;
+    "## Diff review round "*) echo diff ;;
+    "## Code review" | "## Code review (continued)") echo code ;;
+    "## Coordinator decisions") echo decisions ;;
+    *) if [[ "$1" =~ ^Accepted\ by:\ owner\ [0-9a-f]{40}$ ]]; then echo accept; fi ;;
+  esac
+}
+
+# permission_of <login>: sets perm to the author's permission, with one lookup for each login, or refuses when
+# gh fails. The answers are kept as "<login> <permission>" lines.
+permissions=""
+permission_of() {
+  local login="$1"
+  perm="$(awk -v l="$login" '$1 == l { print $2; exit }' <<<"$permissions")"
+  [ -z "$perm" ] || return 0
+  if perm="$(gh api "repos/$pr_repo/collaborators/$login/permission" --hostname "$pr_host" --jq .permission \
+    2>"$rec_tmp/err" </dev/null)"; then
+    case "$perm" in
+      admin | maintain | write | triage | read | none) ;;
+      *) refuse_now "the permission of the comment author $login is unreadable: '$perm'" ;;
+    esac
+  elif grep -q 'HTTP 404' "$rec_tmp/err"; then
+    perm=none
   else
-    # Rule 5: nothing outside the records folder changed after the last diff review.
-    changed="$(git diff --name-only "$reviewed" "$head" -- . ":(exclude)$records")"
-    [ -z "$changed" ] || refuse_later "files changed after the last diff review (AGENTS.md rule 5): $(tr '\n' ' ' <<<"$changed")"
+    refuse_now "cannot read the permission of the comment author $login: $(gh_error "$rec_tmp/err")"
+  fi
+  permissions+="$login $perm"$'\n'
+}
+
+# The record comments that count, in posting order: $rec_tmp/<n> holds the body, and the arrays hold the kind,
+# the comment id, the author's permission and whether the comment was edited after it was posted.
+rec_kind=()
+rec_id=()
+rec_perm=()
+rec_edited=()
+for ((i = 0; i < comment_count; i++)); do
+  c_body="$(jq -r --argjson i "$i" '.[$i].body' <<<"$comments")"
+  kind="$(record_kind "$c_body")"
+  [ -n "$kind" ] || continue
+  [ "$(jq -r --argjson i "$i" '.[$i].type' <<<"$comments")" = "User" ] || continue
+  login="$(jq -r --argjson i "$i" '.[$i].login' <<<"$comments")"
+  permission_of "$login"
+  case "$perm" in
+    admin | maintain | write) ;;
+    *) continue ;;
+  esac
+  n="${#rec_kind[@]}"
+  printf '%s\n' "$c_body" >"$rec_tmp/$n"
+  rec_kind+=("$kind")
+  rec_id+=("$(jq -r --argjson i "$i" '.[$i].id' <<<"$comments")")
+  rec_perm+=("$perm")
+  rec_edited+=("$(jq -r --argjson i "$i" '.[$i] | if .updated == .created then "no" else "yes" end' <<<"$comments")")
+done
+
+# rounds_of <kind>: the indexes of the record comments of one kind, in posting order.
+rounds_of() {
+  local n
+  for n in "${!rec_kind[@]}"; do
+    if [ "${rec_kind[$n]}" = "$1" ]; then echo "$n"; fi
+  done
+}
+
+# last_verdict <n>: the last "Final verdict:" line of a record comment.
+last_verdict() {
+  grep -E '^Final verdict: ' "$rec_tmp/$1" | tail -n 1
+}
+
+# reviewed_head <n>: the sha of the one "Reviewed head: <full sha>" line of a comment, or nothing.
+reviewed_head() {
+  local found
+  found="$(grep -E '^Reviewed head: ' "$rec_tmp/$1")"
+  if [[ "$found" =~ ^Reviewed\ head:\ ([0-9a-f]{40})$ ]]; then echo "${BASH_REMATCH[1]}"; fi
+}
+
+# block_value <label>: sets bv to the value of the one "<label>: " line of the body, or refuses.
+block_value() {
+  local found count
+  bv=""
+  found="$(grep -E "^$1: " <<<"$body")"
+  count="$(grep -c . <<<"$found")"
+  if [ "$count" != 1 ]; then
+    refuse_later "the '## Records' block of the PR body needs exactly one '$1:' line, found $count (AGENTS.md rule 3)"
+    return 1
+  fi
+  bv="${found#"$1: "}"
+}
+
+# Rule 4, the verdict rule, on every spec and diff round comment that counts: the reviewer's answer starts at
+# the first non-blank line after the heading and its "Round date:" or "Reviewed head:" line. When that line is
+# [✅ LGTM], the last "Final verdict:" line is "Final verdict: LGTM", otherwise it is not.
+LGTM_LINE='[✅ LGTM]'
+for n in $(rounds_of spec) $(rounds_of diff); do
+  heading="$(head -n 1 "$rec_tmp/$n")"
+  if ! [[ "$heading" =~ ^##\ Spec\ review\ round\ [1-9][0-9]*$ ||
+    "$heading" =~ ^##\ Diff\ review\ round\ [1-9][0-9]*(\ \((decision|fix-diff|rebase)\))?$ ]]; then
+    refuse_later "the record comment ${rec_id[$n]} has the heading '$heading', not a round heading of AGENTS.md rule 4"
+    continue
+  fi
+  first="$(awk 'NR == 1 { next } /^(Round date|Reviewed head): / || !NF { next } { print; exit }' "$rec_tmp/$n")"
+  verdict="$(last_verdict "$n")"
+  if [ -z "$verdict" ]; then
+    refuse_later "the round comment '$heading' (${rec_id[$n]}) has no 'Final verdict:' line (AGENTS.md rule 4)"
+  elif [ "$first" = "$LGTM_LINE" ] && [ "$verdict" != "Final verdict: LGTM" ]; then
+    refuse_later "the round comment '$heading' (${rec_id[$n]}) opens with $LGTM_LINE but ends with '$verdict' (AGENTS.md rule 4)"
+  elif [ "$first" != "$LGTM_LINE" ] && [ "$verdict" = "Final verdict: LGTM" ]; then
+    refuse_later "the round comment '$heading' (${rec_id[$n]}) does not open with $LGTM_LINE but ends with 'Final verdict: LGTM' (AGENTS.md rule 4)"
+  fi
+done
+
+# Rule 3: the spec review.
+spec_lines="$(grep -cE '^Spec review: (required|not required)$' <<<"$body")"
+[ "$spec_lines" = "1" ] ||
+  refuse_later "the '## Records' block of the PR body needs exactly one 'Spec review:' line, found $spec_lines (AGENTS.md rule 3)"
+if block_value "Spec verdict"; then
+  if grep -qx 'Spec review: required' <<<"$body"; then
+    last_spec="$(rounds_of spec | tail -n 1)"
+    case "$bv" in
+      "Final verdict: LGTM" | "Final verdict: known risks")
+        if [ -z "$last_spec" ]; then
+          refuse_later "the PR has no '## Spec review round' comment, and the PR body says the spec review is required (AGENTS.md rule 3)"
+        elif [ "$(last_verdict "$last_spec")" != "$bv" ]; then
+          refuse_later "the PR body says 'Spec verdict: $bv', but the last spec round comment ends with '$(last_verdict "$last_spec")'"
+        elif [ "$bv" = "Final verdict: known risks" ] && ! grep -q '^### Known risks' "$rec_tmp/$last_spec"; then
+          refuse_later "the last spec round ends with known risks, but its comment has no '### Known risks' section (AGENTS.md rule 14)"
+        fi
+        ;;
+      *) refuse_later "the spec verdict of the PR body is '$bv', not 'Final verdict: LGTM' or 'Final verdict: known risks'" ;;
+    esac
+  elif [ "$bv" != none ]; then
+    refuse_later "the spec review is not required, so the PR body says 'Spec verdict: none', not 'Spec verdict: $bv'"
   fi
 fi
 
-code_review="$(show "$records/code-review.md")"
-if [ -z "$code_review" ]; then
-  refuse_later "$records/code-review.md is missing (AGENTS.md rule 3)"
+# Rule 3 and 5: the diff review. Records commits no longer exist, so the last reviewed head is the PR head.
+last_diff="$(rounds_of diff | tail -n 1)"
+last_reviewed=""
+if block_value "Last reviewed head"; then
+  last_reviewed="$bv"
+  [ "$last_reviewed" = "$head" ] ||
+    refuse_later "the last reviewed head $last_reviewed of the PR body is not the PR head $head (AGENTS.md rule 5)"
+fi
+if block_value "Diff verdict"; then
+  if [ "$bv" != "Final verdict: LGTM" ]; then
+    refuse_later "the diff verdict of the PR body is '$bv', not 'Final verdict: LGTM'"
+  elif [ -z "$last_diff" ]; then
+    refuse_later "the PR has no '## Diff review round' comment (AGENTS.md rule 3)"
+  elif [ "$(last_verdict "$last_diff")" != "$bv" ]; then
+    refuse_later "the PR body says 'Diff verdict: $bv', but the last diff round comment ends with '$(last_verdict "$last_diff")'"
+  fi
+fi
+if [ -n "$last_diff" ]; then
+  reviewed="$(reviewed_head "$last_diff")"
+  if [ -z "$reviewed" ]; then
+    refuse_later "the last diff round comment has no one 'Reviewed head: <full sha>' line (AGENTS.md rule 4)"
+  elif [ -n "$last_reviewed" ] && [ "$reviewed" != "$last_reviewed" ]; then
+    refuse_later "the last diff round comment reviewed $reviewed, but the PR body says 'Last reviewed head: $last_reviewed'"
+  fi
+fi
+
+# Rule 3: the code review. The last "Blocking issues:" line of the code review comments counts.
+code_rounds="$(rounds_of code)"
+first_code="$(head -n 1 <<<"$code_rounds")"
+if [ -z "$code_rounds" ] || [ "$(head -n 1 "$rec_tmp/$first_code")" != "## Code review" ]; then
+  refuse_later "the PR has no '## Code review' comment (AGENTS.md rule 3)"
 else
-  blocking="$(grep -E '^Blocking issues: ' <<<"$code_review" | tail -n 1)"
-  [ "$blocking" = "Blocking issues: none" ] || refuse_later "the last 'Blocking issues:' line in code-review.md is '$blocking', not 'Blocking issues: none'"
+  blocking=""
+  for n in $code_rounds; do
+    line="$(grep -E '^Blocking issues: ' "$rec_tmp/$n" | tail -n 1)"
+    [ -z "$line" ] || blocking="$line"
+  done
+  [ "$blocking" = "Blocking issues: none" ] ||
+    refuse_later "the last 'Blocking issues:' line of the code review comments is '$blocking', not 'Blocking issues: none'"
+fi
+if block_value "Blocking issues"; then
+  [ "$bv" = none ] || refuse_later "the PR body says 'Blocking issues: $bv', not 'Blocking issues: none'"
 fi
 
 # The gate files: the integration check on a pull request runs the pull request's own copy of the workflow and
-# its scripts, so a pull request that changes them can
-# weaken the check that judges it. A change to any of them, compared with main, needs one "## Gate changes"
-# section in the checklist that names each changed file in backticks and has the line "Accepted by: owner".
-# Only the owner writes that line (AGENTS.md rule 8). The code under test, such as the test files and the Cargo
-# manifests, is not a gate file: the diff and code reviews cover it.
+# its scripts, so a pull request that changes them can weaken the check that judges it. A change to any of
+# them, compared with main, needs one "## Gate changes" section in the PR body that names each changed file in
+# backticks, and the owner's acceptance (AGENTS.md rule 8): a comment whose whole body is "Accepted by: owner
+# <full sha>", posted by an author with the admin permission and never edited, where the gate files' diff from
+# the merge base to <sha> is the same patch as their diff from the merge base to the head. So a clean rebase
+# keeps the acceptance, and any change to a gate file needs a new one. The code under test, such as the test
+# files and the Cargo manifests, is not a gate file: the diff and code reviews cover it.
 gate_files=(.github/workflows/integration.yml scripts/check-integration.sh scripts/lib/git-env.sh)
+head_patch=""
+
+# gate_patch <sha>: the patch id of the gate files' diff from the merge base of main and <sha> to <sha>, with
+# whitespace kept (--verbatim), or nothing for an empty diff.
+gate_patch() {
+  local mb
+  mb="$(git merge-base "$main_sha" "$1" 2>/dev/null)" || return 1
+  git diff --no-renames "$mb" "$1" -- "${gate_files[@]}" | git patch-id --verbatim | awk '{ print $1 }'
+}
+
 if ! gate_changed="$(git diff --name-only --no-renames "$main_sha" "$head" -- "${gate_files[@]}")"; then
   refuse_later "git diff of the gate files between main and the PR head failed"
 elif [ -n "$gate_changed" ]; then
@@ -167,7 +346,13 @@ elif [ -n "$gate_changed" ]; then
   # The diff compares the head with main, not with the merge base, so a branch that is behind a gate change on
   # main differs from main too. The refusal names both causes.
   gate_why="the gate files $gate_list differ between main and the PR head (the PR changed them, or main changed them after the branch started, which a rebase fixes, AGENTS.md rule 6)"
-  # Reads the checklist line by line, as CommonMark does:
+  # An empty gate diff from the merge base to the head means that only main changed the gate files.
+  head_patch="$(gate_patch "$head")"
+fi
+if [ -n "$gate_changed" ] && [ -z "$head_patch" ]; then
+  refuse_later "$gate_why, and the PR itself does not change them, so no acceptance can match: rebase the branch on main (AGENTS.md rule 6)"
+elif [ -n "$gate_changed" ]; then
+  # Reads the PR body line by line, as CommonMark does:
   # - A fence is a run of at least three backticks or tildes, indented by at most three spaces. A run of
   #   backticks whose line has another backtick after it is not a fence. Only a run of the same character, at
   #   least as long and with nothing after it but spaces, closes the fenced code block.
@@ -206,35 +391,49 @@ elif [ -n "$gate_changed" ]; then
       if (level == 1 || level == 2) in_section = 0
       if (in_section) print mark " " $0
     }
-    END { if (fence != "") print "OPEN" }' <<<"$checklist")"
-  # Only lines outside fenced code blocks count, for the file names and for the "Accepted by:" lines.
+    END { if (fence != "") print "OPEN" }' <<<"$body")"
+  # Only lines outside fenced code blocks name a file.
   gate_text="$(sed -n 's/^T //p' <<<"$gate_read")"
   gate_sections="$(grep -cx S <<<"$gate_read")"
   if grep -qx OPEN <<<"$gate_read"; then
-    refuse_later "$gate_why, and the checklist ends inside a fenced code block, so its '## Gate changes' section cannot be read (AGENTS.md rule 8)"
+    refuse_later "$gate_why, and the PR body ends inside a fenced code block, so its '## Gate changes' section cannot be read (AGENTS.md rule 8)"
   elif [ "$gate_sections" -eq 0 ]; then
-    refuse_later "$gate_why, and the checklist has no '## Gate changes' section with 'Accepted by: owner' (AGENTS.md rule 8)"
+    refuse_later "$gate_why, and the PR body has no '## Gate changes' section (AGENTS.md rule 8)"
   elif [ "$gate_sections" -gt 1 ]; then
-    refuse_later "$gate_why, and the checklist has $gate_sections '## Gate changes' sections, not one (AGENTS.md rule 8)"
+    refuse_later "$gate_why, and the PR body has $gate_sections '## Gate changes' sections, not one (AGENTS.md rule 8)"
   else
     unnamed=()
     while IFS= read -r file; do
       grep -qF "\`$file\`" <<<"$gate_text" || unnamed+=("$file")
     done <<<"$gate_changed"
-    [ "${#unnamed[@]}" -eq 0 ] || refuse_later "the '## Gate changes' section of the checklist does not name the changed gate files ${unnamed[*]} (AGENTS.md rule 8)"
-    # The section must have the line "Accepted by: owner", and no "Accepted by:" line with another value.
-    accepted="$(grep -E '^Accepted by:' <<<"$gate_text" | sort -u)"
-    if [ "$accepted" != "Accepted by: owner" ]; then
-      refuse_later "the '## Gate changes' section of the checklist needs 'Accepted by: owner' and no other 'Accepted by:' line, for the changed gate files $gate_list (AGENTS.md rule 8)"
+    [ "${#unnamed[@]}" -eq 0 ] || refuse_later "the '## Gate changes' section of the PR body does not name the changed gate files ${unnamed[*]} (AGENTS.md rule 8)"
+  fi
+  # The owner's acceptance.
+  accepted=""
+  why=()
+  for n in $(rounds_of accept); do
+    sha="$(sed 's/^Accepted by: owner //' "$rec_tmp/$n")"
+    if [ "${rec_perm[$n]}" != admin ]; then
+      why+=("comment ${rec_id[$n]}: the author has the ${rec_perm[$n]} permission, not admin")
+    elif [ "${rec_edited[$n]}" != no ]; then
+      why+=("comment ${rec_id[$n]}: edited after it was posted")
+    elif ! have_commit "$sha"; then
+      why+=("comment ${rec_id[$n]}: the commit $sha is not available")
+    elif [ "$(gate_patch "$sha")" != "$head_patch" ]; then
+      why+=("comment ${rec_id[$n]}: the gate files changed after $sha")
+    else
+      accepted="$sha"
+      break
+    fi
+  done
+  if [ -z "$accepted" ]; then
+    if [ "${#why[@]}" -eq 0 ]; then
+      refuse_later "$gate_why, and no comment 'Accepted by: owner <full sha>' accepts them (AGENTS.md rule 8)"
+    else
+      refuse_later "$gate_why, and no comment 'Accepted by: owner <full sha>' accepts the head's gate diff: $(printf '%s; ' "${why[@]}" | sed 's/; $//') (AGENTS.md rule 8)"
     fi
   fi
 fi
-
-# gh_error <file>: gh's error lines from a stderr file, joined with spaces. It leaves out gh's "hint:" blocks,
-# their indented lines and empty lines.
-gh_error() {
-  grep -v -e '^hint:' -e '^[[:space:]]' -e '^$' "$1" | paste -sd ' ' -
-}
 
 # integration_state: prints the state of the integration workflow on the head commit: SUCCESS, MISSING,
 # "unreadable" with the reason, the states of pending entries with no run link, or the states that are not
@@ -311,9 +510,8 @@ integration_state() {
 }
 
 # The carry of AGENTS.md rule 8: a passing integration run on an old head counts for a head that
-# scripts/rebase-clean.sh made from it by a clean rebase. The text of the "## Round N (rebase)" round only names
-# the commits: the script recomputes the clean claim, the rule 5 check after the round, the gate files and the
-# old run. The reviewed code of the old head stays a check of the review rounds (rule 6).
+# scripts/rebase-clean.sh made from it by a clean rebase. The text of its "## Diff review round N (rebase)"
+# comment only names the commits: the script recomputes the clean claim, the gate files and the old run. The reviewed code of the old head stays a check of the review rounds (rule 6).
 # The patterns of scripts/rebase-clean.sh, copied because the copy on main runs from a temporary file and cannot
 # source another file. scripts/tests/test_merge_carry.sh checks that the two copies are the same.
 PAIR_RE='^ *([0-9]+|-): +[0-9a-f-]+ [<>] '
@@ -383,20 +581,13 @@ round_sha() {
   [ "$(grep -c . <<<"$found")" = 1 ] && [[ "$found" =~ $re ]] && echo "${BASH_REMATCH[1]}"
 }
 
-# have_commit <sha>: true when the commit is in the clone, after one git fetch of it from origin if needed.
-have_commit() {
-  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
-  git fetch --quiet origin "$1" >/dev/null 2>&1
-  git cat-file -e "$1^{commit}" 2>/dev/null
-}
-
 # carry: follows the chain of clean rebases back from the head, at most carry_max hops, to an old head whose
 # newest integration runs passed. On success it fills carry_lines with one line for each hop, from the head
 # back. Otherwise it sets carry_reason and fails.
 carry_lines=()
 carry_reason=""
 carry() {
-  local h="$head" hop dr heading ln section rv_lines first ob oh nb nh nbase rd old_count new_count state
+  local h="$head" hop rn n section rv_lines first ob oh nb nh nbase rd old_count new_count state
   local hops=()
   # 0. Every finished run on the head counts: gh pr checks keeps only the newest entry of each event, and an
   # entry with no run link can hide the real run, so a failed run on the head ends the carry, also when a newer
@@ -413,16 +604,29 @@ carry() {
       ;;
   esac
   for ((hop = 1; hop <= carry_max; hop++)); do
-    # 1. The last round of diff-review.md at h is a round that scripts/rebase-clean.sh wrote.
-    dr="$(git show "$h:$records/diff-review.md" 2>/dev/null)"
-    heading="$(grep -n '^## Round' <<<"$dr" | tail -n 1)"
-    ln="${heading%%:*}"
-    heading="${heading#*:}"
-    if ! [[ "$heading" =~ ^##\ Round\ [0-9]+\ \(rebase\)$ ]]; then
-      carry_reason="the last round of diff-review.md at $h is not a (rebase) round"
-      return 1
+    # 1. The round of h, a (rebase) round comment that scripts/rebase-clean.sh posted: on the first hop the last
+    # diff round comment, on a later hop the newest (rebase) round comment whose "New head:" is h.
+    rn=""
+    if [ "$hop" -eq 1 ]; then
+      if [ -n "$last_diff" ] && [[ "$(head -n 1 "$rec_tmp/$last_diff")" =~ ^##\ Diff\ review\ round\ [0-9]+\ \(rebase\)$ ]]; then
+        rn="$last_diff"
+      else
+        carry_reason="the last diff round comment is not a (rebase) round"
+        return 1
+      fi
+    else
+      for n in $(rounds_of diff); do
+        if [[ "$(head -n 1 "$rec_tmp/$n")" =~ ^##\ Diff\ review\ round\ [0-9]+\ \(rebase\)$ ]] &&
+          [ "$(round_sha "$(cat "$rec_tmp/$n")" "New head")" = "$h" ]; then
+          rn="$n"
+        fi
+      done
+      if [ -z "$rn" ]; then
+        carry_reason="no (rebase) round comment names $h as its new head"
+        return 1
+      fi
     fi
-    section="$(tail -n "+$ln" <<<"$dr")"
+    section="$(cat "$rec_tmp/$rn")"
     rv_lines="$(grep -E '^Reviewed head: ' <<<"$section")"
     first="$(awk '/^Reviewed head: / { found = 1; next } found && NF { print; exit }' <<<"$section")"
     ob="$(round_sha "$section" "Old base")"
@@ -432,13 +636,12 @@ carry() {
     if ! [[ "$rv_lines" =~ ^Reviewed\ head:\ [0-9a-f]{40}$ ]] || [ "$first" != "[✅ LGTM]" ] ||
       ! grep -q '^scripts/rebase-clean.sh checked the clean claim' <<<"$section" ||
       [ -z "$ob" ] || [ -z "$oh" ] || [ -z "$nb" ] || [ -z "$nh" ] || [ "$nh" != "${rv_lines#Reviewed head: }" ]; then
-      carry_reason="the (rebase) round of diff-review.md at $h is not a round of scripts/rebase-clean.sh"
+      carry_reason="the (rebase) round comment ${rec_id[$rn]} is not a round of scripts/rebase-clean.sh"
       return 1
     fi
-    # 2. The rebased head is an ancestor of h, and only the records folder changed after it (rule 5).
-    if ! git merge-base --is-ancestor "$nh" "$h" 2>/dev/null ||
-      ! git diff --quiet "$nh" "$h" -- . ":(exclude)$records" 2>/dev/null; then
-      carry_reason="files changed after the (rebase) round at $h"
+    # 2. The round's new head is h: records commits no longer exist, so nothing changed after the round (rule 5).
+    if [ "$nh" != "$h" ]; then
+      carry_reason="the (rebase) round comment ${rec_id[$rn]} names the new head $nh, not $h"
       return 1
     fi
     # 3. The old head and the old base are in the clone.

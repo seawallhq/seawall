@@ -1,5 +1,0 @@
-# Follow-ups: TEST-2367
-
-*   Code review, finding 3 (nit): in `.claude/workflows/task-runner.js`, the verdict guard in `reviewRound` runs a verdict-fix step after a failing last diff, fix-diff or rebase round, whose caller escalates right after. Skip the guard, or its escalation, when `!pass && last && !isSpec`, so the escalation names the real cause.
-*   Code review, finding 4 (nit): in `scripts/check_docs.py`, `check_verdicts` treats any unfenced line that starts with `## Round ` as a new round, including one in reviewer output. Match only the heading formats the runner writes, such as `^## Round \d+( \((decision|fix-diff|rebase)\))?$`, after checking every format the runner uses.
-*   Diff review round 2 (fix-diff), finding 2 (P3): in `scripts/check_docs.py`, `check_verdicts` ends an open fence at any `### Triage` line. A fence that the reviewer output closes properly and that quotes a records file holding "### Triage" then ends early, and a quoted `Final verdict:` line can become the round's verdict. Apply the `closes_before_triage` lookahead to the triage heading too, closing only when the fence does not close before the next `## Round ` heading.
