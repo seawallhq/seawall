@@ -1,4 +1,4 @@
-# Models and local operation (a later slice of Seawall)
+# Models and local operation
 
 *   **Author:** Filipe Oliveira
 *   **Status:** Draft, revised after review
@@ -8,23 +8,23 @@
 
 ## Overview
 
-This document designs the slice "Models and local operation". It builds on the first slice, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
+This document designs models and local operation for Seawall. Nothing in it is built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
 
-The owner set the scope on 2026-12-18. The slice does five things:
+The owner set the scope on 2026-12-18. This design does five things:
 
 1.  **Check files approved by a person.** A new check file runs only after an approver approves its exact bytes. Every such file is `human-only`: it reports a finding and changes nothing on a target. A draft comes from one of three sources: a file that a person writes, an import of a structured security record in the OSV format, or a model that reads an advisory.
-2.  **Open-weight models behind one service.** Seawall uses open-weight models only. It reaches them only through the model service `seawall-modeld`, over one wire format: the OpenAI-compatible chat completions request. The model drafts `human-only` check files and nothing else. The design names no fixed model: it picks one for each use from scores read at primary sources, then confirms the pick on Seawall's own evaluation set. The default of this slice is `gpt-oss-120b`.
+2.  **Open-weight models behind one service.** Seawall uses open-weight models only. It reaches them only through the model service `seawall-modeld`, over one wire format: the OpenAI-compatible chat completions request. The model drafts `human-only` check files and nothing else. The design names no fixed model: it picks one for each use from scores read at primary sources, then confirms the pick on Seawall's own evaluation set. The default of this design is `gpt-oss-120b`.
 3.  **Two routes.** The local route reaches a runtime on a loopback address of the tool's machine. The hosted route reaches one OpenAI-compatible endpoint over HTTPS: OpenRouter, Nous Portal, a direct inference provider from a built-in list, or a runtime that the operator runs, on a rented GPU or their own machine. Each endpoint kind has privacy settings that Seawall puts in every request or that the operator confirms, and the hosted route has a monthly spend cap. In strict local mode the hosted route does not exist.
 4.  **An egress statement.** `seawall model statement` prints what Seawall's own processes can send, to which address, under which settings, and what Seawall does not control.
 5.  **An audit export.** `seawall evidence export --audit` writes a folder that an auditor checks with the copied `seawall evidence verify`, a Rust subcommand that needs no installation.
 
-The slice imports structured data before it uses a model. Debian and Ubuntu publish their fixes as OSV records: a package, a release and a fixed version, as data. The import needs no model and no extraction from prose. No public benchmark tests the step from a CVE to a package and its fixed version, so the slice does not rely on a model to recall it. Model drafting serves the advisories that have no such record, and the model reads the values from the advisory text in its prompt. Milestone MO1 builds the import and the approval path with no model. MO2 adds the model service and the local route, MO3 adds model drafts and the evaluation set, MO5 adds the hosted route, and MO6 measures the model.
+This design imports structured data before it uses a model. Debian and Ubuntu publish their fixes as OSV records: a package, a release and a fixed version, as data. The import needs no model and no extraction from prose. No public benchmark tests the step from a CVE to a package and its fixed version, so this design does not rely on a model to recall it. Model drafting serves the advisories that have no such record, and the model reads the values from the advisory text in its prompt. The import and the approval path work with no model.
 
-Model explanations of findings and model-drafted reversible check files are out of this slice. They are listed under "Non-Goals" as the later entry "Explanations and reversible drafts".
+Model explanations of findings and model-drafted reversible check files are out of this design. They are listed under "Non-Goals" as the later entry "Explanations and reversible drafts".
 
 ## Vocabulary
 
-The first slice's vocabulary holds (design, [Vocabulary](seawall.md#vocabulary)). The goals G1 to G5, the milestones M0 to M2, the range, the approver and the operator are defined there. The rules that this document cites by number are the rules of [AGENTS.md](../../AGENTS.md). This slice adds these terms:
+The base design's vocabulary holds (design, [Vocabulary](seawall.md#vocabulary)). The goals G1 to G5, the range, the approver and the operator are defined there. The rules that this document cites by number are the rules of [AGENTS.md](../../AGENTS.md). This design adds these terms:
 
 *   **Model:** a language model that takes text and returns text. **Open-weight model:** a model whose weights are published under a license that lets the operator run it. Seawall uses only these, on both routes.
 *   **Route:** one way to reach a model. `local` reaches a runtime on a loopback address of the tool's machine. `hosted` reaches one HTTPS endpoint elsewhere.
@@ -33,9 +33,9 @@ The first slice's vocabulary holds (design, [Vocabulary](seawall.md#vocabulary))
 *   **Privacy settings:** for each endpoint kind, the request fields that Seawall puts in every hosted request, and the account settings that the operator confirms in `model.toml`. The model service refuses the hosted route until both hold.
 *   **First hop:** the endpoint that Seawall connects to. A privacy setting binds the first hop. A router such as OpenRouter or Nous Portal can pass a request to another provider, whose own terms then apply.
 *   **Spend cap:** the most that the hosted route spends in one calendar month (UTC), counted by the model service.
-*   **Strict local mode:** `mode = "local"`. The hosted route does not exist, and no prompt or model traffic leaves the machine. The gateway's SSH connections to targets are as in the first slice.
+*   **Strict local mode:** `mode = "local"`. The hosted route does not exist, and no prompt or model traffic leaves the machine. The gateway's SSH connections to targets are as in the base design.
 *   **Model service:** `seawall-modeld`, the only Seawall process that connects to a route.
-*   **Task:** one of a closed list of jobs that the gateway asks the model to do. This slice has one, `draft_check`.
+*   **Task:** one of a closed list of jobs that the gateway asks the model to do. This design has one, `draft_check`.
 *   **Prompt:** the exact bytes of one HTTP request body that the gateway builds and the model service forwards to a route.
 *   **Digest:** the SHA-256 value, in lower-case hexadecimal, of a byte string: a prompt, a model output or a check file. A digest names stored content. The record keeps the word "fingerprint" for the SHA-256 of a record line.
 *   **Content store:** the folder `/var/lib/seawall/content/`, where the gateway keeps prompts, outputs and drafts, each in a file named by its digest.
@@ -46,7 +46,7 @@ The first slice's vocabulary holds (design, [Vocabulary](seawall.md#vocabulary))
 *   **Source package and binary package:** Debian builds one or more binary packages, which `dpkg` installs, from one source package. OSV records and security notices name source packages. The helper's fact `package_version` reads binary packages.
 *   **Evaluation set:** the fixture advisories built into Seawall, each with the triples it holds and the map to use. `seawall model evaluate` runs a model on them and writes the result to the record.
 *   **Filter:** the check that refuses a prompt when the advisory text holds a key, a scope value or the installation identifier.
-*   **Installation identifier:** the random identifier that the first slice writes into every record line as `installation`.
+*   **Installation identifier:** the random identifier that the base design writes into every record line as `installation`.
 *   **Pseudonym:** `target-1`, `target-2` and so on, which replace target names in the typed fields of every hosted prompt.
 *   **Canary:** a made-up host name, address or key in a test scope file. A test fails when a canary appears in any prompt.
 *   **Egress statement:** the text that `seawall model statement` prints.
@@ -55,48 +55,48 @@ The first slice's vocabulary holds (design, [Vocabulary](seawall.md#vocabulary))
 
 ## The Problem
 
-The first slice ships four check files built into the gateway. A new weakness needs a new check file, and today only a developer of Seawall can add one. For an organisation without a security team, most new weaknesses arrive as security notices for a distribution. A Debian Security Advisory names a source package, a release and the version that fixes it. Debian and Ubuntu also publish the same facts as OSV records.
+The base design ships four check files built into the gateway. A new weakness needs a new check file, and today only a developer of Seawall can add one. For an organisation without a security team, most new weaknesses arrive as security notices for a distribution. A Debian Security Advisory names a source package, a release and the version that fixes it. Debian and Ubuntu also publish the same facts as OSV records.
 
 Turning a notice into a check file is clerical work. A wrong check file is harmful, though. A wrong fixed version, or a package name that is not installed under that name, makes a vulnerable target report `clean`.
 
-So the slice needs three things:
+So this design needs three things:
 
-1.  A way for a person to add a check file, with the same approval rule that the first slice uses for plans: an approver approves exact bytes.
+1.  A way for a person to add a check file, with the same approval rule that the base design uses for plans: an approver approves exact bytes.
 2.  A conversion from structured data, which needs no extraction from prose, for the notices that have an OSV record.
 3.  A model draft for the notices that have none, kept as a draft until a person approves it. The strongest open-weight models need hardware that a small organisation does not own, so the operator can also reach them through a hosted endpoint.
 
-Using a model brings three risks that the first slice did not have:
+Using a model brings three risks that the base design did not have:
 
 1.  **A model's output can act.** A drafted check file that runs without review lets a model decide what Seawall checks.
 2.  **Hostile input.** An advisory is text from outside. Its author can write instructions to the model into it.
 3.  **Data leaves the machine.** A hosted prompt reaches a third party. In November 2026, after a canary study by the security firm Dragos, OpenRouter off-boarded three inference providers, which it did not name, and removed 125 endpoints from zero-data-retention eligibility (OpenRouter, 2026-11-22). Together AI reported that an unauthorized party downloaded prompt samples that it had stored from requests to MiniMax M3, GLM-5.2 and Kimi K2.6 in June and July 2026, through a repository credential that had been exposed (Together AI, 2026-11-21). Phala reported that an attacker was able to read the requests to its DeepSeek V4 Flash 0731 deployment on OpenRouter from 21 October to 1 November 2026 (Phala, 2026-11-23). DeepSeek's privacy policy says that it stores the information it collects, prompts included, on servers in the People's Republic of China. The sources are in "Additional Resources". A privacy setting is a promise of the party that receives it, so it binds only the first hop.
 
-This slice keeps all three bounded: every new file is `human-only` and needs an approver, the model only fills a closed list of fields, and a hosted prompt holds only filtered advisory text, carries the endpoint's privacy settings and stays under a spend cap. Strict local mode sends no prompt off the machine.
+This design keeps all three bounded: every new file is `human-only` and needs an approver, the model only fills a closed list of fields, and a hosted prompt holds only filtered advisory text, carries the endpoint's privacy settings and stays under a spend cap. Strict local mode sends no prompt off the machine.
 
 ## Goals
 
-The first slice's goals G1 to G5 hold. The goals of this slice are numbered L1 to L9, so that they do not clash with the goals of other later slices.
+The base design's goals G1 to G5 hold. The goals of this design are numbered L1 to L9, so that they do not clash with the goals of other later designs.
 
 | Goal | Claim | Mechanism | Limit |
 | --- | --- | --- | --- |
 | L1 Approved bytes only | A check file outside the built-in four runs only after an approver approves its exact bytes. | The gateway runs a file only when its digest has an approval line in the record and its id has no later withdrawal. | An approver who approves without reading defeats it. |
-| L2 Advice only | No new check file changes a target. | Every approved file is `human-only`. A draft of class `reversible` is invalid in this slice. | A wrong file still reports a wrong state. |
+| L2 Advice only | No new check file changes a target. | Every approved file is `human-only`. A draft of class `reversible` is invalid in this design. | A wrong file still reports a wrong state. |
 | L3 Structured first | A notice with an OSV record becomes a draft with no model. | `seawall check draft import --osv` converts the record. | Source package names need the operator's map to binary names. |
 | L4 One service | Every model call goes from the gateway through the model service to the configured route. The gateway holds no model key and opens no connection to a route. | The model service is the only holder of the keys and the route addresses. Its unit limits its addresses in strict local mode. | Seawall does not control the runtime, the endpoint or other programs on the machine. |
 | L5 Recorded calls | Every model call is in the record with the route, the endpoint, the prompt digest, the model and the output digest. | An `intent` line before the call and a `model_call` line after it. The prompt and output are kept under their digests. | The digest proves what was sent and received. It does not prove which weights answered. |
 | L6 Stated egress | The operator reads, before any call, what Seawall's processes can send, to where, and under which privacy settings. | `seawall model statement` prints it from the configuration and the unit's settings. | It covers Seawall's processes and the first hop only. |
 | L7 Hosted privacy | No hosted call leaves without its endpoint's privacy settings and with only filtered text. | The model service refuses a body without the request fields, and the hosted route until the operator confirms the account settings. Pseudonyms and the filter apply to every hosted prompt. | A provider that breaks its own terms keeps what it receives. |
 | L8 Bounded spend | The hosted route spends no more than the operator's monthly cap. | The model service reserves `max_call_usd` before it sends, refuses until a cap is set, and refuses a body whose output-token limit is not the configured `max_output_tokens`. | The cap is Seawall's count. A call whose real cost is above `max_call_usd`, reported or not, makes the bill exceed the count. |
-| L9 Tested without a model | CI tests both routes with no model, no secret and no network. | The stub and its fault modes. | The stub tests Seawall's handling, not a model's quality or an endpoint's terms. MO6 measures the model. |
+| L9 Tested without a model | CI tests both routes with no model, no secret and no network. | The stub and its fault modes. | The stub tests Seawall's handling, not a model's quality or an endpoint's terms. The model evaluation measures the model. |
 
-**Design size:** as in the first slice, one operator and up to 20 targets. At most 16 approved check files besides the four built-in files, which add at most 20 reads to each target.
+**Design size:** as in the base design, one operator and up to 20 targets. At most 16 approved check files besides the four built-in files, which add at most 20 reads to each target.
 
 ## Non-Goals
 
-*   **Explanations and reversible drafts (later work).** A later slice, "Explanations and reversible drafts", keeps model explanations of findings (`seawall explain`) and model-drafted reversible check files. Its design starts from this slice's model service, wire protocol and routes, and from the acceptance rate that MO6 measures.
+*   **Explanations and reversible drafts (later work).** a later design, "Explanations and reversible drafts", keeps model explanations of findings (`seawall explain`) and model-drafted reversible check files. Its design starts from this design's model service, wire protocol and routes, and from the acceptance rate that the model evaluation measures.
 *   **No closed-weight model.** Neither route serves a model whose weights are not published.
 *   **No full budget engine.** The hosted route has one monthly cap and a reservation per call. The local route has no cap. No price table, no per-task budget, no forecast.
-*   **No reversible approved file.** Every approved file is `human-only`, also a person's. A reversible file needs the first slice's fix flow (M2), and a model-drafted `allowed` address list can cut access.
+*   **No reversible approved file.** Every approved file is `human-only`, also a person's. A reversible file needs the base design's fix flow, and a model-drafted `allowed` address list can cut access.
 *   **No firewall rule.** Seawall does not own the operator's firewall and ships no nftables table. The model service's own unit limits its addresses in strict local mode, and the egress statement says what that covers.
 *   **No new fact, step type or health type.** They live in the helper and change only through a reviewed change. A fact that reads a source package's version is later work.
 *   **No download by Seawall.** Seawall fetches no OSV record, no model and no runtime. The operator brings the files.
@@ -104,7 +104,7 @@ The first slice's goals G1 to G5 hold. The goals of this slice are numbered L1 t
 *   **No approval or withdrawal by a model or an agent.** A model has no role on the gateway socket. An agent never runs `check approve` or `check withdraw` ([docs/agents.md](../agents.md)).
 *   **No automatic fallback between routes.** A call goes to the route that the command names, or to `default_route`. A failed call is not sent again on the other route.
 *   **No training, fine-tuning or retrieval index. No model weights shipped with Seawall.**
-*   **No attack agent.** The slice "Attack sandbox and benchmark" adds it ("Future Improvements" notes its candidate models).
+*   **No attack agent.** The later design "Attack sandbox and benchmark" adds it ("Future Improvements" notes its candidate models).
 
 ## What the tool claims
 
@@ -118,15 +118,15 @@ A hosted `model_call` line means: Seawall sent these bytes, with these privacy s
 
 The owner settled the runtime, the model rule, the hosted route, the audit export format, the place of this document and the list of direct providers on 2026-12-18. They are in "Decisions". No design question remains open.
 
-Questions that need running code or a provider's account are under "Questions that MO2, MO5 and MO6 answer" in the implementation plan.
+Questions that need running code or a provider's account are under "Assumptions".
 
 ## Critical User Journeys (CUJs)
 
-The journeys of this slice are numbered L1 to L10.
+The journeys of this design are numbered L1 to L10.
 
 ### CUJ L1: Import an OSV record and approve it
 
-*   **Given**: An installation of the first slice and of MO1. The approver is in both `seawall-approvers` and `seawall-operators`, so that they can read the draft (see "Approval and withdrawal"). The operator has saved the OSV record of a Debian advisory as a file. The record names the source package `libde265` with fixed versions for Debian 13 and Ubuntu 24.04.
+*   **Given**: An installation with the import. The approver is in both `seawall-approvers` and `seawall-operators`, so that they can read the draft (see "Approval and withdrawal"). The operator has saved the OSV record of a Debian advisory as a file. The record names the source package `libde265` with fixed versions for Debian 13 and Ubuntu 24.04.
 *   **When**: The operator runs `seawall check draft import --osv dsa.json --id libde265-dsa --map libde265=libde265-0`, then `seawall check draft show <digest>`. An approver reads the output and runs `seawall check approve <digest>`.
 *   **Then**: The import prints the draft's digest and that it is valid. The show command prints the TOML, the origin `osv`, the record's id and digest, and the map. After the approval, `seawall check` runs the file with the built-in files and reports `finding` on the range machines that plant the old version.
 
@@ -174,7 +174,7 @@ The journeys of this slice are numbered L1 to L10.
 
 ### CUJ L9: Use an open model through OpenRouter
 
-*   **Given**: An installation with MO5. An OpenRouter key with the account's privacy setting "ZDR only" chosen, saved as a file.
+*   **Given**: An installation with the hosted route. An OpenRouter key with the account's privacy setting "ZDR only" chosen, saved as a file.
 *   **When**: The operator sets `mode = "hosted-and-local"`, a `[hosted]` table with `kind = "openrouter"`, the model `openai/gpt-oss-120b`, two allowed providers, `confirmed = ["zdr_only_account"]`, a monthly cap of 20 US dollars and a largest call cost of 0.05 US dollars. They run `seawall model statement`, then `seawall check draft new --route hosted --advisory notice.txt --id curl-notice --map curl=curl`.
 *   **Then**: The statement names the endpoint, the model, the two providers, the request fields `provider.only`, `zdr`, `data_collection` and `allow_fallbacks`, the confirmed account setting, the cap and the largest call cost, and says that the settings bind only the first hop. The draft is stored as in CUJ L4. The `model_call` line names the route, the endpoint, the providers, the call's cost and the month's spend so far.
 
@@ -191,7 +191,7 @@ The journeys of this slice are numbered L1 to L10.
 | Topic | Decision | Source |
 | --- | --- | --- |
 | Scope | Open-weight models only, local and hosted. Every new check file is `human-only`. Audit export kept. Explanations and reversible drafts later | Owner, 2026-12-18 |
-| Order of sources | Person and OSV import first (MO1), model drafts after (MO3) | Owner, 2026-12-18 |
+| Order of sources | Person and OSV import first, model drafts after | Owner, 2026-12-18 |
 | Service | One service, `seawall-modeld`, under its own user, holds every key and route address | This design |
 | Wire format | One OpenAI-compatible chat completions adapter for both routes. The endpoint URL is configuration | Owner, 2026-12-18 |
 | Hosted endpoints | Kinds `openrouter`, `nous_portal`, `provider` and `own`, each with its required privacy settings | Owner, 2026-12-18 |
@@ -205,17 +205,17 @@ The journeys of this slice are numbered L1 to L10.
 | Audit export format | The record, the content files named by digest and a manifest, checked by the Rust subcommand `seawall evidence verify`. The existing `verify_chain.py` stays in the export for a chain-only check with Python | Owner, 2026-12-18 (the verifier language changed with the Rust rule of the same day) |
 | Place of this document | `docs/designs/`, with a change to the first paragraph of `AGENTS.md` | Owner, 2026-12-18 |
 | Model output | JSON that a schema built into Seawall constrains: a list of package, distribution and fixed version. The gateway renders the TOML | This design |
-| Approval of check files | Approver role, by digest, written to the record as an `approval` line | First slice's approval rule |
+| Approval of check files | Approver role, by digest, written to the record as an `approval` line | The base design's approval rule |
 | Stored content | One content store named by digest. The record is the index and the only source of the approved set | This design |
-| Record format | Version 4. Versions are numbered in build order: version 2 comes from the check library slice and version 3 from the domain assessment slice (DA1 to DA5) | Owner, 2026-12-18 |
-| Release builds | Reproducible release builds of `seawall` for Linux amd64, Linux arm64, macOS arm64 and, when its two builds match, macOS amd64, with published checksums, so an auditor on any of them runs `seawall evidence verify` (task 11.3) | Owner, 2026-12-18 |
-| Language | Every new component, test program and tool of this slice is Rust. The one Python file it touches, `scripts/verify_chain.py`, exists already and stays for compatibility | Owner, 2026-12-18 |
+| Record format | Version 4. Versions are numbered in build order: version 2 comes from the check library and version 3 from domain assessment | Owner, 2026-12-18 |
+| Release builds | Reproducible release builds of `seawall` for Linux amd64, Linux arm64, macOS arm64 and, when its two builds match, macOS amd64, with published checksums, so an auditor on any of them runs `seawall evidence verify`  | Owner, 2026-12-18 |
+| Language | Every new component, test program and tool of this design is Rust. The one Python file it touches, `scripts/verify_chain.py`, exists already and stays for compatibility | Owner, 2026-12-18 |
 | Egress limit | Systemd's per-unit address settings on `seawall-modeld.service` in strict local mode. No firewall table | Owner, 2026-12-18 |
 | Default | Models off. A missing `model.toml` means off | This design |
 
 ### Processes on the tool's machine
 
-The first slice's diagram gains one service:
+The base design's diagram gains one service:
 
 ```text
  operator ── seawall (command line)
@@ -242,27 +242,27 @@ The first slice's diagram gains one service:
 
 ### Commands
 
-| Command | Reaches | Role | Milestone |
-| --- | --- | --- | --- |
-| `seawall check draft add <file>` | Gateway `draft_add` | Operator or approver | MO1 |
-| `seawall check draft import --osv <file> --id <id> [--map ...]` | Converts locally, then gateway `draft_add` | Operator or approver | MO1 |
-| `seawall check draft list` | Record folder | Read access to the record | MO1 |
-| `seawall check draft show <digest>` | Record folder and content store | Read access to both: an operator, or an approver who is also in `seawall-operators` | MO1 |
-| `seawall check approve <digest>` | Gateway `check_approve` | Approver | MO1 |
-| `seawall check withdraw <id>` | Gateway `check_withdraw` | Approver | MO1 |
-| `seawall check` (changed) | Gateway `check` | Operator or approver | MO1 |
-| `seawall model statement` | `model.toml` and `systemctl show` | Any user | MO2 |
-| `seawall model test [--route <r>]` | Gateway `model_test` | Operator or approver | MO2, `--route hosted` in MO5 |
-| `seawall check draft new --advisory <file> --id <id> [--map ...] [--route <r>]` | Gateway `draft_new` | Operator or approver | MO3, `--route hosted` in MO5 |
-| `seawall model evaluate [--runs <n>] [--route <r>]` | Gateway `model_evaluate` | Operator or approver | MO3, `--route hosted` in MO5 |
-| `seawall evidence export --audit <dir>` | Record folder, content store, `model.toml` | Read access to the record and the content store | MO4 |
-| `seawall evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` | The files it names | Any user | MO4 |
+| Command | Reaches | Role |
+| --- | --- | --- |
+| `seawall check draft add <file>` | Gateway `draft_add` | Operator or approver |
+| `seawall check draft import --osv <file> --id <id> [--map ...]` | Converts locally, then gateway `draft_add` | Operator or approver |
+| `seawall check draft list` | Record folder | Read access to the record |
+| `seawall check draft show <digest>` | Record folder and content store | Read access to both: an operator, or an approver who is also in `seawall-operators` |
+| `seawall check approve <digest>` | Gateway `check_approve` | Approver |
+| `seawall check withdraw <id>` | Gateway `check_withdraw` | Approver |
+| `seawall check` (changed) | Gateway `check` | Operator or approver |
+| `seawall model statement` | `model.toml` and `systemctl show` | Any user |
+| `seawall model test [--route <r>]` | Gateway `model_test` | Operator or approver |
+| `seawall check draft new --advisory <file> --id <id> [--map ...] [--route <r>]` | Gateway `draft_new` | Operator or approver |
+| `seawall model evaluate [--runs <n>] [--route <r>]` | Gateway `model_evaluate` | Operator or approver |
+| `seawall evidence export --audit <dir>` | Record folder, content store, `model.toml` | Read access to the record and the content store |
+| `seawall evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` | The files it names | Any user |
 
 The output, JSON, exit, timeout and size contract of each command is in the implementation plan, under `crates/cli/`.
 
 ### Gateway operations
 
-Each new operation follows the first slice's message rules ([docs/agents.md](../agents.md), "The gateway socket"): one JSON object per line, at most 64 KiB, at least one record line per request, and `fingerprint` in every response after a written line. Each record line carries the first slice's `caller` object and the request, as every gateway line does. The gateway checks the first slice's refusals first, in their order, then the refusals listed here, in the order given.
+Each new operation follows the base design's message rules ([docs/agents.md](../agents.md), "The gateway socket"): one JSON object per line, at most 64 KiB, at least one record line per request, and `fingerprint` in every response after a written line. Each record line carries the base design's `caller` object and the request, as every gateway line does. The gateway checks the base design's refusals first, in their order, then the refusals listed here, in the order given.
 
 | Operation | Request fields | Role | Refusals, in order | Record lines | Response fields |
 | --- | --- | --- | --- | --- | --- |
@@ -273,7 +273,7 @@ Each new operation follows the first slice's message rules ([docs/agents.md](../
 | `check_withdraw` | `id` | Approver | `malformed_request`, `not_approved` | One `withdrawal` line | `id`, `digest` |
 | `model_evaluate` | `runs` (1 to 10, default 10), `route` | Both | `malformed_request`, `config_invalid`, `model_off`, `route_off`, `model_service_unreachable`, `busy` | For each run of each fixture an `intent` and a `model_call` line, then one `evaluation` line | `fixtures`, `meets_default_bar`, `meets_option_bar` |
 
-A refusal in this table writes one `refusal` line, as in the first slice. A model call that has started (its `intent` line is written) and is then refused or fails writes only its `model_call` line, with state `refused` or `failed` (see "Model drafts"). The operations `check_approve` and `check_withdraw` join `APPROVER_ONLY`. The list of operations grows from 10 to 16.
+A refusal in this table writes one `refusal` line, as in the base design. A model call that has started (its `intent` line is written) and is then refused or fails writes only its `model_call` line, with state `refused` or `failed` (see "Model drafts"). The operations `check_approve` and `check_withdraw` join `APPROVER_ONLY`. The list of operations grows from 10 to 16.
 
 **One model operation for each route at a time.** The gateway keeps one lock for each route in `crates/gateway/src/model_flow.rs`. `model_test` and `draft_new` hold it for their one call, and `model_evaluate` holds it for the whole evaluation, so no other call can take the route between its runs. An operation that finds the lock held refuses with `busy` before its `intent` line. `model_evaluate` reads `status` once, at its start, and uses that `config_sha256` for every run. A run that is refused or fails counts as not accepted, and the evaluation goes on with the next run.
 
@@ -314,7 +314,7 @@ The privacy settings of each endpoint kind:
 | `provider` | The entry's `request_fields` in the list of direct providers | The entry's `confirmed` settings | That provider, under the terms that the entry links |
 | `own` | none | none | The operator's runtime. On a rented machine, the hosting company's terms also apply. Seawall cannot check who runs the endpoint |
 
-The Nous Portal facts come from secondary sources (assumption A11). Task 12.1 reads Nous's privacy page and updates this table before release.
+The Nous Portal facts come from secondary sources (assumption A11). The hosted route's build reads Nous's privacy page and updates this table before release.
 
 Every body on both routes also carries `"max_tokens":<max_output_tokens>` of the route, which the model service checks (check 9 below), so one call cannot ask for more output than the configuration allows.
 
@@ -336,7 +336,7 @@ read_on = "2026-12-18"                                # the day a person read th
 
 `crates/model/tests/providers_tests.rs` checks the list: it parses, names are unique and match the pattern, each `url` and `terms_url` is `https`, each `url` path ends in `/v1`, each `confirmed` value and each `request_fields` key is on a closed list in `providers.rs`, each `read_on` is a date, and no `url` host is `deepseek.com` or ends in `.deepseek.com`. The DeepSeek direct API is not on the list, because DeepSeek's privacy policy says it stores the prompts it collects on servers in the People's Republic of China.
 
-The list starts with the providers whose zero-retention terms task 12.1 reads and confirms on its day. The only starting candidate is Fireworks AI (zero retention by default for serverless open models, so `confirmed = []`), and it stays only if task 12.1 confirms its terms. Together AI is not on the starting list (owner, 2026-12-18): it stored samples of customer prompts, and those samples leaked. It can be added later only if its updated terms show that it no longer stores samples of zero-retention traffic. The list file's first comment says the same. A candidate whose terms the task cannot confirm is left out. While the list is empty, kind `provider` makes the file invalid. Modal sells GPUs that run the operator's own runtime, so it is kind `own`, not a list entry. A new entry needs a reviewed change that names the terms read.
+The list starts with the providers whose zero-retention terms the hosted route's build reads and confirms on its day. The only starting candidate is Fireworks AI (zero retention by default for serverless open models, so `confirmed = []`), and it stays only if that build confirms its terms. Together AI is not on the starting list (owner, 2026-12-18): it stored samples of customer prompts, and those samples leaked. It can be added later only if its updated terms show that it no longer stores samples of zero-retention traffic. The list file's first comment says the same. A candidate whose terms the build cannot confirm is left out. While the list is empty, kind `provider` makes the file invalid. Modal sells GPUs that run the operator's own runtime, so it is kind `own`, not a list entry. A new entry needs a reviewed change that names the terms read.
 
 The digest of the file's bytes is `config_sha256`. When `local.model_path` is set, the service hashes the file at start and again when `model_path`, `model_sha256`, the file's size or its change time differ from the last check. While it hashes, a local call is refused with `busy`. A digest that differs, or a file it cannot read, refuses every local call with `model_digest_mismatch`. When `model_path` is not set, `model_file` is `not_checked`, and the record says so. A hosted call has `model_file` `remote`.
 
@@ -357,7 +357,7 @@ The operator also sets a spend limit at the endpoint's account. Seawall's cap co
 
 #### Wire protocol between the gateway and the model service
 
-The socket is `/run/seawall-model/model.sock`, mode 0666, so that the gateway's user can connect. The service reads the peer's user id from the socket, with the first slice's `peer_uid`. Task 9.1 copies it into `crates/model/src/wire.rs`, and task 9.4 removes the gateway's copy when the gateway starts to depend on `model`. A peer whose user id is not the user id of `--gateway-user` gets `{"ok":false,"error":"not_gateway"}` and the connection closes before the service reads anything.
+The socket is `/run/seawall-model/model.sock`, mode 0666, so that the gateway's user can connect. The service reads the peer's user id from the socket, with the base design's `peer_uid`. The model crate holds a copy in `crates/model/src/wire.rs`, and the gateway drops its own copy when the gateway starts to depend on `model`. A peer whose user id is not the user id of `--gateway-user` gets `{"ok":false,"error":"not_gateway"}` and the connection closes before the service reads anything.
 
 *   **Framing.** A request is a header line of at most 4096 bytes: one JSON object and a line feed. A `call` request is followed by exactly `body_bytes` raw bytes. A response is a header line, followed by exactly `body_bytes` raw bytes when the header has that field. Raw bytes need no escaping, so the digest of the prompt is the digest of the bytes that reach the route.
 *   **Time limits.** The header and the body must arrive within 60 seconds of the connect. After the service has its response ready, it closes a connection that does not read it within 60 seconds. The time of the call to the route is not part of these limits. It serves at most 4 connections at once and closes any more before it reads.
@@ -408,23 +408,23 @@ The gateway sends `status`, then `call` on a second connection. It waits 10 seco
 
 ### Choosing the model
 
-**The runtime.** llama.cpp's `llama-server` (MIT). It runs on CPUs and on GPUs, publishes Linux builds, and turns the JSON schema in `response_format` into a grammar that constrains the output. Ollama wraps llama.cpp and adds a daemon, a model registry and an online service that this slice keeps off. vLLM serves the same wire format. Seawall uses one wire format, the chat completions request with a JSON schema, so other runtimes can work but are not tested.
+**The runtime.** llama.cpp's `llama-server` (MIT). It runs on CPUs and on GPUs, publishes Linux builds, and turns the JSON schema in `response_format` into a grammar that constrains the output. Ollama wraps llama.cpp and adds a daemon, a model registry and an online service that this design keeps off. vLLM serves the same wire format. Seawall uses one wire format, the chat completions request with a JSON schema, so other runtimes can work but are not tested.
 
 **The rule.** The design names no fixed model. For each use, it takes the open-weight models whose license allows the operator's use, reads their scores at primary sources only (a paper, the model card, a government evaluator or the benchmark's maintainer), and picks the strongest for that use. Aggregator sites are leads, never scores. Then Seawall's own evaluation set decides. A reliability audit of eight security benchmarks (arXiv 2609.08765) found that single pipeline choices move published scores by more than 80 points and that 9 of 10 models change rank by 3 or more places when the pipeline is fixed. A published lead of a few points is inside that noise. The most stable signal in that audit is general capability, where the larger model wins.
 
-**The use of this slice.** `draft_check` reads a package, a release and a fixed version out of an advisory in the prompt. No public benchmark tests this, or the step from a CVE to a package and its fixed version. So the structured import comes first, the model reads values from the text rather than recalls them, and the evaluation set measures the reading.
+**The use of this design.** `draft_check` reads a package, a release and a fixed version out of an advisory in the prompt. No public benchmark tests this, or the step from a CVE to a package and its fixed version. So the structured import comes first, the model reads values from the text rather than recalls them, and the evaluation set measures the reading.
 
 **The default: `gpt-oss-120b`** (Apache-2.0, 117B parameters, 5.1B active). Among the open models in one table of one pipeline (Cisco's report, arXiv 2601.21051, Tables 2 and 3), it has the highest scores on the broad knowledge tasks: MMLU-Security 0.880, CyberMetric-2000 0.926, SecBench 0.853 and SecEval 0.904. Its MXFP4 weights are about 65 GB. **Hardware requirement of the default:** on the local route, the tool's machine has one GPU with 80 GB of memory, as the model card states. Without that GPU, the operator reaches the same model on the hosted route: through OpenRouter or Nous Portal, from a direct provider, or on a runtime that they run themselves on a rented GPU or a Mac with 96 to 128 GB of unified memory (kind `own`). The evaluation set measures the model on the route that the operator uses, since an endpoint can serve another quantization.
 
-**The smaller tier: a lower-quality option.** For machines with 8 to 16 GB of memory and no hosted route, MO6 measures three 8B models beside the default:
+**The smaller tier: a lower-quality option.** For machines with 8 to 16 GB of memory and no hosted route, the model evaluation measures three 8B models beside the default:
 
 *   `MiST-8B` (Apache-2.0). Its card reports the highest 13-task mean of the 8B models in its table (61.7).
 *   `RedSage-Qwen3-8B-Ins` (Apache-2.0). Its paper (arXiv 2601.22159, Table 5) reports a mean of 81.30 over six tasks in its own pipeline.
 *   `Foundation-Sec-8B-Reasoning`. Its report has the highest CTI-RCM of the open models in Cisco's table (0.753). **License note:** the Llama 3.1 Community License, plus Apache-2.0 for Cisco's changes. Commercial use is allowed under the Llama 3.1 terms.
 
-Their scores come from different pipelines and are not comparable with each other. `docs/model.md` lists a small model only when it meets the option bar ("Milestones", MO6: at least 8 of 10 runs accepted for each fixture, and no wrong version marked `in_input`), and labels it as lower quality than the default. The goal of the slice is the default, not the smallest model that runs.
+Their scores come from different pipelines and are not comparable with each other. `docs/model.md` lists a small model only when it meets the option bar ("Verification Plan": at least 8 of 10 runs accepted for each fixture, and no wrong version marked `in_input`), and labels it as lower quality than the default. The goal of this design is the default, not the smallest model that runs.
 
-**Re-evaluation.** When an open model appears whose primary-source scores beat the default's in one table of one pipeline, the maintainer runs `seawall model evaluate --runs 10` with that model configured. The default's own bar is measured on the local route (MO6). A hosted evaluation counts for the hosted route only. The gateway writes one `evaluation` line to the record with the route, the endpoint, the counts and the model file's digest. The candidate becomes the default only when it meets the default bar ("Milestones", MO6: at least 9 of 10 runs accepted for each fixture, and no wrong version marked `in_input`) and accepts at least as many runs as the current default. `docs/model-answers.md` names the `evaluation` line's fingerprint of each decision. An operator runs the same command to check a model on their own installation.
+**Re-evaluation.** When an open model appears whose primary-source scores beat the default's in one table of one pipeline, the maintainer runs `seawall model evaluate --runs 10` with that model configured. The default's own bar is measured on the local route. A hosted evaluation counts for the hosted route only. The gateway writes one `evaluation` line to the record with the route, the endpoint, the counts and the model file's digest. The candidate becomes the default only when it meets the default bar ("Verification Plan": at least 9 of 10 runs accepted for each fixture, and no wrong version marked `in_input`) and accepts at least as many runs as the current default. `docs/model.md` names the `evaluation` line's fingerprint of each decision. An operator runs the same command to check a model on their own installation.
 
 **Hermes models.** Nous Portal serves Nous Research's Hermes models. Their published scores do not lead on security tasks, so they are not default candidates. The operator reaches the default model through Nous Portal instead.
 
@@ -440,13 +440,13 @@ The prompt is a chat completions request built by `crates/model` from these fiel
 
 Besides these, `chat::build` takes one more argument, the pseudonym map of `pseudonym.rs` (target name to pseudonym), which it applies to typed target fields only. For `draft_check` the map is empty, because the task has no target field. Nothing else from the record, the scope file, the keys or the configuration can enter a prompt, because the builder takes no other input. The canary test checks this on both routes: CI fills a test scope file with canary host names, addresses and keys and fails when any of them appears in a prompt.
 
-**Pseudonyms.** On every hosted call, the gateway gives the builder a map from each target name to `target-1`, `target-2` and so on, in scope file order, and the builder replaces each target name in a typed field. On the local route the map is empty. The task of this slice has no target field, so no hosted prompt of this slice holds a target name. The rule lives in the builder, with its tests, so that the later tasks that add target fields inherit it. The record keeps the real names: only the prompt has the pseudonym.
+**Pseudonyms.** On every hosted call, the gateway gives the builder a map from each target name to `target-1`, `target-2` and so on, in scope file order, and the builder replaces each target name in a typed field. On the local route the map is empty. The task of this design has no target field, so no hosted prompt of this design holds a target name. The rule lives in the builder, with its tests, so that the later tasks that add target fields inherit it. The record keeps the real names: only the prompt has the pseudonym.
 
 **The filter** runs on the advisory text on both routes, before the gateway builds the prompt. It refuses the whole request, and never edits the text, when it finds:
 
 *   a PEM or OpenSSH private key block (`private_key`)
 *   a target name, public key line, host name or address of the scope file, as a whole token (`scope_value`)
-*   the installation identifier (`installation_id`)
+*   The installation identifier (`installation_id`)
 *   a string of the form of a common provider key: `sk-ant-`, `sk-or-` or `sk-` followed by at least 20 key characters, or `AKIA` followed by 16 upper-case letters or digits (`key_like`)
 
 The refusal writes a `refusal` line with `outbound_refused`, the filter's reason and the digest of the advisory, never the matching text. On the hosted route the filter keeps these values off a third party. On the local route the prompt is kept in the content store and goes into the audit export, so a key in it spreads to every copy. The filter limits mistakes. It does not stop an insider who pastes a secret in another form.
@@ -465,7 +465,7 @@ The gateway writes each prompt, output and draft to `/var/lib/seawall/content/<d
 
 #### Validation
 
-The gateway stores every draft, valid or not, and validates it with `checks::parse`, the same parser as the built-in files. The file-name rule of `checks::load` does not apply, since the file is named by digest. A draft is also invalid when its class is `reversible` (reason "class: only human-only files can be approved in this slice"). The `draft` line records the result.
+The gateway stores every draft, valid or not, and validates it with `checks::parse`, the same parser as the built-in files. The file-name rule of `checks::load` does not apply, since the file is named by digest. A draft is also invalid when its class is `reversible` (reason "class: only human-only files can be approved in this design"). The `draft` line records the result.
 
 A text over 24 KiB is refused with `input_too_large`. A text with a control character other than tab, line feed and carriage return is refused with `input_not_text`. Then the JSON form of the text is at most twice its size, and the request fits in the gateway's 64 KiB line.
 
@@ -496,7 +496,7 @@ Rendering is a pure function. The test parses a rendering, renders the parsed fi
 
 Then it writes the `approval` line with action `check_approve`, the digest, the id, the class and the origin. The approver names the digest, so they approve the bytes that `draft show` printed. `draft show` ends with a warning that a package that is not installed under the named name reads `not-installed`, which is `clean` (see `crates/cli/`).
 
-**An approver who approves drafts is also in `seawall-operators`.** The content store and the record are readable by that group only, and the first slice lets an approver be in `seawall-approvers` alone. Membership of `seawall-operators` grants reads of these files and the operator's gateway operations, and no new operation. `docs/install.md` states this setup rule.
+**An approver who approves drafts is also in `seawall-operators`.** The content store and the record are readable by that group only, and the base design lets an approver be in `seawall-approvers` alone. Membership of `seawall-operators` grants reads of these files and the operator's gateway operations, and no new operation. `docs/install.md` states this setup rule.
 
 `check_withdraw <id>` refuses `not_approved` when the id is not in the approved set. Otherwise it writes a `withdrawal` line with the id and the digest. The id stays taken.
 
@@ -529,7 +529,7 @@ The schema asks for `{"packages":[{"package":<string>,"distribution":<one of the
 
 **Marks.** For each triple, the package name and the fixed version each get a mark: `in_input` when the value appears in the advisory text with no letter, digit, `.`, `+`, `~`, `:` or `-` right before or after it, else `not_in_input`. So `1.2.3-1` inside `1.2.3-1+deb13u1` is `not_in_input`. The marks go into the `draft` line, and `draft show` prints them. A mark says where a value came from. An advisory's author controls what the text holds, so a mark is not a proof that the value is right.
 
-**Which line a refusal writes.** A reason found before the `intent` line (steps 1 to 4) writes one `refusal` line, as in the first slice. A reason found after it writes only the `model_call` line, with state `refused` or `failed`, as the table below gives. `model_test` and `model_evaluate` follow the same rule.
+**Which line a refusal writes.** A reason found before the `intent` line (steps 1 to 4) writes one `refusal` line, as in the base design. A reason found after it writes only the `model_call` line, with state `refused` or `failed`, as the table below gives. `model_test` and `model_evaluate` follow the same rule.
 
 The model service holds no record lock. The gateway holds the writer's lock only while it appends one line, never while a model call runs.
 
@@ -546,7 +546,7 @@ The model service holds no record lock. The gateway holds the writer's lock only
 
 ### Loading approved files in a check
 
-At start, the gateway reads the record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`). The pass builds the approved set, the set of taken ids, and the list of `intent` lines with action `model_call` and no `model_call` line of the same `corr`. For each of those, it writes a `model_call` line with state `failed` and reason `interrupted`. It keeps the sets current as it writes lines. When the first slice's M2 has added its own start-up read (`recover.rs`), both use this one pass.
+At start, the gateway reads the record once with `evidence::read_chain` (`crates/gateway/src/startup.rs`). The pass builds the approved set, the set of taken ids, and the list of `intent` lines with action `model_call` and no `model_call` line of the same `corr`. For each of those, it writes a `model_call` line with state `failed` and reason `interrupted`. It keeps the sets current as it writes lines. When the base design's fix flow has its own start-up read (`recover.rs`), both use this one pass.
 
 At each `check` request:
 
@@ -554,7 +554,7 @@ At each `check` request:
 *   For each approved id, the gateway reads `content/<digest>`, checks its digest and parses it. A missing file, a digest that differs and a file that does not parse skip that file, with `check_file_missing`, `check_digest_mismatch` or `check_file_invalid`. The request writes one `refusal` line that lists the skipped files, and the response lists them in a new array `skipped` of `{"check":<id>,"reason":<reason>}`. The other files run.
 *   On each target, the gateway reads each pair of fact and argument once and passes the value to every file that needs it.
 
-**Bounds.** A target that the gateway reaches takes at most 12 calls for the built-in files and 20 more for approved files: 32 calls. At 30 seconds a call, one target takes at most 960 seconds, and 20 targets 19200 seconds. The read timeout of `seawall check` becomes 19260 seconds, 5 hours and 21 minutes, with the minute of margin that the first slice uses. A response line of `check` can hold 20 targets × 32 reads × 64 KiB of `detail`, which is 40 MiB, so the command line's limit becomes 48 MiB. These are worst cases: a read on the range takes about a second.
+**Bounds.** A target that the gateway reaches takes at most 12 calls for the built-in files and 20 more for approved files: 32 calls. At 30 seconds a call, one target takes at most 960 seconds, and 20 targets 19200 seconds. The read timeout of `seawall check` becomes 19260 seconds, 5 hours and 21 minutes, with the minute of margin that the base design uses. A response line of `check` can hold 20 targets × 32 reads × 64 KiB of `detail`, which is 40 MiB, so the command line's limit becomes 48 MiB. These are worst cases: a read on the range takes about a second.
 
 ### The egress statement
 
@@ -562,13 +562,13 @@ At each `check` request:
 
 It prints:
 
-*   the mode and the default route
+*   The mode and the default route
 *   for the local route: the URL, the model and the model file's digest
 *   for the hosted route: the endpoint kind and URL, the model, the allowed providers, the request fields that every body carries, the account settings that the operator confirmed, the monthly cap and the largest cost of one call. It does not print the month's spend, which only the model service can read. Each hosted `model_call` line holds it as `month_spent_microusd`
-*   the user and state of `seawall-modeld.service`, its `IPAddressDeny=` and `IPAddressAllow=` values and its `ExecStart=`, read with `systemctl show`, which needs no privilege
+*   The user and state of `seawall-modeld.service`, its `IPAddressDeny=` and `IPAddressAllow=` values and its `ExecStart=`, read with `systemctl show`, which needs no privilege
 *   what a prompt holds (the template, the schema and the filtered advisory text) and what it never holds (the scope file, the keys, the record, target names)
-*   that the gateway connects to the targets of the scope file over SSH, as in the first slice
-*   the claims, chosen by these rules:
+*   that the gateway connects to the targets of the scope file over SSH, as in the base design
+*   The claims, chosen by these rules:
     *   `mode = "off"`: "Seawall makes no model call."
     *   `mode = "local"`, and the unit denies every address and allows only loopback: "Seawall's model service sends prompts only to a loopback address on this machine. Its configuration allows no other address, and its unit denies every other address."
     *   `mode = "local"`, and the unit settings were not read or differ: the same first sentence, then "Its configuration allows no other address. Its unit's address settings were not read or allow more."
@@ -581,17 +581,17 @@ It prints:
 
 ### Record
 
-The first slice's line format, chain and write order hold ([Record](seawall.md#record)). Record versions are numbered in build order: the check library slice brings version 2 and the rule that a reader accepts every version up to its own, and the domain assessment slice (DA1 to DA5) brings version 3. This slice adds version 4.
+The base design's line format, chain and write order hold ([Record](seawall.md#record)). Record versions are numbered in build order: the check library brings version 2 and the rule that a reader accepts every version up to its own, and domain assessment brings version 3. This design adds version 4.
 
 #### Versions
 
-*   Every line that this slice's gateway writes has `"v":4`. Lines with `v` 1 to 3 stay as they are, and a record holds all four.
+*   Every line that this design's gateway writes has `"v":4`. Lines with `v` 1 to 3 stay as they are, and a record holds all four.
 *   Each kind and state has the version that brought it. A line whose kind or state is newer than its `v` is malformed.
 *   A line's `v` is never lower than the `v` of the line before it, so every line after the upgrade carries the new version.
 *   An older reader refuses a line with `v` 4 by its version, with the reason "v is 4", not with a chain error. That is the signal to upgrade it.
-*   **Downgrade is not supported.** An older gateway refuses to start once the last line has `v` 4, because `Writer::open` parses the last line. To turn the slice off, set `mode = "off"` and withdraw the approved files.
+*   **Downgrade is not supported.** An older gateway refuses to start once the last line has `v` 4, because `Writer::open` parses the last line. To turn this design off, set `mode = "off"` and withdraw the approved files.
 
-Versions 2 and 3, with the version rules, on `main` are an entry condition of this slice (see "Entry conditions"). If the owner orders this slice before either of them, this slice takes the next free version number in build order, and the plan is revised before task 8.1 starts.
+This design needs versions 2 and 3, with the version rules, on `main`. If the owner orders this design before either of them, this design takes the next free version number in build order and is revised first.
 
 #### New and changed kinds
 
@@ -626,7 +626,7 @@ The `request` of a `draft_new` or `draft_add` line keeps the request without its
 
 ### Audit export
 
-`seawall evidence export --audit <dir>` extends the first slice's `evidence export`. It writes a new folder (mode 0700) that must not exist:
+`seawall evidence export --audit <dir>` extends the base design's `evidence export`. It writes a new folder (mode 0700) that must not exist:
 
 *   `record/`: the record files, copied byte for byte and checked, as `evidence export` does. The copy targets `<dir>/record`, and a retry after a failed check empties that subfolder only.
 *   `content/`: every content file that a content field of the copied record names (see "Content fields"), under its digest. With `--no-content`, this folder is left out, for an organization that does not hand prompts to an auditor.
@@ -638,23 +638,23 @@ The `request` of a `draft_new` or `draft_add` line keeps the request without its
 
 **The verifier is Rust.** `seawall evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` checks the chain with the evidence crate, then each manifest entry against its file, then each content file's name against the digest of its bytes, and that each content field (see "Content fields") has a file. When the manifest says that content is not included, it skips the last check. The checks live in `crates/evidence/src/audit.rs`, so `evidence export --audit` runs the same code on the copy before it reports success. The subcommand reads only the files it names, so it runs from the export folder with no installation.
 
-**Why `verify_chain.py` stays.** It exists already: the first slice's tests and its auditors use it to check a chain with Python alone. This slice extends it only as far as it must to keep working: it accepts versions 1 to 4 and the new kinds and states. It gets no content or manifest check. The format for an auditor goes into `docs/evidence-schema.md`.
+**Why `verify_chain.py` stays.** It exists already: the base design's tests and its auditors use it to check a chain with Python alone. This design extends it only as far as it must to keep working: it accepts versions 1 to 4 and the new kinds and states. It gets no content or manifest check. The format for an auditor goes into `docs/evidence-schema.md`.
 
-**Reproducible release builds** (task 11.3, owner decision of 2026-12-18). Each release tag publishes `seawall` for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`, and for `x86_64-apple-darwin` when its two builds give the same bytes. A release without that target says so in its notes. The Linux builds are static, so they run on any Linux of their architecture. The Rust tool `seawall-release` (`crates/release`) does the build the same way for the workflow and for a person:
+**Reproducible release builds** (owner decision of 2026-12-18). Each release tag publishes `seawall` for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` and `aarch64-apple-darwin`, and for `x86_64-apple-darwin` when its two builds give the same bytes. A release without that target says so in its notes. The Linux builds are static, so they run on any Linux of their architecture. The Rust tool `seawall-release` (`crates/release`) does the build the same way for the workflow and for a person:
 
-*   the toolchain of `rust-toolchain.toml`, `cargo build --release --locked --target <t> -p cli`, and `SEAWALL_RELEASE_TAG=<tag>`, which `seawall --version` prints
+*   The toolchain of `rust-toolchain.toml`, `cargo build --release --locked --target <t> -p cli`, and `SEAWALL_RELEASE_TAG=<tag>`, which `seawall --version` prints
 *   `SOURCE_DATE_EPOCH` set to the tag's commit time, `CARGO_INCREMENTAL=0`, `codegen-units = 1` for the release profile, and `--remap-path-prefix` for the checkout folder and the Cargo home, so no path or time of the build machine enters the binary
 *   `seawall-release sums <dir>` writes `SHA256SUMS`, and `seawall-release compare <a> <b>` fails unless two builds are equal byte for byte
 
-The workflow `.github/workflows/release.yml` runs on a pushed tag, on GitHub-hosted runners only: `ubuntu-26.04` for amd64, the GitHub-hosted arm64 Linux runner for arm64, and a macOS arm64 runner for both macOS targets. It builds each target twice, in two folders with different paths, compares them, and publishes the builds and `SHA256SUMS` to the tag's release only when every comparison passes. `docs/reproducible-builds.md` gives the steps to rebuild a tag and compare. The check library slice's Rust helper uses the same setup: `seawall-release build` takes its package as an argument, and its release lists the helper's checksums in the same `SHA256SUMS`.
+The workflow `.github/workflows/release.yml` runs on a pushed tag, on GitHub-hosted runners only: `ubuntu-26.04` for amd64, the GitHub-hosted arm64 Linux runner for arm64, and a macOS arm64 runner for both macOS targets. It builds each target twice, in two folders with different paths, compares them, and publishes the builds and `SHA256SUMS` to the tag's release only when every comparison passes. `docs/reproducible-builds.md` gives the steps to rebuild a tag and compare. The check library's Rust helper uses the same setup: `seawall-release build` takes its package as an argument, and its release lists the helper's checksums in the same `SHA256SUMS`.
 
 ### Threat model
 
-The first slice's table holds ([docs/threat-model.md](../threat-model.md)). This slice adds rows and changes one:
+The base design's table holds ([docs/threat-model.md](../threat-model.md)). This design adds rows and changes one:
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
-| The gateway service (changed) | All of the first slice's row. Send prompts of its choice through the model service, one at a time on each route, and on the hosted route up to the spend cap. Write a forged `approval` line, as it can forge any line, which shows only against an anchor kept off the machine | Read the runtime or endpoint key. Raise the cap or reset the month's spend. Send a body without the kind's request fields, or with an output-token limit other than the configured one. Make the model service connect to an address that `model.toml` does not name |
+| The gateway service (changed) | All of the base design's row. Send prompts of its choice through the model service, one at a time on each route, and on the hosted route up to the spend cap. Write a forged `approval` line, as it can forge any line, which shows only against an anchor kept off the machine | Read the runtime or endpoint key. Raise the cap or reset the month's spend. Send a body without the kind's request fields, or with an output-token limit other than the configured one. Make the model service connect to an address that `model.toml` does not name |
 | The model service | Read the prompts it is sent and the keys. Send prompts to any loopback port, and in hosted mode to any address. Spend up to the endpoint account's own limit. Return false outputs | Write the record, reach the gateway socket, approve, reach a target, or reach a non-loopback address in strict local mode while its unit's settings hold |
 | The hosted endpoint, or a provider behind it | Read every hosted prompt: the template and the filtered advisory text. Keep it against its terms, as the leak of November 2026 showed. Return a wrong draft | Read the scope file, target names, keys or the record, which no prompt holds. Get a draft run without an approver |
 | The endpoint key file | Spend on the account outside Seawall, up to the account's limit | Anything in Seawall |
@@ -664,13 +664,13 @@ The first slice's table holds ([docs/threat-model.md](../threat-model.md)). This
 | An operator's account | Add drafts and run model calls on either route, up to the cap | Approve or withdraw. Change `model.toml`, which root owns |
 | An approver's account | Approve any `human-only` file, including one that never reports a finding. Read the content store and the record, as a member of `seawall-operators` (see "Approval and withdrawal") | Change a target through an approved file |
 
-The remaining harm of a wrong approved file is a wrong state. The worst case is `clean` on a vulnerable target: a wrong fixed version, or a source package name that is not installed. The marks, the import's `no_map` skip and the warning of `draft show` point the approver at both. The remaining harm of the hosted route is a provider that keeps a filtered advisory. Advisories are mostly public text, which is why the slice allows it, and strict local mode removes it.
+The remaining harm of a wrong approved file is a wrong state. The worst case is `clean` on a vulnerable target: a wrong fixed version, or a source package name that is not installed. The marks, the import's `no_map` skip and the warning of `draft show` point the approver at both. The remaining harm of the hosted route is a provider that keeps a filtered advisory. Advisories are mostly public text, which is why this design allows it, and strict local mode removes it.
 
 ### Test range and CI
 
 *   **CI** (GitHub-hosted runner, `scripts/check.sh`): the stub runs on loopback and serves both routes. Unit tests of `modeld` reach it through `env!("CARGO_BIN_EXE_seawall-model-stub")`, because the stub is a second binary of the `modeld` package. The hosted route's tests run a model service built with the feature `test-endpoints`, whose `--endpoint-override` takes an `http` loopback URL for every hosted kind, so each kind reaches the stub with no TLS and no network. `scripts/check.sh` builds the workspace and that second build before the tests. `crates/systemtests/tests/model_flow.rs` starts the stub, the model service and the gateway with temporary folders and a test scope file whose target names, host names, addresses and keys are canaries. The stub writes every request body it receives, with its path, to a folder. The test fails when a canary appears in any body, when a hosted body lacks its kind's request fields, and when a path is not `/<mode>/v1/chat/completions`. The stub's fault mode is the first path segment of the URL, such as `http://127.0.0.1:<port>/slow/v1`. No secret and no network are needed, so a fork's pull request runs it too.
-*   **Range**: `seawall-rangetest mo1` (no model) and `seawall-rangetest mo3` (the stub on the range host), from the Rust crate `crates/rangetest`, run with the real gateway, helper and range machines, through `scripts/check-integration.sh` on a GitHub-hosted runner, after the first slice's `range/test-m1.sh`.
-*   **Not in CI**: the real models and the real endpoints. A GitHub-hosted runner has no GPU and 16 GB of memory (assumption A7), and CI holds no endpoint key. The owner runs task 12.3 (the OpenRouter run) and task 13.1 (the evaluation) by hand.
+*   **Range**: `seawall-rangetest import` (no model) and `seawall-rangetest drafts` (the stub on the range host), from the Rust crate `crates/rangetest`, run with the real gateway, helper and range machines, through `scripts/check-integration.sh` on a GitHub-hosted runner, after the base design's `range/test-m1.sh`.
+*   **Not in CI**: the real models and the real endpoints. A GitHub-hosted runner has no GPU and 16 GB of memory (assumption A7), and CI holds no endpoint key. The owner runs the OpenRouter run and the evaluation) by hand.
 
 ## Alternatives Considered
 
@@ -678,13 +678,13 @@ The remaining harm of a wrong approved file is a wrong state. The worst case is 
 
 *   **Pros**: One path for every advisory.
 *   **Cons**: Extraction from prose has errors that import from data does not have, and the record then holds a model call for every notice that already exists as data.
-*   **Decision**: Rejected. The slice imports OSV records first (MO1) and keeps the model for advisories with no record (MO3). If MO6 shows that the model drafts badly, the import stands on its own.
+*   **Decision**: Rejected. This design imports OSV records first and keeps the model for advisories with no record. If the model evaluation shows that the model drafts badly, the import stands on its own.
 
 ### Import only, with no model
 
 *   **Pros**: No model service, no stub and no runtime to support.
 *   **Cons**: A notice from a vendor, a mailing list or a distribution with no OSV feed has no record to import, and a person writes that file by hand.
-*   **Decision**: Rejected by the owner's decision of 2026-12-18, which keeps the local model. MO6's pass condition decides whether model drafting stays in the release.
+*   **Decision**: Rejected by the owner's decision of 2026-12-18, which keeps the local model. The model evaluation's bar decides whether model drafting stays in the release.
 
 ### The gateway calls the runtime itself
 
@@ -736,7 +736,7 @@ The remaining harm of a wrong approved file is a wrong state. The worst case is 
 
 ### The prompt as a JSON string inside the request line
 
-*   **Pros**: The first slice's framing, one line per message.
+*   **Pros**: The base design's framing, one line per message.
 *   **Cons**: JSON escaping can grow the text up to six times, so the line limit depends on the content, and the digest covers the unescaped form.
 *   **Decision**: Rejected. A header line followed by a counted run of raw bytes keeps the digest on the exact bytes.
 
@@ -762,13 +762,13 @@ The remaining harm of a wrong approved file is a wrong state. The worst case is 
 
 *   **Pros**: Explains a finding to the operator with no model.
 *   **Cons**: A fixed text per value cannot say why a value matters on one target, and it is a table of texts to keep current for every closed-list value of the helper.
-*   **Decision**: Deferred to the later entry "Explanations and reversible drafts", which weighs it against model explanations. It is out of the owner's scope for this slice.
+*   **Decision**: Deferred to the later entry "Explanations and reversible drafts", which weighs it against model explanations. It is out of the owner's scope for this design.
 
 ### A recorded replay of real model outputs as the CI test
 
 *   **Pros**: Tests real output shapes.
 *   **Cons**: Replays go stale when the runtime changes its format, and a recording ties CI to one model.
-*   **Decision**: Rejected. The stub covers Seawall's handling, MO5 covers a real endpoint by hand, and MO6 covers the real model.
+*   **Decision**: Rejected. The stub covers Seawall's handling, the manual OpenRouter run covers a real endpoint, and the model evaluation covers the real model.
 
 ### `reqwest` or a hand-written HTTP client in the model service
 
@@ -780,10 +780,10 @@ The remaining harm of a wrong approved file is a wrong state. The worst case is 
 
 ## Non-Functional Requirements
 
-*   **Privacy.** In `off` and `local` mode, no prompt or model traffic leaves the machine: the model service connects only to a loopback address. The gateway's SSH connections to targets are as in the first slice. In `hosted-and-local` mode, the hosted route sends the template and the filtered advisory text to one endpoint, with the endpoint kind's privacy settings, and nothing else. The egress statement says which holds.
-*   **Offline.** In `local` mode, every command of this slice works with no internet route. MO6 runs the evaluation with the machine's outbound route removed.
-*   **Hardware.** With models off, or with only the hosted route, the first slice's machine is enough: the model service is one small process. The local route with the default model needs one GPU with 80 GB of memory (assumption A8). The smaller tier runs on 8 to 16 GB of memory, at a lower quality that MO6 states.
-*   **Rollback.** `mode = "off"` turns model calls off, and `mode = "local"` turns the hosted route off. Approved files keep running until an approver withdraws them. A binary downgrade is not supported once a `v` 4 line exists (see "Record"). Until the first slice's `seawall uninstall` exists (M2), `docs/install.md` lists the model service's user, unit, drop-in and files to remove by hand.
+*   **Privacy.** In `off` and `local` mode, no prompt or model traffic leaves the machine: the model service connects only to a loopback address. The gateway's SSH connections to targets are as in the base design. In `hosted-and-local` mode, the hosted route sends the template and the filtered advisory text to one endpoint, with the endpoint kind's privacy settings, and nothing else. The egress statement says which holds.
+*   **Offline.** In `local` mode, every command of this design works with no internet route. The model evaluation runs the evaluation with the machine's outbound route removed.
+*   **Hardware.** With models off, or with only the hosted route, the base design's machine is enough: the model service is one small process. The local route with the default model needs one GPU with 80 GB of memory (assumption A8). The smaller tier runs on 8 to 16 GB of memory, at a lower quality that the model evaluation states.
+*   **Rollback.** `mode = "off"` turns model calls off, and `mode = "local"` turns the hosted route off. Approved files keep running until an approver withdraws them. A binary downgrade is not supported once a `v` 4 line exists (see "Record"). Until the base design's `seawall uninstall` exists, `docs/install.md` lists the model service's user, unit, drop-in and files to remove by hand.
 *   **Upgrade.** `v` 4 lines follow older lines in the same chain. An older verifier refuses a `v` 4 line by its version.
 *   **Licenses.** llama.cpp is MIT. The model licenses are in "Choosing the model", read on the model pages on 2026-12-18. Seawall ships no runtime and no model, and the operator accepts their licenses and each endpoint's terms.
 
@@ -792,23 +792,23 @@ The remaining harm of a wrong approved file is a wrong state. The worst case is 
 Each assumption names the run or decision that checks it.
 
 *   **A1.** A refusal is better than a redaction for the filter. A redaction that misses part of a secret keeps the rest. Not measured. It is a design choice.
-*   **A2.** Hashing the default's model file, about 65 GB, takes under 5 minutes on the evaluation machine. MO6 measures it. Local calls during the hash get `busy`.
-*   **A3.** 20 reads of approved files cover 16 files, because a package file reads one fact per package and most notices name one to three packages. MO6's fixtures and the first import on the range check it.
-*   **A4.** The content files are small enough to keep for the life of the installation: a few KiB a call. No pruning in this slice. MO6 records the size of the content store after its runs in `docs/model-answers.md`.
-*   **A5.** A binary package built from a source package has the source package's version, or a higher one after a rebuild (a `+bN` suffix). So comparing a binary package against the source's fixed version gives the right state. `seawall-rangetest mo1` checks it for `libde265` and its binary package `libde265-0` on both range distributions.
-*   **A6.** `llama-server` and the hosted endpoints accept the task's schema in `response_format` of type `json_schema`, with `enum` and arrays, and return the model's reasoning text outside `message.content`, so reasoning does not use up `max_output_tokens` before the JSON ends. MO2 checks `llama-server` with one manual call, MO5 checks OpenRouter in its manual run, and MO6 checks the token use.
-*   **A7.** A standard GitHub-hosted runner for a public repository has no GPU, 16 GB of memory and 14 GB of disk, which cannot hold the default model. From GitHub's documentation of its runners, read again by task 13.1.
-*   **A8.** From the model card: `gpt-oss-120b` in MXFP4 fits one GPU with 80 GB of memory. The 8B models need about 5 to 6 GB at 4-bit quantization, an estimate. MO6 measures both.
-*   **A9.** `systemctl show` prints `IPAddressAllow=localhost` as `127.0.0.0/8 ::1/128`. The statement compares the values as a set. Task 9.3 checks the printed form on the range host and puts it in the statement's test fixture.
-*   **A10.** OpenRouter applies `provider.only`, `zdr`, `data_collection` and `allow_fallbacks` as its documentation says, and reports `usage.cost` in each reply. Task 12.3 checks that the reply names an allowed provider and a cost.
-*   **A11.** The Nous Portal facts of "Configuration" (Privacy Mode is opt-in, covers Nous's own storage only, and leaves operational metadata and third-party routing outside it) hold at release. They come from secondary sources, and task 12.1 confirms them on Nous's privacy page.
-*   **A12.** The zero-retention terms of each entry of the list of direct providers hold as read on its `read_on` day. Task 12.1 reads them, and each release reads them again (`docs/model.md` names this step).
+*   **A2.** Hashing the default's model file, about 65 GB, takes under 5 minutes on the evaluation machine. The model evaluation measures it. Local calls during the hash get `busy`.
+*   **A3.** 20 reads of approved files cover 16 files, because a package file reads one fact per package and most notices name one to three packages. The evaluation set's fixtures and the first import on the range check it.
+*   **A4.** The content files are small enough to keep for the life of the installation: a few KiB a call. No pruning in this design. The model evaluation records the size of the content store after its runs in `docs/model.md`.
+*   **A5.** A binary package built from a source package has the source package's version, or a higher one after a rebuild (a `+bN` suffix). So comparing a binary package against the source's fixed version gives the right state. `seawall-rangetest import` checks it for `libde265` and its binary package `libde265-0` on both range distributions.
+*   **A6.** `llama-server` and the hosted endpoints accept the task's schema in `response_format` of type `json_schema`, with `enum` and arrays, and return the model's reasoning text outside `message.content`, so reasoning does not use up `max_output_tokens` before the JSON ends. The model service checks `llama-server` with one manual call, the hosted route checks OpenRouter in its manual run, and the model evaluation checks the token use.
+*   **A7.** A standard GitHub-hosted runner for a public repository has no GPU, 16 GB of memory and 14 GB of disk, which cannot hold the default model. From GitHub's documentation of its runners, read again before the evaluation.
+*   **A8.** From the model card: `gpt-oss-120b` in MXFP4 fits one GPU with 80 GB of memory. The 8B models need about 5 to 6 GB at 4-bit quantization, an estimate. The model evaluation measures both.
+*   **A9.** `systemctl show` prints `IPAddressAllow=localhost` as `127.0.0.0/8 ::1/128`. The statement compares the values as a set. The model service's build checks the printed form on the range host and puts it in the statement's test fixture.
+*   **A10.** OpenRouter applies `provider.only`, `zdr`, `data_collection` and `allow_fallbacks` as its documentation says, and reports `usage.cost` in each reply. The manual OpenRouter run checks that the reply names an allowed provider and a cost.
+*   **A11.** The Nous Portal facts of "Configuration" (Privacy Mode is opt-in, covers Nous's own storage only, and leaves operational metadata and third-party routing outside it) hold at release. They come from secondary sources, and the hosted route's build confirms them on Nous's privacy page.
+*   **A12.** The zero-retention terms of each entry of the list of direct providers hold as read on its `read_on` day. The hosted route's build reads them, and each release reads them again (`docs/model.md` names this step).
 
 ## Risks and Mitigations
 
 | Risk | Effect | Mitigation | What remains |
 | --- | --- | --- | --- |
-| A wrong fixed version in an approved file | A vulnerable target reports `clean` | Import from data first. Marks on model drafts. Approval by digest. MO6's pass bar on wrong versions | Depends on the approver |
+| A wrong fixed version in an approved file | A vulnerable target reports `clean` | Import from data first. Marks on model drafts. Approval by digest. The model evaluation's bar on wrong versions | Depends on the approver |
 | A source package name in a package file | The name is not installed, so the target reports `clean` | The import skips unmapped names. `draft show` warns | A person's or model's file with a source name |
 | Prompt injection through an advisory | A misleading draft | Closed triples, no free text back, `human-only` only, approval | The approver reads a wrong value |
 | A secret in operator-supplied text | The secret reaches an endpoint, the content store and the export | The filter refuses known forms on both routes | Unknown forms pass |
@@ -817,7 +817,7 @@ Each assumption names the run or decision that checks it.
 | A target name that is a common word, such as `web` or `debian` | The filter refuses every advisory that holds the word, on both routes | The refusal names `scope_value`, and `docs/model.md` says to rename the target in the scope file | An operator who does not rename it cannot draft from such advisories |
 | An `own` URL that points at a third-party API | Prompts reach a party that the operator did not name | The statement's `own` text says that Seawall cannot check who runs the endpoint | Not removed |
 | Published scores rank models wrongly for Seawall's task | A weaker default | The evaluation set decides, and each decision has an `evaluation` line | The set has three fixtures |
-| The model drafts badly | Drafts rejected, time lost | MO6 measures it against a bar. The import does not depend on it | Not removed |
+| The model drafts badly | Drafts rejected, time lost | The model evaluation measures it against a bar. The import does not depend on it | Not removed |
 | Another local program answers on the runtime's port | False drafts | The approval. The statement says what Seawall does not control | Not removed |
 | The runtime or an endpoint changes its reply format | `bad_output` on every call | `model test` shows it. The stub follows the documented format | The operator pins a runtime version |
 
@@ -825,14 +825,14 @@ Each assumption names the run or decision that checks it.
 
 ## Additional Resources
 
-*   [seawall.md](seawall.md): the first slice.
+*   [seawall.md](seawall.md): the base design.
 *   [docs/threat-model.md](../threat-model.md), [docs/evidence-schema.md](../evidence-schema.md) and [docs/agents.md](../agents.md).
-*   [check_library.md](check_library.md): the check library slice, which brings record version 2. [domain_assessment.md](domain_assessment.md): the domain assessment slice, which brings record version 3.
+*   [check_library.md](check_library.md): the check library, which brings record version 2. [domain_assessment.md](domain_assessment.md): domain assessment, which brings record version 3.
 *   [OSV schema](https://ossf.github.io/osv-schema/): the ecosystems `Debian:<release>` and `Ubuntu:<yy.mm>[:LTS]`, `ECOSYSTEM` ranges with `fixed` events, and `name` as the source package for both. Read on 2026-12-18.
 *   [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases): MIT.
 *   Scores: [Foundation-Sec-8B-Reasoning report, arXiv 2601.21051](https://arxiv.org/html/2601.21051), [RedSage, arXiv 2601.22159](https://arxiv.org/html/2601.22159), [MiST-8B card](https://huggingface.co/dreamgroup/MiST-8B), and the reliability audit of security benchmarks, [arXiv 2609.08765](https://arxiv.org/html/2609.08765). Read on 2026-12-18.
 *   Model pages: [openai/gpt-oss-120b](https://huggingface.co/openai/gpt-oss-120b), [dreamgroup/MiST-8B](https://huggingface.co/dreamgroup/MiST-8B), [RISys-Lab/RedSage-Qwen3-8B-Ins](https://huggingface.co/RISys-Lab/RedSage-Qwen3-8B-Ins), [fdtn-ai/Foundation-Sec-8B-Reasoning](https://huggingface.co/fdtn-ai/Foundation-Sec-8B-Reasoning). Licenses read on 2026-12-18.
-*   Endpoints: [OpenRouter provider routing](https://openrouter.ai/docs/features/provider-routing) for `provider.only`, `zdr` and `data_collection`. Nous Portal at `https://inference-api.nousresearch.com/v1`, privacy terms at [nousresearch.com/privacy](https://nousresearch.com/privacy), to be confirmed before release. Direct provider candidate: [Fireworks AI inference](https://fireworks.ai/product/inference) (zero retention by default for open models), to be confirmed by task 12.1.
+*   Endpoints: [OpenRouter provider routing](https://openrouter.ai/docs/features/provider-routing) for `provider.only`, `zdr` and `data_collection`. Nous Portal at `https://inference-api.nousresearch.com/v1`, privacy terms at [nousresearch.com/privacy](https://nousresearch.com/privacy), to be confirmed before release. Direct provider candidate: [Fireworks AI inference](https://fireworks.ai/product/inference) (zero retention by default for open models), to be confirmed by the hosted route's build.
 *   The leaks of November 2026, read on 2026-12-18: [OpenRouter, "Data Processing Incidents on Inference Providers", 2026-11-22](https://openrouter.ai/blog/announcements/data-processing-incidents-on-inference-providers/) (three providers off-boarded and not named, 125 endpoints removed from zero-data-retention eligibility). [Together AI, "Security event: Prompt leakage for requests in June and July of 2026", 2026-11-21](https://www.together.ai/blog/security-event-prompt-leakage-for-requests-in-june-and-july-of-2026) (stored prompt samples of MiniMax M3, GLM-5.2 and Kimi K2.6 requests downloaded through an exposed repository credential). [Phala, "November Detailed Incident Report", 2026-11-23](https://phala.com/posts/phala-november-detailed-incident-report) (requests to its DeepSeek V4 Flash 0731 deployment on OpenRouter readable by an attacker from 21 October to 1 November 2026). Secondary reports say that some of the stolen requests carried a zero-retention flag. That is not confirmed by these sources, and the design does not rely on it.
 *   [DeepSeek privacy policy](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy-2025-02-14.html): it collects prompts and stores the information it collects on servers in the People's Republic of China. Read on 2026-12-18.
 *   Offensive evaluation: [US CAISI's assessment of GLM-5.3, 2026-09-17](https://www.nist.gov/news-events/news/2026/09/caisis-assessment-zais-glm-53-cyber-capabilities).
@@ -840,129 +840,61 @@ Each assumption names the run or decision that checks it.
 
 ## Future Improvements
 
-*   **Explanations and reversible drafts.** The later entry of "Non-Goals": `seawall explain`, and model-drafted reversible files behind their own approval rules. It reuses this slice's routes, privacy settings and spend cap.
-*   **Models for the slice "Attack sandbox and benchmark".** For offensive use, GLM-5.3 comes first: it is the only open-weight model that an independent government evaluator, US CAISI, ranks top among open models for offensive tasks (assessment of 2026-09-17). Kimi K3.1 Pro (open weights since November 2026, a 2.8T-parameter mixture of experts under a custom license) and DeepSeek V4.1 are measured beside it. Neither has an independent cyber evaluation yet. These models need datacenter hardware: GLM-5.3 needs about 420 to 450 GB at 4-bit quantization, or eight 80 GB GPUs, by estimate. That slice reaches them through this slice's hosted route or on rented GPUs (kind `own`), and runs its sandbox on a second machine.
+*   **Explanations and reversible drafts.** The later entry of "Non-Goals": `seawall explain`, and model-drafted reversible files behind their own approval rules. It reuses this design's routes, privacy settings and spend cap.
+*   **Models for the later design "Attack sandbox and benchmark".** For offensive use, GLM-5.3 comes first: it is the only open-weight model that an independent government evaluator, US CAISI, ranks top among open models for offensive tasks (assessment of 2026-09-17). Kimi K3.1 Pro (open weights since November 2026, a 2.8T-parameter mixture of experts under a custom license) and DeepSeek V4.1 are measured beside it. Neither has an independent cyber evaluation yet. These models need datacenter hardware: GLM-5.3 needs about 420 to 450 GB at 4-bit quantization, or eight 80 GB GPUs, by estimate. That design reaches them through this design's hosted route or on rented GPUs (kind `own`), and runs its sandbox on a second machine.
 *   **A fact for a source package's version,** so that a package file can name the source package that OSV and notices name.
-*   **Signed shared check files.** The slice "Shared fixes" can feed the same draft and approval path, with a check of the signer before approval.
+*   **Signed shared check files.** The later design "Shared fixes" can feed the same draft and approval path, with a check of the signer before approval.
 
 ## Detailed Implementation Plan
 
-Paths are relative to the repository root. Each task adds its checks to `scripts/check.sh` or to the range tests in the same pull request as its code, and leaves `scripts/check.sh` passing (rule 12). Every new component, test program and tool is Rust (owner, 2026-12-18). The plan changes existing shell scripts (`scripts/check.sh`, `scripts/check-integration.sh`, `scripts/tests/test_packaging.sh`, `test_check_integration.sh` and `test_verify_chain.sh`) and the existing Python script `scripts/verify_chain.py` only where they already do the job, and adds no new shell or Python file.
-
-### Entry conditions
-
-*   **The first slice's M1** has merged. It has: the gateway, the record, `check` and `status`.
-*   **Record versions 2 and 3** have merged: version 2 from the check library slice, with the version rules (`parse_line` accepts every version up to `VERSION`, `Kind::exists_in(version)` and `Kind::allows(version, state)`, no lower `v` after a higher one, and `Event.version`, which the writer writes in `v`), and version 3 from the domain assessment slice. Task 8.1 does not start without them.
-*   **The first slice's M2 is not needed.** This slice uses the `approval` kind, not the plan flow. It has no reversible file, no fix card, no `retest` and no `uninstall`, and it adds its own start-up read of the record.
-
-### Readiness
-
-This plan meets the implementation-readiness standard. Six questions need a run, not a design choice, and none of the answers changes an interface of this plan. They are listed below with the milestone that answers each. The task ids (8.1 to 13.1) keep the numbers of the reviewed draft, in which MO1 to MO6 were the milestones 8 to 13: task 8.x belongs to MO1, 9.x to MO2, and so on to 13.x in MO6.
-
-### Questions that MO2, MO5 and MO6 answer
-
-*   The exact schema that `llama-server` accepts for the task, and whether reasoning text stays out of `message.content` (assumption A6). Task 9.6, one manual call to the pinned runtime.
-*   The memory and binary size of `seawall-modeld`. Task 9.6.
-*   Whether OpenRouter applies the request fields and reports `usage.cost` (assumption A10), and the cost of one call. Task 12.3.
-*   The memory, disk, load time and time per call of the default model on its GPU, and of the 8B models on a machine with 16 GB of memory. Task 13.1.
-*   The acceptance rate and the wrong-version rate of each measured model on the evaluation set, over 10 runs each, with the lowest and highest rate of the fixtures. Task 13.1.
-*   The time to hash the model file (assumption A2), and the size of the content store after the runs (assumption A4). Task 13.1.
-
-`docs/model-answers.md` (created in 9.5) holds the answers, with the run or the `evaluation` line behind each.
+Paths are relative to the repository root. Each change adds its checks to `scripts/check.sh` or to the range tests in the same pull request as its code, and leaves `scripts/check.sh` passing (rule 12). Every new component, test program and tool is Rust (owner, 2026-12-18). The plan changes existing shell scripts (`scripts/check.sh`, `scripts/check-integration.sh`, `scripts/tests/test_packaging.sh`, `test_check_integration.sh` and `test_verify_chain.sh`) and the existing Python script `scripts/verify_chain.py` only where they already do the job, and adds no new shell or Python file.
 
 ### Dependencies
 
-Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each task checks again on its day (rule 20).
+Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each is checked again on the day it is added (rule 20).
 
-| Need | Crate | Version | Features | Used by | Task | License |
-| --- | --- | --- | --- | --- | --- | --- |
-| HTTP client of the model service | `ureq` | 3.6.0 | `default-features = false` in 9.2. `rustls-no-provider` and `platform-verifier` added in 12.1 | `modeld` | 9.2, 12.1 | MIT OR Apache-2.0 |
-| TLS of the hosted route | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `modeld` | 12.1 | Apache-2.0 OR ISC OR MIT |
-| Peer user id, user lookup | `nix` | 0.32.0 | `socket`, `user` | `model`, `modeld` | 9.1, 9.2 | MIT |
-| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` (new), `model`, `modeld`, `systemtests`, `rangetest` | 8.2, 9.1, 9.2, 9.5, 8.6 | MIT OR Apache-2.0 |
-| Digests | `sha2` | 0.11.3 | Default | `model`, `modeld`, `cli` (new), `systemtests` | 9.1, 9.2, 8.5, 9.5 | MIT OR Apache-2.0 |
-| TOML | `toml` | 1.2.3 | As in the gateway | `model` | 9.1 | MIT OR Apache-2.0 |
+| Need | Crate | Version | Features | Used by | License |
+| --- | --- | --- | --- | --- | --- |
+| HTTP client of the model service | `ureq` | 3.6.0 | `default-features = false`. The hosted route adds `rustls-no-provider` and `platform-verifier` | `modeld` | MIT OR Apache-2.0 |
+| TLS of the hosted route | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `modeld` | Apache-2.0 OR ISC OR MIT |
+| Peer user id, user lookup | `nix` | 0.32.0 | `socket`, `user` | `model`, `modeld` | MIT |
+| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` (new), `model`, `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
+| Digests | `sha2` | 0.11.3 | Default | `model`, `modeld`, `cli` (new), `systemtests` | MIT OR Apache-2.0 |
+| TOML | `toml` | 1.2.3 | As in the gateway | `model` | MIT OR Apache-2.0 |
 
-In 9.2, `ureq` with no default features pulls `base64` 0.23.1, `bytes` 1.12.2, `http` 1.6.0, `httparse` 1.10.1, `itoa` 1.0.19, `log` 0.4.35, `percent-encoding` 2.3.2, `ureq-proto` 0.7.2 and `utf8-zero` 0.8.1. In 12.1, the TLS features add `rustls-platform-verifier` 0.7.1, `rustls-native-certs` 0.8.5 (the system's root certificates on Linux), `openssl-probe` 0.2.2, `rustls-pki-types` 1.16.0, `rustls-webpki` 0.103.17, `subtle` 2.6.1, `untrusted` 0.9.0 and `zeroize` 1.9.2. `rustls` is new to the workspace. `ring` 0.17.14 is already in it, through `russh`. Their licenses are MIT, Apache-2.0, ISC, BSD-3-Clause or a choice among them, which `deny.toml` allows. The crates that `Cargo.lock` already has come at the same versions. `cc`, a build dependency of `ring`, wants a newer patch version than the locked one, and Cargo resolves one version for the workspace, so no duplicate appears. **`deny.toml` does not change.** A task whose `cargo deny check` asks for a change stops and reports to the owner. The stub uses `std::net` only. No new binary uses `tokio`.
+`ureq` with no default features pulls `base64` 0.23.1, `bytes` 1.12.2, `http` 1.6.0, `httparse` 1.10.1, `itoa` 1.0.19, `log` 0.4.35, `percent-encoding` 2.3.2, `ureq-proto` 0.7.2 and `utf8-zero` 0.8.1. The TLS features of the hosted route add `rustls-platform-verifier` 0.7.1, `rustls-native-certs` 0.8.5 (the system's root certificates on Linux), `openssl-probe` 0.2.2, `rustls-pki-types` 1.16.0, `rustls-webpki` 0.103.17, `subtle` 2.6.1, `untrusted` 0.9.0 and `zeroize` 1.9.2. `rustls` is new to the workspace. `ring` 0.17.14 is already in it, through `russh`. Their licenses are MIT, Apache-2.0, ISC, BSD-3-Clause or a choice among them, which `deny.toml` allows. The crates that `Cargo.lock` already has come at the same versions. `cc`, a build dependency of `ring`, wants a newer patch version than the locked one, and Cargo resolves one version for the workspace, so no duplicate appears. **`deny.toml` does not change.** A change whose `cargo deny check` asks for a change stops and reports to the owner. The stub uses `std::net` only. No new binary uses `tokio`.
 
 | Tool or service outside Cargo | Version on 2026-12-18 | Note |
 | --- | --- | --- |
-| llama.cpp `llama-server` | The newest build tag on the day of task 9.6, recorded in `docs/model.md` | Installed by the operator. The project tags each build (`bNNNNN`) and publishes the Linux builds with them |
+| llama.cpp `llama-server` | The newest build tag on the day of the build, recorded in `docs/model.md` | Installed by the operator. The project tags each build (`bNNNNN`) and publishes the Linux builds with them |
 | `gpt-oss-120b` MXFP4 GGUF | The file's digest goes into `docs/model.md` | Downloaded by the operator |
-| OpenRouter, Nous Portal, direct providers | Their documentation and terms on the day of task 12.1, linked in `docs/model.md` | The operator's account and key |
+| OpenRouter, Nous Portal, direct providers | Their documentation and terms on the day of the build, linked in `docs/model.md` | The operator's account and key |
 
 Crate order, each depending only on those before it: `evidence`. `checks`. `model` (uses `checks`). `gateway` (uses all three). `modeld` (uses `model`). `cli` (uses `evidence`, `checks`, `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
-
-### Milestones
-
-MO1 to MO6 are labels of this document, and the owner keeps the global milestone list outside the repository.
-
-*   **MO1 Check files approved by a person.** Pass when, in CI: the evidence crate and `scripts/verify_chain.py` accept the `v` 4 sample and refuse each case of the version list. The OSV converter gives the expected triples and skips for each fixture. Rendering round-trips for every built-in package file. And on the range (`seawall-rangetest mo1`): the OSV import of `libde265` with `--map libde265=libde265-0`, approved by an approver, gives a `check --json` entry with check id `libde265-dsa` and state `finding` on each planted machine and `clean` on each other machine. An operator's approval gets `not_allowed`. A changed content file gives `check_digest_mismatch` in `skipped`, and no entry with that id. After `check withdraw libde265-dsa`, no entry with that id appears, and a new draft with that id gets `id_taken`. A `reversible` person's file cannot be approved.
-*   **MO2 Model service, local route and stub.** Pass when, in CI: `seawall model test` through the stub writes an `intent` and a `model_call` line whose digests match the stored files. Each stub fault mode gives its reason and state. The stub sees the path `/<mode>/v1/chat/completions`. The model service refuses a connection from a user other than `--gateway-user`, and refuses a local URL whose host is a name or a non-loopback address, whose path does not end in `/v1`, or whose file changed since `status`. A model file with another digest refuses the call. A body whose `model` or `max_tokens` differs gets `request_fields_invalid`. `seawall model statement` matches its fixture for `off`, `local` with the unit settings, and `local` without them. A `model_call` interrupted by a gateway stop gets `interrupted` at the next start. A gateway whose `--model-user` does not exist starts and logs one line. And by hand (task 9.6): one call to `llama-server` checks assumption A6.
-*   **MO3 Model drafts and the evaluation set.** Pass when, in CI: a stub draft of `libde265` is stored, valid, shown with its marks and not run by `check`. No stub request body holds a canary. Each filter reason refuses its fixture with no call, and a scope file with the target name `web` refuses an advisory that holds the word `web`. `seawall model evaluate --runs 2` against the stub, which answers the `libde265` fixture, writes 6 `model_call` lines and one `evaluation` line with `libde265` 2 of 2 accepted and `curl` and `sudo` 0 of 2. A `draft new` during an evaluation gets `busy` with a `refusal` line. And on the range (`seawall-rangetest mo3`): the stub draft of `libde265`, approved, gives a `check --json` entry with its id and state `finding` on each planted machine and `clean` on each other machine.
-*   **MO4 Audit export.** Pass when, in CI: `evidence export --audit` of a stub run passes `seawall evidence verify` run from the export folder with the copied binary, and an edited content file, a removed content file and an edited manifest entry each make it fail. A `--no-content` export passes. `python3 verify_chain.py --anchor` passes on the exported record. And for the release builds (task 11.3): in CI, `seawall-release compare` passes on two builds of the Linux amd64 target from two folders with different paths. On a test tag, `.github/workflows/release.yml` builds every target twice, every pair is equal byte for byte, the release holds the builds and `SHA256SUMS`, each build's `seawall --version` prints the tag, and `seawall evidence verify` from each build passes on one export, run on a Linux amd64, a Linux arm64 and a macOS arm64 runner. A rebuild by the steps of `docs/reproducible-builds.md` on the owner's machine gives the published checksum of its target.
-*   **MO5 Hosted route.** Pass when, in CI, with the model service built with `test-endpoints` and its override pointing every hosted kind at the stub: each of the four kinds sends exactly its request fields to `<url>/chat/completions`, and a body without them, or with another `max_tokens`, is refused with `request_fields_invalid`. The built-in URL of each kind gives the exact path `https://openrouter.ai/api/v1/chat/completions`, `https://inference-api.nousresearch.com/v1/chat/completions`, and each list entry's `<url>/chat/completions`. The override refuses a URL that is not `http` on a loopback address. A missing confirmation gives `privacy_not_confirmed`, a missing cap `no_spend_cap`, and a spend that leaves less than one call gives `spend_cap_reached` with no connection. A reply with `usage.cost` settles the reservation, rounded up to a whole micro-dollar, and a failed call keeps it. A spend file of the previous month counts as zero. Strict local mode refuses a `[hosted]` table and `--route hosted`. A model id outside the built-in list is refused, and the list of direct providers passes its test. No hosted body holds a canary, and the pseudonym map passes its builder test. The statement matches its fixture for each kind. And by hand (task 12.3), on the owner's machine: with a cap of 5 US dollars, `model test`, one `draft new` and `model evaluate --runs 1` on the hosted route through OpenRouter with `openai/gpt-oss-120b`, an allowlist of providers and `zdr_only_account` confirmed. Its audit export, prompts included, and its statement are published, so a reader sees the stored bodies, the responses and the settings they were sent under.
-*   **MO6 Model evaluation and offline operation.** Pass when, on a machine with one 80 GB GPU and its outbound route removed: `llama-server` with `gpt-oss-120b` answers `model test`, and `seawall model evaluate --runs 10` writes an `evaluation` line that meets the default bar: at least 9 of 10 runs accepted for each fixture, and no run with a fixed version that is marked `in_input` and differs from the answer. The three 8B models of "Choosing the model" are evaluated the same way on a machine with 16 GB of memory, and `docs/model.md` lists each that meets the option bar (8 of 10 for each fixture, no wrong version marked `in_input`) as a lower-quality option. `docs/model-answers.md` records the rates, the lowest and highest per fixture, the resources used and the `evaluation` line of each model. Below the default bar, MO6 fails, and the owner chooses: another candidate by the rule of "Choosing the model", or model drafting removed from the release while the import stays.
-
-**Why the default bar is 9 of 10.** The task reads three values that are in the prompt, and the output is held to a closed schema. The default is the open model with the highest broad scores in one table of one pipeline, and the reliability audit finds general capability the most stable signal. With that model, more than one miss in 10 readings of a short advisory is a fault to fix before release, not noise. The bar on wrong versions marked `in_input` stays at zero, since that is the error the approver is least likely to catch. The 8B option keeps the 8 of 10 bar and its label.
-
-### Tasks
-
-Each task starts only after the tasks it depends on have merged (rule 12). The file list below names the task of every file entry, and a task writes only the files that carry its number.
-
-*   **MO1**
-    *   8.1 Record version 4: the evidence crate, its `v` 4 sample, `verify_chain.py` versions 1 to 4, `test_verify_chain.sh`, `docs/evidence-schema.md`. Depends on the entry conditions.
-    *   8.2 The checks crate: rendering, `triples`, OSV conversion, read counting, the id rule made public, and their tests. Depends on nothing in 8.1.
-    *   8.3 The gateway: content store, start-up read, `draft_add`, `check_approve`, `check_withdraw`, the gateway unit's second `StateDirectory=` and `--content`, `test_packaging.sh`, the approver rows of `docs/threat-model.md` and `docs/install.md`. Depends on 8.1 and 8.2.
-    *   8.4 The gateway check flow: approved files, one read per pair, `skipped`, the new bounds. Depends on 8.3.
-    *   8.5 The command line: `check draft add`, `import`, `list`, `show`, `check approve`, `check withdraw`, and the `check` timeout, size and `skipped`, with `docs/agents.md`, `README.md` and `llms.txt`. Depends on 8.4.
-    *   8.6 The `rangetest` crate with `seawall-rangetest mo1`, the gate change to `scripts/check-integration.sh`, `test_check_integration.sh`, "The integration check" in `AGENTS.md`, and the MO1 part of `range/README.md`. Depends on 8.5.
-*   **MO2**
-    *   9.1 The model crate for the local route: wire protocol with a copy of `peer_uid`, configuration of `mode`, `default_route` and `[local]`, the open-weight list, the filter, the pseudonym map, the chat body with `max_tokens` and the `model` and `max_tokens` check, reply parsing, schema, template, test advisory, and the statement text of `off` and `local`. Depends on 8.2.
-    *   9.2 The model service with the local route, and the stub. `ureq` with no default features. Depends on 9.1.
-    *   9.3 Packaging: the model service unit, its user, the example files, `test_packaging.sh`, `docs/model.md` and `docs/install.md`. Depends on 9.2.
-    *   9.4 The gateway's model flow: `model_test`, the route lock, the `intent` and `model_call` lines, the `interrupted` recovery, `--model-socket` and `--model-user` (no role, and a missing user skipped with a log line), `peer_uid` from `model::wire` with the gateway's copy removed, `--model-socket` in the gateway unit and in `test_packaging.sh`. Depends on 9.1, 9.3 and 8.3.
-    *   9.5 The command line: `model statement` and `model test`, the `systemtests` crate with `tests/model_flow.rs`, the build steps in `scripts/check.sh`, `docs/model-answers.md` and `docs/agents.md`. Depends on 9.2 and 9.4.
-    *   9.6 The manual call of assumption A6 and the size of `seawall-modeld`, recorded in `docs/model-answers.md` by the owner. Depends on 9.5.
-*   **MO3**
-    *   10.1 The gateway's `draft_new`: filter, prompt size, marks, rendering. Depends on 9.4.
-    *   10.2 The command line's `check draft new` and the marks in `draft show`. `model_flow.rs` grows the draft, canary, target-name and filter cases. Depends on 10.1.
-    *   10.3 The evaluation set, `eval.rs`, the gateway's `model_evaluate`, the `evaluation` line and `seawall model evaluate`. Depends on 10.2.
-    *   10.4 `seawall-rangetest mo3`, the gate change, `test_check_integration.sh`, `AGENTS.md` and the MO3 part of `range/README.md`. Depends on 10.3.
-*   **MO4**
-    *   11.1 `crates/evidence/src/audit.rs` and `seawall evidence verify`, with their tests. Depends on 8.1.
-    *   11.2 `seawall evidence export --audit` and `crates/systemtests/tests/audit_export.rs`. Depends on 11.1 and 10.2.
-    *   11.3 Reproducible release builds: the `release` crate, the release profile, `SEAWALL_RELEASE_TAG` and `seawall --version`, `.github/workflows/release.yml`, the release tag and checksums in the export's manifest and `README.txt`, the CI comparison step in `scripts/check.sh`, and `docs/reproducible-builds.md`. Depends on 11.2.
-*   **MO5**
-    *   12.1 The model service's hosted route: TLS features and `rustls`, the hosted table of `config.rs`, the four kinds, the list of direct providers with its test, the request field check of each kind, the confirmations, `spend.rs`, the feature `test-endpoints`, the feature steps in `scripts/check.sh`, `docs/dependencies.md`. The task reads OpenRouter's, Nous's and each candidate provider's documentation and terms on its day, fills `providers.toml` and updates the table of "Configuration". Depends on 9.2.
-    *   12.2 The gateway's hosted prompts (request fields, pseudonym map), `--route` in the three commands, the hosted statement and the `ExecStart` property, the hosted drop-in, `test_packaging.sh`, `docs/model.md`'s endpoint parts, `docs/threat-model.md`'s hosted rows, `docs/install.md`, and `model_flow.rs`'s hosted cases. Depends on 12.1, 10.3 and 11.2.
-    *   12.3 The manual OpenRouter run and its published export, recorded in `docs/model-answers.md`. Depends on 12.2.
-*   **MO6**
-    *   13.1 `seawall-rangetest mo6`, the runs of the default and the 8B models, `docs/model.md`'s model list and `docs/model-answers.md`. Depends on 10.3.
 
 ### Target Files to Create/Modify
 
 #### 1. Repository root
 
-*   `Cargo.toml` (Modify, 8.6, 9.1, 9.2, 9.5 and 11.3): `members` adds `crates/rangetest` (8.6), `crates/model` (9.1), `crates/modeld` (9.2), `crates/systemtests` (9.5) and `crates/release` (11.3). `[profile.release]` gets `codegen-units = 1` and `incremental = false` (11.3).
-*   `.github/workflows/release.yml` (Create, 11.3): on a pushed tag, the builds, comparisons and release of "Reproducible release builds", on GitHub-hosted runners only. It is not a gate file.
-*   `Cargo.lock` (Modify, 8.2, 8.5, 8.6, 9.1, 9.2, 9.4, 9.5, 11.3 and 12.1): the new dependencies of each task.
+*   `Cargo.toml` (Modify): `members` adds `crates/rangetest`, `crates/model`, `crates/modeld`, `crates/systemtests` and `crates/release`. `[profile.release]` gets `codegen-units = 1` and `incremental = false`.
+*   `.github/workflows/release.yml` (Create): on a pushed tag, the builds, comparisons and release of "Reproducible release builds", on GitHub-hosted runners only. It is not a gate file.
+*   `Cargo.lock` (Modify): the new dependencies.
 *   `deny.toml`: no change (see "Dependencies").
 *   `.gitleaks.toml`: no change. The tests build their key-shaped strings at run time, as the gateway tests already do.
-*   `README.md`, `llms.txt` (Modify, 8.5, 9.5, 11.2, 11.3): the new commands and documents, and where the release builds are.
-*   `AGENTS.md` (Modify): "The integration check" names the MO1 and MO3 range steps (8.6, 10.4).
+*   `README.md`, `llms.txt` (Modify): the new commands and documents, and where the release builds are.
+*   `AGENTS.md` (Modify): "The integration check" names the range steps `import` and `drafts`.
 
 #### 2. `crates/evidence/`
 
-*   `src/event.rs` (Modify, 8.1): `VERSION` becomes 4. `Kind` gains `ModelCall`, `Draft`, `Withdrawal` and `Evaluation`, for which `Kind::exists_in(version)` holds from version 4. `State` gains `Answered` and `Refused`. `Kind::allows(version, state)` gains, from version 4, the row `ModelCall` with `Answered`, `Failed` or `Refused`.
-*   `src/lib.rs` (Modify, 8.1): the message of an unknown version reads "v is 5, this reader knows 1 to 4".
-*   `src/audit.rs` (Create, 11.1): the manifest format, the content fields of each kind, and `verify_export(record, content, manifest, anchor)` with one error per check.
-*   `tests/chain_tests.rs` (Modify, 8.1): new cases: a chain of `v` 1, 2, 3 and 4 lines, a `v` 3 line with kind `draft`, a `v` 4 line followed by a `v` 3 line, a `v` 5 line, `Writer::open` after a `v` 4 line. The existing sample and its `SAMPLE_MAX_BYTES` (1420) stay as they are.
-*   `tests/sample-v4/` (Create, 8.1): written by the crate with `EVIDENCE_BLESS=1` in the existing way, with `SAMPLE_V4_MAX_BYTES = 4096`: the seven `v` 1 lines of `tests/sample/`, the `v` 2 and `v` 3 lines of the earlier slices' samples, then one line of each new kind and state, and its last fingerprint. Each line is under 2 KiB, so each file holds at least two lines.
-*   `tests/audit_tests.rs` (Create, 11.1): a good export, each tampered case, a manifest that says no content.
-*   `README.md` (Modify, 8.1 and 11.1): version 4, the new sample and `audit.rs`.
+*   `src/event.rs` (Modify): `VERSION` becomes 4. `Kind` gains `ModelCall`, `Draft`, `Withdrawal` and `Evaluation`, for which `Kind::exists_in(version)` holds from version 4. `State` gains `Answered` and `Refused`. `Kind::allows(version, state)` gains, from version 4, the row `ModelCall` with `Answered`, `Failed` or `Refused`.
+*   `src/lib.rs` (Modify): the message of an unknown version reads "v is 5, this reader knows 1 to 4".
+*   `src/audit.rs` (Create): the manifest format, the content fields of each kind, and `verify_export(record, content, manifest, anchor)` with one error per check.
+*   `tests/chain_tests.rs` (Modify): new cases: a chain of `v` 1, 2, 3 and 4 lines, a `v` 3 line with kind `draft`, a `v` 4 line followed by a `v` 3 line, a `v` 5 line, `Writer::open` after a `v` 4 line. The existing sample and its `SAMPLE_MAX_BYTES` (1420) stay as they are.
+*   `tests/sample-v4/` (Create): written by the crate with `EVIDENCE_BLESS=1` in the existing way, with `SAMPLE_V4_MAX_BYTES = 4096`: the seven `v` 1 lines of `tests/sample/`, the `v` 2 and `v` 3 lines of the other parts' samples, then one line of each new kind and state, and its last fingerprint. Each line is under 2 KiB, so each file holds at least two lines.
+*   `tests/audit_tests.rs` (Create): a good export, each tampered case, a manifest that says no content.
+*   `README.md` (Modify): version 4, the new sample and `audit.rs`.
 
-#### 3. `crates/checks/` (8.2)
+#### 3. `crates/checks/`
 
 *   `Cargo.toml` (Modify): `serde_json`.
 *   `src/lib.rs` (Modify): `valid_id` and the Debian version check become public. `pub fn reads(&CheckFile) -> Vec<(Fact, Option<String>)>` gives the pairs that a file reads, for the read bound.
@@ -976,111 +908,111 @@ Each task starts only after the tasks it depends on have merged (rule 12). The f
 
 #### 4. `crates/model/`
 
-*   `Cargo.toml` (Create, 9.1): no network dependency. `checks`, `nix`, `serde`, `serde_json`, `sha2`, `toml`.
-*   `src/lib.rs` (Create, 9.1): `Task` (`draft_check`), `Route`, `EndpointKind`, the reasons of the model service and of the gateway's model flow as constants.
-*   `src/wire.rs` (Create, 9.1): the request and response headers, `read_header` (at most 4096 bytes), `read_body` (exactly `n` bytes), `write_response`, and a copy of `peer_uid` from `crates/gateway/src/main.rs` with its two platform forms.
-*   `src/config.rs` (Create, 9.1, hosted table in 12.1): `model.toml` and its rules.
-*   `src/open_models.rs` (Create, 9.1): the built-in list of open-weight model ids, each with its license and a link to its card.
-*   `providers.toml` and `src/providers.rs` (Create, 12.1): the list of direct providers, whose first comment says why Together AI is not on it, and its parser, with the closed lists of `confirmed` values and `request_fields` keys.
-*   `src/chat.rs` (Create, 9.1, the hosted part of `check_request_fields` in 12.1): `build(model, max_output_tokens, request_fields, pseudonyms, template, schema, advisory) -> Vec<u8>`, `check_request_fields(body, route_config) -> Result<(), Reason>` and `parse(bytes) -> Result<Reply, Reason>` for the chat completions format with `response_format` of type `json_schema`.
-*   `src/schema.rs` (Create, 9.1): the schema of `draft_check`.
-*   `src/templates.rs` (Create, 9.1): the template and its digest, through `include_bytes!` and a `OnceLock`, as `scope::expected_helper_checksum` does.
-*   `templates/draft_check.txt` (Create, 9.1): the instructions. Plain text, outside the reach of `scripts/check_docs.py`, so its digest changes only when the template changes.
-*   `fixtures/test_advisory.txt` and `fixtures/test_answer.json` (Create, 9.1): the advisory of `model test` and its answer.
-*   `fixtures/eval/<name>/advisory.txt`, `answer.json` and `map.json` (Create, 10.3), for the names `curl`, `libde265` and `sudo`. `advisory.txt` is a notice in the form of a Debian or Ubuntu security notice. `answer.json` is `{"packages":[{"package":<binary>,"distribution":<one of the five>,"fixed_version":<version>}]}`, the triples after the map, in the order of "The draft form and its rendering". `map.json` is `{<source>:[<binary>,...]}`. The `libde265` fixture names the source package `libde265` with `1.1.3-0+deb13u1` for `debian 13` and `1.0.15-1ubuntu0.2` for `ubuntu 24.04`, the fixed versions of `range/machines.toml`, and its map is `{"libde265":["libde265-0"]}`.
-*   `src/eval.rs` (Create, 10.3): embeds the evaluation set with `include_bytes!`. `eval_set_sha256` is the SHA-256 of the concatenation, for each fixture in name order and each of its files in the order `advisory.txt`, `answer.json`, `map.json`, of `<name>/<file>`, a line feed, the byte count in decimal, a line feed, and the bytes. It also gives `accepted(run_triples, answer)` and `wrong_in_input(run_triples, answer, marks)`.
-*   `src/filter.rs` (Create, 9.1): the four reasons.
-*   `src/pseudonym.rs` (Create, 9.1): `map(scope_targets) -> Pseudonyms`, target names to `target-1` and onward in scope file order, applied by `build` to typed target fields.
-*   `src/statement.rs` (Create, 9.1, hosted claims in 12.2): the statement text from the configuration and the unit values.
-*   `tests/wire_tests.rs`, `tests/config_tests.rs` (each rule of each route and kind, `default_route` in each mode, strict local mode, an id outside the list, the URL path rule), `tests/chat_tests.rs` (the body of each route and kind, a body missing each field, another `max_tokens`), `tests/filter_tests.rs` (each reason, and a target name that is a common word), `tests/pseudonym_tests.rs` (Create, 9.1, the hosted cases added in 12.1). `tests/providers_tests.rs` (Create, 12.1). `tests/eval_tests.rs` (Create, 10.3): the digest rule and the counts. The filter tests build their key-shaped strings at run time.
-*   `tests/statement_tests.rs` and `tests/fixtures/statement/<case>.txt` (Create, 9.1, the hosted cases added in 12.2): one fixture for each claim: `off`, `local_unit_ok`, `local_unit_unread`, `local_unit_wider`, one `hosted_<kind>` for each kind, and `test_build`.
-*   `README.md` (Create, 9.1): the files, the test command and the design sections.
+*   `Cargo.toml` (Create): no network dependency. `checks`, `nix`, `serde`, `serde_json`, `sha2`, `toml`.
+*   `src/lib.rs` (Create): `Task` (`draft_check`), `Route`, `EndpointKind`, the reasons of the model service and of the gateway's model flow as constants.
+*   `src/wire.rs` (Create): the request and response headers, `read_header` (at most 4096 bytes), `read_body` (exactly `n` bytes), `write_response`, and a copy of `peer_uid` from `crates/gateway/src/main.rs` with its two platform forms.
+*   `src/config.rs` (Create, and the hosted route adds hosted table): `model.toml` and its rules.
+*   `src/open_models.rs` (Create): the built-in list of open-weight model ids, each with its license and a link to its card.
+*   `providers.toml` and `src/providers.rs` (Create): the list of direct providers, whose first comment says why Together AI is not on it, and its parser, with the closed lists of `confirmed` values and `request_fields` keys.
+*   `src/chat.rs` (Create, and the hosted route adds the hosted part of `check_request_fields`): `build(model, max_output_tokens, request_fields, pseudonyms, template, schema, advisory) -> Vec<u8>`, `check_request_fields(body, route_config) -> Result<(), Reason>` and `parse(bytes) -> Result<Reply, Reason>` for the chat completions format with `response_format` of type `json_schema`.
+*   `src/schema.rs` (Create): the schema of `draft_check`.
+*   `src/templates.rs` (Create): the template and its digest, through `include_bytes!` and a `OnceLock`, as `scope::expected_helper_checksum` does.
+*   `templates/draft_check.txt` (Create): the instructions. Plain text, outside the reach of `scripts/check_docs.py`, so its digest changes only when the template changes.
+*   `fixtures/test_advisory.txt` and `fixtures/test_answer.json` (Create): the advisory of `model test` and its answer.
+*   `fixtures/eval/<name>/advisory.txt`, `answer.json` and `map.json` (Create), for the names `curl`, `libde265` and `sudo`. `advisory.txt` is a notice in the form of a Debian or Ubuntu security notice. `answer.json` is `{"packages":[{"package":<binary>,"distribution":<one of the five>,"fixed_version":<version>}]}`, the triples after the map, in the order of "The draft form and its rendering". `map.json` is `{<source>:[<binary>,...]}`. The `libde265` fixture names the source package `libde265` with `1.1.3-0+deb13u1` for `debian 13` and `1.0.15-1ubuntu0.2` for `ubuntu 24.04`, the fixed versions of `range/machines.toml`, and its map is `{"libde265":["libde265-0"]}`.
+*   `src/eval.rs` (Create): embeds the evaluation set with `include_bytes!`. `eval_set_sha256` is the SHA-256 of the concatenation, for each fixture in name order and each of its files in the order `advisory.txt`, `answer.json`, `map.json`, of `<name>/<file>`, a line feed, the byte count in decimal, a line feed, and the bytes. It also gives `accepted(run_triples, answer)` and `wrong_in_input(run_triples, answer, marks)`.
+*   `src/filter.rs` (Create): the four reasons.
+*   `src/pseudonym.rs` (Create): `map(scope_targets) -> Pseudonyms`, target names to `target-1` and onward in scope file order, applied by `build` to typed target fields.
+*   `src/statement.rs` (Create, and the hosted route adds hosted claims): the statement text from the configuration and the unit values.
+*   `tests/wire_tests.rs`, `tests/config_tests.rs` (each rule of each route and kind, `default_route` in each mode, strict local mode, an id outside the list, the URL path rule), `tests/chat_tests.rs` (the body of each route and kind, a body missing each field, another `max_tokens`), `tests/filter_tests.rs` (each reason, and a target name that is a common word), `tests/pseudonym_tests.rs` (Create, and the hosted route adds the hosted cases). `tests/providers_tests.rs` (Create). `tests/eval_tests.rs` (Create): the digest rule and the counts. The filter tests build their key-shaped strings at run time.
+*   `tests/statement_tests.rs` and `tests/fixtures/statement/<case>.txt` (Create, and the hosted route adds the hosted cases): one fixture for each claim: `off`, `local_unit_ok`, `local_unit_unread`, `local_unit_wider`, one `hosted_<kind>` for each kind, and `test_build`.
+*   `README.md` (Create): the files, the test command and the design sections.
 
 #### 5. `crates/modeld/`
 
-*   `Cargo.toml` (Create, 9.2, grown in 12.1): binaries `seawall-modeld` (`src/main.rs`) and `seawall-model-stub` (`src/bin/seawall-model-stub.rs`). `model`, `nix`, `serde_json`, `sha2`, `ureq`, and from 12.1 `rustls`. `[features]` has `default = []` and `test-endpoints = []`.
-*   `src/main.rs` (Create, 9.2): arguments, socket, caller check, connection limit, `status` and `call`, one call at a time for each route, the refusal order.
-*   `src/forward.rs` (Create, 9.2, TLS in 12.1): `endpoint(url) -> String` that appends `/chat/completions`, and the call with `ureq`: a connect timeout of 5 seconds (10 for the hosted route), a global timeout of `timeout_seconds`, no proxy, HTTP status codes returned rather than raised as errors, and the body read to at most 262144 bytes plus one. From 12.1, TLS through `rustls` with the `ring` provider and the platform verifier.
-*   `src/digest.rs` (Create, 9.2): the model file check and when it runs again.
-*   `src/spend.rs` (Create, 12.1): the spend file, the month, the reservation and the settlement.
-*   `src/bin/seawall-model-stub.rs` (Create, 9.2, modes `rate_limit` and `cost` in 12.1): `std::net` only, on `127.0.0.1` and a port from `--port` (0 picks one and prints it). It answers `POST /<mode>/v1/chat/completions` and writes each body and its path to `--bodies <dir>`. `--answer <file>` names a file whose bytes become `choices[0].message.content` of the reply `{"id":"stub","object":"chat.completion","model":<the request's model>,"choices":[{"index":0,"message":{"role":"assistant","content":<file>},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`. Modes: `ok`, `schema_break`, `bad_json`, `server_error` (HTTP 500), `rate_limit` (HTTP 429), `slow` (sleeps past the timeout), `huge` (300 KiB), `close` (closes with no reply), and `cost` (`ok` with `"cost":0.0012` in `usage`).
-*   `tests/fixtures/stub_libde265.json` (Create, 9.2): the content that the stub returns for `libde265`, the triples before the map: `libde265` with the two fixed versions of the evaluation fixture.
-*   `tests/modeld_tests.rs` (Create, 9.2, grown in 12.1): against the stub: each mode, each refusal of the order, `busy`, `config_changed`, the model file check, the exact path, a wrong caller (`--gateway-user root` against the test's own user) and the right caller (`--gateway-user` set to the test's own user). From 12.1, under `#[cfg(feature = "test-endpoints")]`: each kind through the override, the override's URL rule, each hosted refusal, the reservation, the settlement and its rounding, the month roll-over with a spend file of the previous month, a spend file that cannot be read.
-*   `README.md` (Create, 9.2): the arguments, the files, the feature, the test commands and the design sections.
+*   `Cargo.toml` (Create): binaries `seawall-modeld` (`src/main.rs`) and `seawall-model-stub` (`src/bin/seawall-model-stub.rs`). `model`, `nix`, `serde_json`, `sha2`, `ureq`, and `rustls`. `[features]` has `default = []` and `test-endpoints = []`.
+*   `src/main.rs` (Create): arguments, socket, caller check, connection limit, `status` and `call`, one call at a time for each route, the refusal order.
+*   `src/forward.rs` (Create, and the hosted route adds TLS): `endpoint(url) -> String` that appends `/chat/completions`, and the call with `ureq`: a connect timeout of 5 seconds (10 for the hosted route), a global timeout of `timeout_seconds`, no proxy, HTTP status codes returned rather than raised as errors, and the body read to at most 262144 bytes plus one. With the hosted route, TLS through `rustls` with the `ring` provider and the platform verifier.
+*   `src/digest.rs` (Create): the model file check and when it runs again.
+*   `src/spend.rs` (Create): the spend file, the month, the reservation and the settlement.
+*   `src/bin/seawall-model-stub.rs` (Create, and the hosted route adds modes `rate_limit` and `cost`): `std::net` only, on `127.0.0.1` and a port from `--port` (0 picks one and prints it). It answers `POST /<mode>/v1/chat/completions` and writes each body and its path to `--bodies <dir>`. `--answer <file>` names a file whose bytes become `choices[0].message.content` of the reply `{"id":"stub","object":"chat.completion","model":<the request's model>,"choices":[{"index":0,"message":{"role":"assistant","content":<file>},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`. Modes: `ok`, `schema_break`, `bad_json`, `server_error` (HTTP 500), `rate_limit` (HTTP 429), `slow` (sleeps past the timeout), `huge` (300 KiB), `close` (closes with no reply), and `cost` (`ok` with `"cost":0.0012` in `usage`).
+*   `tests/fixtures/stub_libde265.json` (Create): the content that the stub returns for `libde265`, the triples before the map: `libde265` with the two fixed versions of the evaluation fixture.
+*   `tests/modeld_tests.rs` (Create): against the stub: each mode, each refusal of the order, `busy`, `config_changed`, the model file check, the exact path, a wrong caller (`--gateway-user root` against the test's own user) and the right caller (`--gateway-user` set to the test's own user). With the hosted route, under `#[cfg(feature = "test-endpoints")]`: each kind through the override, the override's URL rule, each hosted refusal, the reservation, the settlement and its rounding, the month roll-over with a spend file of the previous month, a spend file that cannot be read.
+*   `README.md` (Create): the arguments, the files, the feature, the test commands and the design sections.
 
 #### 6. `crates/gateway/`
 
-*   `Cargo.toml` (Modify, 9.4): `model`.
-*   `src/main.rs` (Modify): `--content <dir>`, default `/var/lib/seawall/content` (8.3). `--model-socket <path>` and `--model-user <name>`, default `seawall-model` (9.4). A `--model-user` that does not exist is skipped with one log line, so a machine with no model service starts. With no `--model-socket`, `draft_new`, `model_test` and `model_evaluate` are `model_off`. `OPERATIONS` grows to 16 (8.3, 9.4, 10.1, 10.3), `APPROVER_ONLY` gains `check_approve` and `check_withdraw` (8.3). `identify` gives the model user no role (9.4). `peer_uid` comes from `model::wire`, and the gateway's copy is removed (9.4).
-*   `src/content.rs` (Create, 8.3): write and read by digest.
-*   `src/startup.rs` (Create, 8.3, grown in 9.4): the start-up read.
-*   `src/drafts.rs` (Create, 8.3, grown in 10.1): `draft_add`, `check_approve`, `check_withdraw`, then `draft_new`.
-*   `src/model_flow.rs` (Create, 9.4, grown in 10.3 and 12.2): `status`, the route lock, route choice, prompt with request fields and the pseudonym map, `intent`, `call`, content, `model_call`, `model_test`, `model_evaluate` and the `evaluation` line.
-*   `src/check_flow.rs` (Modify, 8.4): approved files, one read per pair, `skipped`.
-*   `tests/gateway_tests.rs` (Modify, 8.3, 8.4, 9.4, 10.1, 10.3 and 12.2): each new operation, role and refusal, and which line each refusal writes. A changed, missing and unparsable approved file. The start-up read with approved, withdrawn and interrupted lines. A `--model-user` that does not exist. The route lock. The route choice, the hosted request fields and pseudonym map in the prompt, `model_evaluate` and its `evaluation` line. The model flow against an in-process fake model service: a thread that serves the wire protocol on a socket in the test's folder, with canned `status` and `call` replies and no caller check.
-*   `README.md` (Modify, 8.3 and 9.4): the new arguments.
+*   `Cargo.toml` (Modify): `model`.
+*   `src/main.rs` (Modify): `--content <dir>`, default `/var/lib/seawall/content`. `--model-socket <path>` and `--model-user <name>`, default `seawall-model`. A `--model-user` that does not exist is skipped with one log line, so a machine with no model service starts. With no `--model-socket`, `draft_new`, `model_test` and `model_evaluate` are `model_off`. `OPERATIONS` grows to 16, `APPROVER_ONLY` gains `check_approve` and `check_withdraw`. `identify` gives the model user no role. `peer_uid` comes from `model::wire`, and the gateway's copy is removed.
+*   `src/content.rs` (Create): write and read by digest.
+*   `src/startup.rs` (Create): the start-up read.
+*   `src/drafts.rs` (Create): `draft_add`, `check_approve`, `check_withdraw`, then `draft_new`.
+*   `src/model_flow.rs` (Create): `status`, the route lock, route choice, prompt with request fields and the pseudonym map, `intent`, `call`, content, `model_call`, `model_test`, `model_evaluate` and the `evaluation` line.
+*   `src/check_flow.rs` (Modify): approved files, one read per pair, `skipped`.
+*   `tests/gateway_tests.rs` (Modify): each new operation, role and refusal, and which line each refusal writes. A changed, missing and unparsable approved file. The start-up read with approved, withdrawn and interrupted lines. A `--model-user` that does not exist. The route lock. The route choice, the hosted request fields and pseudonym map in the prompt, `model_evaluate` and its `evaluation` line. The model flow against an in-process fake model service: a thread that serves the wire protocol on a socket in the test's folder, with canned `status` and `call` replies and no caller check.
+*   `README.md` (Modify): the new arguments.
 
 #### 7. `crates/cli/`
 
-*   `Cargo.toml` (Modify): `checks` and `sha2` (8.5), `model` (9.5).
-*   `src/main.rs` (Modify). Every command follows the first slice's output rule (design, `crates/cli/`): text lines, `seawall: <text>` on standard error for an error, `fingerprint: <fp>` or `fingerprint: unknown` last, `--json` for one object with `ok`, `error`, `detail`, the command's fields and `fingerprint`, and exit 0, 2 for a usage error, 1 otherwise. A failed connection or a timeout is `gateway_unreachable`, and a response that is not of the gateway's form is `bad_response`. The commands that use the socket take `--socket <path>`, default `/run/seawall/gateway.sock`, and have a write timeout of 60 seconds.
-    *   `check draft add <file>` (8.5) reads the file, refuses locally with `input_too_large` (over 24 KiB) or `input_not_text`, and sends `draft_add`. Read timeout 120 seconds: a file write and a record line, plus a minute. Largest response 1 MiB. It prints `draft: <digest> <id> valid` or `draft: <digest> <id> invalid <reason>` (JSON `digest`, `id`, `valid`, `reason`). A refusal prints `draft add refused: <reason>`. Exit 0 when a valid draft is stored.
-    *   `check draft import --osv <file> --id <id> [--map <source>=<binary>[,<binary>...]]...` (8.5) reads at most 1 MiB, converts it locally and prints `skipped: <source> <distribution> <unfixed|no_map>` for each skip. A conversion error exits 1 with `osv_unreadable`, `osv_invalid`, `osv_ambiguous` or `osv_no_fixed` and sends nothing. Then it sends `draft_add` with `source`, with the timeouts, size and output of `draft add` (JSON adds `skipped`).
-    *   `check draft list [--record <dir>]` (8.5) reads the record itself, as `status` does, once more after 100 ms when the first read fails. It prints one line for each `draft` line in record order: `<digest> <id> <origin> valid|invalid approved|withdrawn|-` (JSON `drafts`, each with `digest`, `id`, `origin`, `valid`, `reason`, `status`, `seq`, `time`), then the fingerprint. Exit 0 when the record verifies.
-    *   `check draft show <digest> [--record <dir>] [--content <dir>]` (8.5, marks in 10.2) reads the `draft` line and the content file and checks the digest. It prints the TOML with every control character but the line feed removed, then `origin:`, the `source` or the model lines (`model:`, `prompt:`, `output:`), and one `mark:` line for each triple of a model draft: `<package> <distribution> <fixed> package=<mark> version=<mark>`. It ends with the line "A package that is not installed under this name reads not-installed, which is clean. Check that each name is a binary package." and the fingerprint. JSON: `digest`, `id`, `text`, `origin`, `source`, `model_call`, `marks`. `draft_unknown`, `content_missing` and `content_mismatch` exit 1.
-    *   `check approve <digest>` (8.5) sends `check_approve`. Read timeout 120 seconds. Largest response 1 MiB. It prints `approved: <id> <digest>` (JSON `id`, `digest`) or `check approve refused: <reason>`. Exit 0 on approval.
-    *   `check withdraw <id>` (8.5): as `check approve`, with `check_withdraw`, `withdrawn: <id> <digest>` and `check withdraw refused: <reason>`.
-    *   `check` (changed, 8.5): read timeout 19260 seconds and largest response 48 MiB, from "Loading approved files in a check". For each entry of `skipped` it prints `skipped: <check> <reason>` before the fingerprint. The exit code is 0 when every entry is `clean` and `skipped` is empty.
-    *   `model statement [--config <file>]` (9.5), default `/etc/seawall/model.toml`, reads the file and runs `systemctl show seawall-modeld.service --property=User,ActiveState,IPAddressDeny,IPAddressAllow,ExecStart` with a timeout of 10 seconds (the `ExecStart` property from 12.2). It prints the lines of "The egress statement" and `fingerprint: unknown`, since it reads no record (JSON `mode`, `default_route`, `local` and `hosted`, each null or the route's fields, `service` (null when not read), `claims`, `config_sha256`). Exit 0 when the file is missing or valid, 1 with `config_invalid` otherwise.
-    *   `model test [--route <r>]` (9.5, `--route hosted` in 12.2) sends `model_test`. Read timeout 1030 seconds: the gateway's 970 seconds for `status` and the call, plus a minute. Largest response 1 MiB. It prints `route: <route> <url>`, `model: <model> (<model_file>)`, `state: <state> [<reason>]`, `cost: <usd> (<cost_source>)` for the hosted route, `prompt: <sha>`, `output: <sha>`, `elapsed: <s> s` and `expected answer: yes|no` (JSON the `model_call` object, `packages`, `expected`). Exit 0 when the state is `answered`.
-    *   `check draft new --advisory <file> --id <id> [--map ...] [--route <r>]` (10.2, `--route hosted` in 12.2) checks the file as `draft add` does and sends `draft_new`. Read timeout 1030 seconds. Largest response 1 MiB. It prints the line of `draft add` and the lines of `model test` but the expected answer. A refusal prints `draft new refused: <reason>` and, for `outbound_refused`, the filter's reason. Exit 0 when a valid draft is stored.
-    *   `model evaluate [--runs <n>] [--route <r>]` (10.3) sends `model_evaluate`. Read timeout: 10 seconds for the one `status`, plus runs × fixtures × 960 seconds, plus a minute, which is 28870 seconds for 10 runs of the 3 fixtures. Largest response 1 MiB. It prints one line for each fixture, `fixture: <name> accepted <a>/<n> failed <f> wrong_in_input <w>`, then `default bar: met|not met`, `option bar: met|not met` (JSON `fixtures`, `meets_default_bar`, `meets_option_bar`) and the fingerprint. Exit 0 when the evaluation ran, whatever the bars. Other model operations on the route get `busy` meanwhile.
-*   `evidence export --audit <dir> [--record <dir>] [--content <dir>] [--config <file>] [--no-content]` (11.2) copies the record into `<dir>/record` as `evidence export` does, then copies the files of the content fields, writes the statement, the binary copy, `verify_chain.py`, the manifest and `README.txt`, and runs `evidence::audit::verify_export` on the copy. A copy that does not verify is removed. It prints `exported <n> files to <dir>`, `content: <n> files` (JSON `dir`, `files`, `content_files`) and the fingerprint of the copy. A content file that a line names and that is missing exits 1 with `content_missing`, unless `--no-content`.
-    *   `evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` (11.1) runs `evidence::audit::verify_export` and reads nothing else, so it needs no configuration or gateway. It prints `chain: ok <fingerprint>`, `anchor: ok|not given`, `manifest: ok <n> files`, `content: ok <n> files|not included` (JSON `chain`, `anchor`, `manifest`, `content`), or the first failed check as `<check>: <reason>`, and the fingerprint. Exit 0 when every check passes.
-    *   `--version` (11.3) prints `seawall <crate version> <release tag or "not a release build">`, the tag from `option_env!("SEAWALL_RELEASE_TAG")`.
-*   `tests/cli_tests.rs` (Modify, 8.5, 9.5, 10.2, 10.3, 11.1, 11.2 and 12.2): against a fake gateway socket and records written with the evidence crate. `draft add`: valid, invalid, too large, not text, refused. `import`: each conversion error, each skip, the request it sends. `draft list` and `draft show`: approved, withdrawn, invalid, a model draft with marks, a missing and a changed content file. `approve` and `withdraw`: success and each refusal. `check` with `skipped` and a response over 1 MiB. `model statement` with each claim, with `systemctl` replaced by a test binary on `PATH` that the test writes from Rust. `model test`, `draft new` and `model evaluate`: each state, each route. `evidence verify`: each check. `evidence export --audit`: with and without content, a missing content file. Each case in text and `--json`.
-*   `README.md` (Modify, 8.5, 9.5, 11.2).
+*   `Cargo.toml` (Modify): `checks` and `sha2`, `model`.
+*   `src/main.rs` (Modify). Every command follows the base design's output rule (design, `crates/cli/`): text lines, `seawall: <text>` on standard error for an error, `fingerprint: <fp>` or `fingerprint: unknown` last, `--json` for one object with `ok`, `error`, `detail`, the command's fields and `fingerprint`, and exit 0, 2 for a usage error, 1 otherwise. A failed connection or a timeout is `gateway_unreachable`, and a response that is not of the gateway's form is `bad_response`. The commands that use the socket take `--socket <path>`, default `/run/seawall/gateway.sock`, and have a write timeout of 60 seconds.
+    *   `check draft add <file>` reads the file, refuses locally with `input_too_large` (over 24 KiB) or `input_not_text`, and sends `draft_add`. Read timeout 120 seconds: a file write and a record line, plus a minute. Largest response 1 MiB. It prints `draft: <digest> <id> valid` or `draft: <digest> <id> invalid <reason>` (JSON `digest`, `id`, `valid`, `reason`). A refusal prints `draft add refused: <reason>`. Exit 0 when a valid draft is stored.
+    *   `check draft import --osv <file> --id <id> [--map <source>=<binary>[,<binary>...]]...` reads at most 1 MiB, converts it locally and prints `skipped: <source> <distribution> <unfixed|no_map>` for each skip. A conversion error exits 1 with `osv_unreadable`, `osv_invalid`, `osv_ambiguous` or `osv_no_fixed` and sends nothing. Then it sends `draft_add` with `source`, with the timeouts, size and output of `draft add` (JSON adds `skipped`).
+    *   `check draft list [--record <dir>]` reads the record itself, as `status` does, once more after 100 ms when the first read fails. It prints one line for each `draft` line in record order: `<digest> <id> <origin> valid|invalid approved|withdrawn|-` (JSON `drafts`, each with `digest`, `id`, `origin`, `valid`, `reason`, `status`, `seq`, `time`), then the fingerprint. Exit 0 when the record verifies.
+    *   `check draft show <digest> [--record <dir>] [--content <dir>]` (model drafts add marks) reads the `draft` line and the content file and checks the digest. It prints the TOML with every control character but the line feed removed, then `origin:`, the `source` or the model lines (`model:`, `prompt:`, `output:`), and one `mark:` line for each triple of a model draft: `<package> <distribution> <fixed> package=<mark> version=<mark>`. It ends with the line "A package that is not installed under this name reads not-installed, which is clean. Check that each name is a binary package." and the fingerprint. JSON: `digest`, `id`, `text`, `origin`, `source`, `model_call`, `marks`. `draft_unknown`, `content_missing` and `content_mismatch` exit 1.
+    *   `check approve <digest>` sends `check_approve`. Read timeout 120 seconds. Largest response 1 MiB. It prints `approved: <id> <digest>` (JSON `id`, `digest`) or `check approve refused: <reason>`. Exit 0 on approval.
+    *   `check withdraw <id>`: as `check approve`, with `check_withdraw`, `withdrawn: <id> <digest>` and `check withdraw refused: <reason>`.
+    *   `check` (changed): read timeout 19260 seconds and largest response 48 MiB, from "Loading approved files in a check". For each entry of `skipped` it prints `skipped: <check> <reason>` before the fingerprint. The exit code is 0 when every entry is `clean` and `skipped` is empty.
+    *   `model statement [--config <file>]`, default `/etc/seawall/model.toml`, reads the file and runs `systemctl show seawall-modeld.service --property=User,ActiveState,IPAddressDeny,IPAddressAllow,ExecStart` with a timeout of 10 seconds (the `ExecStart` property with the hosted route). It prints the lines of "The egress statement" and `fingerprint: unknown`, since it reads no record (JSON `mode`, `default_route`, `local` and `hosted`, each null or the route's fields, `service` (null when not read), `claims`, `config_sha256`). Exit 0 when the file is missing or valid, 1 with `config_invalid` otherwise.
+    *   `model test [--route <r>]` (the hosted route adds `--route hosted`) sends `model_test`. Read timeout 1030 seconds: the gateway's 970 seconds for `status` and the call, plus a minute. Largest response 1 MiB. It prints `route: <route> <url>`, `model: <model> (<model_file>)`, `state: <state> [<reason>]`, `cost: <usd> (<cost_source>)` for the hosted route, `prompt: <sha>`, `output: <sha>`, `elapsed: <s> s` and `expected answer: yes|no` (JSON the `model_call` object, `packages`, `expected`). Exit 0 when the state is `answered`.
+    *   `check draft new --advisory <file> --id <id> [--map ...] [--route <r>]` (the hosted route adds `--route hosted`) checks the file as `draft add` does and sends `draft_new`. Read timeout 1030 seconds. Largest response 1 MiB. It prints the line of `draft add` and the lines of `model test` but the expected answer. A refusal prints `draft new refused: <reason>` and, for `outbound_refused`, the filter's reason. Exit 0 when a valid draft is stored.
+    *   `model evaluate [--runs <n>] [--route <r>]` sends `model_evaluate`. Read timeout: 10 seconds for the one `status`, plus runs × fixtures × 960 seconds, plus a minute, which is 28870 seconds for 10 runs of the 3 fixtures. Largest response 1 MiB. It prints one line for each fixture, `fixture: <name> accepted <a>/<n> failed <f> wrong_in_input <w>`, then `default bar: met|not met`, `option bar: met|not met` (JSON `fixtures`, `meets_default_bar`, `meets_option_bar`) and the fingerprint. Exit 0 when the evaluation ran, whatever the bars. Other model operations on the route get `busy` meanwhile.
+*   `evidence export --audit <dir> [--record <dir>] [--content <dir>] [--config <file>] [--no-content]` copies the record into `<dir>/record` as `evidence export` does, then copies the files of the content fields, writes the statement, the binary copy, `verify_chain.py`, the manifest and `README.txt`, and runs `evidence::audit::verify_export` on the copy. A copy that does not verify is removed. It prints `exported <n> files to <dir>`, `content: <n> files` (JSON `dir`, `files`, `content_files`) and the fingerprint of the copy. A content file that a line names and that is missing exits 1 with `content_missing`, unless `--no-content`.
+    *   `evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` runs `evidence::audit::verify_export` and reads nothing else, so it needs no configuration or gateway. It prints `chain: ok <fingerprint>`, `anchor: ok|not given`, `manifest: ok <n> files`, `content: ok <n> files|not included` (JSON `chain`, `anchor`, `manifest`, `content`), or the first failed check as `<check>: <reason>`, and the fingerprint. Exit 0 when every check passes.
+    *   `--version` prints `seawall <crate version> <release tag or "not a release build">`, the tag from `option_env!("SEAWALL_RELEASE_TAG")`.
+*   `tests/cli_tests.rs` (Modify): against a fake gateway socket and records written with the evidence crate. `draft add`: valid, invalid, too large, not text, refused. `import`: each conversion error, each skip, the request it sends. `draft list` and `draft show`: approved, withdrawn, invalid, a model draft with marks, a missing and a changed content file. `approve` and `withdraw`: success and each refusal. `check` with `skipped` and a response over 1 MiB. `model statement` with each claim, with `systemctl` replaced by a test binary on `PATH` that the test writes from Rust. `model test`, `draft new` and `model evaluate`: each state, each route. `evidence verify`: each check. `evidence export --audit`: with and without content, a missing content file. Each case in text and `--json`.
+*   `README.md` (Modify).
 
 #### 8. `packaging/`
 
-*   `seawall-gatewayd.service` (Modify): a second line `StateDirectory=seawall/content` after the existing one, so the first line that `test_packaging.sh` reads stays `seawall/record` (8.3). `ExecStart=` adds `--content /var/lib/seawall/content` (8.3) and `--model-socket /run/seawall-model/model.sock` (9.4). Both go before `--read-key`, because `test_packaging.sh` matches `--read-key /var/lib/seawall/keys/gw/read'` at the end of the line.
-*   `seawall-modeld.service` (Create, 9.3, `StateDirectory=` in 12.1): `User=seawall-model`, `Group=seawall-model`, `UMask=0077`, `RuntimeDirectory=seawall-model`, `RuntimeDirectoryMode=0755`, `ExecStart=/usr/local/bin/seawall-modeld --socket /run/seawall-model/model.sock --config /etc/seawall/model.toml --gateway-user seawall-gw`, `Restart=on-failure`, `RestartSec=5s`, the hardening lines of `seawall-gatewayd.service` from `NoNewPrivileges=yes` to `CapabilityBoundingSet=`, then `IPAddressDeny=any` and `IPAddressAllow=localhost`. From 12.1, `StateDirectory=seawall-model` with `StateDirectoryMode=0700` holds the spend file. No credential: the key files are read directly.
-*   `seawall-modeld-hosted.conf` (Create, 12.2): the drop-in for the hosted route, installed as `/etc/systemd/system/seawall-modeld.service.d/hosted.conf`, with an empty `IPAddressDeny=`.
-*   `sysusers.conf` (Modify, 9.3): `u seawall-model - "Seawall model service" - /usr/sbin/nologin`.
-*   `model.toml` (Create, 9.3, hosted tables in 12.2): installed as `/etc/seawall/model.toml.example` (root, 0644), with `mode = "off"`, a commented `[local]` table with `url = "http://127.0.0.1:8080/v1"`, and from 12.2 a commented `[hosted]` table for each kind.
-*   `llama-server.service.example` (Create, 9.3): an example unit for `llama-server` on `127.0.0.1:8080` under its own user, with the model path, `LoadCredential=api-key:/etc/seawall/model-local-key`, and `--api-key-file` naming that credential in `$CREDENTIALS_DIRECTORY`. Systemd copies the root-owned key for the unit, so the runtime's user needs no read access to the file.
-*   `scripts/tests/test_packaging.sh` (Modify, 8.3, 9.3, 9.4 and 12.2): the second `StateDirectory=` line and `--content` (8.3). The model unit's `User=`, `RuntimeDirectory=` and socket agree with the gateway's `--model-socket`, its `--gateway-user` is the gateway's `User=`, it holds `IPAddressDeny=any` and `IPAddressAllow=localhost`, `sysusers.conf` has `seawall-model`, and the example `model.toml` holds `mode = "off"` (9.3 and 9.4). From 12.2: the drop-in empties `IPAddressDeny=` and nothing else, the model unit's `ExecStart=` has no `--endpoint-override`, `crates/modeld/Cargo.toml` has `default = []`, and the build line of `docs/install.md` has no `--features`.
+*   `seawall-gatewayd.service` (Modify): a second line `StateDirectory=seawall/content` after the existing one, so the first line that `test_packaging.sh` reads stays `seawall/record`. `ExecStart=` adds `--content /var/lib/seawall/content` and `--model-socket /run/seawall-model/model.sock`. Both go before `--read-key`, because `test_packaging.sh` matches `--read-key /var/lib/seawall/keys/gw/read'` at the end of the line.
+*   `seawall-modeld.service` (Create, and the hosted route adds `StateDirectory=`): `User=seawall-model`, `Group=seawall-model`, `UMask=0077`, `RuntimeDirectory=seawall-model`, `RuntimeDirectoryMode=0755`, `ExecStart=/usr/local/bin/seawall-modeld --socket /run/seawall-model/model.sock --config /etc/seawall/model.toml --gateway-user seawall-gw`, `Restart=on-failure`, `RestartSec=5s`, the hardening lines of `seawall-gatewayd.service` from `NoNewPrivileges=yes` to `CapabilityBoundingSet=`, then `IPAddressDeny=any` and `IPAddressAllow=localhost`. With the hosted route, `StateDirectory=seawall-model` with `StateDirectoryMode=0700` holds the spend file. No credential: the key files are read directly.
+*   `seawall-modeld-hosted.conf` (Create): the drop-in for the hosted route, installed as `/etc/systemd/system/seawall-modeld.service.d/hosted.conf`, with an empty `IPAddressDeny=`.
+*   `sysusers.conf` (Modify): `u seawall-model - "Seawall model service" - /usr/sbin/nologin`.
+*   `model.toml` (Create, and the hosted route adds hosted tables): installed as `/etc/seawall/model.toml.example` (root, 0644), with `mode = "off"`, a commented `[local]` table with `url = "http://127.0.0.1:8080/v1"`, and a commented `[hosted]` table for each kind.
+*   `llama-server.service.example` (Create): an example unit for `llama-server` on `127.0.0.1:8080` under its own user, with the model path, `LoadCredential=api-key:/etc/seawall/model-local-key`, and `--api-key-file` naming that credential in `$CREDENTIALS_DIRECTORY`. Systemd copies the root-owned key for the unit, so the runtime's user needs no read access to the file.
+*   `scripts/tests/test_packaging.sh` (Modify): the second `StateDirectory=` line and `--content`. The model unit's `User=`, `RuntimeDirectory=` and socket agree with the gateway's `--model-socket`, its `--gateway-user` is the gateway's `User=`, it holds `IPAddressDeny=any` and `IPAddressAllow=localhost`, `sysusers.conf` has `seawall-model`, and the example `model.toml` holds `mode = "off"`. With the hosted route: the drop-in empties `IPAddressDeny=` and nothing else, the model unit's `ExecStart=` has no `--endpoint-override`, `crates/modeld/Cargo.toml` has `default = []`, and the build line of `docs/install.md` has no `--features`.
 
 #### 9. `scripts/`
 
-*   `verify_chain.py` (Modify, 8.1): versions 1 to 4, kinds and states by version, no lower `v`. Nothing more: the content and manifest checks are Rust (`seawall evidence verify`).
-*   `tests/test_verify_chain.sh` (Modify, 8.1): the `v` 4 sample and edited copies.
-*   `check.sh` (Modify, 9.5 and 12.1): in the Rust block, a `build` step before `test`: `cargo build --workspace --locked` (9.5), and from 12.1 `cargo build -p modeld --features test-endpoints --locked --target-dir target/test-endpoints`. From 12.1, after the existing steps of the same name, `cargo clippy -p modeld --all-targets --features test-endpoints --locked -- -D warnings` and `cargo test -p modeld --features test-endpoints --locked`. It is not a gate file.
-*   `check-integration.sh` (Modify, 8.6 and 10.4): after `range/test-m1.sh`, runs `target/debug/seawall-rangetest mo1 <dir>/run` (8.6) and then `target/debug/seawall-rangetest mo3 <dir>/run` (10.4), built by the same `cargo build --workspace --locked` that the range already uses. It is a gate file (rule 8): the pull request body names it under `## Gate changes` and the owner posts the comment `Accepted by: owner <full sha>`.
-*   `tests/test_check_integration.sh` (Modify, 8.6 and 10.4): the new steps, with a stub `seawall-rangetest`.
-*   `README.md` (Modify, 8.6 and 9.5): the new steps.
+*   `verify_chain.py` (Modify): versions 1 to 4, kinds and states by version, no lower `v`. Nothing more: the content and manifest checks are Rust (`seawall evidence verify`).
+*   `tests/test_verify_chain.sh` (Modify): the `v` 4 sample and edited copies.
+*   `check.sh` (Modify): in the Rust block, a `build` step before `test`: `cargo build --workspace --locked`, and `cargo build -p modeld --features test-endpoints --locked --target-dir target/test-endpoints`. With the hosted route, after the existing steps of the same name, `cargo clippy -p modeld --all-targets --features test-endpoints --locked -- -D warnings` and `cargo test -p modeld --features test-endpoints --locked`. It is not a gate file.
+*   `check-integration.sh` (Modify): after `range/test-m1.sh`, runs `target/debug/seawall-rangetest import <dir>/run` and then `target/debug/seawall-rangetest drafts <dir>/run`, built by the same `cargo build --workspace --locked` that the range already uses. It is a gate file (rule 8): the pull request body names it under `## Gate changes` and the owner posts the comment `Accepted by: owner <full sha>`.
+*   `tests/test_check_integration.sh` (Modify): the new steps, with a stub `seawall-rangetest`.
+*   `README.md` (Modify): the new steps.
 
-#### 10. `crates/systemtests/` (Create, 9.5, grown in 10.2, 10.3, 11.2 and 12.2)
+#### 10. `crates/systemtests/` (Create)
 
 A test-only package (`publish = false`) whose integration tests start the real binaries. It finds them in `target/debug`, or in `$CARGO_TARGET_DIR/debug` when that is set, and the hosted build in `target/test-endpoints/debug`. A missing binary fails the test with the `cargo build` command to run. `scripts/check.sh` builds them first.
 
 *   `Cargo.toml`, `src/lib.rs`: binary lookup, temporary folders, the canary scope file, starting and stopping the stub, the model service and the gateway (with `--gateway-user` and the approvers group set to the current user and its primary group).
-*   `tests/model_flow.rs`: `model test`, each fault mode, `draft new`, `draft show`, `check approve` and each filter fixture (9.5, 10.2), `model evaluate --runs 2` and `busy` during an evaluation (10.3), and from 12.2 each kind through `--endpoint-override`, each hosted refusal, `--route hosted` in strict local mode, and the cap. It checks the bodies that the stub saved for canaries, for each kind's request fields and for the path, and the record with `seawall evidence verify`.
-*   `tests/audit_export.rs` (11.2): an export of a model flow run, verified by the copied binary from inside the export folder, three tampered copies, a `--no-content` export, and `python3 verify_chain.py --anchor` on the exported record.
+*   `tests/model_flow.rs`: `model test`, each fault mode, `draft new`, `draft show`, `check approve` and each filter fixture, `model evaluate --runs 2` and `busy` during an evaluation, and each kind through `--endpoint-override`, each hosted refusal, `--route hosted` in strict local mode, and the cap. It checks the bodies that the stub saved for canaries, for each kind's request fields and for the path, and the record with `seawall evidence verify`.
+*   `tests/audit_export.rs`: an export of a model flow run, verified by the copied binary from inside the export folder, three tampered copies, a `--no-content` export, and `python3 verify_chain.py --anchor` on the exported record.
 *   `README.md`.
 
-#### 11. `crates/rangetest/` (Create, 8.6, grown in 10.4 and 13.1)
+#### 11. `crates/rangetest/` (Create)
 
 A tool-only package (`publish = false`) with the binary `seawall-rangetest`, which replaces new range scripts. It reads the run folder that `range/up.sh` writes, as `range/test-m1.sh` does, runs `seawall` commands with `--json`, and checks their output.
 
-*   `src/main.rs`: subcommands `mo1 <run dir>` (8.6), `mo3 <run dir>` (10.4) and `mo6 --out <file>` (13.1).
-*   `src/mo1.rs`, `src/mo3.rs`: the pass conditions of MO1 and MO3, asserting on the `check --json` entries whose check id is the approved id.
-*   `src/mo6.rs`: fails unless a TCP connect to `1.1.1.1:443` and to `9.9.9.9:443` each fails within 5 seconds, then runs `seawall model test --json` and `seawall model evaluate --runs 10 --json`, and appends the outputs, with the time and `model.toml`'s digest, to `--out`.
+*   `src/main.rs`: subcommands `import <run dir>`, `drafts <run dir>` and `evaluate --out <file>`.
+*   `src/import.rs`, `src/drafts.rs`: the checks of "Range tests" in "Verification Plan", asserting on the `check --json` entries whose check id is the approved id.
+*   `src/evaluate.rs`: fails unless a TCP connect to `1.1.1.1:443` and to `9.9.9.9:443` each fails within 5 seconds, then runs `seawall model test --json` and `seawall model evaluate --runs 10 --json`, and appends the outputs, with the time and `model.toml`'s digest, to `--out`.
 *   `tests/rangetest_tests.rs`: each check against canned `--json` outputs.
 *   `README.md`.
-*   `range/README.md` (Modify, 8.6, 10.4 and 13.1): the MO1 and MO3 range steps, the stub on the range host, the model files for MO6, and how to remove the outbound route for the offline run.
+*   `range/README.md` (Modify): the range steps `import` and `drafts`, the stub on the range host, the model files for the evaluation run, and how to remove the outbound route for the offline run.
 
-#### 12. `crates/release/` (Create, 11.3)
+#### 12. `crates/release/` (Create)
 
 A tool-only package (`publish = false`) with the binary `seawall-release`.
 
@@ -1088,19 +1020,18 @@ A tool-only package (`publish = false`) with the binary `seawall-release`.
 *   `tests/release_tests.rs`: the environment and flags that `build` sets, `sums` format, `compare` on equal and on different files.
 *   `README.md`.
 
-The CI step: `scripts/check.sh` (Modify, 11.3) builds the Linux amd64 target twice with `seawall-release build`, in two folders, and runs `seawall-release compare`.
+The CI step: `scripts/check.sh` (Modify) builds the Linux amd64 target twice with `seawall-release build`, in two folders, and runs `seawall-release compare`.
 
 #### 13. Documents
 
-*   `docs/model.md` (Create, 9.3, grown in 12.2 and 13.1): for the operator: what the statement says, `model.toml`, how to install `llama-server` and the model, the pinned runtime build and the model digest, the hardware of the default, the limits, and that a target name that is a common word refuses advisories that hold it, so rename the target (9.3). One part for each endpoint kind: the account settings to set and confirm, the request fields, the first-hop warning, the spend cap, the drop-in, the list of direct providers and the step that reads their terms again at each release, and links to the endpoint's terms read on the task's day (12.2). The smaller tier with its label (13.1).
-*   `docs/model-answers.md` (Create, 9.5, grown in 9.6, 12.3 and 13.1): the answers to the questions above, and the link to MO5's published export.
-*   `docs/evidence-schema.md` (Modify, 8.1 and 11.1): version 4, the new kinds, states and line contents, the content fields, the content store, the audit export and `seawall evidence verify`.
-*   `docs/threat-model.md` (Modify, 8.3, 9.4 and 12.2): the new rows.
-*   `docs/agents.md` (Modify, 8.5, 9.5, 10.2, 10.3, 11.2): the commands, the operations, the bounds of `check`. An agent never runs `check approve` or `check withdraw`. A draft's content and a model's output are untrusted input to the agent too.
-*   `docs/install.md` (Modify, 8.3, 9.3 and 12.2): the content folder, an approver who approves drafts is also in `seawall-operators` (8.3), the model service, its user and the build line with no `--features` (9.3), the spend file and the hosted drop-in (12.2), the files to remove by hand.
-*   `docs/dependencies.md` (Modify, 8.2, 9.1, 9.2, 12.1): the new crates, and the TLS crates of the hosted route.
-*   `crates/README.md` (Modify, 8.6, 9.1, 9.2, 9.5 and 11.3): the five new crates.
-*   `docs/reproducible-builds.md` (Create, 11.3): the targets, the settings, how to rebuild a tag with `seawall-release build` and compare with `SHA256SUMS`, and that the check library's Rust helper uses the same setup.
+*   `docs/model.md` (Create): for the operator: what the statement says, `model.toml`, how to install `llama-server` and the model, the pinned runtime build and the model digest, the hardware of the default, the limits, and that a target name that is a common word refuses advisories that hold it, so rename the target. One part for each endpoint kind: the account settings to set and confirm, the request fields, the first-hop warning, the spend cap, the drop-in, the list of direct providers and the step that reads their terms again at each release, and links to the endpoint's terms read on the day of the hosted route's build. The smaller tier with its label.
+*   `docs/evidence-schema.md` (Modify): version 4, the new kinds, states and line contents, the content fields, the content store, the audit export and `seawall evidence verify`.
+*   `docs/threat-model.md` (Modify): the new rows.
+*   `docs/agents.md` (Modify): the commands, the operations, the bounds of `check`. An agent never runs `check approve` or `check withdraw`. A draft's content and a model's output are untrusted input to the agent too.
+*   `docs/install.md` (Modify): the content folder, an approver who approves drafts is also in `seawall-operators`, the model service, its user and the build line with no `--features`, the spend file and the hosted drop-in, the files to remove by hand.
+*   `docs/dependencies.md` (Modify): the new crates, and the TLS crates of the hosted route.
+*   `crates/README.md` (Modify): the five new crates.
+*   `docs/reproducible-builds.md` (Create): the targets, the settings, how to rebuild a tag with `seawall-release build` and compare with `SHA256SUMS`, and that the check library's Rust helper uses the same setup.
 
 ### Verification Plan
 
@@ -1108,22 +1039,33 @@ The CI step: `scripts/check.sh` (Modify, 11.3) builds the Linux amd64 target twi
 *   **Unit and system tests**: `cargo test --workspace --locked`, and `cargo test -p modeld --features test-endpoints --locked`.
 *   **Lint**: `cargo fmt --all --check`. `cargo clippy --workspace --all-targets --locked -- -D warnings`, and the same for `modeld` with `--features test-endpoints`. `cargo deny check`.
 *   **Shell tests**: the changed `test_verify_chain.sh`, `test_packaging.sh` and `test_check_integration.sh`, run by `scripts/check.sh`, so CI and forks run them.
-*   **Range tests**: `seawall-rangetest mo1` and `mo3` through `scripts/check-integration.sh`, each followed by `seawall evidence verify` on the range record.
-*   **Release builds**: the CI comparison step, and `.github/workflows/release.yml` on a test tag (task 11.3).
-*   **Hosted run**: task 12.3, by hand, with a cap of 5 US dollars, its export published.
-*   **Model run**: task 13.1, by hand with `seawall-rangetest mo6`, on a machine with one 80 GB GPU and on one with 16 GB of memory, each with its outbound route removed.
+*   **Range tests**: `seawall-rangetest import` and `drafts` through `scripts/check-integration.sh`, each followed by `seawall evidence verify` on the range record.
+*   **Release builds**: the CI comparison step, and `.github/workflows/release.yml` on a test tag.
+*   **Hosted run**: the OpenRouter run, by hand, with a cap of 5 US dollars, its export published.
+*   **Model run**: the evaluation run, by hand with `seawall-rangetest evaluate`, on a machine with one 80 GB GPU and on one with 16 GB of memory, each with its outbound route removed.
+
+**What each part must show.**
+
+*   **Check files approved by a person.** In CI: the evidence crate and `scripts/verify_chain.py` accept the `v` 4 sample and refuse each case of the version list. The OSV converter gives the expected triples and skips for each fixture. Rendering round-trips for every built-in package file. And on the range (`seawall-rangetest import`): the OSV import of `libde265` with `--map libde265=libde265-0`, approved by an approver, gives a `check --json` entry with check id `libde265-dsa` and state `finding` on each planted machine and `clean` on each other machine. An operator's approval gets `not_allowed`. A changed content file gives `check_digest_mismatch` in `skipped`, and no entry with that id. After `check withdraw libde265-dsa`, no entry with that id appears, and a new draft with that id gets `id_taken`. A `reversible` person's file cannot be approved.
+*   **Model service, local route and stub.** In CI: `seawall model test` through the stub writes an `intent` and a `model_call` line whose digests match the stored files. Each stub fault mode gives its reason and state. The stub sees the path `/<mode>/v1/chat/completions`. The model service refuses a connection from a user other than `--gateway-user`, and refuses a local URL whose host is a name or a non-loopback address, whose path does not end in `/v1`, or whose file changed since `status`. A model file with another digest refuses the call. A body whose `model` or `max_tokens` differs gets `request_fields_invalid`. `seawall model statement` matches its fixture for `off`, `local` with the unit settings, and `local` without them. A `model_call` interrupted by a gateway stop gets `interrupted` at the next start. A gateway whose `--model-user` does not exist starts and logs one line. And by hand: one call to `llama-server` checks assumption A6.
+*   **Model drafts and the evaluation set.** In CI: a stub draft of `libde265` is stored, valid, shown with its marks and not run by `check`. No stub request body holds a canary. Each filter reason refuses its fixture with no call, and a scope file with the target name `web` refuses an advisory that holds the word `web`. `seawall model evaluate --runs 2` against the stub, which answers the `libde265` fixture, writes 6 `model_call` lines and one `evaluation` line with `libde265` 2 of 2 accepted and `curl` and `sudo` 0 of 2. A `draft new` during an evaluation gets `busy` with a `refusal` line. And on the range (`seawall-rangetest drafts`): the stub draft of `libde265`, approved, gives a `check --json` entry with its id and state `finding` on each planted machine and `clean` on each other machine.
+*   **Audit export.** In CI: `evidence export --audit` of a stub run passes `seawall evidence verify` run from the export folder with the copied binary, and an edited content file, a removed content file and an edited manifest entry each make it fail. A `--no-content` export passes. `python3 verify_chain.py --anchor` passes on the exported record. And for the release builds: in CI, `seawall-release compare` passes on two builds of the Linux amd64 target from two folders with different paths. On a test tag, `.github/workflows/release.yml` builds every target twice, every pair is equal byte for byte, the release holds the builds and `SHA256SUMS`, each build's `seawall --version` prints the tag, and `seawall evidence verify` from each build passes on one export, run on a Linux amd64, a Linux arm64 and a macOS arm64 runner. A rebuild by the steps of `docs/reproducible-builds.md` on the owner's machine gives the published checksum of its target.
+*   **Hosted route.** In CI, with the model service built with `test-endpoints` and its override pointing every hosted kind at the stub: each of the four kinds sends exactly its request fields to `<url>/chat/completions`, and a body without them, or with another `max_tokens`, is refused with `request_fields_invalid`. The built-in URL of each kind gives the exact path `https://openrouter.ai/api/v1/chat/completions`, `https://inference-api.nousresearch.com/v1/chat/completions`, and each list entry's `<url>/chat/completions`. The override refuses a URL that is not `http` on a loopback address. A missing confirmation gives `privacy_not_confirmed`, a missing cap `no_spend_cap`, and a spend that leaves less than one call gives `spend_cap_reached` with no connection. A reply with `usage.cost` settles the reservation, rounded up to a whole micro-dollar, and a failed call keeps it. A spend file of the previous month counts as zero. Strict local mode refuses a `[hosted]` table and `--route hosted`. A model id outside the built-in list is refused, and the list of direct providers passes its test. No hosted body holds a canary, and the pseudonym map passes its builder test. The statement matches its fixture for each kind. And by hand, on the owner's machine: with a cap of 5 US dollars, `model test`, one `draft new` and `model evaluate --runs 1` on the hosted route through OpenRouter with `openai/gpt-oss-120b`, an allowlist of providers and `zdr_only_account` confirmed. Its audit export, prompts included, and its statement are published, so a reader sees the stored bodies, the responses and the settings they were sent under.
+*   **Model evaluation and offline operation.** On a machine with one 80 GB GPU and its outbound route removed: `llama-server` with `gpt-oss-120b` answers `model test`, and `seawall model evaluate --runs 10` writes an `evaluation` line that meets the default bar: at least 9 of 10 runs accepted for each fixture, and no run with a fixed version that is marked `in_input` and differs from the answer. The three 8B models of "Choosing the model" are evaluated the same way on a machine with 16 GB of memory, and `docs/model.md` lists each that meets the option bar (8 of 10 for each fixture, no wrong version marked `in_input`) as a lower-quality option. `docs/model.md` records the rates, the lowest and highest per fixture, the resources used and the `evaluation` line of each model. Below the default bar, the model evaluation fails, and the owner chooses: another candidate by the rule of "Choosing the model", or model drafting removed from the release while the import stays.
+
+**Why the default bar is 9 of 10.** The task reads three values that are in the prompt, and the output is held to a closed schema. The default is the open model with the highest broad scores in one table of one pipeline, and the reliability audit finds general capability the most stable signal. With that model, more than one miss in 10 readings of a short advisory is a fault to fix before release, not noise. The bar on wrong versions marked `in_input` stays at zero, since that is the error the approver is least likely to catch. The 8B option keeps the 8 of 10 bar and its label.
 
 | Journey | Test | Where |
 | --- | --- | --- |
-| CUJ L1 | `seawall-rangetest mo1` | Range, CI |
-| CUJ L2 | `seawall-rangetest mo1`, `crates/gateway/tests/gateway_tests.rs` | Range, CI |
-| CUJ L3 | `crates/systemtests/tests/model_flow.rs` with the stub, `seawall-rangetest mo6` with the model | CI, evaluation machine |
-| CUJ L4 | `crates/systemtests/tests/model_flow.rs`, `seawall-rangetest mo3`, `seawall-rangetest mo6` | CI, range, evaluation machine |
+| CUJ L1 | `seawall-rangetest import` | Range, CI |
+| CUJ L2 | `seawall-rangetest import`, `crates/gateway/tests/gateway_tests.rs` | Range, CI |
+| CUJ L3 | `crates/systemtests/tests/model_flow.rs` with the stub, `seawall-rangetest evaluate` with the model | CI, evaluation machine |
+| CUJ L4 | `crates/systemtests/tests/model_flow.rs`, `seawall-rangetest drafts`, `seawall-rangetest evaluate` | CI, range, evaluation machine |
 | CUJ L5 | `crates/systemtests/tests/model_flow.rs` | CI |
-| CUJ L6 | `seawall-rangetest mo1` | Range, CI |
+| CUJ L6 | `seawall-rangetest import` | Range, CI |
 | CUJ L7 | `crates/systemtests/tests/audit_export.rs` | CI |
 | CUJ L8 | `scripts/check.sh` on a fork's pull request | CI |
-| CUJ L9 | `crates/systemtests/tests/model_flow.rs` hosted cases, task 12.3 | CI, owner's machine |
+| CUJ L9 | `crates/systemtests/tests/model_flow.rs` hosted cases, the OpenRouter run | CI, owner's machine |
 | CUJ L10 | `crates/modeld/tests/modeld_tests.rs`, `crates/systemtests/tests/model_flow.rs` | CI |
 
 --------------------------------------------------------------------------------
