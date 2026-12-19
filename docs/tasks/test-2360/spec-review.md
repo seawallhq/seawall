@@ -32,3 +32,23 @@ All findings were checked against `helper/seawall-helper`, `crates/helper/src/in
 *   [8] [P3] PROPOSE FIX. Confirmed: "Testing" (line 702) names only the accepted read-only cases. Fixed: the `check_library.md` target adds that `binary.rs` runs each accepted write case and checks that its exit is not 64.
 
 Final verdict: findings 8 (1 P1, 4 P2, 3 P3)
+
+## Round 2
+
+[P1] Targets (documentation, AGENTS.md rule 18 and DOC1): two documents describe `crates/helper` as the port of the read side only, and the checklist leaves both out. `crates/README.md` says "The Rust port of the helper's read side, not yet installed" in its `helper/` row, and `llms.txt` says "the Rust port of the helper's read side, seawall-helper, not yet installed". After this task the crate holds both sides, so both lines are wrong. Rule 18 asks that every document that describes the changed behavior is updated in the same pull request. Fix: add `crates/README.md` (Modify: the `helper/` row says the Rust port of the helper, read and write sides, not yet installed) and `llms.txt` (Modify: the same words) to "Targets". Add `crates/README.md` to the writing audit, because it is a user-facing Markdown file. `llms.txt` is not Markdown, so it needs no audit.
+
+[P2] Targets, `crates/helper/src/fsops.rs` and `crates/helper/README.md`: the module comment of `fsops.rs` says that it is "the file access of the read side: the only place where the helper opens, reads or lists a file", and the README calls it "all file access of the read side". The plan lets `write.rs` hold the no-follow folder open, `mkdirat`, `renameat`, `unlinkat` and the copy, and it plans a `std::fs::read` of `/proc/self/cgroup`. Either choice makes one of these sentences wrong. The `tables.rs` comment "These are the ones that the read side runs" also goes out of date once `SystemdRun`, `Usermod` and `Chage` are added. Fix: decide where the file changes go (preferably `fsops.rs`, so the "only place" rule holds). Then list the `fsops.rs` module comment, its README line and the `Program` comment of `tables.rs` as edits under their targets.
+
+[P3] Decisions, "Programs": "In the write modes, the programs' standard output and standard error go to `/dev/null`" reads as if every program's output is dropped. The write side still has to capture the standard output of `passwd -S`, `getent shadow`, `systemctl show` and `nft list tables`, as the shell's `$(...)` does. Fix: say that standard error always goes to `/dev/null`, and that standard output is captured where the shell reads it with `$(...)` and goes to `/dev/null` everywhere else.
+
+### Triage
+
+All findings were checked against `crates/README.md` line 12, `llms.txt` line 39, `crates/helper/src/fsops.rs` line 1, `crates/helper/README.md` lines 3 and 25, `crates/protocol/src/tables.rs` line 19, `crates/helper/src/run.rs` lines 42 to 53 and `helper/seawall-helper` lines 445, 1116, 1134 and 1148. All are fixed in the checklist. No P2 or P3 finding goes to `followups.md`: each fix is a trivial and clearly right change to the plan.
+
+*   [1] [P1] PROPOSE FIX. Confirmed: both lines say "read side". Fixed: "Targets" adds `crates/README.md` (the `helper/` row) and `llms.txt` (the `crates/helper/README.md` line), and the writing audit adds `crates/README.md`.
+*   [2] [P2] PROPOSE FIX. Confirmed: the `fsops.rs` module comment, the README line and the `tables.rs` comment name the read side only. Fixed: "File changes" puts every file change and the read of `/proc/self/cgroup` in `fsops.rs`, and the targets of `fsops.rs`, `crates/helper/README.md` and `tables.rs` list the three comment and README edits.
+*   [3] [P3] PROPOSE FIX. Confirmed: the shell captures the output of `passwd -S`, `getent shadow`, `systemctl show` and `nft list tables` with `$(...)`. Fixed: "Programs" says standard error always goes to `/dev/null`, and standard output is captured where the shell reads it and goes to `/dev/null` elsewhere.
+
+Round 2 was the last spec round (rule 14). No P0 or P1 is still open, and the checklist's "## Known risks" section says so.
+
+Final verdict: known risks
