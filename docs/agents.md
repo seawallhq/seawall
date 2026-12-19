@@ -792,13 +792,15 @@ The guard timer on the target starts with the apply. The health checks and the c
 
 After a failed health check, no `confirm` goes out, so the guard timer of a plan with a guard delay is still armed. When the reverse changes nothing, its outcome state is `unknown`, because the timer can still reverse the step. The plan then ends `unknown`.
 
-An `outcome` line's `outputs` hold `plan_id`, the executor responses under `apply`, `confirm` or `reverse`, and the results of the health checks under `health`. The gateway maps each executor response to an outcome state:
+An `outcome` line's `outputs` hold `plan_id`, the executor responses under `apply`, `confirm` or `reverse`, and the results of the health checks under `health`. The apply outcome of a `plan_in_use` response also holds `reason` `plan_in_use`. The gateway maps each executor response to an outcome state:
 
 | Executor response | Outcome state | The target |
 | --- | --- | --- |
 | `ok` | `applied` for an apply, `reversed` for a reverse | Changed as asked |
 | No connection to the executor socket, a refusal before the mode such as `busy`, `mode_failed` or `helper_refused` | `failed` | As before the request |
-| `mode_failed_changed`, `no_result`, any other reason, a lost connection, a timeout after the request, or a response of another form | `unknown` | Not known |
+| `mode_failed_changed`, `plan_in_use`, `no_result`, any other reason, a lost connection, a timeout after the request, or a response of another form | `unknown` | Not known |
+
+`plan_in_use` means that the helper's `apply` exited 3: another run of the helper held the plan id or the lock. That run can apply the step, for example a copy of the same signed block that a compromised executor sent. The plan ends `unknown`, never `failed`, so the target stays busy. When another plan's run held the lock, no run applied this plan's step. Its `fix_reverse` then changes nothing and leaves the plan `unknown`, and the next start of the gateway settles it.
 
 When the gateway cannot reach the executor, the response under `apply` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`. When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`. The gateway waits up to 180 seconds for a response.
 

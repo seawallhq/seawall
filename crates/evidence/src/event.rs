@@ -12,7 +12,7 @@ pub const MIN_VERSION: u64 = 1;
 /// The reasons of version 2 in `outputs.reason`, each once. docs/evidence-schema.md lists them
 /// with the kinds that carry them. The reader does not check `outputs`, so this list is the
 /// contract that the later writers of the record follow.
-pub const REASONS: [&str; 35] = [
+pub const REASONS: [&str; 36] = [
     "requirement_not_met",
     "scan_incomplete",
     "owner_lookup_failed",
@@ -37,6 +37,7 @@ pub const REASONS: [&str; 35] = [
     "key_revoked",
     "signature_invalid",
     "plan_replayed",
+    "plan_in_use",
     "not_allowed_here",
     "allow_file_invalid",
     "busy",

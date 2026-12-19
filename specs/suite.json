@@ -49,6 +49,14 @@
       "expect": "safety"
     },
     {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.MarkInUse.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
       "spec": "SignedPlans.tla",
       "cfg": "SignedPlans.cfg",
       "args": [

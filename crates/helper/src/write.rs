@@ -19,7 +19,7 @@ use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow;
 use protocol::steps::StepType;
 use protocol::tables::Program;
-use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_REFUSED};
+use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
 use crate::fsops;
 use crate::inspect::{self, HELPER_PATH, STATE_DIR};
@@ -36,12 +36,13 @@ const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthenticat
 /// The longest wait for the lock of a run that the reverse timer did not start.
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 
-/// A write mode that failed: exit [`EXIT_CANNOT`] (the target is as before) or
-/// [`EXIT_CHANGED`] (the target can be changed, the saved state stays), with the reason of the
-/// one stderr line, without its prefix.
+/// A write mode that failed: exit [`EXIT_CANNOT`] (the target is as before),
+/// [`EXIT_CHANGED`] (the target can be changed, the saved state stays) or, for `apply` only,
+/// [`EXIT_IN_USE`] (another run holds the plan id or the lock), with the reason of the one stderr
+/// line, without its prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// The exit code, 1 or 2.
+    /// The exit code, 1, 2 or 3.
     pub code: i32,
     /// The reason.
     pub reason: String,
@@ -185,9 +186,14 @@ fn lock_path(target: &dyn Target) -> PathBuf {
 /// Takes the exclusive lock of the write modes, so that a reverse started by the timer and a
 /// confirm or a manual reverse never run at the same time: the shell's `take_lock`. The timer's
 /// own reverse waits with no limit, because nothing retries it. Every other run waits at most
-/// [`Target::lock_wait`]. The caller keeps the descriptor, and with it the lock, until it returns
-/// to `main`, which exits.
-fn take_lock(target: &dyn Target, timer_run: bool) -> Result<std::os::fd::OwnedFd, Failure> {
+/// [`Target::lock_wait`], and exits `busy_code` when the wait ends: [`EXIT_IN_USE`] for `apply`,
+/// [`EXIT_CANNOT`] for `confirm` and `reverse`. The caller keeps the descriptor, and with it the
+/// lock, until it returns to `main`, which exits.
+fn take_lock(
+    target: &dyn Target,
+    timer_run: bool,
+    busy_code: i32,
+) -> Result<std::os::fd::OwnedFd, Failure> {
     let path = lock_path(target);
     let shown = path.display();
     let Ok(fd) = fsops::open_lock(&path) else {
@@ -199,7 +205,7 @@ fn take_lock(target: &dyn Target, timer_run: bool) -> Result<std::os::fd::OwnedF
         }
     } else if !matches!(fsops::lock_within(&fd, target.lock_wait()), Ok(true)) {
         return quit(
-            EXIT_CANNOT,
+            busy_code,
             format!("another run of the helper held {shown} for 60 seconds"),
         );
     }
@@ -637,7 +643,9 @@ pub fn apply(
             return quit(EXIT_CANNOT, format!("cannot create {shown}"));
         }
     }
-    let _lock = take_lock(target, false)?;
+    // From here on, a plan id or a lock that another run holds exits 3: that run, such as a copy
+    // of the same signed block, can change the target.
+    let _lock = take_lock(target, false, EXIT_IN_USE)?;
     let plan = Plan {
         target,
         plan_id,
@@ -645,13 +653,13 @@ pub fn apply(
     };
     if fsops::exists_or_link(&plan.saved) {
         return quit(
-            EXIT_CANNOT,
+            EXIT_IN_USE,
             format!("plan {plan_id} already has a saved state"),
         );
     }
     if timer_loaded(target, plan_id)? {
         return quit(
-            EXIT_CANNOT,
+            EXIT_IN_USE,
             format!("plan {plan_id} already has a scheduled reverse"),
         );
     }
@@ -828,7 +836,7 @@ fn write_mode_plan<'a>(
             timer_run = true;
         }
     }
-    let lock = take_lock(target, timer_run)?;
+    let lock = take_lock(target, timer_run, EXIT_CANNOT)?;
     let plan = Plan {
         target,
         plan_id,
@@ -1654,19 +1662,19 @@ mod tests {
         let fake = Fake::new("saved").with_saved(&[]);
         assert_eq!(
             apply_ssh(&fake, None),
-            fail(1, "plan p1 already has a saved state")
+            fail(3, "plan p1 already has a saved state")
         );
         let fake = Fake::new("saved-link");
         std::fs::create_dir(fake.state()).unwrap();
         symlink("/nowhere", fake.saved()).unwrap();
         assert_eq!(
             apply_ssh(&fake, None),
-            fail(1, "plan p1 already has a saved state")
+            fail(3, "plan p1 already has a saved state")
         );
         let fake = Fake::new("timer").reply(LOAD_TIMER, &[(0, "loaded")]);
         assert_eq!(
             apply_ssh(&fake, None),
-            fail(1, "plan p1 already has a scheduled reverse")
+            fail(3, "plan p1 already has a scheduled reverse")
         );
         let fake = Fake::new("show").reply(LOAD_TIMER, &[(1, "")]);
         assert_eq!(apply_ssh(&fake, None), fail(1, "systemctl show failed"));
@@ -1722,12 +1730,26 @@ mod tests {
             "another run of the helper held {} for 60 seconds",
             fake.state().join(".lock").display()
         );
-        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        assert_eq!(apply_ssh(&fake, None), fail(3, &reason));
         assert!(start.elapsed() >= Duration::from_millis(300));
-        assert_eq!(confirm(&fake, P), fail(1, &reason));
         drop(held);
         // The lock is free again: the run goes on to the next check.
         assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
+    }
+
+    #[test]
+    fn confirm_and_reverse_end_the_lock_wait_with_exit_1() {
+        let fake = Fake::new("lock-modes").with_saved(&[("step", &format!("{SSH}\n"))]);
+        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
+        fsops::lock(&held).unwrap();
+        let reason = format!(
+            "another run of the helper held {} for 60 seconds",
+            fake.state().join(".lock").display()
+        );
+        assert_eq!(confirm(&fake, P), fail(1, &reason));
+        assert_eq!(reverse(&fake, P), fail(1, &reason));
+        assert!(fake.saved().join("step").exists());
+        drop(held);
     }
 
     #[test]
@@ -2309,7 +2331,7 @@ mod tests {
         );
         assert_eq!(
             apply_signed(&fake, Some(300), &signed(Some(300))),
-            fail(1, &reason)
+            fail(3, &reason)
         );
         assert!(!fake.state().join("signed").exists());
         drop(held);
@@ -2345,7 +2367,7 @@ mod tests {
         let input = signed(Some(300));
         assert_eq!(
             apply_signed(&fake, Some(300), &input),
-            fail(1, "plan p1 already has a saved state")
+            fail(3, "plan p1 already has a saved state")
         );
         assert!(!nonce_file(&fake).exists());
         std::fs::remove_dir_all(fake.saved()).unwrap();

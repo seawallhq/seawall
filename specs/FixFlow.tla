@@ -23,13 +23,18 @@ CONSTANTS
     MapUnknown,     \* AppliedConfirmedOrReversed: no_result and mode_failed_changed map to unknown
     RefuseUsed,     \* ReverseRestoresFact: apply refuses a plan id with a saved state, a loaded timer or a used nonce
     Exclusive,      \* OneApplyAtATime: the lock of the write modes, and target_busy in the gateway
-    StopTimersFirst \* NoActAfterUninstall: uninstall stops the guard timers before it removes the saved states
+    StopTimersFirst,\* NoActAfterUninstall: uninstall stops the guard timers before it removes the saved states
+    MarkInUse       \* AppliedConfirmedOrReversed: apply exits 3 when another run holds the plan
+                    \* id or the lock, and the gateway maps exit 3 to unknown (plan_in_use).
+                    \* Off, apply exits 1 there, as before. MapUnknown does not cover exit 3:
+                    \* it seeds only the mapping of no_result and exit 2.
 
 \* The helper processes of one plan id, one of each role at a time. "replay"
 \* is a second apply of the same plan id that the gateway did not send.
 Roles == {"apply", "replay", "confirm", "reverse", "timer"}
-\* The results that reach the gateway through the executor.
-Results == {"r0", "r1", "r2", "lost"}
+\* The results that reach the gateway through the executor: the helper's exit
+\* 0, 1, 2 or 3, or no result.
+Results == {"r0", "r1", "r2", "r3", "lost"}
 \* The plan states of the gateway that hold the target.
 Busy == {"pending", "approved", "applying", "health", "confirming", "rev_wait",
          "reversing", "reverse_failed", "unknown"}
@@ -90,8 +95,12 @@ NoProcess == \A p \in Plans : \A r \in Roles : pc[p][r] \in {"idle"} \cup Result
 -----------------------------------------------------------------------------
 (* The helper on the target *)
 
+\* The exit code of apply when another run holds the plan id or the lock.
+InUse == IF MarkInUse THEN "r3" ELSE "r1"
+
 \* A write mode waits for the lock. A run that the timer did not start
-\* waits at most 60 seconds and then exits 1.
+\* waits at most 60 seconds and then exits: apply exits 3 (the run that
+\* holds the lock can change the target), confirm and reverse exit 1.
 TakeLock(p, r) ==
     /\ pc[p][r] = "wait"
     /\ \/ /\ Exclusive => lock = {}
@@ -99,17 +108,19 @@ TakeLock(p, r) ==
           /\ SetPc(p, r, IF r \in {"apply", "replay"} THEN "check" ELSE "run")
        \/ /\ r # "timer"
           /\ lock # {}
-          /\ Exit(p, r, ResultOf(r, "r1"))
+          /\ Exit(p, r, ResultOf(r, IF r \in {"apply", "replay"} THEN InUse ELSE "r1"))
     /\ UNCHANGED <<fact, saved, marker, timer, gw, guard, revFrom, toolUp,
                    uninstalled, revOk, nonce, faults, replays, lines>>
 
-\* apply refuses a plan id that has a saved state or a loaded timer, then
-\* claims the nonce of the signed block (O_EXCL): a used nonce is refused
-\* (plan_replayed, exit 64; the gateway takes it as failed, as exit 1).
+\* apply refuses a plan id that has a saved state or a loaded timer (exit 3:
+\* another run applied the step), then claims the nonce of the signed block
+\* (O_EXCL): a used nonce with neither is refused (plan_replayed, exit 64;
+\* the gateway takes it as failed, as exit 1).
 ApplyCheck(p, r) ==
     /\ pc[p][r] = "check"
     /\ IF RefuseUsed /\ (saved[p] # "none" \/ timer[p] = "armed" \/ nonce[p])
-          THEN /\ Exit(p, r, ResultOf(r, "r1"))
+          THEN /\ Exit(p, r, ResultOf(r, IF saved[p] # "none" \/ timer[p] = "armed"
+                                           THEN InUse ELSE "r1"))
                /\ UNCHANGED nonce
           ELSE /\ SetPc(p, r, IF SaveBeforeStep THEN "save" ELSE "step")
                /\ nonce' = [nonce EXCEPT ![p] = TRUE]
@@ -253,10 +264,12 @@ Reboot ==
 
 \* A compromised executor, or a request sent again, runs apply of the same
 \* plan id with the same signed block a second time, at any time after the
-\* gateway sent it.
+\* gateway sent it. The copy goes through the executor on the tool's
+\* machine, so it reaches the target only while that machine does.
 Replay(p) ==
     /\ p \in Replayed
     /\ replays = 0
+    /\ toolUp
     /\ uninstalled = "no"
     /\ gw[p] \notin {"none", "pending", "approved", "dropped", "expired", "unreached"}
     /\ pc[p]["replay"] = "idle"
@@ -382,12 +395,16 @@ GwApplyFailed(p) ==
                    uninstalled, revOk, nonce, faults, replays>>
     /\ MayWrite
 
-\* outcome apply unknown: exit 2, no result, a failed confirm, or a lost
+\* outcome apply unknown: exit 2, no result, exit 3 (plan_in_use: another
+\* run held the plan id or the lock), a failed confirm, or a lost
 \* connection after an ok apply.
 GwApplyUnknown(p) ==
     /\ \/ /\ gw[p] = "applying"
           /\ MapUnknown
           /\ Got(p, "apply", "r2") \/ Lost(p, "apply")
+          /\ Clear(p, "apply")
+       \/ /\ gw[p] = "applying"
+          /\ Got(p, "apply", "r3")
           /\ Clear(p, "apply")
        \/ /\ gw[p] = "confirming"
           /\ Got(p, "confirm", "r1") \/ Got(p, "confirm", "r2") \/ Lost(p, "confirm")
@@ -528,14 +545,13 @@ NoHalfApplied ==
 \* Once nothing moves (no process, no armed timer, no run in the gateway),
 \* an applied step belongs to a plan that is applied (confirmed, or with no
 \* guard delay), reverse_failed or unknown: never to a plan that the gateway
-\* counts as failed, reversed or not applied, which frees the target. A
-\* replayed apply comes only from a compromised executor, which the threat
-\* model lets apply a signed plan once whatever the gateway records, so the
-\* invariant holds for the behaviors without one.
+\* counts as failed, reversed or not applied, which frees the target. It
+\* holds with a replayed apply too: a copy that takes the plan id or the
+\* lock first makes the gateway's apply exit 3, which ends unknown.
 Settled == /\ NoProcess
            /\ \A p \in Plans : timer[p] = "none" /\ gw[p] \notin Running \cup {"unreached"}
 AppliedConfirmedOrReversed ==
-    (uninstalled = "no" /\ replays = 0 /\ Settled) =>
+    (uninstalled = "no" /\ Settled) =>
         \A p \in Plans : fact[p] = "changed" => gw[p] \in {"applied", "reverse_failed", "unknown"}
 
 \* A reverse that exits 0 leaves the fact as it was before the apply.

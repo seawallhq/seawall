@@ -19,7 +19,7 @@ Each spec has one constant for each guard of the code that an invariant depends 
 | Spec | Invariant | What it says | Seeded config: the guard set to `FALSE` |
 | --- | --- | --- | --- |
 | FixFlow | `NoHalfApplied` | While no helper process runs, no step stays applied without its saved state | `FixFlow.SaveBeforeStep.cfg`: `apply` runs the step before the saved state is in place |
-| FixFlow | `AppliedConfirmedOrReversed` | Once nothing moves, an applied step belongs to a plan that the gateway holds as `applied`, `reverse_failed` or `unknown`. Nothing moves when no helper process runs, no timer is armed and the gateway runs no plan. It never belongs to a plan that the gateway counts as `failed`, `reversed` or not applied, which frees the target | `FixFlow.MapUnknown.cfg`: the gateway takes `no_result` and exit 2 of `apply` as `failed` |
+| FixFlow | `AppliedConfirmedOrReversed` | Once nothing moves, an applied step belongs to a plan that the gateway holds as `applied`, `reverse_failed` or `unknown`. Nothing moves when no helper process runs, no timer is armed and the gateway runs no plan. It never belongs to a plan that the gateway counts as `failed`, `reversed` or not applied, which frees the target | `FixFlow.MapUnknown.cfg`: the gateway takes `no_result` and exit 2 of `apply` as `failed`. `FixFlow.MarkInUse.cfg`: `apply` exits 1, not 3, when a replayed copy holds the plan id or the lock. The gateway then records `failed` while the copy's step is applied |
 | FixFlow | `ReverseRestoresFact` | A reverse that exits 0 leaves the fact as it was before the apply | `FixFlow.RefuseUsed.cfg`: `apply` does not refuse a plan id with a saved state, a loaded timer or a used nonce |
 | FixFlow | `OneApplyAtATime` | Two applies of one plan id never both pass the check. The gateway never runs two plans of one target at once | `FixFlow.Exclusive.cfg`: no lock of the write modes and no `target_busy` |
 | FixFlow | `NoActAfterUninstall` | Once the uninstall commands removed the saved states, no guard timer is left to fire | `FixFlow.StopTimersFirst.cfg`: uninstall removes the saved states without stopping the guard timers |
@@ -35,20 +35,21 @@ Each spec has one constant for each guard of the code that an invariant depends 
 The invariant does not say that every applied step is confirmed or reversed. It allows the outcomes that the design documents, where a step stays applied and the target stays busy until a person acts:
 
 *   `reverse_failed`: "A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state" (seawall.md, "The helper"). The plan ends `reverse_failed`, and `fix_reverse` can try again.
-*   `unknown` with the target busy: "`unknown` keeps it busy until `fix_reverse` or until the next start settles it" (seawall.md, "Processes on the tool's machine"). A lost connection, a crash of a helper process and a failed `confirm` end here.
+*   `unknown` with the target busy: "`unknown` keeps it busy until `fix_reverse` or until the next start settles it" (seawall.md, "Processes on the tool's machine"). A lost connection, a crash of a helper process, a failed `confirm` and an `apply` that exits 3 (`plan_in_use`) end here.
 *   A reboot inside the guard delay: "A transient timer does not survive a reboot either: after a reboot inside the guard delay, the saved state stays and `pending` lists the plan id" (seawall.md, "The helper"). The plan then ends `unknown` or, after a `confirm` that finds no timer, `applied`.
 *   Uninstall: "`seawall uninstall` reverses nothing on a target: a step that stays applied stays" (seawall.md, "Non-Functional Requirements"). `NoHalfApplied` and `AppliedConfirmedOrReversed` hold only before the uninstall commands run.
-*   A replayed apply: a second apply of the same signed block comes only from a compromised executor. The threat model already lets that executor "apply a plan that an approver signed, once" (seawall.md, "Threat model"). The invariant holds for the behaviors without one. `OneApplyAtATime` and `ReverseRestoresFact` still cover them.
+
+The invariant holds with a replayed apply too. `Replay` requires `toolUp`, because the copy goes through the executor on the tool's machine, and `Drop` loses the target for good.
 
 ## The model sizes
 
 The constants stay small, so that the whole suite finishes well inside a minute:
 
-*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 645,000 distinct states.
+*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 632,000 distinct states.
 *   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. About 270,000 distinct states.
 *   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 404,000 distinct states.
 
-On a laptop with 10 cores, `everystate test specs/suite.json` checks the 14 configs in about 8 seconds. The slowest configs, `FixFlow.cfg` and `SignedPlans.cfg`, take about 8 seconds each and run side by side.
+On a laptop with 10 cores, `everystate test specs/suite.json` checks the 15 configs in about 10 seconds. The slowest configs, `FixFlow.cfg` and `SignedPlans.cfg`, take about 9 seconds each and run side by side.
 
 ## Run the checks
 
@@ -131,10 +132,11 @@ The state of a Record observation is `log`, the plan's lines so far: `{"log": {"
 *   FixFlow keeps the fact of a step over a reboot. The table of the firewall step lives in the running ruleset only, so a reboot reverses it (seawall.md, "The helper"). The model leaves that out.
 *   SignedPlans leaves out the upper bound of the expiry check, 7 days and 5 minutes. Its clock is too small for it.
 *   FixFlow takes a step, its take-effect check and the restore of a failed step as one action. So the model never crashes between them. The saved state is in place before the step either way.
+*   A `failed` outcome whose `apply` did not claim the nonce is not detected. Such an outcome comes from a refusal before the mode. It also comes from a helper exit 1 or 64 before the claim, such as `getent failed` or `nft list tables failed`. A copy sent later applies the step while the record says `failed`. FixFlow does not model these failures before the claim. A follow-up task covers them.
 
 ## Model findings
 
-The model checker found no place where the code on main and the design disagree. Two findings go to follow-up tasks:
+The model checker found no place where the code on main and the design disagree. It found two gaps. The first goes to a follow-up task, and TEST-2397 fixed the second:
 
 *   Uninstall while a write mode runs. The uninstall commands stop the guard timers, then remove the saved states, with no lock. An `apply` that runs in between arms its timer after the stop, and the timer then fires on a removed saved state. FixFlow starts the uninstall only on a target where no write mode runs. The design does not say whether uninstall refuses, or warns about, a target with a running or armed plan.
-*   A replayed apply against the gateway's own apply. A compromised executor that sends the signed block twice can let its copy take the lock first. The gateway's `apply` then waits 60 seconds, exits 1 and is recorded `failed`, while the step of the copy is applied. The threat model allows the executor to apply a signed plan once. But the record then says `failed` for an applied step, until `pending` shows the plan.
+*   A replayed apply against the gateway's own apply. A compromised executor that sends the signed block twice can let its copy take the lock first. The gateway's `apply` then waited 60 seconds, exited 1 and was recorded `failed`, while the step of the copy was applied. Fixed: `apply` now exits 3 when another run holds the plan id or the lock. The executor answers `plan_in_use`, and the gateway records the apply outcome `unknown` with that reason. `AppliedConfirmedOrReversed` holds with replays allowed, and `FixFlow.MarkInUse.cfg` shows that it catches the old behavior.

@@ -65,3 +65,5 @@ Signed plans have these limits:
 *   The target's clock decides the expiry. A wrong clock on the target moves it.
 *   An approver can sign a plan without reading its fix card.
 *   A person with root on a target can enroll any key there. Seawall cannot check that enrollment.
+*   A compromised executor can send a signed block twice. When the copy takes the plan id or the lock first, the gateway's `apply` exits 3. The plan then ends `unknown` with the reason `plan_in_use`, never `failed`. The same reason comes when another plan's run holds the lock. Then no run applied the step, and the plan stays `unknown` until the next start of the gateway.
+*   A `failed` outcome whose `apply` stopped before it claimed the nonce leaves the block unused. Such an outcome comes from a refusal before the mode. It also comes from a helper exit 1 or 64 before the claim, such as `getent failed`. A copy sent later can then apply the step while the record says `failed`.

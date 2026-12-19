@@ -364,6 +364,8 @@ fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, S
         Some(0) => Ok(()),
         Some(1) => Err(("mode_failed", first_line(&output.stderr))),
         Some(2) => Err(("mode_failed_changed", first_line(&output.stderr))),
+        // Only `apply` exits 3: another run of the helper holds the plan id or the lock.
+        Some(3) => Err(("plan_in_use", first_line(&output.stderr))),
         Some(64) => Err(("helper_refused", first_line(&output.stderr))),
         Some(n) => Err(("no_result", format!("the helper exited {n}"))),
         None => Err(("no_result", "no exit status".into())),
@@ -1034,7 +1036,11 @@ mod tests {
         let reason = |result| mode_outcome(result).unwrap_err().0;
         assert_eq!(reason(output(Some(2))), "mode_failed_changed");
         assert_eq!(reason(output(Some(64))), "helper_refused");
-        assert_eq!(reason(output(Some(3))), "no_result");
+        assert_eq!(
+            mode_outcome(output(Some(3))),
+            Err(("plan_in_use", "seawall-helper: why".to_string()))
+        );
+        assert_eq!(reason(output(Some(4))), "no_result");
         assert_eq!(reason(output(None)), "no_result");
         assert_eq!(reason(Err(RunError::OutputTooLong)), "no_result");
         assert_eq!(reason(Err(RunError::TimedOut(MODE_TIMEOUT))), "no_result");
