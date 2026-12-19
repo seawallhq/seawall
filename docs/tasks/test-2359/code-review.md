@@ -69,3 +69,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 7. [nit] `docs/dependencies.md:20`, `open` is missing from the `rustix` row. Fix (trivial): add `open` to the list of system calls in the row. Confirmed: `read_config` calls `rustix::fs::open` at line 70 of `crates/helper/src/fsops.rs`.
 
 Marked to fix: 5, 6, 7. Contested: 4 (nit). Important findings: none.
+
+Blocking issues: none
