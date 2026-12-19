@@ -1,21 +1,38 @@
 //! `seawall-range-test`: the Rust range test of check_library.md, "Testing", "On the range".
 //!
 //! It runs its cases against the machines of one run of `range/up.sh`, over SSH, with the
-//! keys and the pinned host keys of the run folder. It has one case so far,
-//! `refused-forced`: every refused case of the helper's tests, sent through the forced commands
-//! of `seawall-read` and `seawall-write` on each machine, must be refused. The README gives the
-//! usage, the exit codes and the last lines.
+//! keys and the pinned host keys of the run folder, and reads machine state through the admin
+//! channel, the QEMU guest agent of [`agent`]. It has two cases:
 //!
-//! The argument parsing, the sendable filter, the expected outcome and the scope loader are
-//! portable and have unit tests on every host. The SSH part is Linux only, as the range is.
+//! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
+//!     commands of `seawall-read` and `seawall-write` on each machine, must be refused.
+//! *   `signed-plans`: on `debian-planted`, a plan of `account_lock guest` signed with the range's
+//!     approver key applies and reverses, and an unsigned plan, a plan with changed words, an
+//!     expired plan, a plan signed by a key that is not enrolled, a plan for another target's host
+//!     key and the signed plan sent again are each refused with their reason, with `/etc/shadow`
+//!     unchanged.
+//!
+//! The README gives the usage, the exit codes and the last lines.
+//!
+//! The argument parsing, the sendable filter, the expected outcome, the scope loader, the signed
+//! plans and the object checks are portable and have unit tests on every host. The SSH and agent
+//! parts are Linux only, as the range is.
 
 // Off Linux, `main` stops before the portable parts, so the compiler sees them as unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 
-use russh::keys::PublicKey;
+use protocol::plan_block::PlanBlock;
+use protocol::sshsig::NAMESPACE;
+use protocol::steps::StepType;
+use rand::Rng;
+use russh::keys::ssh_key::LineEnding;
+use russh::keys::ssh_key::private::Ed25519Keypair;
+use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use serde::Deserialize;
+
+mod agent;
 
 /// The refused cases of `crates/helper/tests/refused_input.rs` and `binary.rs`, from the same
 /// file, so the three runs cannot drift apart. The module may use only `protocol` and the
@@ -24,13 +41,14 @@ use serde::Deserialize;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 1] = ["refused-forced"];
+const CASES: [&str; 2] = ["refused-forced", "signed-plans"];
 
 /// The usage line of a usage error.
 const USAGE: &str = "usage: seawall-range-test --run <run folder> [--case <name>]";
 
-/// The files of the run folder that a run needs.
-const RUN_FILES: [&str; 3] = ["scope.toml", "read_key", "write_key"];
+/// The files of the run folder that a run needs. The case `signed-plans` also needs the socket of
+/// the admin channel, `<machine>.qga`, which it checks itself.
+const RUN_FILES: [&str; 4] = ["scope.toml", "read_key", "write_key", "approver_ed25519"];
 
 /// The arguments of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -267,6 +285,306 @@ fn sent_cases() -> (Vec<Sent>, usize) {
     (sent, not_sent)
 }
 
+/// The machine of the case `signed-plans`: a planted machine with the account [`LOCKED`].
+const SIGNED_MACHINE: &str = "debian-planted";
+
+/// Another target of the scope file, whose host key a block for [`SIGNED_MACHINE`] must not carry.
+const OTHER_MACHINE: &str = "debian-clean";
+
+/// The account that the signed step locks. It is planted unlocked, and `range/test-fixes.sh`
+/// leaves it unlocked when it reverses its fix.
+const LOCKED: &str = "guest";
+
+/// Another lockable account of `protocol::tables::ACCOUNTS`: the words of the plan that the block does
+/// not name.
+const OTHER_ACCOUNT: &str = "user";
+
+/// The object of the step `account_lock`.
+const OBJECT: &str = "/etc/shadow";
+
+/// The seed of the Ed25519 key that no approvers file enrolls.
+const UNKNOWN_SEED: [u8; 32] = [0x5a; 32];
+
+/// How long a signed block stays valid, from the range host's clock.
+const VALID_FOR: u64 = 3600;
+
+/// How long before the range host's clock the expired block ended.
+const EXPIRED_AGO: u64 = 86_400;
+
+/// The names of the fields of a shadow line, in their order.
+const SHADOW_FIELDS: [&str; 9] = [
+    "name",
+    "password",
+    "last change",
+    "minimum age",
+    "maximum age",
+    "warning period",
+    "inactivity period",
+    "expiration date",
+    "reserved",
+];
+
+/// The SHA-256 fingerprint of a host key, as a block's `host-key` carries it.
+fn host_key_fingerprint(key: &PublicKey) -> String {
+    key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// The block of `account_lock <account>` with no guard delay, as the gateway builds it.
+fn account_lock_block(
+    target: &str,
+    host_key: String,
+    plan_id: &str,
+    account: &str,
+    not_after: u64,
+) -> PlanBlock {
+    PlanBlock {
+        target: target.to_string(),
+        host_key,
+        plan_id: plan_id.to_string(),
+        step: StepType::AccountLock,
+        args: vec![account.to_string()],
+        guard: None,
+        not_after,
+        nonce: random_hex(16),
+    }
+}
+
+/// The standard input of a signed `apply`, in the executor's form: the nine lines of the block,
+/// then the armored `SSHSIG` of the key over them, in the namespace `seawall-plan` with `sha512`,
+/// ending in exactly one line feed.
+fn signed_input(block: &PlanBlock, key: &PrivateKey) -> Result<Vec<u8>, String> {
+    let mut input = block
+        .to_bytes()
+        .map_err(|e| format!("the block of {} does not have its form: {e}", block.plan_id))?;
+    let signature = key
+        .sign(NAMESPACE, HashAlg::Sha512, &input)
+        .and_then(|sig| sig.to_pem(LineEnding::LF))
+        .map_err(|e| format!("cannot sign the block of {}: {e}", block.plan_id))?;
+    input.extend_from_slice(signature.trim_end_matches('\n').as_bytes());
+    input.push(b'\n');
+    Ok(input)
+}
+
+/// The Ed25519 key of [`UNKNOWN_SEED`].
+fn unknown_key() -> PrivateKey {
+    PrivateKey::from(Ed25519Keypair::from_seed(&UNKNOWN_SEED))
+}
+
+/// Lower-case hexadecimal digits of the number of random bytes.
+fn random_hex(bytes: usize) -> String {
+    let mut buf = vec![0u8; bytes];
+    rand::rng().fill_bytes(&mut buf);
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A fresh plan id.
+fn new_plan_id() -> String {
+    format!("signed-{}", random_hex(8))
+}
+
+/// The command of `apply account_lock <account> <plan id>`.
+fn apply_command(account: &str, plan_id: &str) -> String {
+    format!("apply account_lock {account} {plan_id}")
+}
+
+/// A plan that the helper must refuse: the reason, the command and the standard input.
+struct RefusedPlan {
+    reason: &'static str,
+    command: String,
+    input: Option<Vec<u8>>,
+}
+
+/// The refused plans of the case `signed-plans` for the machine, each with a plan id and a nonce of
+/// its own, in the order that the case sends them. `now` is the range host's clock.
+fn refused_plans(
+    machine: &Target,
+    other: &Target,
+    approver: &PrivateKey,
+    now: u64,
+) -> Result<Vec<RefusedPlan>, String> {
+    let own_key = host_key_fingerprint(&machine.host_key);
+    let other_key = host_key_fingerprint(&other.host_key);
+    let unknown = unknown_key();
+    let mut plans = vec![RefusedPlan {
+        reason: "signature_missing",
+        command: apply_command(LOCKED, &new_plan_id()),
+        input: None,
+    }];
+    let signed: [(&'static str, &str, &String, u64, &PrivateKey); 4] = [
+        (
+            "plan_mismatch",
+            OTHER_ACCOUNT,
+            &own_key,
+            now + VALID_FOR,
+            approver,
+        ),
+        (
+            "plan_expired",
+            LOCKED,
+            &own_key,
+            now - EXPIRED_AGO,
+            approver,
+        ),
+        ("key_unknown", LOCKED, &own_key, now + VALID_FOR, &unknown),
+        (
+            "host_key_mismatch",
+            LOCKED,
+            &other_key,
+            now + VALID_FOR,
+            approver,
+        ),
+    ];
+    for (reason, words, host_key, not_after, key) in signed {
+        let plan_id = new_plan_id();
+        let block =
+            account_lock_block(&machine.name, host_key.clone(), &plan_id, LOCKED, not_after);
+        plans.push(RefusedPlan {
+            reason,
+            command: apply_command(words, &plan_id),
+            input: Some(signed_input(&block, key)?),
+        });
+    }
+    Ok(plans)
+}
+
+/// Checks the result of a write call that must succeed: exit 0 and no standard output.
+fn check_done(exit: Option<u32>, stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
+    if exit == Some(0) && stdout.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "want exit 0 and no output, got exit {exit:?}, stdout {:?}, stderr {:?}",
+        String::from_utf8_lossy(&stdout[..stdout.len().min(300)]),
+        String::from_utf8_lossy(&stderr[..stderr.len().min(300)]),
+    ))
+}
+
+/// The state of the step's object that a refused plan must leave as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ObjectState {
+    sha256: String,
+    mode: String,
+    owner: String,
+    inode: String,
+}
+
+impl ObjectState {
+    /// The state from the output of `sha256sum <object>` and of `stat -c '%a %u:%g %i' <object>`.
+    fn parse(sha256sum: &[u8], stat: &[u8]) -> Result<ObjectState, String> {
+        let sum = std::str::from_utf8(sha256sum).unwrap_or("");
+        let sha256 = sum
+            .split_whitespace()
+            .next()
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+            .ok_or_else(|| format!("sha256sum printed no SHA-256: {sum:?}"))?;
+        let text = std::str::from_utf8(stat).unwrap_or("");
+        let fields: Vec<&str> = text.split_whitespace().collect();
+        let [mode, owner, inode] = fields.as_slice() else {
+            return Err(format!("stat printed no mode, owner and inode: {text:?}"));
+        };
+        let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+        let owner_ok = owner
+            .split_once(':')
+            .is_some_and(|(u, g)| digits(u) && digits(g));
+        if !digits(mode) || !owner_ok || !digits(inode) {
+            return Err(format!("stat printed no mode, owner and inode: {text:?}"));
+        }
+        Ok(ObjectState {
+            sha256: sha256.to_string(),
+            mode: mode.to_string(),
+            owner: owner.to_string(),
+            inode: inode.to_string(),
+        })
+    }
+
+    /// The names of the parts that differ from the other state, the inode only when asked.
+    fn differences(&self, other: &ObjectState, inode: bool) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        if self.sha256 != other.sha256 {
+            names.push("SHA-256");
+        }
+        if self.mode != other.mode {
+            names.push("mode");
+        }
+        if self.owner != other.owner {
+            names.push("owner");
+        }
+        if inode && self.inode != other.inode {
+            names.push("inode");
+        }
+        names
+    }
+}
+
+/// The step's object as the admin channel read it: its state, and the bytes of the shadow file
+/// for the message of a difference, which never prints them.
+struct Snapshot {
+    state: ObjectState,
+    shadow: Vec<u8>,
+}
+
+/// The account's line of a shadow file, without its line feed.
+fn shadow_line<'a>(shadow: &'a [u8], account: &str) -> Option<&'a [u8]> {
+    shadow.split(|&c| c == b'\n').find(|line| {
+        line.strip_prefix(account.as_bytes())
+            .is_some_and(|r| r.first() == Some(&b':'))
+    })
+}
+
+/// Where the account's lines of two shadow files differ, by field name only.
+fn shadow_difference(before: &[u8], after: &[u8], account: &str) -> String {
+    let (Some(before), Some(after)) = (shadow_line(before, account), shadow_line(after, account))
+    else {
+        return format!("the {account} line of {OBJECT} is missing");
+    };
+    let before: Vec<&[u8]> = before.split(|&c| c == b':').collect();
+    let after: Vec<&[u8]> = after.split(|&c| c == b':').collect();
+    if before.len() != after.len() {
+        return format!("the {account} line of {OBJECT} has another number of fields");
+    }
+    let names: Vec<&str> = before
+        .iter()
+        .zip(&after)
+        .enumerate()
+        .filter(|(_, (b, a))| b != a)
+        .map(|(i, _)| SHADOW_FIELDS.get(i).copied().unwrap_or("an extra field"))
+        .collect();
+    if names.is_empty() {
+        format!("the {account} line of {OBJECT} is the same, so another line differs")
+    } else {
+        format!(
+            "the {account} line of {OBJECT} differs in: {}",
+            names.join(", ")
+        )
+    }
+}
+
+/// Checks that the object after a step equals the object before it: the SHA-256, the mode, the
+/// owner, and the inode when asked. A different SHA-256 also names the fields of the [`LOCKED`] line
+/// that differ.
+fn compare(
+    after_what: &str,
+    before: &Snapshot,
+    after: &Snapshot,
+    inode: bool,
+) -> Result<(), String> {
+    let names = before.state.differences(&after.state, inode);
+    if names.is_empty() {
+        return Ok(());
+    }
+    let mut message = format!(
+        "{SIGNED_MACHINE}: after {after_what}, the {} of {OBJECT} changed: {:?} before, {:?} after",
+        names.join(", "),
+        before.state,
+        after.state
+    );
+    if names.contains(&"SHA-256") {
+        message.push_str("; ");
+        message.push_str(&shadow_difference(&before.shadow, &after.shadow, LOCKED));
+    }
+    Err(message)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("seawall-range-test: Linux only");
@@ -299,6 +617,7 @@ fn main() {
     for case in &args.cases {
         let result = match *case {
             "refused-forced" => runtime.block_on(linux::refused_forced(&args.run)),
+            "signed-plans" => runtime.block_on(linux::signed_plans(&args.run)),
             other => Err(format!("no code for the case {other}")),
         };
         if let Err(e) = result {
@@ -323,7 +642,16 @@ mod linux {
     use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
     use russh::{ChannelMsg, Disconnect};
 
-    use super::{Account, Target, check_refusal, expected, load_scope, sent_cases};
+    use std::os::unix::fs::FileTypeExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::agent::Agent;
+    use super::{
+        Account, LOCKED, OBJECT, OTHER_MACHINE, ObjectState, Refuser, SIGNED_MACHINE, Snapshot,
+        Target, VALID_FOR, account_lock_block, apply_command, check_done, check_refusal, compare,
+        expected, host_key_fingerprint, load_scope, new_plan_id, refused_plans, sent_cases,
+        signed_input,
+    };
 
     /// How long the TCP connect, the SSH handshake and the sign-in may take.
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -425,8 +753,10 @@ mod linux {
             }
         }
 
-        /// Runs one command on its own channel and reads it until the channel closes.
-        async fn call(&mut self, command: &str) -> Result<Output, String> {
+        /// Runs one command on its own channel and reads it until the channel closes. The bytes of
+        /// `stdin` go to the command's standard input, and the end of input follows them, as the
+        /// executor sends a signed plan to `apply`. With `None`, the end of input follows at once.
+        async fn call(&mut self, command: &str, stdin: Option<&[u8]>) -> Result<Output, String> {
             let call = async {
                 let mut channel = self
                     .handle
@@ -437,6 +767,12 @@ mod linux {
                     .exec(true, command)
                     .await
                     .map_err(|e| format!("starting the command: {e}"))?;
+                // A command that ended at once can have closed the channel already: its result
+                // below tells what happened.
+                if let Some(input) = stdin {
+                    let _ = channel.data(input).await;
+                }
+                let _ = channel.eof().await;
                 let mut out = Output {
                     exit: None,
                     stdout: Vec::new(),
@@ -488,14 +824,24 @@ mod linux {
     /// `inspect pending` as `seawall-read` on one machine: the standard output of a call that
     /// exits 0.
     async fn pending(target: &Target, key: Arc<PrivateKey>) -> Result<Vec<u8>, String> {
+        inspect(target, key, "inspect pending").await
+    }
+
+    /// One `inspect` command as `seawall-read` on one machine: the standard output of a call
+    /// that exits 0.
+    async fn inspect(
+        target: &Target,
+        key: Arc<PrivateKey>,
+        command: &str,
+    ) -> Result<Vec<u8>, String> {
         let mut session = Session::connect(target, Account::Read, key).await?;
-        let result = session.call("inspect pending").await;
+        let result = session.call(command, None).await;
         let what = session.what.clone();
         session.disconnect().await;
         let out = result?;
         if out.exit != Some(0) {
             return Err(format!(
-                "{what}: inspect pending exited {:?}: {}",
+                "{what}: {command} exited {:?}: {}",
                 out.exit,
                 String::from_utf8_lossy(&out.stderr[..out.stderr.len().min(300)])
             ));
@@ -507,10 +853,7 @@ mod linux {
     /// each account on each machine, is refused by the helper or by sudo as `expected` says,
     /// and `inspect pending` reads the same on each machine before and after.
     pub async fn refused_forced(run: &Path) -> Result<(), String> {
-        let path = run.join("scope.toml");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| format!("reading {}: {e}", path.display()))?;
-        let targets = load_scope(&text)?;
+        let targets = read_scope(run)?;
         let read_key = load_key(run, Account::Read)?;
         let write_key = load_key(run, Account::Write)?;
         let (sent, not_sent) = sent_cases();
@@ -536,7 +879,7 @@ mod linux {
                 let mut result = Ok(());
                 for case in &sent {
                     let refuser = expected(account, &case.words);
-                    result = match session.call(&case.command).await {
+                    result = match session.call(&case.command, None).await {
                         Ok(out) => {
                             check_refusal(refuser, &case.reason, out.exit, &out.stdout, &out.stderr)
                                 .map_err(|e| format!("{}: {:?}: {e}", session.what, case.command))
@@ -564,6 +907,226 @@ mod linux {
         }
         Ok(())
     }
+
+    /// The targets of the run's `scope.toml`.
+    fn read_scope(run: &Path) -> Result<Vec<Target>, String> {
+        let path = run.join("scope.toml");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        load_scope(&text)
+    }
+
+    /// The target of that name in the scope file.
+    fn find<'a>(targets: &'a [Target], name: &str) -> Result<&'a Target, String> {
+        targets
+            .iter()
+            .find(|t| t.name == name)
+            .ok_or_else(|| format!("scope.toml has no target {name}"))
+    }
+
+    /// The range host's clock, in Unix seconds.
+    fn now() -> Result<u64, String> {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .map_err(|e| format!("the clock is before 1970: {e}"))
+    }
+
+    /// The file that [`probe`] writes, reads back and removes.
+    const PROBE_FILE: &str = "/run/seawall-range-test.probe";
+
+    /// Checks the admin channel before the case uses it: a file written through it reads back
+    /// the same, and a program run through it removes the file.
+    async fn probe(agent: &mut Agent) -> Result<(), String> {
+        let bytes = format!("seawall-range-test {}\n", super::random_hex(16));
+        agent.write_file(PROBE_FILE, bytes.as_bytes()).await?;
+        let back = agent.read_file(PROBE_FILE).await?;
+        let removed = agent.exec("/usr/bin/rm", &["-f", PROBE_FILE]).await?;
+        if back != bytes.as_bytes() {
+            return Err(format!(
+                "{SIGNED_MACHINE}: the admin channel read back other bytes from {PROBE_FILE}"
+            ));
+        }
+        if removed.exit != 0 {
+            return Err(format!(
+                "{SIGNED_MACHINE}: rm -f {PROBE_FILE} exited {}",
+                removed.exit
+            ));
+        }
+        Ok(())
+    }
+
+    /// The step's object through the admin channel: `sha256sum` and `stat` of it, and its bytes,
+    /// which stay in memory.
+    async fn snapshot(agent: &mut Agent) -> Result<Snapshot, String> {
+        let sum = agent.exec("/usr/bin/sha256sum", &[OBJECT]).await?;
+        let stat = agent
+            .exec("/usr/bin/stat", &["-c", "%a %u:%g %i", OBJECT])
+            .await?;
+        for (program, run) in [("sha256sum", &sum), ("stat", &stat)] {
+            if run.exit != 0 {
+                return Err(format!(
+                    "{SIGNED_MACHINE}: {program} {OBJECT} exited {}: {}",
+                    run.exit,
+                    String::from_utf8_lossy(&run.stderr[..run.stderr.len().min(300)])
+                ));
+            }
+        }
+        let state = ObjectState::parse(&sum.stdout, &stat.stdout)
+            .map_err(|e| format!("{SIGNED_MACHINE}: {e}"))?;
+        let shadow = agent.read_file(OBJECT).await?;
+        Ok(Snapshot { state, shadow })
+    }
+
+    /// The case `signed-plans` on [`SIGNED_MACHINE`]: each refused plan is refused with its
+    /// reason and leaves the object as it was, the signed plan applies and its reverse restores
+    /// the object, the same signed plan sent again is refused as replayed, and `inspect pending`
+    /// reads the same before and after.
+    pub async fn signed_plans(run: &Path) -> Result<(), String> {
+        let targets = read_scope(run)?;
+        let machine = find(&targets, SIGNED_MACHINE)?;
+        let other = find(&targets, OTHER_MACHINE)?;
+        let read_key = load_key(run, Account::Read)?;
+        let write_key = load_key(run, Account::Write)?;
+        let path = run.join("approver_ed25519");
+        let approver = russh::keys::load_secret_key(&path, None)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let socket = run.join(format!("{}.qga", machine.name));
+        if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+            return Err(format!(
+                "{} is not the socket of the admin channel of {}",
+                socket.display(),
+                machine.name
+            ));
+        }
+
+        let now = now()?;
+        let refused = refused_plans(machine, other, &approver, now)?;
+        let plan_id = new_plan_id();
+        let block = account_lock_block(
+            &machine.name,
+            host_key_fingerprint(&machine.host_key),
+            &plan_id,
+            LOCKED,
+            now + VALID_FOR,
+        );
+        let signed = signed_input(&block, &approver)?;
+        println!(
+            "range-test: signed-plans sends {} refused plans and one signed plan of account_lock {LOCKED} to {}",
+            refused.len(),
+            machine.name
+        );
+
+        let mut agent = Agent::connect(&socket, &machine.name).await?;
+        probe(&mut agent).await?;
+        let before = pending(machine, Arc::clone(&read_key)).await?;
+        let first = snapshot(&mut agent).await?;
+        let mut session = Session::connect(machine, Account::Write, write_key).await?;
+        let result = signed_steps(
+            &mut session,
+            &mut agent,
+            machine,
+            &read_key,
+            &refused,
+            &plan_id,
+            &signed,
+            &first,
+        )
+        .await;
+        session.disconnect().await;
+        result?;
+        let after = pending(machine, Arc::clone(&read_key)).await?;
+        if after != before {
+            return Err(format!(
+                "{}: inspect pending was {:?} before the case and is {:?} after",
+                machine.name,
+                String::from_utf8_lossy(&before),
+                String::from_utf8_lossy(&after)
+            ));
+        }
+        Ok(())
+    }
+
+    /// The calls of `signed-plans` as `seawall-write`, with the object read after each.
+    #[allow(clippy::too_many_arguments)]
+    async fn signed_steps(
+        session: &mut Session,
+        agent: &mut Agent,
+        machine: &Target,
+        read_key: &Arc<PrivateKey>,
+        refused: &[super::RefusedPlan],
+        plan_id: &str,
+        signed: &[u8],
+        first: &Snapshot,
+    ) -> Result<(), String> {
+        for plan in refused {
+            let out = session.call(&plan.command, plan.input.as_deref()).await?;
+            check_refusal(
+                Refuser::Helper,
+                &format!("refused: {}", plan.reason),
+                out.exit,
+                &out.stdout,
+                &out.stderr,
+            )
+            .map_err(|e| format!("{}: {:?}: {e}", session.what, plan.command))?;
+            let now = snapshot(agent).await?;
+            compare(&format!("the {} refusal", plan.reason), first, &now, true)?;
+            println!("range-test: signed-plans: {} refused", plan.reason);
+        }
+
+        // The signed plan applies, and its reverse restores the object. Once the apply is sent,
+        // the reverse always runs, also when the apply or the read of the account fails, so that
+        // the account is not left locked. The errors are reported after it, in that order.
+        let apply = apply_command(LOCKED, plan_id);
+        let applied = session.call(&apply, Some(signed)).await.and_then(|out| {
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {apply:?}: {e}", session.what))
+        });
+        let state = match applied {
+            Ok(()) => Some(
+                inspect(
+                    machine,
+                    Arc::clone(read_key),
+                    &format!("inspect account_state {LOCKED}"),
+                )
+                .await,
+            ),
+            Err(_) => None,
+        };
+        let reverse = format!("reverse {plan_id}");
+        let reversed = session.call(&reverse, None).await.and_then(|out| {
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {reverse:?}: {e}", session.what))
+        });
+        applied?;
+        reversed?;
+        let state = state.expect("the account is read after a successful apply")?;
+        if state != b"locked\n" {
+            return Err(format!(
+                "{}: account_state {LOCKED} after the signed apply is {:?}, not locked",
+                machine.name,
+                String::from_utf8_lossy(&state)
+            ));
+        }
+        let reversed = snapshot(agent).await?;
+        compare("the reverse of the signed plan", first, &reversed, false)?;
+        println!("range-test: signed-plans: the signed plan applied and reversed");
+
+        // The same signed plan again, after its reverse.
+        let out = session.call(&apply, Some(signed)).await?;
+        check_refusal(
+            Refuser::Helper,
+            "refused: plan_replayed",
+            out.exit,
+            &out.stdout,
+            &out.stderr,
+        )
+        .map_err(|e| format!("{}: {apply:?} again: {e}", session.what))?;
+        let again = snapshot(agent).await?;
+        compare("the plan_replayed refusal", &reversed, &again, true)?;
+        println!("range-test: signed-plans: plan_replayed refused");
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -586,9 +1149,11 @@ mod tests {
     fn arguments() {
         let ok = parse_args(&strings(&["--run", "/r"])).unwrap();
         assert_eq!(ok.run, PathBuf::from("/r"));
-        assert_eq!(ok.cases, vec!["refused-forced"]);
+        assert_eq!(ok.cases, vec!["refused-forced", "signed-plans"]);
         let ok = parse_args(&strings(&["--case", "refused-forced", "--run", "/r"])).unwrap();
         assert_eq!(ok.cases, vec!["refused-forced"]);
+        let ok = parse_args(&strings(&["--run", "/r", "--case", "signed-plans"])).unwrap();
+        assert_eq!(ok.cases, vec!["signed-plans"]);
         for bad in [
             &[][..],
             &["--case", "refused-forced"][..],
@@ -611,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_folder_needs_its_three_files() {
+    fn a_run_folder_needs_its_files() {
         let dir = std::env::temp_dir().join(format!("range-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in RUN_FILES {
@@ -625,6 +1190,10 @@ mod tests {
         std::fs::remove_file(dir.join("write_key")).unwrap();
         assert!(check_run_folder(&dir).is_err());
         std::fs::create_dir(dir.join("write_key")).unwrap();
+        assert!(check_run_folder(&dir).is_err());
+        std::fs::remove_dir(dir.join("write_key")).unwrap();
+        std::fs::write(dir.join("write_key"), "x").unwrap();
+        std::fs::remove_file(dir.join("approver_ed25519")).unwrap();
         assert!(check_run_folder(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -736,5 +1305,292 @@ mod tests {
                 .is_err()
         );
         assert!(load_scope("[[target]]\nname = \"a\"\nhost = \"h\"\nport = 22\n").is_err());
+    }
+
+    /// The approver key of the tests, from a fixed seed.
+    fn approver() -> PrivateKey {
+        PrivateKey::from(Ed25519Keypair::from_seed(&[7; 32]))
+    }
+
+    fn target(name: &str, key: &PublicKey) -> Target {
+        Target {
+            name: name.to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 2201,
+            host_key: key.clone(),
+        }
+    }
+
+    /// An approvers file of the targets' form that enrolls the key as `range-approver`.
+    fn approvers_for(key: &PrivateKey) -> Vec<protocol::parse::approvers::Approver> {
+        let line = key.public_key().to_openssh().unwrap();
+        let text = format!("range-approver {line} range-approver\n");
+        protocol::parse::approvers::parse(text.as_bytes()).unwrap()
+    }
+
+    /// The block and the signature of a signed input, after a check of its form: nine lines,
+    /// the armor, one line feed at the end, and no `signature` line.
+    fn split_input(input: &[u8]) -> (PlanBlock, Vec<u8>, String) {
+        let text = std::str::from_utf8(input).unwrap();
+        let end = text.match_indices('\n').nth(8).unwrap().0 + 1;
+        let (block, signature) = text.split_at(end);
+        assert!(
+            signature.starts_with("-----BEGIN SSH SIGNATURE-----\n"),
+            "{signature}"
+        );
+        assert!(
+            signature.ends_with("\n-----END SSH SIGNATURE-----\n"),
+            "{signature}"
+        );
+        assert!(!signature.ends_with("\n\n"));
+        assert!(!text.lines().any(|l| l.starts_with("signature ")));
+        (
+            PlanBlock::parse(block.as_bytes()).unwrap(),
+            block.as_bytes().to_vec(),
+            signature.to_string(),
+        )
+    }
+
+    #[test]
+    fn the_host_key_fingerprint_is_the_protocols() {
+        let key = PublicKey::from_openssh(KEY_A).unwrap();
+        assert_eq!(
+            Some(host_key_fingerprint(&key)),
+            protocol::sshsig::fingerprint_of_public_key_line(KEY_A)
+        );
+    }
+
+    #[test]
+    fn a_signed_input_has_the_executors_form_and_verifies() {
+        let key = approver();
+        let host = PublicKey::from_openssh(KEY_A).unwrap();
+        let block = account_lock_block(
+            "debian-planted",
+            host_key_fingerprint(&host),
+            "signed-0123456789abcdef",
+            LOCKED,
+            1_766_136_600,
+        );
+        let input = signed_input(&block, &key).unwrap();
+        let (parsed, bytes, signature) = split_input(&input);
+        assert_eq!(parsed, block);
+        assert_eq!(bytes, block.to_bytes().unwrap());
+        assert_eq!(parsed.step, StepType::AccountLock);
+        assert_eq!(parsed.args, vec!["guest".to_string()]);
+        assert_eq!(parsed.guard, None);
+        assert!(parsed.nonce.len() == 32 && parsed.nonce.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert!(!parsed.nonce.bytes().any(|c| c.is_ascii_uppercase()));
+        let id = protocol::sshsig::verify(&bytes, &signature, &approvers_for(&key)).unwrap();
+        assert_eq!(id.as_str(), "range-approver");
+        assert_eq!(
+            protocol::sshsig::verify(&bytes, &signature, &approvers_for(&unknown_key())),
+            Err(protocol::sshsig::SigError::KeyUnknown)
+        );
+        let mut changed = bytes.clone();
+        changed[0] ^= 1;
+        assert_eq!(
+            protocol::sshsig::verify(&changed, &signature, &approvers_for(&key)),
+            Err(protocol::sshsig::SigError::SignatureInvalid)
+        );
+    }
+
+    #[test]
+    fn the_refused_plans() {
+        let key = approver();
+        let own = PublicKey::from_openssh(KEY_A).unwrap();
+        let other_key = unknown_key().public_key().clone();
+        let machine = target("debian-planted", &own);
+        let other = target("debian-clean", &other_key);
+        let now = 1_766_136_600;
+        let plans = refused_plans(&machine, &other, &key, now).unwrap();
+        let reasons: Vec<&str> = plans.iter().map(|p| p.reason).collect();
+        assert_eq!(
+            reasons,
+            [
+                "signature_missing",
+                "plan_mismatch",
+                "plan_expired",
+                "key_unknown",
+                "host_key_mismatch"
+            ]
+        );
+        let mut plan_ids = Vec::new();
+        let mut nonces = Vec::new();
+        for plan in &plans {
+            let words: Vec<&str> = plan.command.split(' ').collect();
+            let [apply, step, account, plan_id] = words.as_slice() else {
+                panic!("{}", plan.command);
+            };
+            assert_eq!((*apply, *step), ("apply", "account_lock"));
+            assert!(protocol::args::valid_plan_id(plan_id), "{plan_id}");
+            plan_ids.push(plan_id.to_string());
+            let Some(input) = &plan.input else {
+                assert_eq!(plan.reason, "signature_missing");
+                assert_eq!(*account, LOCKED);
+                continue;
+            };
+            let (block, bytes, signature) = split_input(input);
+            nonces.push(block.nonce.clone());
+            assert_eq!(block.plan_id, *plan_id);
+            assert_eq!(block.target, "debian-planted");
+            assert_eq!(block.args, vec![LOCKED.to_string()]);
+            let verified = protocol::sshsig::verify(&bytes, &signature, &approvers_for(&key));
+            let own_fingerprint = host_key_fingerprint(&own);
+            match plan.reason {
+                "plan_mismatch" => {
+                    assert_eq!(*account, OTHER_ACCOUNT);
+                    assert!(protocol::tables::ACCOUNTS.contains(&OTHER_ACCOUNT));
+                    assert!(!protocol::tables::NEVER_LOCKED.contains(&OTHER_ACCOUNT));
+                    assert!(verified.is_ok());
+                    assert_eq!(block.host_key, own_fingerprint);
+                    assert_eq!(block.not_after, now + VALID_FOR);
+                }
+                "plan_expired" => {
+                    assert_eq!(*account, LOCKED);
+                    assert!(verified.is_ok());
+                    assert_eq!(block.host_key, own_fingerprint);
+                    assert_eq!(block.not_after, now - EXPIRED_AGO);
+                }
+                "key_unknown" => {
+                    assert_eq!(*account, LOCKED);
+                    assert_eq!(verified, Err(protocol::sshsig::SigError::KeyUnknown));
+                    assert_eq!(block.host_key, own_fingerprint);
+                    assert_eq!(block.not_after, now + VALID_FOR);
+                }
+                "host_key_mismatch" => {
+                    assert_eq!(*account, LOCKED);
+                    assert!(verified.is_ok());
+                    assert_eq!(block.host_key, host_key_fingerprint(&other_key));
+                    assert_ne!(block.host_key, own_fingerprint);
+                    assert_eq!(block.not_after, now + VALID_FOR);
+                }
+                other => panic!("{other}"),
+            }
+        }
+        plan_ids.sort();
+        plan_ids.dedup();
+        assert_eq!(plan_ids.len(), plans.len());
+        nonces.sort();
+        nonces.dedup();
+        assert_eq!(nonces.len(), plans.len() - 1);
+    }
+
+    #[test]
+    fn a_signed_refusal_is_the_helpers_line() {
+        let ok = b"seawall-helper: refused: plan_expired\n";
+        assert!(check_refusal(Refuser::Helper, "refused: plan_expired", Some(64), b"", ok).is_ok());
+        assert!(
+            check_refusal(Refuser::Helper, "refused: plan_replayed", Some(64), b"", ok).is_err()
+        );
+        assert!(check_refusal(Refuser::Helper, "refused: plan_expired", Some(1), b"", ok).is_err());
+        assert!(check_done(Some(0), b"", b"").is_ok());
+        assert!(check_done(Some(0), b"x", b"").is_err());
+        assert!(check_done(Some(1), b"", b"seawall-helper: x\n").is_err());
+        assert!(check_done(None, b"", b"").is_err());
+    }
+
+    #[test]
+    fn the_object_state() {
+        let sum = format!("{}  /etc/shadow\n", "ab".repeat(32));
+        let state = ObjectState::parse(sum.as_bytes(), b"640 0:42 1234\n").unwrap();
+        assert_eq!(
+            state,
+            ObjectState {
+                sha256: "ab".repeat(32),
+                mode: "640".to_string(),
+                owner: "0:42".to_string(),
+                inode: "1234".to_string(),
+            }
+        );
+        for (sum, stat) in [
+            (&b""[..], &b"640 0:42 1"[..]),
+            (b"abc  /etc/shadow\n", b"640 0:42 1"),
+            (sum.as_bytes(), b""),
+            (sum.as_bytes(), b"640 0 1"),
+            (sum.as_bytes(), b"640 0:42"),
+            (sum.as_bytes(), b"rw- 0:42 1"),
+            (sum.as_bytes(), b"640 0:42 1 2"),
+        ] {
+            assert!(ObjectState::parse(sum, stat).is_err(), "{stat:?}");
+        }
+        let mut other = state.clone();
+        assert!(state.differences(&other, true).is_empty());
+        other.inode = "99".to_string();
+        assert!(state.differences(&other, false).is_empty());
+        assert_eq!(state.differences(&other, true), ["inode"]);
+        other.sha256 = "cd".repeat(32);
+        other.owner = "0:0".to_string();
+        assert_eq!(
+            state.differences(&other, true),
+            ["SHA-256", "owner", "inode"]
+        );
+        other.mode = "600".to_string();
+        assert_eq!(
+            state.differences(&other, false),
+            ["SHA-256", "mode", "owner"]
+        );
+    }
+
+    #[test]
+    fn a_changed_object_names_fields_never_content() {
+        let before = b"root:*:20000:0:99999:7:::\nguest:$y$secret:20000:0:99999:7:::\n".to_vec();
+        let locked = b"root:*:20000:0:99999:7:::\nguest:!$y$secret:20000:0:99999:7::1:\n".to_vec();
+        assert_eq!(
+            shadow_difference(&before, &locked, "guest"),
+            "the guest line of /etc/shadow differs in: password, expiration date"
+        );
+        let root_changed = b"root:*:20001:0:99999:7:::\nguest:$y$secret:20000:0:99999:7:::\n";
+        assert_eq!(
+            shadow_difference(&before, root_changed, "guest"),
+            "the guest line of /etc/shadow is the same, so another line differs"
+        );
+        assert_eq!(
+            shadow_difference(&before, b"root:*:1:::::\n", "guest"),
+            "the guest line of /etc/shadow is missing"
+        );
+        assert_eq!(
+            shadow_line(b"guests:x\nguest:y\n", "guest"),
+            Some(&b"guest:y"[..])
+        );
+        let state = |sha: &str| ObjectState {
+            sha256: sha.repeat(32),
+            mode: "640".to_string(),
+            owner: "0:42".to_string(),
+            inode: "7".to_string(),
+        };
+        let first = Snapshot {
+            state: state("ab"),
+            shadow: before.clone(),
+        };
+        let same = Snapshot {
+            state: state("ab"),
+            shadow: before.clone(),
+        };
+        assert!(compare("x", &first, &same, true).is_ok());
+        let changed = Snapshot {
+            state: state("cd"),
+            shadow: locked,
+        };
+        let message = compare("the plan_expired refusal", &first, &changed, true).unwrap_err();
+        assert!(message.contains("after the plan_expired refusal, the SHA-256 of /etc/shadow"));
+        assert!(
+            message.ends_with("differs in: password, expiration date"),
+            "{message}"
+        );
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    #[test]
+    fn the_random_parts() {
+        let a = new_plan_id();
+        assert!(protocol::args::valid_plan_id(&a));
+        assert_ne!(a, new_plan_id());
+        let nonce = random_hex(16);
+        assert_eq!(nonce.len(), 32);
+        assert!(
+            nonce
+                .bytes()
+                .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        );
     }
 }

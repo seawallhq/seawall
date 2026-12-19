@@ -67,6 +67,7 @@ range/down.sh
 *   A forward port is in use. For the forwards of a planted machine's address, that means a listener on that address or on a wildcard address.
 *   An address in `machines.toml` is not `127.0.0.<n>` with n from 2 to 254, or two machines have the same address.
 *   `<dir>/run/` exists from an earlier run.
+*   The socket path of a machine's admin channel, `<dir>/run/<name>.qga`, is longer than the 107 bytes of a Unix socket path. Use a shorter `SEAWALL_RANGE_DIR`.
 
 Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It writes the keys and the cloud-init data of the run to `<dir>/run/`. Then it starts the four machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
@@ -95,6 +96,7 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 *   `<dir>/run/approvers.target`: the approvers file of the targets, one line `range-approver ssh-ed25519 <base64 public key> range-approver`. Each machine gets it as `/etc/seawall-target/approvers`.
 *   `<dir>/run/known_hosts`: the four host keys of the run, one line for each forward on `127.0.0.1`.
 *   `<dir>/run/guest_password`: the random password of the planted account `guest`.
+*   `<dir>/run/<name>.qga`: the Unix socket of a machine's admin channel, which "The admin channel" describes.
 *   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`.
 *   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs after a failed `up.sh` or after `down.sh`.
 
@@ -123,6 +125,12 @@ A test of the tool's own connection uses the keys and the host keys of the run, 
 ```sh
 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o UserKnownHostsFile=<dir>/run/known_hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -i <dir>/run/read_key -p 2201 seawall-read@127.0.0.1 inspect helper_checksum
 ```
+
+## The admin channel
+
+The QEMU guest agent gives each machine a second way in, which SSH and sudo do not control. `up.sh` gives each machine a `virtio-serial` port named `org.qemu.guest_agent.0`, on the Unix socket `<dir>/run/<name>.qga` of the range host. `provision.sh` installs `qemu-guest-agent` from the machine's apt snapshot and starts it. The agent runs as root and answers JSON commands on the port, such as `guest-exec` and `guest-file-read`.
+
+`seawall-range-test` reads machine state through this channel, so a fix to SSH or sudo cannot cut it off. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
 
 ## The check range test
 
@@ -190,13 +198,25 @@ The `integration` workflow runs the test after the check range test, with the ex
 
 ## The Rust range test
 
-`seawall-range-test` runs range cases written in Rust. For now it has one case, `refused-forced`. The case sends every refused case of the helper's tests to each machine of the run's `scope.toml`. It sends them through the forced commands of `seawall-read` and `seawall-write`. Each call must be refused, by the helper with exit 64 or by `sudo` with exit 1. It needs Linux and the run folder of `up.sh`, with `scope.toml`, `read_key` and `write_key`. Run it after the shell tests:
+`seawall-range-test` runs range cases written in Rust. It has two cases:
+
+*   `refused-forced` sends every refused case of the helper's tests to each machine of the run's `scope.toml`. It sends them through the forced commands of `seawall-read` and `seawall-write`. Each call must be refused, by the helper with exit 64 or by `sudo` with exit 1.
+*   `signed-plans` sends plans of `account_lock guest` to `debian-planted` as `seawall-write`, each with its plan block on standard input. A plan signed with the range's approver key must apply and reverse. After each call, the case reads `/etc/shadow` through the admin channel. Each of these plans must be refused with its reason:
+    *   an unsigned plan
+    *   a plan with changed words
+    *   an expired plan
+    *   a plan signed by a key that is not enrolled
+    *   a plan for the host key of `debian-clean`
+    *   the signed plan, sent a second time
+
+It needs Linux and the run folder of `up.sh`, with `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and the socket `debian-planted.qga`. Run it after the shell tests. The fix range test leaves `guest` unlocked, as `signed-plans` needs it:
 
 ```sh
 cargo run --locked --release -p range-test -- --run <dir>/run --case refused-forced
+cargo run --locked --release -p range-test -- --run <dir>/run --case signed-plans
 ```
 
-The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs the case after the fix range test. [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
+The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs both cases after the fix range test, in this order. [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
 
 ## How a machine is provisioned
 
@@ -206,7 +226,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the list of `default-account-unlocked.toml`, so with it a clean machine has a finding.
 *   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of the permission rule and of the approvers file under `/var/lib/seawall-range/`, and `runcmd` runs the script.
-*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The check range test". It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The check range test". It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Each machine is one `qemu-kvm` process of the account that runs the range, with user-mode networking, so the range needs no bridge, no tap device and no root.
 
@@ -228,5 +248,5 @@ The planted package is `libde265-0`, the HEVC decoder library. It is not in eith
 The images and the package versions are pins in `machines.toml`.
 
 *   An image pin is a dated release build, never a daily build. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
-*   The provision script replaces the apt sources of the image with the snapshot at `apt_snapshot`: `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
+*   The provision script replaces the apt sources of the image with the snapshot at `apt_snapshot`: `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
 *   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.

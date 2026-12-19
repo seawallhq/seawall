@@ -46,6 +46,7 @@ The range tests run these parts on a test range of four virtual machines. CI run
 
 *   The check range test, `range/test-inspect.sh`, runs the checks and expects a finding on each planted machine and none on each clean one.
 *   The fix range test, `range/test-fixes.sh`, runs each fix, its reverse and the refused inputs. The record of one CI run is in [docs/runs/fixes/](docs/runs/fixes/README.md).
+*   The Rust range test, [crates/range-test](crates/range-test/README.md), sends refused inputs through the forced commands. It also checks that a machine applies a plan only when the range's approver key signed it.
 
 The specs in `docs/designs/` also describe parts that are not built yet. They cover more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)). Each spec marks what is not built yet.
 

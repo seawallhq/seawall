@@ -7,7 +7,11 @@
 # forward from 127.0.0.1:<ssh_port> to the machine's port 22. A machine with the key address
 # (127.0.0.<n>, n from 2 to 254) also gets the forwards <address>:<ssh_port> to its port 22 and
 # <address>:8080 to its port 8080, so that the health check tcp_connect of range/test-fixes.sh has
-# a port 8080 to reach. It needs no root.
+# a port 8080 to reach. Each machine also gets the admin channel: a virtio-serial port
+# org.qemu.guest_agent.0 on the Unix socket <dir>/run/<machine>.qga of this host, where the
+# guest agent that provision.sh installs answers. Only this host reaches the socket, as only
+# this host reaches the forwards on 127.0.0.1. A socket path is at most 107 bytes, so up.sh
+# refuses a SEAWALL_RANGE_DIR that makes one longer before it starts anything. It needs no root.
 #
 # Variables:
 #   SEAWALL_RANGE_DIR       where the images and the run's files go. Required: from the
@@ -181,6 +185,10 @@ for m in $machines; do
     case " $addresses " in *" $address "*) die "$machines_file: address $address appears twice" ;; esac
     addresses="$addresses $address"
   fi
+  # The admin channel's socket: sun_path holds 108 bytes with the closing NUL.
+  socket_bytes=$(printf '%s' "$dir/run/$name.qga" | wc -c | tr -d ' ')
+  [ "$socket_bytes" -le 107 ] ||
+    die "the admin channel socket $dir/run/$name.qga is $socket_bytes bytes, over the 107 bytes of a Unix socket path: use a shorter SEAWALL_RANGE_DIR"
   names="$names $name"
   ports="$ports $port"
   case " $images " in *" $image "*) ;; *) images="$images $image" ;; esac
@@ -383,6 +391,9 @@ for m in $machines; do
     -drive "if=virtio,format=raw,file=$run/$name.seed.img" \
     -netdev "user,id=net0,$forwards" \
     -device virtio-net-pci,netdev=net0 \
+    -chardev "socket,path=$run/$name.qga,server=on,wait=off,id=qga0" \
+    -device virtio-serial \
+    -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
     </dev/null >"$run/$name.qemu.log" 2>&1 &
   # The launcher (timeout, which runs qemu-kvm) gets a pid file of its own, so that down.sh can
   # stop a machine that has not written its qemu pid file yet.
@@ -458,3 +469,4 @@ for m in $machines; do
   printf '%-16s %-6s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)" ready
 done
 echo "up.sh: the scope file of this run is $run/scope.toml, and its keys are in $run/"
+echo "up.sh: the admin channel of each machine is the socket $run/<machine>.qga"

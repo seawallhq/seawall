@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 protocol = { path = "../protocol" }
+rand = "0.10.5"
 russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"] }
 serde = { version = "1.0.230", features = ["derive"] }
-tokio = { version = "1.54.2", features = ["rt", "net", "time"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

@@ -18,7 +18,8 @@
 # prints "FAIL aarch64", starts no range and runs no range/down.sh. A light change runs no
 # test. Then step 2 runs the range: range/up.sh, range/test-inspect.sh <dir>/run, range/test-fixes.sh
 # <dir>/run <dir>/fixes-record, the case refused-forced of seawall-range-test (crates/range-test,
-# step label range-test) on <dir>/run, and range/down.sh from a trap on every exit after up.sh succeeded or was
+# step label range-test) on <dir>/run, its case signed-plans (step label signed-plans) on <dir>/run,
+# and range/down.sh from a trap on every exit after up.sh succeeded or was
 # interrupted. test-fixes.sh copies the checked export of its record to <dir>/fixes-record, which the
 # workflow uploads; the script removes that folder of an earlier run before up.sh. A failed up.sh runs down.sh itself once
 # it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
@@ -137,4 +138,5 @@ rm -rf "$dir/logs" "$dir/fixes-record"
 "$root/range/test-inspect.sh" "$dir/run" || { failed=test-inspect; exit 1; }
 "$root/range/test-fixes.sh" "$dir/run" "$dir/fixes-record" || { failed=test-fixes; exit 1; }
 cargo run --locked --release -p range-test -- --run "$dir/run" --case refused-forced || { failed=range-test; exit 1; }
+cargo run --locked --release -p range-test -- --run "$dir/run" --case signed-plans || { failed=signed-plans; exit 1; }
 exit 0

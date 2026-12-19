@@ -5,11 +5,12 @@
 # files, docs/ or .claude/ only is light and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base, an unknown
 # base and a missing base are heavy. Step 2: every heavy case first calls cargo run --locked -p xtask -- helper-test
 # --target aarch64-unknown-linux-musl from the repository root, then the range stubs run in order,
-# with the cargo run of the range-test case refused-forced after test-fixes.sh;
+# with the cargo run of the range-test case refused-forced after test-fixes.sh and the case signed-plans after it;
 # a failing helper-test prints "FAIL aarch64", calls no range stub and keeps <dir>/logs/ and
 # <dir>/fixes-record/; a failed test-inspect.sh calls
 # down.sh and not test-fixes.sh, a failed test-fixes.sh calls down.sh and no range-test, a failed
-# range-test calls down.sh, a failed up.sh calls no other
+# refused-forced call fails as range-test, calls down.sh and no signed-plans, a failed signed-plans
+# call calls down.sh, a failed up.sh calls no other
 # stub, and an existing <dir>/run/ calls neither cargo nor a stub. An <dir>/fixes-record/ of an earlier run is removed
 # before up.sh. The light and heavy cases run once more with GIT_DIR set to another repository,
 # as inside a git hook.
@@ -40,13 +41,14 @@ EOF
   chmod +x "$work/range/$stub.sh"
 done
 # The cargo of the helper-test and the range-test steps, first on PATH. STUB_FAIL=cargo fails the
-# helper-test and STUB_FAIL=range-test fails the range-test.
+# helper-test, STUB_FAIL=range-test fails the call of the case refused-forced and
+# STUB_FAIL=signed-plans the call of the case signed-plans: the stub tells them apart by --case.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "cargo $* in $PWD" >>"$STUB_CALLS"
 case "${STUB_FAIL:-}:$*" in
-  cargo:*helper-test* | range-test:*range-test*) exit 1 ;;
+  cargo:*helper-test* | range-test:*range-test*"--case refused-forced"* | signed-plans:*range-test*"--case signed-plans"*) exit 1 ;;
 esac
 exit 0
 EOF
@@ -95,7 +97,9 @@ expect() {
 work_root="$(cd "$work" && pwd)" || exit 1
 cargo_call="cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl in $work_root;"
 range_test_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case refused-forced in $work_root"
-range_calls="${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;$range_test_call;down ;"
+signed_plans_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case signed-plans in $work_root"
+range_prefix="${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;$range_test_call;"
+range_calls="${range_prefix}$signed_plans_call;down ;"
 
 change README.md docs/guide.md
 expect "a Markdown-only change is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
@@ -132,7 +136,9 @@ expect "a failing test-inspect.sh calls down.sh and not test-fixes.sh" "$base_sh
   "${cargo_call}up ;test-inspect $tmp/range-dir/run;down ;" STUB_FAIL=test-inspect
 expect "a failing test-fixes.sh calls down.sh and no range-test" "$base_sha" 1 "check-integration.sh: FAIL test-fixes" \
   "${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;down ;" STUB_FAIL=test-fixes
-expect "a failing range-test calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL range-test" "$range_calls" STUB_FAIL=range-test
+expect "a failing refused-forced call fails as range-test, calls down.sh and no signed-plans" "$base_sha" 1 \
+  "check-integration.sh: FAIL range-test" "${range_prefix}down ;" STUB_FAIL=range-test
+expect "a failing signed-plans call calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL signed-plans" "$range_calls" STUB_FAIL=signed-plans
 expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "${cargo_call}up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
 mkdir -p "$tmp/range-dir/fixes-record" "$tmp/range-dir/logs" &&
