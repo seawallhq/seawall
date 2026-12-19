@@ -18,13 +18,13 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 ## Decisions
 
 *   **Trigger.** `on: push: tags: ['v[0-9]+.[0-9]+.[0-9]+']`, GitHub's filter pattern for the design's tag form. No `workflow_dispatch`, no branch trigger.
-*   **Permissions.** Top-level `permissions: {}`. The one job `release` has `permissions: contents: write`, and nothing else has write. `actions/checkout` runs with `persist-credentials: false` and `fetch-depth: 0`. `gh` gets the token as `GH_TOKEN: ${{ github.token }}` in the release step only, with `GH_REPO: ${{ github.repository }}`.
+*   **Permissions.** Top-level `permissions: {}`. Two jobs (code review finding 1): `build` has `permissions: contents: read` and runs the cargo build, `publish` (`needs: build`) has `permissions: contents: write`, runs no cargo, and checks the downloaded helpers with `sha256sum --strict -c helper/SHA256SUMS` before it publishes. Nothing else has write. `actions/checkout` runs with `persist-credentials: false` and `fetch-depth: 0`. `gh` gets the token as `GH_TOKEN: ${{ github.token }}` in the release step only, with `GH_REPO: ${{ github.repository }}`.
 *   **Runner.** `ubuntu-26.04`, not the `ubuntu-24.04` of the task entry. `ci.yml`, `integration.yml` and `records.yml` run on `ubuntu-26.04`, A6 was measured there (check-library-answers.md, run 50446440022), [models_local_operation.md](../../designs/models_local_operation.md) gives `release.yml` on `ubuntu-26.04`, and rule 20 asks for the newest image. The helper is static and reproducible, so the host image does not change its bytes. The task entry of check_library.md task 12 is changed to `ubuntu-26.04` in this task.
 *   **Rust.** The "Install Rust" step of `integration.yml`, copied with its `RUSTUP_VERSION: 1.29.4` and `RUSTUP_SHA256`: rustup-init checked with `sha256sum -c`, then `rustup toolchain install`, which installs the channel and both musl targets of `rust-toolchain.toml`. A comment says the pin follows `integration.yml`. The job has `timeout-minutes: 60`, as `integration.yml` has.
 *   **Tagged commit on `main`.** Before the build, the job fetches `main` and fails with `::error::` when `$GITHUB_SHA` is not an ancestor of `origin/main` (`git merge-base --is-ancestor`). A release then only ships reviewed and merged code.
 *   **Build and check.** `cargo run --locked -p xtask -- helper-build --check`. A failure fails the job before `gh release create`, so no release exists. The job then checks that `target/helper/seawall-helper-x86_64` and `target/helper/seawall-helper-aarch64` exist.
 *   **Release.** `gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME"` with the two binaries, `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` as assets, named as in the repository. No notes generation beyond a fixed line that points to `helper/install.md` "Rebuild and compare" (`--notes`).
-*   **Actions.** Only `actions/checkout`, pinned by the commit sha of its newest release on the day of the change (rule 20), with the version in a comment.
+*   **Actions.** `actions/checkout`, and `actions/upload-artifact` v7.0.2 (`cf430e030ddbb5b0abf93d22962f4752f3646cd9`, as `integration.yml`) and `actions/download-artifact` v8.0.2 (`9000827ccba6bdab643e8b6fd33ac0654aef8333`) for the hand-over between the jobs, each pinned by the commit sha of its newest release on the day of the change (rule 20), with the version in a comment.
 *   **Not a gate file of `scripts/merge.sh`.** The gate list (`integration.yml`, `scripts/check-integration.sh`, `scripts/lib/git-env.sh`) stays as it is. The design marks the task **gate** because it adds a token with `contents: write`, so the checklist has `## Gate changes` naming `.github/workflows/release.yml`, and the task waits for the owner's acceptance line.
 *   **`CONTRIBUTING.md`.** A new section "Releases": the owner makes a release. (1) Every release has a release task (HS2) first, which merges through the normal process. It always adds or updates the version line of `docs/install.md`: one line that names the release tag to check out, which the first release task adds. Only when `helper/SHA256SUMS` differs from `git show <last tag>:helper/SHA256SUMS` does it replace `helper/SHA256SUMS.previous` with the last release's lines. At the first release no earlier tag exists, and `.previous` stays empty. (2) The tag is a lightweight tag `vX.Y.Z` on a commit of `main`, pushed from a clean checkout of that commit, because the pre-push hook refuses any ref other than the checked-out `HEAD` and runs `scripts/check.sh`. (3) The workflow rebuilds, checks and publishes, and a failed check publishes nothing. When an upload fails and leaves a draft release, the owner deletes the draft with `gh release delete <tag>`, keeps the tag, and reruns the job. (4) Operators check a release with `helper/install.md` "Rebuild and compare".
 *   **HS1, AN1, MS1.** No file of `crates/`, `Cargo.lock` or `rust-toolchain.toml` changes, so `helper/SHA256SUMS` stays. No assumption is settled. `MILESTONE` stays 0.
@@ -75,11 +75,19 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 *   `CONTRIBUTING.md`, humanizer: no finding. The section is plain reference prose with numbered steps, and its repeated "It" openings carry the steps.
 *   `CONTRIBUTING.md`, diff review round 1 (step 1 made unconditional, with the `.previous` move as a conditional bullet and a bullet for the first release): better-writing, the longest new sentence has 17 words, no change. no-ai-slop, detect: no finding. humanizer: no finding.
 
+*   `CONTRIBUTING.md`, code-review fix of finding 1 (step 3 names the build job without a write token and the second job that compares again and holds it): better-writing, class task, the longest new sentence has 15 words, no change. no-ai-slop, detect: no finding. humanizer: no finding.
+
+## Code-review fixes
+
+*   Finding 1 (important): `.github/workflows/release.yml` split into job `build` (`contents: read`, the main check, rustup, `helper-build --check`, `actions/upload-artifact` v7.0.2 of both helpers) and job `publish` (`needs: build`, `contents: write`, no cargo, `actions/download-artifact` v8.0.2, `sha256sum --strict -c helper/SHA256SUMS`, then `gh release create`). AGENTS.md "Build and test", CONTRIBUTING.md "Releases" step 3, docs/designs/seawall.md and this checklist's "Decisions" say so. `actionlint`: only the known `ubuntu-26.04` label notice.
+*   Finding 6 (nit): docs/designs/check_library.md task 12 says that `helper/SHA256SUMS.previous` is attached only when it is not empty, names the ancestor-of-`origin/main` check and the two jobs.
+*   Findings 2 to 5: follow-ups in `followups.md`, as the triage says.
+
 ## Gate changes
 
 The pull request adds this workflow, which the design marks **gate** (CL0 task 12). The owner's acceptance line goes here. The builder never writes it.
 
-*   `.github/workflows/release.yml` (Create): a workflow on version tags whose one job has `permissions: contents: write` and publishes a GitHub release.
+*   `.github/workflows/release.yml` (Create): a workflow on version tags whose job `publish` has `permissions: contents: write` and publishes a GitHub release, after the job `build` with `contents: read`.
 
 > **BLUF:** The change adds a workflow with a write token and rests on unverified GitHub behavior (an empty release asset, the tag filter) that cannot run before a real release, so a spec review comes before the build.
 
@@ -89,10 +97,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (LGTM, 2 P3: one to followups.md, one fixed in the checklist), committed as "docs: triage diff review round 2 of TEST-2366".
-*   Head: that commit. Reviewed head of round 2: bc4695e1968ffba788ef6f7d6c3257e85649f6dc.
-*   Next: open the pull request and run the code review.
-*   Read: diff-review.md "## Round 2", followups.md, this checklist ("Gate changes").
+*   Step done: code-review fixes (finding 1: release.yml split into `build` and `publish`, finding 6: design task 12), committed as "fix: code review of TEST-2366".
+*   Head: that commit. Last reviewed head: bc4695e1968ffba788ef6f7d6c3257e85649f6dc.
+*   Next: fix-diff review round (rule 16) of `git diff bc4695e1968ffba788ef6f7d6c3257e85649f6dc`.
+*   Read: this checklist "## Code-review fixes", code-review.md "## Triage".
 
 ---
 

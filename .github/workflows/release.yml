@@ -1,14 +1,16 @@
 # release: publishes a GitHub release for a pushed version tag vX.Y.Z. CONTRIBUTING.md, "Releases", says
 # how the owner makes a release, and AGENTS.md, "Build and test", describes this workflow.
 #
-# Only the owner pushes a version tag, on a commit of main. The job checks that the tagged commit is on
-# main, rebuilds both static helpers with the reproducible build of crates/xtask and fails when a SHA-256
-# differs from helper/SHA256SUMS. Only then does it publish the release, with both helpers,
+# Only the owner pushes a version tag, on a commit of main. The job "build" checks that the tagged commit
+# is on main, rebuilds both static helpers with the reproducible build of crates/xtask, fails when a
+# SHA-256 differs from helper/SHA256SUMS and uploads both helpers as an artifact. The job "publish" checks
+# the downloaded helpers against helper/SHA256SUMS again and publishes the release, with both helpers,
 # helper/SHA256SUMS and, when it is not empty, helper/SHA256SUMS.previous as assets. A failed check
 # publishes nothing.
 #
-# This is the one workflow with a write token: the job "release" has contents: write, and the workflow
-# grants nothing else. It runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret
+# This is the one workflow with a write token: the job "publish" has contents: write, and the workflow
+# grants nothing else. The job "build" runs the build scripts and proc macros of every dependency, so it
+# has contents: read only, and the job "publish" runs no cargo. It runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret
 # other than the job's own token. It is not a gate file of scripts/merge.sh (AGENTS.md rule 8), but the
 # design marks it gate (docs/designs/check_library.md, CL0 task 12), so a change needs the owner's
 # acceptance.
@@ -33,12 +35,12 @@ defaults:
     shell: bash
 
 jobs:
-  release:
+  build:
     runs-on: ubuntu-26.04
-    # A cold release build of both helpers. A stuck build does not hold a write token for 6 hours.
+    # A cold release build of both helpers.
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     env:
       # The rustup pin of integration.yml. Change both together.
       RUSTUP_VERSION: 1.29.4
@@ -86,6 +88,42 @@ jobs:
               exit 1
             fi
           done
+
+      # Both files sit at the root of the artifact, under their own names.
+      - name: Upload the helpers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: helpers
+          path: |
+            target/helper/seawall-helper-x86_64
+            target/helper/seawall-helper-aarch64
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04
+    # Runs no build. A stuck upload does not hold a write token for 6 hours.
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the helpers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: helpers
+          path: target/helper
+
+      # The job "build" ran code of every dependency. Only helpers whose SHA-256 is the line of
+      # helper/SHA256SUMS at the tagged commit are published.
+      - name: Check the helpers against helper/SHA256SUMS
+        working-directory: target/helper
+        run: |
+          sha256sum --strict -c "$GITHUB_WORKSPACE/helper/SHA256SUMS"
 
       # GitHub refuses a release asset of zero bytes, and helper/SHA256SUMS.previous stays empty until a
       # release task first moves lines into it. An empty file is therefore left out, and the notes say so.
