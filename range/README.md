@@ -28,6 +28,7 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   QEMU: `/usr/libexec/qemu-kvm` (RHEL and its rebuilds) or `qemu-system-x86_64` on `PATH`, with `qemu-img`.
 *   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`, the paths on RHEL and its rebuilds. On another distribution, set `SEAWALL_RANGE_OVMF_CODE` and `SEAWALL_RANGE_OVMF_VARS` to its paths, for example `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` from Ubuntu's `ovmf` package.
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
+*   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper. With `SEAWALL_RANGE_HELPER`, `up.sh` builds nothing and needs no `cargo`.
 *   About 4.5 GiB of free memory: each machine has 1 vCPU and 1 GiB.
 *   About 3 GB of disk in the range folder: 1 GB for the two images and up to 2 GB for a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
 
@@ -48,7 +49,7 @@ SEAWALL_RANGE_USER=<range user>
 
 ## Run the range
 
-The scripts run on the range host, from a copy of this repository's `range/` and `helper/` folders. Copy both folders into one folder on the host, for example with `git clone` or with `tar` over SSH, and run the scripts from there:
+The scripts run on the range host, from a clone of this repository, because `up.sh` builds the helper from its source. With `SEAWALL_RANGE_HELPER`, a copy of the `range/` and `helper/` folders in one folder is enough, for example made with `tar` over SSH. Run the scripts from there:
 
 ```sh
 range/up.sh
@@ -60,11 +61,13 @@ range/down.sh
 
 *   `SEAWALL_RANGE_DIR` is not set.
 *   A tool or `/dev/kvm` is missing.
+*   `SEAWALL_RANGE_HELPER` is not an absolute path to a readable regular file, or the helper build fails.
+*   The SHA-256 of the helper binary is not the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. The line names both: `up.sh: the helper <path> has SHA-256 <hex>, helper/SHA256SUMS says <hex>`.
 *   A forward port is in use. For the forwards of a planted machine's address, that means a listener on that address or on a wildcard address.
 *   An address in `machines.toml` is not `127.0.0.<n>` with n from 2 to 254, or two machines have the same address.
 *   `<dir>/run/` exists from an earlier run.
 
-Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It writes the keys and the cloud-init data of the run to `<dir>/run/`. Then it starts the four machines and waits until each answers `helper_checksum` with the checksum of `helper/seawall-helper`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
+Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It writes the keys and the cloud-init data of the run to `<dir>/run/`. Then it starts the four machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all four are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
 `down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice.
 
@@ -78,6 +81,7 @@ The variables:
 | `SEAWALL_RANGE_MACHINES` | `range/machines.toml` | The machines file, for a test with a changed copy. |
 | `SEAWALL_RANGE_OVMF_CODE` | `/usr/share/edk2/ovmf/OVMF_CODE.fd` | The UEFI firmware code. |
 | `SEAWALL_RANGE_OVMF_VARS` | `/usr/share/edk2/ovmf/OVMF_VARS.fd` | The UEFI variable store, which each machine copies. |
+| `SEAWALL_RANGE_HELPER` | None: `up.sh` builds the helper | The absolute path of an amd64 helper binary to install on the machines. Without it, `up.sh` runs `cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl` from the repository root and installs `target/helper/seawall-helper-x86_64`. Either binary must match the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. |
 
 A run on the owner's range host took 47 to 78 seconds for `up.sh` with the images already downloaded, and less than a second for `down.sh`.
 
@@ -96,7 +100,7 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 *   `<name>.host_key`: the private host key of a machine.
 *   `guest_password`, and `<name>.provision.env` of a planted machine: the guest password.
 *   `<name>.user-data`: copies of the private host key and of `<name>.provision.env`.
-*   `<name>.seed.img`: a copy of `<name>.user-data`.
+*   `<name>.seed.img`: a copy of `<name>.user-data` and of the helper binary.
 
 `down.sh` deletes the folder. Never commit it. The range folder is outside the repository.
 
@@ -136,7 +140,7 @@ The test runs from a scratch folder and never changes a machine or the shipped c
 | `full-check` | `seawall check` on the four targets | Exit 1 and 16 lines. Each check file is `finding` on `debian-planted` and `ubuntu-planted`, and `clean` on `debian-clean` and `ubuntu-clean`. Each line has a fingerprint |
 | `clean-target` | `seawall check --target debian-clean` | Exit 0, and each check file is `clean` |
 | `host-key` | The scope file pins the host key of `debian-clean` for `debian-planted`, with no restart of the gateway | Exit 1, and the one line is `refused` with `host_key_mismatch` |
-| `helper-checksum` | A gateway whose built-in helper has one more comment line checks `debian-clean` | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
+| `helper-checksum` | A gateway built from a copy of the tree whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line checks `debian-clean` | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
 | `helper-fails` | A gateway whose `package-below-fixed.toml` names `seawall-range-broken` checks `debian-clean` | Exit 1. The package file is `check_failed` with `read_failed`, and its result has `read_reason` `cannot_read`. The other three files are `clean` |
 | `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0 |
 
@@ -174,7 +178,7 @@ The test changes the planted machines and reverses each change. It builds the ga
 
 The `guard-reverse` case stands for a tool that is gone. The test sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it.
 
-The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input. Some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. `scripts/check.sh` runs every case with its exact words.
+The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input. Some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. The tests of `crates/helper`, which `scripts/check.sh` runs, run every case with its exact words.
 
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
 
@@ -182,13 +186,13 @@ The `integration` workflow runs the test after the M1 range test, with the expor
 
 ## How a machine is provisioned
 
-Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine and puts them on a small vfat disk labelled `CIDATA`. It uses `mkfs.vfat` and `mcopy`, which need no root.
+Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 16 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, not in the user data. It uses `mkfs.vfat` and `mcopy`, which need no root.
 
 *   The machine gets one ed25519 host key from the run and no other.
 *   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the list of `default-account-unlocked.toml`, so with it a clean machine has a finding.
 *   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
-*   `write_files` puts `provision.sh`, its settings and staging copies of the helper and the permission rule under `/var/lib/seawall-range/`, and `runcmd` runs the script.
-*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The M1 range test". It installs the helper as its last command, so a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   `write_files` puts `provision.sh`, its settings and a staging copy of the permission rule under `/var/lib/seawall-range/`, and `runcmd` runs the script.
+*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The M1 range test". As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Each machine is one `qemu-kvm` process of the account that runs the range, with user-mode networking, so the range needs no bridge, no tap device and no root.
 

@@ -20,6 +20,11 @@
 #                           path on RHEL and its rebuilds)
 #   SEAWALL_RANGE_OVMF_VARS the UEFI variable store that each machine copies (default
 #                           /usr/share/edk2/ovmf/OVMF_VARS.fd)
+#   SEAWALL_RANGE_HELPER    the absolute path of an amd64 helper binary to install. When it is
+#                           unset or empty, up.sh builds the helper with
+#                           cargo run --locked -p xtask -- helper-build --target
+#                           x86_64-unknown-linux-musl. Either way, the binary's SHA-256 must
+#                           be the seawall-helper-x86_64 line of helper/SHA256SUMS.
 #
 # Exit 0 when all four machines are ready. On any failure after <dir>/run/ was created, and on
 # HUP, INT or TERM, it runs range/down.sh, so that no machine stays running, and exits 1.
@@ -36,7 +41,8 @@ lifetime=${SEAWALL_RANGE_LIFETIME:-4h}
 machines_file=${SEAWALL_RANGE_MACHINES:-$here/machines.toml}
 ovmf_code=${SEAWALL_RANGE_OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}
 ovmf_vars=${SEAWALL_RANGE_OVMF_VARS:-/usr/share/edk2/ovmf/OVMF_VARS.fd}
-helper=$repo/helper/seawall-helper
+helper_var=${SEAWALL_RANGE_HELPER:-}
+sums=$repo/helper/SHA256SUMS
 sudoers=$repo/helper/sudoers.d/seawall
 provision=$here/provision.sh
 
@@ -73,12 +79,39 @@ elif command -v qemu-system-x86_64 >/dev/null 2>&1; then
 else
   die "qemu-kvm is missing: neither /usr/libexec/qemu-kvm nor qemu-system-x86_64 on PATH"
 fi
-for tool in qemu-img mkfs.vfat mcopy ssh-keygen ssh curl sha256sum ss setsid timeout base64; do
+tools="qemu-img mkfs.vfat mcopy ssh-keygen ssh curl sha256sum ss setsid timeout base64"
+# cargo builds the helper when SEAWALL_RANGE_HELPER names none.
+[ -n "$helper_var" ] || tools="$tools cargo"
+for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
-for f in "$ovmf_code" "$ovmf_vars" "$helper" "$sudoers" "$provision" "$here/scope.toml" "$machines_file"; do
+for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$provision" "$here/scope.toml" "$machines_file"; do
   [ -r "$f" ] || die "$f is missing"
 done
+
+# The helper: the binary that SEAWALL_RANGE_HELPER names, or else the amd64 build of this
+# tree. Its SHA-256 must be the amd64 line of helper/SHA256SUMS, which the gateway of this
+# tree expects.
+if [ -n "$helper_var" ]; then
+  case "$helper_var" in
+    /*) ;;
+    *) die "SEAWALL_RANGE_HELPER must be an absolute path: $helper_var" ;;
+  esac
+  [ -f "$helper_var" ] && [ -r "$helper_var" ] ||
+    die "SEAWALL_RANGE_HELPER is not a readable regular file: $helper_var"
+  helper=$helper_var
+else
+  echo "up.sh: building the amd64 helper"
+  (cd "$repo" && cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl) ||
+    die "the helper build failed"
+  helper=$repo/target/helper/seawall-helper-x86_64
+fi
+want_sum=$(awk '$2 == "seawall-helper-x86_64" { print $1; exit }' "$sums")
+printf '%s\n' "$want_sum" | grep -Eqx '[0-9a-f]{64}' ||
+  die "$sums has no seawall-helper-x86_64 line"
+got_sum=$(sha256sum "$helper" | cut -d' ' -f1)
+[ "$got_sum" = "$want_sum" ] ||
+  die "the helper $helper has SHA-256 $got_sum, helper/SHA256SUMS says $want_sum"
 [ ! -e "$dir/run" ] || die "$dir/run exists from an earlier run, live or not: run range/down.sh first"
 
 # Read the machines file. Each line is a comment, a blank line, a table header or one
@@ -248,7 +281,6 @@ ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
 password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
 check "$password" '[A-Za-z0-9]{24}' "the generated password"
 printf '%s\n' "$password" >"$run/guest_password"
-want_sum=$(sha256sum "$helper" | cut -d' ' -f1)
 : >"$run/known_hosts"
 
 b64() {
@@ -307,8 +339,9 @@ for m in $machines; do
     echo 'bootcmd:'
     echo '  - [sh, -c, "systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true; systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true"]'
     echo 'write_files:'
+    # The helper binary does not go here. It goes on the seed as a file of its own, below.
     for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
-      "seawall-helper:0755:$helper" "sudoers.d/seawall:0440:$sudoers"; do
+      "sudoers.d/seawall:0440:$sudoers"; do
       target=${entry%%:*}
       rest=${entry#*:}
       echo "  - path: /var/lib/seawall-range/$target"
@@ -322,9 +355,11 @@ for m in $machines; do
   } >"$run/$name.user-data"
   printf 'instance-id: seawall-range-%s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$run/$name.meta-data"
 
-  mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 1024 >/dev/null
+  # A 16 MiB seed, with room for the helper binary.
+  mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 16384 >/dev/null
   mcopy -i "$run/$name.seed.img" "$run/$name.user-data" ::user-data
   mcopy -i "$run/$name.seed.img" "$run/$name.meta-data" ::meta-data
+  mcopy -i "$run/$name.seed.img" "$helper" ::seawall-helper
   cp "$ovmf_vars" "$run/$name.vars.fd"
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
 

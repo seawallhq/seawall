@@ -19,7 +19,7 @@ seawall-executord --socket <path> --write-key <file> --scope <file> --gateway-us
 
 All four arguments are required. The executor exits 2 for a usage error. It exits 1 when it cannot start, for example for an unknown `--gateway-user` or a socket that another executor listens on.
 
-Before each mode, the executor runs the gateway's gate on the same SSH session. The host key must equal the pin. The output of `seawall-helper inspect helper_checksum` must equal the checksum of the helper that ships with the tool. A gate that fails runs no mode. The executor writes no record line. It logs one line for each request to standard error, with no key material.
+Before each mode, the executor runs the gateway's gate on the same SSH session. The host key must equal the pin. The output of `seawall-helper inspect helper_checksum` must equal a line of `helper/SHA256SUMS`, the helper that ships with the tool, for either architecture. A line of `helper/SHA256SUMS.previous`, the helper of the previous release, does not pass. The gateway reads such a target, but the executor changes nothing on it. A gate that fails runs no mode, with the reason `helper_checksum_mismatch` and a detail that names the installed checksum and both lines. The executor writes no record line. It logs one line for each request to standard error, with no key material.
 
 ## Files
 

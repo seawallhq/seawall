@@ -1,10 +1,10 @@
 # crates/helper
 
-This crate is the Rust port of both sides of the helper, read and write. The binary `seawall-helper` answers `inspect <fact> [<argument>]` for the first slice's 7 facts. It also answers `apply`, `confirm` and `reverse` for the first slice's 3 step types. It takes the same argument words as the shell helper [helper/seawall-helper](../../helper/seawall-helper). It refuses with the same reasons, prints the same values and uses the same exit codes: 0, 1, 2 and 64.
+This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>]` for the first slice's 7 facts. It also answers `apply`, `confirm` and `reverse` for the first slice's 3 step types.
 
-It implements CL0 tasks 5 and 6 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "The Rust helper" gives its code rules.
+It is a port of the first slice's POSIX shell helper, which it replaced in CL0 task 8. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes: 0, 1, 2 and 64.
 
-Nothing installs or runs this binary yet. Targets still run the shell helper, until CL0 task 8 switches them.
+It implements CL0 tasks 5 and 6 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "The Rust helper" gives its code rules. [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`, [helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each, and [helper/install.md](../../helper/install.md) installs it on a target.
 
 ## How it reads a fact
 
@@ -35,7 +35,7 @@ A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise i
 *   [src/write.rs](src/write.rs): `apply`, `confirm` and `reverse`, behind the `Target` trait. The unit tests use it with a temporary folder and fake programs.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides. It reads a configuration file, expands an `Include` pattern of `sshd_config`, opens a file with no link on its path and lists the plan folders. It also creates, renames, copies and removes the files of the write side, and takes the lock.
-*   [tests/common/mod.rs](tests/common/mod.rs): every case of [helper/tests/refused_input.sh](../../helper/tests/refused_input.sh), with the shell's reason for each refused case. Both test files below use it.
+*   [tests/common/mod.rs](tests/common/mod.rs): every case of the shell helper's refused-input test, with the shell's reason for each refused case. [helper/tests/refused_input.sh](../../helper/tests/refused_input.sh) `--list` prints the same refused cases. Both test files below use it.
 *   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`.
 *   [tests/binary.rs](tests/binary.rs): runs the built binary on every case. A refused case must exit 64 with no stdout and one stderr line, and an accepted case must not exit 64. It refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`.

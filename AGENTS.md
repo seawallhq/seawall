@@ -9,7 +9,8 @@ Two roles appear in the rules:
 
 ## Before you begin
 
-*   Install rustup. It installs the Rust toolchain that `rust-toolchain.toml` pins, Rust 1.100.1. A toolchain update changes `rust-toolchain.toml`, `rust-version` in `Cargo.toml` and this line.
+*   Install rustup. It installs the Rust toolchain that `rust-toolchain.toml` pins, Rust 1.100.1, with its two targets `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, which the static helper is built for. A toolchain update changes `rust-toolchain.toml`, `rust-version` in `Cargo.toml` and this line.
+*   The helper build is reproducible on macOS as on Linux ([check-library-answers.md](docs/check-library-answers.md), A6). So the `helper-build` step of `scripts/check.sh` builds and compares the bytes on both, and it needs no macOS branch.
 *   Install cargo-deny, jq, gitleaks, shellcheck, `python3` (Python 3.11 or later), Node.js (`node`) and the GitHub CLI (`gh`). Sign in to `gh`. Node runs the stub test of the task runner.
 
 Run `scripts/setup-hooks.sh` once per clone. It sets `core.hooksPath` to `.githooks` for the clone and all its worktrees.
@@ -31,11 +32,11 @@ Run all checks with `scripts/check.sh`. It runs these steps in order and stops a
 3.  test: `cargo test --workspace --locked`, when `Cargo.toml` exists
 4.  deny: `cargo deny check`, when `deny.toml` exists. Without cargo-deny, the step is a tool skip
 5.  gitleaks: `gitleaks git --log-opts=HEAD` on the history of the checked-out `HEAD` once a commit exists, and `gitleaks dir` on the working tree. The step does not scan the other branches of the clone, which the task worktrees share. `.gitleaks.toml` keeps the default rules and leaves out the Cargo build folder `target/`, whose built metadata copies the test keys in the docs of crates such as `ssh-key`. Its other allowlists leave out findings that hold no secret, matched by path and text and never by commit, so that they still hold after a rebase. `scripts/tests/test_check_gitleaks.sh` checks these cases in temporary repositories: a finding on another branch, a finding in the history of `HEAD`, a real key next to a fake fixture secret, a fake fixture secret under `crates/protocol/tests/fixtures/`, a real `-u` value whose rule match takes in a fake fixture secret, and the same fake secret elsewhere
-6.  shellcheck on every shell script, the hooks in `.githooks/` and `helper/seawall-helper`
+6.  shellcheck on every shell script and the hooks in `.githooks/`
 7.  docs: `scripts/check_docs.py`, which checks links and wording in every Markdown file except review records. It also fails on a local absolute path in any Markdown file, review records included. Only a fenced code block whose opening info string has `example` as a separate word, such as `text example`, can hold one
 8.  runner: `scripts/tests/task-runner/test_task_runner.sh`, the stub test of `.claude/workflows/task-runner.js`. Without `node`, the step is a tool skip
 9.  The shell tests in `scripts/tests/`
-10. helper-tests: `helper/tests/refused_input.sh`, which runs the helper with `sh` on each refused input and checks exit 64. It refuses to run as root without `--on-target`, so run `scripts/check.sh` as a normal user
+10. helper-build: `cargo run --locked -p xtask -- helper-build --check`, when `Cargo.toml` exists. It builds the static helper of `crates/helper` for both musl targets and fails when a SHA-256 differs from `helper/SHA256SUMS`
 
 The Rust workspace is shipped code. With a `Cargo.toml` and no `cargo`, the run fails with `check.sh: FAIL fmt`.
 

@@ -459,7 +459,6 @@ dependencies = [
  "rand",
  "russh",
  "serde_json",
- "sha2",
  "tokio",
 ]
 
@@ -575,7 +574,6 @@ dependencies = [
  "russh",
  "serde",
  "serde_json",
- "sha2",
  "tokio",
  "toml",
 ]

@@ -345,7 +345,7 @@ async fn read_fact(
 
 /// The gate's read on a connected session: `inspect helper_checksum`, with the call timeout,
 /// the output limit and the exit-status mapping of `inspect`. It returns the installed
-/// checksum for the caller to compare with `scope::expected_helper_checksum`.
+/// checksum for the caller to compare with `scope::expected_helper_checksums`.
 pub async fn gate_checksum(connection: &mut Connection) -> Result<String, ReadError> {
     let command = command("helper_checksum", None)?;
     read_fact(connection, "helper_checksum", &command).await

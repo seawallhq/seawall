@@ -14,12 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use protocol::sums::{Arch, HelperSums};
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-executord");
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -231,17 +231,24 @@ impl Reply {
     }
 }
 
-/// The checksum of the helper in this repository, as 64 lower-case hex digits.
-fn helper_checksum() -> String {
-    let bytes = fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../helper/seawall-helper"
-    ))
+/// The current line of one architecture in `helper/SHA256SUMS` of this repository, as 64
+/// lower-case hex digits.
+fn helper_checksum_of(arch: Arch) -> String {
+    let sums = HelperSums::parse(
+        include_str!("../../../helper/SHA256SUMS"),
+        include_str!("../../../helper/SHA256SUMS.previous"),
+    )
     .unwrap();
-    Sha256::digest(&bytes)
+    sums.current[&arch]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The `x86_64` line of `helper/SHA256SUMS`: the architecture of the range, which the test
+/// server answers with.
+fn helper_checksum() -> String {
+    helper_checksum_of(Arch::X86_64)
 }
 
 fn random_key() -> PrivateKey {
@@ -580,6 +587,24 @@ fn a_host_key_mismatch_runs_no_command() {
         "{detail}"
     );
     assert!(server.take_commands().is_empty());
+}
+
+#[test]
+fn the_aarch64_line_passes_the_gate() {
+    let key = random_key();
+    let arm = helper_checksum_of(Arch::Aarch64);
+    let mut replies = HashMap::new();
+    replies.insert("confirm p1".to_string(), Reply::value(""));
+    let server = SshServer::start(&key, Reply::value(&arm), replies);
+    let executor = Executor::start(
+        &user_name(),
+        Some(&server.scope(&server.host_key)),
+        Some(&key),
+    );
+    let response = executor.connect().send(CONFIRM);
+    assert_eq!(response["ok"], true, "{response}");
+    assert_eq!(response["helper_checksum"], arm.as_str());
+    assert_eq!(server.take_commands(), [GATE, "confirm p1"]);
 }
 
 #[test]

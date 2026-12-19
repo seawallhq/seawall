@@ -1,24 +1,31 @@
 # helper
 
-This folder holds `seawall-helper`, the one program that the Seawall accounts run as root on a target, and its install files. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
+This folder holds the install files of `seawall-helper` and the checksums of its binaries. The helper is the one program that the Seawall accounts run as root on a target. It implements "The helper" and "2. `helper/`" of [docs/designs/seawall.md](../docs/designs/seawall.md).
+
+The helper is a static Rust binary, one for each architecture: `seawall-helper-x86_64` and `seawall-helper-aarch64`. Its source is [crates/helper](../crates/helper/README.md), and CL0 of [docs/designs/check_library.md](../docs/designs/check_library.md) gives its design. It has the modes `inspect`, `apply`, `confirm` and `reverse`, and [install.md](install.md) lists their arguments and exit codes.
 
 ## Files
 
-*   [seawall-helper](seawall-helper): the helper, a POSIX shell script with the modes `inspect`, `apply`, `confirm` and `reverse`. Its header lists the arguments and the exit codes.
+*   [SHA256SUMS](SHA256SUMS): the SHA-256 of the binary of each architecture, in `sha256sum` form, the `x86_64` line first. The gateway and the executor build this file into the tool. They accept a target whose installed helper matches one of its lines.
+*   [SHA256SUMS.previous](SHA256SUMS.previous): the lines of the helper of the previous release, in the same form. It is empty until the first release. The gateway reads a target on that helper, but makes no plan for it, and the executor runs no mode on it.
 *   [sudoers.d/seawall](sudoers.d/seawall): the permission rule. `seawall-read` runs only `inspect`. `seawall-write` runs `apply`, `confirm` and `reverse`, and also `inspect helper_checksum` for the executor's gate.
 *   [install.md](install.md): the install steps on a target, the facts and the step types.
-*   [tests/refused_input.sh](tests/refused_input.sh): the cases that the helper must refuse with exit 64.
+*   [tests/refused_input.sh](tests/refused_input.sh): the list of inputs that the helper must refuse with exit 64. `bash helper/tests/refused_input.sh --list` prints each case on one line, as the `printf %q` form of its words. The M2 range test, [range/test-m2.sh](../range/test-m2.sh), sends these cases to the range machines over SSH.
+
+## Build
+
+Build both binaries from the repository root:
+
+```sh
+cargo run --locked -p xtask -- helper-build
+```
+
+The binaries go to `target/helper/seawall-helper-x86_64` and `target/helper/seawall-helper-aarch64`, and the command prints their lines. With `--check`, it fails when a binary differs from its line of `SHA256SUMS`. A change to the helper's source updates `SHA256SUMS` in the same commit. [crates/xtask](../crates/xtask/README.md) describes the build.
 
 ## Test
 
-Run the refused-input test from the repository root, as a normal user:
+`scripts/check.sh` runs the tests of `crates/helper` with the other cargo tests, and `helper-build --check` as its step `helper-build`. The tests run every case of the refused-input list on the argument checks, and on Linux also on the built binary. To run them alone:
 
 ```sh
-bash helper/tests/refused_input.sh
+cargo test -p helper --locked
 ```
-
-The last line is `refused_input: PASS <n> cases` (exit 0) or `refused_input: FAIL <n> of <m>` (exit 1). The test refuses to run as root unless `--on-target` is given. `scripts/check.sh` runs it as its last step.
-
-With `--list`, the test runs nothing. It prints each refused case on one line, as the `printf %q` form of its words, and leaves out the valid inputs. The case with no words prints as an empty line, and the case of one empty word prints as `''`. The M2 range test, [range/test-m2.sh](../range/test-m2.sh), sends these cases to the range machines over SSH.
-
-`scripts/tests/test_helper_os_release.sh` checks how the helper reads the fact `os_release`. It runs a copy of the helper on test copies of `/etc/os-release` in a temporary folder. Run it from the repository root with `bash scripts/tests/test_helper_os_release.sh`. `scripts/check.sh` runs it with the other shell tests.

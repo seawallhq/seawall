@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use protocol::sums::SumMatch;
 use russh::keys::PrivateKey;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -76,24 +77,27 @@ impl Outcome {
 
 /// Makes a new SSH connection to the target as `seawall-read`, accepts only the pinned host key
 /// and reads the checksum of the installed helper, as `scope_check` does. It passes when the
-/// checksum is the one of the helper that ships with the tool.
+/// checksum is a current line of `helper/SHA256SUMS` or a line of `helper/SHA256SUMS.previous`,
+/// as a read of the gate does.
 pub async fn ssh_reconnect(target: &Target, key: Arc<PrivateKey>, limit: Duration) -> Outcome {
     let read = read::inspect(target, key, "helper_checksum", None);
     match tokio::time::timeout(limit, read).await {
         Err(_) => Outcome::timeout(limit),
         Ok(Err(e)) => Outcome::fail(e.reason(), e.detail()),
         Ok(Ok(installed)) => {
-            let expected = scope::expected_helper_checksum();
-            if installed == expected {
-                Outcome::pass(format!(
+            let sums = scope::expected_helper_checksums();
+            match sums.matches(&installed) {
+                SumMatch::Current(_) | SumMatch::Previous(_) => Outcome::pass(format!(
                     "host key {}, helper checksum {installed}",
                     scope::fingerprint(&target.host_key)
-                ))
-            } else {
-                Outcome::fail(
+                )),
+                SumMatch::Unknown => Outcome::fail(
                     "helper_checksum_mismatch",
-                    format!("expected helper checksum {expected}, installed {installed}"),
-                )
+                    format!(
+                        "expected helper checksum {}, installed {installed}",
+                        scope::current_checksums_text(sums)
+                    ),
+                ),
             }
         }
     }
@@ -146,7 +150,7 @@ mod tests {
     use nix::sys::socket::{Backlog, listen};
     use russh::keys::PublicKey;
 
-    use super::ssh_server::{Reply, SshServer, helper_checksum, random_key};
+    use super::ssh_server::{Reply, SshServer, helper_checksum, helper_checksum_of, random_key};
     use super::*;
 
     /// A limit that the pass and fail cases never reach.
@@ -189,6 +193,17 @@ mod tests {
         );
         assert_eq!(server.commands(), ["inspect helper_checksum"]);
         assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn ssh_reconnect_passes_on_the_aarch64_line() {
+        let key = random_key();
+        let arm = helper_checksum_of(protocol::sums::Arch::Aarch64);
+        let server = SshServer::start(&key, Reply::checksum(&arm));
+        let target = target(server.port, &server.host_key);
+        let outcome = block_on(ssh_reconnect(&target, Arc::new(key), LONG));
+        assert!(outcome.passed, "{outcome:?}");
+        assert!(outcome.detail.contains(&arm), "{outcome:?}");
     }
 
     #[test]

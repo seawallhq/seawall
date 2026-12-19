@@ -47,6 +47,7 @@ use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{Group, Uid, User};
+use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Value, json};
 use tokio::runtime::Runtime;
@@ -518,7 +519,9 @@ fn with_ssh<T>(read_key: &Path, f: impl FnOnce(&Ssh) -> T) -> T {
 /// What the gate of one target gave.
 enum Gate {
     /// The host key and the helper checksum match. The line is the one `scope_check` writes.
-    Passed(Entry),
+    /// `previous` is true when the installed helper is the one of the previous release, which
+    /// passes a read.
+    Passed { entry: Entry, previous: bool },
     /// The target is refused or its read failed: the line to write, and the state and reason
     /// of the response.
     Stopped {
@@ -528,11 +531,56 @@ enum Gate {
     },
 }
 
+/// What the gate runs for. A read passes a target on the previous helper. `fix_plan` refuses
+/// it, because the executor applies a kept plan only with the current helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateUse {
+    /// `scope_check`, `check`, `retest` and the recovery read of `pending` at start.
+    Read,
+    /// `fix_plan`, before any plan is kept.
+    FixPlan,
+}
+
+/// What the gate decides from the installed helper checksum.
+#[derive(Debug, PartialEq, Eq)]
+enum HelperDecision {
+    /// The target passes. `previous` is true when the helper is the one of the previous release.
+    Pass { previous: bool },
+    /// The target is refused with this reason. `expected` is the line that matched, or else the
+    /// current `x86_64` line: the gate reads only `helper_checksum`, so on no match it does not
+    /// know the target's architecture.
+    Refuse {
+        reason: &'static str,
+        expected: String,
+    },
+}
+
+/// The gate's decision on the installed checksum: a current line passes every use, a previous
+/// line passes a read and refuses `fix_plan` with `helper_too_old`, and any other checksum is
+/// refused with `helper_checksum_mismatch`.
+fn helper_decision(sums: &HelperSums, installed: &str, use_: GateUse) -> HelperDecision {
+    match (sums.matches(installed), use_) {
+        (SumMatch::Current(_), _) => HelperDecision::Pass { previous: false },
+        (SumMatch::Previous(_), GateUse::Read) => HelperDecision::Pass { previous: true },
+        (SumMatch::Previous(arch), GateUse::FixPlan) => HelperDecision::Refuse {
+            reason: "helper_too_old",
+            expected: sums
+                .previous
+                .get(&arch)
+                .map(scope::sum_hex)
+                .unwrap_or_default(),
+        },
+        (SumMatch::Unknown, _) => HelperDecision::Refuse {
+            reason: "helper_checksum_mismatch",
+            expected: scope::current_checksum(sums, Arch::X86_64),
+        },
+    }
+}
+
 /// The gate of one target: it reads `helper_checksum` with the pinned host key and compares it
-/// with the helper that ships with the tool. `scope_check` and `check` both use it, so the two
-/// never differ.
-fn gate(target: &scope::Target, ssh: &Ssh) -> Gate {
-    let expected = scope::expected_helper_checksum();
+/// with the checksums of the helper that ships with the tool. `scope_check`, `check`,
+/// `retest`, `fix_plan` and the recovery read all use it, so they never differ.
+fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse) -> Gate {
     let result = match ssh {
         Err(e) => Err(e.clone()),
         Ok((key, runtime)) => runtime.block_on(read::inspect(
@@ -542,6 +590,16 @@ fn gate(target: &scope::Target, ssh: &Ssh) -> Gate {
             None,
         )),
     };
+    gate_outcome(target, result, use_, scope::expected_helper_checksums())
+}
+
+/// The gate's result for the outcome of the `helper_checksum` read, against these checksums.
+fn gate_outcome(
+    target: &scope::Target,
+    result: Result<String, ReadError>,
+    use_: GateUse,
+    sums: &HelperSums,
+) -> Gate {
     let stopped = |kind, outputs, state, reason| Gate::Stopped {
         entry: Entry {
             kind,
@@ -556,25 +614,30 @@ fn gate(target: &scope::Target, ssh: &Ssh) -> Gate {
         reason,
     };
     match result {
-        Ok(installed) if installed == expected => Gate::Passed(Entry {
-            kind: Kind::Check,
-            target: Some(target.name.clone()),
-            outputs: json!({
-                "host_key": scope::fingerprint(&target.host_key),
-                "helper_checksum": installed,
-            }),
-            state: Some(State::Clean),
-        }),
-        Ok(installed) => stopped(
-            Kind::Refusal,
-            json!({
-                "reason": "helper_checksum_mismatch",
-                "expected": expected,
-                "installed": installed,
-            }),
-            "refused",
-            "helper_checksum_mismatch",
-        ),
+        Ok(installed) => match helper_decision(sums, &installed, use_) {
+            HelperDecision::Pass { previous } => Gate::Passed {
+                entry: Entry {
+                    kind: Kind::Check,
+                    target: Some(target.name.clone()),
+                    outputs: json!({
+                        "host_key": scope::fingerprint(&target.host_key),
+                        "helper_checksum": installed,
+                    }),
+                    state: Some(State::Clean),
+                },
+                previous,
+            },
+            HelperDecision::Refuse { reason, expected } => stopped(
+                Kind::Refusal,
+                json!({
+                    "reason": reason,
+                    "expected": expected,
+                    "installed": installed,
+                }),
+                "refused",
+                reason,
+            ),
+        },
         Err(ReadError::HostKeyMismatch { pinned, offered }) => stopped(
             Kind::Refusal,
             json!({
@@ -824,8 +887,10 @@ impl Gateway {
         let mut results = Vec::with_capacity(targets.len());
         let mut last = None;
         for target in targets {
-            let (entry, state, reason) = match gate(target, ssh) {
-                Gate::Passed(entry) => (entry, "clean", None),
+            let (entry, state, reason) = match gate(target, ssh, GateUse::Read) {
+                Gate::Passed { entry, previous } => {
+                    (entry, "clean", previous.then_some("previous_helper"))
+                }
                 Gate::Stopped {
                     entry,
                     state,
@@ -964,7 +1029,7 @@ impl Gateway {
                 entry,
                 state,
                 reason,
-            } = gate(target, ssh)
+            } = gate(target, ssh, GateUse::Read)
             {
                 let Some(fingerprint) = self.write(caller, action, request, entry) else {
                     return record_failed();
@@ -1265,9 +1330,9 @@ impl<'a> Fix<'a> {
         file: &CheckFile,
         ssh: &Ssh,
     ) -> Result<check_flow::Line, Value> {
-        let (key, runtime) = match (gate(target, ssh), ssh) {
-            (Gate::Passed(_), Ok((key, runtime))) => (key, runtime),
-            (Gate::Passed(_), Err(_)) => unreachable!("a gate that passed read the target"),
+        let (key, runtime) = match (gate(target, ssh, GateUse::FixPlan), ssh) {
+            (Gate::Passed { .. }, Ok((key, runtime))) => (key, runtime),
+            (Gate::Passed { .. }, Err(_)) => unreachable!("a gate that passed read the target"),
             (
                 Gate::Stopped {
                     entry,
@@ -1279,15 +1344,7 @@ impl<'a> Fix<'a> {
                 let Some(fingerprint) = self.write(self.action, None, entry) else {
                     return Err(record_failed());
                 };
-                let line = json!({
-                    "target": name,
-                    "check": null,
-                    "state": state,
-                    "reason": reason,
-                    "results": [],
-                    "fingerprint": fingerprint,
-                });
-                return Err(not_a_finding(line));
+                return Err(gate_stopped_response(name, state, reason, &fingerprint));
             }
         };
         let read = |fact: &str, argument: Option<&str>| {
@@ -1417,6 +1474,19 @@ impl<'a> Fix<'a> {
         };
         self.write(line.action, Some(&plan.id), entry)
     }
+}
+
+/// The response of `fix_plan` for a target that the gate stopped: `not_a_finding` with one
+/// response line that has no check and no results.
+fn gate_stopped_response(name: &str, state: &str, reason: &str, fingerprint: &str) -> Value {
+    not_a_finding(json!({
+        "target": name,
+        "check": null,
+        "state": state,
+        "reason": reason,
+        "results": [],
+        "fingerprint": fingerprint,
+    }))
 }
 
 /// The response of a `fix_plan` that found no finding for the argument.
@@ -1627,7 +1697,7 @@ impl recover::ReadPending for LivePending<'_> {
     fn pending(&mut self, name: &str) -> Result<Vec<String>, &'static str> {
         let scope = self.scope.as_ref().map_err(|_| "scope_file_invalid")?;
         let target = scope.get(name).ok_or("not_in_scope")?;
-        if let Gate::Stopped { reason, .. } = gate(target, self.ssh) {
+        if let Gate::Stopped { reason, .. } = gate(target, self.ssh, GateUse::Read) {
             return Err(reason);
         }
         // A gate that passed read the target, so the key and the runtime are there.
@@ -1762,6 +1832,169 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CUR_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    const CUR_ARM: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const PREV_X86: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    const PREV_ARM: &str = "4444444444444444444444444444444444444444444444444444444444444444";
+    const OTHER: &str = "5555555555555555555555555555555555555555555555555555555555555555";
+
+    fn test_sums() -> HelperSums {
+        HelperSums::parse(
+            &format!("{CUR_X86}  seawall-helper-x86_64\n{CUR_ARM}  seawall-helper-aarch64\n"),
+            &format!("{PREV_X86}  seawall-helper-x86_64\n{PREV_ARM}  seawall-helper-aarch64\n"),
+        )
+        .unwrap()
+    }
+
+    fn test_target() -> scope::Target {
+        scope::Target {
+            name: "web-1".into(),
+            host: "192.0.2.1".into(),
+            port: 22,
+            host_key: russh::keys::PublicKey::from_openssh(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJMxwkNMB5ymiGms7byjP5enLOf1/+LHWnDXBMI/E8S",
+            )
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_current_helper_passes_every_use() {
+        let sums = test_sums();
+        for installed in [CUR_X86, CUR_ARM] {
+            for use_ in [GateUse::Read, GateUse::FixPlan] {
+                assert_eq!(
+                    helper_decision(&sums, installed, use_),
+                    HelperDecision::Pass { previous: false },
+                    "{installed} {use_:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_previous_helper_passes_reads_and_refuses_fix_plan() {
+        let sums = test_sums();
+        // `scope_check`, `check`, `retest` and the recovery read of `pending` all run the gate
+        // as a read.
+        for installed in [PREV_X86, PREV_ARM] {
+            assert_eq!(
+                helper_decision(&sums, installed, GateUse::Read),
+                HelperDecision::Pass { previous: true }
+            );
+        }
+        assert_eq!(
+            helper_decision(&sums, PREV_ARM, GateUse::FixPlan),
+            HelperDecision::Refuse {
+                reason: "helper_too_old",
+                expected: PREV_ARM.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn an_unknown_helper_is_refused_with_the_current_x86_64_line() {
+        let sums = test_sums();
+        for use_ in [GateUse::Read, GateUse::FixPlan] {
+            for installed in [OTHER, "not hex", ""] {
+                assert_eq!(
+                    helper_decision(&sums, installed, use_),
+                    HelperDecision::Refuse {
+                        reason: "helper_checksum_mismatch",
+                        expected: CUR_X86.into(),
+                    }
+                );
+            }
+        }
+        // With no previous line, as before the first release, a previous checksum is unknown.
+        let no_previous = HelperSums {
+            previous: Default::default(),
+            ..test_sums()
+        };
+        assert_eq!(
+            helper_decision(&no_previous, PREV_X86, GateUse::Read),
+            HelperDecision::Refuse {
+                reason: "helper_checksum_mismatch",
+                expected: CUR_X86.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn the_gate_marks_a_previous_helper_for_a_read() {
+        let target = test_target();
+        let gate = gate_outcome(&target, Ok(PREV_X86.into()), GateUse::Read, &test_sums());
+        let Gate::Passed { entry, previous } = gate else {
+            panic!("the read did not pass");
+        };
+        assert!(previous);
+        assert!(matches!(entry.kind, Kind::Check));
+        assert_eq!(entry.outputs["helper_checksum"], PREV_X86);
+        let gate = gate_outcome(&target, Ok(CUR_X86.into()), GateUse::Read, &test_sums());
+        assert!(matches!(
+            gate,
+            Gate::Passed {
+                previous: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn fix_plan_on_a_previous_helper_is_refused_with_helper_too_old() {
+        let target = test_target();
+        let gate = gate_outcome(&target, Ok(PREV_X86.into()), GateUse::FixPlan, &test_sums());
+        let Gate::Stopped {
+            entry,
+            state,
+            reason,
+        } = gate
+        else {
+            panic!("fix_plan passed a previous helper");
+        };
+        assert!(matches!(entry.kind, Kind::Refusal));
+        assert_eq!(entry.target.as_deref(), Some("web-1"));
+        assert!(entry.state.is_none());
+        assert_eq!(
+            entry.outputs,
+            json!({
+                "reason": "helper_too_old",
+                "expected": PREV_X86,
+                "installed": PREV_X86,
+            })
+        );
+        assert_eq!((state, reason), ("refused", "helper_too_old"));
+        let response = gate_stopped_response("web-1", state, reason, "fp");
+        assert_eq!(
+            response,
+            json!({
+                "ok": false,
+                "error": "not_a_finding",
+                "lines": [{
+                    "target": "web-1",
+                    "check": null,
+                    "state": "refused",
+                    "reason": "helper_too_old",
+                    "results": [],
+                    "fingerprint": "fp",
+                }],
+                "fingerprint": "fp",
+            })
+        );
+    }
+
+    #[test]
+    fn the_gate_refuses_an_unknown_helper_with_the_x86_64_line() {
+        let target = test_target();
+        let gate = gate_outcome(&target, Ok(OTHER.into()), GateUse::FixPlan, &test_sums());
+        let Gate::Stopped { entry, reason, .. } = gate else {
+            panic!("an unknown helper passed");
+        };
+        assert_eq!(reason, "helper_checksum_mismatch");
+        assert_eq!(entry.outputs["expected"], CUR_X86);
+        assert_eq!(entry.outputs["installed"], OTHER);
+    }
 
     #[test]
     fn role_map_covers_each_pair_of_memberships() {

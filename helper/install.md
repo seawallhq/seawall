@@ -1,12 +1,13 @@
 # Install the helper on a target
 
-The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put four things on the target: two system accounts, the helper script, the permission rule and the tool's two public keys. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
+The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put four things on the target: two accounts, the helper binary, the permission rule and the tool's two public keys. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
 
-The steps hold for Debian 13 and Ubuntu 24.04 LTS. Run them as root, from a copy of this repository's `helper/` folder.
+The steps hold for Debian 13 and Ubuntu 24.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder.
 
 ## What you need
 
 *   The tool's two public keys: the read key `/var/lib/seawall/keys/read.pub` for `seawall-read` and the write key `/var/lib/seawall/keys/write.pub` for `seawall-write`. `seawall init` writes both files on the tool's machine and prints both lines.
+*   The helper binary of the target's architecture, `seawall-helper-x86_64` or `seawall-helper-aarch64`, from the Seawall version of the tool. `uname -m` on the target names the architecture. Build the binaries with `cargo run --locked -p xtask -- helper-build` in the tool's source tree, which writes them to `target/helper/`, or take them from a release. "Rebuild and compare" below checks a release's binaries. Copy the binary into the `helper/` folder on the target.
 *   These packages: `openssh-server`, `iproute2`, `nftables`, `passwd`, `dpkg`, `sudo`, `systemd`, `util-linux` (for `flock`), `coreutils` and `libc-bin`. Step 1 installs the ones that a minimal install leaves out.
 
 A Debian 13 install with a root password has no `sudo` until you install it. Run step 1 as root, with `su -`.
@@ -36,9 +37,27 @@ The accounts get no password. Debian and Ubuntu set `UsePAM yes` in `/etc/ssh/ss
 
 ## 3. Install the helper
 
+If the target has the shell helper of an earlier version, do "Replace a shell helper" below first.
+
+Check the binary against its line of `SHA256SUMS`. The install runs only when the check passes:
+
 ```sh
-install -o root -g root -m 0755 seawall-helper /usr/local/sbin/seawall-helper
+arch=$(uname -m)
+grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
+  install -o root -g root -m 0755 "seawall-helper-$arch" /usr/local/sbin/seawall-helper
 ```
+
+`sha256sum -c` prints `seawall-helper-<arch>: OK`. If it prints `FAILED`, or if `grep` finds no line, the install does not run. Stop there. Then the binary is not the one of this version, or the architecture has no helper.
+
+### Replace a shell helper
+
+Before CL0 of [docs/designs/check_library.md](../docs/designs/check_library.md), the helper was a POSIX shell script at the same path. Before the binary replaces it, make sure that the target has no pending plan:
+
+```sh
+/usr/local/sbin/seawall-helper inspect pending
+```
+
+If it prints anything but `none`, confirm or reverse each plan with the shell helper first. Use the tool, or the commands of "The saved states, the lock and the timers". Then install the binary as above.
 
 ## 4. Install the permission rule
 
@@ -99,7 +118,23 @@ The steps above set them.
 sudo -u seawall-read sudo -n /usr/local/sbin/seawall-helper inspect helper_checksum
 ```
 
-It prints the SHA-256 checksum of the installed helper. It equals `sha256sum helper/seawall-helper` of the copy that the tool ships. `seawall scope check` compares the two and refuses a target where they differ.
+It prints the SHA-256 checksum of the installed helper. It equals the line of the target's architecture in `SHA256SUMS`. `seawall scope check` compares it with the lines that the tool ships and refuses a target whose checksum matches none.
+
+## Rebuild and compare
+
+You can check the binaries of a release without trusting them. The build is reproducible, so the same source gives the same bytes on any machine.
+
+1.  Install rustup. It reads `rust-toolchain.toml` and installs the pinned Rust toolchain with its two targets, `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`.
+2.  In the release's source tree, run:
+
+    ```sh
+    cargo run --locked -p xtask -- helper-build --check
+    ```
+
+    It builds both binaries into `target/helper/` and fails when either differs from `helper/SHA256SUMS`.
+3.  Compare the release's binaries and `SHA256SUMS` with the files that the command built and checked, for example with `cmp`.
+
+After the install, step 6 prints the installed checksum, and `seawall scope check` shows that the tool accepts it.
 
 ## The facts
 
@@ -133,7 +168,7 @@ The exit code tells the result:
 
 ## The step types
 
-`seawall-write` runs the three modes that change the target. Before each mode, the executor also reads `helper_checksum` as `seawall-write` and compares it with the helper it ships. Each command has a fixed number of words:
+`seawall-write` runs the three modes that change the target. Before each mode, the executor also reads `helper_checksum` as `seawall-write` and compares it with the current lines of `SHA256SUMS`. Each command has a fixed number of words:
 
 ```text
 seawall-helper apply ssh_disable_password_login <plan id> [<guard delay>]

@@ -14,7 +14,7 @@ Fix the one contradiction that the M0 drift check found on `main`: [README.md](.
 ## Checked on 2026-12-18
 
 *   [crates/cli/src/main.rs](../../../crates/cli/src/main.rs) on `main` (1139f10) has the commands `init`, `scope check`, `evidence verify`, `evidence export` and `evidence anchor`, the M0 commands of "7. `crates/cli/` (M0 to M2)" in the design. `scope check` sends `scope_check` to the gateway ([crates/gateway](../../../crates/gateway)), which checks each target's host key and helper checksum over SSH.
-*   [helper/seawall-helper](../../../helper/seawall-helper) has the four modes `inspect`, `apply`, `confirm` and `reverse`, run on a target.
+*   `helper/seawall-helper` has the four modes `inspect`, `apply`, `confirm` and `reverse`, run on a target.
 *   The design's "Milestones" puts the checks in M1 (`check`, `status`) and the fixes in M2 (`fix plan`, `fix approve`, `fix reverse`, `retest`). The command line has none of them yet.
 *   README.md has no other sentence that says the tool does nothing. Its sections "What the tool claims" and "What the tool does not claim" describe the slice, not the state, and stay.
 

@@ -257,7 +257,7 @@ fingerprint: <fp>
 
     | Health check | What it tests | What it does not test |
     | --- | --- | --- |
-    | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. | Other accounts, other services or other clients |
+    | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum, which must pass the gate of `check`. | Other accounts, other services or other clients |
     | `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
 
 *   A plan with no guard delay prints `guard delay: none: the step cannot cut the tool's access`. A plan with one is reachability-affecting (design, CUJ 3).
@@ -288,7 +288,7 @@ Three more cases are `bad_response`: a step type outside the closed list, a step
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | The gateway made a plan. |
-| `not_a_finding` | 1 | The target has no finding for that check and argument, or the gate stopped it. The command prints the check lines, and standard error has `seawall: fix plan refused: not_a_finding`. |
+| `not_a_finding` | 1 | The target has no finding for that check and argument, or the gate stopped it, also with `helper_too_old` for a target on the helper of the previous release. The command prints the check lines, and standard error has `seawall: fix plan refused: not_a_finding`. |
 | `not_reversible` | 1 | The finding is of a human-only check file, so a person must fix it. The command prints the advice as shown above, and standard error has `seawall: fix plan refused: not_reversible`. |
 | Another refusal reason of the gateway | 1 | The gateway refused the request, such as `stopped`, `target_busy` or `unknown_check`. Standard error has `seawall: fix plan refused: <reason>`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
@@ -498,7 +498,7 @@ When the record write fails, the response is `{"ok":false,"error":"record_failed
 
 ### The scope_check operation
 
-`{"op":"scope_check"}` checks every target of the scope file, one after the other in file order. `{"op":"scope_check","target":"<name>"}` checks one target. For each target, the gateway connects over SSH as `seawall-read`, accepts only the pinned host key and compares the checksum of the installed helper with the helper that ships with the tool.
+`{"op":"scope_check"}` checks every target of the scope file, one after the other in file order. `{"op":"scope_check","target":"<name>"}` checks one target. For each target, the gateway connects over SSH as `seawall-read` and accepts only the pinned host key. It compares the checksum of the installed helper with the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` that the tool ships. `SHA256SUMS` has the current helper, one line for each architecture. `SHA256SUMS.previous` has the helper of the previous release, and no line before the first release.
 
 Two more refusals come before any connection, each with the refusal form and a `fingerprint`:
 
@@ -515,14 +515,17 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 
 | State | Reason | Meaning |
 | --- | --- | --- |
-| `clean` | null | The host key and the helper checksum match. |
+| `clean` | null | The host key matches, and the helper checksum is a line of `SHA256SUMS`. |
+| `clean` | `previous_helper` | The host key matches, and the target runs the helper of the previous release, a line of `SHA256SUMS.previous`. Reads run on it, but `fix_plan` refuses it with `helper_too_old`. Install the current helper to fix it. |
 | `refused` | `host_key_mismatch` | The target offered another host key. No command ran. |
-| `refused` | `helper_checksum_mismatch` | The installed helper differs from the shipped one. The helper printed one line that is not the checksum of the shipped helper, even a line that is not a checksum at all. |
+| `refused` | `helper_checksum_mismatch` | The installed helper is none that the tool ships. The helper printed one line that is no line of either file, even a line that is not a checksum at all. |
 | `check_failed` | `read_key_invalid` | The read key is missing, unreadable or invalid. No connection was made. |
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
 | `check_failed` | `helper_refused` | The helper exited 64. |
 | `check_failed` | `helper_failed` | Any other exit, no exit status, output over 64 KiB, output that is not UTF-8, no value, or more than one line |
+
+The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":"<hex>","installed":"<hex>"}`. The gate reads only the checksum and not the target's architecture, so `expected` is the `x86_64` line of `SHA256SUMS`. A target on the previous helper gets the same line as a clean one: kind `check`, with `host_key` and `helper_checksum` in `outputs`.
 
 The code has one more reason, `invalid_fact`, for a fact outside the closed list. `scope_check` always asks for the fact `helper_checksum`, so it never gives that reason. The connect has a timeout of 10 seconds, and the whole call one of 30 seconds. When a record write fails partway, the response is `record_failed`, and the gateway checks no further target.
 
@@ -532,7 +535,7 @@ The code has one more reason, `invalid_fact`, for a fact outside the closed list
 
 The refusals `scope_file_invalid` and `not_in_scope` come before any connection, as for `scope_check`. A scope file with no target gives `"lines":[]` and a fingerprint.
 
-For each target, the gateway first runs the gate of `scope_check`, which checks the pinned host key and the helper checksum. When both match, it writes no line for the gate and runs the check files. Otherwise the target gets one line and no check runs on it.
+For each target, the gateway first runs the gate of `scope_check`, which checks the pinned host key and the helper checksum. When both match, it writes no line for the gate and runs the check files. A target on the helper of the previous release passes the gate of `check`. Otherwise the target gets one line and no check runs on it.
 
 The response lists one entry for each record line, in write order:
 
@@ -542,7 +545,7 @@ The response lists one entry for each record line, in write order:
 
 | State | `check` | Meaning |
 | --- | --- | --- |
-| `refused` | null | The gate refused the target with `host_key_mismatch` or `helper_checksum_mismatch`. No check ran. |
+| `refused` | null | The gate refused the target with `host_key_mismatch` or `helper_checksum_mismatch`, or, in `fix_plan` only, with `helper_too_old`. No check ran. |
 | `check_failed` | null | The gate read failed, with a reason of the `scope_check` table, such as `unreachable`. No check ran. |
 | `finding` | The check id | At least one read of the check file is a finding. |
 | `check_failed` | The check id | No read is a finding, and at least one read is `check_failed`. |
@@ -608,7 +611,9 @@ A human-only check file, such as `package-below-fixed`, has no fix, so its findi
 *   For a check file of another fact, the advice is `<fact> [<argument>] is <value>`.
 *   The check line with state `finding` opens a human-only pair for `retest`, as a `check` line does.
 
-When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[],"fingerprint":"<fp>"}`, with the lines written.
+When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[...],"fingerprint":"<fp>"}`, with the lines written. When the read is `clean` or `check_failed`, `lines` has the form of the `check` response. When the gate stops the target, `lines` holds one response line of the gate, with state `refused` and the reason of the refusal.
+
+The gate of `fix_plan` is stricter than the gate of `check`. A target on the helper of the previous release gets no plan, because the executor applies a plan only with the current helper. The gateway writes a `refusal` line with `outputs` `{"reason":"helper_too_old","expected":"<the matched previous line>","installed":"<hex>"}`. Its response line has state `refused` and reason `helper_too_old`, and the response is `not_a_finding`. A helper that matches no line gives the `refusal` line of `helper_checksum_mismatch`, with `expected` the `x86_64` line of `helper/SHA256SUMS`, as for `scope_check`.
 
 A `stop` can arrive while the gate and the check run. Then the gateway keeps no plan, even for a finding. It writes a `refusal` line with `stopped`, `corr` the plan id, and answers with the refusal form.
 

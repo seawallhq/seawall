@@ -123,8 +123,8 @@ A closed finding means: a check that failed on this target now passes, at this t
 | --- | --- | --- |
 | Supported systems | Linux servers reached over SSH | Author's preference |
 | Distributions | Debian 13 and Ubuntu 24.04 LTS | Review |
-| Language | Rust for the tool. POSIX shell for the helper | Author's preference (Rust). Review (shell) |
-| On each target | Two accounts, the helper script, one permission rule, a directory of saved states, temporary timers. No long-running program. | Review. Replaces the author's earlier "nothing installed" |
+| Language | Rust for the tool. POSIX shell for the helper, replaced by a static Rust binary in CL0 of [check_library.md](check_library.md) | Author's preference (Rust). Review (shell). Owner (Rust helper, CL0) |
+| On each target | Two accounts, the helper (a script, a Rust binary from CL0 of [check_library.md](check_library.md)), one permission rule, a directory of saved states, temporary timers. No long-running program. | Review. Replaces the author's earlier "nothing installed" |
 | Checks | The tool's own check files, built from closed lists | Author |
 | Record | Append-only text files | Author |
 | Separation on the tool's machine | Two services under separate users | Author |
@@ -149,7 +149,7 @@ The operator installs these with their own administrator access. The tool never 
 
 ### The helper
 
-The helper is the trust boundary. It is a single shell script, short enough to read in full, with four modes:
+The helper is the trust boundary. In this slice it is a single shell script, short enough to read in full. From CL0 of [check_library.md](check_library.md), "The Rust helper", it is a static Rust binary with the same modes, arguments and exit codes, built for `x86_64` and `aarch64` and checked against `helper/SHA256SUMS`. It has four modes:
 
 *   `inspect <fact> [<argument>]`: prints one fact from a fixed list on one line, except `pending`, which prints one plan id per line, or `none`. Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
 *   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step.
@@ -184,6 +184,8 @@ After the firewall step, `apply` reads `listening <port>` and accepts `non-local
 A reverse restores a state in which the tool was connected, so a reverse does not use the guard.
 
 ### Closed lists
+
+These are the lists of the first slice. The Rust helper of CL0 keeps them, in `crates/protocol`, and [check_library.md](check_library.md) continues them.
 
 *   **Facts (inspect),** with the exact values that the helper prints: `ssh_password_login` (`enabled` or `disabled`, and `enabled` when `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, holds globally or in a `Match` block). `account_state <name>` (`absent`, `locked` or `unlocked`. `locked` means password-locked and expired, and any other state of an existing account is `unlocked`). `listening <port>` (`not-listening`, `local-only`, `non-local firewall=allowed`, `non-local firewall=restricted` or `non-local firewall=blocked`, for TCP). `package_version <name>` (the installed version or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` have the package's files on disk and count as installed. `not-installed` and `config-files` do not. Any other state, such as `half-installed`, exits 1). `helper_checksum` (64 hex digits of SHA-256). `pending` (the plan ids with a scheduled reverse or a saved state, one per line and sorted, or `none`). `os_release` (`<id> <version>`, the values of `ID` and `VERSION_ID` in `/etc/os-release`, for example `debian 13` or `ubuntu 24.04`. One pair of matching quotes around a value is removed, and each part must match `^[a-z0-9._-]+$`. The helper reads only `/etc/os-release`, with no fallback to `/usr/lib/os-release`, its link target on Debian and Ubuntu. A missing file, a missing or repeated key or a value of another form exits 1, so Debian testing and unstable, which have no `VERSION_ID`, exit 1). The firewall part reads `nft list ruleset` and leaves out tables with `flags dormant`: `blocked` when an input chain with `policy drop` has no accept rule for the port, `restricted` when every such accept rule carries a source-address match, and `allowed` otherwise or when the helper is unsure. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match counts only for that family. [helper/install.md](../../helper/install.md) lists the facts for the operator.
 *   **Step types:** `ssh_disable_password_login` (reachability-affecting). `account_lock <name>`. It runs `usermod -L -e 1`, which locks the password and expires the account, so sshd refuses a key login too. `firewall_restrict_port <port> <allowed addresses>` (reachability-affecting). [helper/install.md](../../helper/install.md) gives what each step and its reverse run.
@@ -500,12 +502,12 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 
 #### 2. `helper/` (M0)
 
-*   `helper/seawall-helper` (Create): the helper script.
+*   `helper/seawall-helper` (Create): the helper script. CL0 of [check_library.md](check_library.md) deletes it for the Rust binary of `crates/helper`, with `helper/SHA256SUMS`.
 *   `helper/sudoers.d/seawall` (Create): the permission rule.
 *   `helper/install.md` (Create): steps for the operator: create both accounts, install the helper and rule, install the tool's two public keys.
 *   `helper/README.md` (Create): the files of the folder, its test command and its design sections.
-*   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter.
-*   `scripts/tests/test_helper_os_release.sh` (Create): runs a copy of the helper against fixture copies of `/etc/os-release` and checks the value or the exit 1 of `os_release`.
+*   `helper/tests/refused_input.sh` (Create): cases the helper must refuse: unknown mode, unknown step type, port out of range, malformed address, account not in an allowed list, the seawall accounts, root, extra arguments, shell metacharacters in any parameter. From CL0 it only prints the list (`--list`), and the tests of `crates/helper` run the cases.
+*   `scripts/tests/test_helper_os_release.sh` (Create): runs a copy of the helper against fixture copies of `/etc/os-release` and checks the value or the exit 1 of `os_release`. CL0 deletes it: the `os_release` parser tests of `crates/protocol` and the tests of `crates/helper` cover the fact.
 
 #### 3. `crates/evidence/` (M0)
 
@@ -539,7 +541,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `crates/gateway/src/lib.rs` (Create, M2): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create, M0): the service, its socket, caller identity, the record writer and the refusals.
-*   `crates/gateway/src/scope.rs` (Create, M0): the scope file and its checks, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksum, the SHA-256 of `helper/seawall-helper` built into the gateway.
+*   `crates/gateway/src/scope.rs` (Create, M0): the scope file and its checks, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksum, the SHA-256 of `helper/seawall-helper` built into the gateway. From CL0 of [check_library.md](check_library.md), `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` instead.
 *   `crates/gateway/src/read.rs` (Create, M0): runs `seawall-helper inspect` over SSH as `seawall-read` for any fact of the closed list. It checks the fact and its argument with the forms of the helper before it connects, pins the host key, applies the timeouts and maps the exit status to a reason. From M2 it has separate public functions to connect (pin, SSH user, key, session config), to read the gate's `helper_checksum` on a connected session and to run one command on it with a timeout, which the executor uses as `seawall-write`.
 *   `crates/gateway/src/check_flow.rs` (Create, M1): runs check files and writes `check` events.
 *   `crates/gateway/src/fix_flow.rs` (Create, M2): plan, approval, intent, call to the executor, health check, outcome, reverse. It holds the configuration file, the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
@@ -611,6 +613,6 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   **Build**: no step of its own. `cargo clippy --workspace --all-targets --locked` and `cargo test --workspace --locked` in `scripts/check.sh` build the code.
 *   **Unit tests**: `cargo test --workspace`.
 *   **Lint**: `cargo fmt --check`. `cargo clippy --workspace --all-targets -- -D warnings`. `cargo deny check`.
-*   **Helper**: `helper/tests/refused_input.sh` runs on the build machine, in step 10 of `scripts/check.sh`. `range/test-m2.sh` sends each of its cases that SSH can carry to both distributions. The Rust helper port (CL0 in [check_library.md](check_library.md)) replaces this test.
+*   **Helper**: `helper/tests/refused_input.sh` ran on the build machine, in step 10 of `scripts/check.sh`. `range/test-m2.sh` sends each of its cases that SSH can carry to both distributions. From CL0 of [check_library.md](check_library.md), the tests of `crates/helper` run the cases, and step 10 is `helper-build`.
 *   **Range tests**: the M1 and M2 pass conditions as scripted runs against `range/`, each followed by `scripts/verify_chain.py`. They need a machine with hardware virtualisation: in CI a GitHub-hosted Linux runner, and otherwise the SSH range on the owner's first node, as "Test range" says.
 *   **Journeys**: CUJ 1 to CUJ 6 as scripted runs on the range.

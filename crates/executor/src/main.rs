@@ -7,8 +7,9 @@
 //! A request names the target by its name in the scope file, which the executor reads at each
 //! request, so the host, the port and the pinned host key come from the operator's file and not
 //! from the caller. Before each mode it runs the gate of the gateway on the same SSH session: the
-//! host key must equal the pin and `seawall-helper inspect helper_checksum` must equal the
-//! checksum of the helper that ships with the tool. A gate that fails runs no mode. The executor
+//! host key must equal the pin and `seawall-helper inspect helper_checksum` must equal a current
+//! line of `helper/SHA256SUMS`, the helper that ships with the tool. A line of
+//! `helper/SHA256SUMS.previous` does not pass. A gate that fails runs no mode. The executor
 //! writes no record: the gateway is the only writer of the record.
 
 use std::fs;
@@ -26,6 +27,7 @@ use gateway::scope::{self, Target};
 use nix::unistd::User;
 use protocol::args::valid_plan_id;
 use protocol::steps::StepType;
+use protocol::sums::{HelperSums, SumMatch};
 use russh::client;
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
@@ -386,14 +388,11 @@ async fn execute(target: &Target, key: Arc<PrivateKey>, command: &str) -> Result
         }
     };
     let host_key = scope::fingerprint(&target.host_key);
-    let expected = scope::expected_helper_checksum();
-    if installed != expected {
+    if let Err(detail) = helper_gate(scope::expected_helper_checksums(), &installed) {
         connection.disconnect().await;
         return Err(Failure {
             reason: "helper_checksum_mismatch",
-            detail: Some(format!(
-                "the target has {installed}, the tool ships {expected}"
-            )),
+            detail: Some(detail),
             host_key: Some(host_key),
             helper_checksum: Some(installed),
         });
@@ -407,6 +406,19 @@ async fn execute(target: &Target, key: Arc<PrivateKey>, command: &str) -> Result
         helper_checksum: Some(installed.clone()),
     })?;
     Ok(installed)
+}
+
+/// The executor's gate on the installed checksum: only a current line of `helper/SHA256SUMS`
+/// passes. A line of the previous helper and any other checksum are refused, with a detail that
+/// names the installed checksum and both current lines.
+fn helper_gate(sums: &HelperSums, installed: &str) -> Result<(), String> {
+    match sums.matches(installed) {
+        SumMatch::Current(_) => Ok(()),
+        SumMatch::Previous(_) | SumMatch::Unknown => Err(format!(
+            "the target has {installed}, the tool ships {}",
+            scope::current_checksums_text(sums)
+        )),
+    }
 }
 
 /// Runs one checked request against the scope file and the write key, and returns its
@@ -637,6 +649,28 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_accepts_only_a_current_line() {
+        let x86 = "1".repeat(64);
+        let arm = "2".repeat(64);
+        let previous = "3".repeat(64);
+        let sums = HelperSums::parse(
+            &format!("{x86}  seawall-helper-x86_64\n{arm}  seawall-helper-aarch64\n"),
+            &format!(
+                "{previous}  seawall-helper-x86_64\n{}  seawall-helper-aarch64\n",
+                "4".repeat(64)
+            ),
+        )
+        .unwrap();
+        assert_eq!(helper_gate(&sums, &x86), Ok(()));
+        assert_eq!(helper_gate(&sums, &arm), Ok(()));
+        let ships = format!("the tool ships x86_64 {x86}, aarch64 {arm}");
+        for installed in [previous.clone(), "5".repeat(64), "not hex".into()] {
+            let detail = helper_gate(&sums, &installed).unwrap_err();
+            assert_eq!(detail, format!("the target has {installed}, {ships}"));
+        }
+    }
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|s| s.to_string()).collect()

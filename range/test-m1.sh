@@ -16,8 +16,8 @@
 #   clean-target     seawall check --target debian-clean exits 0
 #   host-key         the scope file pins the host key of debian-clean for debian-planted:
 #                    refused, host_key_mismatch
-#   helper-checksum  a gateway whose built-in helper has one added comment line: refused,
-#                    helper_checksum_mismatch on debian-clean
+#   helper-checksum  a gateway whose helper/SHA256SUMS has 64 zeros as its x86_64 line:
+#                    refused, helper_checksum_mismatch on debian-clean
 #   helper-fails     a gateway whose package-below-fixed.toml names seawall-range-broken, which
 #                    range/provision.sh leaves half-installed on debian-clean: check_failed,
 #                    read_failed, read_reason cannot_read, and the other three files clean
@@ -139,7 +139,14 @@ build "$repo" gateway-main
 cp "$CARGO_TARGET_DIR/release/seawall" "$scratch/bin/seawall"
 
 copy_tree "$scratch/tree-helper"
-printf '# test-m1: a changed helper, so that its checksum differs\n' >>"$scratch/tree-helper/helper/seawall-helper"
+# The copy's gateway expects 64 zeros as the amd64 helper's checksum, so the installed helper
+# matches no line.
+zeros=0000000000000000000000000000000000000000000000000000000000000000
+sums_file=$scratch/tree-helper/helper/SHA256SUMS
+sed "s/^[0-9a-f]\{64\}  seawall-helper-x86_64$/$zeros  seawall-helper-x86_64/" "$sums_file" >"$sums_file.new"
+mv "$sums_file.new" "$sums_file"
+grep -qx "$zeros  seawall-helper-x86_64" "$sums_file" ||
+  fail "the changed copy of helper/SHA256SUMS has no zero x86_64 line"
 build "$scratch/tree-helper" gateway-helper
 
 copy_tree "$scratch/tree-broken"
@@ -306,7 +313,7 @@ cp "$scratch/scope.base" "$scratch/scope.toml"
 stop_gateway
 
 # ---------------------------------------------------------------------------------------
-# The gateway with a changed helper: the installed helper is not the one it ships.
+# The gateway with a changed helper/SHA256SUMS: the installed helper is not the one it ships.
 
 case_name=helper-checksum
 start_gateway gateway-helper

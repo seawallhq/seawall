@@ -9,7 +9,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [evidence/](evidence/README.md) | Library | The record: write, read and verify | "Record" and "3. `crates/evidence/`" |
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |
 | [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service and its socket, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`" |
-| [helper/](helper/README.md) | Program `seawall-helper` and library | The Rust port of the helper, read and write sides, not yet installed | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
+| [helper/](helper/README.md) | Program `seawall-helper` and library | The helper that runs on a target, read and write sides, built as a static binary for each architecture | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [protocol/](protocol/README.md) | Library | The lists, forms, exit codes and fact parsers that the helper and the tool share | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [xtask/](xtask/README.md) | Program `xtask` | The build tool: builds and tests the static helper and checks `helper/SHA256SUMS` | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 
