@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use protocol::sums::SumMatch;
+use protocol::sums::{HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -76,32 +76,47 @@ impl Outcome {
 }
 
 /// Makes a new SSH connection to the target as `seawall-read`, accepts only the pinned host key
-/// and reads the checksum of the installed helper, as `scope_check` does. It passes when the
-/// checksum is a current line of `helper/SHA256SUMS` or a line of `helper/SHA256SUMS.previous`,
-/// as a read of the gate does.
+/// and reads the checksum of the installed helper, as `scope_check` does. It passes only when the
+/// checksum is a current line of `helper/SHA256SUMS`, the helper that ships with the tool. A
+/// helper of `helper/SHA256SUMS.previous` fails: the executor refuses it, and a fix flow needs a
+/// target that the executor accepts.
 pub async fn ssh_reconnect(target: &Target, key: Arc<PrivateKey>, limit: Duration) -> Outcome {
+    reconnect_with(target, key, limit, scope::expected_helper_checksums()).await
+}
+
+/// `ssh_reconnect` against the checksums `sums`, so the tests can give a previous helper.
+async fn reconnect_with(
+    target: &Target,
+    key: Arc<PrivateKey>,
+    limit: Duration,
+    sums: &HelperSums,
+) -> Outcome {
     let read = read::inspect(target, key, "helper_checksum", None);
     match tokio::time::timeout(limit, read).await {
         Err(_) => Outcome::timeout(limit),
         Ok(Err(e)) => Outcome::fail(e.reason(), e.detail()),
         Ok(Ok(installed)) => {
-            let sums = scope::expected_helper_checksums();
+            let expected = format!(
+                "expected helper checksum {}, installed {installed}",
+                scope::current_checksums_text(sums)
+            );
             match sums.matches(&installed) {
-                SumMatch::Current(_) | SumMatch::Previous(_) => Outcome::pass(format!(
+                SumMatch::Current(_) => Outcome::pass(format!(
                     "host key {}, helper checksum {installed}",
                     scope::fingerprint(&target.host_key)
                 )),
-                SumMatch::Unknown => Outcome::fail(
+                SumMatch::Previous(_) => Outcome::fail(
                     "helper_checksum_mismatch",
-                    format!(
-                        "expected helper checksum {}, installed {installed}",
-                        scope::current_checksums_text(sums)
-                    ),
+                    format!("{expected}, {PREVIOUS_HELPER}"),
                 ),
+                SumMatch::Unknown => Outcome::fail("helper_checksum_mismatch", expected),
             }
         }
     }
 }
+
+/// The end of the fail detail of `ssh_reconnect` for a helper of `helper/SHA256SUMS.previous`.
+const PREVIOUS_HELPER: &str = "the installed checksum is the previous release's helper";
 
 /// Makes one TCP connection from the tool's machine to `port` on the target and closes it at
 /// once, with nothing sent. The name lookup of the host runs inside the limit.
@@ -217,6 +232,47 @@ mod tests {
         assert_eq!(outcome.reason, Some("helper_checksum_mismatch"));
         assert!(outcome.detail.contains(&helper_checksum()), "{outcome:?}");
         assert!(outcome.detail.contains(&wrong), "{outcome:?}");
+        assert!(!outcome.detail.contains(PREVIOUS_HELPER), "{outcome:?}");
+    }
+
+    /// The previous `x86_64` line of `previous_sums`.
+    const PREV_X86: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+    /// The previous `aarch64` line of `previous_sums`.
+    const PREV_ARM: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    /// The shipped current lines, with a previous helper of two fixed lines.
+    fn previous_sums() -> HelperSums {
+        HelperSums::parse(
+            include_str!("../../../helper/SHA256SUMS"),
+            &format!("{PREV_X86}  seawall-helper-x86_64\n{PREV_ARM}  seawall-helper-aarch64\n"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn ssh_reconnect_fails_on_the_previous_helper_after_an_apply() {
+        let sums = previous_sums();
+        assert!(matches!(sums.matches(PREV_X86), SumMatch::Previous(_)));
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(PREV_X86));
+        let target = target(server.port, &server.host_key);
+        let outcome = block_on(reconnect_with(&target, Arc::new(key), LONG, &sums));
+        assert!(!outcome.passed, "{outcome:?}");
+        assert_eq!(outcome.reason, Some("helper_checksum_mismatch"));
+        assert!(outcome.detail.contains(PREV_X86), "{outcome:?}");
+        assert!(outcome.detail.contains(&helper_checksum()), "{outcome:?}");
+        assert!(outcome.detail.contains(PREVIOUS_HELPER), "{outcome:?}");
+    }
+
+    #[test]
+    fn ssh_reconnect_passes_on_the_current_helper_with_a_previous_one() {
+        let sums = previous_sums();
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        let target = target(server.port, &server.host_key);
+        let outcome = block_on(reconnect_with(&target, Arc::new(key), LONG, &sums));
+        assert!(outcome.passed, "{outcome:?}");
+        assert_eq!(outcome.reason, None);
     }
 
     #[test]

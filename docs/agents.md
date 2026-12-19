@@ -257,7 +257,7 @@ fingerprint: <fp>
 
     | Health check | What it tests | What it does not test |
     | --- | --- | --- |
-    | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum, which must pass the gate of `check`. | Other accounts, other services or other clients |
+    | `ssh_reconnect` | A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. It must be the checksum of the helper that ships with Seawall. | Other accounts, other services or other clients |
     | `tcp_connect <port>` | A TCP connection from the tool's machine to the port opens. | That the service answers, or a client at another address |
 
 *   A plan with no guard delay prints `guard delay: none: the step cannot cut the tool's access`. A plan with one is reachability-affecting (design, CUJ 3).

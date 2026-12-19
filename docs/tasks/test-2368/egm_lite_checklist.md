@@ -28,12 +28,12 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 
 ## Change targets
 
-- [ ] [crates/gateway/src/health.rs](../../../crates/gateway/src/health.rs) (Modify, lines 79 to 103 and the tests module): `ssh_reconnect` accepts only `Current`, through the private `reconnect_with`, with the doc comment, and the two unit tests of the decisions.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify, line 252): `-> &'static HelperSums` in "The gate" (item 2).
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify, line 702): the `binary.rs` root sentence in "Testing" (item 3).
-- [ ] [docs/agents.md](../../agents.md) (Modify, line 260): the `ssh_reconnect` row of the health check table.
-- [ ] Writing audit (rule 18) of `docs/agents.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes in before the next runs, recorded under "## Writing audit".
-- [ ] Targeted checks: `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
+- [x] [crates/gateway/src/health.rs](../../../crates/gateway/src/health.rs) (Modify, lines 79 to 103 and the tests module): `ssh_reconnect` accepts only `Current`, through the private `reconnect_with`, with the doc comment, and the two unit tests of the decisions.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify, line 252): `-> &'static HelperSums` in "The gate" (item 2).
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify, line 702): the `binary.rs` root sentence in "Testing" (item 3).
+- [x] [docs/agents.md](../../agents.md) (Modify, line 260): the `ssh_reconnect` row of the health check table.
+- [x] Writing audit (rule 18) of `docs/agents.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes in before the next runs, recorded under "## Writing audit".
+- [x] Targeted checks: `cargo fmt --all --check`, `cargo clippy -p gateway --all-targets --locked -- -D warnings`, `cargo test -p gateway --locked`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -51,12 +51,19 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 
 Spec review: required
 
+## Writing audit
+
+*   `docs/agents.md`, "seawall fix plan", the `ssh_reconnect` row of the health check table (the only changed text):
+    *   better-writing: the row was one 26-word sentence with a "which" clause. Split into two sentences: "A new SSH connection as `seawall-read` with the pinned host key reads the helper checksum. It must be the checksum of the helper that ships with Seawall."
+    *   no-ai-slop (detect mode first): no pattern found in the row. No edit.
+    *   humanizer: no pattern found in the row. No edit.
+
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM, with two P2 fixes applied to the decision "The test").
-*   Head: the commit that adds spec-review.md round 1 on top of 574bbc1.
-*   Next: implement the change targets.
-*   Read: this checklist, spec-review.md.
+*   Step done: build. All change targets done, targeted checks pass, scripts/check.sh run once.
+*   Head: the build commit on top of ccb5da6.
+*   Next: diff review round 1 (the runner's diff-round-1.diff).
+*   Read: this checklist, the diff.
 
 ---
 
