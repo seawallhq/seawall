@@ -57,10 +57,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite exec) of every Target, the writing audit of scripts/README.md, scripts/check.sh run.
-*   Head: the commit "feat: verdict guard after each review triage (TEST-2367)" on task/test-2367.
-*   Next: diff review round 1.
-*   Read: this checklist, the diff of the round.
+*   Step done: triage of diff review round 1 (LGTM, two P3 in followups.md).
+*   Reviewed head: 84d173637b46a87bbfd7ba3899feb392bda7ab83. Head: the commit "docs: triage diff review round 1 of TEST-2367".
+*   Next: publish (pull request) and code review.
+*   Read: this checklist, diff-review.md, followups.md.
 
 ## Writing audit
 
