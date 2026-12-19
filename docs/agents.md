@@ -644,7 +644,7 @@ The gateway reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` 
 | `revoked` | Each fingerprint of the target's value, in the target's order, that `/etc/seawall/approvers-revoked` lists. |
 | `invalid` | The reason of a target value `invalid <reason>`, such as `missing` or `bad_owner`. |
 | `error` | `approvers_file_invalid` when the files of the tool's machine did not load. The gateway then makes no read. A read reason of the table above when the read failed, such as `helper_refused` from a helper that does not know the fact. `unexpected_value` when the value is not of the form of `approver_keys`. |
-| `detail` | With `approvers_file_invalid`, the error text, which names the file and the cause. Otherwise null. |
+| `detail` | With `approvers_file_invalid`, the error text, which names the file and the cause. With a read reason, the text of the failed read. For `host_key_mismatch`, it names the pinned and the offered fingerprints. Otherwise null. |
 
 When `invalid` or `error` is set, `missing` and `revoked` are empty. The `state` and `reason` of the target stay those of the gate, so a target can be `clean` and still lack a key.
 

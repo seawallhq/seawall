@@ -662,8 +662,8 @@ fn gate(target: &scope::Target, ssh: &Ssh, use_: GateUse) -> Gate {
 fn approver_keys(target: &scope::Target, ssh: &Ssh, tool: &Result<Approvers, String>) -> Value {
     let tool = tool.as_ref().map_err(String::as_str);
     let value = match (&tool, ssh) {
-        (Err(_), _) => Err(""),
-        (Ok(_), Err(e)) => Err(e.reason()),
+        (Err(_), _) => Err(("", String::new())),
+        (Ok(_), Err(e)) => Err((e.reason(), e.detail())),
         (Ok(_), Ok((key, runtime))) => runtime
             .block_on(read::inspect(
                 target,
@@ -671,9 +671,13 @@ fn approver_keys(target: &scope::Target, ssh: &Ssh, tool: &Result<Approvers, Str
                 protocol::facts::APPROVER_KEYS,
                 None,
             ))
-            .map_err(|e| e.reason()),
+            .map_err(|e| (e.reason(), e.detail())),
     };
-    scope::approver_report(value.as_deref().map_err(|e| *e), tool)
+    let value = match &value {
+        Ok(value) => Ok(value.as_str()),
+        Err((reason, detail)) => Err((*reason, detail.as_str())),
+    };
+    scope::approver_report(value, tool)
 }
 
 /// The gate's result for the outcome of the `helper_checksum` read, against these checksums.

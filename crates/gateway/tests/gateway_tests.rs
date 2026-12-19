@@ -927,16 +927,27 @@ fn scope_check_when_the_approver_keys_read_fails() {
     let (gw, server) = keys_gateway(refused);
     let keys = scope_keys(&gw);
     assert_eq!(keys["error"], "helper_refused", "{keys}");
-    assert_eq!(keys["detail"], Value::Null, "{keys}");
+    // The record keeps the detail of a failed read, as the gate's own refusal line does.
+    assert!(
+        keys["detail"].as_str().unwrap().contains("unknown fact"),
+        "{keys}"
+    );
     let cannot = Reply {
         exit: 1,
         stdout: String::new(),
         stderr: "seawall-helper: cannot read\n".into(),
     };
     server.set_reply("inspect approver_keys", cannot);
-    assert_eq!(scope_keys(&gw)["error"], "cannot_read");
+    let keys = scope_keys(&gw);
+    assert_eq!(keys["error"], "cannot_read", "{keys}");
+    assert!(
+        keys["detail"].as_str().unwrap().contains("cannot read"),
+        "{keys}"
+    );
     server.set_reply("inspect approver_keys", Reply::value("not a value"));
-    assert_eq!(scope_keys(&gw)["error"], "unexpected_value");
+    let keys = scope_keys(&gw);
+    assert_eq!(keys["error"], "unexpected_value", "{keys}");
+    assert_eq!(keys["detail"], Value::Null, "{keys}");
 }
 
 // --- check -------------------------------------------------------------------------------

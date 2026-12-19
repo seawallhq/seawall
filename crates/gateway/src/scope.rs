@@ -215,7 +215,8 @@ pub fn current_checksums_text(sums: &HelperSums) -> String {
 /// The `approver_keys` object of one target in a `scope_check` response and on its passing
 /// gate line: `{"missing":[...],"revoked":[...],"invalid":...,"error":...,"detail":...}`.
 ///
-/// `value` is the target's `approver_keys` value, or the reason of a failed read. `tool` is the
+/// `value` is the target's `approver_keys` value, or the reason and the detail of a failed
+/// read. `tool` is the
 /// tool-side approvers files, or the error text of `Approvers::load`.
 ///
 /// * `missing`: the key id of each enrolled key of the tool, in file order, whose fingerprint is
@@ -225,8 +226,10 @@ pub fn current_checksums_text(sums: &HelperSums) -> String {
 /// * `invalid`: the reason of a target value `invalid <reason>`.
 /// * `error`: `approvers_file_invalid` when the tool's files did not load, the read reason when
 ///   the read failed, or `unexpected_value` when the value is not of the form of `approver_keys`.
-/// * `detail`: the load error with `approvers_file_invalid`, otherwise null.
-pub fn approver_report(value: Result<&str, &str>, tool: Result<&Approvers, &str>) -> Value {
+/// * `detail`: the load error with `approvers_file_invalid`, the detail of the read when the
+///   read failed (for `host_key_mismatch`, the pinned and the offered fingerprints), otherwise
+///   null.
+pub fn approver_report(value: Result<&str, (&str, &str)>, tool: Result<&Approvers, &str>) -> Value {
     let report = |missing: Vec<String>,
                   revoked: Vec<String>,
                   invalid: Option<&str>,
@@ -255,7 +258,9 @@ pub fn approver_report(value: Result<&str, &str>, tool: Result<&Approvers, &str>
     let value = match value {
         Ok(value) if ValueForm::ApproverKeys.check(value) => value,
         Ok(_) => return report(Vec::new(), Vec::new(), None, Some("unexpected_value"), None),
-        Err(reason) => return report(Vec::new(), Vec::new(), None, Some(reason), None),
+        Err((reason, detail)) => {
+            return report(Vec::new(), Vec::new(), None, Some(reason), Some(detail));
+        }
     };
     if let Some(reason) = value
         .strip_prefix("invalid ")
@@ -573,11 +578,12 @@ mod tests {
             "cannot_read",
             "unreachable",
             "helper_failed",
+            "host_key_mismatch",
         ] {
-            assert_eq!(
-                approver_report(Err(reason), Ok(&tool)),
-                only("error", reason)
-            );
+            let detail = "the target offered SHA256:b, the pin is SHA256:a";
+            let mut expected = only("error", reason);
+            expected["detail"] = Value::from(detail);
+            assert_eq!(approver_report(Err((reason, detail)), Ok(&tool)), expected);
         }
         let detail =
             "/etc/seawall/approvers: line 1 is not <key id> <user> <key type> <base64 public key>";
@@ -585,6 +591,9 @@ mod tests {
         expected["detail"] = Value::from(detail);
         // The tool's files come first: no value counts when they did not load.
         assert_eq!(approver_report(Ok("none"), Err(detail)), expected);
-        assert_eq!(approver_report(Err("unreachable"), Err(detail)), expected);
+        assert_eq!(
+            approver_report(Err(("unreachable", "timed out")), Err(detail)),
+            expected
+        );
     }
 }
