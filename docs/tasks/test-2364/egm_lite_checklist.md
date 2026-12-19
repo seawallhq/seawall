@@ -87,6 +87,8 @@ M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the
 
 The owner's acceptance line goes here.
 
+Accepted by: owner
+
 Spec review: required
 
 ## Code-review fixes
@@ -96,9 +98,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review verdict line set to `Final verdict: LGTM` (the round-2 P3 is closed in followups.md), placeholder line added under "## Gate changes".
-*   Head: the commit "docs: diff review verdict line (TEST-2364)".
-*   Next: the pull request's `integration` run (P2 in followups.md).
+*   Step done: the owner accepted the gate changes ("Accepted by: owner" under "## Gate changes").
+*   Head: the commit "docs: owner accepts the gate changes (TEST-2364)".
+*   Next: merge.
 *   Read: code-review.md, followups.md.
 
 ---
