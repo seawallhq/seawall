@@ -79,6 +79,46 @@ The `x86_64` binary ran on the runner and printed `trial x86_64`.
 
 The trial builds have different SHA-256 sums on macOS and on the runner. The trial does not set the `--remap-path-prefix` flags of "Reproducible builds", so its bytes hold the build folders. The byte comparison of `helper-build --check` in two folders is CL0 task 11, with the real helper.
 
+### The helper's bytes on each host
+
+CL0 task 7 built the real helper with `cargo run --locked -p xtask -- helper-build`, with the flags of "Reproducible builds". The first build gave other bytes on each host. The folder of the clone did not change them:
+
+| Host | Folder | `seawall-helper-x86_64` | `seawall-helper-aarch64` |
+| --- | --- | --- | --- |
+| macOS, aarch64 | the task's worktree | `f839b99f…8377` | `00df777d…0398` |
+| macOS, aarch64 | a copy at another path | `f839b99f…8377` | `00df777d…0398` |
+| Linux, aarch64, the `rust:1.100.1` container | a copy at another path | `33cdcfda…576c` | `331b8b45…1d54` |
+
+A comparison of the binaries of macOS and Linux found two causes:
+
+*   The `.comment` section. `rust-lld` writes `Linker: LLD 23.1.5` into it, with the source of its build. The `rust-lld` of macOS writes `(https://github.com/rust-lang/llvm-project.git 0a5579eb…)`, and the one of Linux writes `(/checkout/src/llvm-project/llvm 0a5579eb…)`. The length differs too, so every byte after the section moves.
+*   The `-C metadata` value of cargo. We repeated the build with `-C save-temps` on both hosts and compared the object files. Eight crates have no build script in their dependencies. They gave the same object file and the same cargo hash on both hosts: `bitflags`, `block-buffer`, `cfg-if`, `const-oid`, `crypto-common`, `digest`, `hybrid-array` and `typenum`. `libc` and `rustix` have build scripts. They and the crates that depend on them, `cpufeatures`, `sha2`, `protocol` and `helper`, gave another hash and another object file. Cargo builds a build script for the host, and the hash of a host unit holds the `host:` line of `rustc -vV`. The hash of a crate mixes in the hashes of its build script and its dependencies (cargo issue 8140, still open in Rust 1.100.1). rustc derives the symbol names from that hash, and the names decide the order of the code and the strings in the helper. The stripped binary has no symbol names, but the order of its code and strings differed.
+
+The paths of the cargo home and the toolchain were not a cause. `strings` shows no path of the build host. The paths in the binary start with `/rustc/<commit>/`, `/cargo/registry/` or `/checkout/`, and they come from the prebuilt standard library, the same on both hosts.
+
+The fix is in the fixed build settings of `xtask`, see [crates/xtask/README.md](../crates/xtask/README.md):
+
+*   The flag `-C link-arg=-T<workspace>/target/xtask/no-comment-<hash>.ld` adds a linker script that drops the `.comment` section. The flag names a copy of `crates/xtask/no-comment.ld`. `<hash>` covers the script and the version of the metadata scheme, so cargo rebuilds after a change to either.
+*   `xtask` is the `RUSTC_WRAPPER` of the child `cargo`. For each crate built with `--target`, it replaces the `-C metadata` value with a fixed hash. The hash covers the scheme version, the package name and version, the crate name, the crate types and the target. It also covers `--test`, the `--emit` values, the enabled features and the `-C` values that hold no host path, such as `opt-level` and `panic`. The caller's own wrapper, such as `sccache`, still runs inside it.
+
+The first version of the fixed hash left out the features and the `-C` values. The code review of the task added them, so the bytes changed. With the fix, each host gives the same bytes. Each run started from an empty `target` folder:
+
+| Host | Folder | `seawall-helper-x86_64` | `seawall-helper-aarch64` |
+| --- | --- | --- | --- |
+| macOS, aarch64 | the task's worktree | `37d8f30b…f0e2` | `ddffacba…9b57` |
+| Linux, aarch64, the `rust:1.100.1` container | a copy at another path, cargo home `/usr/local/cargo` | `37d8f30b…f0e2` | `ddffacba…9b57` |
+| Linux, aarch64, the `rust:1.100.1` container | a copy at another path, a normal user, another cargo home | `37d8f30b…f0e2` | `ddffacba…9b57` |
+| Linux, x86_64, the GitHub-hosted runner `ubuntu-26.04`, image version 20261214.36.1 | the runner's checkout, cargo home `~/.cargo` | `37d8f30b…f0e2` | `ddffacba…9b57` |
+
+The full sums are in [helper/SHA256SUMS](../helper/SHA256SUMS):
+
+```text
+37d8f30b6f0492831f2d1cd602538aad3eb4fdb052fb50e0c5d6ee407b3bf0e2  seawall-helper-x86_64
+ddffacba9c9ef401e71351c099314cf8812701c28d16e21e2c5e9d54db129b57  seawall-helper-aarch64
+```
+
+x86_64 Linux is the host of `ci.yml` and the `integration` job. Docker on the task's Mac has no amd64 emulation, so a temporary workflow ran the check there, on `ubuntu-26.04`. It installed rustup 1.29.4 at the checksum that `.github/workflows/integration.yml` pins, then ran `cargo run --locked -p xtask -- helper-build --check`. The run is 50446440022, on 2026-12-19, and it exited 0. `sha256sum` printed the two sums of the file above. The task deleted the workflow in its next commit. From CL0 task 8 on, `scripts/check.sh` runs `helper-build --check` in every `ci` run.
+
 ## A7
 
 A7 holds. `qemu-aarch64` from the runner's packages ran the aarch64 test. The binfmt entry let the test start the aarch64 binary as a child process.
