@@ -351,7 +351,7 @@ Never poll a runner, a check or a CI run. Start every runner you can start, reco
 *   `macro_initiative_id` is `null`.
 *   A split of a big task changes its scope.
 *   Only a change to the design document or the product scope can fix a P0 or P1 finding.
-*   A runner escalates a P0 or P1, and you cannot decide it. The finding is open after diff-review round 3, or a fix-diff or rebase round found it. You can decide it by contesting it, which gives the checklist entry `Accepted by: coordinator`, or by approving a fix. One decision round follows.
+*   A runner escalates a P0 or P1, and you cannot decide it. The finding is open after diff-review round 3, or a fix-diff or rebase round found it. You can decide it by contesting it, which gives its entry in a `## Coordinator decisions` comment the line `Accepted by: coordinator`, or by approving a fix. One decision round follows.
 *   A P0 or P1 is open after a decision round. It always goes to the user.
 *   A contested P0 or P1 has no `Accepted by:` line in a `## Coordinator decisions` comment, and you do not accept it.
 *   A milestone cannot close, because one of its Macro tasks is open, no runner works on it, and the owner has not deferred or dropped it.

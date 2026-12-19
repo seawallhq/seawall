@@ -136,12 +136,16 @@ Changed user-facing documents: `scripts/README.md` (three rows changed, one row 
 
 Spec review: required
 
+## Code-review fixes
+
+*   [x] [1] [nit] `.claude/skills/task/SKILL.md` section 11 (escalations): contesting a P0 or P1 now gives its entry in a `## Coordinator decisions` comment the line `Accepted by: coordinator`, as rules 15 and 17 say, instead of a checklist entry. Findings 2 and 3 stay follow-ups, as the triage of `code-review.md` says.
+
 ## Handoff
 
-*   Step done: triage of diff review round 2 (5 P3, all to followups.md), Final verdict: LGTM.
-*   Last reviewed head: 8158eb66a72c7bde8345c58957c1791f3133246b. Head: the commit "docs: triage diff review round 2 of TEST-2377".
-*   Next: the step after a passed diff review (check.sh and the pull request).
-*   Read: this checklist, docs/tasks/test-2377/diff-review.md, docs/tasks/test-2377/followups.md.
+*   Step done: code-review fixes (finding 1 of code-review.md, one phrase of SKILL.md).
+*   Last reviewed head: 8158eb66a72c7bde8345c58957c1791f3133246b. Head: the commit "fix: code-review fixes of TEST-2377".
+*   Next: the fix-diff round (rule 16) on git diff 8158eb66a72c7bde8345c58957c1791f3133246b, written to the round folder as diff-round-3.diff.
+*   Read: this checklist, docs/tasks/test-2377/code-review.md, docs/tasks/test-2377/diff-review.md.
 
 ## Known risks
 
