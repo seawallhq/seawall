@@ -97,10 +97,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: cross-host build fix (linker script drops `.comment`, xtask rustc wrapper fixes `-C metadata`), `helper/SHA256SUMS` written, run.rs test fixed (P2 of the build).
-*   Head: the commit "fix: helper bytes the same on every build host (TEST-2361)".
-*   Same bytes on macOS and aarch64 Linux, two folders. x86_64 Linux: `[⚠️ UNVERIFIED]`, the `ci` job checks it from task 8 on.
-*   Next: the diff review.
+*   Step done: the temporary workflow `.github/workflows/tmp-helper-build-x86.yml` runs `helper-build --check` on `ubuntu-26.04` (x86_64), on push to `task/test-2361` only.
+*   Head: the commit "ci: temporary x86_64 check of the helper bytes (TEST-2361)".
+*   Same bytes on macOS and aarch64 Linux, two folders. x86_64 Linux: `[⚠️ UNVERIFIED]` until that run.
+*   Next: read the run's log, delete the workflow, record the result under A6 and in "## Test runs".
 *   Read: this checklist ("## Decisions", "## Test runs"), docs/check-library-answers.md A6, crates/xtask/README.md.
 
 ---
