@@ -76,10 +76,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM, no findings.
+*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
 *   Last reviewed head: 8bf7da2cbdd91227f315bfc530db9eae5293bc06.
-*   Next: code-review tail step.
-*   Read: diff-review.md "## Round 2 (fix-diff)", code-review.md.
+*   Next: verify step of the runner.
+*   Read: code-review.md, diff-review.md "## Round 2 (fix-diff)".
 
 ## Writing audit
 

@@ -64,3 +64,5 @@ Evidence: the finding holds for a future version, not for this change.
 
 * `Kind::exists_in` gives `Kind::Run | Kind::Read | Kind::Exception | Kind::DataImport => version == 2`. With `VERSION = 2`, that equals `(2..=VERSION)`, so nothing fails today.
 * The doc comment of `exists_in`, the "Kinds and states" table of `docs/evidence-schema.md` ("2 only") and `exists_in_follows_the_versions` all state "version 2 only". The fix changes that wording in three places and decides how version 3 treats these kinds, which belongs to the slice that adds version 3. So the fix is not trivial here.
+
+Blocking issues: none
