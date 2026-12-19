@@ -26,7 +26,7 @@ Seawall calls no model and runs no attack agent today. [models_local_operation.m
 *   **Finding:** the result of running a check against a target.
 *   **Plan:** the steps proposed to fix one finding on one target.
 *   **Fix card:** the description of a plan shown to the approver.
-*   **Plan block:** the nine lines that name one plan's target, its host key, the step, its words, the guard delay, an expiry and a one-time nonce. The approver signs the block, and the helper checks the signature.
+*   **Plan block:** the nine lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce. The approver signs the block, and the helper checks the signature.
 *   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks. Each target lists the approver keys it accepts.
 *   **Saved state:** what the helper stores on the target before a step, so the step can be reversed.
 *   **Lock-out guard:** the helper's scheduled automatic reverse for a step that can cut the tool's access.

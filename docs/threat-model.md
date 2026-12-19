@@ -45,7 +45,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 
 The gateway runs `scope_check` and `check`, which read facts with the read key and change nothing on a target. The executor `seawall-executord` holds the write key. The gateway calls it from `fix_approve` and `fix_reverse`, for the fix flow and its health checks. No service on the tool's machine uses the write key until the operator installs the executor's unit.
 
-Only the approver holds the approver's key. No service on the tool's machine has it. The key is the file `~/.config/seawall/approver_ed25519`, encrypted with a passphrase, or a hardware key. To keep the key off the tool's machine, the approver copies the blocks that `seawall fix export` writes to their own machine and signs them there. Each target lists the keys it accepts in `/etc/seawall-target/approvers`, which a person with root on the target writes.
+Only the approver holds the approver's key. No service on the tool's machine has it. The key is the file `~/.config/seawall/approver_ed25519`, encrypted with a passphrase, or a hardware key. To keep the key off the tool's machine, the approver runs `seawall fix export` and copies the blocks it writes to their own machine. The approver signs them there. Each target lists the keys it accepts in `/etc/seawall-target/approvers`, which a person with root on the target writes.
 
 ## Limits
 
