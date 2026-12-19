@@ -81,10 +81,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, "Blocking issues: none" added to code-review.md (1 nit, contested).
-*   Head: the commit "docs: record no blocking issues in code review (TEST-2358)" on task/test-2358, parent 4c3bf256ad141a71bc884a1c76527b0d14e51d3a.
-*   Next: push, mark pull request #45 ready, run the verify step.
-*   Read: this checklist, code-review.md.
+*   Step done: verify fix, the last line of diff-review.md changed to "Final verdict: LGTM". The round had only 2 P3 findings, both in followups.md, so it passes. A records-only change, so no new round (rule 5).
+*   Head: the commit "docs: diff review verdict line (TEST-2358)" on task/test-2358, parent 17bcf393d085935f72127a957ab91ba0d8ae690b.
+*   Next: run the verify step.
+*   Read: this checklist, diff-review.md, code-review.md.
 
 ---
 

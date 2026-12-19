@@ -17,4 +17,4 @@ Reviewed head: 9993336cb16867b39fdcc8652edab2036784f699. Checked: `cargo fmt --a
 1.  [P3] `crates/gateway/README.md` does not name `crates/protocol` in the `src/read.rs` bullet. PROPOSE FIX, deferred to a follow-up. Evidence: the `src/read.rs` bullet (line 34) and the rest of the README have no word of `protocol`, while `crates/gateway/src/read.rs` now takes `Fact::check_arguments` from `crates/protocol`. The round passed, and a README edit after the reviewed head needs a new round (rule 5). Written to followups.md.
 2.  [P3] The `invalid_fact` detail text of `read::command` changes to "<fact>: <ArgError>". PROPOSE FIX, deferred to a follow-up. Evidence: `crates/gateway/src/read.rs` lines 88 to 90 map the error of `check_arguments` to `format!("{fact}: {e}")`, and commit f5ec210 deletes the texts "takes no argument", "needs an argument" and "is not valid". The reason stays `invalid_fact`. Written to followups.md.
 
-Final verdict: findings 2 (2 P3, both in followups.md)
+Final verdict: LGTM
