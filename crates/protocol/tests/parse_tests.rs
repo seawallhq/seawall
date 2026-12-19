@@ -1,4 +1,4 @@
-//! The parsers of the first slice's facts: each on the captured outputs of the four range machines,
+//! The parsers of the helper's facts: each on the captured outputs of the four range machines,
 //! and each rule of the shell helper it ports on inline cases.
 
 use std::collections::HashMap;

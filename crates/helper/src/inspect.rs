@@ -1,4 +1,4 @@
-//! `inspect`: reads one of the first slice's 7 facts, as `run_fact` and the `fact_*` functions of
+//! `inspect`: reads one of the helper's 7 facts, as `run_fact` and the `fact_*` functions of
 //! `helper/seawall-helper` read it. The programs run through [`crate::run`] and the files are read
 //! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
 //! a fake host. The parsers of `protocol::parse` turn the outputs into the values.

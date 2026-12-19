@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# range/test-m1.sh: the M1 range test. It runs the M1 pass condition of the design
-# (docs/designs/seawall.md, "Milestones") against the four range machines of one run of
-# range/up.sh. range/README.md, "The M1 range test", describes it.
+# range/test-inspect.sh: the check range test. It runs the checks, read-only, against the four
+# range machines of one run of range/up.sh. range/README.md, "The check range test", describes
+# it.
 #
-# Usage: range/test-m1.sh <run folder>
+# Usage: range/test-inspect.sh <run folder>
 #
 # The run folder holds the scope.toml and the read_key of a range run: <dir>/run/ on the range
 # host or on the CI runner, or a scratch copy of the two files. The test never writes to it.
@@ -24,7 +24,7 @@
 #   verify-chain     seawall evidence export of the record of all three gateways, then
 #                    scripts/verify_chain.py on the copy
 # The first failure prints "FAIL <case>: <what differed>" and stops the run. The last line is
-# "test-m1: PASS" (exit 0) or "test-m1: FAIL <case>" (exit 1). A usage error exits 2.
+# "test-inspect: PASS" (exit 0) or "test-inspect: FAIL <case>" (exit 1). A usage error exits 2.
 #
 # Variables:
 #   SEAWALL_RANGE_TARGET_HOST  the host of each target in the scratch copy of the scope file
@@ -39,28 +39,28 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: range/test-m1.sh <run folder>" >&2
+  echo "usage: range/test-inspect.sh <run folder>" >&2
   exit 2
 }
 
 [ "$#" -eq 1 ] || usage
 run_dir=$1
 if [ ! -r "$run_dir/scope.toml" ] || [ ! -r "$run_dir/read_key" ]; then
-  echo "test-m1.sh: $run_dir has no readable scope.toml and read_key" >&2
+  echo "test-inspect.sh: $run_dir has no readable scope.toml and read_key" >&2
   exit 2
 fi
 target_host=${SEAWALL_RANGE_TARGET_HOST:-127.0.0.1}
 if ! [[ $target_host =~ ^[A-Za-z0-9.-]+$ ]]; then
-  echo "test-m1.sh: SEAWALL_RANGE_TARGET_HOST is not a host name or address: $target_host" >&2
+  echo "test-inspect.sh: SEAWALL_RANGE_TARGET_HOST is not a host name or address: $target_host" >&2
   exit 2
 fi
 if [ "$(uname -s)" != Linux ]; then
-  echo "test-m1.sh: runs on Linux only" >&2
+  echo "test-inspect.sh: runs on Linux only" >&2
   exit 2
 fi
 for tool in cargo python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
-    echo "test-m1.sh: $tool is missing" >&2
+    echo "test-inspect.sh: $tool is missing" >&2
     exit 2
   fi
 done
@@ -69,7 +69,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$repo/target}
 
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/seawall-test-m1.XXXXXX")
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/seawall-test-inspect.XXXXXX")
 gw_pid=""
 case_name=setup
 
@@ -96,10 +96,10 @@ ok() {
 fail() {
   echo "FAIL $case_name: $*"
   if [ -s "$scratch/gateway.log" ]; then
-    echo "test-m1.sh: the last lines of the gateway's output:"
+    echo "test-inspect.sh: the last lines of the gateway's output:"
     tail -n 20 "$scratch/gateway.log"
   fi
-  echo "test-m1: FAIL $case_name"
+  echo "test-inspect: FAIL $case_name"
   exit 1
 }
 
@@ -172,7 +172,7 @@ record=$scratch/record
 # The gateway opens the record before it binds the socket, and stop_gateway removes the socket,
 # so the socket is there only once this gateway listens.
 start_gateway() {
-  "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-m1 \
+  "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-inspect \
     --scope "$scratch/scope.toml" --read-key "$scratch/read_key" \
     --operators-group "$group" --approvers-group "$group" >>"$scratch/gateway.log" 2>&1 &
   gw_pid=$!
@@ -202,7 +202,7 @@ expect() {
 }
 
 cat >"$scratch/assert.py" <<'EOF'
-"""The assertions of range/test-m1.sh on the JSON of one seawall check."""
+"""The assertions of range/test-inspect.sh on the JSON of one seawall check."""
 import json
 import re
 import sys
@@ -342,4 +342,4 @@ python3 "$repo/scripts/verify_chain.py" "$scratch/export" >"$scratch/verify.out"
   fail "scripts/verify_chain.py failed: $(tail -n 5 "$scratch/verify.out")"
 ok
 
-echo "test-m1: PASS"
+echo "test-inspect: PASS"

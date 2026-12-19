@@ -126,7 +126,7 @@ The times with sccache, a cold run and a warm rerun with their statistics, are i
 
 ## Method
 
-The machine: a MacBook Air (Mac16,12) with an Apple M4, 10 cores and 16 GB of memory, on macOS 27.2.1. Docker Desktop 29.10.2 runs the Dagger engine in its virtual machine, which has 10 CPUs and 7.75 GiB of memory.
+The machine: a MacBook Air (Mac16,12) with Apple silicon, 10 cores and 16 GB of memory, on macOS 27.2.1. Docker Desktop 29.10.2 runs the Dagger engine in its virtual machine, which has 10 CPUs and 7.75 GiB of memory.
 
 The tools, installed outside the repository:
 

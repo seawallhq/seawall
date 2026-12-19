@@ -16,8 +16,8 @@
 # A change of Markdown files, docs/ or .claude/ only is light: scripts/check-integration.sh then passes
 # without starting the range.
 #
-# After a passing range run, the job uploads the checked export of the M2 range test's record as the artifact
-# m2-record (range/README.md, "The M2 range test"). A light run has no record, and uploads nothing.
+# After a passing range run, the job uploads the checked export of the fix range test's record as the artifact
+# fixes-record (range/README.md, "The fix range test"). A light run has no record, and uploads nothing.
 name: integration
 
 on:
@@ -42,7 +42,7 @@ jobs:
   integration:
     runs-on: ubuntu-26.04
     # The aarch64 test build of the helper and its tests under qemu-aarch64, two image downloads of about 1 GB,
-    # the release builds of the M1 and M2 range tests and the range run.
+    # the release builds of the check and fix range tests and the range run.
     timeout-minutes: 60
     env:
       RUSTUP_VERSION: 1.29.4
@@ -133,12 +133,12 @@ jobs:
           esac
           exit "$status"
 
-      # The record of range/test-m2.sh, which scripts/check-integration.sh writes to <dir>/m2-record.
-      - name: Upload the M2 record
+      # The record of range/test-fixes.sh, which scripts/check-integration.sh writes to <dir>/fixes-record.
+      - name: Upload the fix range test record
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: m2-record
-          path: ${{ runner.temp }}/seawall-range/m2-record
+          name: fixes-record
+          path: ${{ runner.temp }}/seawall-range/fixes-record
           if-no-files-found: ignore
           retention-days: 30

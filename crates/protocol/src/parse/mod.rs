@@ -1,10 +1,10 @@
-//! The parsers of the first slice's facts: each turns the raw output of a program, or the text of a
+//! The parsers of the helper's facts: each turns the raw output of a program, or the text of a
 //! file, into the value of a fact. Each parser ports one awk program or shell function of
 //! `helper/seawall-helper`, rule for rule, so the values stay the same.
 //!
 //! Every parser is a pure function over text. It runs no program, reads no file and asks no clock,
 //! so `cargo test --workspace` runs it on every host. The Rust helper runs the programs, reads the
-//! files and passes their text in (docs/designs/check_library.md, CL0 task 5).
+//! files and passes their text in (docs/designs/check_library.md, "The Rust helper").
 //!
 //! The input model of a command's output is the one that the shell's `$(...)` and
 //! `printf '%s\n'` give the awk programs: trailing newlines are cut, then the text is split on

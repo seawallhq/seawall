@@ -1,7 +1,7 @@
-//! The Rust port of `helper/seawall-helper`, read and write sides: CL0 tasks 5 and 6 of
-//! docs/designs/check_library.md. [`parse_args`] checks the words of a call as the shell helper
-//! does, in its order and with its reasons. On Linux, [`inspect`] reads the first slice's 7 facts,
-//! and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step types.
+//! The Rust port of `helper/seawall-helper`, read and write sides, as
+//! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
+//! call as the shell helper does, in its order and with its reasons. On Linux, [`inspect`] reads
+//! the helper's 7 facts, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step types.
 //!
 //! The argument checks are portable, so `cargo test --workspace` runs them on every host. The
 //! modules that run programs and read files are Linux only.

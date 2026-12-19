@@ -1,4 +1,4 @@
-//! The tables of the first slice that the helper holds, and the programs that the helper runs.
+//! The tables that the helper holds, and the programs that the helper runs.
 
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];

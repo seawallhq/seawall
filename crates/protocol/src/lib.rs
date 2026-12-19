@@ -1,13 +1,13 @@
 //! What the helper and the tool must agree on: the closed lists of facts, step types and health
 //! types, the forms of their arguments, the tables of accounts and of `listening` values, the exit
 //! codes, Debian version order and the form of `helper/SHA256SUMS`. [`parse`] holds the parsers that
-//! turn the raw outputs behind the first slice's facts into their values, and the parser of the
+//! turn the raw outputs behind the helper's facts into their values, and the parser of the
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it.
 //!
-//! The values are the first slice's, from "Closed lists" and "The helper" of
-//! docs/designs/seawall.md. docs/designs/check_library.md, "The Rust helper", says why one crate
-//! holds them: the tool and the helper then have one copy of each.
+//! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
+//! docs/designs/check_library.md, "The Rust helper", says why one crate holds them: the tool and
+//! the helper then have one copy of each.
 
 #![forbid(unsafe_code)]
 
@@ -22,12 +22,6 @@ pub mod sshsig;
 pub mod steps;
 pub mod sums;
 pub mod tables;
-
-/// The number of the last milestone of the check library whose pass condition has been met: 0
-/// for the first slice. CL0 met its pass condition and keeps 0, because it adds no design row.
-/// docs/designs/check_library.md, "How the tasks are cut", rule MS1, says which milestone raises
-/// it.
-pub const MILESTONE: u8 = 0;
 
 /// Exit 0: the mode succeeded. For `inspect`, the fact is on stdout.
 pub const EXIT_OK: i32 = 0;

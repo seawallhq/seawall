@@ -1,9 +1,9 @@
 //! `seawall`: the command line of Seawall.
 //!
-//! The M0 commands are `init`, `scope check`, `evidence verify`, `evidence export <dir>` and
-//! `evidence anchor <file>`. The M1 commands are `check`, which asks the gateway to run the check
-//! files, and `status`, which reads the latest state of each check from the record. The M2
-//! commands are `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`, `retest`, which
+//! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
+//! <dir>` and `evidence anchor <file>`. The check commands are `check`, which asks the gateway to
+//! run the check files, and `status`, which reads the latest state of each check from the record.
+//! The fix commands are `fix plan`, `fix approve`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run the checks behind closed findings again, and `uninstall`, which
 //! removes the tool's own files. Every command accepts `--json` and ends by printing the latest
 //! fingerprint: `fingerprint: <64 hex>` as the last line of standard output, or
@@ -13,7 +13,7 @@
 //!
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `check`, `retest`
 //! and `status`, every result is `clean`. `commands/fix.rs` and `commands/control.rs` give the exit 0
-//! of the M2 commands. 1 for any other result. 2 for a usage error.
+//! of the fix commands. 1 for any other result. 2 for a usage error.
 //!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
 //! in `commands/`. `gateway.rs` is the socket client, `output.rs` prints the text or the `--json`

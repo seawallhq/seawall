@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # Tests scripts/check-integration.sh in a temporary repository with stub range/up.sh,
-# range/test-m1.sh, range/test-m2.sh and range/down.sh and a stub cargo first on PATH, which record
+# range/test-inspect.sh, range/test-fixes.sh and range/down.sh and a stub cargo first on PATH, which record
 # their calls, so it builds nothing and starts no virtual machine. Step 1: a change of Markdown
 # files, docs/ or .claude/ only is light and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base, an unknown
 # base and a missing base are heavy. Step 2: every heavy case first calls cargo run --locked -p xtask -- helper-test
 # --target aarch64-unknown-linux-musl from the repository root, then the range stubs run in order,
-# with the cargo run of the range-test case refused-forced after test-m2.sh;
+# with the cargo run of the range-test case refused-forced after test-fixes.sh;
 # a failing helper-test prints "FAIL aarch64", calls no range stub and keeps <dir>/logs/ and
-# <dir>/m2-record/; a failed test-m1.sh calls
-# down.sh and not test-m2.sh, a failed test-m2.sh calls down.sh and no range-test, a failed
+# <dir>/fixes-record/; a failed test-inspect.sh calls
+# down.sh and not test-fixes.sh, a failed test-fixes.sh calls down.sh and no range-test, a failed
 # range-test calls down.sh, a failed up.sh calls no other
-# stub, and an existing <dir>/run/ calls neither cargo nor a stub. An <dir>/m2-record/ of an earlier run is removed
+# stub, and an existing <dir>/run/ calls neither cargo nor a stub. An <dir>/fixes-record/ of an earlier run is removed
 # before up.sh. The light and heavy cases run once more with GIT_DIR set to another repository,
 # as inside a git hook.
 set -uo pipefail
@@ -31,7 +31,7 @@ git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts/lib" "$work/range" "$work/docs" "$work/.claude" "$work/src"
 cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
-for stub in up down test-m1 test-m2; do
+for stub in up down test-inspect test-fixes; do
   cat >"$work/range/$stub.sh" <<EOF
 #!/usr/bin/env bash
 echo "$stub \$*" >>"\$STUB_CALLS"
@@ -95,7 +95,7 @@ expect() {
 work_root="$(cd "$work" && pwd)" || exit 1
 cargo_call="cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl in $work_root;"
 range_test_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case refused-forced in $work_root"
-range_calls="${cargo_call}up ;test-m1 $tmp/range-dir/run;test-m2 $tmp/range-dir/run $tmp/range-dir/m2-record;$range_test_call;down ;"
+range_calls="${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;$range_test_call;down ;"
 
 change README.md docs/guide.md
 expect "a Markdown-only change is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
@@ -128,25 +128,25 @@ rename src/keep.rs src/keep.md
 expect "a rename of a heavy file to *.md is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
 
 change src/lib.rs
-expect "a failing test-m1.sh calls down.sh and not test-m2.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m1" \
-  "${cargo_call}up ;test-m1 $tmp/range-dir/run;down ;" STUB_FAIL=test-m1
-expect "a failing test-m2.sh calls down.sh and no range-test" "$base_sha" 1 "check-integration.sh: FAIL test-m2" \
-  "${cargo_call}up ;test-m1 $tmp/range-dir/run;test-m2 $tmp/range-dir/run $tmp/range-dir/m2-record;down ;" STUB_FAIL=test-m2
+expect "a failing test-inspect.sh calls down.sh and not test-fixes.sh" "$base_sha" 1 "check-integration.sh: FAIL test-inspect" \
+  "${cargo_call}up ;test-inspect $tmp/range-dir/run;down ;" STUB_FAIL=test-inspect
+expect "a failing test-fixes.sh calls down.sh and no range-test" "$base_sha" 1 "check-integration.sh: FAIL test-fixes" \
+  "${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;down ;" STUB_FAIL=test-fixes
 expect "a failing range-test calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL range-test" "$range_calls" STUB_FAIL=range-test
 expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "${cargo_call}up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
-mkdir -p "$tmp/range-dir/m2-record" "$tmp/range-dir/logs" &&
-  echo "old" >"$tmp/range-dir/m2-record/old.jsonl" && echo "old" >"$tmp/range-dir/logs/old.console"
+mkdir -p "$tmp/range-dir/fixes-record" "$tmp/range-dir/logs" &&
+  echo "old" >"$tmp/range-dir/fixes-record/old.jsonl" && echo "old" >"$tmp/range-dir/logs/old.console"
 expect "a failing helper-test fails as aarch64 and calls no range stub" "$base_sha" 1 "check-integration.sh: FAIL aarch64" \
   "$cargo_call" STUB_FAIL=cargo
-if [ ! -f "$tmp/range-dir/m2-record/old.jsonl" ] || [ ! -f "$tmp/range-dir/logs/old.console" ]; then
-  echo "FAIL: a failing helper-test changed <dir>/m2-record/ or <dir>/logs/"
+if [ ! -f "$tmp/range-dir/fixes-record/old.jsonl" ] || [ ! -f "$tmp/range-dir/logs/old.console" ]; then
+  echo "FAIL: a failing helper-test changed <dir>/fixes-record/ or <dir>/logs/"
   failures=$((failures + 1))
 fi
 rm -rf "$tmp/range-dir/logs"
-expect "an earlier <dir>/m2-record/ is removed" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
-if [ -e "$tmp/range-dir/m2-record" ]; then
-  echo "FAIL: an earlier <dir>/m2-record/ was kept"
+expect "an earlier <dir>/fixes-record/ is removed" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
+if [ -e "$tmp/range-dir/fixes-record" ]; then
+  echo "FAIL: an earlier <dir>/fixes-record/ was kept"
   failures=$((failures + 1))
 fi
 mkdir -p "$tmp/range-dir/run/keep" && echo "log" >"$tmp/range-dir/run/keep/x.console"

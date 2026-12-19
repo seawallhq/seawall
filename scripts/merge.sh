@@ -714,7 +714,7 @@ carry() {
   return 1
 }
 
-# From M3, the integration workflow must pass on the head commit, or on the old head of a chain of clean
+# Once main has .github/workflows/integration.yml, the integration workflow must pass on the head commit, or on the old head of a chain of clean
 # rebases that ends at the head (the carry above). --check-only skips this rule: GitHub's merge queue requires
 # the integration check by name.
 if [ "$mode" != "check-only" ] && git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then

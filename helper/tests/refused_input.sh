@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Prints every case of the refused-input list of the design (docs/designs/seawall.md, "2.
-# `helper/` (M0)") and of the input rules of helper/install.md.
+# `helper/`") and of the input rules of helper/install.md.
 #
 # Usage: bash helper/tests/refused_input.sh --list
 #
 # It runs nothing: it prints each refused case on one line, as the printf %q form of its
 # words. The case with no words is an empty line, and the case of one empty word is ''.
-# range/test-m2.sh sends these cases to the range machines over SSH.
+# range/test-fixes.sh sends these cases to the range machines over SSH.
 #
 # The helper is the Rust binary of crates/helper. Its tests run the same cases:
 # crates/helper/tests/refused_input.rs and binary.rs, with the list in
-# crates/helper/tests/common/mod.rs. This file stays only for range/test-m2.sh, and CL2 task 10
-# of docs/designs/check_library.md deletes both.
+# crates/helper/tests/common/mod.rs. This file stays only for range/test-fixes.sh. The port of the
+# shell range tests to seawall-range-test (docs/designs/check_library.md, "Testing") deletes both.
 set -uo pipefail
 
 if [ "$#" -ne 1 ] || [ "$1" != --list ]; then

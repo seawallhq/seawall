@@ -118,7 +118,7 @@ fi
 # service reads the new file when the first connection starts it.
 systemctl try-reload-or-restart ssh
 
-# The fixture of the failing helper command of range/test-m1.sh, on debian-clean only: a dpkg
+# The fixture of the failing helper command of range/test-inspect.sh, on debian-clean only: a dpkg
 # status entry for the package seawall-range-broken in the state half-installed, which
 # "inspect package_version" cannot read (helper/install.md). No apt or dpkg command runs after
 # it, and no shipped check file names the package, so the full check of the machine stays clean.

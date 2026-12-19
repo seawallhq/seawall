@@ -14,9 +14,9 @@ pub const STEP_TYPES: [&str; 3] = [
 /// The health types that the tool runs from its own machine, in the order of "Closed lists".
 pub const HEALTH_TYPES: [&str; 2] = ["ssh_reconnect", "tcp_connect"];
 
-/// The step types that the helper performs. Every step type of [`STEP_TYPES`] is here in the
-/// first slice. A later milestone can declare a step type before the helper performs it, and
-/// then adds it to this list.
+/// The step types that the helper performs. Every step type of [`STEP_TYPES`] is here for now.
+/// A step type can be declared before the helper performs it, and the change that makes the helper
+/// perform it adds it to this list.
 pub const IMPLEMENTED_STEPS: &[StepType] = &[
     StepType::SshDisablePasswordLogin,
     StepType::AccountLock,
@@ -159,7 +159,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_lists_are_the_first_slices() {
+    fn the_lists_are_the_helpers_step_and_health_types() {
         assert_eq!(
             STEP_TYPES,
             [

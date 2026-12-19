@@ -1,8 +1,8 @@
 //! The build tool of the workspace: builds and tests the static helper `seawall-helper` and
 //! writes or checks `helper/SHA256SUMS`.
 //!
-//! docs/designs/check_library.md, "The Rust helper", "Reproducible builds", and "CL0 Rust helper",
-//! task 7, give the commands. crates/xtask/README.md describes them for a reader.
+//! docs/designs/check_library.md, "The Rust helper", and its paragraph "Reproducible builds" give
+//! the commands. crates/xtask/README.md describes them for a reader.
 
 #![forbid(unsafe_code)]
 

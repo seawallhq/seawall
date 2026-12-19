@@ -6,7 +6,7 @@
 # Each machine is one qemu-kvm process of this user, with user-mode networking and one
 # forward from 127.0.0.1:<ssh_port> to the machine's port 22. A machine with the key address
 # (127.0.0.<n>, n from 2 to 254) also gets the forwards <address>:<ssh_port> to its port 22 and
-# <address>:8080 to its port 8080, so that the health check tcp_connect of range/test-m2.sh has
+# <address>:8080 to its port 8080, so that the health check tcp_connect of range/test-fixes.sh has
 # a port 8080 to reach. It needs no root.
 #
 # Variables:

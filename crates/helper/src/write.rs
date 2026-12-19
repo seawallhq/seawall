@@ -1,4 +1,4 @@
-//! `apply`, `confirm` and `reverse` of the first slice's 3 step types, as `apply`, `confirm`,
+//! `apply`, `confirm` and `reverse` of the helper's 3 step types, as `apply`, `confirm`,
 //! `reverse` and the functions that they call in `helper/seawall-helper` do them: the same order
 //! of checks and effects, the same saved state, lock, reverse timer, `reverse-failed` marker,
 //! reasons and exit codes. A saved state that the shell helper wrote is read here, and the other
