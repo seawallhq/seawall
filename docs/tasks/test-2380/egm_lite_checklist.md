@@ -55,14 +55,14 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 
 ## Contested findings
 
-*   Code review finding [1], important, `.claude/workflows/task-runner.js` line 283 and rebase step 4 (line 550): an rtk rewrite hook shortens a diff file written with plain `git`. Evidence: `command -v rtk` finds nothing, no user, project or worktree `settings.json` has a hook that calls rtk, the user's global `CLAUDE.md` names no `RTK.md`, and without an rtk binary a leftover hook would make `git diff` fail and leave an empty file, never a condensed one (code-review.md, "Triage", [1]). A standing completeness check of each diff file is in followups.md. Accepted by: coordinator
+*   Code review finding [1], important, `.claude/workflows/task-runner.js` line 283 and rebase step 4 (line 550): an rtk rewrite hook shortens a diff file written with plain `git`. Evidence: `command -v rtk` finds nothing, no user, project or worktree `settings.json` has a hook that calls rtk, the user's global `CLAUDE.md` names no `RTK.md`, and without an rtk binary a leftover hook makes `git diff` fail and leaves an empty file, never a condensed one (code-review.md, "Triage", [1]). A standing completeness check of each diff file is in followups.md. Accepted by: coordinator
 
 Spec review: not required
 
 ## Handoff
 
 *   Step done: the code-review fix of finding [2] (the whole-file read line in the runner's `BUILDER` brief and SKILL.md manual-flow step 1, also covering [5] and the round-1 P3). The coordinator accepted the contest of [1].
-*   Head: the fix commit, on top of e1d5f79. Last reviewed head: ed45923.
+*   Head: the records commit that names the fix 57d6794 in code-review.md. Last reviewed head: ed45923.
 *   Next: the one fix-diff round (rule 16), `git diff ed45923fd8de1348c612a0852def79be92ff92d2`.
 *   Read: this checklist, code-review.md and diff-review.md.
 
