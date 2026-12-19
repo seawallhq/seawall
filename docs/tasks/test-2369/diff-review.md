@@ -21,3 +21,21 @@ Checked: the reader, writer and Python verifier against the checklist decisions 
 3.  [P3] `Kind::exists_in` writes `version == 2` for the four new kinds. PROPOSE FIX. Verified: `crates/evidence/src/event.rs` line 145. Version 3 does not exist yet, so nothing fails today, but a later raise of `VERSION` would drop the kinds. The fix is `(2..=VERSION).contains(&version)`, with the unit test `exists_in_follows_the_versions` updated to match. Written to followups.md.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 8bf7da2cbdd91227f315bfc530db9eae5293bc06
+
+[✅ LGTM]
+
+Checked the fixes since 4333c70 at head 8bf7da2:
+
+- Finding 1 (final line feed): `scripts/verify_chain.py` and `scripts/tests/test_verify_chain.sh` now end with a line feed (`tail -c 1` prints 0a for both). Only the last line changed. `bash scripts/tests/test_verify_chain.sh` passes.
+- Finding 2 (reason test scope): `the_schema_names_every_reason` in `crates/evidence/tests/chain_tests.rs` (lines 813-831) now cuts the page from `## Reasons, version 2` to the next `\n## ` heading. The slice arithmetic is right: `section[1..].find(...)` gives an offset into `section[1..]`, and `&section[..end + 1]` ends at that heading's line feed. `### ` subheadings do not end the cut. The test fails with a clear message when the heading is missing. The test passes at this head. A mutation check confirms the scope: with only the `stopped` row removed from the table (`stopped` still appears in "Fields in outputs, version 2"), the test fails with "\"Reasons, version 2\" of docs/evidence-schema.md does not name stopped". The page's claim that a test checks the table now holds. `cargo fmt --check -p evidence` is clean.
+- Finding 3 stays a follow-up in `docs/tasks/test-2369/followups.md`, and the code does not change for it. The records (`code-review.md`, `followups.md`, the checklist "## Code-review fixes" and "## Handoff") match the code changes.
+
+### Triage
+
+The round has no findings. Findings 1 and 2 of the code review are fixed at 8bf7da2, and finding 3 stays in followups.md.
+
+Final verdict: LGTM

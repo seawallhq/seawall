@@ -76,10 +76,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (findings 1 and 2 fixed, finding 3 a follow-up), committed.
-*   Last reviewed head: 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6.
-*   Next: fix-diff review round (rule 16) on git diff 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6.
-*   Read: code-review.md, "## Code-review fixes" of this checklist.
+*   Step done: triage of diff review round 2 (fix-diff), Final verdict: LGTM, no findings.
+*   Last reviewed head: 8bf7da2cbdd91227f315bfc530db9eae5293bc06.
+*   Next: code-review tail step.
+*   Read: diff-review.md "## Round 2 (fix-diff)", code-review.md.
 
 ## Writing audit
 
