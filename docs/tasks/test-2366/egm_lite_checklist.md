@@ -91,6 +91,8 @@ The pull request adds this workflow, which the design marks **gate** (CL0 task 1
 
 The owner's acceptance line goes here.
 
+Accepted by: owner
+
 > **BLUF:** The change adds a workflow with a write token and rests on unverified GitHub behavior (an empty release asset, the tag filter) that cannot run before a real release, so a spec review comes before the build.
 
 ---
@@ -99,9 +101,9 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff-review.md last line set to "Final verdict: LGTM" (round 3 had only 2 P3, both in followups.md). "## Gate changes" ends with the placeholder line.
-*   Head: the commit "docs: diff review verdict line (TEST-2366)". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
-*   Next: the owner's acceptance line in "## Gate changes", then the merge.
+*   Step done: the owner's line "Accepted by: owner" is under "## Gate changes". This commit records it with this section (records only).
+*   Head: the commit "docs: owner accepts the gate changes (TEST-2366)". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
+*   Next: the merge through scripts/merge.sh.
 *   Read: "## Gate changes", diff-review.md last line, code-review.md last line.
 
 ---
