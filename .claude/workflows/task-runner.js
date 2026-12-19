@@ -353,7 +353,8 @@ async function reviewRound(kind, n, roundKind, opts) {
       (isSpec ? ' unless the fix is trivial and clearly right.' : ' unless you fix them in this round as item 5 allows.'),
     pass
       ? '3. The first line was ' + LGTM + ', so the round passed (rules 4 and 13): end the section with exactly "' + VERDICT_LGTM + '". P2 and P3 findings listed after the first line go to followups.md, or are fixed as item 5 allows, and do not change the verdict: P2 and P3 findings do not change "' + VERDICT_LGTM + '". Never write "Final verdict: findings ..." for this round.'
-      : '3. The first line was not ' + LGTM + ', so the round did not pass: end the section with "Final verdict: findings ..." with a count' + (last && isSpec ? ', or with "' + VERDICT_KNOWN_RISKS + '" as item 5 says.' : '.'),
+      : last && isSpec ? '3. The first line was not ' + LGTM + ', so the round did not pass, and it was the last spec round: end the section with exactly "' + VERDICT_KNOWN_RISKS + '" as item 5 says. Never write "Final verdict: findings ..." for this round.'
+      : '3. The first line was not ' + LGTM + ', so the round did not pass: end the section with "Final verdict: findings ..." with a count.',
     '4. Run python3 scripts/check_docs.py ' + records + ' and fix what it reports in that file. Its verdict rule checks the verdict line of each round against its first line.',
     pass && isSpec ? '5. The round passed. Apply trivial P2 or P3 fixes to the checklist only.'
       : pass ? '5. The round passed. Change nothing outside the records folder: a change after the last reviewed head needs a new round (rule 5).'
@@ -382,12 +383,15 @@ async function reviewRound(kind, n, roundKind, opts) {
     // and wrote the next round's diff file. They run again after the fix, so the
     // next round's Reviewed head, its diff file and its check log name one commit.
     const again = !pass && !last && !isSpec
+    // After the last failing spec round, known risks need their checklist section: the verify step checks it.
+    const risks = want === VERDICT_KNOWN_RISKS
     const fx = await step(phaseName, 'verdict-fix:' + kind + '-' + n, [
       BUILDER, '',
       'Step: verdict fix of ' + where + '. The triage ended that section with ' + JSON.stringify(exact(tr.final_verdict)) + '. Its first line ' + (pass ? 'was ' + LGTM + ', so the round passed' : 'was not ' + LGTM + ', so the round did not pass') + ', and the section must end with ' + wantText + ' (AGENTS.md rule 4).',
-      '1. In ' + records + ' only, replace the last line of that section that starts with "Final verdict:" with ' + wantText + '. Change nothing else: this records-only fix needs no new round (rule 5).',
-      '2. Run python3 scripts/check_docs.py ' + records + ' and fix what it reports in that file.',
-      '3. Update "## Handoff" and commit with a Conventional Commits message.' + (again ? ' The triage ran scripts/check.sh and wrote the diff file of the next round before this fix, so run them again on the new head. ' + diffInstruction(n + 1, false) : ''),
+      '1. In ' + records + ', replace the last line of that section that starts with "Final verdict:" with ' + wantText + '. Change nothing else in that file. Outside it, change only the "## Handoff" section of ' + CHECKLIST + (risks ? ' and the "## Known risks" section of item 2' : '') + ': this records-only fix needs no new round (rule 5).',
+      ...(risks ? ['2. This was the last spec round (rule 14). When ' + CHECKLIST + ' has no "## Known risks" section, add one above the legend line that records every P0 or P1 of that round still open, as the triage of that section lists them.'] : []),
+      (risks ? '3' : '2') + '. Run python3 scripts/check_docs.py ' + records + ' and fix what it reports in that file.',
+      (risks ? '4' : '3') + '. Update "## Handoff" and commit with a Conventional Commits message.' + (again ? ' The triage ran scripts/check.sh and wrote the diff file of the next round before this fix, so run them again on the new head. ' + diffInstruction(n + 1, false) : ''),
       'Return the head sha and final_verdict, the last line of that section that starts with "Final verdict:", exactly as written.',
     ].join('\n'), TRIAGE_SCHEMA, where, key, roundFile)
     st.head = fx.head

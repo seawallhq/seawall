@@ -372,6 +372,62 @@ None: a scripted clean rebase.
 
 Final verdict: LGTM
 EOF
+verdict_case 'an unclosed fence in reviewer output ends at the triage' diff-review.md clean <<EOF
+## Round 1
+
+$reviewed
+
+[P1] a bug.
+
+\`\`\`text
+an open block
+
+### Triage
+
+1.  [P1] a bug: PROPOSE FIX, applied.
+
+Final verdict: findings 1 P1
+
+## Round 2
+
+$reviewed
+
+$lgtm
+
+### Triage
+
+None.
+
+Final verdict: LGTM
+EOF
+verdict_case 'a round after an unclosed fence is still checked' diff-review.md 26 <<EOF
+## Round 1
+
+$reviewed
+
+[P1] a bug.
+
+\`\`\`text
+an open block
+
+### Triage
+
+1.  [P1] a bug: PROPOSE FIX, applied.
+
+Final verdict: findings 1 P1
+
+## Round 2
+
+$reviewed
+
+$lgtm
+
+### Triage
+
+1.  [P3] a nit: written to followups.md.
+
+Final verdict: findings 1 P3
+EOF
 verdict_case 'a code-review.md, which the rule does not read' code-review.md clean <<EOF
 ## Round 1
 

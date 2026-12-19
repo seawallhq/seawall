@@ -22,7 +22,9 @@ the end of the file. Its reviewer output starts at the first non-blank line afte
 after a "Reviewed head:" line when there is one. When that line is [✅ LGTM], the last
 "Final verdict:" line of the round must be exactly "Final verdict: LGTM", P2 and P3 findings
 included. Otherwise that line must not be "Final verdict: LGTM". A round with no "Final verdict:"
-line is a finding too. Lines inside fenced code blocks do not count.
+line is a finding too. Lines inside fenced code blocks do not count. A fence that the reviewer
+output leaves open ends at the "### Triage" heading, or at a round heading when it does not close
+before the next "### Triage" heading.
 Prints one line per problem as PATH:LINE: RULE: TEXT and exits 1 when it finds any.
 """
 
@@ -73,6 +75,7 @@ LEGEND = "### 🔍 Assumption Lifecycle Legend:"
 # The records whose rounds the verdict rule reads, and the lines it compares (AGENTS.md rule 4).
 VERDICT_RECORD = re.compile(r"^docs/tasks/[^/]+/(spec-review|diff-review)\.md$")
 ROUND_HEADING = "## Round "
+TRIAGE_HEADING = "### Triage"
 LGTM = "[✅ LGTM]"
 VERDICT = "Final verdict:"
 VERDICT_LGTM = "Final verdict: LGTM"
@@ -186,6 +189,10 @@ class FenceTracker:
     def is_open(self) -> bool:
         return bool(self.marker)
 
+    def close(self) -> None:
+        """Closes an open block, as its closing fence would."""
+        self.marker, self.example, self.paragraph = "", False, False
+
     def end_with_item(self, line: str) -> None:
         """Closes an open block when a non-blank line is indented less than its list item content.
 
@@ -222,12 +229,31 @@ class FenceTracker:
         return True
 
 
+def closes_before_triage(marker: str, rest: list[str]) -> bool:
+    """Tells whether a fence that opened with marker closes in rest before a "### Triage" heading."""
+    for line in rest:
+        if line == TRIAGE_HEADING:
+            return False
+        fence = fence_line(line.expandtabs(4))
+        if fence and fence.group(2)[0] == marker[0] and len(fence.group(2)) >= len(marker) and not fence.group(3).strip():
+            return True
+    return False
+
+
 def check_verdicts(rel: str, lines: list[str]) -> list[str]:
     """Checks that each review round ends with the verdict line that its first line calls for."""
     problems: list[str] = []
     rounds: list[dict] = []
     fences = FenceTracker()
     for number, line in enumerate(lines, start=1):
+        # Reviewer output can open a fence that it never closes, and AGENTS.md rule 4 keeps that text as
+        # written. A "### Triage" heading, or a round heading when the open fence does not close before the
+        # next "### Triage" heading, ends such a fence, so the triage, its verdict and later rounds count.
+        if fences.is_open() and (
+            line == TRIAGE_HEADING
+            or (line.startswith(ROUND_HEADING) and not closes_before_triage(fences.marker, lines[number:]))
+        ):
+            fences.close()
         fences.end_with_item(line)
         inside = fences.feed(number, line) or fences.is_open()
         if not inside and line.startswith(ROUND_HEADING):

@@ -262,6 +262,16 @@ flow('verdict: a passing spec round whose triage wrote findings gets a verdict-f
   assert.deepEqual(o.labels.slice(2, 5), ['triage:spec-1', 'verdict-fix:spec-1', 'build'])
   assert.ok(o.prompt('verdict-fix:spec-1').includes(SPEC_FILE + ', ## Round 1'))
 })
+flow('verdict: the last failing spec round asks for known risks only, and its verdict-fix step adds the Known risks section', async () => {
+  const s = { ...cleanScript(), 'review:spec-1': review(P1), 'review:spec-2': review(P1), 'triage:spec-2': triaged(H.h1b, 'Final verdict: findings 1 P1'),
+    'verdict-fix:spec-2': triaged(H.hx, 'Final verdict: known risks'),
+    verify: verifyAnswer({ spec_final: 'Final verdict: known risks', known_risks: true }) }
+  const o = await run(baseArgs(), s)
+  ready(o)
+  assert.ok(!o.prompt('triage:spec-2').includes('with a count'))
+  assert.ok(o.prompt('triage:spec-2').includes('end the section with exactly "Final verdict: known risks"'))
+  assert.ok(o.prompt('verdict-fix:spec-2').includes('"## Known risks" section'))
+})
 flow('verdict: a failing diff round whose triage wrote LGTM is fixed before the next round, which reviews the fix head', async () => {
   const s = { ...cleanScript(), 'review:diff-1': review(P1), 'triage:diff-1': triaged(H.h3, VERDICT_LGTM),
     'verdict-fix:diff-1': triaged(H.hx, 'Final verdict: findings 1 P1'), 'review:diff-2': review(LGTM), 'triage:diff-2': triaged(H.h4) }
@@ -290,7 +300,7 @@ flow('verdict: the triage prompt keeps LGTM for P2 and P3 findings and runs chec
   assert.ok(passed.includes('P2 and P3 findings do not change "' + VERDICT_LGTM + '"'))
   assert.ok(passed.includes('end the section with exactly "' + VERDICT_LGTM + '"'))
   assert.ok(passed.includes('Run python3 scripts/check_docs.py ' + DIFF_FILE))
-  assert.ok(passed.includes('return the head sha and final_verdict'.replace('return', 'Return')))
+  assert.ok(passed.includes('Return the head sha and final_verdict'))
   assert.ok(!o.prompt('triage:diff-1').includes('do not change "' + VERDICT_LGTM + '"'), 'a failing round keeps LGTM')
 })
 
