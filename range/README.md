@@ -90,7 +90,17 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 *   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`.
 *   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs after a failed `up.sh` or after `down.sh`.
 
-`<dir>/run/` holds secrets while the range runs. They are the private keys `read_key` and `write_key`, the private host key `<name>.host_key` of each machine and the guest password. `down.sh` deletes the folder. Never commit it. The range folder is outside the repository. The `integration` job sets `SEAWALL_RANGE_DIR` to `$RUNNER_TEMP/seawall-range`. On the range host, the folder comes from the environment or `range/local.env`. So `.gitignore` has no entry for it. Keep the range folder outside every clone of this repository.
+`<dir>/run/` holds secrets while the range runs. These files hold them:
+
+*   `read_key` and `write_key`: the private keys of the run.
+*   `<name>.host_key`: the private host key of a machine.
+*   `guest_password`, and `<name>.provision.env` of a planted machine: the guest password.
+*   `<name>.user-data`: copies of the private host key and of `<name>.provision.env`.
+*   `<name>.seed.img`: a copy of `<name>.user-data`.
+
+`down.sh` deletes the folder. Never commit it. The range folder is outside the repository.
+
+The `integration` job sets `SEAWALL_RANGE_DIR` to `$RUNNER_TEMP/seawall-range`. On the range host, the folder comes from the environment or `range/local.env`. So `.gitignore` has no entry for it. Keep the range folder outside every clone of this repository.
 
 ## Reach the machines
 

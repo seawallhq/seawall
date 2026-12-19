@@ -96,13 +96,19 @@ The audit covers the text that this task added or changed in each document.
 *   docs/threat-model.md: better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
 *   helper/install.md: better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
 *   range/README.md: better-writing: two sentences over 22 words (the list of secrets in `<dir>/run/`, the sentence on where the range folder is), split into four. no-ai-slop: no finding. humanizer: no finding.
+*   range/README.md, after code-review finding 2: better-writing: the paragraph on secrets had more than four sentences, so it became a list of the files that hold secrets and two short paragraphs. no-ai-slop: no finding. humanizer: no finding.
 *   docs/evidence-schema.md lists no lines of `fix_plan`, so it did not change and has no entry.
 
 Spec review: required
 
+## Code-review fixes
+
+*   Finding 1 (AGENTS.md line 3): removed ", after M2 closes", so that it matches README.md and llms.txt.
+*   Finding 2 (range/README.md, secrets in `<dir>/run/`): the paragraph now names `guest_password`, `<name>.provision.env`, `<name>.user-data` and `<name>.seed.img` as files that hold secrets (range/up.sh lines 250, 278 to 293, 305 to 310, 326). The P3 item in followups.md is closed and removed.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1, `Final verdict: LGTM`, one P3 in followups.md.
-*   Head: the commit `docs: triage of diff review round 1 (TEST-2354)`; reviewed head 965f314a2705a9426a975e84831bbfd241c20336.
-*   Next step: pull request and code review.
-*   Files to read: diff-review.md, followups.md.
+*   Step done: code-review fixes of findings 1 and 2, committed; scripts/check.sh run after the commit.
+*   Head: the commit `fix: code-review findings of TEST-2354`; last reviewed head 965f314a2705a9426a975e84831bbfd241c20336.
+*   Next step: fix-diff review round (rule 16) of `git diff 965f314a2705a9426a975e84831bbfd241c20336`, in diff-round-2.diff of the runner's round folder.
+*   Files to read: code-review.md, the "## Code-review fixes" section of this checklist.
