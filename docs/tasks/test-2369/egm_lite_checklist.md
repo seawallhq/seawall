@@ -38,24 +38,24 @@ CL0 (M3) is merged: its last task, M3-K (TEST-2365), merged as 1678ada, the revi
 
 ## Change targets
 
-- [ ] [crates/evidence/src/event.rs](../../../crates/evidence/src/event.rs) (Modify): `VERSION = 2`, `MIN_VERSION = 1`, `Event.version`, the new kinds and states, `REASONS`, `Kind::exists_in`, `Kind::allows(version, state)`, `to_line` with `self.version`, and the unit tests.
-- [ ] [crates/evidence/src/lib.rs](../../../crates/evidence/src/lib.rs) (Modify): the re-export of `MIN_VERSION`, `parse_line` under the line's version, `Event.version` from `v`, `walk_chain` refusing a lower `v` than the previous line's, the `version` of `Error::StateNotAllowed` and its texts, the new `Error::VersionLowered` and its text.
-- [ ] [crates/evidence/src/writer.rs](../../../crates/evidence/src/writer.rs) (Modify): `open` keeps the `v` of the last line. `append` checks version, kind and state, and refuses a version lower than the last line's with `VersionLowered`. The doc comment of `open` says it goes on from a version 1 last line. The test helper `event` sets `version`.
-- [ ] [crates/evidence/tests/chain_tests.rs](../../../crates/evidence/tests/chain_tests.rs) (Modify): `version` in the event helpers, the v1 and mixed sample tests, `lines_are_checked_under_their_own_version`, `event_version_round_trips`, and a test that `docs/evidence-schema.md` names every reason of `REASONS`.
-- [ ] `crates/evidence/tests/sample/v1/` (Create, by `git mv` of `tests/sample/record/` and `tests/sample/last-fingerprint`, bytes unchanged).
-- [ ] `crates/evidence/tests/sample/mixed/` (Create: `record/` and `last-fingerprint`, written with `EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests mixed_sample_written_by_the_crate`).
-- [ ] `crates/evidence/tests/sample/record/` and `crates/evidence/tests/sample/last-fingerprint` (Delete, moved to `v1/`).
-- [ ] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (Modify, the two `Event` literals in `write_corr` and in the recovery at start): `version: VERSION`. Required by the new field. Also the gate lines of the Gate lines decision: `HelperDecision`, `helper_decision`, `gate_outcome` and their unit tests.
-- [ ] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) and [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) (Modify, two `Event` literals each): `version: evidence::VERSION`. Required by the new field. In `gateway_tests.rs`, the two `outputs["expected"]` asserts (lines 562 and 993) take the object form and assert `helper_arch` and `helper_version`.
-- [ ] [docs/agents.md](../../agents.md) (Modify, the gate's record lines at lines 528 and 616: the passing `check` line and the refusals `helper_checksum_mismatch` and `helper_too_old`): the `outputs` of the Gate lines decision.
-- [ ] [crates/cli/src/record.rs](../../../crates/cli/src/record.rs) (Modify): `record_reason` maps `Error::VersionLowered` to `record_malformed`. Required by the new variant.
-- [ ] [scripts/verify_chain.py](../../../scripts/verify_chain.py) (Modify): `MIN_VERSION`, `VERSION`, `STATES` per version, `check_line` under the line's version, `verify()` refusing a lower `v` than the previous line's, the docstring.
-- [ ] [scripts/tests/test_verify_chain.sh](../../../scripts/tests/test_verify_chain.sh) (Modify): the version 1 sample at its new path, the mixed-sample and per-version cases, the lower-`v` case, and the header comment.
-- [ ] [docs/evidence-schema.md](../../evidence-schema.md) (Modify): version 2 in full, as DOC1 above says.
-- [ ] [crates/evidence/README.md](../../../crates/evidence/README.md) (Modify): "each line is checked under its own version", the two samples, the files.
-- [ ] Search with `grep -rn` for other documents and scripts that say `v` is always 1, name `tests/sample/record` or `tests/sample/last-fingerprint`, or count the sample's lines, outside `docs/designs/` and `docs/tasks/`. Change only those that the move makes wrong, and add each one to these targets first.
-- [ ] Writing audit (rule 18) of `docs/evidence-schema.md`, `crates/evidence/README.md` and `docs/agents.md`: better-writing, no-ai-slop and humanizer, in that order, recorded under "## Writing audit".
-- [ ] Targeted checks: `cargo fmt --all --check`, `cargo clippy -p evidence -p gateway -p cli --all-targets --locked -- -D warnings`, `cargo test -p evidence -p gateway -p cli --locked`, `bash scripts/tests/test_verify_chain.sh`, `python3 scripts/verify_chain.py docs/runs/m2` (prints the fingerprint of `docs/runs/m2/README.md`), `shellcheck scripts/tests/test_verify_chain.sh`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
+- [x] [crates/evidence/src/event.rs](../../../crates/evidence/src/event.rs) (Modify): `VERSION = 2`, `MIN_VERSION = 1`, `Event.version`, the new kinds and states, `REASONS`, `Kind::exists_in`, `Kind::allows(version, state)`, `to_line` with `self.version`, and the unit tests.
+- [x] [crates/evidence/src/lib.rs](../../../crates/evidence/src/lib.rs) (Modify): the re-export of `MIN_VERSION`, `parse_line` under the line's version, `Event.version` from `v`, `walk_chain` refusing a lower `v` than the previous line's, the `version` of `Error::StateNotAllowed` and its texts, the new `Error::VersionLowered` and its text.
+- [x] [crates/evidence/src/writer.rs](../../../crates/evidence/src/writer.rs) (Modify): `open` keeps the `v` of the last line. `append` checks version, kind and state, and refuses a version lower than the last line's with `VersionLowered`. The doc comment of `open` says it goes on from a version 1 last line. The test helper `event` sets `version`.
+- [x] [crates/evidence/tests/chain_tests.rs](../../../crates/evidence/tests/chain_tests.rs) (Modify): `version` in the event helpers, the v1 and mixed sample tests, `lines_are_checked_under_their_own_version`, `event_version_round_trips`, and a test that `docs/evidence-schema.md` names every reason of `REASONS`.
+- [x] `crates/evidence/tests/sample/v1/` (Create, by `git mv` of `tests/sample/record/` and `tests/sample/last-fingerprint`, bytes unchanged).
+- [x] `crates/evidence/tests/sample/mixed/` (Create: `record/` and `last-fingerprint`, written with `EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests mixed_sample_written_by_the_crate`).
+- [x] `crates/evidence/tests/sample/record/` and `crates/evidence/tests/sample/last-fingerprint` (Delete, moved to `v1/`).
+- [x] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (Modify, the two `Event` literals in `write_corr` and in the recovery at start): `version: VERSION`. Required by the new field. Also the gate lines of the Gate lines decision: `HelperDecision`, `helper_decision`, `gate_outcome` and their unit tests.
+- [x] [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) and [crates/cli/tests/cli_tests.rs](../../../crates/cli/tests/cli_tests.rs) (Modify, two `Event` literals each): `version: evidence::VERSION`. Required by the new field. In `gateway_tests.rs`, the two `outputs["expected"]` asserts (lines 562 and 993) take the object form and assert `helper_arch` and `helper_version`.
+- [x] [docs/agents.md](../../agents.md) (Modify, the gate's record lines at lines 528 and 616: the passing `check` line and the refusals `helper_checksum_mismatch` and `helper_too_old`): the `outputs` of the Gate lines decision.
+- [x] [crates/cli/src/record.rs](../../../crates/cli/src/record.rs) (Modify): `record_reason` maps `Error::VersionLowered` to `record_malformed`. Required by the new variant.
+- [x] [scripts/verify_chain.py](../../../scripts/verify_chain.py) (Modify): `MIN_VERSION`, `VERSION`, `STATES` per version, `check_line` under the line's version, `verify()` refusing a lower `v` than the previous line's, the docstring.
+- [x] [scripts/tests/test_verify_chain.sh](../../../scripts/tests/test_verify_chain.sh) (Modify): the version 1 sample at its new path, the mixed-sample and per-version cases, the lower-`v` case, and the header comment.
+- [x] [docs/evidence-schema.md](../../evidence-schema.md) (Modify): version 2 in full, as DOC1 above says.
+- [x] [crates/evidence/README.md](../../../crates/evidence/README.md) (Modify): "each line is checked under its own version", the two samples, the files.
+- [x] Search with `grep -rn` for other documents and scripts that say `v` is always 1, name `tests/sample/record` or `tests/sample/last-fingerprint`, or count the sample's lines, outside `docs/designs/` and `docs/tasks/`. Change only those that the move makes wrong, and add each one to these targets first.
+- [x] Writing audit (rule 18) of `docs/evidence-schema.md`, `crates/evidence/README.md` and `docs/agents.md`: better-writing, no-ai-slop and humanizer, in that order, recorded under "## Writing audit".
+- [x] Targeted checks: `cargo fmt --all --check`, `cargo clippy -p evidence -p gateway -p cli --all-targets --locked -- -D warnings`, `cargo test -p evidence -p gateway -p cli --locked`, `bash scripts/tests/test_verify_chain.sh`, `python3 scripts/verify_chain.py docs/runs/m2` (prints the fingerprint of `docs/runs/m2/README.md`), `shellcheck scripts/tests/test_verify_chain.sh`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -76,10 +76,19 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (1 P1, 1 P2, 2 P3, all PROPOSE FIX, applied to this checklist), the last spec round.
-*   Head: the commit of this step, on top of 1a65a7d.
-*   Next: exec of the change targets.
-*   Read: this checklist (Decisions, Change targets, Known risks), spec-review.md "## Round 2".
+*   Step done: build (exec of every change target, targeted checks, writing audit), committed.
+*   Head: the commit "feat: record version 2 (TEST-2369)" on top of 8b0254e.
+*   Next: diff review round 1 of the diff in the runner's scratchpad, diff-round-1.diff.
+*   Read: this checklist (Decisions, Change targets, Writing audit), then the diff.
+
+## Writing audit
+
+*   docs/evidence-schema.md, better-writing: six sentences over the 22-word limit of a concept page (the intro, "Versions", "Gate lines", the reasons table note, the mixed sample bullet, the bless note) split into two each. One banned modal ("could" in the `owner_lookup_failed` row) replaced by a plain statement.
+*   docs/evidence-schema.md, no-ai-slop: detect found no pattern (no contrast, reveal, kicker, recap or puffery). No edit.
+*   docs/evidence-schema.md, humanizer: no finding. No edit.
+*   crates/evidence/README.md, better-writing: the sentence on the reader (30 words) split into two. No other finding.
+*   crates/evidence/README.md, no-ai-slop: no finding. humanizer: no finding.
+*   docs/agents.md, better-writing: no finding (sentences under 22 words with code counted as one word, no banned modal). no-ai-slop: no finding. humanizer: no finding.
 
 ## Known risks
 

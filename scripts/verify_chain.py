@@ -4,7 +4,8 @@
 Usage: scripts/verify_chain.py [--anchor FILE] RECORD_DIR
 
 RECORD_DIR holds the files evidence-000001.jsonl, evidence-000002.jsonl and so on. The script
-checks every line and the chain of fingerprints across the files. With --anchor, it also compares
+checks every line and the chain of fingerprints across the files. Each line is checked under its
+own version, v 1 or 2, and no line has a lower v than the line before it. With --anchor, it also compares
 the last fingerprint with the one in FILE, which the operator stored off the machine.
 
 The format, the output and the exit codes are in docs/evidence-schema.md.
@@ -40,8 +41,10 @@ KEYS = (
     "state",
     "prev",
 )
-# The states that each kind allows. None stands for a null state.
-STATES = {
+MIN_VERSION = 1
+VERSION = 2
+# Per version, the kinds and the states that each kind allows. None stands for a null state.
+_STATES_V1 = {
     "check": {"finding", "clean", "not_checked", "check_failed"},
     "intent": {None},
     "outcome": {"applied", "reversed", "failed", "unknown"},
@@ -51,6 +54,20 @@ STATES = {
     "removed": {None},
     "control": {None},
 }
+STATES = {
+    1: _STATES_V1,
+    2: {
+        **_STATES_V1,
+        "outcome": _STATES_V1["outcome"] | {"not_started", "watch_passed", "watch_failed"},
+        "run": {None},
+        "read": {None},
+        "exception": {None},
+        "data_import": {None},
+    },
+}
+# Every kind and every state of any version.
+ALL_KINDS = set().union(*STATES.values())
+ALL_STATES = set().union(*(s for table in STATES.values() for s in table.values())) - {None}
 FILE_NAME = re.compile(r"\Aevidence-([0-9]+)\.jsonl\Z")
 FINGERPRINT = re.compile(r"\A[0-9a-f]{64}\Z")
 SURROGATE = re.compile("[\ud800-\udfff]")
@@ -176,8 +193,9 @@ def _opt_string(obj: dict, key: str) -> None:
         raise ValueError("%s is not a string or null" % key)
 
 
-def check_line(text: str) -> tuple[int, str]:
-    """Checks one line without its line feed. Returns its seq and prev, or raises ValueError."""
+def check_line(text: str) -> tuple[int, int, str]:
+    """Checks one line without its line feed under its own version. Returns its v, seq and prev,
+    or raises ValueError."""
     _check_depth(text)
     obj = json.loads(
         text,
@@ -193,27 +211,33 @@ def check_line(text: str) -> tuple[int, str]:
     if _has_surrogate(obj):
         raise ValueError("a string holds a surrogate code point")
     v = _uint(obj, "v")
-    if v != 1:
-        raise ValueError("v is %d, not 1" % v)
+    if not MIN_VERSION <= v <= VERSION:
+        raise ValueError("v is %d, not from %d to %d" % (v, MIN_VERSION, VERSION))
     seq = _uint(obj, "seq")
     _string(obj, "installation")
     _string(obj, "time")
     for key in ("corr", "component", "target", "action"):
         _opt_string(obj, key)
     kind = _string(obj, "kind")
-    if kind not in STATES:
+    if kind not in ALL_KINDS:
         raise ValueError("unknown kind %s" % kind)
     state = obj["state"]
     if state is not None and not isinstance(state, str):
         raise ValueError("state is not a string or null")
-    if state not in STATES[kind]:
+    if state is not None and state not in ALL_STATES:
+        raise ValueError("unknown state %s" % state)
+    table = STATES[v]
+    if kind not in table:
+        raise ValueError("kind %s does not exist in version %d" % (kind, v))
+    if state not in table[kind]:
         raise ValueError(
-            "kind %s does not allow state %s" % (kind, "null" if state is None else state)
+            "kind %s does not allow state %s in version %d"
+            % (kind, "null" if state is None else state, v)
         )
     prev = _string(obj, "prev")
     if not FINGERPRINT.match(prev):
         raise ValueError("prev is not 64 lower-case hexadecimal characters")
-    return seq, prev
+    return v, seq, prev
 
 
 def verify(directory: Path) -> str:
@@ -221,6 +245,7 @@ def verify(directory: Path) -> str:
     files = record_files(directory)
     last_seq = 0
     last_fp = ZERO
+    last_v = MIN_VERSION
     for i, path in enumerate(files):
         try:
             handle = path.open("rb")
@@ -237,9 +262,13 @@ def verify(directory: Path) -> str:
                     body = raw[:-1]
                     try:
                         text = body.decode("utf-8")
-                        seq, prev = check_line(text)
+                        v, seq, prev = check_line(text)
                     except (ValueError, RecursionError) as e:
                         raise Malformed("%s: %s" % (where, e)) from e
+                    if v < last_v:
+                        raise Malformed(
+                            "%s: v is %d, lower than v %d of the previous line" % (where, v, last_v)
+                        )
                     if seq != last_seq + 1:
                         raise Malformed("%s: seq %d does not follow seq %d" % (where, seq, last_seq))
                     if prev != last_fp:
@@ -248,6 +277,7 @@ def verify(directory: Path) -> str:
                             % (where, prev, last_fp)
                         )
                     last_seq = seq
+                    last_v = v
                     last_fp = hashlib.sha256(body).hexdigest()
             except OSError as e:
                 raise Fatal("%s: %s" % (path, e)) from e

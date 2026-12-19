@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-pub use event::{Event, KEYS, Kind, State, VERSION};
+pub use event::{Event, KEYS, Kind, MIN_VERSION, REASONS, State, VERSION};
 pub use writer::{Writer, fingerprint};
 
 /// The `prev` of the first line of a record.
@@ -37,12 +37,22 @@ pub const ZERO_FINGERPRINT: &str =
 pub enum Error {
     /// Reading or writing the record failed.
     Io(io::Error),
-    /// The event's kind does not allow its state.
+    /// The event's version is outside [`MIN_VERSION`] to [`VERSION`], its kind does not exist in
+    /// its version, or its kind does not allow its state in its version.
     StateNotAllowed {
+        /// The version of the event.
+        version: u64,
         /// The kind of the event.
         kind: Kind,
         /// The state of the event.
         state: Option<State>,
+    },
+    /// The event's version is lower than the version of the last line of the record.
+    VersionLowered {
+        /// The version of the event.
+        version: u64,
+        /// The version of the last line of the record.
+        previous: u64,
     },
     /// A file or a line is not in the record's format.
     Malformed {
@@ -68,12 +78,14 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Io(e) => write!(f, "record I/O error: {e}"),
-            Error::StateNotAllowed { kind, state } => write!(
-                f,
-                "kind {} does not allow state {}",
-                kind.name(),
-                state.map_or("null", State::name)
-            ),
+            Error::StateNotAllowed {
+                version,
+                kind,
+                state,
+            } => f.write_str(&version_problem(*version, *kind, *state)),
+            Error::VersionLowered { version, previous } => {
+                f.write_str(&lowered(*version, *previous))
+            }
             Error::Malformed {
                 file,
                 line: 0,
@@ -110,6 +122,28 @@ impl From<io::Error> for Error {
     }
 }
 
+/// The text for a version outside the range, a kind that does not exist in its version, or a
+/// state that the kind does not allow in its version. The reader and the writer give the same
+/// texts.
+fn version_problem(version: u64, kind: Kind, state: Option<State>) -> String {
+    if !(MIN_VERSION..=VERSION).contains(&version) {
+        format!("v is {version}, not from {MIN_VERSION} to {VERSION}")
+    } else if !kind.exists_in(version) {
+        format!("kind {} does not exist in version {version}", kind.name())
+    } else {
+        format!(
+            "kind {} does not allow state {} in version {version}",
+            kind.name(),
+            state.map_or("null", State::name)
+        )
+    }
+}
+
+/// The text for a line whose `v` is lower than the `v` of the line before it.
+fn lowered(version: u64, previous: u64) -> String {
+    format!("v is {version}, lower than v {previous} of the previous line")
+}
+
 /// Reads the lines of every file of the record in order, each parsed as JSON.
 ///
 /// It does not check the chain: use [`verify_chain`] for that. A missing directory is an I/O
@@ -128,8 +162,9 @@ pub fn read_all(dir: impl AsRef<Path>) -> Result<Vec<Value>, Error> {
 /// fingerprint, or 64 zeros for a record with no lines.
 ///
 /// Each line must end with a line feed, hold exactly the keys of [`KEYS`] with their types, have
-/// `v` 1 and a state that its kind allows, and be byte for byte the line that
-/// [`Event::to_line`] rebuilds from its fields. Its `seq` must be the previous `seq` plus 1,
+/// a `v` from [`MIN_VERSION`] to [`VERSION`] that is not lower than the `v` of the line before
+/// it, a kind that exists in its version and a state that its kind allows in its version, and be
+/// byte for byte the line that [`Event::to_line`] rebuilds from its fields. Its `seq` must be the previous `seq` plus 1,
 /// from 1, and its `prev` the fingerprint of the previous line. The error names the first
 /// failure with its file and line number.
 pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
@@ -158,8 +193,16 @@ fn walk_chain(
 ) -> Result<String, Error> {
     let mut last_seq = 0u64;
     let mut last_fp = ZERO_FINGERPRINT.to_string();
+    let mut last_version = MIN_VERSION;
     for_each_line(dir, |file, line_no, raw| {
-        let (_, seq, prev) = parse_line(file, line_no, raw)?;
+        let (event, seq, prev) = parse_line(file, line_no, raw)?;
+        if event.version < last_version {
+            return Err(malformed(
+                file,
+                line_no,
+                lowered(event.version, last_version),
+            ));
+        }
         let broken = |reason: String| Error::BrokenChain {
             file: file.to_path_buf(),
             line: line_no,
@@ -176,6 +219,7 @@ fn walk_chain(
         f(file, line_no, raw)?;
         last_seq = seq;
         last_fp = fingerprint(raw);
+        last_version = event.version;
         Ok(())
     })?;
     Ok(last_fp)
@@ -267,9 +311,9 @@ fn malformed(file: &Path, line: usize, reason: impl fmt::Display) -> Error {
     }
 }
 
-/// Parses one line without its line feed and checks its keys, types, version and state, and that
-/// it is byte for byte the line that [`Event::to_line`] rebuilds. Returns the event, `seq` and
-/// `prev`.
+/// Parses one line without its line feed and checks its keys, types, version, and its kind and
+/// state under its own version, and that it is byte for byte the line that [`Event::to_line`]
+/// rebuilds. Returns the event, `seq` and `prev`.
 pub(crate) fn parse_line(
     file: &Path,
     line_no: usize,
@@ -284,8 +328,10 @@ pub(crate) fn parse_line(
         return Err(bad(format!("the keys are not exactly {}", KEYS.join(","))));
     }
     let v = uint(&obj, "v").map_err(&bad)?;
-    if v != VERSION {
-        return Err(bad(format!("v is {v}, not {VERSION}")));
+    if !(MIN_VERSION..=VERSION).contains(&v) {
+        return Err(bad(format!(
+            "v is {v}, not from {MIN_VERSION} to {VERSION}"
+        )));
     }
     let seq = uint(&obj, "seq").map_err(&bad)?;
     let kind_name = string(&obj, "kind").map_err(&bad)?;
@@ -298,12 +344,8 @@ pub(crate) fn parse_line(
         }
         _ => return Err(bad("state is not a string or null".into())),
     };
-    if !kind.allows(state) {
-        return Err(bad(format!(
-            "kind {} does not allow state {}",
-            kind.name(),
-            state.map_or("null", State::name)
-        )));
+    if !kind.allows(v, state) {
+        return Err(bad(version_problem(v, kind, state)));
     }
     let prev = string(&obj, "prev").map_err(&bad)?;
     if prev.len() != 64
@@ -316,6 +358,7 @@ pub(crate) fn parse_line(
         ));
     }
     let event = Event {
+        version: v,
         installation: string(&obj, "installation").map_err(&bad)?,
         time: string(&obj, "time").map_err(&bad)?,
         corr: opt_string(&obj, "corr").map_err(&bad)?,

@@ -1,0 +1,2 @@
+{"v":2,"installation":"inst-sample","seq":15,"time":"2026-12-18T09:05:00Z","corr":"corr-2","kind":"outcome","component":"gateway","target":"host-a","action":"apply","inputs":{},"outputs":{},"state":"watch_passed","prev":"af126cfd7421b54b238eb4409930b18acecba20ba7304f7ef1c39b67def22ce1"}
+{"v":2,"installation":"inst-sample","seq":16,"time":"2026-12-18T09:06:00Z","corr":"corr-2","kind":"outcome","component":"gateway","target":"host-a","action":"apply","inputs":{},"outputs":{},"state":"watch_failed","prev":"05cfbb70624698f8f109a8c864aeab871a41c6c473398a2acab20f3b1f8ea102"}
