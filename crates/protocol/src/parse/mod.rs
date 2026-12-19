@@ -16,6 +16,7 @@
 
 use std::fmt;
 
+pub mod approvers;
 pub mod dpkg_status;
 pub mod nft;
 pub mod os_release;

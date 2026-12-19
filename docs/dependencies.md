@@ -10,6 +10,7 @@ Checked on 2026-12-19. The version is the one in `Cargo.lock`. The newest releas
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway`, `executor` | Apache-2.0 | 0.66.2 |
 | Async runtime | `tokio` | 1.54.2 | `rt`, `net`, `time` | `gateway`, `executor`, `russh` | MIT | 1.54.2 |
+| Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper` | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum | `sha2` | 0.11.3 | Default | `evidence`, `gateway`, `helper`, `protocol`, `xtask`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `checks`, `gateway` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip` | `evidence`, `gateway`, `executor`, `cli` | MIT OR Apache-2.0 | 1.0.157 |

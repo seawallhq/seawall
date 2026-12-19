@@ -4,6 +4,8 @@ use crate::args::{
     ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id, valid_port,
 };
 use crate::debver::valid_debian_version;
+use crate::parse::approvers::{MAX_APPROVERS, REASONS};
+use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::LISTENING_VALUES;
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
@@ -16,6 +18,10 @@ pub const FACTS: [&str; 7] = [
     "pending",
     "os_release",
 ];
+
+/// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]. The
+/// helper reads the fact from CL1 task 3 on, which adds it to [`FACTS`] and [`Fact`].
+pub const APPROVER_KEYS: &str = "approver_keys";
 
 /// The most bytes that one `inspect` prints. The tool treats a longer output as
 /// `helper_failed`.
@@ -56,6 +62,9 @@ pub enum ValueForm {
     PlanIdsOrNone,
     /// `<id> <version>`: [`valid_distribution`].
     Distribution,
+    /// The enrolled approver keys: `none`, `invalid <reason>` with a reason of the approvers file,
+    /// or 1 to 64 lines `<key id> <SHA256 fingerprint>` with no key id and no fingerprint twice.
+    ApproverKeys,
 }
 
 impl ValueForm {
@@ -79,8 +88,36 @@ impl ValueForm {
                 }
             }
             Self::Distribution => valid_distribution(value),
+            Self::ApproverKeys => valid_approver_keys(value),
         }
     }
+}
+
+/// A value of [`ValueForm::ApproverKeys`].
+fn valid_approver_keys(value: &str) -> bool {
+    if value == "none" {
+        return true;
+    }
+    if let Some(reason) = value.strip_prefix("invalid ") {
+        return REASONS.contains(&reason);
+    }
+    let mut ids = Vec::new();
+    let mut fingerprints = Vec::new();
+    for line in value.split('\n') {
+        let Some((id, fingerprint)) = line.split_once(' ') else {
+            return false;
+        };
+        if !valid_key_id(id)
+            || !valid_fingerprint(fingerprint)
+            || ids.contains(&id)
+            || fingerprints.contains(&fingerprint)
+        {
+            return false;
+        }
+        ids.push(id);
+        fingerprints.push(fingerprint);
+    }
+    ids.len() <= MAX_APPROVERS
 }
 
 /// A fact of the helper's `inspect`.
@@ -289,6 +326,53 @@ mod tests {
         }
         assert!(!Fact::HelperChecksum.can_print(&hex.to_uppercase()));
         assert!(!Fact::HelperChecksum.can_print(&hex[..63]));
+    }
+
+    #[test]
+    fn approver_keys_value_form() {
+        let fp = |c: char| format!("SHA256:{}", c.to_string().repeat(43));
+        // 'E' is 4: its two low bits are zero, as the last character of 32 bytes needs.
+        let (a, b) = (fp('A'), fp('E'));
+        let two = format!("alice {a}\nbob-2 {b}");
+        let many = |n: usize| {
+            (0..n)
+                .map(|i| format!("k{i} SHA256:{:A>43}", format!("{i}A")))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let good = [
+            "none".to_string(),
+            "invalid bad_line".to_string(),
+            "invalid bad_mode".to_string(),
+            format!("alice {a}"),
+            two.clone(),
+            many(64),
+        ];
+        for value in &good {
+            assert!(ValueForm::ApproverKeys.check(value), "{value:?}");
+        }
+        let bad = [
+            String::new(),
+            "None".to_string(),
+            "invalid".to_string(),
+            "invalid unknown".to_string(),
+            "invalid bad_line\n".to_string(),
+            format!("alice {a}\n"),
+            format!("alice  {a}"),
+            format!("Alice {a}"),
+            format!("alice SHA256:{}", "A".repeat(42)),
+            // The last of 43 characters carries two bits past the 32 bytes, which must be zero.
+            format!("alice SHA256:{}B", "A".repeat(42)),
+            format!("alice {a}\nalice {b}"),
+            format!("alice {a}\nbob {a}"),
+            format!("{two}\nnone"),
+            many(65),
+        ];
+        for value in &bad {
+            assert!(!ValueForm::ApproverKeys.check(value), "{value:?}");
+        }
+        assert_eq!(APPROVER_KEYS, "approver_keys");
+        assert!(!FACTS.contains(&APPROVER_KEYS));
     }
 
     #[test]
