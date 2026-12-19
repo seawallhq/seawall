@@ -75,8 +75,8 @@ The child `cargo` gets `CARGO_ENCODED_RUSTFLAGS` with the flags of "Reproducible
 
 *   `-C target-feature=+crt-static`: a static binary with no shared library.
 *   `-C linker=rust-lld`: the linker of the toolchain, so the build needs no C toolchain.
-*   `--remap-path-prefix=<workspace>=/seawall`: the folder of the clone does not reach the binary.
 *   `-C link-arg=-T<workspace>/crates/xtask/no-comment.ld`: the linker script [no-comment.ld](no-comment.ld) drops the `.comment` section. `rust-lld` writes its version and source into that section, and the text differs between the `rust-lld` of macOS and of Linux.
+*   `--remap-path-prefix=<workspace>=/seawall`: the folder of the clone does not reach the binary.
 *   `--remap-path-prefix=<cargo home>=/cargo`: the cargo home does not reach the binary.
 
 `<cargo home>` is `CARGO_HOME` when it is set, else `$HOME/.cargo`. `<workspace>` is the repository root. `xtask` takes it from the path of this crate at compile time and removes the `..` parts by hand. It resolves no symbolic link, so the path is the one that cargo passes to rustc. On macOS, `/tmp` and `/var` are links, and a resolved path does not match the one that cargo passes.
@@ -100,7 +100,7 @@ So `xtask` sets itself as `RUSTC_WRAPPER` of the child `cargo`. For each crate b
 *   `RUSTC_WRAPPER` and `CARGO_BUILD_RUSTC_WRAPPER`. The child gets `xtask` as its `RUSTC_WRAPPER` instead.
 *   `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR`. The explicit `--target-dir` wins anyway, so their removal only keeps the environment plain.
 
-The caller's wrapper still runs. `xtask` passes the value of `RUSTC_WRAPPER`, else of `CARGO_BUILD_RUSTC_WRAPPER`, to its wrapper in `XTASK_INNER_RUSTC_WRAPPER`, and its wrapper runs rustc through it. `ci.yml` sets `RUSTC_WRAPPER` to `sccache`, which caches by the full rustc arguments, after the metadata change, and gives the same bytes. `--check` catches any difference.
+The caller's wrapper still runs. `xtask` passes the value of `RUSTC_WRAPPER`, else of `CARGO_BUILD_RUSTC_WRAPPER`, to its wrapper in `XTASK_INNER_RUSTC_WRAPPER`, and its wrapper runs rustc through it. `ci.yml` sets `RUSTC_WRAPPER` to `sccache`. It caches by the full rustc arguments, after the metadata change, and gives the same bytes. `--check` catches any difference.
 
 ### Settings that still change the bytes
 
