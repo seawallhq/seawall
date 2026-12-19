@@ -60,10 +60,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 1 triage. Round 1 LGTM at 55ee7da, no finding, no follow-up.
-*   Head: the triage commit on top of 55ee7da.
-*   Next: open the pull request and run the code review.
-*   Read: this checklist, diff-review.md.
+*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none". One nit went to followups.md.
+*   Head: the code-review tail commit on top of 3fad785.
+*   Next: merge readiness, then merge by the coordinator.
+*   Read: this checklist, code-review.md, followups.md.
 
 ---
 
