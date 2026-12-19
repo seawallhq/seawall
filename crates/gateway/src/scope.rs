@@ -12,6 +12,9 @@
 //!
 //! An unknown key, a duplicate name, a bad value or a file over 1 MiB makes the whole file
 //! invalid.
+//!
+//! [`approver_report`] compares a target's `approver_keys` value with the tool-side approvers
+//! files, for `scope_check`.
 
 use std::collections::HashSet;
 use std::fs::File;
@@ -19,9 +22,14 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use protocol::facts::ValueForm;
+use protocol::parse::approvers::REASONS;
 use protocol::sums::{Arch, HelperSums};
 use russh::keys::{HashAlg, PublicKey};
 use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::approvers::Approvers;
 
 /// The largest scope file.
 pub const MAX_SCOPE_BYTES: u64 = 1024 * 1024;
@@ -204,6 +212,82 @@ pub fn current_checksums_text(sums: &HelperSums) -> String {
         .join(", ")
 }
 
+/// The `approver_keys` object of one target in a `scope_check` response and on its passing
+/// gate line: `{"missing":[...],"revoked":[...],"invalid":...,"error":...,"detail":...}`.
+///
+/// `value` is the target's `approver_keys` value, or the reason of a failed read. `tool` is the
+/// tool-side approvers files, or the error text of `Approvers::load`.
+///
+/// * `missing`: the key id of each enrolled key of the tool, in file order, whose fingerprint is
+///   not revoked and that the target does not enroll.
+/// * `revoked`: each fingerprint of the target's value, in the target's order, that the tool's
+///   revoked file lists.
+/// * `invalid`: the reason of a target value `invalid <reason>`.
+/// * `error`: `approvers_file_invalid` when the tool's files did not load, the read reason when
+///   the read failed, or `unexpected_value` when the value is not of the form of `approver_keys`.
+/// * `detail`: the load error with `approvers_file_invalid`, otherwise null.
+pub fn approver_report(value: Result<&str, &str>, tool: Result<&Approvers, &str>) -> Value {
+    let report = |missing: Vec<String>,
+                  revoked: Vec<String>,
+                  invalid: Option<&str>,
+                  error: Option<&str>,
+                  detail: Option<&str>| {
+        json!({
+            "missing": missing,
+            "revoked": revoked,
+            "invalid": invalid,
+            "error": error,
+            "detail": detail,
+        })
+    };
+    let tool = match tool {
+        Ok(tool) => tool,
+        Err(detail) => {
+            return report(
+                Vec::new(),
+                Vec::new(),
+                None,
+                Some("approvers_file_invalid"),
+                Some(detail),
+            );
+        }
+    };
+    let value = match value {
+        Ok(value) if ValueForm::ApproverKeys.check(value) => value,
+        Ok(_) => return report(Vec::new(), Vec::new(), None, Some("unexpected_value"), None),
+        Err(reason) => return report(Vec::new(), Vec::new(), None, Some(reason), None),
+    };
+    if let Some(reason) = value
+        .strip_prefix("invalid ")
+        .filter(|reason| REASONS.contains(reason))
+    {
+        return report(Vec::new(), Vec::new(), Some(reason), None, None);
+    }
+    let enrolled: Vec<&str> = if value == "none" {
+        Vec::new()
+    } else {
+        value
+            .split('\n')
+            .filter_map(|line| line.split_once(' ').map(|(_, fingerprint)| fingerprint))
+            .collect()
+    };
+    let missing = tool
+        .enrolled
+        .iter()
+        .filter(|e| {
+            let fingerprint = e.approver.key.fingerprint();
+            !tool.revoked.contains(&fingerprint) && !enrolled.contains(&fingerprint.as_str())
+        })
+        .map(|e| e.approver.id.to_string())
+        .collect();
+    let revoked = enrolled
+        .iter()
+        .filter(|fingerprint| tool.revoked.iter().any(|r| r == *fingerprint))
+        .map(|fingerprint| fingerprint.to_string())
+        .collect();
+    report(missing, revoked, None, None, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +427,164 @@ mod tests {
         let text = current_checksums_text(&sums);
         assert!(text.starts_with("x86_64 "), "{text}");
         assert!(text.contains(", aarch64 "), "{text}");
+    }
+
+    /// The tool-side approvers file with one random Ed25519 key for each id, in this order, the
+    /// fingerprints of those keys, and the fingerprint of one more key that the file does not
+    /// enroll.
+    fn tool(ids: &[&str]) -> (Approvers, Vec<String>, String) {
+        let random = || {
+            let key =
+                russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                    .unwrap();
+            let line = key.public_key().to_openssh().unwrap();
+            let mut words = line.split_whitespace();
+            format!("{} {}", words.next().unwrap(), words.next().unwrap())
+        };
+        let text: String = ids
+            .iter()
+            .map(|id| format!("{id} {id} {}\n", random()))
+            .collect();
+        let enrolled = crate::approvers::parse_approvers(text.as_bytes()).unwrap();
+        let fingerprints = enrolled
+            .iter()
+            .map(|e| e.approver.key.fingerprint())
+            .collect();
+        let other = crate::approvers::parse_approvers(format!("x x {}\n", random()).as_bytes())
+            .unwrap()[0]
+            .approver
+            .key
+            .fingerprint();
+        let approvers = Approvers {
+            enrolled,
+            revoked: Vec::new(),
+        };
+        (approvers, fingerprints, other)
+    }
+
+    fn found(missing: &[&str], revoked: &[&str]) -> Value {
+        json!({
+            "missing": missing,
+            "revoked": revoked,
+            "invalid": null,
+            "error": null,
+            "detail": null,
+        })
+    }
+
+    #[test]
+    fn approver_report_of_the_keys_on_a_target() {
+        let (mut tool, fp, other) = tool(&["alice", "bob", "carol"]);
+        let lines = |keys: &[(&str, &str)]| -> String {
+            keys.iter()
+                .map(|(id, fp)| format!("{id} {fp}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let every = lines(&[("alice", &fp[0]), ("bob", &fp[1]), ("carol", &fp[2])]);
+        assert_eq!(approver_report(Ok(&every), Ok(&tool)), found(&[], &[]));
+        // A key id on the target does not count, only its fingerprint.
+        let renamed = lines(&[("a", &fp[0]), ("b", &fp[1]), ("c", &fp[2])]);
+        assert_eq!(approver_report(Ok(&renamed), Ok(&tool)), found(&[], &[]));
+        let no_bob = lines(&[("alice", &fp[0]), ("carol", &fp[2])]);
+        assert_eq!(
+            approver_report(Ok(&no_bob), Ok(&tool)),
+            found(&["bob"], &[])
+        );
+        // `missing` keeps the order of the tool's file, whatever the target's order.
+        let only_bob = lines(&[("bob", &fp[1])]);
+        assert_eq!(
+            approver_report(Ok(&only_bob), Ok(&tool)),
+            found(&["alice", "carol"], &[])
+        );
+        assert_eq!(
+            approver_report(Ok("none"), Ok(&tool)),
+            found(&["alice", "bob", "carol"], &[])
+        );
+        // A key that the tool does not enroll and that is not revoked is not reported.
+        let extra = lines(&[
+            ("alice", &fp[0]),
+            ("bob", &fp[1]),
+            ("carol", &fp[2]),
+            ("x", &other),
+        ]);
+        assert_eq!(approver_report(Ok(&extra), Ok(&tool)), found(&[], &[]));
+
+        // A revoked key that the tool no longer enrolls, still on the target.
+        tool.revoked = vec![other.clone()];
+        assert_eq!(
+            approver_report(Ok(&extra), Ok(&tool)),
+            found(&[], &[other.as_str()])
+        );
+        // A key both enrolled on the tool and revoked is revoked, never missing.
+        tool.revoked = vec![fp[1].clone()];
+        assert_eq!(approver_report(Ok(&no_bob), Ok(&tool)), found(&[], &[]));
+        assert_eq!(
+            approver_report(Ok(&every), Ok(&tool)),
+            found(&[], &[fp[1].as_str()])
+        );
+        assert_eq!(
+            approver_report(Ok("none"), Ok(&tool)),
+            found(&["alice", "carol"], &[])
+        );
+        // `revoked` keeps the order of the target's value.
+        tool.revoked = vec![fp[0].clone(), fp[2].clone()];
+        let reversed = lines(&[("carol", &fp[2]), ("bob", &fp[1]), ("alice", &fp[0])]);
+        assert_eq!(
+            approver_report(Ok(&reversed), Ok(&tool)),
+            found(&[], &[fp[2].as_str(), fp[0].as_str()])
+        );
+        // An empty tool file misses no key.
+        let empty = Approvers::default();
+        assert_eq!(approver_report(Ok("none"), Ok(&empty)), found(&[], &[]));
+    }
+
+    #[test]
+    fn approver_report_of_an_invalid_value_a_failed_read_and_a_bad_tool_file() {
+        let (tool, fp, _) = tool(&["alice"]);
+        let only = |field: &str, value: &str| {
+            let mut report = found(&[], &[]);
+            report[field] = Value::from(value);
+            report
+        };
+        assert_eq!(
+            approver_report(Ok("invalid bad_mode"), Ok(&tool)),
+            only("invalid", "bad_mode")
+        );
+        assert_eq!(
+            approver_report(Ok("invalid bad_owner"), Ok(&tool)),
+            only("invalid", "bad_owner")
+        );
+        for value in [
+            "hello",
+            "invalid nonsense",
+            &"0".repeat(64),
+            &format!("alice {}\nalice {}", fp[0], fp[0]),
+            "",
+        ] {
+            assert_eq!(
+                approver_report(Ok(value), Ok(&tool)),
+                only("error", "unexpected_value"),
+                "{value:?}"
+            );
+        }
+        for reason in [
+            "helper_refused",
+            "cannot_read",
+            "unreachable",
+            "helper_failed",
+        ] {
+            assert_eq!(
+                approver_report(Err(reason), Ok(&tool)),
+                only("error", reason)
+            );
+        }
+        let detail =
+            "/etc/seawall/approvers: line 1 is not <key id> <user> <key type> <base64 public key>";
+        let mut expected = only("error", "approvers_file_invalid");
+        expected["detail"] = Value::from(detail);
+        // The tool's files come first: no value counts when they did not load.
+        assert_eq!(approver_report(Ok("none"), Err(detail)), expected);
+        assert_eq!(approver_report(Err("unreachable"), Err(detail)), expected);
     }
 }

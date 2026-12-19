@@ -72,7 +72,7 @@ Version 2 adds no key to a line. Its new fields live in `outputs`:
 | `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version` |
 | `approval` | `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours` |
 | plan lines | `block`, the plan block that the approver signs |
-| gate lines | `expected`, `helper_arch`, `helper_version`, as in "Gate lines" below |
+| gate lines | `expected`, `helper_arch`, `helper_version`, and `approver_keys` on the passing line of `scope_check` only, as in "Gate lines" below |
 | `placed` | `files`, the paths that a step wrote |
 
 An `exception` line has `component` `gateway`, `target` the target's name, a new `corr` per request, and `action` `add` or `remove`. An expired exception writes no line, because expiry is evaluated when the gateway answers. A `data_import` line has `component` `gateway`, `target` the release, such as `debian-13` or `ubuntu-24.04`, a `corr` per import request, `action` `import`, and `inputs` with `generation`, the name of the imported folder.
@@ -86,6 +86,8 @@ The gate is the gateway's comparison of the helper installed on a target with th
 *   `helper_version`: `current` or `previous`, the file of the matched line, or `none`.
 
 The passing line also holds `host_key` and `helper_checksum`. The refusal lines also hold `reason` and `installed`, the checksum that the target printed. A version 1 gate line holds `expected` as one hex string and no `helper_arch` or `helper_version`. The `host_key_mismatch` refusal and the `check_failed` lines of the gate compare no checksum, so they have none of the three fields.
+
+The passing line of `scope_check` also holds `approver_keys`: the approver keys of the tool's machine that the target lacks, and the revoked keys that it still enrolls. When the gateway did not compare the keys, the field gives the reason. It holds key ids and fingerprints only, and [agents.md](agents.md), "The scope_check operation", gives its fields. The passing lines of `check`, `retest` and `fix_plan` do not hold it.
 
 ## Reasons, version 2
 

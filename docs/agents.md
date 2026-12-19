@@ -50,7 +50,7 @@ Every command accepts the global flag `--json`, before or after the command word
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | The command did what it asked. For `scope check`, every target is `clean`. For `check`, `retest` and `status`, every result is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `uninstall`, every removal and command succeeded. |
+| 0 | The command did what it asked. For `scope check`, every target is `clean`, with no approver key line. For `check`, `retest` and `status`, every result is `clean`. For `fix plan`, the gateway made a plan. For `key create`, the key pair is written, and for `key show`, the line is printed. For `fix approve`, every plan ended `applied`. For `fix export`, every file is written. For `fix reverse`, the plan state is `reversed`. For `stop` and `resume`, the gateway accepted the request. For `uninstall`, every removal and command succeeded. |
 | 1 | Any other result. `error` gives the reason. For `fix approve` and `fix reverse`, `state` gives the result when `error` is null. |
 | 2 | A usage error, such as an unknown command or a missing argument |
 
@@ -147,14 +147,21 @@ seawall scope check [<name>] [--socket <path>]
 | `<name>` | Every target | The name of one target of the scope file |
 | `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
 
-The command sends one `scope_check` request to the gateway and reads one response line. The write has a timeout of 60 seconds and the read one of 660 seconds. A response line over 1 MiB, line feed included, is `bad_response`.
+The command sends one `scope_check` request to the gateway and reads one response line. The write has a timeout of 60 seconds and the read one of 1260 seconds: 20 targets at two calls of 30 seconds each, plus a minute. A response line over 1 MiB, line feed included, is `bad_response`.
 
-The text output has one line for each target, `<name> <state>` or `<name> <state> <reason>`, then the fingerprint of the response. The states and reasons are in "The scope_check operation". With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
+The text output has one line for each target, `<name> <state>` or `<name> <state> <reason>`, then the fingerprint of the response. The states and reasons are in "The scope_check operation". After the line of a target, one line follows for each approver key finding of that target:
+
+*   `<name> key_missing <key id>`: the target does not enroll this approver of the tool's machine.
+*   `<name> key_revoked <fingerprint>`: the target still enrolls this revoked key.
+*   `<name> target_approvers_invalid <reason>`: the target's approvers file is invalid, with the reason that `inspect approver_keys` gives, such as `bad_owner`.
+*   `<name> approver_keys_unread <error>`: the gateway did not read the target's keys, or their value has the wrong form. After `approvers_file_invalid`, the line ends with the detail, which names the invalid file of the tool's machine and the cause.
+
+A target that the gate stops has no such line. With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null.
 
 | Reason | Exit | When |
 | --- | --- | --- |
 | None | 0 | Every target is `clean`, or the scope file has no target. |
-| None | 1 | At least one target is `refused` or `check_failed`. |
+| None | 1 | At least one target is `refused` or `check_failed`, or has an approver key line. |
 | A refusal reason of the gateway | 1 | The gateway refused the request. Standard error has `seawall: scope check refused: <reason>`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response` | 1 | The response is not of the gateway's form. |
@@ -604,7 +611,7 @@ Two more refusals come before any connection, each with the refusal form and a `
 Otherwise the response lists the targets:
 
 ```json
-{"ok":true,"targets":[{"target":"<name>","state":"<state>","reason":"<reason or null>","fingerprint":"<fp>"}],"fingerprint":"<fp of the last line>"}
+{"ok":true,"targets":[{"target":"<name>","state":"<state>","reason":"<reason or null>","approver_keys":<object or null>,"fingerprint":"<fp>"}],"fingerprint":"<fp of the last line>"}
 ```
 
 A scope file with no target gives `"targets":[]` and a fingerprint.
@@ -623,7 +630,27 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`. `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line. The checksum matched no line, so `helper_arch` and `helper_version` are `none`. A clean target gets a line of kind `check`, with `host_key`, `helper_checksum`, `expected`, `helper_arch` (`x86_64` or `aarch64`) and `helper_version` in `outputs`. `helper_version` is `current`, or `previous` for a target on the previous helper. [evidence-schema.md](evidence-schema.md), "Gate lines", gives the fields.
 
-The code has one more reason, `invalid_fact`, for a fact outside the closed list. `scope_check` always asks for the fact `helper_checksum`, so it never gives that reason. The connect has a timeout of 10 seconds, and the whole call one of 30 seconds. When a record write fails partway, the response is `record_failed`, and the gateway checks no further target.
+#### Approver keys
+
+The gateway reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` once for each `scope_check`, after the scope file and before any connection. For a target that ends `clean`, it then reads the fact `approver_keys` in a second call as `seawall-read`, and compares it with those files. A target that the gate stops gets no read, and its `approver_keys` is null. The other entries get this object:
+
+```json
+{"missing":["<key id>"],"revoked":["<SHA256 fingerprint>"],"invalid":"<reason or null>","error":"<reason or null>","detail":"<text or null>"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `missing` | The key id of each line of `/etc/seawall/approvers` whose key the target does not enroll, in file order. A key that `/etc/seawall/approvers-revoked` lists is never missing. A target value `none` gives every other key. |
+| `revoked` | Each fingerprint of the target's value, in the target's order, that `/etc/seawall/approvers-revoked` lists. |
+| `invalid` | The reason of a target value `invalid <reason>`, such as `missing` or `bad_owner`. |
+| `error` | `approvers_file_invalid` when the files of the tool's machine did not load. The gateway then makes no read. A read reason of the table above when the read failed, such as `helper_refused` from a helper that does not know the fact. `unexpected_value` when the value is not of the form of `approver_keys`. |
+| `detail` | With `approvers_file_invalid`, the error text, which names the file and the cause. Otherwise null. |
+
+When `invalid` or `error` is set, `missing` and `revoked` are empty. The `state` and `reason` of the target stay those of the gate, so a target can be `clean` and still lack a key.
+
+An approver key finding writes no other record line. The record line of a `clean` target holds the same object in `outputs.approver_keys`, with key ids and fingerprints only. So the record shows when the gateway found that a target lacks a key or still enrolls a revoked one.
+
+The code has one more reason, `invalid_fact`, for a fact outside the closed list. `scope_check` asks only for the facts `helper_checksum` and `approver_keys`, so it never gives that reason. The connect has a timeout of 10 seconds, and each whole call one of 30 seconds, so a target takes at most 60 seconds. When a record write fails partway, the response is `record_failed`, and the gateway checks no further target.
 
 ### The check operation
 
@@ -663,7 +690,7 @@ After a read ends as `unreachable` or `host_key_mismatch`, the gateway does not 
 
 A target that passes the gate takes at most 12 calls with the four built-in files: the gate, `os_release`, `ssh_password_login`, seven `account_state` reads, `listening 8080` and `package_version`. Each call has a timeout of 30 seconds, so one target takes at most 360 seconds, and a request for n targets at most n × 360 seconds. Set the read timeout of a client from that bound.
 
-Each record line has component `gateway` and action `check`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","fact":"<fact>","reason":"<reason or null>","results":[]}`. A gate line has the `outputs` of `scope_check`. When a record write fails partway, the response is `record_failed`, and the gateway runs no further read or check.
+Each record line has component `gateway` and action `check`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","fact":"<fact>","reason":"<reason or null>","results":[]}`. A gate line has the `outputs` of `scope_check` without `approver_keys`. When a record write fails partway, the response is `record_failed`, and the gateway runs no further read or check.
 
 ### The fix_plan operation
 

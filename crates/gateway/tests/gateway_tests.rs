@@ -596,6 +596,14 @@ fn scope_check_refuses_another_helper_checksum() {
     assert_eq!(outputs["helper_arch"], "none");
     assert_eq!(outputs["helper_version"], "none");
     assert_eq!(outputs["installed"], wrong);
+    // A target that the gate stops gets no read of its approver keys.
+    assert_eq!(
+        response["targets"][0]["approver_keys"],
+        Value::Null,
+        "{response}"
+    );
+    assert!(outputs.get("approver_keys").is_none(), "{outputs}");
+    assert_eq!(server.commands(), ["inspect helper_checksum"]);
 }
 
 #[test]
@@ -618,7 +626,10 @@ fn scope_check_of_a_matching_target_is_clean() {
         lines[0]["outputs"]["host_key"],
         server.host_key.fingerprint(Default::default()).to_string()
     );
-    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect approver_keys"]
+    );
     assert_eq!(response["fingerprint"], targets[0]["fingerprint"]);
     assert_eq!(
         evidence::verify_chain(&gw.record).unwrap(),
@@ -638,8 +649,11 @@ fn each_command_gets_the_end_of_its_input() {
         .connect()
         .send(r#"{"op":"scope_check","target":"web-1"}"#);
     results(&response, &[("web-1", "clean", None)]);
-    assert_eq!(server.commands(), ["inspect helper_checksum"]);
-    assert_eq!(server.eofs(), 1);
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect approver_keys"]
+    );
+    assert_eq!(server.eofs(), 2);
 }
 
 #[test]
@@ -789,6 +803,140 @@ fn scope_check_with_a_missing_read_key() {
     assert_eq!(lines[0]["state"], "check_failed");
     assert_eq!(lines[0]["outputs"]["reason"], "read_key_invalid");
     assert_eq!(server.connections(), 0);
+}
+
+/// A server whose helper matches and that answers `inspect approver_keys` with `keys`, and an
+/// approver gateway with it as `web-1`.
+fn keys_gateway(keys: Reply) -> (Gateway, SshServer) {
+    let key = random_key();
+    let server = SshServer::start_with(
+        &key,
+        Replies {
+            by_command: HashMap::from([
+                (
+                    "inspect helper_checksum".to_string(),
+                    Reply::checksum(&helper_checksum()),
+                ),
+                ("inspect approver_keys".into(), keys),
+            ]),
+            default: Reply {
+                exit: 1,
+                stdout: String::new(),
+                stderr: "no reply for this command\n".into(),
+            },
+        },
+    );
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    (gw, server)
+}
+
+/// The `approver_keys` value of a target that enrolls the test approver's key.
+fn test_approver_keys() -> String {
+    format!("test-approver {}", signing::fingerprint(APPROVER))
+}
+
+/// Sends `scope_check` for `web-1`, asserts a `clean` result, and returns its `approver_keys`
+/// after checking that the record line holds the same object.
+fn scope_keys(gw: &Gateway) -> Value {
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-1"}"#);
+    let targets = results(&response, &[("web-1", "clean", None)]);
+    let lines = gw.records();
+    let line = lines.last().unwrap();
+    assert_eq!(line["kind"], "check");
+    assert_eq!(line["state"], "clean");
+    assert_eq!(
+        line["outputs"]["approver_keys"],
+        targets[0]["approver_keys"]
+    );
+    targets[0]["approver_keys"].clone()
+}
+
+fn keys_report(missing: &[&str], revoked: &[&str]) -> Value {
+    json!({
+        "missing": missing,
+        "revoked": revoked,
+        "invalid": null,
+        "error": null,
+        "detail": null,
+    })
+}
+
+#[test]
+fn scope_check_reports_no_finding_when_every_key_is_enrolled() {
+    let (gw, server) = keys_gateway(Reply::value(&test_approver_keys()));
+    assert_eq!(scope_keys(&gw), keys_report(&[], &[]));
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect approver_keys"]
+    );
+}
+
+#[test]
+fn scope_check_reports_a_missing_key() {
+    let other = format!("other {}", signing::fingerprint(APPROVER + 1));
+    let (gw, server) = keys_gateway(Reply::value(&other));
+    assert_eq!(scope_keys(&gw), keys_report(&["test-approver"], &[]));
+    server.set_reply("inspect approver_keys", Reply::value("none"));
+    assert_eq!(scope_keys(&gw), keys_report(&["test-approver"], &[]));
+}
+
+#[test]
+fn scope_check_reports_a_revoked_key_still_enrolled() {
+    let fingerprint = signing::fingerprint(APPROVER);
+    let (gw, _server) = keys_gateway(Reply::value(&test_approver_keys()));
+    // The gateway reads the files at each request, so a revocation counts at once.
+    fs::write(gw.dir.path("approvers-revoked"), format!("{fingerprint}\n")).unwrap();
+    assert_eq!(scope_keys(&gw), keys_report(&[], &[fingerprint.as_str()]));
+}
+
+#[test]
+fn scope_check_reports_an_invalid_approvers_file_on_the_target() {
+    let (gw, _server) = keys_gateway(Reply::value("invalid bad_owner"));
+    let keys = scope_keys(&gw);
+    assert_eq!(keys["invalid"], "bad_owner", "{keys}");
+    assert_eq!(keys["error"], Value::Null, "{keys}");
+    assert_eq!(keys["missing"], json!([]), "{keys}");
+}
+
+#[test]
+fn scope_check_with_an_invalid_approvers_file_on_the_tool() {
+    let (gw, server) = keys_gateway(Reply::value(&test_approver_keys()));
+    fs::write(gw.dir.path("approvers"), "not a key line\n").unwrap();
+    let keys = scope_keys(&gw);
+    assert_eq!(keys["error"], "approvers_file_invalid", "{keys}");
+    assert!(
+        keys["detail"].as_str().unwrap().contains("approvers"),
+        "{keys}"
+    );
+    assert_eq!(keys["missing"], json!([]), "{keys}");
+    assert_eq!(keys["revoked"], json!([]), "{keys}");
+    assert_eq!(keys["invalid"], Value::Null, "{keys}");
+    // The gate still runs, and no read of the approver keys is made.
+    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+}
+
+#[test]
+fn scope_check_when_the_approver_keys_read_fails() {
+    let refused = Reply {
+        exit: 64,
+        stdout: String::new(),
+        stderr: "seawall-helper: unknown fact\n".into(),
+    };
+    let (gw, server) = keys_gateway(refused);
+    let keys = scope_keys(&gw);
+    assert_eq!(keys["error"], "helper_refused", "{keys}");
+    assert_eq!(keys["detail"], Value::Null, "{keys}");
+    let cannot = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "seawall-helper: cannot read\n".into(),
+    };
+    server.set_reply("inspect approver_keys", cannot);
+    assert_eq!(scope_keys(&gw)["error"], "cannot_read");
+    server.set_reply("inspect approver_keys", Reply::value("not a value"));
+    assert_eq!(scope_keys(&gw)["error"], "unexpected_value");
 }
 
 // --- check -------------------------------------------------------------------------------
@@ -955,6 +1103,8 @@ fn check_of_a_clean_target() {
         "not-listening",
         "1.1.3-0+deb13u1",
     );
+    // A target that could answer `approver_keys`: `check` still never reads it.
+    server.set_reply("inspect approver_keys", Reply::value(&test_approver_keys()));
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let response = gw.connect().send(r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
@@ -964,8 +1114,14 @@ fn check_of_a_clean_target() {
             assert_eq!(result["state"], "clean", "{line}");
             assert_eq!(result["reason"], Value::Null);
         }
+        assert!(line["outputs"].get("approver_keys").is_none(), "{line}");
     }
     assert_eq!(server.commands(), check_commands());
+    assert!(
+        !server
+            .commands()
+            .contains(&"inspect approver_keys".to_string())
+    );
 }
 
 #[test]

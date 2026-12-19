@@ -173,7 +173,7 @@ It prints `<key id> <SHA256 fingerprint>` for each key, `none` when the file has
 
 To change an approver's key, add the line of the new key on every target, sign with the new key, then remove the line of the old key. Both keys work in between.
 
-When an approver's key is lost or stolen, remove its line on every target first. A plan that the key signed stays valid until its `not-after` time, at most 7 days and 5 minutes ahead. Until then, anyone who also holds the tool's write key can apply it. `inspect approver_keys` shows whether a target still has the key.
+When an approver's key is lost or stolen, remove its line on every target first. A plan that the key signed stays valid until its `not-after` time, at most 7 days and 5 minutes ahead. Until then, anyone who also holds the tool's write key can apply it. `inspect approver_keys` shows whether a target still has the key. Then add the fingerprint to `/etc/seawall/approvers-revoked` on the tool's machine. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
 ## 7. Check the install
 
