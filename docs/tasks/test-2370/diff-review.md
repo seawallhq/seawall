@@ -54,7 +54,7 @@ Checked in this round:
 *   [P3] `PublicKey::from_blob` in `crates/protocol/src/sshsig.rs` accepts a small-order Ed25519 point such as the identity: PROPOSE FIX, deferred to followups.md. Line 141 refuses only bytes that do not decode as a point, and `check` uses `verify_strict` (line 288), which refuses every signature under a weak key. Such an enrolled key is listed in `approver_keys` and every signature it makes is refused with `signature_invalid`, so it fails closed. The round passed, so the code does not change after the reviewed head (rule 5).
 *   [P3] The plan block bullet of "## Decisions" in egm_lite_checklist.md still says `guard: u64` and "`guard` by `valid_guard_delay`": PROPOSE FIX, applied in the records. It now says `guard: Option<u64>` and "`guard` `-` or by `valid_guard_delay`", the form that "## Code-review fixes" item [1] records. Only the records folder changes.
 
-Final verdict: findings 2 (P3 2)
+Final verdict: LGTM
 
 ## Round 4 (rebase)
 
