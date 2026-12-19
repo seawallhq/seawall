@@ -1,0 +1,1 @@
+sshd -t: exit 0

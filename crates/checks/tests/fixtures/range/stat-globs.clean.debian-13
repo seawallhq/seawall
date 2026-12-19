@@ -1,0 +1,39 @@
+# sshd_dropins: /etc/ssh/sshd_config.d/*
+regular file 644 root root /etc/ssh/sshd_config.d/10-seawall-range.conf
+regular file 600 root root /etc/ssh/sshd_config.d/50-cloud-init.conf
+# ssh_host_private_keys: /etc/ssh/ssh_host_*_key
+regular file 600 root root /etc/ssh/ssh_host_ed25519_key
+# ssh_host_public_keys: /etc/ssh/ssh_host_*_key.pub
+regular file 644 root root /etc/ssh/ssh_host_ed25519_key.pub
+# sudoers_d: /etc/sudoers.d/*
+regular file 440 root root /etc/sudoers.d/README
+regular file 440 root root /etc/sudoers.d/seawall
+# bin_dirs: /bin /sbin /usr/bin /usr/sbin /usr/local/bin /usr/local/sbin
+symbolic link 777 root root /bin
+symbolic link 777 root root /sbin
+directory 755 root root /usr/bin
+directory 755 root root /usr/sbin
+directory 755 root root /usr/local/bin
+directory 755 root root /usr/local/sbin
+# lib_dirs: /lib /lib64 /usr/lib /usr/lib64 /usr/local/lib
+symbolic link 777 root root /lib
+symbolic link 777 root root /lib64
+directory 755 root root /usr/lib
+directory 755 root root /usr/lib64
+directory 755 root root /usr/local/lib
+# ssl_private: /etc/ssl/private /etc/ssl/private/*
+directory 700 root root /etc/ssl/private
+# journal_dirs: /var/log/journal /var/log/journal/* /run/log/journal
+directory 2755 root systemd-journal /var/log/journal
+directory 2755 root systemd-journal /var/log/journal/89bb0036719d4406b32969ab9feac54e
+directory 2755 root systemd-journal /run/log/journal
+# journal_files: /var/log/journal/*/*
+regular file 640 root systemd-journal /var/log/journal/89bb0036719d4406b32969ab9feac54e/system.journal
+# login_records: /var/log/wtmp /var/log/btmp /var/log/lastlog /var/log/lastlog2.db /run/utmp
+regular file 664 root utmp /var/log/wtmp
+regular empty file 660 root utmp /var/log/btmp
+regular empty file 664 root utmp /var/log/lastlog
+# audit_conf: /etc/audit/*.conf /etc/audit/rules.d/*
+# audit_logs: /var/log/audit/*
+# audit_tools: /sbin/auditctl /sbin/aureport /sbin/ausearch /sbin/autrace /sbin/auditd /sbin/augenrules
+# at_files: /etc/at.allow /etc/at.deny

@@ -1,0 +1,14 @@
+stat: cannot statx '/etc/ssl/private/*': No such file or directory
+stat: cannot statx '/var/log/lastlog2.db': No such file or directory
+stat: cannot statx '/run/utmp': No such file or directory
+stat: cannot statx '/etc/audit/*.conf': No such file or directory
+stat: cannot statx '/etc/audit/rules.d/*': No such file or directory
+stat: cannot statx '/var/log/audit/*': No such file or directory
+stat: cannot statx '/sbin/auditctl': No such file or directory
+stat: cannot statx '/sbin/aureport': No such file or directory
+stat: cannot statx '/sbin/ausearch': No such file or directory
+stat: cannot statx '/sbin/autrace': No such file or directory
+stat: cannot statx '/sbin/auditd': No such file or directory
+stat: cannot statx '/sbin/augenrules': No such file or directory
+stat: cannot statx '/etc/at.allow': No such file or directory
+stat: cannot statx '/etc/at.deny': No such file or directory

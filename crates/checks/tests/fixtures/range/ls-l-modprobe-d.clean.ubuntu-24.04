@@ -1,0 +1,9 @@
+total 32
+-rw-r--r-- 1 root root  325 Apr 18  2024 blacklist-ath_pci.conf
+-rw-r--r-- 1 root root  210 Apr 18  2024 blacklist-firewire.conf
+-rw-r--r-- 1 root root  677 Apr 18  2024 blacklist-framebuffer.conf
+-rw-r--r-- 1 root root  583 Apr 18  2024 blacklist-rare-network.conf
+-rw-r--r-- 1 root root 1518 Apr 18  2024 blacklist.conf
+-rw-r--r-- 1 root root  264 Apr 30  2026 disable-algif_aead.conf
+-rw-r--r-- 1 root root  347 Apr 18  2024 iwlwifi.conf
+-rw-r--r-- 1 root root  379 Jul 29  2024 mdadm.conf

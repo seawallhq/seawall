@@ -1,0 +1,4 @@
+TARGET    SOURCE                FSTYPE OPTIONS
+/         LABEL=cloudimg-rootfs ext4   discard,commit=30,errors=remount-ro
+/boot     LABEL=BOOT            ext4   defaults
+/boot/efi LABEL=UEFI            vfat   umask=0077

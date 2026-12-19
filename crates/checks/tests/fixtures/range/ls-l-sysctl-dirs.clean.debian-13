@@ -1,0 +1,9 @@
+/etc/sysctl.d:
+total 4
+-rw-r--r-- 1 root root 269 Jul 30  2025 README.sysctl
+
+/usr/lib/sysctl.d:
+total 12
+-rw-r--r-- 1 root root   25 Apr 13  2026 10-coredump-debian.conf
+-rw-r--r-- 1 root root 2170 May 25  2025 50-default.conf
+-rw-r--r-- 1 root root  649 Mar 13  2026 50-pid-max.conf

@@ -1,0 +1,22 @@
+total 88
+-rw-r--r-- 1 root root  384 Feb 22  2024 chfn
+-rw-r--r-- 1 root root   92 Feb 22  2024 chpasswd
+-rw-r--r-- 1 root root  581 Feb 22  2024 chsh
+-rw-r--r-- 1 root root 1208 Dec 13 12:54 common-account
+-rw-r--r-- 1 root root 1242 Dec 13 12:54 common-auth
+-rw-r--r-- 1 root root 1620 Dec 13 12:54 common-password
+-rw-r--r-- 1 root root 1427 Dec 13 12:54 common-session
+-rw-r--r-- 1 root root 1435 Dec 13 12:54 common-session-noninteractive
+-rw-r--r-- 1 root root  606 Feb 27  2024 cron
+-rw-r--r-- 1 root root 4118 Apr  9  2024 login
+-rw-r--r-- 1 root root   92 Feb 22  2024 newusers
+-rw-r--r-- 1 root root  520 Oct 13  2022 other
+-rw-r--r-- 1 root root   92 Feb 22  2024 passwd
+-rw-r--r-- 1 root root  143 Mar  3  2024 runuser
+-rw-r--r-- 1 root root  138 Mar  3  2024 runuser-l
+-rw-r--r-- 1 root root 2133 Oct  8 17:19 sshd
+-rw-r--r-- 1 root root 2259 Mar  3  2024 su
+-rw-r--r-- 1 root root  137 Mar  3  2024 su-l
+-rw-r--r-- 1 root root  330 Jan 29  2024 sudo
+-rw-r--r-- 1 root root  315 Jan 29  2024 sudo-i
+-rw-r--r-- 1 root root  119 Sep 10 05:59 vmtoolsd

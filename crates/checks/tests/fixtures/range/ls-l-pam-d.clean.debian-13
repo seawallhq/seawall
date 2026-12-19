@@ -1,0 +1,20 @@
+total 76
+-rw-r--r-- 1 root root  384 Apr 19  2025 chfn
+-rw-r--r-- 1 root root   92 Apr 19  2025 chpasswd
+-rw-r--r-- 1 root root  581 Apr 19  2025 chsh
+-rw-r--r-- 1 root root 1208 Dec  9 04:57 common-account
+-rw-r--r-- 1 root root 1214 Dec  9 04:57 common-auth
+-rw-r--r-- 1 root root 1620 Dec  9 04:57 common-password
+-rw-r--r-- 1 root root 1213 Dec  9 04:57 common-session
+-rw-r--r-- 1 root root 1221 Dec  9 04:57 common-session-noninteractive
+-rw-r--r-- 1 root root 3974 Jul 31 15:34 login
+-rw-r--r-- 1 root root   92 Apr 19  2025 newusers
+-rw-r--r-- 1 root root  520 Jun 29  2025 other
+-rw-r--r-- 1 root root   92 Apr 19  2025 passwd
+-rw-r--r-- 1 root root  143 Jul 31 15:34 runuser
+-rw-r--r-- 1 root root  138 Jul 31 15:34 runuser-l
+-rw-r--r-- 1 root root 2118 May  6  2026 sshd
+-rw-r--r-- 1 root root 2259 Jul 31 15:34 su
+-rw-r--r-- 1 root root  137 Jul 31 15:34 su-l
+-rw-r--r-- 1 root root  185 Sep 29 14:02 sudo
+-rw-r--r-- 1 root root  170 Sep 29 14:02 sudo-i

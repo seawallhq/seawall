@@ -1,0 +1,3 @@
+==> /etc/apt/sources.list.d/seawall-range-snapshot.list <==
+deb http://snapshot.ubuntu.com/ubuntu/20261216T000000Z/ noble main universe
+deb http://snapshot.ubuntu.com/ubuntu/20261216T000000Z/ noble-security main universe

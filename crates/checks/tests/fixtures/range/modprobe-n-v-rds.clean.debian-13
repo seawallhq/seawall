@@ -1,0 +1,1 @@
+insmod /lib/modules/6.12.121+deb13-cloud-amd64/kernel/net/rds/rds.ko.xz 

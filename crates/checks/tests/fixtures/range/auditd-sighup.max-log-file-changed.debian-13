@@ -1,0 +1,4 @@
+12:max_log_file = 8
+12:max_log_file = 32
+systemctl kill: exit 0
+type=DAEMON_CONFIG msg=audit(1797719339.681:3630): op=reconfigure state=changed res=successAUID="root"

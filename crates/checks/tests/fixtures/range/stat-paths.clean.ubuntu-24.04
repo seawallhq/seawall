@@ -1,0 +1,26 @@
+regular file 644 root root /etc/ssh/sshd_config
+regular file 440 root root /etc/sudoers
+regular file 644 root root /etc/group
+regular file 644 root root /etc/group-
+regular file 640 root shadow /etc/gshadow
+regular file 640 root shadow /etc/gshadow-
+regular empty file 600 root root /etc/security/opasswd
+regular file 644 root root /etc/passwd
+regular file 644 root root /etc/passwd-
+regular file 640 root shadow /etc/shadow
+regular file 640 root shadow /etc/shadow-
+regular file 640 syslog adm /var/log/auth.log
+regular file 640 syslog adm /var/log/cloud-init.log
+regular file 755 root root /usr/bin/journalctl
+regular file 640 syslog adm /var/log/syslog
+directory 775 root syslog /var/log
+regular file 644 root root /etc/issue
+regular file 644 root root /etc/issue.net
+regular file 644 root root /etc/shells
+regular file 600 root root /boot/grub/grub.cfg
+regular file 644 root root /etc/crontab
+directory 755 root root /etc/cron.d
+directory 755 root root /etc/cron.daily
+directory 755 root root /etc/cron.hourly
+directory 755 root root /etc/cron.monthly
+directory 755 root root /etc/cron.weekly
