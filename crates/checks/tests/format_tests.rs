@@ -8,7 +8,6 @@ use checks::{
     ACCOUNTS, CheckFailed, Class, FACTS, FormatError, HEALTH_TYPES, HealthCheck, ReadFailed,
     STEP_TYPES, State, StepType, load, parse,
 };
-use protocol::MILESTONE;
 use protocol::steps::IMPLEMENTED_STEPS;
 
 const SSH: &str = r#"
@@ -765,25 +764,21 @@ fn design_accounts(bullet: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The milestone of a "From" cell of check_library.md: "First slice" is 0, "CLn" is n, and a
-/// cell that names two milestones counts its first. `None` for any other cell.
-fn milestone(from: &str) -> Option<u8> {
-    if from.starts_with("First slice") {
-        return Some(0);
+/// The value of a "Status" cell of check_library.md: `built` is `Some(true)`, `not built yet` is
+/// `Some(false)`, and any other cell is `None`.
+fn built(status: &str) -> Option<bool> {
+    match status {
+        "built" => Some(true),
+        "not built yet" => Some(false),
+        _ => None,
     }
-    let digits: String = from
-        .strip_prefix("CL")?
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    digits.parse().ok()
 }
 
 /// A row of a table of check_library.md: the back-quoted names of its first cell, and its
-/// last cell, the "From" cell, when the row has as many cells as the header.
+/// last cell, the "Status" cell, when the row has as many cells as the header.
 struct Row {
     names: Vec<String>,
-    from: Option<String>,
+    status: Option<String>,
 }
 
 /// The cells of a table line, with `\|` kept inside its cell.
@@ -810,24 +805,25 @@ fn table_rows(design: &str, header: &str) -> Vec<Row> {
                 .step_by(2)
                 .map(str::to_string)
                 .collect();
-            let from = (row.len() == width).then(|| row[width - 1].clone());
-            Row { names, from }
+            let status = (row.len() == width).then(|| row[width - 1].clone());
+            Row { names, status }
         })
         .collect()
 }
 
-/// The header of the fact table of "Sources, parsers and milestones".
-const FACT_TABLE: &str = "| Facts | Source on the target | Module | From |";
-/// The header of the From table of "Health types".
-const HEALTH_TABLE: &str = "| Health type | From |";
+/// The header of the fact table of "Sources and parsers".
+const FACT_TABLE: &str = "| Facts | Source on the target | Module | Status |";
+/// The header of the Status table of "Health types".
+const HEALTH_TABLE: &str = "| Health type | Status |";
 /// The header of the table of "Step types".
 const STEP_TABLE: &str = "| Step type | Argument |";
 
-/// Checks the rows of check_library.md against crates/protocol at a milestone: a fact or health
-/// type row with From at or below it has each name in `FACTS` or `HEALTH_TYPES`, and a step type
-/// row with From at or below it is in `IMPLEMENTED_STEPS`. Each table needs a row, and each row
-/// a From cell that names a milestone.
-fn rows_match(design: &str, at: u8) -> Result<(), String> {
+/// Checks the rows of check_library.md against crates/protocol: a `built` fact or health type
+/// row has each name in `FACTS` or `HEALTH_TYPES`, and a `built` step type row is in
+/// `IMPLEMENTED_STEPS`. A `not built yet` row has no name there, so a feature that lands without
+/// its document fails too. Each table needs a row, and each row a Status cell of one of the two
+/// values.
+fn rows_match(design: &str) -> Result<(), String> {
     let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
     let tables: [(&str, &[&str]); 3] = [
         (FACT_TABLE, &FACTS),
@@ -840,16 +836,16 @@ fn rows_match(design: &str, at: u8) -> Result<(), String> {
             return Err(format!("no row in the table {header}"));
         }
         for row in rows {
-            let Some(from) = row.from.as_deref().and_then(milestone) else {
-                return Err(format!("{:?} has no From milestone", row.names));
+            let Some(is_built) = row.status.as_deref().and_then(built) else {
+                return Err(format!("{:?} has no Status", row.names));
             };
-            if from > at {
-                continue;
-            }
-            if let Some(name) = row.names.iter().find(|n| !known.contains(&n.as_str())) {
-                return Err(format!(
-                    "{name} is from milestone {from}, not in crates/protocol"
-                ));
+            for name in &row.names {
+                if known.contains(&name.as_str()) != is_built {
+                    let status = if is_built { "built" } else { "not built yet" };
+                    return Err(format!(
+                        "{name} is {status} in the design, and crates/protocol disagrees"
+                    ));
+                }
             }
         }
     }
@@ -877,44 +873,50 @@ fn one_list_matches_the_design() {
     let renamed = accounts.replace("`guest`", "`visitor`");
     assert_ne!(design_accounts(&renamed), set(&ACCOUNTS));
 
-    // MS1: the rows of check_library.md up to the milestone are in crates/protocol.
+    // The Status rows of check_library.md agree with crates/protocol.
     let library = fs::read_to_string(repo().join("docs/designs/check_library.md")).unwrap();
-    assert_eq!(rows_match(&library, MILESTONE), Ok(()));
-    // The fact table has no First slice row. Its rows parse with their From value, and the
-    // comparison at milestone 1 fails on approver_keys, which is not in FACTS yet.
-    let from = |name: &str| {
+    assert_eq!(rows_match(&library), Ok(()));
+    let status = |name: &str| {
         table_rows(&library, FACT_TABLE)
             .into_iter()
             .find(|r| r.names.iter().any(|n| n == name))
-            .and_then(|r| r.from.as_deref().and_then(milestone))
+            .and_then(|r| r.status.as_deref().and_then(built))
     };
-    assert_eq!(from("approver_keys"), Some(1));
-    assert_eq!(from("scan"), Some(4));
-    let at_one = rows_match(&library, 1).unwrap_err();
-    assert!(at_one.contains("approver_keys"), "{at_one}");
-    // A rename of a First slice name in the design fails the comparison.
+    assert_eq!(status("approver_keys"), Some(false));
+    assert_eq!(status("scan"), Some(false));
+    // A rename of a built name in the design fails the comparison.
     let renamed = library.replace(
-        "| `ssh_reconnect`, `tcp_connect` | First slice |",
-        "| `ssh_login`, `tcp_connect` | First slice |",
+        "| `ssh_reconnect`, `tcp_connect` | built |",
+        "| `ssh_login`, `tcp_connect` | built |",
     );
     assert_ne!(renamed, library);
-    assert!(rows_match(&renamed, MILESTONE).is_err());
+    assert!(rows_match(&renamed).is_err());
     let renamed = library.replace(
-        "| `account_lock` | The first slice's account list |",
-        "| `lock_account` | The first slice's account list |",
+        "| `account_lock` | The base design's account list |",
+        "| `lock_account` | The base design's account list |",
     );
     assert_ne!(renamed, library);
-    assert!(rows_match(&renamed, MILESTONE).is_err());
-    // A step type row with no From cell fails the test.
-    let row =
-        "| `ssh_disable_password_login` | None | Unchanged | Unchanged | Unchanged | First slice |";
+    assert!(rows_match(&renamed).is_err());
+    // A not built yet row that names a fact of FACTS fails the comparison.
+    let early = library.replace("| `approver_keys` |", "| `os_release` |");
+    assert_ne!(early, library);
+    assert!(rows_match(&early).unwrap_err().contains("os_release"));
+    // A built health type marked not built yet fails too.
+    let early = library.replace(
+        "| `ssh_reconnect`, `tcp_connect` | built |",
+        "| `ssh_reconnect`, `tcp_connect` | not built yet |",
+    );
+    assert_ne!(early, library);
+    assert!(rows_match(&early).is_err());
+    // A step type row with no Status cell fails the test.
+    let row = "| `ssh_disable_password_login` | None | Unchanged | Unchanged | Unchanged | built |";
     assert!(library.contains(row));
     let cut = library.replace(
         row,
         "| `ssh_disable_password_login` | None | Unchanged | Unchanged | Unchanged |",
     );
-    assert!(rows_match(&cut, MILESTONE).is_err());
-    assert_eq!(milestone("First slice, file in CL8"), Some(0));
-    assert_eq!(milestone("CL3"), Some(3));
-    assert_eq!(milestone("later"), None);
+    assert!(rows_match(&cut).is_err());
+    assert_eq!(built("built"), Some(true));
+    assert_eq!(built("not built yet"), Some(false));
+    assert_eq!(built("later"), None);
 }

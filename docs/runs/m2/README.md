@@ -1,6 +1,6 @@
-# The record of an M2 range test run
+# The record of a fix range test run
 
-This folder holds the record of one run of the M2 range test, `range/test-m2.sh`, in CI. [range/README.md](../../../range/README.md), "The M2 range test", describes the test. The run checked the M2 pass condition of the design, [docs/designs/seawall.md](../../designs/seawall.md), "Milestones".
+This folder holds the record of one run of the fix range test, `range/test-m2.sh`, in CI. [range/README.md](../../../range/README.md), "The fix range test", describes the test. [docs/designs/seawall.md](../../designs/seawall.md), "Verification Plan", says what the run checked.
 
 ## The run
 

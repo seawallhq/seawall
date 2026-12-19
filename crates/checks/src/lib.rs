@@ -8,8 +8,8 @@
 //! the one copy of each in the tool, and this crate re-exports them with the types [`Fact`],
 //! [`StepType`] and [`Health`]. The argument forms and Debian version order also come from
 //! crates/protocol. tests/format_tests.rs checks the lists against "Closed lists" of
-//! docs/designs/seawall.md and against the rows of docs/designs/check_library.md that the
-//! milestone [`protocol::MILESTONE`] has reached.
+//! docs/designs/seawall.md, and against the Status column of the fact, health type and step type
+//! tables of docs/designs/check_library.md.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

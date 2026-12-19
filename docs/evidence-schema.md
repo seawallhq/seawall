@@ -1,6 +1,6 @@
 # Evidence record format
 
-This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format are in the design section [Record](designs/seawall.md#record) of the first slice. Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
+This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
 
 ## Files
 
@@ -52,7 +52,7 @@ A line's `v` is never lower than the `v` of the line before it, also across file
 
 A kind of version 2 only is malformed in a version 1 line, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 2 is malformed: `v is 3, not from 1 to 2`.
 
-What each kind of version 1 records is in the design section [Record](designs/seawall.md#record) of the first slice. The kinds of version 2 record these events:
+What each kind of version 1 records is in the design section [Record](designs/seawall.md#record). The kinds of version 2 record these events:
 
 *   `run`: a run of checks started, completed or stopped.
 *   `read`: the gateway read one fact on a target.
@@ -89,7 +89,7 @@ The passing line also holds `host_key` and `helper_checksum`. The refusal lines 
 
 ## Reasons, version 2
 
-A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of the first slice, such as `helper_checksum_mismatch`. A reason can appear on more than one kind.
+A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. A reason can appear on more than one kind.
 
 | Reason | Kinds | When |
 | --- | --- | --- |

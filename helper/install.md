@@ -51,7 +51,7 @@ grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
 
 ### Replace a shell helper
 
-Before CL0 of [docs/designs/check_library.md](../docs/designs/check_library.md), the helper was a POSIX shell script at the same path. Before the binary replaces it, make sure that the target has no pending plan:
+Earlier versions of Seawall shipped the helper as a POSIX shell script at the same path. Before the binary replaces it, make sure that the target has no pending plan:
 
 ```sh
 /usr/local/sbin/seawall-helper inspect pending
@@ -78,6 +78,18 @@ A wildcard needs a word after the mode, so each mode also has a rule for the mod
 *   No mode at all, such as an empty command over SSH.
 *   An unknown mode.
 *   A mode of the other account, such as `apply` for `seawall-read`.
+
+These attempts were made on Debian 13 and Ubuntu 24.04 with the rule and the `authorized_keys` line of step 5, and each was refused:
+
+| Attempt | Result |
+| --- | --- |
+| `apply`, `confirm` or `reverse` and `id` as `seawall-read` over SSH | `sudo: a password is required`, exit 1 |
+| `inspect pending` as `seawall-write` over SSH | `sudo: a password is required`, exit 1 |
+| `inspect pending; id` as `seawall-read` over SSH | `seawall-helper: unknown fact`, exit 64: the forced command splits it into the words `pending;` and `id` |
+| `$(id)` and `*` as `seawall-read` over SSH | They reach the helper as literal words, because of `set -f` |
+| An unknown fact, a missing or extra argument, the ports `0`, `65536`, `022` and `1a`, names with `;`, `$(id)`, a space, a leading `-` or 33 characters | Refused by the helper, exit 64 |
+
+`sudo -l` as `seawall-read` lists only its rule.
 
 ## 5. Install the public keys
 
@@ -164,6 +176,20 @@ The exit code tells the result:
 *   1: the helper cannot read the fact, for example because a command failed or printed an unexpected form. It prints one line with the reason on stderr and never guesses a value.
 *   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. It prints one line with the reason on stderr and runs no command.
 
+The helper reads each fact with these commands, the same on Debian 13 and Ubuntu 24.04:
+
+| Fact | Command |
+| --- | --- |
+| `ssh_password_login` | `sshd -T` and its `passwordauthentication` line, then `/etc/ssh/sshd_config` and its `Include` files, read for `Match` blocks |
+| `account_state <name>` | `getent passwd <name>` (exit 2 is `absent`), then `passwd -S <name>` and field 8 of `getent shadow <name>`, the expiry date |
+| `listening <port>` | `ss -Hltn`, field 4, then `nft list ruleset` |
+| `package_version <name>` | `dpkg-query -W -f='${db:Status-Status} ${Version}\n' <name>` |
+| `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
+| `pending` | The folders under `/var/lib/seawall-target/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
+| `os_release` | `/etc/os-release` |
+
+Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
+
 `ssh_password_login` runs `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the fact exits 1. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
 
 ## The step types
@@ -202,7 +228,13 @@ When a step does not take effect, `apply` restores the prior state and exits 1. 
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it.
 *   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds and then exits 1.
-*   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step. When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
+*   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
+
+    ```text
+    systemd-run --unit=seawall-reverse-<plan id> --on-active=<delay>s --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect /usr/local/sbin/seawall-helper reverse <plan id>
+    ```
+
+    When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
 *   `confirm` takes the lock first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
 *   A transient timer does not survive a reboot. After a reboot inside the guard delay, the step stays and its saved state lists the plan id in `pending`.
 *   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.

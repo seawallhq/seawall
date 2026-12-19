@@ -2,7 +2,7 @@
 
 This crate is the build tool of the workspace. The program `xtask` builds the static helper `seawall-helper` for the two musl targets and runs its tests. It also writes and checks [helper/SHA256SUMS](../../helper/SHA256SUMS), the SHA-256 sums of the two binaries.
 
-It implements CL0 task 7 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "Reproducible builds" in "The Rust helper" gives the flags.
+"Reproducible builds" in "The Rust helper" of [docs/designs/check_library.md](../../docs/designs/check_library.md) gives the flags.
 
 `scripts/check.sh` runs `helper-build --check`, and `range/up.sh` runs `helper-build` for x86_64. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
@@ -15,7 +15,11 @@ cargo run --locked -p xtask -- helper-build [--target <triple>] [--check]
 cargo run --locked -p xtask -- helper-test --target <triple>
 ```
 
-`<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `rust-toolchain.toml` lists both targets, so rustup installs them with the toolchain.
+`<triple>` is `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`. `rust-toolchain.toml` lists both targets, so rustup installs them with the toolchain. When rustup has not added them yet, add them by hand:
+
+```sh
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+```
 
 ### helper-build
 
@@ -26,6 +30,8 @@ cargo build --locked -p helper --bin seawall-helper --profile helper --target <t
 ```
 
 `cargo` is the `cargo` on `PATH`, normally the rustup proxy, and not the `CARGO` variable that `cargo run` sets. "The toolchain" below says why. The explicit `--target-dir` keeps the outputs under `<workspace>/target`, whatever a `build.target-dir` setting says.
+
+The profile `helper` of the root `Cargo.toml` inherits `release` and sets `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`.
 
 `helper-build` copies each output to `target/helper/seawall-helper-x86_64` or `target/helper/seawall-helper-aarch64`. Cargo also uses `target/helper/` for the helper profile's build scripts, so that folder holds other files too. For each built target, `helper-build` prints its line on standard output, in `sha256sum` form:
 
@@ -57,6 +63,8 @@ cargo test --locked -p helper --profile helper --target <triple> --target-dir <w
 
 For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`, so the host needs `qemu-aarch64`. For `x86_64-unknown-linux-musl`, it sets no runner.
 
+On an `x86_64` Linux host, the packages `qemu-user` and `qemu-user-binfmt` give `qemu-aarch64` and the binfmt entry `/proc/sys/fs/binfmt_misc/qemu-aarch64`. Cargo starts the test binaries through the runner variable. `tests/binary.rs` of the helper starts the built aarch64 binary as a child process, and only the binfmt entry runs that one through `qemu-aarch64`.
+
 `helper-test` runs on Linux only. On another host, it prints `xtask: helper-test runs on Linux only` and exits 1 before it starts `cargo`.
 
 ### Exit codes
@@ -68,6 +76,17 @@ For `aarch64-unknown-linux-musl`, `helper-test` also sets `CARGO_TARGET_AARCH64_
 | 2 | A usage error: no subcommand, an unknown subcommand or option, a repeated option, a missing or unknown triple, or `helper-test` without `--target`. |
 
 Each failure prints one `xtask: <reason>` line on standard error, after the output of the `cargo` run. A usage error also prints the usage. The standard output and standard error of the child `cargo` go through to the caller.
+
+## Why the bytes match on every host
+
+`rust-lld` and the self-contained musl of the pinned toolchain link a static binary for both targets, on macOS as on Linux. On `x86_64`, the binary is a static PIE: `file` says `static-pie linked`. A static PIE loads no shared library, the same as a plain static binary. So `helper-build --check` runs the same on both systems.
+
+With only the static flags, each build host gave other bytes, whatever the folder of the clone. Two causes made the difference, and the next sections remove both:
+
+*   The `.comment` section, where `rust-lld` writes its version and the source of its build. The text and its length differ between macOS and Linux, so every byte after the section moves. "The flags" drops the section.
+*   The `-C metadata` value that cargo gives each crate, which mixes in the host triple through the build scripts. "The fixed metadata" replaces it.
+
+The paths of the cargo home and the toolchain are no cause. The paths in the binary start with `/rustc/<commit>/`, `/cargo/registry/` or `/checkout/`, and they come from the prebuilt standard library, the same on every host.
 
 ## The flags
 

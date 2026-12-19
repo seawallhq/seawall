@@ -1,6 +1,6 @@
 # Install Seawall on the tool's machine
 
-These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service and the daily re-test timer. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/` (M0)".
+These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service and the daily re-test timer. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/`".
 
 Run the steps from the root of a copy of this repository. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib` run with `sudo`. `seawall init` runs with `sudo` too, because it sets the owners of the keys.
 
@@ -8,6 +8,12 @@ Run the steps from the root of a copy of this repository. The steps that write u
 
 *   A Debian 13 or Ubuntu 24.04 machine with systemd. It needs SSH access to each target.
 *   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs. rustup installs it.
+
+The gateway and the command line are small. A test run measured these figures, with an `aarch64` Linux build of `cargo build --release --locked`. An `x86_64` build can differ, and the executor was not part of the run.
+
+*   Peak resident memory of `seawall-gatewayd` (`VmHWM`) after a `scope_check` of four targets and four more checks: 4156 kB.
+*   Release binaries: `seawall-gatewayd` 3432856 bytes, `seawall` 1627600 bytes.
+*   Record: about 530 bytes for each line.
 
 ## 1. Build and install the programs
 

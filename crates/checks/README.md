@@ -7,7 +7,7 @@ It implements "Check files", "Closed lists" and "4. `crates/checks/`" of [docs/d
 ## Files
 
 *   [src/lib.rs](src/lib.rs): `parse` and `load`, `CheckFile::state` and `CheckFile::plan`. The closed lists `FACTS`, `STEP_TYPES`, `HEALTH_TYPES` and `ACCOUNTS` live in [crates/protocol](../protocol/README.md), with the types `Fact`, `StepType` and `Health`. This crate re-exports them. The argument forms and Debian version order also come from `crates/protocol`.
-*   [tests/format_tests.rs](tests/format_tests.rs): each refused form, one valid file for each row of the table in "Check files", and the states. A test checks the lists against "Closed lists" of the design. It also reads the "From" cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md). Each row up to the milestone `protocol::MILESTONE` must be in `crates/protocol`.
+*   [tests/format_tests.rs](tests/format_tests.rs): each refused form, one valid file for each row of the table in "Check files", and the states. A test checks the lists against "Closed lists" of the design. It also reads the "Status" cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md). Each name of a `built` row must be in `crates/protocol`, and no name of a `not built yet` row may be there.
 *   [tests/library_tests.rs](tests/library_tests.rs): loads every file of [checks-library/](../../checks-library/). Each file must match its row of the table in "Check files", and its lists must match what `range/README.md` and `range/machines.toml` plant.
 
 ## Package checks
