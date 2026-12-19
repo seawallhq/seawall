@@ -19,11 +19,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 // The accounts of `default-account-unlocked`, in file order: the helper's account list.
+use protocol::sums::Arch;
 use protocol::tables::ACCOUNTS;
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::LineEnding;
 use serde_json::{Value, json};
-use ssh_server::{Replies, Reply, SshServer, helper_checksum, random_key, target_table};
+use ssh_server::{
+    Replies, Reply, SshServer, helper_checksum, helper_checksum_of, random_key, target_table,
+};
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall-gatewayd");
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -555,7 +558,8 @@ fn scope_check_refuses_another_helper_checksum() {
     assert_eq!(lines[0]["kind"], "refusal");
     let outputs = &lines[0]["outputs"];
     assert_eq!(outputs["reason"], "helper_checksum_mismatch");
-    assert_eq!(outputs["expected"], helper_checksum());
+    // The gate does not know the target's architecture, so it names the x86_64 line.
+    assert_eq!(outputs["expected"], helper_checksum_of(Arch::X86_64));
     assert_eq!(outputs["installed"], wrong);
 }
 
@@ -585,6 +589,22 @@ fn scope_check_of_a_matching_target_is_clean() {
         evidence::verify_chain(&gw.record).unwrap(),
         response["fingerprint"].as_str().unwrap()
     );
+}
+
+#[test]
+fn scope_check_accepts_the_aarch64_line() {
+    let key = random_key();
+    let arm = helper_checksum_of(Arch::Aarch64);
+    let server = SshServer::start(&key, Reply::checksum(&arm));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-1"}"#);
+    results(&response, &[("web-1", "clean", None)]);
+    let lines = gw.records();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["kind"], "check");
+    assert_eq!(lines[0]["outputs"]["helper_checksum"], arm);
 }
 
 #[test]
@@ -969,7 +989,8 @@ fn check_refuses_another_helper_checksum() {
     assert_eq!(lines[0]["kind"], "refusal");
     let outputs = &lines[0]["outputs"];
     assert_eq!(outputs["reason"], "helper_checksum_mismatch");
-    assert_eq!(outputs["expected"], helper_checksum());
+    // The gate does not know the target's architecture, so it names the x86_64 line.
+    assert_eq!(outputs["expected"], helper_checksum_of(Arch::X86_64));
     assert_eq!(outputs["installed"], wrong);
     assert_eq!(response["lines"][0]["reason"], "helper_checksum_mismatch");
     assert_eq!(server.commands(), ["inspect helper_checksum"]);

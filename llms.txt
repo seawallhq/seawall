@@ -36,10 +36,10 @@ The links are relative to the repository root. M2, the last milestone of the fir
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord
 - [crates/gateway/README.md](crates/gateway/README.md): the gateway service seawall-gatewayd
-- [crates/helper/README.md](crates/helper/README.md): the Rust port of the helper, read and write sides, seawall-helper, not yet installed
+- [crates/helper/README.md](crates/helper/README.md): the source of seawall-helper, the helper binary that runs on a target, read and write sides
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
 - [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper and writes or checks helper/SHA256SUMS
-- [helper/README.md](helper/README.md): the helper that runs on a target
+- [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier
 - [range/README.md](range/README.md): the test range of four virtual machines
 

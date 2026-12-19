@@ -6,16 +6,15 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use protocol::sums::{Arch, HelperSums};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
 use russh::{Channel, ChannelId};
-use sha2::{Digest, Sha256};
 
 /// What the test SSH server answers to a command.
 #[derive(Clone)]
@@ -48,17 +47,24 @@ pub struct Replies {
     pub default: Reply,
 }
 
-/// The checksum of the helper in this repository, as 64 lower-case hex digits.
-pub fn helper_checksum() -> String {
-    let bytes = fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../helper/seawall-helper"
-    ))
+/// The current line of one architecture in `helper/SHA256SUMS` of this repository, as 64
+/// lower-case hex digits.
+pub fn helper_checksum_of(arch: Arch) -> String {
+    let sums = HelperSums::parse(
+        include_str!("../../../../helper/SHA256SUMS"),
+        include_str!("../../../../helper/SHA256SUMS.previous"),
+    )
     .unwrap();
-    Sha256::digest(&bytes)
+    sums.current[&arch]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// The `x86_64` line of `helper/SHA256SUMS`: the architecture of the range, which the test
+/// server answers with.
+pub fn helper_checksum() -> String {
+    helper_checksum_of(Arch::X86_64)
 }
 
 pub fn random_key() -> PrivateKey {

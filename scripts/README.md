@@ -6,7 +6,7 @@ This folder holds the checks and the gates of the development process, and the s
 
 | File | What it does | Serves |
 | --- | --- | --- |
-| [check.sh](check.sh) | Runs every local check in order. The last line is `check.sh: PASS <sha>` or `check.sh: FAIL <step>`. | AGENTS.md "Build and test", rules 7 and 9 |
+| [check.sh](check.sh) | Runs every local check in order. Its last step, `helper-build`, builds the static helper for both architectures and compares the binaries with `helper/SHA256SUMS`. The last line is `check.sh: PASS <sha>` or `check.sh: FAIL <step>`. | AGENTS.md "Build and test", rules 7 and 9 |
 | [check_docs.py](check_docs.py) | Checks the links, the wording and the local paths of the Markdown files | AGENTS.md "Build and test" step 7, rule 18 |
 | [verify_chain.py](verify_chain.py) | Verifies a record with the Python standard library only | Design "Record" and "3. `crates/evidence/`", [docs/evidence-schema.md](../docs/evidence-schema.md) |
 | [merge.sh](merge.sh) | The only way to merge a pull request. It checks the records and the check result first. It refuses a draft pull request. | AGENTS.md rule 8 |

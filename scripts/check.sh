@@ -83,7 +83,7 @@ if command -v shellcheck >/dev/null 2>&1; then
   shell_files=()
   while IFS= read -r f; do
     [ -f "$f" ] && shell_files+=("$f")
-  done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*' 'helper/seawall-helper')
+  done < <(git ls-files --cached --others --exclude-standard '*.sh' '.githooks/*')
   if [ "${#shell_files[@]}" -gt 0 ]; then
     shellcheck "${shell_files[@]}" || fail shellcheck
   fi
@@ -109,13 +109,14 @@ for test in scripts/tests/*.sh; do
   bash "$test" || fail "shell-tests ($test)"
 done
 
-# The refused-input test of the helper. It refuses to run as root without --on-target,
-# so this step fails when check.sh runs as root.
-if [ -f helper/tests/refused_input.sh ]; then
-  step helper-tests
-  bash helper/tests/refused_input.sh || fail helper-tests
+# The static helper of crates/helper for both musl targets, compared with helper/SHA256SUMS.
+# The build is reproducible on macOS and on Linux (docs/check-library-answers.md, A6), so the
+# step runs the same on both.
+if [ -f Cargo.toml ]; then
+  step helper-build
+  cargo run --locked -p xtask -- helper-build --check || fail helper-build
 else
-  skip helper-tests "no helper/tests/refused_input.sh"
+  skip helper-build "no Cargo.toml"
 fi
 
 if [ -n "$tool_skips" ]; then

@@ -17,7 +17,7 @@ M0-F (TEST-2318) merged to `main` as 082b878, the review baseline. The branch st
 
 ## Change targets
 
-- [x] [helper/seawall-helper](../../../helper/seawall-helper) (modify): replace the "mode not implemented" refusal with the three modes. The `inspect` mode and its facts do not change. The header comment names the four modes and the exit codes.
+- [x] `helper/seawall-helper` (modify): replace the "mode not implemented" refusal with the three modes. The `inspect` mode and its facts do not change. The header comment names the four modes and the exit codes.
     - Command forms, each a fixed number of words:
         - `apply ssh_disable_password_login <plan id> [<guard delay>]`
         - `apply account_lock <name> <plan id> [<guard delay>]`

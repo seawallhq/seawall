@@ -19,15 +19,20 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use protocol::sums::{Arch, HelperSums};
 use russh::keys::{HashAlg, PublicKey};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 /// The largest scope file.
 pub const MAX_SCOPE_BYTES: u64 = 1024 * 1024;
 
-/// The helper that ships with the tool, from the same commit as the gateway.
-static HELPER: &[u8] = include_bytes!("../../../helper/seawall-helper");
+/// The checksums of the helper that ships with the tool, from the same commit as the gateway:
+/// `helper/SHA256SUMS`, one line per architecture.
+static SUMS_CURRENT: &str = include_str!("../../../helper/SHA256SUMS");
+
+/// The checksums of the helper of the previous release: `helper/SHA256SUMS.previous`, which
+/// has no line before the first release.
+static SUMS_PREVIOUS: &str = include_str!("../../../helper/SHA256SUMS.previous");
 
 /// The only host-key type that the SSH client of the gateway negotiates.
 const HOST_KEY_TYPE: &str = "ssh-ed25519";
@@ -165,15 +170,38 @@ pub fn fingerprint(key: &PublicKey) -> String {
     key.fingerprint(HashAlg::Sha256).to_string()
 }
 
-/// The SHA-256 of the helper that ships with the tool, as 64 lower-case hex digits.
-pub fn expected_helper_checksum() -> &'static str {
-    static SUM: OnceLock<String> = OnceLock::new();
-    SUM.get_or_init(|| {
-        Sha256::digest(HELPER)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+/// The checksums of the helper that ships with the tool and of the helper of the previous
+/// release, parsed once from the embedded `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`.
+///
+/// # Panics
+///
+/// When an embedded file does not parse. That is a build defect, and the unit test
+/// `the_embedded_sums_parse` fails on it before such a gateway ships.
+pub fn expected_helper_checksums() -> &'static HelperSums {
+    static SUMS: OnceLock<HelperSums> = OnceLock::new();
+    SUMS.get_or_init(|| {
+        HelperSums::parse(SUMS_CURRENT, SUMS_PREVIOUS)
+            .unwrap_or_else(|e| panic!("the embedded helper/SHA256SUMS files: {e}"))
     })
+}
+
+/// A checksum of a sums file as 64 lower-case hex digits, the form `helper_checksum` prints.
+pub fn sum_hex(sum: &[u8; 32]) -> String {
+    sum.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The current line of one architecture as 64 lower-case hex digits.
+pub fn current_checksum(sums: &HelperSums, arch: Arch) -> String {
+    sums.current.get(&arch).map(sum_hex).unwrap_or_default()
+}
+
+/// Both current lines, for the detail of a refusal: `x86_64 <hex>, aarch64 <hex>`.
+pub fn current_checksums_text(sums: &HelperSums) -> String {
+    Arch::ALL
+        .iter()
+        .map(|&arch| format!("{} {}", arch.name(), current_checksum(sums, arch)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -297,13 +325,23 @@ mod tests {
     }
 
     #[test]
-    fn the_expected_checksum_is_64_hex_digits() {
-        let sum = expected_helper_checksum();
-        assert_eq!(sum.len(), 64);
-        assert!(
-            sum.bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
-            "{sum}"
-        );
+    fn the_embedded_sums_parse() {
+        let sums = HelperSums::parse(SUMS_CURRENT, SUMS_PREVIOUS).unwrap();
+        assert_eq!(expected_helper_checksums(), &sums);
+        for arch in Arch::ALL {
+            let hex = current_checksum(&sums, arch);
+            assert_eq!(hex.len(), 64);
+            assert!(
+                hex.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "{hex}"
+            );
+            assert_eq!(sums.matches(&hex), protocol::sums::SumMatch::Current(arch));
+            let line = format!("{hex}  {}\n", arch.file_name());
+            assert!(SUMS_CURRENT.contains(&line), "{line}");
+        }
+        let text = current_checksums_text(&sums);
+        assert!(text.starts_with("x86_64 "), "{text}");
+        assert!(text.contains(", aarch64 "), "{text}");
     }
 }

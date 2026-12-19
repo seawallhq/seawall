@@ -34,31 +34,32 @@ M3-D (TEST-2358, CL0 task 4) merged as 4b9e8e9, and M3-G (TEST-2361, CL0 task 7)
 
 ## Targets
 
-- [ ] [crates/gateway/src/scope.rs](../../../crates/gateway/src/scope.rs) (Modify): `expected_helper_checksums()` as the decision says, `HELPER` and `expected_helper_checksum()` deleted, the unit test on the embedded files.
-- [ ] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (Modify): `gate` uses the gate function, `Previous` passes reads and `fix_plan` refuses it with `helper_too_old`, `retest` and the recovery read pass `Previous` as reads, `scope_check` marks `previous_helper`, `outputs.expected` as the decision says, with unit tests.
-- [ ] [crates/gateway/src/health.rs](../../../crates/gateway/src/health.rs) (Modify): `ssh_reconnect` passes on `Current` or `Previous` and fails `helper_checksum_mismatch` on `Unknown`, the detail naming the current lines.
-- [ ] [crates/gateway/src/read.rs](../../../crates/gateway/src/read.rs) (Modify): the doc comment of `gate_checksum` names `expected_helper_checksums`.
-- [ ] [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml), [crates/executor/Cargo.toml](../../../crates/executor/Cargo.toml) and [Cargo.lock](../../../Cargo.lock) (Modify): `sha2` removed from the gateway and from the executor's dev-dependencies, in one `Cargo.lock` change. Then `cargo run --locked -p xtask -- helper-build` writes `helper/SHA256SUMS` again (HS1).
-- [ ] [crates/gateway/tests/support/ssh_server.rs](../../../crates/gateway/tests/support/ssh_server.rs), [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (Modify): the test server answers with the `x86_64` line, and the mismatch tests assert `outputs.expected` equal to it.
-- [ ] [crates/executor/src/main.rs](../../../crates/executor/src/main.rs) (Modify): the gate accepts `Current` only, with its unit test.
-- [ ] [crates/executor/tests/executor_tests.rs](../../../crates/executor/tests/executor_tests.rs) (Modify): the current line, and the `aarch64` line passes.
-- [ ] `helper/seawall-helper` (Delete).
-- [ ] [helper/tests/refused_input.sh](../../../helper/tests/refused_input.sh) (Modify, not Delete): `--list` only, as the decision says, the output byte for byte the same as at 80ff5fd.
-- [ ] `scripts/tests/test_helper_os_release.sh` (Delete). `crates/protocol`'s `os_release` parser tests and `crates/helper`'s tests cover the fact.
-- [ ] [scripts/check.sh](../../../scripts/check.sh) (Modify): step 6 without `helper/seawall-helper`, step 10 `helper-build`.
-- [ ] [range/up.sh](../../../range/up.sh) (Modify): the build or `SEAWALL_RANGE_HELPER`, the SHA-256 refusal, the 16 MiB seed with the binary.
-- [ ] [range/provision.sh](../../../range/provision.sh) (Modify): installs the binary from the seed.
-- [ ] [range/test-m1.sh](../../../range/test-m1.sh) (Modify): O1's change.
-- [ ] [helper/README.md](../../../helper/README.md), [helper/install.md](../../../helper/install.md) (Modify): as "Documents" says.
-- [ ] [AGENTS.md](../../../AGENTS.md) (Modify): "Before you begin" says that rustup installs the two musl targets of `rust-toolchain.toml` and that A6 holds, so `helper-build` runs the same on macOS and Linux. Step 6 drops `helper/seawall-helper`. Step 10 is `helper-build`, and the line on running as a normal user goes.
-- [ ] [scripts/README.md](../../../scripts/README.md) (Modify): the step.
-- [ ] [docs/threat-model.md](../../threat-model.md) (Modify): the Rust helper and its dependencies, the checksum line per architecture.
-- [ ] [docs/designs/seawall.md](../../designs/seawall.md) (Modify): "The helper", "Closed lists", the `helper/` file list, the helper line of "Verification Plan", the Decisions rows "Language" and "On each target", and the `crates/gateway/src/scope.rs` entry of the file list.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): task 8 lists `helper/tests/refused_input.sh` as Modify (`--list` only) and the documents this task adds, CL2 task 10 lists it as Delete.
-- [ ] [range/README.md](../../../range/README.md), [crates/helper/README.md](../../../crates/helper/README.md), [crates/README.md](../../../crates/README.md), [llms.txt](../../../llms.txt), [crates/executor/README.md](../../../crates/executor/README.md), [docs/agents.md](../../agents.md) (Modify): as "Documents" says.
-- [ ] `docs/tasks/test-2361/followups.md` and `docs/tasks/test-2360/followups.md`: no change. Their two task 8 items are done here, and the coordinator's follow-up task drops them.
-- [ ] Writing audit (rule 18) of every changed user-facing document: `helper/README.md`, `helper/install.md`, `scripts/README.md`, `docs/threat-model.md`, `range/README.md`, `crates/helper/README.md`, `crates/README.md`, `crates/executor/README.md`, `docs/agents.md`. better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, recorded under "## Writing audit", one record per document and skill.
-- [ ] Targeted checks while iterating: `cargo fmt --all --check`, `cargo clippy -p gateway -p executor --all-targets --locked -- -D warnings`, `cargo test -p gateway -p executor --locked`, `shellcheck` on the changed shell files, `scripts/check_docs.py`. Then the runs of "Deferred empirical tests", and `scripts/check.sh` once before the diff review.
+- [x] [crates/gateway/src/scope.rs](../../../crates/gateway/src/scope.rs) (Modify): `expected_helper_checksums()` as the decision says, `HELPER` and `expected_helper_checksum()` deleted, the unit test on the embedded files.
+- [x] [crates/gateway/src/main.rs](../../../crates/gateway/src/main.rs) (Modify): `gate` uses the gate function, `Previous` passes reads and `fix_plan` refuses it with `helper_too_old`, `retest` and the recovery read pass `Previous` as reads, `scope_check` marks `previous_helper`, `outputs.expected` as the decision says, with unit tests.
+- [x] [crates/gateway/src/health.rs](../../../crates/gateway/src/health.rs) (Modify): `ssh_reconnect` passes on `Current` or `Previous` and fails `helper_checksum_mismatch` on `Unknown`, the detail naming the current lines.
+- [x] [crates/gateway/src/read.rs](../../../crates/gateway/src/read.rs) (Modify): the doc comment of `gate_checksum` names `expected_helper_checksums`.
+- [x] [crates/gateway/Cargo.toml](../../../crates/gateway/Cargo.toml), [crates/executor/Cargo.toml](../../../crates/executor/Cargo.toml) and [Cargo.lock](../../../Cargo.lock) (Modify): `sha2` removed from the gateway and from the executor's dev-dependencies, in one `Cargo.lock` change. Then `cargo run --locked -p xtask -- helper-build` writes `helper/SHA256SUMS` again (HS1).
+- [x] [crates/gateway/tests/support/ssh_server.rs](../../../crates/gateway/tests/support/ssh_server.rs), [crates/gateway/tests/gateway_tests.rs](../../../crates/gateway/tests/gateway_tests.rs) (Modify): the test server answers with the `x86_64` line, and the mismatch tests assert `outputs.expected` equal to it.
+- [x] [crates/executor/src/main.rs](../../../crates/executor/src/main.rs) (Modify): the gate accepts `Current` only, with its unit test.
+- [x] [crates/executor/tests/executor_tests.rs](../../../crates/executor/tests/executor_tests.rs) (Modify): the current line, and the `aarch64` line passes.
+- [x] `helper/seawall-helper` (Delete).
+- [x] [helper/tests/refused_input.sh](../../../helper/tests/refused_input.sh) (Modify, not Delete): `--list` only, as the decision says, the output byte for byte the same as at 80ff5fd.
+- [x] `scripts/tests/test_helper_os_release.sh` (Delete). `crates/protocol`'s `os_release` parser tests and `crates/helper`'s tests cover the fact.
+- [x] [scripts/check.sh](../../../scripts/check.sh) (Modify): step 6 without `helper/seawall-helper`, step 10 `helper-build`.
+- [x] [range/up.sh](../../../range/up.sh) (Modify): the build or `SEAWALL_RANGE_HELPER`, the SHA-256 refusal, the 16 MiB seed with the binary.
+- [x] [range/provision.sh](../../../range/provision.sh) (Modify): installs the binary from the seed.
+- [x] [range/test-m1.sh](../../../range/test-m1.sh) (Modify): O1's change.
+- [x] [helper/README.md](../../../helper/README.md), [helper/install.md](../../../helper/install.md) (Modify): as "Documents" says.
+- [x] [AGENTS.md](../../../AGENTS.md) (Modify): "Before you begin" says that rustup installs the two musl targets of `rust-toolchain.toml` and that A6 holds, so `helper-build` runs the same on macOS and Linux. Step 6 drops `helper/seawall-helper`. Step 10 is `helper-build`, and the line on running as a normal user goes.
+- [x] [scripts/README.md](../../../scripts/README.md) (Modify): the step.
+- [x] [docs/threat-model.md](../../threat-model.md) (Modify): the Rust helper and its dependencies, the checksum line per architecture.
+- [x] [docs/designs/seawall.md](../../designs/seawall.md) (Modify): "The helper", "Closed lists", the `helper/` file list, the helper line of "Verification Plan", the Decisions rows "Language" and "On each target", and the `crates/gateway/src/scope.rs` entry of the file list.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): task 8 lists `helper/tests/refused_input.sh` as Modify (`--list` only) and the documents this task adds, CL2 task 10 lists it as Delete.
+- [x] [range/README.md](../../../range/README.md), [crates/helper/README.md](../../../crates/helper/README.md), [crates/README.md](../../../crates/README.md), [llms.txt](../../../llms.txt), [crates/executor/README.md](../../../crates/executor/README.md), [docs/agents.md](../../agents.md) (Modify): as "Documents" says.
+- [x] `docs/tasks/test-2319`, `test-2327`, `test-2335`, `test-2336`, `test-2338` and `test-2342` `egm_lite_checklist.md` (Modify, found in exec): `scripts/check_docs.py` fails on their links to the deleted `helper/seawall-helper`. Each link becomes the plain path in backticks, and nothing else in those records changes.
+- [x] `docs/tasks/test-2361/followups.md` and `docs/tasks/test-2360/followups.md`: no change. Their two task 8 items are done here, and the coordinator's follow-up task drops them.
+- [x] Writing audit (rule 18) of every changed user-facing document: `helper/README.md`, `helper/install.md`, `scripts/README.md`, `docs/threat-model.md`, `range/README.md`, `crates/helper/README.md`, `crates/README.md`, `crates/executor/README.md`, `docs/agents.md`. better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, recorded under "## Writing audit", one record per document and skill.
+- [x] Targeted checks while iterating: `cargo fmt --all --check`, `cargo clippy -p gateway -p executor --all-targets --locked -- -D warnings`, `cargo test -p gateway -p executor --locked`, `shellcheck` on the changed shell files, `scripts/check_docs.py`. Then the runs of "Deferred empirical tests", and `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -81,16 +82,29 @@ M3-D (TEST-2358, CL0 task 4) merged as 4b9e8e9, and M3-G (TEST-2361, CL0 task 7)
 
 ## Writing audit
 
-Not run yet: the exec step runs it.
+Each skill ran over the changed text of each document, in the order better-writing, no-ai-slop (detect, then edit), humanizer, with each skill's fixes applied before the next.
+
+| Document | better-writing | no-ai-slop | humanizer |
+| --- | --- | --- | --- |
+| `helper/README.md` | The 27-word opening sentence split in two. | Colons are file-list labels, no pattern found. No change. | No pattern found. No change. |
+| `helper/install.md` | Four sentences over 20 words split: the `FAILED` stop, the pending-plan step, the rebuild opening, the intro list. Conditions moved before the command ("If it prints ..."). | No pattern found. No change. | No pattern found. No change. |
+| `scripts/README.md` | No finding. | No pattern found. No change. | No pattern found. No change. |
+| `docs/threat-model.md` | Two long sentences of "The helper checksum" split, the file name moved to the subject. | Colon reveal "It starts no shell: it runs ..." made two sentences. | No pattern found. No change. |
+| `range/README.md` | The seed paragraph and the last provision step split into shorter sentences. | No pattern found. No change. | No pattern found. No change. |
+| `crates/helper/README.md` | The 31-word sentence on the same words and codes split. The first paragraph, then six sentences, split in two. | Colon reveal in the opening sentence rewritten as a plain sentence. | No pattern found. No change. |
+| `crates/README.md` | No finding: a table cell. | No pattern found. No change. | No pattern found. No change. |
+| `crates/executor/README.md` | The colon sentence on the previous helper split in two. | No pattern found. No change. | No pattern found. No change. |
+| `docs/agents.md` | The `scope_check` opening and the `helper_too_old` sentence split or shortened. | No pattern found. No change. | No pattern found. No change. |
 
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 4 P2, 2 P3, all fixed in this checklist). Spec review passed.
-*   Head: the commit "docs: triage of spec review round 2 of TEST-2362".
-*   Next: exec (implement the Targets, then the writing audit and the Deferred empirical tests).
-*   Read: this checklist, check_library.md "CL0 Rust helper".
+*   Step done: build (exec). Every Target done, targeted checks pass, writing audit recorded, `--list` output byte for byte the same as at 80ff5fd.
+*   Head: the commit "feat: switch to the Rust helper (TEST-2362)".
+*   Next: diff review round 1 of the diff against the merge base with origin/main.
+*   Not run here: the range runs of "Deferred empirical tests" (the integration run of the pull request covers them).
+*   Read: this checklist, the diff.
 
 ---
 
