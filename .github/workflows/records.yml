@@ -12,7 +12,8 @@
 # (AGENTS.md rule 3). A pull request body edit re-runs this workflow, because the block and the check.sh PASS
 # line of rule 7 go into the body after the push. A new comment does not start this workflow, because a
 # comment's workflow runs from main and reports on main. Instead, records-rerun.yml reruns the newest records
-# run of the head on each new comment, such as the owner's "Accepted by: owner <sha>". The ci workflow
+# run of the head on each new comment of the owner, a member or a collaborator that is not a bot, such as the
+# owner's "Accepted by: owner <sha>". The ci workflow
 # cancels a running check on each new run, so the records job has a workflow and a concurrency group of its
 # own.
 #

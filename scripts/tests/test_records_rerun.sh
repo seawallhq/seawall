@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests scripts/records-rerun.sh, which .github/workflows/records-rerun.yml runs on each new pull request
-# comment, with a stub gh on PATH, and checks the workflow file itself: its trigger, its token and that no
+# comment of the owner, a member or a collaborator that is not a bot, with a stub gh on PATH, and checks the workflow file itself: its trigger, its token and that no
 # step checks out pull request code or reads the comment into a shell.
 set -uo pipefail
 
@@ -23,8 +23,9 @@ head_b="$(printf 'b%.0s' {1..40})"
 
 # The stub gh answers from the files of the case folder $STUB and logs each call to $STUB/calls.
 # pulls: pr.json, or pr2.json from the second read on when it exists; runs list: runs.json, or runs2.json from
-# the second list on when it exists;
-# one run: run.json; a file fail-<api|runs|watch|rerun> makes that call fail with its content.
+# the second list on when it exists; one run: run.json, run2.json from the second read on and run3.json from
+# the third read on, each when it exists. A file fail-<api|runs|run|watch|rerun> makes that call fail with its
+# content; fail-rerun-once makes only the next rerun fail and is then removed.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -49,11 +50,26 @@ case "$1 ${2:-}" in
     if [ "$n" -gt 1 ] && [ -f "$STUB/runs2.json" ]; then cat "$STUB/runs2.json"; else cat "$STUB/runs.json"; fi
     ;;
   "api repos/o/r/actions/runs/"*)
-    answer api
-    cat "$STUB/run.json"
+    answer run
+    n=$(($(cat "$STUB/run-reads" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$STUB/run-reads"
+    if [ "$n" -gt 2 ] && [ -f "$STUB/run3.json" ]; then
+      cat "$STUB/run3.json"
+    elif [ "$n" -gt 1 ] && [ -f "$STUB/run2.json" ]; then
+      cat "$STUB/run2.json"
+    else
+      cat "$STUB/run.json"
+    fi
     ;;
   "run watch") answer watch ;;
-  "run rerun") answer rerun ;;
+  "run rerun")
+    if [ -f "$STUB/fail-rerun-once" ]; then
+      cat "$STUB/fail-rerun-once" >&2
+      rm -f "$STUB/fail-rerun-once"
+      exit 1
+    fi
+    answer rerun
+    ;;
   *)
     echo "stub gh: unexpected call: $*" >&2
     exit 9
@@ -75,12 +91,13 @@ pr_json() {
   printf '{"number":7,"state":"%s","draft":%s,"head":{"sha":"%s"}}\n' "$1" "$2" "$3"
 }
 
-# run_json <id> <head sha> <status> <conclusion or null> <created_at>
+# run_json <id> <head sha> <status> <conclusion or null> <created_at> [<run_attempt>, 1 by default]
 run_json() {
   local c="$4"
   [ "$c" = null ] || c="\"$c\""
-  printf '{"id":%s,"head_sha":"%s","event":"pull_request","status":"%s","conclusion":%s,"created_at":"%s"}' \
+  printf '{"id":%s,"head_sha":"%s","event":"pull_request","status":"%s","conclusion":%s,"created_at":"%s",' \
     "$1" "$2" "$3" "$c" "$5"
+  printf '"run_attempt":%s}' "${6:-1}"
 }
 
 # runs <run json>...: writes runs.json with the given runs.
@@ -92,7 +109,7 @@ runs() {
 # expect <name> <exit code> <last line>: runs the script in the case folder and compares the result.
 expect() {
   local name="$1" want_code="$2" want_line="$3" code
-  PATH="$tmp/bin:$PATH" GH_REPO=o/r STUB="$STUB" bash "$script" 7 >"$STUB/out" 2>&1
+  PATH="$tmp/bin:$PATH" GH_REPO=o/r STUB="$STUB" RECORDS_RERUN_PAUSE=0 bash "$script" 7 >"$STUB/out" 2>&1
   code=$?
   last="$(tail -n 1 "$STUB/out")"
   if [ "$code" != "$want_code" ] || [ "$last" != "$want_line" ]; then
@@ -195,12 +212,79 @@ runs "$(run_json 11 "$head_a" completed startup_failure 2026-12-19T10:00:00Z)"
 expect "startup_failure run" 0 "records-rerun: SKIP startup_failure"
 not_called "startup_failure run" '^run rerun'
 
-# GitHub refuses the rerun: its message is in the FAIL line.
+# GitHub refuses the rerun and the run stays completed with the same run_attempt on each of the 4 reads: its
+# message is in the FAIL line.
 new_case refused
 runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z >"$STUB/run.json"
 printf 'HTTP 403: This workflow run cannot be re-run more than 50 times.\n' >"$STUB/fail-rerun"
 expect "refused rerun" 1 \
   "records-rerun: FAIL rerun of run 11 refused: HTTP 403: This workflow run cannot be re-run more than 50 times."
+[ "$(grep -c '^api repos/o/r/actions/runs/11$' "$STUB/calls")" = 4 ] || problem "refused rerun" "not 4 reads of run 11"
+
+# The job of an earlier comment queued the run again while this comment waited: GitHub refuses the rerun, and
+# the run read again is requested, pending or queued, so its job reads the new comment when it starts.
+refused_msg='HTTP 403: This workflow is already running.'
+for queued in queued pending; do
+  new_case "refused-$queued"
+  runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+  run_json 11 "$head_a" "$queued" null 2026-12-19T10:00:00Z >"$STUB/run.json"
+  echo "$refused_msg" >"$STUB/fail-rerun"
+  expect "refused rerun of a $queued run" 0 "records-rerun: SKIP already running"
+  not_called "refused rerun of a $queued run" '^run watch'
+done
+
+# The runs API shows the queued rerun late: the first read is still completed with the same run_attempt.
+new_case refused-lag
+runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z >"$STUB/run.json"
+run_json 11 "$head_a" queued null 2026-12-19T10:00:00Z 2 >"$STUB/run2.json"
+echo "$refused_msg" >"$STUB/fail-rerun"
+expect "refused rerun read late" 0 "records-rerun: SKIP already running"
+
+# The run was rerun and already ended: its run_attempt is higher.
+new_case refused-rerun-ended
+runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" completed success 2026-12-19T10:00:00Z 2 >"$STUB/run.json"
+echo "$refused_msg" >"$STUB/fail-rerun"
+expect "refused rerun of a rerun run" 0 "records-rerun: SKIP already running"
+
+# The run is in_progress again and may have read the comments before the new one: it is watched and rerun once
+# more.
+new_case refused-in-progress
+runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" in_progress null 2026-12-19T10:00:00Z 2 >"$STUB/run.json"
+run_json 11 "$head_a" completed success 2026-12-19T10:00:00Z 2 >"$STUB/run2.json"
+echo "$refused_msg" >"$STUB/fail-rerun-once"
+expect "refused rerun of a running run" 0 "records-rerun: RERUN 11"
+[ "$(grep -c '^run watch 11' "$STUB/calls")" = 1 ] || problem "refused rerun of a running run" "not one watch"
+[ "$(grep -c '^run rerun 11$' "$STUB/calls")" = 2 ] || problem "refused rerun of a running run" "not two reruns"
+
+# The second rerun is refused too: FAIL with GitHub's message, and no third attempt.
+new_case refused-twice
+runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" in_progress null 2026-12-19T10:00:00Z 2 >"$STUB/run.json"
+run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z 2 >"$STUB/run2.json"
+echo "$refused_msg" >"$STUB/fail-rerun"
+expect "rerun refused twice" 1 "records-rerun: FAIL rerun of run 11 refused: $refused_msg"
+[ "$(grep -c '^run watch 11' "$STUB/calls")" = 1 ] || problem "rerun refused twice" "not one watch"
+[ "$(grep -c '^run rerun 11$' "$STUB/calls")" = 2 ] || problem "rerun refused twice" "not two reruns"
+
+# After an earlier wait, a run in_progress again is left alone: the job's timeout bounds one wait only.
+new_case refused-after-wait
+runs "$(run_json 11 "$head_a" in_progress null 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z >"$STUB/run.json"
+run_json 11 "$head_a" in_progress null 2026-12-19T10:00:00Z 2 >"$STUB/run2.json"
+echo "$refused_msg" >"$STUB/fail-rerun"
+expect "refused rerun after a wait" 0 "records-rerun: SKIP already running"
+[ "$(grep -c '^run watch 11' "$STUB/calls")" = 1 ] || problem "refused rerun after a wait" "not one watch"
+
+# The run cannot be read after the refusal: FAIL with GitHub's message.
+new_case refused-read-fails
+runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+echo "$refused_msg" >"$STUB/fail-rerun"
+echo 'HTTP 502' >"$STUB/fail-run"
+expect "refused rerun, run read fails" 1 "records-rerun: FAIL rerun of run 11 refused: $refused_msg"
 
 # The head moved between the first read and the rerun: nothing is rerun.
 new_case head-moved
