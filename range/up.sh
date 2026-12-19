@@ -278,6 +278,14 @@ umask 077
 
 ssh-keygen -q -t ed25519 -N '' -C seawall-read -f "$run/read_key"
 ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
+# The range's test approver key, without a passphrase, and its two approvers files: the tool's
+# side, "<key id> <user> <key type> <base64 public key>", and the targets' side, "<key id> <key
+# type> <base64 public key> <comment>", which provision.sh installs as
+# /etc/seawall-target/approvers.
+ssh-keygen -q -t ed25519 -N '' -C range-approver -f "$run/approver_ed25519"
+approver_key=$(cut -d' ' -f1,2 "$run/approver_ed25519.pub")
+printf 'range-approver %s %s\n' "$(id -un)" "$approver_key" >"$run/approvers"
+printf 'range-approver %s range-approver\n' "$approver_key" >"$run/approvers.target"
 password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
 check "$password" '[A-Za-z0-9]{24}' "the generated password"
 printf '%s\n' "$password" >"$run/guest_password"
@@ -341,7 +349,7 @@ for m in $machines; do
     echo 'write_files:'
     # The helper binary does not go here. It goes on the seed as a file of its own, below.
     for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
-      "sudoers.d/seawall:0440:$sudoers"; do
+      "sudoers.d/seawall:0440:$sudoers" "approvers:0644:$run/approvers.target"; do
       target=${entry%%:*}
       rest=${entry#*:}
       echo "  - path: /var/lib/seawall-range/$target"

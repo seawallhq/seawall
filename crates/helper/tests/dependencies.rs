@@ -1,5 +1,7 @@
 //! The helper's direct dependencies are the ones that docs/designs/check_library.md, "The Rust
-//! helper", "Code rules", allows: `protocol`, `rustix`, `sha2` and `ed25519-dalek`. The test reads
+//! helper", "Code rules", allows: `protocol`, `rustix`, `sha2` and `ed25519-dalek`. The helper's
+//! code reaches `ed25519-dalek` through `protocol`, so `helper` names it only as a dev-dependency,
+//! which signs the blocks of its unit tests. The test reads
 //! `cargo metadata --no-deps`, so nothing is downloaded, with a small JSON reader of its own,
 //! because a JSON crate would be a dependency of its own.
 
@@ -173,13 +175,34 @@ fn only_the_allowed_direct_dependencies() {
         at: 0,
     };
     let metadata = reader.value();
-    let helper = metadata
-        .get("packages")
-        .expect("packages")
-        .array()
-        .iter()
-        .find(|p| p.get("name").and_then(Json::str) == Some("helper"))
-        .expect("the package helper");
+    let package = |name: &str| {
+        metadata
+            .get("packages")
+            .expect("packages")
+            .array()
+            .iter()
+            .find(|p| p.get("name").and_then(Json::str) == Some(name))
+            .unwrap_or_else(|| panic!("the package {name}"))
+    };
+    let kinds = |name: &str, dep_name: &str| -> Vec<String> {
+        package(name)
+            .get("dependencies")
+            .expect("dependencies")
+            .array()
+            .iter()
+            .filter(|d| d.get("name").and_then(Json::str) == Some(dep_name))
+            .map(|d| {
+                d.get("kind")
+                    .and_then(Json::str)
+                    .unwrap_or("normal")
+                    .to_string()
+            })
+            .collect()
+    };
+    // ed25519-dalek: a dev-dependency of helper only, and a normal dependency of protocol.
+    assert_eq!(kinds("helper", "ed25519-dalek"), ["dev"]);
+    assert_eq!(kinds("protocol", "ed25519-dalek"), ["normal"]);
+    let helper = package("helper");
     let mut names = Vec::new();
     for dep in helper.get("dependencies").expect("dependencies").array() {
         let name = dep.get("name").and_then(Json::str).expect("name");

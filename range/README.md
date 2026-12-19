@@ -90,6 +90,9 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 
 *   `<dir>/run/scope.toml`: the scope file of this run, with the host key of each machine filled in.
 *   `<dir>/run/read_key` and `<dir>/run/write_key`: the run's private keys for `seawall-read` and `seawall-write`, mode 0600. They exist only for the run, and never go into the repository.
+*   `<dir>/run/approver_ed25519` and `<dir>/run/approver_ed25519.pub`: the range's test approver key, with no passphrase, mode 0600. Its key id is `range-approver`.
+*   `<dir>/run/approvers`: the approvers file of the tool's side, one line `range-approver <user> ssh-ed25519 <base64 public key>`, where `<user>` is the account that ran `up.sh`.
+*   `<dir>/run/approvers.target`: the approvers file of the targets, one line `range-approver ssh-ed25519 <base64 public key> range-approver`. Each machine gets it as `/etc/seawall-target/approvers`.
 *   `<dir>/run/known_hosts`: the four host keys of the run, one line for each forward on `127.0.0.1`.
 *   `<dir>/run/guest_password`: the random password of the planted account `guest`.
 *   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`.
@@ -97,7 +100,7 @@ A run on the owner's range host took 47 to 78 seconds for `up.sh` with the image
 
 `<dir>/run/` holds secrets while the range runs. These files hold them:
 
-*   `read_key` and `write_key`: the private keys of the run.
+*   `read_key`, `write_key` and `approver_ed25519`: the private keys of the run.
 *   `<name>.host_key`: the private host key of a machine.
 *   `guest_password`, and `<name>.provision.env` of a planted machine: the guest password.
 *   `<name>.user-data`: copies of the private host key and of `<name>.provision.env`.
@@ -202,8 +205,8 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   The machine gets one ed25519 host key from the run and no other.
 *   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the list of `default-account-unlocked.toml`, so with it a clean machine has a finding.
 *   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
-*   `write_files` puts `provision.sh`, its settings and a staging copy of the permission rule under `/var/lib/seawall-range/`, and `runcmd` runs the script.
-*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The check range test". As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   `write_files` puts `provision.sh`, its settings and staging copies of the permission rule and of the approvers file under `/var/lib/seawall-range/`, and `runcmd` runs the script.
+*   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The check range test". It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Each machine is one `qemu-kvm` process of the account that runs the range, with user-mode networking, so the range needs no bridge, no tap device and no root.
 

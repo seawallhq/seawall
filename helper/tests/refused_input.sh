@@ -138,6 +138,7 @@ refused inspect pending extra
 refused inspect ssh_password_login extra
 refused inspect helper_checksum extra
 refused inspect os_release extra
+refused inspect approver_keys extra
 refused inspect account_state
 refused inspect account_state Admin
 refused inspect account_state admin extra

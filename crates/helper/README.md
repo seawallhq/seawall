@@ -1,6 +1,6 @@
 # crates/helper
 
-This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>]` for 7 facts. It also answers `apply`, `confirm` and `reverse` for 3 step types.
+This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>]` for 8 facts. It also answers `apply`, `confirm` and `reverse` for 3 step types. `apply` checks an approver's signature over the plan when one comes on its standard input.
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes: 0, 1, 2 and 64.
 
@@ -14,7 +14,25 @@ The facts, the forms of their arguments and values, and the parsers come from [c
 *   Files are opened and `stat`ed through `rustix`. An open file is read with `std::fs::File`, and folders are listed with `std::fs::read_dir`. `helper_checksum` opens `/usr/local/sbin/seawall-helper` with `openat2` and `RESOLVE_NO_SYMLINKS`, so a link at that path cannot be read. The shell helper's `sha256sum` follows the link.
 *   Each value must have the fact's form and fit in 64 KiB, else the fact cannot be read.
 
+`approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below. It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
+
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
+
+## How it checks a signed plan
+
+`apply` reads its standard input after the words passed their checks, at most 8193 bytes. Empty input runs the plan unsigned while `protocol::SIGNED_PLANS_REQUIRED` is `false`, which it is today. Any other input must be at most 8192 bytes. It holds the nine lines of the plan block, then one armored `SSHSIG` signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed. `src/signature.rs` checks it before any change, in this order. It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
+
+*   `signature_missing`: a block with nothing after it.
+*   `plan_malformed`: more than 8192 bytes, a block that is not of the form, or bytes after the block that are not one armored signature.
+*   `plan_mismatch`: the block's plan id, step type, words or guard delay differ from the words of the call.
+*   `host_key_mismatch`: the block's `host-key` is not the fingerprint of any `/etc/ssh/ssh_host_*_key.pub`.
+*   `approvers_file_invalid`: `/etc/seawall-target/approvers` is missing, a link or not a regular file, not owned by root, writable by its group or others, or has a line of another form.
+*   `key_unknown`, `signature_invalid`: `protocol::sshsig::verify` refuses the signature.
+*   `plan_expired`: the clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead.
+
+Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`. An existing file gives `plan_replayed`. The file holds the line `not-after <time>`. `apply` removes the nonce files whose `not-after` passed more than a day ago.
+
+So a signed block runs at most once, also when its step fails. A refusal before the nonce file leaves none, so the same block can come again. The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`. The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
 
 ## How it changes a target
 
@@ -31,16 +49,17 @@ A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise i
 
 *   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, with `Command` and `Refusal`. `check_step` holds the input rules of a step. It builds on every host.
 *   [src/main.rs](src/main.rs): the thin binary. Off Linux, it prints `seawall-helper: Linux only` and exits 64.
-*   [src/inspect.rs](src/inspect.rs): the 7 facts, behind the `Host` trait, so that the unit tests can use a fake machine.
-*   [src/write.rs](src/write.rs): `apply`, `confirm` and `reverse`, behind the `Target` trait. The unit tests use it with a temporary folder and fake programs.
+*   [src/inspect.rs](src/inspect.rs): the 8 facts, behind the `Host` trait, so that the unit tests can use a fake machine.
+*   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store. Its unit tests sign blocks with keys made from a fixed seed.
+*   [src/write.rs](src/write.rs): `apply`, `confirm` and `reverse`, behind the `Target` trait. The unit tests use it with a temporary folder, fake programs and a fixed clock.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
-*   [src/fsops.rs](src/fsops.rs): all file access of both sides. It reads a configuration file, expands an `Include` pattern of `sshd_config`, opens a file with no link on its path and lists the plan folders. It also creates, renames, copies and removes the files of the write side, and takes the lock.
+*   [src/fsops.rs](src/fsops.rs): all file access of both sides. It reads a configuration file, expands an `Include` pattern of `sshd_config`, opens a file with no link on its path and lists the plan folders. It also reads the approvers file with its owner and mode checks, creates, renames, copies and removes the files of the write side, and takes the lock.
 *   [tests/common/mod.rs](tests/common/mod.rs): every case of the shell helper's refused-input test, with the shell's reason for each refused case. [helper/tests/refused_input.sh](../../helper/tests/refused_input.sh) `--list` prints the same refused cases. Both test files below use it, and so does the range test [crates/range-test](../range-test/README.md). So this module uses only `protocol` and the standard library.
-*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`. `the_shell_helpers_refusals` checks the reason of each refused case and asserts the count of 341, so a dropped case fails the test.
-*   [tests/binary.rs](tests/binary.rs): runs the built binary on every case. A refused case must exit 64 with no stdout and one stderr line, and an accepted case must not exit 64. It refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
-*   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`.
+*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`. `the_shell_helpers_refusals` checks the reason of each refused case and asserts the count of 342, so a dropped case fails the test. It also checks that the reasons of a signed plan are the rows of the refusal table in the design.
+*   [tests/binary.rs](tests/binary.rs): runs the built binary on every case. A refused case must exit 64 with no stdout and one stderr line, and an accepted case must not exit 64. It also sends `apply` a long input, a malformed block and a block with no signature, and checks the refusal of each. It refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
+*   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency. The helper's code reaches it through `protocol`.
 
-`inspect.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`. `tests/refused_input.rs` and the tests of `lib.rs` run on every host.
+`inspect.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`. `tests/refused_input.rs` and the tests of `lib.rs` and of the checks in `signature.rs` run on every host.
 
 ## Test
 

@@ -6,7 +6,9 @@
 
 mod common;
 
+use helper::signature::REASONS;
 use helper::{Command, Refusal, check_step, parse_args};
+use protocol::facts::Fact;
 use protocol::steps::StepType;
 
 #[test]
@@ -31,9 +33,46 @@ fn the_shell_helpers_refusals() {
     assert!(failed.is_empty(), "{failed:#?}");
     // A dropped case changes a count.
     assert_eq!(refused.len(), common::REFUSED_COUNT);
-    assert_eq!(refused.len(), 341);
-    assert_eq!(read_only.len(), 4 + 7 + 1 + 3 + 2);
+    assert_eq!(refused.len(), 342);
+    assert_eq!(read_only.len(), 5 + 7 + 1 + 3 + 2);
     assert_eq!(write.len(), 14);
+}
+
+#[test]
+fn approver_keys_takes_no_argument() {
+    assert_eq!(
+        parse_args(&["inspect", "approver_keys"]),
+        Ok(Command::Inspect {
+            fact: Fact::ApproverKeys,
+            argument: None,
+        })
+    );
+    assert_eq!(
+        parse_args(&["inspect", "approver_keys", "x"]),
+        Err(Refusal("approver_keys takes no argument".to_string()))
+    );
+}
+
+/// The reasons of a refused signed plan are the rows of the refusal table under "The helper." in
+/// "Approver-signed plans" of docs/designs/check_library.md, in its order.
+#[test]
+fn the_signature_reasons_are_the_designs_table() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/designs/check_library.md");
+    let design = std::fs::read_to_string(&path).unwrap();
+    let section = design
+        .split("\n### Approver-signed plans\n")
+        .nth(1)
+        .and_then(|s| s.split("\n**The helper.**").nth(1))
+        .expect("the paragraph The helper. of Approver-signed plans");
+    let rows: Vec<&str> = section
+        .lines()
+        .skip_while(|l| !l.starts_with("| Reason |"))
+        .skip(2)
+        .take_while(|l| l.starts_with("| `"))
+        .filter_map(|l| l.strip_prefix("| `")?.split('`').next())
+        .collect();
+    assert_eq!(rows, REASONS);
 }
 
 #[test]

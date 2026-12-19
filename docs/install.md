@@ -116,7 +116,7 @@ The record folder belongs to the group `seawall-operators`. So add an approver w
 
 ## 10. Prepare each target
 
-Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4.
+Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers.
 
 ## 11. Check the targets
 

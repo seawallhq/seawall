@@ -9,7 +9,7 @@ use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::LISTENING_VALUES;
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 7] = [
+pub const FACTS: [&str; 8] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -17,11 +17,11 @@ pub const FACTS: [&str; 7] = [
     "helper_checksum",
     "pending",
     "os_release",
+    APPROVER_KEYS,
 ];
 
-/// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]. The
-/// helper does not read the fact yet. The change that makes it read the fact adds it to [`FACTS`]
-/// and [`Fact`].
+/// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
+/// keys of the target's approvers file.
 pub const APPROVER_KEYS: &str = "approver_keys";
 
 /// The most bytes that one `inspect` prints. The tool treats a longer output as
@@ -143,11 +143,13 @@ pub enum Fact {
     Pending,
     /// `os_release`
     OsRelease,
+    /// `approver_keys`
+    ApproverKeys,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -155,6 +157,7 @@ impl Fact {
         Self::HelperChecksum,
         Self::Pending,
         Self::OsRelease,
+        Self::ApproverKeys,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -174,7 +177,11 @@ impl Fact {
             Self::AccountState => &[ArgForm::AccountName],
             Self::Listening => &[ArgForm::Port],
             Self::PackageVersion => &[ArgForm::PackageName],
-            Self::SshPasswordLogin | Self::HelperChecksum | Self::Pending | Self::OsRelease => &[],
+            Self::SshPasswordLogin
+            | Self::HelperChecksum
+            | Self::Pending
+            | Self::OsRelease
+            | Self::ApproverKeys => &[],
         }
     }
 
@@ -188,6 +195,7 @@ impl Fact {
             Self::HelperChecksum => ValueForm::Sha256Hex,
             Self::Pending => ValueForm::PlanIdsOrNone,
             Self::OsRelease => ValueForm::Distribution,
+            Self::ApproverKeys => ValueForm::ApproverKeys,
         }
     }
 
@@ -246,6 +254,7 @@ mod tests {
                 "helper_checksum",
                 "pending",
                 "os_release",
+                "approver_keys",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -284,6 +293,7 @@ mod tests {
         assert_eq!(Fact::HelperChecksum.value_form(), ValueForm::Sha256Hex);
         assert_eq!(Fact::Pending.value_form(), ValueForm::PlanIdsOrNone);
         assert_eq!(Fact::OsRelease.value_form(), ValueForm::Distribution);
+        assert_eq!(Fact::ApproverKeys.value_form(), ValueForm::ApproverKeys);
     }
 
     #[test]
@@ -380,7 +390,10 @@ mod tests {
             assert!(!ValueForm::ApproverKeys.check(value), "{value:?}");
         }
         assert_eq!(APPROVER_KEYS, "approver_keys");
-        assert!(!FACTS.contains(&APPROVER_KEYS));
+        assert_eq!(Fact::from_name(APPROVER_KEYS), Some(Fact::ApproverKeys));
+        for value in &good {
+            assert!(Fact::ApproverKeys.can_print(value), "{value:?}");
+        }
     }
 
     #[test]
@@ -393,6 +406,7 @@ mod tests {
             Fact::HelperChecksum,
             Fact::Pending,
             Fact::OsRelease,
+            Fact::ApproverKeys,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }

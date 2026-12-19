@@ -602,6 +602,22 @@ fn scope_check_of_a_matching_target_is_clean() {
     );
 }
 
+/// The gateway ends the input of each command, so a helper mode that reads its standard input to
+/// the end, as `apply` does, gets its end and answers.
+#[test]
+fn each_command_gets_the_end_of_its_input() {
+    let key = random_key();
+    let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+    server.answer_after_eof();
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw
+        .connect()
+        .send(r#"{"op":"scope_check","target":"web-1"}"#);
+    results(&response, &[("web-1", "clean", None)]);
+    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+    assert_eq!(server.eofs(), 1);
+}
+
 #[test]
 fn scope_check_accepts_the_aarch64_line() {
     let key = random_key();

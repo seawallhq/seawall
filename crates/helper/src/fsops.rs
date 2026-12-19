@@ -138,6 +138,68 @@ pub fn plan_dirs(dir: &Path) -> Result<Vec<String>, FsError> {
     Ok(names)
 }
 
+/// Reads a regular file with no link on its path ([`open_no_follow`]), at most `max` bytes and one
+/// more, so that the caller can tell a longer file.
+pub fn read_no_follow_max(path: &Path, max: usize) -> Result<Vec<u8>, FsError> {
+    let mut bytes = Vec::new();
+    File::from(open_no_follow(path)?)
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Why [`read_owned_file`] gives no bytes: the file checks of the approvers file.
+#[derive(Debug)]
+pub enum OwnedFileError {
+    /// The path, or a folder on it, does not exist.
+    Missing,
+    /// The path is a link, has a link on it, or is not a regular file.
+    NotRegular,
+    /// The file has another owner.
+    BadOwner,
+    /// The file is writable by its group or by others.
+    BadMode,
+    /// Another system call failed.
+    Io(io::Error),
+}
+
+/// Reads a file that only its owner `owner` may change: opened with no link on its path, a
+/// regular file, owned by `owner`, not writable by its group or by others. It reads at most `max`
+/// bytes and one more, so that the caller can tell a longer file.
+pub fn read_owned_file(path: &Path, owner: u32, max: usize) -> Result<Vec<u8>, OwnedFileError> {
+    let fd = match rustix::fs::openat2(
+        CWD,
+        path,
+        read_flags(),
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    ) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT) => return Err(OwnedFileError::Missing),
+        // A link on the path, or a file where a folder should be.
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+            return Err(OwnedFileError::NotRegular);
+        }
+        Err(e) => return Err(OwnedFileError::Io(e.into())),
+    };
+    let stat = rustix::fs::fstat(&fd).map_err(|e| OwnedFileError::Io(e.into()))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(OwnedFileError::NotRegular);
+    }
+    if stat.st_uid != owner {
+        return Err(OwnedFileError::BadOwner);
+    }
+    if stat.st_mode & 0o022 != 0 {
+        return Err(OwnedFileError::BadMode);
+    }
+    let mut bytes = Vec::new();
+    File::from(fd)
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(OwnedFileError::Io)?;
+    Ok(bytes)
+}
+
 // --- The write side ---------------------------------------------------------------------------
 
 /// Sets the file mode mask to 0077, as the shell's `umask 077` of `enter_write_mode`: every file
@@ -223,6 +285,23 @@ pub fn rename(from: &Path, to: &Path) -> Result<(), FsError> {
     let dir = open_dir(parent)?;
     rustix::fs::renameat(&dir, from_name, &dir, to_name)?;
     Ok(())
+}
+
+/// The names in the folder `dir`, opened with no link on its path, without `.` and `..`. A name
+/// that is not UTF-8 is skipped.
+pub fn list_names(dir: &Path) -> Result<Vec<String>, FsError> {
+    let folder = open_dir(dir)?;
+    let mut names = Vec::new();
+    for entry in Dir::read_from(&folder)? {
+        let entry = entry?;
+        let Ok(name) = std::str::from_utf8(entry.file_name().to_bytes()) else {
+            continue;
+        };
+        if name != "." && name != ".." {
+            names.push(name.to_string());
+        }
+    }
+    Ok(names)
 }
 
 /// Removes `name` from the open folder `dir`. An absent name counts as removed, as for `rm -f`.
@@ -762,6 +841,66 @@ mod tests {
         // A link on a folder of the path is refused too.
         symlink(&s.0, s.0.join("dirlink")).unwrap();
         assert!(open_no_follow(&s.0.join("dirlink/helper")).is_err());
+    }
+
+    #[test]
+    fn read_owned_file_checks_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Scratch::new("owned");
+        let me = rustix::process::getuid().as_raw();
+        let file = s.file("approvers", "line\n");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(read_owned_file(&file, me, 100).unwrap(), b"line\n");
+        // At most max bytes and one more.
+        assert_eq!(read_owned_file(&file, me, 2).unwrap(), b"lin");
+        assert!(matches!(
+            read_owned_file(&file, me + 1, 100),
+            Err(OwnedFileError::BadOwner)
+        ));
+        for mode in [0o664, 0o646, 0o666] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert!(matches!(
+                read_owned_file(&file, me, 100),
+                Err(OwnedFileError::BadMode)
+            ));
+        }
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(read_owned_file(&file, me, 100).is_ok());
+        assert!(matches!(
+            read_owned_file(&s.0.join("absent"), me, 100),
+            Err(OwnedFileError::Missing)
+        ));
+        assert!(matches!(
+            read_owned_file(&s.0.join("absent/approvers"), me, 100),
+            Err(OwnedFileError::Missing)
+        ));
+        assert!(matches!(
+            read_owned_file(&s.0, me, 100),
+            Err(OwnedFileError::NotRegular)
+        ));
+        symlink(&file, s.0.join("link")).unwrap();
+        assert!(matches!(
+            read_owned_file(&s.0.join("link"), me, 100),
+            Err(OwnedFileError::NotRegular)
+        ));
+        assert!(matches!(
+            read_owned_file(&file.join("x"), me, 100),
+            Err(OwnedFileError::NotRegular)
+        ));
+    }
+
+    #[test]
+    fn list_names_and_read_no_follow_max() {
+        let s = Scratch::new("names");
+        s.file("a", "12345");
+        std::fs::create_dir(s.0.join("d")).unwrap();
+        let mut names = list_names(&s.0).unwrap();
+        names.sort();
+        assert_eq!(names, ["a", "d"]);
+        assert_eq!(read_no_follow_max(&s.0.join("a"), 3).unwrap(), b"1234");
+        assert_eq!(read_no_follow_max(&s.0.join("a"), 9).unwrap(), b"12345");
+        symlink(&s.0, s.0.join("dirlink")).unwrap();
+        assert!(list_names(&s.0.join("dirlink")).is_err());
     }
 
     #[test]

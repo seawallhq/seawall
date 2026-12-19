@@ -7,7 +7,8 @@ use std::path::Path;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use protocol::parse::approvers::{self, Approver};
 use protocol::sshsig::{
-    HASH, KeyId, MAX_SIGNATURE, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519, SigError, verify,
+    HASH, KeyId, MAX_SIGNATURE, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519, SigError,
+    fingerprint_of_blob, fingerprint_of_public_key_line, verify,
 };
 use sha2::{Digest, Sha256, Sha512};
 
@@ -238,6 +239,43 @@ fn the_fingerprints_are_those_of_ssh_keygen() {
         let printed = vector(&format!("{name}.fingerprint"));
         let fingerprint = printed.split(' ').nth(1).unwrap();
         assert_eq!(enrolled("a", name).key.fingerprint(), fingerprint, "{name}");
+    }
+}
+
+/// A host key can be of any type: the fingerprint of an RSA and an Ed25519 `.pub` file is the one
+/// that `ssh-keygen -l` printed for it.
+#[test]
+fn the_fingerprint_of_a_public_key_file_of_any_type() {
+    for name in ["rsa", "approver", "second"] {
+        let printed = vector(&format!("{name}.fingerprint"));
+        let fingerprint = printed.split(' ').nth(1).unwrap();
+        let file = vector(&format!("{name}.pub"));
+        assert_eq!(
+            fingerprint_of_public_key_line(&file).as_deref(),
+            Some(fingerprint),
+            "{name}"
+        );
+        // Without the comment and the line feed too.
+        let bare = file.splitn(3, ' ').take(2).collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            fingerprint_of_public_key_line(&bare).as_deref(),
+            Some(fingerprint),
+            "{name}"
+        );
+    }
+    let key = ed25519_key();
+    assert_eq!(fingerprint_of_blob(&key.to_blob()), key.fingerprint());
+    let rsa = vector("rsa.pub");
+    let b64 = rsa.split(' ').nth(1).unwrap();
+    for bad in [
+        String::new(),
+        "ssh-rsa".to_string(),
+        format!("ssh-ed25519 {b64}"),
+        format!("ssh-rsa  {b64}"),
+        format!("ssh-rsa {}", &b64[1..]),
+        format!(" ssh-rsa {b64}"),
+    ] {
+        assert_eq!(fingerprint_of_public_key_line(&bad), None, "{bad:?}");
     }
 }
 

@@ -1,6 +1,6 @@
 # Install the helper on a target
 
-The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put four things on the target: two accounts, the helper binary, the permission rule and the tool's two public keys. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
+The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put five things on the target: two accounts, the helper binary, the permission rule, the tool's two public keys and the approvers file. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
 
 The steps hold for Debian 13 and Ubuntu 24.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder.
 
@@ -124,7 +124,52 @@ restrict,command="set -f; exec sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGI
 
 The steps above set them.
 
-## 6. Check the install
+## 6. Enroll the approvers
+
+An approver is a person who approves fixes. When a plan comes with an approver's signature, `apply` checks it against the keys in `/etc/seawall-target/approvers`. Seawall never writes this file, so a compromised tool cannot enroll a key of its own.
+
+Each approver makes an Ed25519 key on their own machine, with a passphrase:
+
+```sh
+mkdir -p ~/.config/seawall
+ssh-keygen -t ed25519 -f ~/.config/seawall/approver_ed25519
+```
+
+A FIDO hardware key works too, made with `ssh-keygen -t ed25519-sk`. The approver picks a key id that matches `^[a-z0-9][a-z0-9-]{0,31}$`, such as `alice`, and sends you the enrollment line. That line is the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
+
+```sh
+printf '%s %s\n' alice "$(cut -d' ' -f1,2 ~/.config/seawall/approver_ed25519.pub)"
+```
+
+Write the lines of all approvers to a file `approvers`, one line each, and install it:
+
+```sh
+install -d -o root -g root -m 0755 /etc/seawall-target
+install -o root -g root -m 0644 approvers /etc/seawall-target/approvers
+```
+
+The file must follow these rules:
+
+*   Each line is `<key id> <key type> <base64 public key>` with an optional ` <comment>`, the fields separated by one space, or a comment that starts with `#`. Each line ends in a line feed, and no line is empty.
+*   The key type is `ssh-ed25519` or `sk-ssh-ed25519@openssh.com`.
+*   At most 64 key lines. No key id and no key appears twice.
+*   The file is a regular file, not a link, owned by root and writable by root only.
+
+A file that is missing or breaks a rule is invalid. `apply` then refuses every signed plan with `approvers_file_invalid`. `confirm` and `reverse` still work. Today the tool sends its plans without a signature, and `apply` still runs such a plan ("A signed plan" below).
+
+To see the keys that a target has enrolled:
+
+```sh
+sudo -u seawall-read sudo -n /usr/local/sbin/seawall-helper inspect approver_keys
+```
+
+It prints `<key id> <SHA256 fingerprint>` for each key, `none` when the file has no key line, or `invalid <reason>`.
+
+To change an approver's key, add the line of the new key on every target, sign with the new key, then remove the line of the old key. Both keys work in between.
+
+When an approver's key is lost or stolen, remove its line on every target first. A plan that the key signed stays valid until its `not-after` time, at most 7 days and 5 minutes ahead. Until then, anyone who also holds the tool's write key can apply it. `inspect approver_keys` shows whether a target still has the key.
+
+## 7. Check the install
 
 ```sh
 sudo -u seawall-read sudo -n /usr/local/sbin/seawall-helper inspect helper_checksum
@@ -146,11 +191,11 @@ You can check the binaries of a release without trusting them. The build is repr
     It builds both binaries into `target/helper/` and fails when either differs from `helper/SHA256SUMS`.
 3.  Compare the release's binaries and `SHA256SUMS` with the files that the command built and checked, for example with `cmp`.
 
-After the install, step 6 prints the installed checksum, and `seawall scope check` shows that the tool accepts it.
+After the install, step 7 prints the installed checksum, and `seawall scope check` shows that the tool accepts it.
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, which prints one plan id per line.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending` and `approver_keys`, which print one plan id or one key per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -160,6 +205,7 @@ After the install, step 6 prints the installed checksum, and `seawall scope chec
 | `package_version` | A package name that matches `^[a-z0-9][a-z0-9+.-]+$` | The installed version, such as `1:10.0p1-7+deb13u4`, or `not-installed`. The `dpkg` states `installed`, `triggers-pending`, `triggers-awaited`, `half-configured` and `unpacked` count as installed. `not-installed` and `config-files` give `not-installed`. Any other state, such as `half-installed`, exits 1 |
 | `helper_checksum` | None | The 64 hex digits of the SHA-256 checksum of `/usr/local/sbin/seawall-helper` |
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none` |
+| `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order, `none` when the file has no key line, or `invalid <reason>`. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key` and `too_big` (more than 64 KiB). Each value exits 0 |
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
 
 `account_state` is `locked` only when the account is password-locked and expired. Password-locked means the letter `L` of `passwd -S`. Expired means that field 8 of `getent shadow <name>` is 1 or more and that today's day number has reached it. Any other state of an existing account is `unlocked`, so a half-locked account is still a finding.
@@ -187,6 +233,7 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `helper_checksum` | The SHA-256 of `/usr/local/sbin/seawall-helper` |
 | `pending` | The folders under `/var/lib/seawall-target/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
 | `os_release` | `/etc/os-release` |
+| `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
@@ -224,9 +271,42 @@ The firewall step changes the running ruleset only. A reboot, or a `flush rulese
 
 When a step does not take effect, `apply` restores the prior state and exits 1. A `Match` block that sets `PasswordAuthentication yes` is such a case for `ssh_disable_password_login`.
 
+### A signed plan
+
+`apply` reads its standard input after it checked the words. Empty input runs the plan without a signature, which is how the tool sends every plan today. Any other input is a signed plan of at most 8192 bytes. It holds the nine lines of the plan block, then the approver's armored signature and a line feed. The signature runs from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----`. The approver signs the block with `ssh-keygen -Y sign -n seawall-plan`. The block is:
+
+```text
+seawall-plan 1
+target <target name>
+host-key <SHA256 fingerprint of a host key of the target>
+plan <plan id>
+step <step type>
+args <the parameter words, separated by one space, or ->
+guard <guard delay in seconds, or ->
+not-after <UTC time, such as 2026-12-26T09:30:00Z>
+nonce <32 lower-case hex digits>
+```
+
+Before it changes anything, `apply` checks the signed plan in this order. It refuses with exit 64 and the line `seawall-helper: refused: <reason>`:
+
+| Reason | When |
+| --- | --- |
+| `signature_missing` | A block with nothing after it |
+| `plan_malformed` | More than 8192 bytes, a block that is not of the form above, or bytes after the block that are not one armored signature |
+| `plan_mismatch` | The block's plan id, step type, parameter words or guard delay differ from the words of the call |
+| `host_key_mismatch` | The block's `host-key` is the fingerprint of none of the files `/etc/ssh/ssh_host_*_key.pub` |
+| `approvers_file_invalid` | The approvers file of step 6 is invalid |
+| `key_unknown` | The signature's key is not in the approvers file |
+| `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
+| `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
+| `plan_replayed` | The block's nonce was used before |
+
+`plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. It then creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again.
+
 ## The saved states, the lock and the timers
 
-*   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it.
+*   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
+*   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
 *   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds and then exits 1.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
@@ -251,6 +331,6 @@ The exit code of `apply`, `confirm` and `reverse` tells the result:
 *   0: the mode succeeded. It prints nothing.
 *   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state.
 *   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2.
-*   64: the helper refused the input, as for `inspect`.
+*   64: the helper refused the input, as for `inspect`, or `apply` refused a signed plan ("A signed plan").
 
 Each exit code but 0 prints one line with the reason on stderr.

@@ -4,22 +4,27 @@
 //! reasons and exit codes. A saved state that the shell helper wrote is read here, and the other
 //! way round.
 //!
+//! `apply` first checks the signed plan block of its standard input, when one comes
+//! ([`crate::signature`]), and claims the block's nonce under the lock before its first change.
+//!
 //! The effects go through the [`Target`] trait: [`RealTarget`] for the binary, and a fake target
-//! with a temporary folder and a fake program runner in the unit tests. Every file change goes
-//! through [`crate::fsops`], and every program through [`crate::run`].
+//! with a temporary folder, a fake program runner and a fixed clock in the unit tests. Every file
+//! change goes through [`crate::fsops`], and every program through [`crate::run`].
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use protocol::facts::Fact;
+use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow;
 use protocol::steps::StepType;
 use protocol::tables::Program;
-use protocol::{EXIT_CANNOT, EXIT_CHANGED};
+use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_REFUSED};
 
 use crate::fsops;
 use crate::inspect::{self, HELPER_PATH, STATE_DIR};
 use crate::run::{self, Output, RunError};
+use crate::signature::{self, Call, ClaimError, RealSigEnv, Reason, SIGNED_DIR, SigEnv};
 use crate::{Refusal, check_step};
 
 /// The folder of the sshd drop-ins.
@@ -50,8 +55,18 @@ fn quit<T>(code: i32, reason: impl Into<String>) -> Result<T, Failure> {
     })
 }
 
-/// What the write modes need from the machine.
-pub trait Target {
+/// A signed plan refused: exit 64 and the reason after `refused: `.
+fn refused<T>(reason: Reason) -> Result<T, Failure> {
+    quit(EXIT_REFUSED, format!("refused: {}", reason.name()))
+}
+
+/// The plan id [`SIGNED_DIR`] names the folder of the nonce files, so no write mode takes it.
+fn reserved_plan_id<T>() -> Result<T, Failure> {
+    quit(EXIT_CANNOT, format!("plan {SIGNED_DIR} is a reserved name"))
+}
+
+/// What the write modes need from the machine, the checks of a signed plan included.
+pub trait Target: SigEnv {
     /// Runs a program and captures its standard output: [`run::run`].
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
     /// Runs a program with its standard output to `/dev/null`: [`run::status`].
@@ -80,6 +95,20 @@ pub trait Target {
 
 /// The machine the helper runs on.
 pub struct RealTarget;
+
+impl SigEnv for RealTarget {
+    fn host_key_files(&self) -> Vec<Vec<u8>> {
+        RealSigEnv.host_key_files()
+    }
+
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+        RealSigEnv.approvers_file()
+    }
+
+    fn now(&self) -> u64 {
+        RealSigEnv.now()
+    }
+}
 
 impl Target for RealTarget {
     fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
@@ -564,20 +593,37 @@ fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
 }
 
 /// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
-/// accepted the words: saves the prior state, schedules the reverse timer when a guard delay is
-/// given, then runs the step. A step that fails is restored at once.
+/// accepted the words, with `input`, the bytes of its standard input: checks the signed plan
+/// block of `input` before any change ([`signature::check`]), saves the prior state, schedules
+/// the reverse timer when a guard delay is given, then runs the step. A step that fails is
+/// restored at once. A signed block's nonce is claimed under the lock, right before the first
+/// change, and the saved state records the signature in its file `signature`.
 pub fn apply(
     target: &dyn Target,
     step: StepType,
     words: &[String],
     plan_id: &str,
     delay: Option<u32>,
+    input: &[u8],
 ) -> Result<(), Failure> {
+    let call = Call {
+        step,
+        words,
+        plan_id,
+        delay,
+    };
+    let signed = match signature::check(input, &call, target) {
+        Ok(signed) => signed,
+        Err(reason) => return refused(reason),
+    };
+    if plan_id == SIGNED_DIR {
+        return reserved_plan_id();
+    }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let step = match Step::new(step, &words) {
         Ok(step) => step,
         // parse_args checked the words, so this does not happen.
-        Err(Refusal(reason)) => return quit(protocol::EXIT_REFUSED, reason),
+        Err(Refusal(reason)) => return quit(EXIT_REFUSED, reason),
     };
     enter_write_mode();
     let state_dir = target.state_dir();
@@ -642,6 +688,18 @@ pub fn apply(
         },
     }
 
+    // The nonce of a signed block, after every check that changes nothing. A refusal before this
+    // point leaves no nonce file, so the same block can come again. From here on, the block is
+    // used, also when its step fails.
+    if let Some(signed) = &signed {
+        match signature::claim_nonce(&state_dir, signed) {
+            Ok(()) => {}
+            Err(ClaimError::Replayed) => return refused(Reason::PlanReplayed),
+            Err(ClaimError::Cannot(why)) => return quit(EXIT_CANNOT, why),
+        }
+        signature::purge(&state_dir, target.now());
+    }
+
     // The prior state goes into a temporary folder, renamed when complete. Its name starts with
     // ".", which valid_plan_id refuses and pending does not count.
     let tmp = state_dir.join(format!(".{plan_id}.new"));
@@ -655,6 +713,10 @@ pub fn apply(
         const CANNOT: &str = "cannot write the saved state";
         fsops::write_new(&tmp.join("step"), format!("{}\n", step.line).as_bytes())
             .map_err(|_| CANNOT.to_string())?;
+        if let Some(signed) = &signed {
+            fsops::write_new(&tmp.join("signature"), signed.record().as_bytes())
+                .map_err(|_| CANNOT.to_string())?;
+        }
         match step.step {
             StepType::SshDisablePasswordLogin => save_ssh(&plan, &tmp)?,
             StepType::AccountLock => save_account(&plan, &step, &tmp)?,
@@ -727,6 +789,9 @@ fn write_mode_plan<'a>(
     reverse: bool,
     plan_id: &'a str,
 ) -> Result<(Plan<'a>, bool, std::os::fd::OwnedFd), Failure> {
+    if plan_id == SIGNED_DIR {
+        return reserved_plan_id();
+    }
     let service = format!("seawall-reverse-{plan_id}.service");
     let mut timer_run = false;
     // The reverse that the timer starts runs in the control group of its transient service. A
@@ -914,6 +979,10 @@ mod tests {
     use std::io;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
+    use sha2::{Digest, Sha256};
+
+    use crate::signature::testing;
+
     const P: &str = "p1";
     const SSH: &str = "ssh_disable_password_login";
 
@@ -935,6 +1004,9 @@ mod tests {
         inputs: RefCell<Vec<String>>,
         cgroup: Option<String>,
         wait: Duration,
+        hosts: Vec<Vec<u8>>,
+        approvers: Result<Vec<u8>, ApproversError>,
+        now: u64,
     }
 
     impl Fake {
@@ -955,6 +1027,9 @@ mod tests {
                 inputs: RefCell::new(Vec::new()),
                 cgroup: Some("0::/user.slice/user-1000.slice/session-1.scope\n".to_string()),
                 wait: Duration::from_millis(300),
+                hosts: vec![testing::host_key_file(testing::HOST)],
+                approvers: Ok(testing::approvers("alice", testing::APPROVER)),
+                now: testing::NOW,
             }
         }
 
@@ -1042,6 +1117,20 @@ mod tests {
         }
     }
 
+    impl SigEnv for Fake {
+        fn host_key_files(&self) -> Vec<Vec<u8>> {
+            self.hosts.clone()
+        }
+
+        fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+            self.approvers.clone()
+        }
+
+        fn now(&self) -> u64 {
+            self.now
+        }
+    }
+
     impl Target for Fake {
         fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
             match self.call(program, args) {
@@ -1122,11 +1211,18 @@ mod tests {
     }
 
     fn apply_ssh(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
-        apply(fake, StepType::SshDisablePasswordLogin, &[], P, delay)
+        apply(fake, StepType::SshDisablePasswordLogin, &[], P, delay, &[])
     }
 
     fn apply_account(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
-        apply(fake, StepType::AccountLock, &words(&["admin"]), P, delay)
+        apply(
+            fake,
+            StepType::AccountLock,
+            &words(&["admin"]),
+            P,
+            delay,
+            &[],
+        )
     }
 
     fn apply_firewall(fake: &Fake, addresses: &str) -> Result<(), Failure> {
@@ -1136,6 +1232,7 @@ mod tests {
             &words(&["22", addresses]),
             P,
             None,
+            &[],
         )
     }
 
@@ -2043,5 +2140,228 @@ mod tests {
             ["nft delete table inet seawall-p1", "nft list tables"]
         );
         assert!(!fake.saved().exists());
+    }
+
+    // --- signed plans -----------------------------------------------------------------------
+
+    const NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    /// The standard input of a signed `apply ssh_disable_password_login p1 <guard>`.
+    fn signed(guard: Option<u64>) -> Vec<u8> {
+        testing::input(&testing::block(guard), testing::APPROVER)
+    }
+
+    fn apply_signed(fake: &Fake, delay: Option<u32>, input: &[u8]) -> Result<(), Failure> {
+        apply(
+            fake,
+            StepType::SshDisablePasswordLogin,
+            &[],
+            P,
+            delay,
+            input,
+        )
+    }
+
+    fn nonce_file(fake: &Fake) -> PathBuf {
+        fake.state().join("signed").join(NONCE)
+    }
+
+    #[test]
+    fn a_signed_apply_runs_and_records_its_signature() {
+        let fake = Fake::new("signed-ok").fact("ssh_password_login", &["disabled"]);
+        let input = signed(Some(300));
+        assert_eq!(apply_signed(&fake, Some(300), &input), Ok(()));
+        // The same programs as an unsigned apply.
+        assert_eq!(
+            fake.calls(),
+            [
+                LOAD_TIMER.to_string(),
+                format!("{SYSTEMD_RUN} [saved=true]"),
+                "sshd -t".to_string(),
+                "fact ssh_password_login".to_string(),
+                "systemctl try-reload-or-restart ssh.service".to_string(),
+            ]
+        );
+        let block = testing::block(Some(300)).to_bytes().unwrap();
+        let sha: String = Sha256::digest(&block)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            text(&fake.saved().join("signature")),
+            format!("nonce {NONCE}\nkey alice\nblock-sha256 {sha}\n")
+        );
+        assert_eq!(text(&nonce_file(&fake)), "not-after 2025-12-19T10:30:00Z\n");
+        let dir = std::fs::metadata(fake.state().join("signed")).unwrap();
+        assert_eq!(dir.permissions().mode() & 0o7777, 0o700);
+        let nonce = std::fs::metadata(nonce_file(&fake)).unwrap();
+        assert_eq!(nonce.permissions().mode() & 0o7777, 0o600);
+
+        // The same block again, once its saved state is gone: refused before any change.
+        std::fs::remove_dir_all(fake.saved()).unwrap();
+        std::fs::remove_file(fake.drop_in()).unwrap();
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
+        assert!(!fake.saved().exists());
+        assert!(!fake.drop_in().exists());
+        assert!(!fake.state().join(".p1.new").exists());
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .skip(5)
+                .any(|c| c.starts_with("systemd-run") || c.starts_with("sshd"))
+        );
+    }
+
+    #[test]
+    fn an_unsigned_apply_writes_no_signature_file() {
+        let fake = Fake::new("unsigned").fact("ssh_password_login", &["disabled"]);
+        assert_eq!(apply_ssh(&fake, None), Ok(()));
+        assert!(!fake.saved().join("signature").exists());
+        assert!(!fake.state().join("signed").exists());
+    }
+
+    #[test]
+    fn each_refusal_leaves_the_target_unchanged() {
+        let block = testing::block(Some(300));
+        let bytes = block.to_bytes().unwrap();
+        let other = protocol::plan_block::PlanBlock {
+            nonce: "f".repeat(32),
+            ..block.clone()
+        };
+        let wrong_signature = [
+            bytes.as_slice(),
+            testing::sign(&other.to_bytes().unwrap(), testing::APPROVER).as_bytes(),
+        ]
+        .concat();
+        let good = signed(Some(300));
+        type Change = fn(&mut Fake);
+        let keep: Change = |_| {};
+        let cases: [(&str, &[u8], Option<u32>, Change); 8] = [
+            ("signature_missing", &bytes, Some(300), keep),
+            ("plan_malformed", b"seawall-plan 1\n", Some(300), keep),
+            ("plan_mismatch", &good, Some(301), keep),
+            ("host_key_mismatch", &good, Some(300), |f| f.hosts.clear()),
+            ("approvers_file_invalid", &good, Some(300), |f| {
+                f.approvers = Err(ApproversError::BadOwner);
+            }),
+            ("key_unknown", &good, Some(300), |f| {
+                f.approvers = Ok(testing::approvers("bob", testing::APPROVER + 1));
+            }),
+            ("signature_invalid", &wrong_signature, Some(300), keep),
+            ("plan_expired", &good, Some(300), |f| f.now += 3601),
+        ];
+        for (i, (want, input, delay, change)) in cases.into_iter().enumerate() {
+            let mut fake = Fake::new(&format!("refused-{i}"));
+            change(&mut fake);
+            assert_eq!(
+                apply_signed(&fake, delay, input),
+                fail(64, &format!("refused: {want}")),
+                "{want}"
+            );
+            // Refused before the state folder exists and before any program runs.
+            assert!(!fake.state().exists(), "{want}");
+            assert!(fake.calls().is_empty(), "{want}");
+            assert!(!fake.drop_in().exists(), "{want}");
+        }
+    }
+
+    #[test]
+    fn a_held_lock_leaves_no_nonce_file() {
+        let fake = Fake::new("signed-lock");
+        std::fs::create_dir(fake.state()).unwrap();
+        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
+        fsops::lock(&held).unwrap();
+        let reason = format!(
+            "another run of the helper held {} for 60 seconds",
+            fake.state().join(".lock").display()
+        );
+        assert_eq!(
+            apply_signed(&fake, Some(300), &signed(Some(300))),
+            fail(1, &reason)
+        );
+        assert!(!fake.state().join("signed").exists());
+        drop(held);
+    }
+
+    #[test]
+    fn a_block_refused_before_its_nonce_can_come_again() {
+        let fake = Fake::new("signed-again")
+            .with_saved(&[("step", &format!("{SSH}\n"))])
+            .fact("ssh_password_login", &["disabled"]);
+        let input = signed(Some(300));
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(1, "plan p1 already has a saved state")
+        );
+        assert!(!nonce_file(&fake).exists());
+        std::fs::remove_dir_all(fake.saved()).unwrap();
+        assert_eq!(apply_signed(&fake, Some(300), &input), Ok(()));
+        assert!(nonce_file(&fake).exists());
+    }
+
+    #[test]
+    fn a_failed_step_keeps_its_nonce_file() {
+        let fake = Fake::new("signed-fail").reply("sshd -t", &[(1, ""), (0, "")]);
+        let input = signed(Some(300));
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(
+                1,
+                "sshd -t refused the configuration. The state is restored"
+            )
+        );
+        assert!(nonce_file(&fake).exists());
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
+    }
+
+    #[test]
+    fn the_purge_removes_nonce_files_a_day_after_their_expiry() {
+        let fake = Fake::new("signed-purge").fact("ssh_password_login", &["disabled"]);
+        let dir = fake.state().join("signed");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = testing::NOW - KEEP - 1;
+        let recent = testing::NOW - KEEP;
+        std::fs::write(dir.join("old"), signature::nonce_text(old)).unwrap();
+        std::fs::write(dir.join("recent"), signature::nonce_text(recent)).unwrap();
+        std::fs::write(dir.join("garbage"), "not-after soon\n").unwrap();
+        assert_eq!(apply_signed(&fake, Some(300), &signed(Some(300))), Ok(()));
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        assert_eq!(names, [NONCE, "garbage", "recent"]);
+    }
+
+    const KEEP: u64 = signature::KEEP_NONCE;
+
+    #[test]
+    fn the_plan_id_signed_is_reserved() {
+        let fake = Fake::new("reserved");
+        let reason = "plan signed is a reserved name";
+        assert_eq!(
+            apply(
+                &fake,
+                StepType::SshDisablePasswordLogin,
+                &[],
+                "signed",
+                None,
+                &[]
+            ),
+            fail(1, reason)
+        );
+        assert!(!fake.state().exists());
+        std::fs::create_dir_all(fake.state().join("signed")).unwrap();
+        assert_eq!(confirm(&fake, "signed"), fail(1, reason));
+        assert_eq!(reverse(&fake, "signed"), fail(1, reason));
+        assert!(fake.calls().is_empty());
+        assert!(fake.state().join("signed").exists());
     }
 }
