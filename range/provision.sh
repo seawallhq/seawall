@@ -34,7 +34,7 @@ apt_get() {
 }
 
 # The apt sources: the dated snapshot of range/machines.toml, so that both package versions
-# stay installable.
+# stay installable. Ubuntu also needs universe, where qemu-guest-agent is; Debian has it in main.
 # shellcheck source=/dev/null
 . /etc/os-release
 ts=$SEAWALL_APT_SNAPSHOT
@@ -42,10 +42,12 @@ case "$ID" in
   debian)
     archive="http://snapshot.debian.org/archive/debian/$ts/"
     security="http://snapshot.debian.org/archive/debian-security/$ts/"
+    components=main
     ;;
   ubuntu)
     archive="http://snapshot.ubuntu.com/ubuntu/$ts/"
     security=$archive
+    components="main universe"
     ;;
   *)
     echo "provision.sh: unknown distribution $ID" >&2
@@ -53,10 +55,10 @@ case "$ID" in
     ;;
 esac
 rm -f /etc/apt/sources.list /etc/apt/sources.list.d/*
-printf 'deb %s %s main
-deb %s %s-security main
+printf 'deb %s %s %s
+deb %s %s-security %s
 ' \
-  "$archive" "$VERSION_CODENAME" "$security" "$VERSION_CODENAME" \
+  "$archive" "$VERSION_CODENAME" "$components" "$security" "$VERSION_CODENAME" "$components" \
   >/etc/apt/sources.list.d/seawall-range-snapshot.list
 apt_get update
 
