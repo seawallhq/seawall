@@ -69,10 +69,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM with 1 P3, written to followups.md).
-*   Reviewed head: f612e8b5e7b92103514d2fc44a3c45c58e77a0ce. The records commit is on top of it.
-*   Next: the step after diff review round 1 (pull request, then code review).
-*   Read: this checklist, diff-review.md, followups.md.
+*   Step done: code-review tail. code-review.md already ends with "Blocking issues: none".
+*   Code review commit: 4b08b745a3bc583855db56234363cf2f5d932cd6. This records commit is on top of it.
+*   Next: the step after the code-review tail (pull request 54 ready to merge).
+*   Read: this checklist, code-review.md, followups.md.
 
 ---
 
