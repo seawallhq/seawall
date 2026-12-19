@@ -71,10 +71,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 3 (decision) on the records-only repair of the round 2 P1, which the coordinator accepted: LGTM. code-review.md ends with "Blocking issues: none".
-*   Reviewed head: 75116f8eda45d0ccf1d6ff6a20e2a4e71158db5f. Head: the commit "docs: record decision round 3 of TEST-2367".
-*   Next: the coordinator merges with scripts/merge.sh.
-*   Read: this checklist, diff-review.md, code-review.md, followups.md.
+*   Step done: clean rebase onto a9d859c, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2367 onto a9d859c" on task/test-2367, after the reviewed head e405a7bb55e6718637db75160c5f4f1bd2f64b71.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
 ## Writing audit
 

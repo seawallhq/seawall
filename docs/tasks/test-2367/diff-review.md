@@ -55,3 +55,36 @@ Notes (no finding): the records-only repair of the round 2 P1 holds at the revie
 No P2 or P3 findings, so nothing goes to followups.md. No change outside the records folder.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: e405a7bb55e6718637db75160c5f4f1bd2f64b71
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 8 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: 1678adaced2126eb8710541ec8b8776680d27b14
+*   Old head: ed71f8db2727b33c706d1303e04c4fd71e2ad52c
+*   New base: a9d859c96eddd04fb8d27c5463454f27d903bce1
+*   New head: e405a7bb55e6718637db75160c5f4f1bd2f64b71
+*   Last reviewed head: 75116f8eda45d0ccf1d6ff6a20e2a4e71158db5f
+*   Range-diff file: rebase-clean-test-2367-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+    1:  41b330e = 1:  0717875 docs: checklist of TEST-2367
+    2:  c57cdcd = 2:  67cc8a0 docs: triage spec review round 1 of TEST-2367
+    3:  84d1736 = 3:  569790e feat: verdict guard after each review triage (TEST-2367)
+    4:  8ed7b8f = 4:  409bce4 docs: triage diff review round 1 of TEST-2367
+    5:  7ef20d1 = 5:  571f1e3 docs: record code review of TEST-2367
+    6:  14e0eb4 = 6:  c0b8184 fix: code-review findings of TEST-2367
+    7:  75116f8 = 7:  4abc12b docs: triage diff review round 2 of TEST-2367
+    8:  ed71f8d = 8:  e405a7b docs: record decision round 3 of TEST-2367
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM
