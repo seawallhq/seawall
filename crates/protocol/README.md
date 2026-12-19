@@ -4,14 +4,14 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 
 It implements CL0 tasks 2 and 3 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". The values come from "The helper" and "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-`crates/checks`, the gateway and the executor use this crate and keep no copy of their own. From CL0 task 5, the Rust helper uses it too. The helper runs the programs, reads the files and passes their text to `parse`.
+`crates/checks`, the gateway and the executor use this crate and keep no copy of their own. The Rust helper in [crates/helper](../helper/README.md), CL0 task 5, uses it too. The helper runs the programs of the program table, reads the files and passes their text to `parse`.
 
 ## Files
 
 *   [src/lib.rs](src/lib.rs): the modules, `MILESTONE`, the exit codes 0, 1, 2 and 64, and the plan id and guard delay limits.
 *   [src/facts.rs](src/facts.rs): `FACTS` and `Fact`, with the form of each fact's arguments and of its value, and the 64 KiB output limit.
 *   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and what it changes. Also `HEALTH_TYPES` and `HealthType`.
-*   [src/tables.rs](src/tables.rs): `ACCOUNTS`, `NEVER_LOCKED` and `LISTENING_VALUES`.
+*   [src/tables.rs](src/tables.rs): `ACCOUNTS`, `NEVER_LOCKED` and `LISTENING_VALUES`, and `Program`, the programs that the helper runs, each with its absolute path.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.
 *   [src/debver.rs](src/debver.rs): Debian version form and order.

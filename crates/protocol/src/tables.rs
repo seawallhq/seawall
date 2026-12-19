@@ -1,4 +1,4 @@
-//! The tables of the first slice that the helper holds.
+//! The tables of the first slice that the helper holds, and the programs that the helper runs.
 
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
@@ -14,3 +14,78 @@ pub const LISTENING_VALUES: [&str; 5] = [
     "non-local firewall=restricted",
     "non-local firewall=blocked",
 ];
+
+/// A program that the helper runs, by its absolute path. docs/designs/check_library.md, "The
+/// Rust helper", "Code rules", lists them. These are the ones that the read side runs. The paths
+/// are those of the packages of Debian 13 and Ubuntu 24.04, both merged-`/usr`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Program {
+    /// `/usr/sbin/sshd`, package `openssh-server`.
+    Sshd,
+    /// `/usr/bin/systemctl`, package `systemd`.
+    Systemctl,
+    /// `/usr/bin/ss`, package `iproute2`.
+    Ss,
+    /// `/usr/sbin/nft`, package `nftables`.
+    Nft,
+    /// `/usr/bin/passwd`, package `passwd`.
+    Passwd,
+    /// `/usr/bin/dpkg-query`, package `dpkg`.
+    DpkgQuery,
+    /// `/usr/bin/getent`, package `libc-bin`.
+    Getent,
+}
+
+impl Program {
+    /// Every program, in the order of the enum.
+    pub const ALL: [Self; 7] = [
+        Self::Sshd,
+        Self::Systemctl,
+        Self::Ss,
+        Self::Nft,
+        Self::Passwd,
+        Self::DpkgQuery,
+        Self::Getent,
+    ];
+
+    /// The name of the program, as a reason line names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sshd => "sshd",
+            Self::Systemctl => "systemctl",
+            Self::Ss => "ss",
+            Self::Nft => "nft",
+            Self::Passwd => "passwd",
+            Self::DpkgQuery => "dpkg-query",
+            Self::Getent => "getent",
+        }
+    }
+
+    /// The absolute path that the helper runs.
+    pub fn path(self) -> &'static str {
+        match self {
+            Self::Sshd => "/usr/sbin/sshd",
+            Self::Systemctl => "/usr/bin/systemctl",
+            Self::Ss => "/usr/bin/ss",
+            Self::Nft => "/usr/sbin/nft",
+            Self::Passwd => "/usr/bin/passwd",
+            Self::DpkgQuery => "/usr/bin/dpkg-query",
+            Self::Getent => "/usr/bin/getent",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_paths_are_absolute_and_end_in_the_name() {
+        for program in Program::ALL {
+            let path = program.path();
+            assert!(path.starts_with('/'), "{program:?}");
+            assert!(!path.contains("//") && !path.ends_with('/'), "{program:?}");
+            assert_eq!(path.rsplit('/').next(), Some(program.name()), "{program:?}");
+        }
+    }
+}

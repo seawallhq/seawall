@@ -22,7 +22,7 @@ M3-C (TEST-2357, CL0 task 3, the parsers) is on `main` at c85a7c7, the review ba
 *   **`main.rs`.** Thin. On Linux: `parse_args` of the words after the program name, a refusal prints `seawall-helper: <reason>` on stderr and exits 64, else `inspect::run`, which prints the value and a newline on stdout and exits 0, or prints one line `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout. Output goes through `writeln!` on a locked handle, never `println!` or `eprintln!`, which panic on a failed write (EPIPE on a closed stdout) and with `panic = "abort"` end the helper on SIGABRT: a failed write exits 1, as the shell's `printf` under `set -e` does. Each word of `args_os` becomes text with `to_string_lossy` before `parse_args`: a word that is not UTF-8 then holds U+FFFD, which no mode, fact name or form accepts, so the checks run in the shell's order and give its reasons ("unknown mode", "unknown fact", "<fact> takes no argument" or "the ... is not valid"), exit 64. A `lib.rs` test covers each position. Off Linux: `seawall-helper: Linux only` on stderr and exit 64, as "CL0 Rust helper", "Interfaces" says. "The Rust helper", "Code rules" says "exits 1" for the same case: this task corrects that sentence of the design to 64 and the line, so the two sections agree.
 *   **`#![forbid(unsafe_code)]`** in `lib.rs` and `main.rs`. `inspect.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]` modules of `lib.rs`.
 *   **`run.rs`.** `pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError>`: `std::process::Command` with the program's absolute path, `env_clear()`, then `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`, standard input and standard error from and to `/dev/null` (the shell's `2>/dev/null` of `run_fact`), standard output captured. `Output` holds the exit code (`None` when a signal ended the program) and standard output as text: invalid UTF-8 bytes become U+FFFD (`String::from_utf8_lossy`), so bytes in ignored parts change nothing and a replaced character in a value fails its form, as in awk. Trailing newlines are cut before a parser sees the text, as the input model of `crates/protocol/src/parse/mod.rs` says. No shell runs, and no timeout is added: the shell helper has none.
-*   **The program table.** Design "Code rules": "Each is a table entry of `crates/protocol` with its path". `crates/protocol/src/tables.rs` gets `pub enum Program` with `name()` and `path()`, holding the programs that the read side runs: `sshd` (`/usr/sbin/sshd`), `systemctl` (`/usr/bin/systemctl`), `ss` (`/usr/bin/ss`), `nft` (`/usr/sbin/nft`), `passwd` (`/usr/bin/passwd`), `dpkg-query` (`/usr/bin/dpkg-query`) and `getent` (`/usr/bin/getent`). [⚠️ UNVERIFIED] The paths on Debian 13 and Ubuntu 24.04 (both merged-`/usr`): before the implementation, the builder checks each path in the file lists of the packages of [docs/dependencies.md](../../dependencies.md) "Tools on a target" for both distributions and records the result under "## Program paths", removing this tag. Tasks 6 and later add their programs. A test in `crates/protocol` checks that every path is absolute and that `name()` is its last component.
+*   **The program table.** Design "Code rules": "Each is a table entry of `crates/protocol` with its path". `crates/protocol/src/tables.rs` gets `pub enum Program` with `name()` and `path()`, holding the programs that the read side runs: `sshd` (`/usr/sbin/sshd`), `systemctl` (`/usr/bin/systemctl`), `ss` (`/usr/bin/ss`), `nft` (`/usr/sbin/nft`), `passwd` (`/usr/bin/passwd`), `dpkg-query` (`/usr/bin/dpkg-query`) and `getent` (`/usr/bin/getent`). The paths on Debian 13 and Ubuntu 24.04 (both merged-`/usr`) were checked in the file lists of the packages of [docs/dependencies.md](../../dependencies.md) "Tools on a target" for both distributions: see "## Program paths". Tasks 6 and later add their programs. A test in `crates/protocol` checks that every path is absolute and that `name()` is its last component.
 *   **`fsops.rs`.** Four functions, the only file access of the read side:
     *   `read_config(path) -> Result<String, FsError>`: the text of `/etc/os-release`, `/etc/ssh/sshd_config` and each included file. It follows links as the shell (`[ -f ] && [ -r ]`, then `awk`) and `sshd` do, because `/etc/os-release` is a link to `/usr/lib/os-release` on both distributions. It refuses anything but a regular file after the links. Invalid UTF-8 as in `run.rs`.
     *   `glob(pattern) -> Vec<PathBuf>`: the pathname expansion of `for ssh_file in $ssh_pattern` under `LC_ALL=C`, written here because `dependencies.rs` allows no glob crate: per path component, `*`, `?` and bracket expressions (`[...]`, `[!...]`, ranges, and an unterminated one such as `[abc` matches literally, as in dash), a leading `.` matched only by a literal `.`, the matches in byte order. Accepted change: a backslash and a `[[:class:]]` form match only literally, where dash's expansion reads them as an escape and a class, and a unit test pins that. Support for both is a follow-up. A pattern that matches nothing gives the pattern itself, as the shell does, and the caller keeps `[ -e ] || [ -L ] || continue`: a missing path is skipped, and a link to nothing reaches `read_config` and gives "an sshd configuration file cannot be read".
@@ -49,26 +49,44 @@ M3-C (TEST-2357, CL0 task 3, the parsers) is on `main` at c85a7c7, the review ba
 
 ## Targets
 
-- [ ] [Cargo.toml](../../../Cargo.toml): `members` adds `crates/helper`, and `[profile.helper]` as "Decisions" says.
-- [ ] [Cargo.lock](../../../Cargo.lock): `helper`, `rustix` and what it pulls, by `cargo` only.
-- [ ] `crates/helper/Cargo.toml` (Create): as "Decisions" says.
-- [ ] `crates/helper/src/lib.rs` (Create): `Command`, `Refusal`, `parse_args`, the Linux-only modules.
-- [ ] `crates/helper/src/main.rs` (Create): the thin binary and the off-Linux line.
-- [ ] `crates/helper/src/inspect.rs` (Create): `Host`, the 7 facts, their unit tests.
-- [ ] `crates/helper/src/fsops.rs` (Create): `read_config`, `glob`, `open_no_follow`, `plan_dirs`, their unit tests.
-- [ ] `crates/helper/src/run.rs` (Create): `run` and `Output`.
-- [ ] [crates/protocol/src/tables.rs](../../../crates/protocol/src/tables.rs) (Modify): `Program` with `name()` and `path()`, and its test, after the paths are verified.
-- [ ] `crates/helper/tests/refused_input.rs` (Create): the refused and accepted `inspect` cases.
-- [ ] `crates/helper/tests/dependencies.rs` (Create): the allowed direct dependencies.
-- [ ] [deny.toml](../../../deny.toml): no change unless `cargo deny check` reports one, such as a duplicate version that `rustix` pulls. Any change gets a reason in its comment and a row in [docs/dependencies.md](../../dependencies.md) "Older versions that a library pulls".
-- [ ] [docs/dependencies.md](../../dependencies.md) (Modify): a `rustix` row (version, features, used by `helper`, license, newest release), `helper` in the "Used by" of `sha2`, the check date. The opening sentence says that [check_library.md](../../designs/check_library.md) "Decisions" ("Helper dependencies") and "Code rules" give the reason for the helper's libraries.
-- [ ] `crates/helper/README.md` (Create): what the crate holds, that it is the read side of the Rust port and not yet installed (the shell helper is), the modules, the Linux-only rule, how to run its tests (DOC1).
-- [ ] [crates/README.md](../../../crates/README.md) (Modify): the `helper/` row, and "six crates" becomes "seven" (DOC1, a new crate).
-- [ ] [llms.txt](../../../llms.txt) (Modify): "its six crates" becomes "its seven crates", and a line for `crates/helper/README.md` (DOC1).
-- [ ] [crates/protocol/README.md](../../../crates/protocol/README.md) (Modify): the program table in the list of `tables.rs`, and the sentence on task 5 says that the helper uses the crate.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): "The Rust helper", "Code rules", the off-Linux sentence says `seawall-helper: Linux only` and exit 64, as "Interfaces" does, and the list of programs adds `dpkg-query`, which the read side runs.
-- [ ] Writing audit (rule 18) of `crates/helper/README.md`, `crates/README.md`, `crates/protocol/README.md` and `docs/dependencies.md`, recorded under "## Writing audit": the skills better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, one record per document and skill.
-- [ ] Targeted checks while iterating, then `scripts/check.sh` once before the diff review.
+- [x] [Cargo.toml](../../../Cargo.toml): `members` adds `crates/helper`, and `[profile.helper]` as "Decisions" says.
+- [x] [Cargo.lock](../../../Cargo.lock): `helper`, `rustix` and what it pulls, by `cargo` only.
+- [x] `crates/helper/Cargo.toml` (Create): as "Decisions" says.
+- [x] `crates/helper/src/lib.rs` (Create): `Command`, `Refusal`, `parse_args`, the Linux-only modules.
+- [x] `crates/helper/src/main.rs` (Create): the thin binary and the off-Linux line.
+- [x] `crates/helper/src/inspect.rs` (Create): `Host`, the 7 facts, their unit tests.
+- [x] `crates/helper/src/fsops.rs` (Create): `read_config`, `glob`, `open_no_follow`, `plan_dirs`, their unit tests.
+- [x] `crates/helper/src/run.rs` (Create): `run` and `Output`.
+- [x] [crates/protocol/src/tables.rs](../../../crates/protocol/src/tables.rs) (Modify): `Program` with `name()` and `path()`, and its test, after the paths are verified.
+- [x] `crates/helper/tests/refused_input.rs` (Create): the refused and accepted `inspect` cases.
+- [x] `crates/helper/tests/dependencies.rs` (Create): the allowed direct dependencies.
+- [x] [deny.toml](../../../deny.toml): no change unless `cargo deny check` reports one, such as a duplicate version that `rustix` pulls. Any change gets a reason in its comment and a row in [docs/dependencies.md](../../dependencies.md) "Older versions that a library pulls".
+- [x] [docs/dependencies.md](../../dependencies.md) (Modify): a `rustix` row (version, features, used by `helper`, license, newest release), `helper` in the "Used by" of `sha2`, the check date. The opening sentence says that [check_library.md](../../designs/check_library.md) "Decisions" ("Helper dependencies") and "Code rules" give the reason for the helper's libraries.
+- [x] `crates/helper/README.md` (Create): what the crate holds, that it is the read side of the Rust port and not yet installed (the shell helper is), the modules, the Linux-only rule, how to run its tests (DOC1).
+- [x] [crates/README.md](../../../crates/README.md) (Modify): the `helper/` row, and "six crates" becomes "seven" (DOC1, a new crate).
+- [x] [llms.txt](../../../llms.txt) (Modify): "its six crates" becomes "its seven crates", and a line for `crates/helper/README.md` (DOC1).
+- [x] [crates/protocol/README.md](../../../crates/protocol/README.md) (Modify): the program table in the list of `tables.rs`, and the sentence on task 5 says that the helper uses the crate.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): "The Rust helper", "Code rules", the off-Linux sentence says `seawall-helper: Linux only` and exit 64, as "Interfaces" does, and the list of programs adds `dpkg-query`, which the read side runs.
+- [x] Writing audit (rule 18) of `crates/helper/README.md`, `crates/README.md`, `crates/protocol/README.md` and `docs/dependencies.md`, recorded under "## Writing audit": the skills better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, one record per document and skill.
+- [x] Targeted checks while iterating, then `scripts/check.sh` once before the diff review.
+
+## Program paths
+
+Checked on 2026-12-19 in the file lists of packages.debian.org (trixie, amd64) and packages.ubuntu.com (noble, amd64):
+
+| Program | Package | Debian 13 | Ubuntu 24.04 |
+| --- | --- | --- | --- |
+| `sshd` | `openssh-server` | `/usr/sbin/sshd` | `/usr/sbin/sshd` |
+| `systemctl` | `systemd` | `/usr/bin/systemctl` | `/usr/bin/systemctl` |
+| `ss` | `iproute2` | `/usr/bin/ss` | `/bin/ss`, which is `/usr/bin/ss` on merged-`/usr` |
+| `nft` | `nftables` | `/usr/sbin/nft` | `/usr/sbin/nft` |
+| `passwd` | `passwd` | `/usr/bin/passwd` | `/usr/bin/passwd` |
+| `dpkg-query` | `dpkg` | `/usr/bin/dpkg-query` | `/usr/bin/dpkg-query` |
+| `getent` | `libc-bin` | `/usr/bin/getent` | `/usr/bin/getent` |
+
+## Linux test run
+
+Before the diff review, `cargo test -p helper --locked` (30 unit tests, `dependencies.rs`, `refused_input.rs`) and `cargo clippy -p helper --all-targets --locked -- -D warnings` passed in a Linux container (`rust:1.100.1`, Debian). The `helper` profile build there gave the same values, reasons and exit codes as `sh helper/seawall-helper` for each fact and for `inspect` with no fact. `apply x` differs on purpose: "this build has no write modes".
 
 ## Deferred empirical tests
 
@@ -85,14 +103,22 @@ M3-C (TEST-2357, CL0 task 3, the parsers) is on `main` at c85a7c7, the review ba
 *   The `ss` empty-output and `nft` walk follow-ups of TEST-2357 (its `followups.md`) are parser changes, outside this task.
 *   Write modes, `binary.rs`, `xtask` and the switch: tasks 6 to 8.
 
+## Writing audit
+
+*   `crates/helper/README.md` (new). better-writing: two findings. A 30-word sentence on the shared interface was split in two. "The shell helper's `sha256sum` followed the link" was put in the present tense, as the shell helper is still in use. no-ai-slop (detect, then edit): no finding. humanizer: no finding.
+*   `crates/README.md` (a row and "seven crates"). better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
+*   `crates/protocol/README.md` (the task 5 sentence and `tables.rs`). better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
+*   `docs/dependencies.md` (the opening sentence, the `rustix` row, `helper` for `sha2`). better-writing: one finding. The 24-word sentence on the helper's reasons was split in two. no-ai-slop: no finding. humanizer: no finding.
+
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 5 findings P2/P3, all PROPOSE FIX, applied to this checklist).
-*   Head: the commit "docs: triage of spec review round 2 (TEST-2359)" on task/test-2359.
-*   Next: build the task from this checklist.
-*   Read: this checklist, spec-review.md "## Round 2", followups.md.
+*   Step done: build (all targets implemented, Linux tests run in a container, writing audit recorded).
+*   Head: the commit "feat: the Rust helper, read side (TEST-2359)" on task/test-2359.
+*   Next: diff review round 1 on the diff of the merge base with origin/main.
+*   Read: this checklist ("Decisions", "Program paths", "Linux test run"), followups.md.
 
 ---
 
