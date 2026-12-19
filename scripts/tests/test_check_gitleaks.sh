@@ -3,7 +3,7 @@
 # HEAD: a finding on another local branch does not fail check.sh, and a finding in the history of HEAD,
 # removed from the working tree by a later commit, still does. With the repository's .gitleaks.toml, the
 # fixture allowlist hides a fake secret seawall-fixture-secret-<n> under crates/protocol/tests/fixtures/
-# only, and never a real key on the same line. The real gitleaks runs. The stand-in
+# only, and never a real key on the same line, nor a real value whose rule match takes in the fake secret. The real gitleaks runs. The stand-in
 # commands shellcheck, uv and node, and stand-in scripts for the docs and runner steps, return at once. The
 # temporary repository has no pyproject.toml, ui/package.json or scripts/tests/*.sh, so the other steps
 # skip or run nothing.
@@ -43,6 +43,9 @@ secret="aws_access_key_id = $key_id"
 # A line that the default rule curl-auth-user flags, whose matched text holds a fake fixture secret.
 fake_user="admin:""seawall-fixture-secret-1"
 fake_line="curl -u $fake_user https://example.invalid/"
+# A line that curl-auth-user flags for a real -u value, with a fake fixture secret between curl and -u.
+real_user="admin:""RealPassw0rdQ7"
+mixed_line="curl -H 'X-Note: seawall-fixture-secret-1' -u $real_user https://example.invalid/"
 
 failures=0
 
@@ -132,6 +135,17 @@ want="check.sh: PASS $(git -C "$repo" rev-parse HEAD)"
 run_check "$repo"
 if [ "$status" -ne 0 ] || [ "$last" != "$want" ]; then
   echo "FAIL check gitleaks (fake secret in a fixture): exit $status, last line '$last', want '$want'"
+  failures=$((failures + 1))
+fi
+
+# Case 6: a fake fixture secret inside the match of a real -u value, in a fixture. check.sh fails, because
+# the allowlist tests the captured secret and not the whole match.
+repo="$work/fixture-mixed"
+new_config_repo "$repo"
+commit_file "$repo" crates/protocol/tests/fixtures/sshd/x "$mixed_line"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (fake secret inside a real match in a fixture): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
   failures=$((failures + 1))
 fi
 
