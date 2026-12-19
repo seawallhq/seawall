@@ -6,7 +6,10 @@
 # It reads the pull request and the runs of .github/workflows/records.yml through gh, with GH_REPO set, and
 # runs no code of the pull request. It takes the newest pull_request run of the head whose conclusion is not
 # skipped. A queued or running run may have read the comments before the new one, so it waits for that run to
-# end and reads its conclusion again. It reruns only a run that ended failure, cancelled, timed_out or success.
+# end and reads its conclusion again. Any other status, such as waiting for an approval, reruns nothing,
+# because the run may never end. After the wait, it reruns nothing when a newer run of the head started: the
+# newer run reads the new comment, and the records concurrency group would cancel it for a rerun of the older
+# one. It reruns only a run that ended failure, cancelled, timed_out or success.
 # Any other conclusion, such as action_required for a fork's run that waits for a maintainer's approval,
 # reruns nothing. When the head moved before the rerun, it reruns nothing either: a rerun of the old head
 # would join the records concurrency group and could cancel the new head's run.
@@ -48,26 +51,38 @@ first_head="$head"
 # A draft skips the records job, and the ready_for_review event starts a new run.
 [ "$draft" = "false" ] || skip "pull request #$pr is a draft"
 
-runs="$(gh api "repos/$GH_REPO/actions/workflows/records.yml/runs?head_sha=$head&event=pull_request&per_page=100")" ||
-  fail "cannot list the records runs of $head"
-# The newest run of the head that ran the job: "<id> <status> <conclusion>", or nothing.
-newest="$(jq -r --arg head "$head" '
-  [.workflow_runs[] | select(.head_sha == $head and .conclusion != "skipped")]
-  | sort_by(.created_at, .id) | last
-  | if . == null then empty else "\(.id) \(.status) \(.conclusion // "none")" end' <<<"$runs")" ||
-  fail "cannot parse the records runs of $head"
+# newest_run: sets newest to the newest run of the head that ran the job, "<id> <status> <conclusion>", or to
+# nothing.
+newest_run() {
+  local runs
+  runs="$(gh api "repos/$GH_REPO/actions/workflows/records.yml/runs?head_sha=$head&event=pull_request&per_page=100")" ||
+    fail "cannot list the records runs of $head"
+  newest="$(jq -r --arg head "$head" '
+    [.workflow_runs[] | select(.head_sha == $head and .conclusion != "skipped")]
+    | sort_by(.created_at, .id) | last
+    | if . == null then empty else "\(.id) \(.status) \(.conclusion // "none")" end' <<<"$runs")" ||
+    fail "cannot parse the records runs of $head"
+}
+
+newest_run
 [ -n "$newest" ] || skip "no records run of $head"
 read -r id status conclusion <<<"$newest"
 [[ "$id" =~ ^[0-9]+$ ]] || fail "bad run id '$id'"
 
-if [ "$status" != "completed" ]; then
-  echo "records-rerun: waiting for run $id ($status)"
-  gh run watch "$id" --interval 10 >/dev/null || fail "cannot watch run $id"
-  run="$(gh api "repos/$GH_REPO/actions/runs/$id")" || fail "cannot read run $id"
-  status="$(jq -r '.status' <<<"$run")" || fail "cannot parse run $id"
-  conclusion="$(jq -r '.conclusion // "none"' <<<"$run")" || fail "cannot parse run $id"
-  [ "$status" = "completed" ] || fail "run $id is still $status"
-fi
+case "$status" in
+  completed) ;;
+  queued | in_progress)
+    echo "records-rerun: waiting for run $id ($status)"
+    gh run watch "$id" --interval 10 >/dev/null || fail "cannot watch run $id"
+    run="$(gh api "repos/$GH_REPO/actions/runs/$id")" || fail "cannot read run $id"
+    status="$(jq -r '.status' <<<"$run")" || fail "cannot parse run $id"
+    conclusion="$(jq -r '.conclusion // "none"' <<<"$run")" || fail "cannot parse run $id"
+    [ "$status" = "completed" ] || fail "run $id is still $status"
+    newest_run
+    [ "${newest%% *}" = "$id" ] || skip "a newer records run of $head started"
+    ;;
+  *) skip "run $id is $status" ;;
+esac
 
 case "$conclusion" in
   failure | cancelled | timed_out | success) ;;

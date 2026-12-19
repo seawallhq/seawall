@@ -22,7 +22,8 @@ head_a="$(printf 'a%.0s' {1..40})"
 head_b="$(printf 'b%.0s' {1..40})"
 
 # The stub gh answers from the files of the case folder $STUB and logs each call to $STUB/calls.
-# pulls: pr.json, or pr2.json from the second read on when it exists; runs list: runs.json;
+# pulls: pr.json, or pr2.json from the second read on when it exists; runs list: runs.json, or runs2.json from
+# the second list on when it exists;
 # one run: run.json; a file fail-<api|runs|watch|rerun> makes that call fail with its content.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'EOF'
@@ -43,7 +44,9 @@ case "$1 ${2:-}" in
     ;;
   "api repos/o/r/actions/workflows/records.yml/runs?"*)
     answer runs
-    cat "$STUB/runs.json"
+    n=$(($(cat "$STUB/runs-reads" 2>/dev/null || echo 0) + 1))
+    echo "$n" >"$STUB/runs-reads"
+    if [ "$n" -gt 1 ] && [ -f "$STUB/runs2.json" ]; then cat "$STUB/runs2.json"; else cat "$STUB/runs.json"; fi
     ;;
   "api repos/o/r/actions/runs/"*)
     answer api
@@ -157,6 +160,23 @@ expect "in-progress run" 0 "records-rerun: RERUN 11"
 called "in-progress run" '^run watch 11( |$)'
 called "in-progress run" '^run rerun 11$'
 
+# A newer run of the head started during the wait, from a body edit or ready_for_review, and cancelled the
+# watched run: the watched run is not rerun, because its rerun would cancel the newer run.
+new_case newer-run
+runs "$(run_json 11 "$head_a" in_progress null 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" completed cancelled 2026-12-19T10:00:00Z >"$STUB/run.json"
+printf '{"workflow_runs":[%s,%s]}\n' "$(run_json 11 "$head_a" completed cancelled 2026-12-19T10:00:00Z)" \
+  "$(run_json 12 "$head_a" in_progress null 2026-12-19T10:03:00Z)" >"$STUB/runs2.json"
+expect "newer run after the wait" 0 "records-rerun: SKIP a newer records run of $head_a started"
+called "newer run after the wait" '^run watch 11( |$)'
+not_called "newer run after the wait" '^run rerun'
+
+# A run in any other status, such as waiting for an approval, may never end: it is neither watched nor rerun.
+new_case waiting
+runs "$(run_json 11 "$head_a" waiting null 2026-12-19T10:00:00Z)"
+expect "waiting run" 0 "records-rerun: SKIP run 11 is waiting"
+not_called "waiting run" '^run (watch|rerun)'
+
 # A fork's run that waits for approval is never rerun, before or after a wait.
 new_case action-required
 runs "$(run_json 11 "$head_a" completed action_required 2026-12-19T10:00:00Z)"
@@ -213,19 +233,21 @@ expect_usage 'x; true'
 not_called "usage" '.'
 
 # The workflow file. A later edit must not make it run pull request code, read the comment into a shell or
-# gain a token beyond actions: write and contents: read.
+# gain a token beyond actions: write, contents: read and pull-requests: read.
 # block <key>: the lines of the top-level block <key>:, without its key line.
 block() {
   awk -v key="$1:" '$0 == key { on = 1; next } on && /^[^ ]/ { on = 0 } on && NF' "$workflow"
 }
 want_on="$(printf '  issue_comment:\n    types: [created]')"
 [ "$(block on)" = "$want_on" ] || problem "workflow trigger" "the on: block is not issue_comment types [created]"
-want_permissions="$(printf '  actions: write\n  contents: read')"
+want_permissions="$(printf '  actions: write\n  contents: read\n  pull-requests: read')"
 [ "$(block permissions)" = "$want_permissions" ] ||
-  problem "workflow permissions" "the permissions: block is not actions: write and contents: read"
+  problem "workflow permissions" "the permissions: block is not actions: write, contents: read and pull-requests: read"
 [ "$(grep -c 'permissions:' "$workflow")" = 1 ] || problem "workflow permissions" "a job sets its own permissions"
 grep -Fq "github.event.comment.user.type != 'Bot'" "$workflow" ||
   problem "workflow bot filter" "no filter github.event.comment.user.type != 'Bot'"
+grep -Fq "contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.comment.author_association)" \
+  "$workflow" || problem "workflow author filter" "no filter on author_association OWNER, MEMBER or COLLABORATOR"
 if grep -Eq '^[[:space:]]*ref:' "$workflow"; then
   problem "workflow checkout" "a step sets ref:, so it may check out pull request code"
 fi

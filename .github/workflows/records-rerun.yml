@@ -12,9 +12,13 @@
 # run that ended failure, cancelled, timed_out or success, never a fork's run that waits for a maintainer's
 # approval, whose workflow file comes from the pull request head.
 #
-# The token has actions: write, to rerun a run, and contents: read. It is a write token, so a change to this
-# file waits for the owner's acceptance, as for a gate file (AGENTS.md, "Build and test"). It is not a gate
-# file of scripts/merge.sh: it runs from main, never on the pull request that changes it.
+# Only a comment of the repository's owner, a member or a collaborator starts the job, so a stranger's comments
+# cannot use up GitHub's limit of 50 reruns of one run.
+#
+# The token has actions: write, to rerun a run, contents: read, and pull-requests: read, to read the head sha
+# of the pull request. It is a write token, so a change to this file waits for the owner's acceptance, as for
+# a gate file (AGENTS.md, "Build and test"). It is not a gate file of scripts/merge.sh: it runs from main,
+# never on the pull request that changes it.
 name: records-rerun
 
 on:
@@ -24,6 +28,7 @@ on:
 permissions:
   actions: write
   contents: read
+  pull-requests: read
 
 # One rerun at a time per pull request. A later comment waits, so it can rerun the run that the earlier one
 # started once that run ended.
@@ -37,7 +42,10 @@ defaults:
 
 jobs:
   rerun:
-    if: github.event.issue.pull_request && github.event.comment.user.type != 'Bot'
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.comment.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)
     runs-on: ubuntu-26.04
     # Above the 10 minutes of the records job, so a wait for a running records run ends first.
     timeout-minutes: 15
