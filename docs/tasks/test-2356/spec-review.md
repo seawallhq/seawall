@@ -15,3 +15,21 @@
 3.  [P3] `valid_addresses` from `crates/checks` is stricter than the executor's character filter. PROPOSE FIX, trivial and clearly right: `crates/executor/src/main.rs` line 201 only filters characters and length. Fixed in the checklist: a note under "args.rs" and "Pre-review exclusions" that task 4 makes the executor stricter.
 
 Final verdict: findings 3 (1 P1, 1 P2, 1 P3, all fixed in the checklist)
+
+## Round 2
+
+[P1] Change targets / "DOC1 and rule 18": the plan leaves `docs/dependencies.md` out of date. Its "Libraries" table lists every direct dependency of the workspace with a "Used by" column, and the `sha2` row reads "`evidence`, `gateway`, and `executor` for its tests". After this task, `crates/protocol/Cargo.toml` names `sha2 = "0.11.3"` as a direct dependency, and `sha256_hex` is its one use. The row then no longer lists every user. The design updates this page each time a crate gains a dependency: CL0 task 5 has "`docs/dependencies.md` (Modify: `rustix` and `sha2` in the helper)", and CL1 task 2 has the same for `ed25519-dalek`. AGENTS.md rule 18 requires every document that describes the change to be updated in the same pull request. Fix: add `docs/dependencies.md` (modify) to "Change targets" and to the DOC1 decision. Add `protocol` to the "Used by" cell of the `sha2` row (for example "`evidence`, `gateway`, `protocol`, and `executor` for its tests"). Set the "Checked on" line to the day of the change, with the newest release checked again that day (0.11.3 on 2026-12-19, as the checklist records). The page is a user-facing document under rule 18, so add it to the writing audit list with the two README files.
+
+[P3] `deny.toml` decision: the comment above `[graph] targets` says "The tool runs on Linux. macOS is where it is built and tested during development." After this change, the list also holds the two musl targets, and nothing in the comment says why. Fix: add one clause to the comment, for example "The two musl targets are those of the static helper binary (check_library.md, \"The Rust helper\")", so that a later reader does not remove them as unused.
+
+[P3] `steps.rs` decision: `pub const IMPLEMENTED_STEPS: [StepType; 3]` fixes the length in the type, and CL3 then has to change the type when it declares step types that are not yet implemented. Fix: declare it as `pub const IMPLEMENTED_STEPS: &[StepType] = &[...]`. The values stay the same, and later tasks change only the list.
+
+### Triage
+
+1.  [P1] `docs/dependencies.md` is left out of date: the `sha2` row's "Used by" cell does not name `protocol`. PROPOSE FIX. Evidence: `docs/dependencies.md` line 3 says the page "lists every library that the Rust workspace uses directly", line 13 lists `sha2` as used by "`evidence`, `gateway`, and `executor` for its tests", and check_library.md CL0 task 5 and CL1 task 2 both modify the page when a crate gains a direct dependency. Fixed in the checklist: "DOC1 and rule 18" updates the `sha2` row and the "Checked on" line, "Change targets" adds `docs/dependencies.md` (modify), and the writing audit and the `check_docs.py` test cover it.
+2.  [P3] The `deny.toml` comment above `[graph] targets` does not say why the musl targets are there. PROPOSE FIX, trivial and clearly right: `deny.toml` lines 4 and 5 name only Linux and macOS. Fixed in the checklist: the `deny.toml` decision and change target add a clause that the musl targets are those of the static helper binary.
+3.  [P3] `IMPLEMENTED_STEPS: [StepType; 3]` fixes the length in the type. PROPOSE FIX, trivial and clearly right: check_library.md CL3 task 1 declares new step types with "`IMPLEMENTED_STEPS` unchanged", and CL8 tasks 4 to 7 each add one step type to it, so a slice keeps the type stable. Fixed in the checklist: `pub const IMPLEMENTED_STEPS: &[StepType] = &[...]`.
+
+This was the last spec round (rule 14). The P1 is fixed in the checklist and no P0 or P1 stays open. The checklist records under "## Known risks" that no third round reviewed the fix.
+
+Final verdict: known risks
