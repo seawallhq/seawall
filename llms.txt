@@ -29,13 +29,14 @@ The links are relative to the repository root. M2, the last milestone of the fir
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its six crates
+- [crates/README.md](crates/README.md): the Rust workspace and its seven crates
 - [crates/checks/README.md](crates/checks/README.md): the library of the check files
 - [checks-library/README.md](checks-library/README.md): the four check files that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord
 - [crates/gateway/README.md](crates/gateway/README.md): the gateway service seawall-gatewayd
+- [crates/helper/README.md](crates/helper/README.md): the Rust port of the helper's read side, seawall-helper, not yet installed
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
 - [helper/README.md](helper/README.md): the helper that runs on a target
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier

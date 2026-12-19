@@ -1,0 +1,983 @@
+//! `inspect`: reads one of the first slice's 7 facts, as `run_fact` and the `fact_*` functions of
+//! `helper/seawall-helper` read it. The programs run through [`crate::run`] and the files are read
+//! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
+//! a fake host. The parsers of `protocol::parse` turn the outputs into the values.
+
+use std::collections::BTreeSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use protocol::args::valid_plan_id;
+use protocol::facts::Fact;
+use protocol::parse::{ParseError, dpkg_status, nft, os_release, passwd_shadow, ss, sshd};
+use protocol::tables::Program;
+use sha2::{Digest, Sha256};
+
+use crate::fsops::{self, FsError};
+use crate::run::{self, Output, RunError};
+
+/// The path of the installed helper, which `helper_checksum` hashes.
+pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
+/// The folder of the saved states, whose plan folders `pending` lists.
+pub const STATE_DIR: &str = "/var/lib/seawall-target";
+/// The main sshd configuration file.
+pub const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
+/// The file that `os_release` reads.
+pub const OS_RELEASE: &str = "/etc/os-release";
+
+/// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cannot(pub String);
+
+impl Cannot {
+    fn new(reason: &str) -> Self {
+        Self(reason.to_string())
+    }
+}
+
+impl From<ParseError> for Cannot {
+    fn from(e: ParseError) -> Self {
+        Self::new(e.0)
+    }
+}
+
+/// What a fact needs from the machine.
+pub trait Host {
+    /// Runs a program: [`run::run`].
+    fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// The text of a configuration file: [`fsops::read_config`].
+    fn read_config(&self, path: &Path) -> Result<String, FsError>;
+    /// The pathname expansion of an `Include` pattern: [`fsops::glob`].
+    fn glob(&self, pattern: &str) -> Vec<PathBuf>;
+    /// `[ -e ] || [ -L ]`: [`fsops::exists_or_link`].
+    fn exists_or_link(&self, path: &Path) -> bool;
+    /// Opens a regular file with no link on its path ([`fsops::open_no_follow`]) and hands its
+    /// bytes to `sink` in pieces, to the end.
+    fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
+    /// The plan folders of `pending`: [`fsops::plan_dirs`].
+    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
+    /// The clock.
+    fn now(&self) -> SystemTime;
+}
+
+/// The machine the helper runs on.
+pub struct RealHost;
+
+impl Host for RealHost {
+    fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        run::run(program, args)
+    }
+
+    fn read_config(&self, path: &Path) -> Result<String, FsError> {
+        fsops::read_config(path)
+    }
+
+    fn glob(&self, pattern: &str) -> Vec<PathBuf> {
+        fsops::glob(pattern)
+    }
+
+    fn exists_or_link(&self, path: &Path) -> bool {
+        fsops::exists_or_link(path)
+    }
+
+    fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
+        let mut file = std::fs::File::from(fsops::open_no_follow(path)?);
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match file.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => sink(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+
+    fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        fsops::plan_dirs(dir)
+    }
+
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// Reads the fact on this machine. The argument is the one that [`crate::parse_args`] checked.
+pub fn run(fact: Fact, argument: Option<&str>) -> Result<String, Cannot> {
+    run_on(&RealHost, fact, argument)
+}
+
+/// Reads the fact through `host`. The value must have the fact's form and fit its output limit
+/// with its newline, else the fact cannot be read.
+pub fn run_on(host: &dyn Host, fact: Fact, argument: Option<&str>) -> Result<String, Cannot> {
+    let arg = argument.unwrap_or("");
+    let value = match fact {
+        Fact::SshPasswordLogin => ssh_password_login(host)?,
+        Fact::AccountState => account_state(host, arg)?,
+        Fact::Listening => listening(host, arg)?,
+        Fact::PackageVersion => package_version(host, arg)?,
+        Fact::HelperChecksum => helper_checksum(host)?,
+        Fact::Pending => pending(host)?,
+        Fact::OsRelease => os_release(host)?,
+    };
+    if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
+        return Err(Cannot::new("the value has an unexpected form"));
+    }
+    Ok(value)
+}
+
+/// Runs a program and keeps its output when it exited 0, else gives `reason`.
+fn run_ok(
+    host: &dyn Host,
+    program: Program,
+    args: &[&str],
+    reason: &str,
+) -> Result<String, Cannot> {
+    match host.run(program, args) {
+        Ok(out) if out.success() => Ok(out.stdout),
+        _ => Err(Cannot::new(reason)),
+    }
+}
+
+/// The exit code of a program that started and exited, else `None`.
+fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, String) {
+    match host.run(program, args) {
+        Ok(out) => (out.code, out.stdout),
+        Err(_) => (None, String::new()),
+    }
+}
+
+const SSHD_FILE: &str = "an sshd configuration file cannot be read";
+
+fn ssh_password_login(host: &dyn Host) -> Result<String, Cannot> {
+    let out = run_ok(host, Program::Sshd, &["-T"], "sshd -T failed")?;
+    let global = sshd::effective(&out)?;
+    // The shell's early returns for "yes *" and "no yes yes": no file is read.
+    if global.password || (global.kbd_interactive && global.use_pam) {
+        return Ok("enabled".to_string());
+    }
+    let main = host
+        .read_config(Path::new(SSHD_CONFIG))
+        .map_err(|_| Cannot::new(SSHD_FILE))?;
+    let flags = sshd::match_flags(&main, |pattern| {
+        let mut texts = Vec::new();
+        for path in host.glob(pattern) {
+            if !host.exists_or_link(&path) {
+                continue;
+            }
+            texts.push(host.read_config(&path).map_err(|_| ParseError(SSHD_FILE))?);
+        }
+        Ok(texts)
+    })?;
+    Ok(sshd::password_login(global, flags).to_string())
+}
+
+fn account_state(host: &dyn Host, name: &str) -> Result<String, Cannot> {
+    match exit_code(host, Program::Getent, &["passwd", name]).0 {
+        Some(0) => {}
+        Some(2) => return Ok("absent".to_string()),
+        _ => return Err(Cannot::new("getent failed")),
+    }
+    let status = run_ok(host, Program::Passwd, &["-S", name], "passwd -S failed")?;
+    let letter = passwd_shadow::status_letter(&status, name)?;
+    const EXPIRY: &str = "cannot read the expiry date";
+    let shadow = run_ok(host, Program::Getent, &["shadow", name], EXPIRY)?;
+    let expiry = passwd_shadow::expiry(&shadow, name).map_err(|_| Cannot::new(EXPIRY))?;
+    let today = host
+        .now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Cannot::new("date failed"))?
+        .as_secs()
+        / 86_400;
+    Ok(passwd_shadow::account_state(letter, expiry, today).to_string())
+}
+
+fn listening(host: &dyn Host, port: &str) -> Result<String, Cannot> {
+    // parse_args checked the port, so this does not fail.
+    let port: u16 = port
+        .parse()
+        .map_err(|_| Cannot::new("the port is not valid"))?;
+    let out = run_ok(host, Program::Ss, &["-Hltn"], "ss failed")?;
+    let (v4, v6) = match ss::listening(&out, port)? {
+        ss::Listening::NotListening => return Ok("not-listening".to_string()),
+        ss::Listening::LocalOnly => return Ok("local-only".to_string()),
+        ss::Listening::NonLocal { v4, v6 } => (v4, v6),
+    };
+    let ruleset = run_ok(
+        host,
+        Program::Nft,
+        &["list", "ruleset"],
+        "nft list ruleset failed",
+    )?;
+    let firewall = nft::firewall(&ruleset, port, v4, v6)?;
+    Ok(format!("non-local firewall={}", firewall.name()))
+}
+
+/// The format of `dpkg-query`, as the shell passes it in one word.
+const DPKG_FORMAT: &str = "-f=${db:Status-Status} ${Version}\n";
+
+fn package_version(host: &dyn Host, name: &str) -> Result<String, Cannot> {
+    let out = match exit_code(host, Program::DpkgQuery, &["-W", DPKG_FORMAT, name]) {
+        (Some(0), out) => out,
+        // dpkg-query exits 1 when no package matches the name.
+        (Some(1), _) => return Ok("not-installed".to_string()),
+        _ => return Err(Cannot::new("dpkg-query failed")),
+    };
+    Ok(dpkg_status::package_version(&out)?.value().to_string())
+}
+
+fn helper_checksum(host: &dyn Host) -> Result<String, Cannot> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hasher = Sha256::new();
+    host.read_no_follow(Path::new(HELPER_PATH), &mut |bytes| hasher.update(bytes))
+        .map_err(|_| Cannot::new("sha256sum failed"))?;
+    let mut hex = String::with_capacity(64);
+    for b in hasher.finalize().iter() {
+        hex.push(char::from(HEX[usize::from(b >> 4)]));
+        hex.push(char::from(HEX[usize::from(b & 0x0f)]));
+    }
+    Ok(hex)
+}
+
+fn pending(host: &dyn Host) -> Result<String, Cannot> {
+    let mut ids = BTreeSet::new();
+    match host.plan_dirs(Path::new(STATE_DIR)) {
+        Ok(names) => ids.extend(names.into_iter().filter(|n| valid_plan_id(n))),
+        Err(_) => return Err(Cannot(format!("{STATE_DIR} is not a directory"))),
+    }
+    let units = run_ok(
+        host,
+        Program::Systemctl,
+        &[
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--no-pager",
+            "--type=timer",
+            "seawall-reverse-*.timer",
+        ],
+        "systemctl list-units failed",
+    )?;
+    for line in units.split('\n') {
+        // A failed unit can carry a mark in the first column, so the unit is the first of fields
+        // 1 and 2 that ends in .timer.
+        let unit = line
+            .split([' ', '\t'])
+            .filter(|f| !f.is_empty())
+            .take(2)
+            .find(|f| f.ends_with(".timer"));
+        let id = unit
+            .and_then(|u| u.strip_prefix("seawall-reverse-"))
+            .and_then(|u| u.strip_suffix(".timer"));
+        if let Some(id) = id.filter(|id| valid_plan_id(id)) {
+            ids.insert(id.to_string());
+        }
+    }
+    if ids.is_empty() {
+        return Ok("none".to_string());
+    }
+    Ok(ids.into_iter().collect::<Vec<_>>().join("\n"))
+}
+
+fn os_release(host: &dyn Host) -> Result<String, Cannot> {
+    let text = host
+        .read_config(Path::new(OS_RELEASE))
+        .map_err(|_| Cannot(format!("{OS_RELEASE} is missing or unreadable")))?;
+    Ok(os_release::parse(&text)?.value())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::{HashMap, HashSet};
+    use std::io;
+    use std::time::Duration;
+
+    const MACHINES: [&str; 4] = [
+        "debian-clean",
+        "debian-planted",
+        "ubuntu-clean",
+        "ubuntu-planted",
+    ];
+    const DROP_INS: &str = "/etc/ssh/sshd_config.d/*.conf";
+
+    /// A file of the range fixtures of crates/protocol.
+    fn fixture(module: &str, name: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/tests/fixtures")
+            .join(module)
+            .join(name);
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    fn fixture_names(module: &str, prefix: &str) -> Vec<String> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../protocol/tests/fixtures")
+            .join(module);
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(prefix))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// How a fake program ends.
+    #[derive(Clone)]
+    enum Exit {
+        Code(i32, String),
+        Signal,
+    }
+
+    /// A machine in memory. A program with no entry is missing: it cannot be started.
+    struct Fake {
+        programs: HashMap<String, Exit>,
+        files: HashMap<PathBuf, String>,
+        /// Paths that exist but cannot be read, such as a link to nothing.
+        unreadable: HashSet<PathBuf>,
+        globs: HashMap<String, Vec<PathBuf>>,
+        helper: Option<Vec<u8>>,
+        plans: Option<Vec<String>>,
+        now: SystemTime,
+        read: RefCell<Vec<PathBuf>>,
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Self {
+                programs: HashMap::new(),
+                files: HashMap::new(),
+                unreadable: HashSet::new(),
+                globs: HashMap::new(),
+                helper: None,
+                plans: Some(Vec::new()),
+                now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
+                read: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn program(mut self, command: &str, code: i32, out: &str) -> Self {
+            self.programs
+                .insert(command.to_string(), Exit::Code(code, out.to_string()));
+            self
+        }
+
+        fn signal(mut self, command: &str) -> Self {
+            self.programs.insert(command.to_string(), Exit::Signal);
+            self
+        }
+
+        fn file(mut self, path: &str, text: &str) -> Self {
+            self.files.insert(PathBuf::from(path), text.to_string());
+            self
+        }
+
+        fn unreadable(mut self, path: &str) -> Self {
+            self.unreadable.insert(PathBuf::from(path));
+            self
+        }
+
+        fn glob_to(mut self, pattern: &str, paths: &[&str]) -> Self {
+            self.globs.insert(
+                pattern.to_string(),
+                paths.iter().map(PathBuf::from).collect(),
+            );
+            self
+        }
+
+        fn read(&self, fact: Fact, argument: Option<&str>) -> Result<String, String> {
+            run_on(self, fact, argument).map_err(|Cannot(r)| r)
+        }
+    }
+
+    impl Host for Fake {
+        fn run(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+            let key = std::iter::once(program.name())
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            match self.programs.get(&key) {
+                Some(Exit::Code(code, out)) => Ok(Output {
+                    code: Some(*code),
+                    stdout: run::text(out.as_bytes()),
+                }),
+                Some(Exit::Signal) => Ok(Output {
+                    code: None,
+                    stdout: String::new(),
+                }),
+                None => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
+            }
+        }
+
+        fn read_config(&self, path: &Path) -> Result<String, FsError> {
+            self.read.borrow_mut().push(path.to_path_buf());
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound)))
+        }
+
+        fn glob(&self, pattern: &str) -> Vec<PathBuf> {
+            self.globs
+                .get(pattern)
+                .cloned()
+                .unwrap_or_else(|| vec![PathBuf::from(pattern)])
+        }
+
+        fn exists_or_link(&self, path: &Path) -> bool {
+            self.files.contains_key(path) || self.unreadable.contains(path)
+        }
+
+        fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
+            assert_eq!(path, Path::new(HELPER_PATH));
+            let bytes = self.helper.as_ref().ok_or(FsError::NotRegular)?;
+            for piece in bytes.chunks(3) {
+                sink(piece);
+            }
+            Ok(())
+        }
+
+        fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+            assert_eq!(dir, Path::new(STATE_DIR));
+            self.plans.clone().ok_or(FsError::NotDirectory)
+        }
+
+        fn now(&self) -> SystemTime {
+            self.now
+        }
+    }
+
+    // --- os_release ------------------------------------------------------------------------
+
+    #[test]
+    fn os_release_reads_the_fixtures() {
+        for machine in MACHINES {
+            let fake = Fake::new().file(
+                OS_RELEASE,
+                &fixture("os_release", &format!("{machine}.os-release")),
+            );
+            let want = if machine.starts_with("debian") {
+                "debian 13"
+            } else {
+                "ubuntu 24.04"
+            };
+            assert_eq!(fake.read(Fact::OsRelease, None).unwrap(), want, "{machine}");
+        }
+    }
+
+    #[test]
+    fn os_release_reasons() {
+        assert_eq!(
+            Fake::new().read(Fact::OsRelease, None).unwrap_err(),
+            "/etc/os-release is missing or unreadable"
+        );
+        // The parser's reason holds the prefix once.
+        let fake = Fake::new().file(OS_RELEASE, "VERSION_ID=13\n");
+        assert_eq!(
+            fake.read(Fact::OsRelease, None).unwrap_err(),
+            "/etc/os-release: no ID line"
+        );
+    }
+
+    // --- ssh_password_login ----------------------------------------------------------------
+
+    fn sshd_t(triple: &str) -> String {
+        let [p, k, u] = triple.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("{triple}");
+        };
+        format!(
+            "port 22\npasswordauthentication {p}\nkbdinteractiveauthentication {k}\nusepam {u}\n"
+        )
+    }
+
+    #[test]
+    fn ssh_password_login_reads_the_fixtures() {
+        for machine in MACHINES {
+            let drop_ins = fixture_names("sshd", &format!("{machine}.sshd_config.d."));
+            let paths: Vec<String> = drop_ins
+                .iter()
+                .map(|n| format!("/etc/ssh/sshd_config.d/{}", n.rsplit_once(".d.").unwrap().1))
+                .collect();
+            let mut fake = Fake::new()
+                .program("sshd -T", 0, &fixture("sshd", &format!("{machine}.sshd-T")))
+                .file(
+                    SSHD_CONFIG,
+                    &fixture("sshd", &format!("{machine}.sshd_config")),
+                );
+            for (name, path) in drop_ins.iter().zip(&paths) {
+                fake = fake.file(path, &fixture("sshd", name));
+            }
+            let path_refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            fake = fake.glob_to(DROP_INS, &path_refs);
+            let planted = machine.ends_with("planted");
+            let want = if planted { "enabled" } else { "disabled" };
+            assert_eq!(
+                fake.read(Fact::SshPasswordLogin, None).unwrap(),
+                want,
+                "{machine}"
+            );
+            if planted {
+                // The global value decides: no file is read.
+                assert!(fake.read.borrow().is_empty(), "{machine}");
+            } else {
+                let mut want_read = vec![PathBuf::from(SSHD_CONFIG)];
+                want_read.extend(paths.iter().map(PathBuf::from));
+                assert_eq!(*fake.read.borrow(), want_read, "{machine}");
+            }
+        }
+    }
+
+    #[test]
+    fn ssh_password_login_program_failures() {
+        for fake in [
+            Fake::new(),
+            Fake::new().program("sshd -T", 255, &sshd_t("no no yes")),
+            Fake::new().signal("sshd -T"),
+        ] {
+            assert_eq!(
+                fake.read(Fact::SshPasswordLogin, None).unwrap_err(),
+                "sshd -T failed"
+            );
+        }
+        let fake = Fake::new().program("sshd -T", 0, "passwordauthentication maybe\n");
+        assert_eq!(
+            fake.read(Fact::SshPasswordLogin, None).unwrap_err(),
+            "sshd -T printed no single passwordauthentication, kbdinteractiveauthentication or usepam line"
+        );
+    }
+
+    #[test]
+    fn ssh_password_login_global_triples() {
+        // "no yes yes" is enabled with no file read, even when the main file cannot be read.
+        for (triple, want) in [
+            ("yes no no", "enabled"),
+            ("yes yes yes", "enabled"),
+            ("no yes yes", "enabled"),
+        ] {
+            let fake = Fake::new().program("sshd -T", 0, &sshd_t(triple));
+            assert_eq!(fake.read(Fact::SshPasswordLogin, None).unwrap(), want);
+            assert!(fake.read.borrow().is_empty(), "{triple}");
+        }
+        for triple in ["no no yes", "no yes no", "no no no"] {
+            let fake = Fake::new()
+                .program("sshd -T", 0, &sshd_t(triple))
+                .file(SSHD_CONFIG, "PasswordAuthentication no\n");
+            assert_eq!(
+                fake.read(Fact::SshPasswordLogin, None).unwrap(),
+                "disabled",
+                "{triple}"
+            );
+        }
+    }
+
+    #[test]
+    fn ssh_password_login_unreadable_main_file() {
+        let fake = Fake::new().program("sshd -T", 0, &sshd_t("no no yes"));
+        assert_eq!(
+            fake.read(Fact::SshPasswordLogin, None).unwrap_err(),
+            SSHD_FILE
+        );
+    }
+
+    #[test]
+    fn ssh_password_login_follows_include_globs() {
+        let base = Fake::new()
+            .program("sshd -T", 0, &sshd_t("no no yes"))
+            .file(
+                SSHD_CONFIG,
+                "Include /etc/ssh/d/*.conf\nInclude extra.conf\n",
+            );
+        let fake = Fake::new()
+            .program("sshd -T", 0, &sshd_t("no no yes"))
+            .file(SSHD_CONFIG, "Include /etc/ssh/d/*.conf\n")
+            .glob_to(
+                "/etc/ssh/d/*.conf",
+                &["/etc/ssh/d/a.conf", "/etc/ssh/d/b.conf"],
+            )
+            .file("/etc/ssh/d/a.conf", "Port 22\n")
+            .file(
+                "/etc/ssh/d/b.conf",
+                "Match User x\n  PasswordAuthentication yes\n",
+            );
+        assert_eq!(fake.read(Fact::SshPasswordLogin, None).unwrap(), "enabled");
+        // A Match block with keyboard-interactive on and the global no no yes.
+        let kbd = |triple: &str| {
+            Fake::new()
+                .program("sshd -T", 0, &sshd_t(triple))
+                .file(SSHD_CONFIG, "Include kbd.conf\n")
+                .file(
+                    "/etc/ssh/kbd.conf",
+                    "Match Group g\nKbdInteractiveAuthentication yes\n",
+                )
+                .read(Fact::SshPasswordLogin, None)
+                .unwrap()
+        };
+        assert_eq!(kbd("no no yes"), "enabled");
+        assert_eq!(kbd("no no no"), "disabled");
+        // A pattern that matches nothing gives the pattern itself, which does not exist: skipped.
+        assert_eq!(base.read(Fact::SshPasswordLogin, None).unwrap(), "disabled");
+        // A link to nothing exists for [ -L ] and cannot be read.
+        let dangling = Fake::new()
+            .program("sshd -T", 0, &sshd_t("no no yes"))
+            .file(SSHD_CONFIG, "Include dangling.conf\n")
+            .unreadable("/etc/ssh/dangling.conf");
+        assert_eq!(
+            dangling.read(Fact::SshPasswordLogin, None).unwrap_err(),
+            SSHD_FILE
+        );
+        // A configuration error of the parser goes through.
+        let bad = Fake::new()
+            .program("sshd -T", 0, &sshd_t("no no yes"))
+            .file(SSHD_CONFIG, "Match all\nInclude x.conf\n");
+        assert_eq!(
+            bad.read(Fact::SshPasswordLogin, None).unwrap_err(),
+            "an Include line inside a Match block"
+        );
+    }
+
+    // --- account_state ---------------------------------------------------------------------
+
+    fn account(name: &str, letter: &str, field8: &str) -> Fake {
+        Fake::new()
+            .program(
+                &format!("getent passwd {name}"),
+                0,
+                &format!("{name}:x:1000:1000::/home/{name}:/bin/sh\n"),
+            )
+            .program(
+                &format!("passwd -S {name}"),
+                0,
+                &format!("{name} {letter} 2026-01-01 0 99999 7 -1\n"),
+            )
+            .program(
+                &format!("getent shadow {name}"),
+                0,
+                &format!("{name}:seawall-fixture-secret-0:20000:0:99999:7::{field8}:\n"),
+            )
+    }
+
+    #[test]
+    fn account_state_reads_the_fixtures() {
+        let mut count = 0;
+        for machine in MACHINES {
+            for name in fixture_names("passwd_shadow", &format!("{machine}.passwd-S.")) {
+                let user = name.rsplit('.').next().unwrap();
+                let fake = Fake::new()
+                    .program(&format!("getent passwd {user}"), 0, "x\n")
+                    .program(
+                        &format!("passwd -S {user}"),
+                        0,
+                        &fixture("passwd_shadow", &name),
+                    )
+                    .program(
+                        &format!("getent shadow {user}"),
+                        0,
+                        &fixture("passwd_shadow", &format!("{machine}.shadow.{user}")),
+                    );
+                let value = fake.read(Fact::AccountState, Some(user)).unwrap();
+                assert_eq!(value, "unlocked", "{name}");
+                assert!(!value.contains("seawall-fixture-secret"));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 6);
+    }
+
+    #[test]
+    fn account_state_values() {
+        let today = 20_806;
+        assert_eq!(
+            account("admin", "L", "1")
+                .read(Fact::AccountState, Some("admin"))
+                .unwrap(),
+            "locked"
+        );
+        assert_eq!(
+            account("admin", "L", &today.to_string())
+                .read(Fact::AccountState, Some("admin"))
+                .unwrap(),
+            "locked"
+        );
+        for (letter, field8) in [
+            ("L", "20807"),
+            ("L", ""),
+            ("L", "0"),
+            ("P", "1"),
+            ("NP", "1"),
+        ] {
+            assert_eq!(
+                account("admin", letter, field8)
+                    .read(Fact::AccountState, Some("admin"))
+                    .unwrap(),
+                "unlocked",
+                "{letter} {field8}"
+            );
+        }
+        let absent = Fake::new().program("getent passwd guest", 2, "");
+        assert_eq!(
+            absent.read(Fact::AccountState, Some("guest")).unwrap(),
+            "absent"
+        );
+    }
+
+    #[test]
+    fn account_state_reasons() {
+        for fake in [
+            Fake::new(),
+            Fake::new().program("getent passwd admin", 1, ""),
+            Fake::new().program("getent passwd admin", 127, ""),
+            Fake::new().signal("getent passwd admin"),
+        ] {
+            assert_eq!(
+                fake.read(Fact::AccountState, Some("admin")).unwrap_err(),
+                "getent failed"
+            );
+        }
+        let fail = |fake: Fake| fake.read(Fact::AccountState, Some("admin")).unwrap_err();
+        let mut f = account("admin", "L", "1");
+        f.programs.remove("passwd -S admin");
+        assert_eq!(fail(f), "passwd -S failed");
+        assert_eq!(
+            fail(account("admin", "L", "1").program("passwd -S admin", 0, "root L\n")),
+            "passwd -S printed an unexpected form"
+        );
+        assert_eq!(
+            fail(account("admin", "L", "1").program("getent shadow admin", 2, "")),
+            "cannot read the expiry date"
+        );
+        assert_eq!(
+            fail(account("admin", "L", "1x")),
+            "cannot read the expiry date"
+        );
+        assert_eq!(
+            fail(account("admin", "L", "1234567890")),
+            "cannot read the expiry date"
+        );
+        let mut before = account("admin", "L", "1");
+        before.now = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(fail(before), "date failed");
+    }
+
+    // --- package_version -------------------------------------------------------------------
+
+    fn dpkg(name: &str) -> String {
+        format!("dpkg-query -W {DPKG_FORMAT} {name}")
+    }
+
+    #[test]
+    fn package_version_reads_the_fixtures() {
+        for (machine, version) in [
+            ("debian-planted", "1.0.15-1+deb13u2"),
+            ("debian-clean", "1.1.3-0+deb13u1"),
+            ("ubuntu-planted", "1.0.15-1build3"),
+            ("ubuntu-clean", "1.0.15-1ubuntu0.2"),
+        ] {
+            let fake = Fake::new().program(
+                &dpkg("libde265-0"),
+                0,
+                &fixture("dpkg_status", &format!("{machine}.dpkg.libde265-0")),
+            );
+            assert_eq!(
+                fake.read(Fact::PackageVersion, Some("libde265-0")).unwrap(),
+                version,
+                "{machine}"
+            );
+        }
+    }
+
+    #[test]
+    fn package_version_exit_codes_and_reasons() {
+        let read = |fake: Fake| fake.read(Fact::PackageVersion, Some("vim"));
+        assert_eq!(
+            read(Fake::new().program(&dpkg("vim"), 1, "")).unwrap(),
+            "not-installed"
+        );
+        for fake in [
+            Fake::new(),
+            Fake::new().program(&dpkg("vim"), 2, ""),
+            Fake::new().signal(&dpkg("vim")),
+        ] {
+            assert_eq!(read(fake).unwrap_err(), "dpkg-query failed");
+        }
+        assert_eq!(
+            read(Fake::new().program(&dpkg("vim"), 0, "half-installed 2:9.1-1\n")).unwrap_err(),
+            "the package is in a state other than installed, not installed or config files"
+        );
+        assert_eq!(
+            read(Fake::new().program(&dpkg("vim"), 0, "installed 1\ninstalled 2\n")).unwrap_err(),
+            "the installed versions differ or have an unexpected form"
+        );
+        assert_eq!(
+            read(Fake::new().program(&dpkg("vim"), 0, "config-files 1\n")).unwrap(),
+            "not-installed"
+        );
+    }
+
+    // --- listening -------------------------------------------------------------------------
+
+    #[test]
+    fn listening_reads_the_fixtures() {
+        for machine in MACHINES {
+            let fake = Fake::new()
+                .program("ss -Hltn", 0, &fixture("ss", &format!("{machine}.ss")))
+                .program(
+                    "nft list ruleset",
+                    0,
+                    &fixture("nft", &format!("{machine}.nft")),
+                );
+            let read = |port| fake.read(Fact::Listening, Some(port)).unwrap();
+            assert_eq!(read("22"), "non-local firewall=allowed", "{machine}");
+            assert_eq!(read("53"), "local-only", "{machine}");
+            let www = if machine.ends_with("planted") {
+                "non-local firewall=allowed"
+            } else {
+                "not-listening"
+            };
+            assert_eq!(read("8080"), www, "{machine}");
+        }
+    }
+
+    #[test]
+    fn listening_reasons() {
+        let ss = "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n";
+        let read = |fake: Fake| fake.read(Fact::Listening, Some("22"));
+        for fake in [
+            Fake::new(),
+            Fake::new().program("ss -Hltn", 1, ss),
+            Fake::new().signal("ss -Hltn"),
+        ] {
+            assert_eq!(read(fake).unwrap_err(), "ss failed");
+        }
+        assert_eq!(
+            read(Fake::new().program("ss -Hltn", 0, "LISTEN 0 128 nowhere 0.0.0.0:*\n"))
+                .unwrap_err(),
+            "ss printed a local address of an unexpected form"
+        );
+        assert_eq!(
+            read(Fake::new().program("ss -Hltn", 0, ss)).unwrap_err(),
+            "nft list ruleset failed"
+        );
+        assert_eq!(
+            read(
+                Fake::new()
+                    .program("ss -Hltn", 0, ss)
+                    .program("nft list ruleset", 1, "")
+            )
+            .unwrap_err(),
+            "nft list ruleset failed"
+        );
+        assert_eq!(
+            read(Fake::new().program("ss -Hltn", 0, ss).program(
+                "nft list ruleset",
+                0,
+                "table inet f {\n"
+            ))
+            .unwrap_err(),
+            "nft printed a ruleset of an unexpected form"
+        );
+        // No ruleset: nothing filters the port.
+        assert_eq!(
+            read(
+                Fake::new()
+                    .program("ss -Hltn", 0, ss)
+                    .program("nft list ruleset", 0, "")
+            )
+            .unwrap(),
+            "non-local firewall=allowed"
+        );
+    }
+
+    // --- helper_checksum -------------------------------------------------------------------
+
+    #[test]
+    fn helper_checksum_hashes_the_file() {
+        let mut fake = Fake::new();
+        fake.helper = Some(b"abc".to_vec());
+        assert_eq!(
+            fake.read(Fact::HelperChecksum, None).unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let mut big = Fake::new();
+        big.helper = Some(vec![7u8; 200_000]);
+        assert_eq!(
+            big.read(Fact::HelperChecksum, None).unwrap(),
+            protocol::sums::sha256_hex(&[7u8; 200_000])
+        );
+        assert_eq!(
+            Fake::new().read(Fact::HelperChecksum, None).unwrap_err(),
+            "sha256sum failed"
+        );
+    }
+
+    // --- pending ---------------------------------------------------------------------------
+
+    const LIST_UNITS: &str = "systemctl list-units --all --plain --no-legend --no-pager --type=timer seawall-reverse-*.timer";
+
+    #[test]
+    fn pending_merges_and_sorts() {
+        let mut fake = Fake::new().program(
+            LIST_UNITS,
+            0,
+            "seawall-reverse-p1.timer loaded active waiting Reverse\n\
+             \u{25cf} seawall-reverse-a1.timer loaded failed failed Reverse\n\
+             seawall-reverse-bad.id.timer loaded active waiting x\n\
+             seawall-reverse-.timer loaded active waiting x\n\
+             other.timer loaded active waiting x\n\
+             x y seawall-reverse-third.timer\n\
+             seawall-reverse-Z9.timer\n",
+        );
+        fake.plans = Some(vec!["p1".into(), "b2".into(), "0bad".into(), "_c".into()]);
+        assert_eq!(
+            fake.read(Fact::Pending, None).unwrap(),
+            "Z9\n_c\na1\nb2\np1"
+        );
+        let none = Fake::new().program(LIST_UNITS, 0, "");
+        assert_eq!(none.read(Fact::Pending, None).unwrap(), "none");
+    }
+
+    #[test]
+    fn pending_reasons() {
+        let mut not_dir = Fake::new().program(LIST_UNITS, 0, "");
+        not_dir.plans = None;
+        assert_eq!(
+            not_dir.read(Fact::Pending, None).unwrap_err(),
+            "/var/lib/seawall-target is not a directory"
+        );
+        for fake in [
+            Fake::new(),
+            Fake::new().program(LIST_UNITS, 1, ""),
+            Fake::new().signal(LIST_UNITS),
+        ] {
+            assert_eq!(
+                fake.read(Fact::Pending, None).unwrap_err(),
+                "systemctl list-units failed"
+            );
+        }
+    }
+
+    // --- the value check -------------------------------------------------------------------
+
+    #[test]
+    fn a_value_of_another_form_is_not_printed() {
+        // The parser keeps the characters of a version, the value form wants a Debian version.
+        let fake = Fake::new().program(&dpkg("vim"), 0, "installed 1.0-\n");
+        assert_eq!(
+            fake.read(Fact::PackageVersion, Some("vim")).unwrap_err(),
+            "the value has an unexpected form"
+        );
+        // A value longer than the output limit.
+        let mut long = Fake::new().program(LIST_UNITS, 0, "");
+        long.plans = Some((0..2000).map(|i| format!("p{i:063}")).collect());
+        assert_eq!(
+            long.read(Fact::Pending, None).unwrap_err(),
+            "the value has an unexpected form"
+        );
+        let mut fits = Fake::new().program(LIST_UNITS, 0, "");
+        fits.plans = Some((0..100).map(|i| format!("p{i:063}")).collect());
+        assert!(fits.read(Fact::Pending, None).is_ok());
+    }
+}

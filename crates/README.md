@@ -9,13 +9,14 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [evidence/](evidence/README.md) | Library | The record: write, read and verify | "Record" and "3. `crates/evidence/`" |
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |
 | [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service and its socket, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`" |
+| [helper/](helper/README.md) | Program `seawall-helper` and library | The Rust port of the helper's read side, not yet installed | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [protocol/](protocol/README.md) | Library | The lists, forms, exit codes and fact parsers that the helper and the tool share | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 
 The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md), except where a row links another design. The commands and the socket protocol, for an agent that runs the tool, are in [docs/agents.md](../docs/agents.md).
 
 ## Test
 
-Run every test of the six crates from the repository root:
+Run every test of the seven crates from the repository root:
 
 ```sh
 cargo test --workspace --locked

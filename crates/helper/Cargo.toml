@@ -1,0 +1,21 @@
+[package]
+name = "helper"
+version = "0.1.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "seawall-helper"
+path = "src/main.rs"
+
+[dependencies]
+protocol = { path = "../protocol" }
+sha2 = "0.11.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "process", "system", "std"] }
