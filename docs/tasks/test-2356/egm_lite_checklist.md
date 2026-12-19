@@ -88,10 +88,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM. Its P3 is fixed in this checklist ("## Decisions", "## Pre-review exclusions").
-*   Last reviewed head: b7a8b2d900c2fa50a26f2e802839a7cb3dc13426. Head: the commit "docs: triage of diff review round 2 (TEST-2356)" on task/test-2356.
-*   Next: the code-review tail step.
-*   Read: `diff-review.md` ("## Round 2 (fix-diff)"), `code-review.md`, this checklist.
+*   Step done: code-review tail. `code-review.md` ends with "Blocking issues: none".
+*   Last reviewed head: b7a8b2d900c2fa50a26f2e802839a7cb3dc13426. Head: the commit "docs: code review has no blocking issues (TEST-2356)" on task/test-2356.
+*   Next: push, put the PASS line for the pushed head in the pull request body, then `gh pr ready`.
+*   Read: `code-review.md`, this checklist.
 
 ## Known risks
 

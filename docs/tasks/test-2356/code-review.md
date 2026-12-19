@@ -47,3 +47,5 @@ Reviewed head: 24fca96c95ae534f31a1c0c1fc867e078f62a0a7
 *   Finding 4 (nit), crates/README.md line 14, the paragraph that names only seawall.md: fix. It is the second [P3] of diff review round 1, deferred for the same reason. The fix is one sentence of wording, so it is trivial and marked to fix. crates/README.md is a user-facing document, so the fix updates its writing audit entry, and the fix step removes the entry from followups.md.
 
 Checked and found sound: every copied function of args.rs and debver.rs is the same as `crates/checks/src/lib.rs` on main, except `valid_plan_id`, which now refuses a leading digit as seawall.md "The helper" and the executor's copy say; `compare_part` matches dpkg's `verrevcmp`, including the case of a digit against a non-digit; the IPv4 and IPv6 host-bit checks are right at the prefix edges (no prefix, /32, /128); `HelperSums::parse` reports the right line and reason for each refused form; no crate depends on `protocol` yet, so no call site changes; `cargo test -p protocol --locked` passes (29 tests).
+
+Blocking issues: none
