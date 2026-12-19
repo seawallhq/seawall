@@ -17,12 +17,14 @@ This table restates the design's table.
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
 | The operator's account | View findings and create plans | Approve, unless the account is also an approver |
-| The gateway service | Read facts from targets. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
+| The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
-| The whole machine | All of the above | Run arbitrary commands on a target, unless the helper has a flaw |
+| The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan | Sign a plan when approvers sign off the machine, or with a hardware key that needs a touch. Run arbitrary commands on a target, unless the helper has a flaw |
+| An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
+| A check file in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 
-The remaining harm from a compromised machine is denial of service on targets, which the operator undoes with their own access.
+The remaining harm from a compromised machine is denial of service on targets. An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts. The operator undoes the changes with their own access. When an approver signs on the machine with a key file, the attacker can also sign plans.
 
 ## Trust boundaries
 
@@ -43,6 +45,8 @@ From the operator to the target, each boundary limits what the part behind it ca
 
 The gateway runs `scope_check` and `check`, which read facts with the read key and change nothing on a target. The executor `seawall-executord` holds the write key. The gateway calls it from `fix_approve` and `fix_reverse`, for the fix flow and its health checks. No service on the tool's machine uses the write key until the operator installs the executor's unit.
 
+Only the approver holds the approver's key. No service on the tool's machine has it. The key is the file `~/.config/seawall/approver_ed25519`, encrypted with a passphrase, or a hardware key. To keep the key off the tool's machine, the approver copies the blocks that `seawall fix export` writes to their own machine and signs them there. Each target lists the keys it accepts in `/etc/seawall-target/approvers`, which a person with root on the target writes.
+
 ## Limits
 
 Runs on the test range found these limits.
@@ -54,3 +58,10 @@ Runs on the test range found these limits.
 *   An earlier sshd drop-in wins. sshd keeps the first value it reads, and the helper writes `/etc/ssh/sshd_config.d/00-seawall.conf`. A drop-in that sorts before it, such as `00-local.conf`, keeps its `PasswordAuthentication` value. `apply ssh_disable_password_login` then exits 1 with the target as before. The test range names its own drop-in `10-seawall-range.conf`, so it sorts after the helper's.
 *   The last anchor limits what the chain shows. The chain shows an edit only against a fingerprint kept off the machine. Whoever controls the record folder can rewrite the lines after the last anchor.
 *   The writer creates the record files with mode 0644. Who can read the record then depends on the mode of the record folder, which the install sets.
+
+Signed plans have these limits:
+
+*   A revocation on the tool's machine does not reach the targets. A plan that a key signed before its revocation still applies on a target until its `not-after` time. Once a person removes the key's line on that target, the target refuses the plan.
+*   The target's clock decides the expiry. A wrong clock on the target moves it.
+*   An approver can sign a plan without reading its fix card.
+*   A person with root on a target can enroll any key there. Seawall cannot check that enrollment.
