@@ -17,6 +17,9 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=test GI
 
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/merge-queue-test.XXXXXX")" || exit 1
 trap 'rm -rf "$tmp"' EXIT
+export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh" GH_RECORDS="$tmp/records"
+# shellcheck disable=SC1090,SC1091 # the stand-in records, read at run time
+. "$RECORDS_LIB"
 
 git init -q --bare -b main "$tmp/origin.git" || exit 1
 work="$tmp/work"
@@ -45,6 +48,11 @@ mkdir -p "$bin"
 cat >"$bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >>"$GH_STATE/log"
+# shellcheck disable=SC1090,SC1091
+. "$RECORDS_LIB"
+records_gh "$@"
+status=$?
+[ "$status" = 10 ] || exit "$status"
 head="$(cat "$GH_STATE/head")"
 jq_filter=""
 query=""
@@ -63,8 +71,8 @@ case "$1 $2" in
     if [ "$5" = "state,mergeCommit" ]; then
       out "$(jq -n --arg mc "$(cat "$GH_STATE/merge_commit")" '{state: "MERGED", mergeCommit: {oid: $mc}}')"
     else
-      jq -n --arg head "$head" '{state: "OPEN", baseRefName: "main", headRefName: "task/t-1",
-        headRefOid: $head, body: ("Summary\n\ncheck.sh: PASS " + $head), url: "https://github.com/o/real/pull/1"}'
+      jq -n --arg head "$head" --arg body "$(cat "$GH_RECORDS/body")" '{state: "OPEN", baseRefName: "main",
+        headRefName: "task/t-1", headRefOid: $head, body: $body, url: "https://github.com/o/real/pull/1"}'
     fi
     ;;
   "pr checks")
@@ -147,27 +155,20 @@ state="$tmp/state"
 head=""
 merge_commit=""
 
-# start_case [no-code-review]: makes task/t-1 afresh from main with a reviewed change and its records, pushes
-# it, and clears the stand-in state.
+# start_case [no-code-review]: makes task/t-1 afresh from main with a reviewed change, pushes it, writes its
+# records (with no code review comment for no-code-review), and clears the stand-in state.
 start_case() {
-  local reviewed records
   case_no=$((case_no + 1))
   git -C "$work" checkout -q -B task/t-1 main || exit 1
   echo "change $case_no" >"$work/other.txt"
   git -C "$work" add -A && git -C "$work" commit -qm "change" || exit 1
-  reviewed="$(git -C "$work" rev-parse HEAD)"
-  records="$work/docs/tasks/t-1"
-  mkdir -p "$records"
-  printf 'Spec review: not required\n' >"$records/egm_lite_checklist.md"
-  printf 'Reviewed head: %s\n\nFinal verdict: LGTM\n' "$reviewed" >"$records/diff-review.md"
-  if [ "${1:-}" = no-code-review ]; then
-    rm -f "$records/code-review.md"
-  else
-    printf 'Blocking issues: none\n' >"$records/code-review.md"
-  fi
-  git -C "$work" add -A && git -C "$work" commit -qm "records" || exit 1
   head="$(git -C "$work" rev-parse HEAD)"
   git -C "$work" push -q -f origin task/t-1 || exit 1
+  records_pass "$head"
+  if [ "${1:-}" = no-code-review ]; then
+    echo '[]' >"$GH_RECORDS/comments.json"
+    records_comment dev "$(diff_round 1 "$head")"
+  fi
   rm -rf "$state"
   mkdir -p "$state"
   echo "$head" >"$state/head"
@@ -352,7 +353,7 @@ logged "check-only, records hold" no "^api graphql"
 start_case no-code-review
 echo yes >"$state/queue"
 run 1 "check-only, no code review" --check-only 1
-has "check-only, no code review" "REFUSE: docs/tasks/t-1/code-review.md is missing"
+has "check-only, no code review" "REFUSE: the PR has no '## Code review' comment"
 logged "check-only, no code review" no "^pr merge"
 
 start_case

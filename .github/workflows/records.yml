@@ -8,12 +8,15 @@
 # pull request can change this file. That is the same known gap as for the test files in rule 8, and the diff
 # review and the code review cover it. This file is not a gate file.
 #
-# A pull request body edit re-runs this workflow, because the check.sh PASS line of rule 7 goes into the body
-# after the push. The ci workflow cancels a running check on each new run, so the records job has a
+# The records are the "## Records" block of the pull request body and the record comments of the pull request
+# (AGENTS.md rule 3). A pull request body edit re-runs this workflow, because the block and the check.sh PASS
+# line of rule 7 go into the body after the push. A new comment does not re-run it: after the owner's
+# "Accepted by: owner <sha>" comment, the coordinator reruns the newest records run of the head
+# (.claude/skills/task/SKILL.md section 9). The ci workflow cancels a running check on each new run, so the records job has a
 # workflow and a concurrency group of its own.
 #
 # A task pull request opens as a draft (AGENTS.md rule 7): the runner opens it before the code review runs, and
-# docs/tasks/<id>/code-review.md exists only after the code review, whose last step marks the pull request
+# the "## Code review" comment exists only after the code review, whose last step marks the pull request
 # ready. So the job is skipped, not failed, while the pull request is a draft, and the ready_for_review event
 # runs it. A merge_group run always runs the job, so the queue still refuses a pull request whose records do
 # not hold. One ordering risk: the body edit just before gh pr ready gives a skipped edited run in the same
@@ -26,8 +29,11 @@ on:
     types: [opened, synchronize, reopened, edited, ready_for_review]
   merge_group:
 
+# issues: read lets the token list the comments of the pull request, and the permission lookup of each comment
+# author needs only the metadata read that every token has.
 permissions:
   contents: read
+  issues: read
   pull-requests: read
 
 concurrency:

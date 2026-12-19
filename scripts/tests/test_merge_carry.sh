@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests the carry of scripts/merge.sh (AGENTS.md rule 8): a passing integration run on an old head counts for a
 # head that scripts/rebase-clean.sh made from it by a clean rebase. The fixture repositories have a local bare
-# origin, a stub scripts/check.sh and a stand-in gh, so the test needs neither GitHub nor the network. Each
-# rebase is a real run of this tree's scripts/rebase-clean.sh, so the rounds are the script's own output. Every
+# origin, a stub scripts/check.sh and scripts/check-comment.sh and a stand-in gh (scripts/tests/lib/pr_records.sh
+# answers the comments), so the test needs neither GitHub nor the network. Each rebase is a real run of this
+# tree's scripts/rebase-clean.sh, so the round comments are the script's own output. Every
 # case runs merge.sh with --dry-run, and every other merge rule holds unless the case says otherwise.
 set -uo pipefail
 
@@ -22,26 +23,32 @@ export HOME="$tmp/home" TMPDIR="$tmp/t"
 mkdir -p "$HOME" "$TMPDIR" "$tmp/bin" "$tmp/script"
 cp "$root/scripts/rebase-clean.sh" "$tmp/script/rebase-clean.sh"
 rebase_script="$tmp/script/rebase-clean.sh"
+export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh"
+# shellcheck disable=SC1090,SC1091 # the stand-in records, read at run time
+. "$RECORDS_LIB"
 
-# The stand-in gh, for both scripts. GH_STATE holds the pull request head ("head"), its body ("body"), the
-# integration entries of gh pr checks ("checks", none when empty) and the runs of the integration workflow
+# The stand-in gh, for both scripts. GH_STATE holds the pull request head ("head"), the integration entries of gh pr checks ("checks", none when empty) and the runs of the integration workflow
 # on each commit ("runs/<sha>": one line "<event> <status> <conclusion> <started>" for each run, or the word
 # ERROR for a failing gh api call).
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 repo=o/real
+# shellcheck disable=SC1090,SC1091
+. "$RECORDS_LIB"
+records_gh "$@"
+status=$?
+[ "$status" = 10 ] || exit "$status"
 case "$1 $2" in
   "pr view")
     case "$5" in
-      headRefOid) cat "$GH_STATE/head" ;;
-      body) cat "$GH_STATE/body" ;;
+      body) cat "$GH_RECORDS/body" ;;
       *)
-        jq -n --arg head "$(cat "$GH_STATE/head")" '{state: "OPEN", baseRefName: "main", headRefName: "task/t-1",
-          headRefOid: $head, body: ("Summary\n\ncheck.sh: PASS " + $head), url: "https://github.com/o/real/pull/1"}'
+        jq -n --arg head "$(cat "$GH_STATE/head")" --arg body "$(cat "$GH_RECORDS/body")" '{number: 1,
+          state: "OPEN", baseRefName: "main", headRefName: "task/t-1", headRefOid: $head, body: $body,
+          url: "https://github.com/o/real/pull/1"}'
         ;;
     esac
     ;;
-  "pr edit") cp "$5" "$GH_STATE/body" ;;
   "pr checks")
     if [ ! -s "$GH_STATE/checks" ]; then
       echo "no checks reported on the 'task/t-1' branch" >&2
@@ -110,23 +117,37 @@ push_head() {
   head_sha >"$GH_STATE/head"
 }
 
-# records: the records of round 1 of the diff review, with the current head as its reviewed head, then the push.
+# records: the push, then the records that pass, with round 1 of the diff review on the head.
 records() {
-  mkdir -p "$rec"
-  printf '# Diff review: T-1\n\n## Round 1\n\nReviewed head: %s\n\n[✅ LGTM]\n\n### Triage\n\nNone.\n\nFinal verdict: LGTM\n' \
-    "$(head_sha)" >"$rec/diff-review.md"
-  printf '# Checklist\n\nSpec review: not required\n\n## Handoff\n\n*   Step done: old.\n' >"$rec/egm_lite_checklist.md"
-  printf 'Blocking issues: none\n' >"$rec/code-review.md"
-  git -C "$work" add -A && git -C "$work" commit -qm "docs: records"
   push_head
-  printf 'check.sh: PASS %s\n' "$(head_sha)" >"$GH_STATE/body"
+  records_pass "$(head_sha)"
 }
 
-# records_commit <awk program>: rewrites diff-review.md in a records-only commit and pushes it.
-records_commit() {
-  edit_file "$rec/diff-review.md" "$1"
-  git -C "$work" commit -qam "docs: edit the round"
-  push_head
+# last_round_id: the comment id of the last diff round comment.
+last_round_id() {
+  jq -r '[.[] | select(.body | startswith("## Diff review round "))] | last | .id' "$GH_RECORDS/comments.json"
+}
+
+# edit_round <awk program>: rewrites the body of the last diff round comment, starting from the comments that
+# the last rebase left.
+edit_round() {
+  local id body
+  cp "$GH_STATE/comments.base" "$GH_RECORDS/comments.json"
+  id="$(last_round_id)"
+  body="$(jq -r --argjson id "$id" '.[] | select(.id == $id) | .body' "$GH_RECORDS/comments.json" | awk "$1")"
+  jq --argjson id "$id" --arg body "$body" 'map(if .id == $id then .body = $body else . end)' \
+    "$GH_RECORDS/comments.json" >"$GH_RECORDS/comments.new" && mv "$GH_RECORDS/comments.new" "$GH_RECORDS/comments.json"
+}
+
+# snapshot <i> and restore <i>: the comments and the body after the i-th rebase.
+snapshot() {
+  cp "$GH_RECORDS/comments.json" "$GH_STATE/comments.$1"
+  cp "$GH_RECORDS/body" "$GH_STATE/body.$1"
+  cp "$GH_RECORDS/comments.json" "$GH_STATE/comments.base"
+}
+restore() {
+  cp "$GH_STATE/comments.$1" "$GH_RECORDS/comments.json"
+  cp "$GH_STATE/body.$1" "$GH_RECORDS/body"
 }
 
 # main_commit <subject> <command>...: a commit on main, made and pushed in a second clone.
@@ -157,8 +178,7 @@ new_fixture() {
   dir="$tmp/c$case_no"
   origin="$dir/origin.git"
   work="$dir/work"
-  rec="$work/docs/tasks/t-1"
-  export GH_STATE="$dir/gh"
+  export GH_STATE="$dir/gh" GH_RECORDS="$dir/records"
   mkdir -p "$GH_STATE/runs"
   git init -q --bare -b main "$origin"
   git -C "$origin" config uploadpack.allowAnySHA1InWant true
@@ -170,6 +190,7 @@ new_fixture() {
   # shellcheck disable=SC2016 # the stub expands it when it runs
   printf '#!/usr/bin/env bash\necho "check.sh: PASS $(git rev-parse HEAD)"\n' >"$work/scripts/check.sh"
   chmod +x "$work/scripts/check.sh"
+  printf '#!/usr/bin/env bash\necho "check-comment: OK"\n' >"$work/scripts/check-comment.sh"
   git -C "$work" add -A && git -C "$work" commit -qm "main"
   echo b >"$work/b.txt"
   git -C "$work" add -A && git -C "$work" commit -qm "main 2"
@@ -193,11 +214,13 @@ rebase() {
   [ "$(tail -n 1 <<<"$out")" = "rebase-clean: PASS $(head_sha)" ] || fail "rebase-clean did not pass: $out"
   head_sha >"$GH_STATE/head"
   heads+=("$(head_sha)")
+  snapshot "$((${#heads[@]} - 1))"
 }
 
-# rebased <i>: the rebased head of the i-th rebase, the "New head:" of its round.
+# rebased <i>: the rebased head of the i-th rebase, the "New head:" of its round comment.
 rebased() {
-  git -C "$work" show "${heads[$1]}:docs/tasks/t-1/diff-review.md" | sed -n 's/^\*   New head: //p' | tail -n 1
+  jq -r '[.[] | select(.body | startswith("## Diff review round ")) | select(.body | test("\\(rebase\\)"))]
+    | .['"$(($1 - 1))"'].body' "$GH_RECORDS/comments.json" | sed -n 's/^\*   New head: //p'
 }
 
 # entry <state> <startedAt> [event]: one integration entry of gh pr checks, with a run link.
@@ -317,7 +340,7 @@ expect_refuse MISSING "the integration run on the old head ${heads[0]} failed"
 name="no run on the old head, which has no rebase round"
 set_run "${heads[0]}" ""
 run_merge
-expect_refuse MISSING "the last round of diff-review.md at ${heads[0]} is not a (rebase) round"
+expect_refuse MISSING "no (rebase) round comment names ${heads[0]} as its new head"
 
 name="gh api fails for the old head"
 set_run "${heads[0]}" ERROR
@@ -333,49 +356,43 @@ expect_pass
 expect_line "$carried_one"
 
 name="the old base edited to an older commit of main"
-records_commit "/^\\*   Old base: / { print \"*   Old base: $(git -C "$work" rev-parse "${heads[0]}~3")\"; next } { print }"
+edit_round "/^\\*   Old base: / { print \"*   Old base: $(git -C "$work" rev-parse "${heads[0]}~2")\"; next } { print }"
 run_merge
 expect_refuse MISSING "range-diff"
 
 name="the old head edited to its parent, which drops a commit"
-git -C "$work" reset -q --hard "${heads[1]}"
-records_commit "/^\\*   Old head: / { print \"*   Old head: $(git -C "$work" rev-parse "${heads[0]}^")\"; next } { print }"
+edit_round "/^\\*   Old head: / { print \"*   Old head: $(git -C "$work" rev-parse "${heads[0]}^")\"; next } { print }"
 run_merge
 expect_refuse MISSING "range-diff"
 
 name="the old head edited to a commit with a different added line"
-git -C "$work" reset -q --hard "${heads[1]}"
-git -C "$work" checkout -q -b alt "${heads[0]}~2"
+git -C "$work" checkout -q -b alt "${heads[0]}~1"
 edit_file "$work/a.txt" '{ print } NR == 9 { print "X" }'
 git -C "$work" commit -qam "feat: task change"
-git -C "$work" checkout -q "${heads[0]}" -- docs
-git -C "$work" commit -qm "docs: records"
 alt="$(head_sha)"
 git -C "$work" checkout -q task/t-1
 set_run "$alt" "pull_request completed success 2026-12-01T10:00:00Z"
-records_commit "/^\\*   Old head: / { print \"*   Old head: $alt\"; next } { print }"
+edit_round "/^\\*   Old head: / { print \"*   Old head: $alt\"; next } { print }"
 run_merge
 expect_refuse MISSING "range-diff"
 
 name="an old head that neither the clone nor origin has"
-git -C "$work" reset -q --hard "${heads[1]}"
-records_commit '/^\*   Old head: / { print "*   Old head: 0123456789abcdef0123456789abcdef01234567"; next } { print }'
+edit_round '/^\*   Old head: / { print "*   Old head: 0123456789abcdef0123456789abcdef01234567"; next } { print }'
 run_merge
 expect_refuse MISSING "old head 0123456789abcdef0123456789abcdef01234567 not available"
 
 name="a round without the lines of scripts/rebase-clean.sh"
-git -C "$work" reset -q --hard "${heads[1]}"
-records_commit '!/^scripts\/rebase-clean.sh checked the clean claim/'
+edit_round '!/^scripts\/rebase-clean.sh checked the clean claim/'
 run_merge
-expect_refuse MISSING "the (rebase) round of diff-review.md at $(head_sha) is not a round of scripts/rebase-clean.sh"
+expect_refuse MISSING "the (rebase) round comment $(last_round_id) is not a round of scripts/rebase-clean.sh"
 
 name="a code commit after the round"
-git -C "$work" reset -q --hard "${heads[1]}"
+cp "$GH_STATE/comments.base" "$GH_RECORDS/comments.json"
 task_commit "feat: more" '{ print } NR == 11 { print "C" }'
 push_head
 run_merge
-ALLOW_OTHER=1 expect_refuse MISSING "files changed after the (rebase) round at $(head_sha)"
-expect_line "REFUSE: files changed after the last diff review (AGENTS.md rule 5): a.txt "
+ALLOW_OTHER=1 expect_refuse MISSING "the (rebase) round comment $(last_round_id) names the new head ${heads[1]}, not $(head_sha)"
+expect_line "REFUSE: the last reviewed head ${heads[1]} of the PR body is not the PR head $(head_sha) (AGENTS.md rule 5)"
 
 # A gate file that main changed between the old head and the head.
 new_fixture
@@ -418,7 +435,7 @@ expect_refuse MISSING "the integration run on the old head ${heads[1]} failed"
 new_fixture onto
 name="a round of rebase-clean.sh --onto"
 main_commit "feat: other task (#1)" edit_file a.txt '{ print } NR == 2 { print "A" }'
-out="$(cd "$work" && bash "$rebase_script" t-1 --onto "$(git -C "$work" rev-parse HEAD~2)" 2>&1)"
+out="$(cd "$work" && bash "$rebase_script" t-1 --onto "$(git -C "$work" rev-parse HEAD~1)" 2>&1)"
 [ "$(tail -n 1 <<<"$out")" = "rebase-clean: PASS $(head_sha)" ] || fail "rebase-clean --onto did not pass: $out"
 head_sha >"$GH_STATE/head"
 run_merge
@@ -428,15 +445,15 @@ expect_refuse MISSING "old base not on main"
 new_fixture
 rebase
 name="an old base off main, with a passing run on the old head"
-git -C "$work" checkout -q -b side "${heads[0]}~2"
+git -C "$work" checkout -q -b side "${heads[0]}~1"
 echo "side" >"$work/side.txt"
 git -C "$work" add side.txt && git -C "$work" commit -qm "test: off main"
 side_base="$(head_sha)"
-git -C "$work" cherry-pick "${heads[0]}~2..${heads[0]}" >/dev/null 2>&1 || fail "cherry-pick"
+git -C "$work" cherry-pick "${heads[0]}~1..${heads[0]}" >/dev/null 2>&1 || fail "cherry-pick"
 side_head="$(head_sha)"
 git -C "$work" checkout -q task/t-1
 set_run "$side_head" "pull_request completed success 2026-12-01T10:00:00Z"
-records_commit "/^\\*   Old base: / { print \"*   Old base: $side_base\"; next } /^\\*   Old head: / { print \"*   Old head: $side_head\"; next } { print }"
+edit_round "/^\\*   Old base: / { print \"*   Old base: $side_base\"; next } /^\\*   Old head: / { print \"*   Old head: $side_head\"; next } { print }"
 run_merge
 expect_refuse MISSING "old base not on main"
 
@@ -448,6 +465,7 @@ done
 name="a chain of 10 clean rebases"
 git -C "$work" push -q -f origin "${heads[10]}:refs/heads/task/t-1"
 echo "${heads[10]}" >"$GH_STATE/head"
+restore 10
 run_merge
 expect_pass
 [ "$(grep -c 'carried across' <<<"$out")" = 10 ] || fail "not ten carried lines: $out"
@@ -455,6 +473,7 @@ expect_line "integration: SUCCESS on ${heads[0]}, carried across clean rebase ${
 name="a chain of 11 clean rebases"
 git -C "$work" push -q -f origin "${heads[11]}:refs/heads/task/t-1"
 echo "${heads[11]}" >"$GH_STATE/head"
+restore 11
 run_merge
 expect_refuse MISSING "more than 10 clean rebases"
 

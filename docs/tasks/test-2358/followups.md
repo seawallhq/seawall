@@ -1,4 +1,0 @@
-# Follow-ups: TEST-2358
-
-*   [P3] From diff review round 1: the `src/read.rs` bullet of `crates/gateway/README.md` does not say that `FACTS`, `MAX_OUTPUT` and the argument forms come from `crates/protocol`, and the README does not name the `protocol` dependency. Fix: add a sentence such as "It takes `FACTS`, `MAX_OUTPUT` and the argument forms from crates/protocol", with a link to `../protocol/README.md`. Run the writing audit on the README.
-*   [P3] From diff review round 1: the `invalid_fact` detail text of `read::command` in `crates/gateway/src/read.rs` changed from "takes no argument", "needs an argument" and "the argument ... is not valid" to "<fact>: <ArgError>". No test or document pins the old texts. Fix: record the new detail form in the `read.rs` decision of the checklist, or pin it in a gateway test.

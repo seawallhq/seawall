@@ -2,10 +2,10 @@
 
 This page answers the questions of the design section [Questions that M0 answers](designs/seawall.md#questions-that-m0-answers), in the design's order. Each answer names the run behind it. The runs:
 
-*   The fact runs of TEST-2318, on 2026-12-17, in throwaway `debian:13` and `ubuntu:24.04` containers with systemd as PID 1. The record is in [docs/tasks/test-2318/](tasks/test-2318/egm_lite_checklist.md), section "Fact commands for docs/m0-answers.md".
-*   The step runs of TEST-2319, in the same kind of containers. The record is in [docs/tasks/test-2319/](tasks/test-2319/egm_lite_checklist.md), section "Step commands and the guard for docs/m0-answers.md".
-*   The range run of TEST-2320, on 2026-12-17, on the range host. The record is in [docs/tasks/test-2320/](tasks/test-2320/egm_lite_checklist.md), section "Range facts for docs/m0-answers.md".
-*   The range run of TEST-2325, on 2026-12-18, on the four machines of [range/](../range/README.md). Its gateway ran in an `aarch64` Linux container on the build machine. The record is in [docs/tasks/test-2325/](tasks/test-2325/egm_lite_checklist.md), section "Range run (2026-12-18)".
+*   The fact runs of TEST-2318, on 2026-12-17, in throwaway `debian:13` and `ubuntu:24.04` containers with systemd as PID 1. The record is in [docs/tasks/test-2318/](https://github.com/seawallhq/seawall/blob/262b83f29bbfdc431fa668d2efe4d305e3901303/docs/tasks/test-2318/egm_lite_checklist.md), section "Fact commands for docs/m0-answers.md".
+*   The step runs of TEST-2319, in the same kind of containers. The record is in [docs/tasks/test-2319/](https://github.com/seawallhq/seawall/blob/262b83f29bbfdc431fa668d2efe4d305e3901303/docs/tasks/test-2319/egm_lite_checklist.md), section "Step commands and the guard for docs/m0-answers.md".
+*   The range run of TEST-2320, on 2026-12-17, on the range host. The record is in [docs/tasks/test-2320/](https://github.com/seawallhq/seawall/blob/262b83f29bbfdc431fa668d2efe4d305e3901303/docs/tasks/test-2320/egm_lite_checklist.md), section "Range facts for docs/m0-answers.md".
+*   The range run of TEST-2325, on 2026-12-18, on the four machines of [range/](../range/README.md). Its gateway ran in an `aarch64` Linux container on the build machine. The record is in [docs/tasks/test-2325/](https://github.com/seawallhq/seawall/blob/262b83f29bbfdc431fa668d2efe4d305e3901303/docs/tasks/test-2325/egm_lite_checklist.md), section "Range run (2026-12-18)".
 
 Where a container run and the range run differ, the range run wins, and the answer says what differed.
 

@@ -137,10 +137,10 @@ grep -q "^item-end-fence.md:5: unclosed fence: $fence$" <<<"$out" || { echo "FAI
 printf 'Text.\n\n%stext\nx\n' "$fence" >unclosed-plain.md
 out="$(python3 "$root/scripts/check_docs.py" unclosed-plain.md)" && { echo "FAIL check_docs: an unclosed plain block passed"; exit 1; }
 grep -q "^unclosed-plain.md:3: unclosed fence: $fence$" <<<"$out" || { echo "FAIL check_docs: no unclosed-fence finding: $out"; exit 1; }
-mkdir -p docs/tasks/t-2
-cp unclosed-plain.md docs/tasks/t-2/diff-review.md
-out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-2/diff-review.md)" || { echo "FAIL check_docs: an unclosed plain block in a review record reported problems: $out"; exit 1; }
-rm -r docs/tasks/t-2
+mkdir -p docs/tasks/test-2377
+cp unclosed-plain.md docs/tasks/test-2377/diff-review.md
+out="$(python3 "$root/scripts/check_docs.py" docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: an unclosed plain block in a review record reported problems: $out"; exit 1; }
+rm -r docs/tasks
 
 # An HTML block start ends a list item it is not indented into, so the fence after it is no fence in the item.
 # <pre> is type 1, <!-- note is type 2 and <div> is type 6. Text follows them, so they are no type 7 start.
@@ -189,16 +189,18 @@ printf 'See docs/tmp/x, ~/tmp/x, ../home/x and https://example.com/home/x.\n' >p
 out="$(python3 "$root/scripts/check_docs.py" path-relative.md)" || { echo "FAIL check_docs: relative paths reported problems: $out"; exit 1; }
 
 # The verdict rule: the last "Final verdict:" line of each round of spec-review.md and diff-review.md
-# follows the first line of its reviewer output (AGENTS.md rule 4).
+# follows the first line of its reviewer output (AGENTS.md rule 4). Only the records of TEST-2377 are left in
+# the tree, so the rule reads only docs/tasks/test-2377/.
 lgtm='[✅ LGTM]'
 reviewed="Reviewed head: $(printf '%040d' 0)"
 n=0
-# verdict_case NAME RECORD WANT: reads the record text from stdin, writes it to docs/tasks/v-N/RECORD and
-# checks the result. WANT is "clean", or the line number of the verdict finding.
+# verdict_case NAME RECORD WANT: reads the record text from stdin, writes it to docs/tasks/test-2377/RECORD
+# and checks the result. WANT is "clean", or the line number of the verdict finding.
 verdict_case() {
   n=$((n + 1))
-  local file="docs/tasks/v-$n/$2"
-  mkdir -p "docs/tasks/v-$n"
+  local file="docs/tasks/test-2377/$2"
+  rm -rf docs/tasks
+  mkdir -p docs/tasks/test-2377
   cat >"$file"
   out="$(python3 "$root/scripts/check_docs.py" "$file")"
   local status=$?
@@ -435,20 +437,42 @@ $lgtm
 
 Final verdict: findings 1 P3
 EOF
-rm -r docs/tasks/v-*
+# The rule no longer reads the records of another task folder.
+rm -rf docs/tasks
+mkdir -p docs/tasks/t-9
+printf '## Round 1\n\n%s\n\nFinal verdict: findings 1 P3\n' "$lgtm" >docs/tasks/t-9/diff-review.md
+out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-9/diff-review.md)"
+grep -q 'verdict:' <<<"$out" && { echo "FAIL check_docs: the verdict rule read another task folder: $out"; exit 1; }
+rm -r docs/tasks
 
 # Review records skip the wording rules, but not the local path rule, also with no arguments.
-mkdir -p docs/reviews docs/tasks/t-1
+mkdir -p docs/reviews docs/tasks/test-2377 docs/tasks/t-1
+printf 'It%ss fine here.\n' "'" >docs/tasks/test-2377/diff-review.md
+out="$(python3 "$root/scripts/check_docs.py" docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record: $out"; exit 1; }
+out="$(python3 "$root/scripts/check_docs.py" ./docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record named with ./: $out"; exit 1; }
+# Another task folder is no longer a review record, so the wording rules apply to it.
 printf 'It%ss fine here.\n' "'" >docs/tasks/t-1/diff-review.md
-out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-1/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record: $out"; exit 1; }
-out="$(python3 "$root/scripts/check_docs.py" ./docs/tasks/t-1/diff-review.md)" || { echo "FAIL check_docs: wording rule ran on a review record named with ./: $out"; exit 1; }
+out="$(python3 "$root/scripts/check_docs.py" docs/tasks/t-1/diff-review.md)" && { echo "FAIL check_docs: another task folder skipped the wording rules"; exit 1; }
+rm -r docs/tasks/t-1
 # From a subfolder, a path from the repository root names the same file.
 mkdir -p sub
-out="$(cd sub && python3 "$root/scripts/check_docs.py" docs/tasks/t-1/diff-review.md)" || { echo "FAIL check_docs: a repository path from a subfolder failed: $out"; exit 1; }
-out="$(cd sub && python3 "$root/scripts/check_docs.py" ../docs/tasks/t-1/diff-review.md)" || { echo "FAIL check_docs: a relative path from a subfolder failed: $out"; exit 1; }
+out="$(cd sub && python3 "$root/scripts/check_docs.py" docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: a repository path from a subfolder failed: $out"; exit 1; }
+out="$(cd sub && python3 "$root/scripts/check_docs.py" ../docs/tasks/test-2377/diff-review.md)" || { echo "FAIL check_docs: a relative path from a subfolder failed: $out"; exit 1; }
 printf 'It%ss in /%s/someone/x.\n' "'" private >docs/reviews/r.md
 rm -f ./*.md
 out="$(python3 "$root/scripts/check_docs.py")" && { echo "FAIL check_docs: review record with a local path passed"; exit 1; }
 grep -q "^docs/reviews/r.md:1: local path" <<<"$out" || { echo "FAIL check_docs: no local-path finding in a review record: $out"; exit 1; }
 grep -q 'contraction' <<<"$out" && { echo "FAIL check_docs: wording rule ran on a review record: $out"; exit 1; }
+
+# --comment: only the local path and ai attribution rules, on every line, fenced code included.
+printf 'It%ss fine: the reviewer wrote it.\n\n%stext example\nok\n%s\n' "'" "$fence" "$fence" >comment-clean.txt
+out="$(python3 "$root/scripts/check_docs.py" --comment comment-clean.txt)" || { echo "FAIL check_docs: a clean comment reported problems: $out"; exit 1; }
+printf 'Text.\n\n%stext example\nRead /%s/someone/x.\n%s\n' "$fence" Users "$fence" >comment-path.txt
+out="$(python3 "$root/scripts/check_docs.py" --comment comment-path.txt)" && { echo "FAIL check_docs: a comment with a local path passed"; exit 1; }
+grep -q "^comment-path.txt:4: local path: '/Users/'" <<<"$out" || { echo "FAIL check_docs: no local-path finding in a comment: $out"; exit 1; }
+printf 'Text.\n\nCo-Authored-By: %s\n' "someone" >comment-attribution.txt
+out="$(python3 "$root/scripts/check_docs.py" --comment comment-attribution.txt)" && { echo "FAIL check_docs: a comment with an attribution line passed"; exit 1; }
+grep -q "^comment-attribution.txt:3: ai attribution" <<<"$out" || { echo "FAIL check_docs: no attribution finding in a comment: $out"; exit 1; }
+python3 "$root/scripts/check_docs.py" --comment missing.txt >/dev/null 2>&1
+[ $? -eq 2 ] || { echo "FAIL check_docs: an unreadable comment did not exit 2"; exit 1; }
 echo "test_check_docs: ok"

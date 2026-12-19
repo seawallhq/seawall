@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests scripts/rebase-clean.sh, the clean-rebase fast path of AGENTS.md rule 6, in temporary repositories
 # whose origin is a local bare repository, with a stub scripts/check.sh in the fixture's tree and a stand-in
-# gh on PATH. It needs neither GitHub nor the network, and it runs the script from a copy outside the
-# fixture's worktree, as the runner does.
+# gh on PATH (scripts/tests/lib/pr_records.sh answers the comments, gh pr comment and gh pr edit). It needs
+# neither GitHub nor the network, and it runs the script from a copy outside the fixture's worktree, as the
+# runner does.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -21,17 +22,24 @@ export HOME="$tmp/home" TMPDIR="$tmp/t"
 mkdir -p "$HOME" "$TMPDIR" "$tmp/bin" "$tmp/script"
 cp "$root/scripts/rebase-clean.sh" "$tmp/script/rebase-clean.sh"
 script="$tmp/script/rebase-clean.sh"
+export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh"
+# shellcheck disable=SC1090,SC1091 # the stand-in records, read at run time
+. "$RECORDS_LIB"
 
-# The stand-in gh serves the pull request head and body from GH_STATE and records the edited body.
+# The stand-in gh serves the pull request head from GH_STATE and its body and comments from GH_RECORDS.
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
+# shellcheck disable=SC1090,SC1091
+. "$RECORDS_LIB"
+records_gh "$@"
+status=$?
+[ "$status" = 10 ] || exit "$status"
 case "$1 $2 $4 $5" in
-  "pr view --json headRefOid") cat "$GH_STATE/head" ;;
-  "pr view --json body") cat "$GH_STATE/body" ;;
-  "pr edit --body-file "*)
-    cp "$5" "$GH_STATE/body"
-    touch "$GH_STATE/edited"
+  "pr view --json number,url,headRefOid,body")
+    jq -n --arg head "$(cat "$GH_STATE/head")" --arg body "$(cat "$GH_RECORDS/body")" \
+      '{number: 1, url: "https://github.com/o/real/pull/1", headRefOid: $head, body: $body}'
     ;;
+  "pr view --json body") cat "$GH_RECORDS/body" ;;
   *)
     echo "stand-in gh: unexpected call: $*" >&2
     exit 1
@@ -67,8 +75,10 @@ new_case() {
   dir="$tmp/c$case_no"
   origin="$dir/origin.git"
   work="$dir/work"
-  export GH_STATE="$dir/gh"
-  mkdir -p "$GH_STATE"
+  export GH_STATE="$dir/gh" GH_RECORDS="$dir/records" TASK_ROUND_DIR="$dir/round"
+  mkdir -p "$GH_STATE" "$TASK_ROUND_DIR"
+  printf '# Checklist\n\nSpec review: not required\n\n## Handoff\n\n*   Step done: old.\n*   Next: old.\n\n## Problem\n\nKeep me.\n' \
+    >"$TASK_ROUND_DIR/checklist.md"
   git init -q --bare -b main "$origin"
   git init -q -b main "$work"
   seq 1 12 >"$work/a.txt"
@@ -89,6 +99,15 @@ case "${CHECK_MODE:-pass}" in
 esac
 EOF
   chmod +x "$work/scripts/check.sh"
+  cat >"$work/scripts/check-comment.sh" <<'EOF'
+#!/usr/bin/env bash
+# The stub comment check: COMMENT_MODE ok or refuse.
+if [ "${COMMENT_MODE:-ok}" = refuse ]; then
+  echo "check-comment: REFUSED secret"
+  exit 1
+fi
+echo "check-comment: OK"
+EOF
   git -C "$work" add -A && git -C "$work" commit -qm "main"
   git -C "$work" remote add origin "$origin"
   git -C "$work" push -q origin main
@@ -102,20 +121,16 @@ task_commit() {
   git -C "$work" commit -qam "$1"
 }
 
-# records: the records commit, with the current head as the reviewed head of round 1, then the push and the
-# pull request (its head and a body with the PASS line between other lines).
+# records: the push and the pull request: its head, the records of diff round 1 on that head and a body with
+# the block between other lines.
 records() {
-  local rec="$work/docs/tasks/t-1" reviewed
-  reviewed="$(git -C "$work" rev-parse HEAD)"
-  mkdir -p "$rec"
-  printf '# Diff review: T-1\n\n## Round 1\n\nReviewed head: %s\n\n[✅ LGTM]\n\n### Triage\n\nNone.\n\nFinal verdict: LGTM\n' \
-    "$reviewed" >"$rec/diff-review.md"
-  printf '# Checklist\n\nSpec review: not required\n\n## Handoff\n\n*   Step done: old.\n*   Next: old.\n\n## Problem\n\nKeep me.\n' \
-    >"$rec/egm_lite_checklist.md"
-  git -C "$work" add -A && git -C "$work" commit -qm "docs: records"
+  local head
   git -C "$work" push -q origin task/t-1
-  git -C "$work" rev-parse HEAD >"$GH_STATE/head"
-  printf 'Summary\n\ncheck.sh: PASS %s\n\nMore text.\n' "$(git -C "$work" rev-parse HEAD)" >"$GH_STATE/body"
+  head="$(git -C "$work" rev-parse HEAD)"
+  echo "$head" >"$GH_STATE/head"
+  records_pass "$head"
+  printf '\nMore text.\n' >>"$GH_RECORDS/body"
+  cp "$GH_RECORDS/body" "$GH_STATE/body.start"
 }
 
 # main_commit <subject> <command>...: a commit on main, pushed to origin, made in a second clone so the
@@ -149,7 +164,8 @@ expect_unchanged() {
   [ -z "$(git -C "$work" status --porcelain)" ] || fail "the tree is dirty"
   [ ! -d "$work/.git/rebase-merge" ] && [ ! -d "$work/.git/rebase-apply" ] || fail "a rebase is in progress"
   [ "$(git -C "$origin" rev-parse task/t-1)" = "$old_head" ] || fail "origin's branch moved"
-  [ ! -e "$GH_STATE/edited" ] || fail "the pull request body was edited"
+  cmp -s "$GH_RECORDS/body" "$GH_STATE/body.start" || fail "the pull request body was edited"
+  [ ! -d "$GH_RECORDS/posted" ] || fail "a comment was posted"
 }
 save_old() {
   old_head="$(git -C "$work" rev-parse HEAD)"
@@ -161,7 +177,8 @@ seven() {
   edit_file a.txt 'NR == 7 { print "seven"; next } { print }'
 }
 
-# Case: a clean rebase passes, writes the round and the Handoff, pushes and replaces the PASS line.
+# Case: a clean rebase passes, pushes, posts the round comment, updates the block and the Handoff, and makes
+# no commit of its own.
 new_case "clean rebase"
 task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
 records
@@ -170,32 +187,81 @@ save_old
 run_script t-1 --round 2
 new_head="$(git -C "$work" rev-parse HEAD)"
 expect_result 0 "rebase-clean: PASS $new_head"
-rec="$work/docs/tasks/t-1"
-rebased="$(git -C "$work" rev-parse HEAD^)"
-expect_true "the round heading" grep -qx '## Round 2 (rebase)' "$rec/diff-review.md"
-expect_true "the reviewed head is the rebased head" grep -qx "Reviewed head: $rebased" "$rec/diff-review.md"
-[ "$(sed -n '/^## Round 2 (rebase)$/,$p' "$rec/diff-review.md" | sed -n 5p)" = '[✅ LGTM]' ] ||
-  fail "the first line of the round output is not [✅ LGTM]"
-[ "$(tail -n 1 "$rec/diff-review.md")" = "Final verdict: LGTM" ] || fail "the round does not end with the LGTM verdict"
-expect_true "the triage" grep -qx 'None: a scripted clean rebase.' "$rec/diff-review.md"
-expect_true "the commit pairs" grep -q '1:  [0-9a-f]* = 1:  [0-9a-f]* feat: task change' "$rec/diff-review.md"
-expect_true "the old head" grep -qx "\*   Old head: $old_head" "$rec/diff-review.md"
-expect_true "the Handoff" grep -q '^\*   Step done: clean rebase onto' "$rec/egm_lite_checklist.md"
-expect_true "the rest of the checklist" grep -qx 'Keep me.' "$rec/egm_lite_checklist.md"
-grep -q 'Step done: old' "$rec/egm_lite_checklist.md" && fail "the old Handoff is still there"
-grep -qF "$tmp" "$rec/diff-review.md" "$rec/egm_lite_checklist.md" && fail "a record holds a local path"
-grep -qF "$TMPDIR" "$rec/diff-review.md" "$rec/egm_lite_checklist.md" && fail "a record holds a TMPDIR path"
-[ "$(git -C "$work" log -1 --format=%s)" = "docs: clean rebase of T-1 onto $(git -C "$work" rev-parse --short origin/main)" ] ||
-  fail "the records commit subject"
-[ "$(git -C "$work" diff --name-only HEAD^ HEAD | tr '\n' ' ')" = "docs/tasks/t-1/diff-review.md docs/tasks/t-1/egm_lite_checklist.md " ] ||
-  fail "the records commit changes other files"
+posted="$GH_RECORDS/posted/1"
+[ -f "$posted" ] && [ ! -e "$GH_RECORDS/posted/2" ] || fail "not one comment posted"
+[ "$(head -n 1 "$posted")" = '## Diff review round 2 (rebase)' ] || fail "the round heading"
+expect_true "the reviewed head is the new head" grep -qx "Reviewed head: $new_head" "$posted"
+[ "$(sed -n 5p "$posted")" = '[✅ LGTM]' ] || fail "the first line of the round output is not [✅ LGTM]"
+[ "$(tail -n 1 "$posted")" = "Final verdict: LGTM" ] || fail "the round does not end with the LGTM verdict"
+expect_true "the triage" grep -qx 'None: a scripted clean rebase.' "$posted"
+expect_true "the commit pairs" grep -q '1:  [0-9a-f]* = 1:  [0-9a-f]* feat: task change' "$posted"
+expect_true "the old head" grep -qx "\*   Old head: $old_head" "$posted"
+expect_true "the new head" grep -qx "\*   New head: $new_head" "$posted"
+expect_true "the checked line" grep -q '^scripts/rebase-clean.sh checked the clean claim' "$posted"
+grep -qF "$tmp" "$posted" && fail "the comment holds a local path"
+[ "$(git -C "$work" rev-list --count origin/main..HEAD)" = 1 ] || fail "the branch holds more than the task commit"
+[ "$(git -C "$work" log -1 --format=%s)" = "feat: task change" ] || fail "the head is not the rebased task commit"
 [ "$(git -C "$origin" rev-parse task/t-1)" = "$new_head" ] || fail "the branch was not pushed"
-expect_true "the new PASS line" grep -qx "check.sh: PASS $new_head" "$GH_STATE/body"
-grep -q "check.sh: PASS $old_head" "$GH_STATE/body" && fail "the old PASS line is still there"
-expect_true "the body keeps its other lines" grep -qx 'More text.' "$GH_STATE/body"
-expect_true "the body keeps its summary" grep -qx 'Summary' "$GH_STATE/body"
+expect_true "the new PASS line" grep -qx "check.sh: PASS $new_head" "$GH_RECORDS/body"
+expect_true "the new last reviewed head" grep -qx "Last reviewed head: $new_head" "$GH_RECORDS/body"
+expect_true "the diff verdict" grep -qx "Diff verdict: Final verdict: LGTM" "$GH_RECORDS/body"
+grep -q "$old_head" "$GH_RECORDS/body" && fail "the body still names the old head"
+[ "$(grep -c '^Last reviewed head: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Last reviewed head:' line"
+expect_true "the body keeps its other lines" grep -qx 'More text.' "$GH_RECORDS/body"
+expect_true "the body keeps its summary" grep -qx 'Summary' "$GH_RECORDS/body"
+expect_true "the Handoff" grep -q '^\*   Step done: clean rebase onto' "$TASK_ROUND_DIR/checklist.md"
+expect_true "the rest of the checklist" grep -qx 'Keep me.' "$TASK_ROUND_DIR/checklist.md"
+grep -q 'Step done: old' "$TASK_ROUND_DIR/checklist.md" && fail "the old Handoff is still there"
 [ -z "$(git -C "$work" status --porcelain)" ] || fail "the tree is dirty"
-ls "$TMPDIR"/rebase-clean-t-1-round-2.range-diff >/dev/null 2>&1 || fail "no range-diff file in TMPDIR"
+ls "$TASK_ROUND_DIR"/rebase-clean-t-1-round-2.range-diff >/dev/null 2>&1 || fail "no range-diff file in the round folder"
+
+# Case: the round number comes from the comments when --round is not given, and no round folder means no
+# Handoff.
+new_case "round from the comments, no round folder"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+records_comment dev "$(diff_round 2 "$(cat "$GH_STATE/head")")"
+records_comment dev "Not a round."
+records_comment ci "$(diff_round 3 "$(cat "$GH_STATE/head")")" Bot
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+save_old
+rm -rf "$TASK_ROUND_DIR"
+unset TASK_ROUND_DIR
+run_script t-1
+expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
+[ "$(head -n 1 "$GH_RECORDS/posted/1")" = '## Diff review round 3 (rebase)' ] || fail "the round number is not 3"
+ls "$TMPDIR"/rebase-clean-t-1-round-3.range-diff >/dev/null 2>&1 || fail "no range-diff file in TMPDIR"
+
+# Case: the comment check refuses the round, so nothing is pushed or posted.
+new_case "comment refused"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+save_old
+COMMENT_MODE=refuse run_script t-1
+expect_result 1 "rebase-clean: ERROR records"
+expect_unchanged
+
+# Case: gh pr comment fails after the push.
+new_case "comment fails"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+touch "$GH_RECORDS/comment_fail"
+run_script t-1
+expect_result 1 "rebase-clean: ERROR records"
+[ "$(git -C "$origin" rev-parse task/t-1)" = "$(git -C "$work" rev-parse HEAD)" ] || fail "the new head was not pushed"
+cmp -s "$GH_RECORDS/body" "$GH_STATE/body.start" || fail "the body was edited without a round comment"
+
+# Case: gh pr edit fails after the comment.
+new_case "body edit fails"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+touch "$GH_RECORDS/edit_fail"
+run_script t-1
+expect_result 1 "rebase-clean: ERROR pr-body"
+[ -f "$GH_RECORDS/posted/1" ] || fail "the round comment was not posted before the body edit"
 
 # Case: a conflict.
 new_case "conflict"
@@ -225,7 +291,7 @@ main_commit "feat: main adds A" edit_file a.txt '{ print } NR == 2 { print "A" }
 save_old
 run_script t-1
 expect_result 2 "rebase-clean: NOT-CLEAN range-diff"
-expect_true "the range-diff shows the changed added line" grep -q '^    -+A$' "$TMPDIR/rebase-clean-t-1-round-2.range-diff"
+expect_true "the range-diff shows the changed added line" grep -q '^    -+A$' "$TASK_ROUND_DIR/rebase-clean-t-1-round-2.range-diff"
 expect_unchanged
 
 # Case: main changes a context line of a task hunk only. That is clean.
@@ -236,7 +302,7 @@ main_commit "feat: seven" seven
 save_old
 run_script t-1
 expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
-expect_true "the range-diff shows the changed context line" grep -q '^    + seven$' "$TMPDIR/rebase-clean-t-1-round-2.range-diff"
+expect_true "the range-diff shows the changed context line" grep -q '^    + seven$' "$TASK_ROUND_DIR/rebase-clean-t-1-round-2.range-diff"
 
 # Case: main holds the exact patch of the task commit, so the rebase drops it and it is unpaired.
 new_case "dropped commit"
@@ -271,10 +337,10 @@ records
 main_commit "feat: other file" sh -c 'echo b >b.txt'
 save_old
 run_script t-1 --round 5
-expect_result 1 "rebase-clean: ERROR round: --round 5, but the next round of docs/tasks/t-1/diff-review.md is 2"
+expect_result 1 "rebase-clean: ERROR round: --round 5, but the next diff review round of the pull request is 2"
 expect_unchanged
 
-# Case: a code commit after the last reviewed head.
+# Case: a code commit after the last reviewed head of the body.
 new_case "unreviewed code"
 task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
 records
@@ -296,28 +362,12 @@ run_script t-1
 expect_result 2 "rebase-clean: NOT-CLEAN unreviewed"
 [ "$(git -C "$work" rev-parse HEAD)" = "$old_head" ] || fail "HEAD moved"
 
-# Case: after the last reviewed head, a commit moves a code file into the records folder.
-new_case "rename into the records"
-task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
-records
-git -C "$work" mv a.txt docs/tasks/t-1/a.txt
-git -C "$work" commit -qm "docs: move a.txt"
-git -C "$work" push -q origin task/t-1
-git -C "$work" rev-parse HEAD >"$GH_STATE/head"
-main_commit "feat: other file" sh -c 'echo b >b.txt'
-save_old
-run_script t-1
-expect_result 2 "rebase-clean: NOT-CLEAN unreviewed"
-expect_unchanged
-
-# Case: no Reviewed head: line.
+# Case: no "Last reviewed head:" line in the body.
 new_case "no reviewed head"
 task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
 records
-edit_file "$work/docs/tasks/t-1/diff-review.md" '!/^Reviewed head: /'
-git -C "$work" commit -qam "docs: drop the head"
-git -C "$work" push -q origin task/t-1
-git -C "$work" rev-parse HEAD >"$GH_STATE/head"
+grep -v '^Last reviewed head: ' "$GH_RECORDS/body" >"$GH_RECORDS/body.new" && mv "$GH_RECORDS/body.new" "$GH_RECORDS/body"
+cp "$GH_RECORDS/body" "$GH_STATE/body.start"
 main_commit "feat: other file" sh -c 'echo b >b.txt'
 save_old
 run_script t-1
@@ -347,24 +397,10 @@ save_old
 run_script t-1 --onto "$other_commit"
 expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
 git -C "$work" merge-base --is-ancestor "$other_commit" HEAD && fail "the other task's commit is still on the branch"
-[ "$(git -C "$work" rev-list --count origin/main..HEAD)" = 3 ] || fail "the branch does not hold the two task commits and the records commit"
-expect_true "the old base is the --onto commit" grep -qx "\*   Old base: $other_commit" "$work/docs/tasks/t-1/diff-review.md"
+[ "$(git -C "$work" rev-list --count origin/main..HEAD)" = 1 ] || fail "the branch does not hold the one task commit"
+expect_true "the old base is the --onto commit" grep -qx "\*   Old base: $other_commit" "$GH_RECORDS/posted/1"
 expect_true "the round lists the dropped commit" grep -q "^    $(git -C "$work" rev-parse --short "$other_commit") feat: other task$" \
-  "$work/docs/tasks/t-1/diff-review.md"
-
-# Case: an --onto commit after a task commit that changes the records, so the rebase would drop it.
-new_case "onto drops a task commit"
-mkdir -p "$work/docs/tasks/t-1"
-echo "notes" >"$work/docs/tasks/t-1/notes.md"
-git -C "$work" add -A && git -C "$work" commit -qm "docs: checklist"
-task_commit "feat: task change" '{ print } NR == 10 { print "B" }'
-wrong_onto="$(git -C "$work" rev-parse HEAD)"
-records
-main_commit "feat: other file" sh -c 'echo b >b.txt'
-save_old
-run_script t-1 --onto "$wrong_onto"
-expect_result 1 "rebase-clean: ERROR --onto $wrong_onto drops commits that change docs/tasks/t-1"
-expect_unchanged
+  "$GH_RECORDS/posted/1"
 
 # Case: main did not move.
 new_case "up to date"
@@ -374,7 +410,7 @@ save_old
 run_script t-1
 expect_result 0 "rebase-clean: UP-TO-DATE $old_head"
 expect_unchanged
-grep -q '(rebase)' "$work/docs/tasks/t-1/diff-review.md" && fail "a round was written"
+[ ! -d "$GH_RECORDS/posted" ] || fail "a round was posted"
 
 # Case: a dirty tree.
 new_case "dirty tree"
