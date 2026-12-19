@@ -18,12 +18,14 @@
 # prints "FAIL aarch64", starts no range and runs no range/down.sh. A light change runs no
 # test. Then step 2 runs the range: range/up.sh, range/test-inspect.sh <dir>/run, range/test-fixes.sh
 # <dir>/run <dir>/fixes-record, the case refused-forced of seawall-range-test (crates/range-test,
-# step label range-test) on <dir>/run, its case signed-plans (step label signed-plans) on <dir>/run,
-# the conformance check of <dir>/fixes-record against the TLA+ specs of specs/ (step label
-# conform, below), and range/down.sh from a trap on every exit after up.sh succeeded or was
-# interrupted. test-fixes.sh copies the checked export of its record to <dir>/fixes-record, which the
-# workflow uploads; the script removes that folder of an earlier run before up.sh. A failed up.sh runs down.sh itself once
-# it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
+# step label range-test) on <dir>/run, its case signed-plans (step label signed-plans) on <dir>/run
+# with --out <dir>/signed-plans-record, the conformance check of <dir>/fixes-record and
+# <dir>/signed-plans-record against the TLA+ specs of specs/ (step label conform, below), and
+# range/down.sh from a trap on every exit after up.sh succeeded or was interrupted. test-fixes.sh
+# copies the checked export of its record to <dir>/fixes-record, and the case signed-plans writes
+# one line per helper call to <dir>/signed-plans-record/signed-plans.jsonl. The workflow uploads
+# both folders, and the script removes them, as left by an earlier run, before up.sh. A failed
+# up.sh runs down.sh itself once it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
 # before the run, another range may be live there: the script then stops at once with
 # "FAIL setup" and touches nothing in <dir>. An everystate that is missing or not the pinned
 # version (docs/dependencies.md) also fails setup, before the range starts. On a failure it prints the last
@@ -143,27 +145,31 @@ trap 'failed=${failed:-interrupted}; exit 1' HUP INT TERM
 
 # The logs of an earlier run would pass for the logs of this one when up.sh fails before it
 # starts a machine.
-# The same holds for the record of an earlier fix range test.
-rm -rf "$dir/logs" "$dir/fixes-record"
+# The same holds for the record of an earlier fix range test and the calls of an earlier
+# signed-plans case.
+rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
 "$root/range/up.sh" || { failed=up; exit 1; }
 "$root/range/test-inspect.sh" "$dir/run" || { failed=test-inspect; exit 1; }
 "$root/range/test-fixes.sh" "$dir/run" "$dir/fixes-record" || { failed=test-fixes; exit 1; }
 cargo run --locked --release -p range-test -- --run "$dir/run" --case refused-forced || { failed=range-test; exit 1; }
-cargo run --locked --release -p range-test -- --run "$dir/run" --case signed-plans || { failed=signed-plans; exit 1; }
+cargo run --locked --release -p range-test -- --run "$dir/run" --case signed-plans --out "$dir/signed-plans-record" || { failed="signed-plans"; exit 1; }
 
-# The conformance check of the record (step label conform): seawall-record-trace
-# (crates/record-trace) writes two traces for each plan of <dir>/fixes-record, and everystate
-# conform checks one against specs/Record.tla and the other against specs/FixFlow.tla, with
-# the bounds of unlogged steps that specs/README.md gives. It reads only <dir>/fixes-record, so
-# it runs last, while the range is still up and down.sh still runs from the trap: a failure here
-# does not hide the results of refused-forced and signed-plans. The signed-plans case writes
-# no record export, so its record does not join yet. The proof that an altered record fails is
-# scripts/tests/test_record_conform.sh in scripts/check.sh; scripts/tests/test_check_integration.sh
-# tests this step with a stub everystate.
+# The conformance check (step label conform): seawall-record-trace (crates/record-trace) writes
+# two traces for each plan of <dir>/fixes-record, and everystate conform checks one against
+# specs/Record.tla and the other against specs/FixFlow.tla. The case signed-plans sends its plans
+# to the helper directly as seawall-write, not through the gateway, so it writes no record line.
+# Its helper calls in <dir>/signed-plans-record/signed-plans.jsonl become one trace instead, which
+# everystate conform checks against specs/SignedPlans.tla. A missing file or trace fails the step.
+# The bounds of unlogged steps are those that specs/README.md gives. The step reads only those two
+# folders, so it runs last, while the range is still up and down.sh still runs from the trap: a
+# failure here does not hide the results of refused-forced and signed-plans. The proof that an
+# altered record or call fails is scripts/tests/test_record_conform.sh in scripts/check.sh;
+# scripts/tests/test_check_integration.sh tests this step with a stub everystate.
 conform_hidden_record=3
 conform_hidden_fixflow=12
+conform_hidden_signedplans=1
 conform() {
-  local traces=$dir/traces trace plans=0
+  local traces=$dir/traces trace plans=0 signed
   rm -rf "$traces"
   cargo run --locked --release -p record-trace -- "$dir/fixes-record" "$traces" || return 1
   for trace in "$traces"/*.record.jsonl; do
@@ -178,6 +184,15 @@ conform() {
     echo "check-integration.sh: no plan in $dir/fixes-record" >&2
     return 1
   fi
+  cargo run --locked --release -p record-trace -- --signed-plans \
+    "$dir/signed-plans-record/signed-plans.jsonl" "$traces" || return 1
+  signed=$traces/signed-plans.signedplans.jsonl
+  if [ ! -f "$signed" ]; then
+    echo "check-integration.sh: no signed-plans trace in $traces" >&2
+    return 1
+  fi
+  everystate conform -config specs/SignedPlans.conform.cfg -hidden "$conform_hidden_signedplans" \
+    -trace "$signed" specs/SignedPlans.tla || return 1
 }
 conform || { failed=conform; exit 1; }
 exit 0

@@ -9,12 +9,14 @@ This crate is `seawall-range-test`, the Rust range test. It runs its cases over 
 Run it on Linux, from the repository root, after `range/up.sh`:
 
 ```sh
-cargo run --locked --release -p range-test -- --run <run folder> [--case <name>]
+cargo run --locked --release -p range-test -- --run <run folder> [--case <name>] [--out <folder>]
 ```
 
 The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key`, `write_key` and `approver_ed25519`. The case `signed-plans` also needs the socket `debian-planted.qga` of the admin channel, and checks it itself. The test never writes to the run folder.
 
-Without `--case`, the program runs every case: `refused-forced`, then `signed-plans`. `scripts/check-integration.sh` runs `--case refused-forced` and then `--case signed-plans` after `range/test-fixes.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
+With `--out <folder>`, the case `signed-plans` writes its call lines to `<folder>/signed-plans.jsonl` ("The call lines" below). The case creates the folder when it is missing, and starts the file empty. The case `refused-forced` writes nothing there. Without `--out`, the program writes no file.
+
+Without `--case`, the program runs every case: `refused-forced`, then `signed-plans`. `scripts/check-integration.sh` runs `--case refused-forced` and then `--case signed-plans --out <dir>/signed-plans-record` after `range/test-fixes.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
 Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 
@@ -22,7 +24,7 @@ Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>:
 | --- | --- |
 | 0 | Every case passed |
 | 1 | A case failed |
-| 2 | A usage error. `--run` is missing, a flag is unknown or given twice, or the case is unknown. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key` or `approver_ed25519`. The program prints one line on standard error, then the usage line |
+| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, or the case is unknown. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key` or `approver_ed25519`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux. The program prints `seawall-range-test: Linux only` on standard error |
 
 ## The case refused-forced
@@ -73,6 +75,28 @@ After `plan_replayed`, all four equal their values after the reverse. When the S
 
 The case reads `inspect pending` before and after, as `refused-forced` does, and requires the same answer. When the read of `account_state` fails, the case still sends the reverse, so that `guest` is not left locked.
 
+### The call lines
+
+With `--out`, the case writes one JSON object per helper call to `signed-plans.jsonl`, in the order sent. It writes each line as soon as it has the fields of the call, before it checks the call. So a failed run keeps the lines up to the failure. A call that returns no result, such as a timeout, writes no line. `seawall-record-trace --signed-plans` converts the file into a trace of `specs/SignedPlans.tla` ([specs/README.md](../../specs/README.md), "The signed-plans trace").
+
+| Field | Value |
+| --- | --- |
+| `plan` | The plan id of the call |
+| `role` | The reason of a refused plan (`signature_missing`, `plan_mismatch`, `plan_expired`, `key_unknown` or `host_key_mismatch`), `signed` for the signed plan and its reverse, or `replayed` for the signed plan sent again |
+| `call` | `apply` or `reverse` |
+| `exit` | The exit status, or null when the call gave none |
+| `stdout_empty` | Whether the standard output was empty. The line never holds the output itself |
+| `stderr` | The standard error, without its last line feed |
+| `changed` | Whether the object differs from its state before the call: true, false, or null when the case did not read it |
+
+How the case gets `changed`:
+
+*   A refusal: the object after the call against the object before the first plan, or after the reverse for `replayed`. Equal gives false. The comparison takes the SHA-256, mode, owner and inode, as the check of the refusal does.
+*   The signed apply: `inspect account_state guest` after it. `locked` gives true, any other state false. When the apply fails, the case skips the read. Then, and when the read fails, the line holds null.
+*   The reverse: the object after it against the object before the first plan. Equal gives true, because the object left the locked state.
+
+The lines hold no content of `/etc/shadow`.
+
 ## The admin channel
 
 `range/up.sh` gives each machine a `virtio-serial` port `org.qemu.guest_agent.0` on the Unix socket `<run folder>/<machine>.qga`, and `range/provision.sh` installs `qemu-guest-agent`. The agent runs as root. The case reads the object with `guest-exec` of `sha256sum` and `stat`, and reads the file into memory with `guest-file-open`, `guest-file-read` and `guest-file-close`. Before that, it writes a probe file with `guest-file-write`, reads it back and removes it, which checks the channel.
@@ -83,7 +107,7 @@ It tries to connect and sync for up to 60 seconds, for an agent that is still st
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the program. These parts run on every host: the argument parsing, the filter of the cases that the forced command can carry, the expected refusal, the loader of `scope.toml`, the plan blocks and signed inputs of `signed-plans`, and the object checks. Their unit tests run in `scripts/check.sh`. The SSH client and the cases are Linux only.
+*   [src/main.rs](src/main.rs): the program. These parts run on every host: the argument parsing, the filter of the cases that the forced command can carry, the expected refusal, the loader of `scope.toml`, the plan blocks and signed inputs of `signed-plans`, its call lines and the file they go to, and the object checks. Their unit tests run in `scripts/check.sh`. The SSH client and the cases are Linux only.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel. The JSON commands and answers, the base64 of the agent and the match of the `guest-sync` answer run on every host, with unit tests. The socket part is Linux only.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs`, with `#[path]`. The helper's tests `refused_input.rs` and `binary.rs` read the same file, so the three runs use one list.
@@ -97,3 +121,5 @@ The SSH client follows `connect` and `run_command` of [crates/gateway/src/read.r
 ```sh
 cargo test -p range-test --locked
 ```
+
+A unit test builds the eight call lines of a CI run with the case's line writer and compares them with the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, so the case and the converter read one format. Another checks that `--out` creates a missing folder.

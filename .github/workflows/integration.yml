@@ -16,12 +16,13 @@
 # A change of Markdown files, docs/ or .claude/ only is light: scripts/check-integration.sh then passes
 # without starting the range.
 #
-# After the range tests, scripts/check-integration.sh converts the record of the fix range test with
-# seawall-record-trace and checks it against the TLA+ specs of specs/ with everystate conform (step label
-# conform), so the job installs the pinned everystate.
+# After the range tests, scripts/check-integration.sh converts the record of the fix range test and the helper
+# calls of the signed-plans case with seawall-record-trace, and checks them against the TLA+ specs of specs/
+# with everystate conform (step label conform), so the job installs the pinned everystate.
 #
 # After a passing range run, the job uploads the checked export of the fix range test's record as the artifact
-# fixes-record (range/README.md, "The fix range test"). A light run has no record, and uploads nothing.
+# fixes-record (range/README.md, "The fix range test"), and the helper calls of the signed-plans case as the
+# artifact signed-plans-record (crates/range-test/README.md). A light run has neither, and uploads nothing.
 name: integration
 
 on:
@@ -162,5 +163,16 @@ jobs:
         with:
           name: fixes-record
           path: ${{ runner.temp }}/seawall-range/fixes-record
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # The helper calls of the signed-plans case, which scripts/check-integration.sh writes to
+      # <dir>/signed-plans-record.
+      - name: Upload the signed-plans case record
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-plans-record
+          path: ${{ runner.temp }}/seawall-range/signed-plans-record
           if-no-files-found: ignore
           retention-days: 30

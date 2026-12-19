@@ -9,6 +9,14 @@
 # reverse with no apply before it (both specs). Two records with a refusal of fix_approve must
 # conform to both specs: one written between the apply intent and the apply outcome, and one for
 # a plan id that the gateway does not hold. The gateway writes such a refusal in any plan state.
+# A record with two recovery lines after an unknown apply outcome, two restarts of the gateway,
+# must conform to both specs.
+# Then the converter's --signed-plans mode converts the helper calls of the case signed-plans in
+# crates/record-trace/tests/fixtures/signed-plans.jsonl, and its trace must conform to
+# specs/SignedPlans.tla with the bound of the conform step. Four altered copies must not conform
+# (exit 20): the replayed plan applied, the unsigned plan applied, the expired plan applied, and
+# the unsigned plan applied right before the signed plan, whose block the gateway sent already, so
+# that an unlogged step of the signed block could stand in for it.
 # Without everystate, the test skips only when the specs step of scripts/check.sh skipped
 # (SEAWALL_SPECS_SKIPPED=1), so that check.sh reports the tool skip; otherwise it fails.
 set -uo pipefail
@@ -31,7 +39,8 @@ bound() {
 }
 hidden_record="$(bound conform_hidden_record)"
 hidden_fixflow="$(bound conform_hidden_fixflow)"
-if [ -z "$hidden_record" ] || [ -z "$hidden_fixflow" ]; then
+hidden_signedplans="$(bound conform_hidden_signedplans)"
+if [ -z "$hidden_record" ] || [ -z "$hidden_fixflow" ] || [ -z "$hidden_signedplans" ]; then
   echo "test_record_conform.sh: no conform bounds in scripts/check-integration.sh"
   exit 1
 fi
@@ -57,7 +66,11 @@ convert() {
 conform() {
   local spec=$1 trace=$2 want=$3 hidden rc=0 name
   name="$(basename "$(dirname "$trace")")/$(basename "$trace")"
-  if [ "$spec" = Record ]; then hidden=$hidden_record; else hidden=$hidden_fixflow; fi
+  case $spec in
+    Record) hidden=$hidden_record ;;
+    FixFlow) hidden=$hidden_fixflow ;;
+    *) hidden=$hidden_signedplans ;;
+  esac
   everystate conform -config "specs/$spec.conform.cfg" -hidden "$hidden" -trace "$trace" \
     "specs/$spec.tla" >"$tmp/conform.log" 2>&1 || rc=$?
   if [ "$rc" != "$want" ]; then
@@ -79,7 +92,10 @@ done
 [ "$plans" = 12 ] || fail "the record gave $plans plans, not 12"
 
 # altered <name> <seq>...: a record of the lines of docs/runs/fixes with these seq numbers, in
-# this order. refusal:<reason> stands for a refusal of fix_approve of the plan with that reason. Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
+# this order. refusal:<reason> stands for a refusal of fix_approve of the plan with that reason.
+# unknown:apply stands for its apply outcome with the state unknown, and recover:apply for the
+# same line written by the recovery at a start.
+# Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
 # pce91868a6b071a52, and lines 65 and 66 its reverse intent and outcome.
 plan=pce91868a6b071a52
 altered() {
@@ -91,6 +107,13 @@ altered() {
       refusal:*)
         jq -c --arg r "${seq#refusal:}" \
           'select(.seq == 18) | .kind = "refusal" | .outputs = {reason: $r}' \
+          docs/runs/fixes/evidence-000001.jsonl
+        ;;
+      unknown:apply)
+        jq -c 'select(.seq == 20) | .state = "unknown"' docs/runs/fixes/evidence-000001.jsonl
+        ;;
+      recover:apply)
+        jq -c 'select(.seq == 20) | .state = "unknown" | .inputs = {op: "recover"}' \
           docs/runs/fixes/evidence-000001.jsonl
         ;;
       *)
@@ -114,6 +137,42 @@ conform FixFlow "$tmp/refusal-while-applying-traces/$plan.fixflow.jsonl" 0
 altered refusal-of-unknown-plan refusal:unknown_plan
 conform Record "$tmp/refusal-of-unknown-plan-traces/$plan.record.jsonl" 0
 conform FixFlow "$tmp/refusal-of-unknown-plan-traces/$plan.fixflow.jsonl" 0
+altered two-recoveries 17 18 19 unknown:apply recover:apply recover:apply 65 66
+conform Record "$tmp/two-recoveries-traces/$plan.record.jsonl" 0
+conform FixFlow "$tmp/two-recoveries-traces/$plan.fixflow.jsonl" 0
+
+# The signed-plans trace. signed <name> <line>...: a copy of the fixture with its lines in this
+# order, where <n>:applied is line n with exit 0, no standard error and the object changed.
+fixture=crates/record-trace/tests/fixtures/signed-plans.jsonl
+signed() {
+  local name=$1 n
+  shift
+  mkdir -p "$tmp/$name"
+  for n in "$@"; do
+    case $n in
+      *:applied)
+        sed -n "${n%:applied}p" "$fixture" | jq -c '.exit = 0 | .stderr = "" | .changed = true'
+        ;;
+      *) sed -n "${n}p" "$fixture" ;;
+    esac
+  done >"$tmp/$name/signed-plans.jsonl"
+  cargo run --locked -q -p record-trace -- --signed-plans "$tmp/$name/signed-plans.jsonl" \
+    "$tmp/$name-traces" >"$tmp/convert.log" 2>&1 || {
+    cat "$tmp/convert.log"
+    exit 1
+  }
+}
+
+signed signed-plans 1 2 3 4 5 6 7 8
+conform SignedPlans "$tmp/signed-plans-traces/signed-plans.signedplans.jsonl" 0
+signed replayed-applied 1 2 3 4 5 6 7 8:applied
+conform SignedPlans "$tmp/replayed-applied-traces/signed-plans.signedplans.jsonl" 20
+signed unsigned-applied 1:applied 2 3 4 5 6 7 8
+conform SignedPlans "$tmp/unsigned-applied-traces/signed-plans.signedplans.jsonl" 20
+signed expired-applied 1 2 3:applied 4 5 6 7 8
+conform SignedPlans "$tmp/expired-applied-traces/signed-plans.signedplans.jsonl" 20
+signed unsigned-before-signed 2 3 4 5 1:applied 6 7 8
+conform SignedPlans "$tmp/unsigned-before-signed-traces/signed-plans.signedplans.jsonl" 20
 
 if [ "$failures" -ne 0 ]; then
   echo "test_record_conform.sh: $failures case(s) failed"
