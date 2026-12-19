@@ -41,7 +41,7 @@ $ git log origin/main --diff-filter=A --format='%H %s' -- range/test-m1.sh
 e1616e6d5eb59314c4d40113ce92d1410be2f7cf M1-E: M1 range test and the integration workflow (TEST-2341) (#31)
 ```
 
-The three designs use that name, so no document needs a change.
+The three designs use that name, so no document needs a change. M2's range test passed unchanged with the Rust helper in CL0's range runs, see "The range" under "CL0 pass condition".
 
 ## A6
 
@@ -77,7 +77,9 @@ e50998a2bb5797779135d44c572249f0bc574a4a604487f3d7be137e452bafb4  target/aarch64
 
 The `x86_64` binary ran on the runner and printed `trial x86_64`.
 
-The trial builds have different SHA-256 sums on macOS and on the runner. The trial does not set the `--remap-path-prefix` flags of "Reproducible builds", so its bytes hold the build folders. The byte comparison of `helper-build --check` in two folders is CL0 task 11, with the real helper.
+The trial builds have different SHA-256 sums on macOS and on the runner. The trial does not set the `--remap-path-prefix` flags of "Reproducible builds", so its bytes hold the build folders.
+
+CL0 task 11 ran the byte comparison of `helper-build --check` in two folders with the real helper. Both folders gave the sums of `helper/SHA256SUMS`, so A6 holds for the helper as it held for the trial. The runs are in "Two folders" under "CL0 pass condition".
 
 ### The helper's bytes on each host
 
@@ -154,4 +156,106 @@ $ target/aarch64-unknown-linux-musl/release/trial
 trial aarch64
 ```
 
-The last command ran the binary directly, not through cargo. Only cargo reads the runner variable, so binfmt started the binary through `qemu-aarch64`. The test of the real helper under `qemu-aarch64` in the `integration` job is CL0 task 11.
+The last command ran the binary directly, not through cargo. Only cargo reads the runner variable, so binfmt started the binary through `qemu-aarch64`.
+
+The real helper passed the same way in the `integration` job. Its `aarch64` step runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` before the range starts. These are its lines in [run 50464237765](https://github.com/seawallhq/seawall/actions/runs/50464237765), on `main` at `27e598a5c92854121af7f6e8845409c1f1172fd2`:
+
+```text
+     Running `target/debug/xtask helper-test --target aarch64-unknown-linux-musl`
+     Running unittests src/lib.rs (target/aarch64-unknown-linux-musl/helper/build/helper/...)
+test result: ok. 58 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+     Running tests/binary.rs (target/aarch64-unknown-linux-musl/helper/build/helper/...)
+test the_binary_accepts_every_accepted_case ... ok
+test the_binary_refuses_every_refused_case ... ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+     Running tests/dependencies.rs (target/aarch64-unknown-linux-musl/helper/build/helper/...)
+test only_the_allowed_direct_dependencies ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/refused_input.rs (target/aarch64-unknown-linux-musl/helper/build/helper/...)
+test an_accepted_call_keeps_its_fact_and_argument ... ok
+test check_step_gives_the_step_line ... ok
+test an_accepted_write_call_keeps_its_words ... ok
+test the_shell_helpers_refusals ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+```
+
+`tests/binary.rs` started the aarch64 binary as a child process, so binfmt ran it through `qemu-aarch64`.
+
+## CL0 pass condition
+
+CL0 met its pass condition. CL0 task 11 (TEST-2365) recorded the evidence on 2026-12-19 (UTC), one part for each sentence of "Pass when" in the design. `protocol::MILESTONE` stays 0, because CL0 adds no row of a fact, step type or health type to the design (rule MS1).
+
+The runs on `main` are at `27e598a5c92854121af7f6e8845409c1f1172fd2`, the merge of CL0 task 10:
+
+*   The `ci` run [50464237816](https://github.com/seawallhq/seawall/actions/runs/50464237816), on the GitHub-hosted runner `ubuntu-26.04`, image version 20261214.36.1. It passed.
+*   The `integration` run [50464237765](https://github.com/seawallhq/seawall/actions/runs/50464237765), on the same runner image. It passed and ended with `check-integration.sh: PASS range`. The job took 8 minutes 43 seconds, from 08:16:14 to 08:24:57.
+
+### The helper
+
+`crates/helper` builds `seawall-helper` with the first slice's 7 facts and 3 step types, its modes, arguments and exit codes. `scripts/check.sh` in the `ci` run ran the helper's tests on Linux and built both binaries:
+
+```text
+     Running tests/binary.rs (...)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+     Running tests/refused_input.rs (...)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+==> helper-build
+     Running `target/debug/xtask helper-build --check`
+37d8f30b6f0492831f2d1cd602538aad3eb4fdb052fb50e0c5d6ee407b3bf0e2  seawall-helper-x86_64
+ddffacba9c9ef401e71351c099314cf8812701c28d16e21e2c5e9d54db129b57  seawall-helper-aarch64
+```
+
+### The cases of the shell helper
+
+`refused_input.rs` and `binary.rs` pass every case of the old `helper/tests/refused_input.sh`. Both take their cases from `crates/helper/tests/common/mod.rs`.
+
+`helper/tests/refused_input.sh --list` prints 341 refused cases. CL0 task 11 compared them word by word with the 341 refused cases of `common::refused()`. A temporary test that the task did not commit wrote the Rust list. The two lists hold the same cases in the same order.
+
+`the_shell_helpers_refusals` in `refused_input.rs` checks the reason of each case and asserts the count of 341, so a dropped case fails the test. `the_binary_refuses_every_refused_case` in `binary.rs` sends the same cases to the built binary. Both tests passed on `x86_64` in the `ci` run and on `aarch64` in the `integration` run, see A7.
+
+### Two folders
+
+`cargo run --locked -p xtask -- helper-build --check` ran twice on the build machine, an Apple silicon Mac (`Darwin arm64`, macOS 27.2.1, Rust 1.100.1). The tree was commit `7c673eed5aaf8aba90eb31e4da9bd36b133c2a7f` of the task's branch, which changes only a comment in `crates/protocol/src/lib.rs`.
+
+One run was in the task's worktree, the other in a copy of the tracked files at another path. Each started with no `target` folder. Both exited 0 and printed the sums of `helper/SHA256SUMS`:
+
+```text
+37d8f30b6f0492831f2d1cd602538aad3eb4fdb052fb50e0c5d6ee407b3bf0e2  seawall-helper-x86_64
+ddffacba9c9ef401e71351c099314cf8812701c28d16e21e2c5e9d54db129b57  seawall-helper-aarch64
+```
+
+The `helper-build` step of the `ci` run gave the same sums on Linux `x86_64`. On the owner's range host, `range/up.sh` built the amd64 helper with the same sum, see "The range". `helper/SHA256SUMS` did not change.
+
+### The aarch64 tests
+
+The aarch64 tests passed under `qemu-aarch64` in the `integration` run. The lines of its `aarch64` step are in A7.
+
+### The range
+
+`range/test-m1.sh` has one change since M1, O1's change in `cfe74a9` (CL0 task 8). `range/test-m2.sh` has not changed since `572dee0`, the commit that added it:
+
+```text
+$ git log --format='%h %s' -- range/test-m1.sh range/test-m2.sh
+cfe74a9 feat: switch to the Rust helper (TEST-2362) (#50)
+572dee0 M2-G: M2 range test and pass condition (TEST-2350) (#41)
+e1616e6 M1-E: M1 range test and the integration workflow (TEST-2341) (#31)
+```
+
+`git show --stat cfe74a9` lists `range/test-m1.sh` and not `range/test-m2.sh`.
+
+The range has four machines: `debian-planted` and `debian-clean` on Debian 13, `ubuntu-planted` and `ubuntu-clean` on Ubuntu 24.04. `range/up.sh` built the amd64 helper and installed it on each. The `integration` run printed these lines, among others:
+
+```text
+test-m1: PASS
+test-m2: PASS
+range-test: refused-forced sends 288 cases as each account to each of 4 machines; 53 cases cannot pass the forced command and are not sent
+ok refused-forced
+range-test: PASS
+check-integration.sh: PASS range
+```
+
+The same runs passed on the owner's range on 2026-12-19, from 08:28 to 08:36 UTC. The tree was commit `7c673eed5aaf8aba90eb31e4da9bd36b133c2a7f`, in a new folder on the range host. A rustup 1.29.4 toolchain (Rust 1.100.1) was in the same folder.
+
+`range/up.sh` built the amd64 helper with the sum of `helper/SHA256SUMS` and started the four machines in 64 seconds. `range/test-m1.sh` printed `test-m1: PASS` in 59 seconds. `range/test-m2.sh` printed `test-m2: PASS` in 197 seconds.
+
+`seawall-range-test --case refused-forced` printed `ok refused-forced` and `range-test: PASS` in 127 seconds. That time includes the build of the case. `range/down.sh` exited 0, and the folder was deleted. The records of that run are not published, because their lines name the range user.

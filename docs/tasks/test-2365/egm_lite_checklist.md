@@ -32,14 +32,14 @@ Task 9 (M3-I, TEST-2363) merged as 7835d0e, and task 10 (M3-J, TEST-2364) merged
 
 ## Change targets
 
-- [ ] [crates/protocol/src/lib.rs](../../../crates/protocol/src/lib.rs) (Modify, line 22 to 25): the doc comment of `MILESTONE` names CL0, the value stays 0.
-- [ ] [helper/SHA256SUMS](../../../helper/SHA256SUMS) (Modify only if `helper-build` changes it, HS1).
-- [ ] [docs/check-library-answers.md](../../check-library-answers.md) (Modify): the section "CL0 pass condition", the A6 two-folder run, the A7 `integration` lines, the A14 sentence, as the decisions say. Full shas and run ids, no local absolute path, no range host detail.
-- [ ] Wait for `integration` run 50464237765 on `main` at 27e598a with `gh run watch 50464237765 --exit-status`, then read its log for the `aarch64` step, `ok refused-forced`, `range-test: PASS` and `check-integration.sh: PASS range`.
-- [ ] Two-folder build on the build machine: `helper-build --check` in the worktree and in a copy at another path in the scratchpad, each from an empty `target` folder.
-- [ ] The range on <range host>, when it can run it, as the decisions say.
-- [ ] Writing audit (rule 18) of `docs/check-library-answers.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes in before the next runs, recorded under "## Writing audit".
-- [ ] Targeted checks: `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test -p protocol --locked`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
+- [x] [crates/protocol/src/lib.rs](../../../crates/protocol/src/lib.rs) (Modify, line 22 to 25): the doc comment of `MILESTONE` names CL0, the value stays 0.
+- [x] [helper/SHA256SUMS](../../../helper/SHA256SUMS) (Modify only if `helper-build` changes it, HS1). Not changed: `helper-build --check` gave the same sums.
+- [x] [docs/check-library-answers.md](../../check-library-answers.md) (Modify): the section "CL0 pass condition", the A6 two-folder run, the A7 `integration` lines, the A14 sentence, as the decisions say. Full shas and run ids, no local absolute path, no range host detail.
+- [x] Wait for `integration` run 50464237765 on `main` at 27e598a with `gh run watch 50464237765 --exit-status`, then read its log for the `aarch64` step, `ok refused-forced`, `range-test: PASS` and `check-integration.sh: PASS range`.
+- [x] Two-folder build on the build machine: `helper-build --check` in the worktree and in a copy at another path in the scratchpad, each from an empty `target` folder.
+- [x] The range on <range host>, when it can run it, as the decisions say. Ran: all four steps passed, then `range/down.sh`, and the folder was deleted.
+- [x] Writing audit (rule 18) of `docs/check-library-answers.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes in before the next runs, recorded under "## Writing audit".
+- [x] Targeted checks: `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test -p protocol --locked`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -57,14 +57,22 @@ Task 9 (M3-I, TEST-2363) merged as 7835d0e, and task 10 (M3-J, TEST-2364) merged
 *   RT1 and the range matrix, which start with CL2.
 *   No change to the design document: "Pass when" and task 11 stay as they are.
 
+## Writing audit
+
+`docs/check-library-answers.md` (the A6, A7 and A14 edits and the section "CL0 pass condition"):
+
+*   better-writing (concept page, 22-word limit, at most four sentences per paragraph): three sentences over 22 words split (the case comparison, the two-folder build machine, the range tree), the A6 paragraph and four paragraphs of the new section split to at most four sentences. Code blocks, identifiers and log lines unchanged.
+*   no-ai-slop (detect, then edit): one awkward clause, "So did `range/up.sh` ... see below", rewritten as a plain sentence that names the section. No banned word, colon reveal, binary contrast or closing summary. The short "The aarch64 tests" section stays, as it maps one item of "Pass when".
+*   humanizer: "the design's milestone table" named a table the design does not have, so it now says a row of a fact, step type or health type (MS1). The `integration` log block says "among others", since it is an excerpt. "with the build" became a sentence of its own.
+
 Spec review: not required
 
 ## Handoff
 
-*   Step done: checklist written and committed.
-*   Head: the commit "docs: checklist of TEST-2365" on task/test-2365, after 27e598a.
-*   Next: exec, the change targets above.
-*   Read: this checklist, docs/check-library-answers.md, check_library.md "CL0 Rust helper".
+*   Step done: build. Change targets done, scripts/check.sh run once after the commit.
+*   Head: the commit "docs: CL0 pass condition evidence" on task/test-2365.
+*   Next: diff review round 1, diff against the merge base with origin/main.
+*   Read: this checklist, docs/check-library-answers.md "CL0 pass condition", crates/protocol/src/lib.rs.
 
 ---
 
