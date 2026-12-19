@@ -75,15 +75,15 @@ Spec review: required
 
 ## Writing audit
 
-*   `crates/checks/README.md`. better-writing: the new tests bullet had a sentence of about 30 words, over the concept limit of 22; split in two. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
+*   `crates/checks/README.md`. better-writing: the new tests bullet had a sentence of about 30 words, over the concept limit of 22, so it is now two sentences. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
 *   `crates/protocol/README.md`. better-writing: the new users sentence is within the limits, no change. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
 *   `crates/executor/README.md`. better-writing: the link label "protocol" changed to "the [protocol] crate", the same noun as "the [gateway] crate" in the bullet. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
 
 ## Handoff
 
 *   Step done: build (exec), every change target done, targeted checks pass.
-*   Head: the commit "M3-D crates/checks, gateway and executor use crates/protocol (TEST-2358)" on task/test-2358.
-*   Next: diff review round 1 of /private/tmp/claude-501/s/785841251112/scratchpad/task-runner/test-2358/diff-round-1.diff.
+*   Head: the commit "docs: checklist audit wording (TEST-2358)" on task/test-2358, after the code commit "M3-D crates/checks, gateway and executor use crates/protocol (TEST-2358)".
+*   Next: diff review round 1 of diff-round-1.diff in the runner's scratchpad.
 *   Read: this checklist, the diff.
 
 ---
