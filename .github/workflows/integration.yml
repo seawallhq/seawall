@@ -4,6 +4,9 @@
 # This file is a gate file (AGENTS.md rule 8): scripts/merge.sh requires a passing run of this workflow on
 # the head commit, and a change to this file needs the owner's approval.
 #
+# Before the range, scripts/check-integration.sh runs the tests of the helper for aarch64-unknown-linux-musl
+# under qemu-aarch64, from the packages qemu-user and qemu-user-binfmt.
+#
 # The range tests start the four range machines of range/ with qemu-kvm, so the job needs /dev/kvm. It runs
 # on a GitHub-hosted Linux runner, whose user can open /dev/kvm once the udev rule below is in place. CI
 # never reaches the owner's homelab: the job starts its own range on the runner, and the repository never
@@ -38,7 +41,8 @@ defaults:
 jobs:
   integration:
     runs-on: ubuntu-26.04
-    # Two image downloads of about 1 GB, the release builds of the M1 and M2 range tests and the range run.
+    # The aarch64 test build of the helper and its tests under qemu-aarch64, two image downloads of about 1 GB,
+    # the release builds of the M1 and M2 range tests and the range run.
     timeout-minutes: 60
     env:
       RUSTUP_VERSION: 1.29.4
@@ -53,13 +57,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware and the
-      # tools that range/up.sh uses to write the cloud-init disk.
+      # These are packages of the image's distribution, not version pins: QEMU, the UEFI firmware, the tools
+      # that range/up.sh uses to write the cloud-init disk, and qemu-user with its binfmt entries for the aarch64
+      # tests of the helper. crates/helper/tests/binary.rs starts the aarch64 binary as a child process, and only
+      # the binfmt entry of qemu-aarch64 runs it, so the step checks that the entry exists and is enabled.
       - name: Install system packages
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf dosfstools mtools
+            qemu-system-x86 qemu-utils ovmf dosfstools mtools qemu-user qemu-user-binfmt
           for f in "$SEAWALL_RANGE_OVMF_CODE" "$SEAWALL_RANGE_OVMF_VARS"; do
             if [ ! -r "$f" ]; then
               echo "::error::$f is missing. The ovmf package lists:"
@@ -67,7 +73,14 @@ jobs:
               exit 1
             fi
           done
-          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools
+          dpkg-query -W qemu-system-x86 qemu-utils ovmf dosfstools mtools qemu-user qemu-user-binfmt
+          entry=/proc/sys/fs/binfmt_misc/qemu-aarch64
+          if [ ! -r "$entry" ] || [ "$(head -n 1 "$entry")" != enabled ]; then
+            echo "::error::the binfmt entry $entry is missing or disabled"
+            ls -l /proc/sys/fs/binfmt_misc || true
+            exit 1
+          fi
+          cat "$entry"
 
       # Lets the job's user open /dev/kvm, so that range/up.sh runs qemu-kvm without root.
       - name: Enable KVM
@@ -88,7 +101,7 @@ jobs:
           chmod +x "$dir/rustup-init"
           "$dir/rustup-init" -y --no-modify-path --default-toolchain none
           echo "${HOME}/.cargo/bin" >> "$GITHUB_PATH"
-          # Installs the channel and components of rust-toolchain.toml.
+          # Installs the channel, components and targets of rust-toolchain.toml.
           "${HOME}/.cargo/bin/rustup" toolchain install
           "${HOME}/.cargo/bin/rustc" --version
 

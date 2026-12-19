@@ -4,7 +4,7 @@ This crate is the build tool of the workspace. The program `xtask` builds the st
 
 It implements CL0 task 7 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "Reproducible builds" in "The Rust helper" gives the flags.
 
-Nothing calls `xtask` yet. CL0 task 8 switches `scripts/check.sh`, `range/up.sh` and `helper/install.md` to it, and task 9 adds `helper-test` to `scripts/check-integration.sh`.
+`scripts/check.sh` runs `helper-build --check`, and `range/up.sh` runs `helper-build` for x86_64. `scripts/check-integration.sh` runs `helper-test` for aarch64 before the range starts. [helper/install.md](../../helper/install.md) tells a person to build and check the binaries with `helper-build`.
 
 ## Commands
 

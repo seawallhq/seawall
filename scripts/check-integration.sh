@@ -12,8 +12,12 @@
 # counts as the deletion of its old path and the addition of its new path. A missing base, an
 # all-zero base (the push of a new branch) or a failed git command counts as heavy.
 #
-# Step 2 runs the range: range/up.sh, range/test-m1.sh <dir>/run, range/test-m2.sh <dir>/run
-# <dir>/m2-record, and range/down.sh from a trap on every exit after up.sh succeeded or was
+# Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
+# cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
+# repository root, after the setup checks below and before anything touches <dir>. A failure
+# prints "FAIL aarch64", starts no range and runs no range/down.sh. A light change runs no
+# test. Then step 2 runs the range: range/up.sh, range/test-m1.sh <dir>/run, range/test-m2.sh
+# <dir>/run <dir>/m2-record, and range/down.sh from a trap on every exit after up.sh succeeded or was
 # interrupted. test-m2.sh copies the checked export of its record to <dir>/m2-record, which the
 # workflow uploads; the script removes that folder of an earlier run before up.sh. A failed up.sh runs down.sh itself once
 # it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
@@ -87,6 +91,12 @@ if [ -e "$dir/run" ]; then
   echo "check-integration.sh: FAIL setup"
   exit 1
 fi
+
+# The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
+cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl || {
+  echo "check-integration.sh: FAIL aarch64"
+  exit 1
+}
 
 failed=""
 

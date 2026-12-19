@@ -5,7 +5,16 @@ Task id: test-2363
 Branch: task/test-2363
 Review baseline: cfe74a978d5144acfc1f8eeffecc33b7393c49cb
 Design sections for the reviewers: [check_library.md](../../designs/check_library.md) "How the tasks are cut" (the gate mark, HS1, DOC1, AN1), "Order and dependencies", "Shared interfaces and where they are first defined", "CL0 Rust helper" ("Pass when": the aarch64 tests under `qemu-aarch64` in the `integration` job, "Start check", "Interfaces": "The aarch64 test", "Tasks." task 9, and tasks 10 and 11 for what this task leaves to them), "The Rust helper" ("Reproducible builds"), "Testing" ("In the `integration` job, before the range"), "Open Questions" (O3, A7), [check-library-answers.md](../../check-library-answers.md) "A7"
-AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`), "The integration check" (the job's packages and step 2 of the script, which this task changes), rule 3 (Records), rule 8 (Merging: the gate files and `## Gate changes`, whose acceptance line only the owner writes), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit of `scripts/README.md` and `crates/xtask/README.md`), rule 20 (Newest versions: the task adds no pinned dependency, `qemu-user` and `qemu-user-binfmt` are packages of the runner's distribution, as the other packages of the job), "Lessons from earlier repositories" (the test clears `GIT_*` and starts no virtual machine)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`), "The integration check" (the job's packages and step 2 of the script, which this task changes), rule 3 (Records), rule 8 (Merging: the gate files and `## Writing audit
+
+*   `scripts/README.md`, better-writing: the new text of the `check-integration.sh` row was one sentence of 33 words, over the 22-word limit of a concept. Split into three sentences: the aarch64 tests first, the `FAIL aarch64` last line, then the range tests.
+*   `scripts/README.md`, no-ai-slop: detect mode found no pattern in the changed row. No edit.
+*   `scripts/README.md`, humanizer: no pattern found. No edit.
+*   `crates/xtask/README.md`, better-writing: the new paragraph on the callers keeps each sentence under 22 words, in the simple present. No edit.
+*   `crates/xtask/README.md`, no-ai-slop: detect mode found no pattern in the changed paragraph. No edit.
+*   `crates/xtask/README.md`, humanizer: no pattern found. No edit.
+
+## Gate changes`, whose acceptance line only the owner writes), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit of `scripts/README.md` and `crates/xtask/README.md`), rule 20 (Newest versions: the task adds no pinned dependency, `qemu-user` and `qemu-user-binfmt` are packages of the runner's distribution, as the other packages of the job), "Lessons from earlier repositories" (the test clears `GIT_*` and starts no virtual machine)
 
 ## Goal
 
@@ -26,15 +35,15 @@ M3-H (TEST-2362, CL0 task 8) merged as cfe74a9, the review baseline. `xtask help
 
 ## Targets
 
-- [ ] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (Modify, gate file): the `helper-test` step and the label `aarch64`, as the decision says, and the header comment.
-- [ ] [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) (Modify, gate file): `qemu-user` and `qemu-user-binfmt`, the binfmt check (`enabled`, the entry in the log), the comments, among them the toolchain comment ("channel, components and targets").
-- [ ] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (Modify): the stub `cargo`, the call and its `$PWD` in every heavy case, the `FAIL aarch64` case with its check that `m2-record` and `logs` survive, the header comment.
-- [ ] [AGENTS.md](../../../AGENTS.md) (Modify): "The integration check", as "Documents" says.
-- [ ] [scripts/README.md](../../../scripts/README.md) (Modify): the `check-integration.sh` row.
-- [ ] [crates/xtask/README.md](../../../crates/xtask/README.md) (Modify): the opening paragraph names its callers.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): the failure line of "The aarch64 test".
-- [ ] Writing audit (rule 18) of `scripts/README.md` and `crates/xtask/README.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, recorded under "## Writing audit", one record per document and skill.
-- [ ] Targeted checks while iterating: `shellcheck` on the two changed shell files, `bash scripts/tests/test_check_integration.sh`, a YAML parse of `integration.yml`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
+- [x] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (Modify, gate file): the `helper-test` step and the label `aarch64`, as the decision says, and the header comment.
+- [x] [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) (Modify, gate file): `qemu-user` and `qemu-user-binfmt`, the binfmt check (`enabled`, the entry in the log), the comments, among them the toolchain comment ("channel, components and targets").
+- [x] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (Modify): the stub `cargo`, the call and its `$PWD` in every heavy case, the `FAIL aarch64` case with its check that `m2-record` and `logs` survive, the header comment.
+- [x] [AGENTS.md](../../../AGENTS.md) (Modify): "The integration check", as "Documents" says.
+- [x] [scripts/README.md](../../../scripts/README.md) (Modify): the `check-integration.sh` row.
+- [x] [crates/xtask/README.md](../../../crates/xtask/README.md) (Modify): the opening paragraph names its callers.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): the failure line of "The aarch64 test".
+- [x] Writing audit (rule 18) of `scripts/README.md` and `crates/xtask/README.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, recorded under "## Writing audit", one record per document and skill.
+- [x] Targeted checks while iterating: `shellcheck` on the two changed shell files, `bash scripts/tests/test_check_integration.sh`, a YAML parse of `integration.yml`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -62,10 +71,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM, three findings applied to the checklist).
-*   Head: the commit "docs: triage spec review round 1 of TEST-2363".
-*   Next: implement the Targets.
-*   Read: this checklist, [spec-review.md](spec-review.md).
+*   Step done: build (egm-lite section 3), every Target done, the targeted checks pass.
+*   Head: the commit "feat: aarch64 helper tests in the integration job (TEST-2363)".
+*   Next: the diff review of round 1, then the `integration` run of the pull request for the deferred empirical tests.
+*   Read: this checklist, the diff of round 1.
 
 ---
 
