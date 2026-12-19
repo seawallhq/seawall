@@ -293,6 +293,19 @@ run_script t-1
 expect_result 1 "rebase-clean: ERROR task-process"
 expect_unchanged
 
+# Case: a body with a skills@ line skips the task process lookup, so main needs no commit of the former
+# repository copy of the task skill, and the skills line stays the only one, byte for byte.
+new_case "a skills task process without a skill commit" no-process
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+skills_line="Task process: skills@$(printf 'd%.0s' {1..40})"
+set_process "$skills_line"
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+run_script t-1
+expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
+[ "$(grep -c '^Task process: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Task process:' line"
+[ "$(grep '^Task process: ' "$GH_RECORDS/body")" = "$skills_line" ] || fail "the skills line was not kept byte for byte"
+
 # Case: the round number comes from the comments when --round is not given, and no round folder means no
 # Handoff.
 new_case "round from the comments, no round folder"

@@ -4,7 +4,7 @@
 # removed from the working tree by a later commit, still does. With the repository's .gitleaks.toml, the
 # fixture allowlist hides a fake secret seawall-fixture-secret-<n> under crates/protocol/tests/fixtures/
 # only, and never a real key on the same line, nor a real value whose rule match takes in the fake secret. The real gitleaks runs. The stand-in
-# commands shellcheck, uv and node, and stand-in scripts for the docs and runner steps, return at once. The
+# commands shellcheck and uv, and the stand-in script for the docs step, return at once. The
 # temporary repository has no pyproject.toml, ui/package.json or scripts/tests/*.sh, so the other steps
 # skip or run nothing.
 set -uo pipefail
@@ -32,7 +32,7 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/check-gitleaks.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
 stand_ins="$work/stand-ins"
 mkdir -p "$stand_ins"
-for cmd in shellcheck uv node; do
+for cmd in shellcheck uv; do
   printf '#!/usr/bin/env bash\nexit 0\n' >"$stand_ins/$cmd"
   chmod +x "$stand_ins/$cmd"
 done
@@ -52,9 +52,8 @@ failures=0
 # new_repo <dir>: a repository whose main branch holds check.sh and the stand-in scripts.
 new_repo() {
   local repo="$1"
-  mkdir -p "$repo/scripts/tests/task-runner"
+  mkdir -p "$repo/scripts"
   cp "$root/scripts/check.sh" "$repo/scripts/check.sh"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$repo/scripts/tests/task-runner/test_task_runner.sh"
   printf 'raise SystemExit(0)\n' >"$repo/scripts/check_docs.py"
   git -C "$repo" init -q -b main
   git -C "$repo" config --local user.email "test@example.com"

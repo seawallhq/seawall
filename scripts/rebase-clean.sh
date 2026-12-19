@@ -10,10 +10,13 @@
 # scripts/check.sh on the rebased head, checks the round comment with scripts/check-comment.sh, pushes with
 # --force-with-lease, posts the "## Diff review round N (rebase)" comment on the pull request and updates the
 # "## Records" block of the pull request body: "Diff verdict: Final verdict: LGTM", "Last reviewed head:" and
-# "check.sh: PASS" name the rebased head, and "Task process: <repository>@<sha>" names the last commit of the
-# new base that changed .claude/skills/task or .claude/workflows/task-runner.js (AGENTS.md rule 3). A
-# "Task process:" line of another source, such as skills@<sha>, stays as it is, wherever it is in the body, and
-# only a body with no such line anywhere gets the repository form before its "check.sh: PASS" line. The push
+# "check.sh: PASS" name the rebased head. When the start body holds a "Task process: skills@<40 hex>" line,
+# the global task skill built the task (AGENTS.md rule 3): the script skips the task-process lookup and writes
+# no "Task process:" line, so every such line of the body stays as it is. Otherwise, for a task built by the
+# former repository copy of the skill, "Task process: <repository>@<sha>" names the last commit of the new
+# base that changed .claude/skills/task or .claude/workflows/task-runner.js. A "Task process:" line of
+# another source stays as it is, wherever it is in the body, and only a body with no such line anywhere gets
+# the repository form before its "check.sh: PASS" line. The push
 # comes before the comment, so the round never names a head that is not on GitHub. It makes no commit of its own. --onto <commit> rebases with
 # git rebase --onto origin/main <commit>, for a branch that carries squash-merged commits of another task, and
 # the commit is then the old base of the range-diff. --round <n> refuses unless n is the number of "## Diff review round "
@@ -28,13 +31,14 @@
 #   rebase-clean: NOT-CLEAN <reason>     2  unreviewed, conflict or range-diff: HEAD is the old head
 #   rebase-clean: CHECK-FAIL <step>      3  HEAD is the old head, nothing pushed
 #   rebase-clean: ERROR <what>           1  usage, a refused start, no task process commit on the new base
-#                                           (task-process, HEAD is the old head, nothing pushed), the push, the
+#                                           without a skills@ line (task-process, HEAD is the old head,
+#                                           nothing pushed), the push, the
 #                                           round comment (records) or the body update (pr-body). After the
 #                                           push, HEAD stays the new head.
 set -uo pipefail
 
 LGTM='[✅ LGTM]'
-# The greps of the runner's rebase step (.claude/workflows/task-runner.js, PAIR_LINE and CHANGED_LINE).
+# The greps of the rebase step of the global task skill's runner (PAIR_LINE and CHANGED_LINE).
 PAIR_RE='^ *([0-9]+|-): +[0-9a-f-]+ [<>] '
 CHANGED_RE='^ {4}[-+]([-+]| ## )'
 PAIR_ANY_RE='^ *([0-9]+|-): +[0-9a-f-]+ [=!<>] '
@@ -114,6 +118,12 @@ pr_host="$(sed -n 's#^https://\([^/]*\)/[^/]*/[^/]*/pull/[0-9]*$#\1#p' <<<"$pr_u
 pr_repo="$(sed -n 's#^https://[^/]*/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p' <<<"$pr_url")"
 [ -n "$pr_number" ] && [ -n "$pr_host" ] && [ -n "$pr_repo" ] || result 1 "ERROR pr-head: no pull request URL for $branch"
 body_old="$(jq -r '.body // ""' <<<"$pr_json" | tr -d '\r')"
+# A task built by the global task skill names skills@<sha> (AGENTS.md rule 3). The start body decides it, so a
+# body that loses the line before the re-read never gets the repository form.
+skills_process=0
+if grep -qE '^Task process: skills@[0-9a-f]{40}$' <<<"$body_old"; then
+  skills_process=1
+fi
 
 # The round number: the "## Diff review round " comments of a user account (user.type "User") plus one, so a
 # bot's comment does not move it. A foreign round comment of a user still does, and --round then refuses.
@@ -174,13 +184,17 @@ if ! git -c rebase.autoSquash=false -c rebase.updateRefs=false -c rebase.autoSta
 fi
 new_head="$(git rev-parse HEAD)"
 
-# The task process of the new base, for the "Task process:" line (AGENTS.md rule 3): after the rebase, also
-# with --onto, the new base is the merge base of the new head and origin/main.
+# The task process of the new base, for the "Task process:" line of the repository form (AGENTS.md rule 3):
+# after the rebase, also with --onto, the new base is the merge base of the new head and origin/main. A task
+# with a skills@ line skips the lookup, which reads the paths of the deleted repository copy.
 process_source="${pr_repo#*/}"
-process_sha="$(git log -1 --format=%H "$new_base" -- .claude/skills/task .claude/workflows/task-runner.js)"
-if ! [[ "$process_sha" =~ ^[0-9a-f]{40}$ ]]; then
-  restore
-  result 1 "ERROR task-process"
+process_sha=""
+if [ "$skills_process" = 0 ]; then
+  process_sha="$(git log -1 --format=%H "$new_base" -- .claude/skills/task .claude/workflows/task-runner.js)"
+  if ! [[ "$process_sha" =~ ^[0-9a-f]{40}$ ]]; then
+    restore
+    result 1 "ERROR task-process"
+  fi
 fi
 
 # 5. The range-diff: every task commit paired, the same number of commits on both sides, and no changed
@@ -265,19 +279,20 @@ if ! gh pr view "$branch" --json body --jq .body >"$body.old"; then
   result 1 "ERROR pr-body"
 fi
 # A "Task process:" line anywhere in the body, also after its "check.sh: PASS" line, means that none is added.
+# A skills@ task never gets one: the awk keeps every line as it is and adds none.
 has_process=0
-if tr -d '\r' <"$body.old" | grep '^Task process: ' >/dev/null; then
+if [ "$skills_process" = 1 ] || tr -d '\r' <"$body.old" | grep '^Task process: ' >/dev/null; then
   has_process=1
 fi
 tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$process_sha" -v source="$process_source" \
-  -v has_process="$has_process" '
+  -v has_process="$has_process" -v has_process_skills="$skills_process" '
   function put(label, value) {
     if (!(label in seen)) { print label ": " value; seen[label] = 1 }
   }
   /^Diff verdict: / { put("Diff verdict", "Final verdict: LGTM"); next }
   /^Last reviewed head: / { put("Last reviewed head", head); next }
   /^Task process: / {
-    if (index($0, "Task process: " source "@") == 1) put("Task process", process)
+    if (!has_process_skills && index($0, "Task process: " source "@") == 1) put("Task process", process)
     else { print; seen["Task process"] = 1 }
     next
   }
