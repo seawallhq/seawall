@@ -97,10 +97,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review "## Round 3 (fix-diff)", LGTM with 2 P3: one fixed in the checklist, one in followups.md.
-*   Head: the commit "docs: triage diff review round 3 of TEST-2366". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
-*   Next: the code-review tail step.
-*   Read: diff-review.md "## Round 3 (fix-diff)", code-review.md "## Triage".
+*   Step done: code-review tail, "Blocking issues: none" added at the end of code-review.md.
+*   Head: the commit "docs: record no blocking issues for TEST-2366". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
+*   Next: the step after the code-review tail.
+*   Read: code-review.md "## Triage" and its last line.
 
 ---
 

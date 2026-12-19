@@ -68,3 +68,5 @@ The findings are numbered [1] to [6] in the order of the output. Each was checke
 *   [6] nit, `docs/designs/check_library.md` line 1011: fix. Confirmed: task 12 says the release goes out "with both binaries, `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`" with no exception for an empty `.previous`, while release.yml lines 98 to 104 leave it out. Trivial: add that `.previous` is attached only when it is not empty and name the ancestor-of-main check in the same line.
 
 To fix: [1], [6]. Follow-ups: [2], [3], [4], [5]. Contested: none. No `important` finding is contested.
+
+Blocking issues: none
