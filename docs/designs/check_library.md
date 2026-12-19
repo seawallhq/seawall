@@ -278,12 +278,12 @@ host-key <SHA256 fingerprint of the target's pinned host key, as ssh-keygen -l p
 plan <plan id>
 step <step type>
 args <the argument words of apply, separated by one space, or ->
-guard <guard delay in seconds>
+guard <guard delay in seconds, or - for a step that has no guard delay>
 not-after <UTC time, YYYY-MM-DDTHH:MM:SSZ>
 nonce <32 lowercase hex digits from the gateway's random source>
 ```
 
-`not-after` is the plan's expiry, `plan_expiry_seconds` after the plan was made. `crates/protocol/src/plan_block.rs` writes and parses the block, so the gateway, the command line and the helper share one form.
+`guard` is `-` for a step that `apply` runs without a guard delay, until every step is guarded from CL7. `not-after` is the plan's expiry, `plan_expiry_seconds` after the plan was made. `crates/protocol/src/plan_block.rs` writes and parses the block, so the gateway, the command line and the helper share one form.
 
 **Signing.** The signature is an OpenSSH signature (`SSHSIG`, the form of `ssh-keygen -Y sign`) with the namespace `seawall-plan` and hash `sha512`, over the block's bytes.
 

@@ -28,7 +28,7 @@ fn block() -> PlanBlock {
         plan_id: "p20261219a".to_string(),
         step: StepType::FirewallRestrictPort,
         args: vec!["22".to_string(), "10.0.0.0/8".to_string()],
-        guard: 120,
+        guard: Some(120),
         not_after: 1_798_277_400,
         nonce: "0123456789abcdef0123456789abcdef".to_string(),
     }
@@ -72,13 +72,13 @@ fn the_round_trip_holds_both_ways() {
     let mut no_args = block();
     no_args.step = StepType::SshDisablePasswordLogin;
     no_args.args = Vec::new();
-    no_args.guard = 30;
+    no_args.guard = Some(30);
     no_args.not_after = 0;
     blocks.push(no_args);
     let mut lock = block();
     lock.step = StepType::AccountLock;
     lock.args = vec!["guest".to_string()];
-    lock.guard = 3600;
+    lock.guard = None;
     lock.not_after = MAX_TIME;
     lock.target = "a".repeat(63);
     lock.plan_id = format!("_{}", "x".repeat(63));
@@ -94,17 +94,23 @@ fn the_round_trip_holds_both_ways() {
     let parsed = PlanBlock::parse(no_args.as_bytes()).unwrap();
     assert!(parsed.args.is_empty());
     assert_eq!(parsed.to_bytes().unwrap(), no_args.as_bytes());
+    let no_guard = with_line("guard", "guard -");
+    let parsed = PlanBlock::parse(no_guard.as_bytes()).unwrap();
+    assert_eq!(parsed.guard, None);
+    assert_eq!(parsed.to_bytes().unwrap(), no_guard.as_bytes());
 }
 
 #[test]
 fn a_block_with_a_field_out_of_its_form_is_not_written() {
-    let cases: [fn(&mut PlanBlock); 9] = [
+    let cases: [fn(&mut PlanBlock); 11] = [
         |b| b.target = "Web".to_string(),
         |b| b.host_key = "SHA256:abc".to_string(),
         |b| b.plan_id = "1p".to_string(),
         |b| b.args = vec!["22".to_string()],
         |b| b.args = vec!["22".to_string(), "10.0.0.0/8\nx".to_string()],
-        |b| b.guard = 29,
+        |b| b.guard = Some(29),
+        |b| b.guard = Some(0),
+        |b| b.guard = Some(3601),
         |b| b.not_after = MAX_TIME + 1,
         |b| b.nonce = "0123".to_string(),
         |b| b.target = "web-1 x".to_string(),
@@ -200,6 +206,8 @@ fn each_refused_form_is_plan_malformed() {
         ("args - for a step with words", with_line("args", "args -")),
         ("guard below 30", with_line("guard", "guard 29")),
         ("guard above 3600", with_line("guard", "guard 3601")),
+        ("guard 0", with_line("guard", "guard 0")),
+        ("guard --", with_line("guard", "guard --")),
         (
             "guard with a leading zero",
             with_line("guard", "guard 0120"),

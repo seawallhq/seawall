@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::SigningKey;
 use protocol::facts::{Fact, MAX_OUTPUT, ValueForm};
 use protocol::parse::ParseError;
 use protocol::parse::approvers::{self, ApproversError};
@@ -988,11 +989,16 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-/// A key line for the 32-byte key `[n; 32]`.
+/// The Ed25519 public key of the secret key `[n; 32]`, a point on the curve.
+fn point(n: u8) -> [u8; 32] {
+    SigningKey::from_bytes(&[n; 32]).verifying_key().to_bytes()
+}
+
+/// A key line for the key [`point`] of `n`.
 fn key_line(id: &str, n: u8) -> String {
     format!(
         "{id} ssh-ed25519 {}",
-        base64(&key_blob("ssh-ed25519", &[n; 32], None))
+        base64(&key_blob("ssh-ed25519", &point(n), None))
     )
 }
 
@@ -1000,7 +1006,7 @@ fn key_line(id: &str, n: u8) -> String {
 fn approvers_lines() {
     let sk = base64(&key_blob(
         "sk-ssh-ed25519@openssh.com",
-        &[9; 32],
+        &point(9),
         Some("ssh:"),
     ));
     let good = [
@@ -1018,13 +1024,16 @@ fn approvers_lines() {
     assert_eq!(
         fido[0].key,
         PublicKey::SkEd25519 {
-            key: [9; 32],
+            key: point(9),
             application: "ssh:".to_string()
         }
     );
 
-    let b64 = base64(&key_blob("ssh-ed25519", &[1; 32], None));
-    let mut trailing = key_blob("ssh-ed25519", &[1; 32], None);
+    let b64 = base64(&key_blob("ssh-ed25519", &point(1), None));
+    let mut trailing = key_blob("ssh-ed25519", &point(1), None);
+    // 32 bytes that are not an Ed25519 point: no signature could verify with them.
+    let not_a_point = [2; 32];
+    assert!(ed25519_dalek::VerifyingKey::from_bytes(&not_a_point).is_err());
     trailing.push(0);
     let bad = [
         key_line("a", 1),
@@ -1048,6 +1057,11 @@ fn approvers_lines() {
         format!("fido ssh-ed25519 {sk}\n"),
         // A trailing byte in the blob.
         format!("a ssh-ed25519 {}\n", base64(&trailing)),
+        // A key that is not a point.
+        format!(
+            "a ssh-ed25519 {}\n",
+            base64(&key_blob("ssh-ed25519", &not_a_point, None))
+        ),
     ];
     for text in &bad {
         assert_eq!(

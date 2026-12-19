@@ -132,11 +132,13 @@ impl PublicKey {
 
     /// The key of an OpenSSH public key blob: `string` type, `string` 32-byte key, and for
     /// `sk-ssh-ed25519@openssh.com` `string` application, with no trailing byte. `None` for
-    /// another key type or any other form.
+    /// another key type, a key that is not an Ed25519 point, or any other form.
     pub fn from_blob(blob: &[u8]) -> Option<Self> {
         let mut r = Reader(blob);
         let key_type = r.string()?;
         let key: [u8; 32] = r.string()?.try_into().ok()?;
+        // A key that is not a point could verify no signature, so it is refused here.
+        VerifyingKey::from_bytes(&key).ok()?;
         let key = if key_type == SSH_ED25519.as_bytes() {
             Self::Ed25519(key)
         } else if key_type == SK_SSH_ED25519.as_bytes() {

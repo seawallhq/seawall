@@ -98,12 +98,17 @@ Spec review: required
 *   `crates/protocol/README.md`: better-writing (concept page, 22-word limit): the fixtures line of `tests/fixtures/sshsig/` had a passive "keys that were deleted" and "No private key is committed". Rewritten to "They hold public keys, ... all made with `ssh-keygen`. The repository holds no private key." The other new sentences are within the limit and active. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
 *   `docs/dependencies.md`: the one new table row. better-writing: no finding, a table row with the columns of the others. no-ai-slop: no pattern found. humanizer: no pattern found. No change.
 
+## Code-review fixes
+
+*   [1] important, `crates/protocol/src/plan_block.rs`: `PlanBlock.guard` is now `Option<u64>`, written and parsed as `guard -` for `None`, the form of `args -`. Tests: the round trip with `guard -`, `guard 0` and `guard --` refused, `Some(0)` and `Some(3601)` not written. The plan block of docs/designs/check_library.md gives `guard <guard delay in seconds, or - ...>` and says `-` holds until CL7. The crate README names no field form, so it is unchanged and needs no writing audit.
+*   [2] nit, `crates/protocol/src/sshsig.rs`: `PublicKey::from_blob` returns `None` when the 32 bytes are not an Ed25519 point. The approvers tests now use real public keys (`point(n)`, from the secret key `[n; 32]`), and a key line with a non-point key is `bad_line`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 2, LGTM (one P3 written to followups.md).
-*   Head: the triage commit on top of f70ba55.
-*   Next: open the pull request and run the code review.
-*   Read: diff-review.md "## Round 2", followups.md.
+*   Step done: code-review fixes [1] and [2] of code-review.md.
+*   Head: the fixes commit on top of aeb049f.
+*   Next: the code-review tail, review of diff-round-3.diff (git diff f70ba55).
+*   Read: code-review.md "## Triage", checklist "## Code-review fixes".
 
 ---
 

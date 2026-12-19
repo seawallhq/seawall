@@ -65,8 +65,9 @@ pub struct PlanBlock {
     /// The parameter words of the step, which pass [`StepType::check_words`]. Empty for a step
     /// that takes none, written `-`.
     pub args: Vec<String>,
-    /// The guard delay in seconds: [`valid_guard_delay`].
-    pub guard: u64,
+    /// The guard delay in seconds: [`valid_guard_delay`]. `None` for a step that has no guard
+    /// delay, written `-`.
+    pub guard: Option<u64>,
     /// The plan's expiry, in Unix seconds, written as a UTC time.
     pub not_after: u64,
     /// 32 lower-case hexadecimal digits from the gateway's random source.
@@ -82,13 +83,15 @@ impl PlanBlock {
         } else {
             self.args.join(" ")
         };
+        let guard = self
+            .guard
+            .map_or_else(|| "-".to_string(), |g| g.to_string());
         let text = format!(
-            "{FIRST_LINE}\ntarget {}\nhost-key {}\nplan {}\nstep {}\nargs {args}\nguard {}\nnot-after {}\nnonce {}\n",
+            "{FIRST_LINE}\ntarget {}\nhost-key {}\nplan {}\nstep {}\nargs {args}\nguard {guard}\nnot-after {}\nnonce {}\n",
             self.target,
             self.host_key,
             self.plan_id,
             self.step.name(),
-            self.guard,
             format_utc(self.not_after)?,
             self.nonce,
         );
@@ -151,7 +154,7 @@ impl PlanBlock {
             && valid_fingerprint(host_key)
             && valid_plan_id(plan_id)
             && step.check_words(&args).is_ok()
-            && valid_guard_delay(guard)
+            && (guard == "-" || valid_guard_delay(guard))
             && valid_nonce(nonce);
         if !valid {
             return Err(PlanError);
@@ -162,7 +165,11 @@ impl PlanBlock {
             plan_id: plan_id.to_string(),
             step,
             args: args.into_iter().map(str::to_string).collect(),
-            guard: guard.parse().map_err(|_| PlanError)?,
+            guard: if guard == "-" {
+                None
+            } else {
+                Some(guard.parse().map_err(|_| PlanError)?)
+            },
             not_after: parse_utc(not_after)?,
             nonce: nonce.to_string(),
         })
