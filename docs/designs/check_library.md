@@ -733,7 +733,7 @@ The Rust helper removes shell parsing from root code. It adds a dependency surfa
 
 **In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 
-**In the `integration` job, after the range:** built: the step `conform` of `scripts/check-integration.sh` converts the record of the fix range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`. Not built yet: the record of the `signed-plans` case, which joins once the case exists.
+**In the `integration` job, after the range:** built: the step `conform` of `scripts/check-integration.sh` converts the record of the fix range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`. The `signed-plans` case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record, and conformance covers the record of the fix range test only.
 
 **On the range.** Not built yet: the range has six machines. `debian-planted`, `debian-clean`, `ubuntu-planted` and `ubuntu-clean` keep the base design's names, ports 2201 to 2204 and plants, and `debian-default` and `ubuntu-default` are on 2205 and 2206, 1 GiB each [Assumption A4]. A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
 

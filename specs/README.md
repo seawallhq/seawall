@@ -125,7 +125,7 @@ The state of a Record observation is `log`, the plan's lines so far: `{"log": {"
 ## Known gaps
 
 *   Revocation: a compromised executor can still send a block that the approver signed before the revocation. The block works on a target until its `not-after`, unless a person removes the key's line on the target (check_library.md, "Approver-signed plans", "Revocation"). `RevokedKeyStops` covers the gateway's path only.
-*   The signed-plans range case is not built yet (check_library.md, "Testing"). Conformance covers the record of the fix range test only. The record of the signed-plans case joins once the case exists.
+*   The `signed-plans` range case sends its plans to the helper directly as `seawall-write`. They never pass through the gateway, so the case writes no record. Conformance covers the record of the fix range test only.
 *   FixFlow does not model a restart of the gateway. So a FixFlow trace ends before the first recovery line of its plan, and the converter prints a line for it. Record.tla models the restart and its recovery lines.
 *   Record.tla models the stop flag, not the `control` lines of `stop` and `resume`, which have no `corr`.
 *   FixFlow keeps the fact of a step over a reboot. The table of the firewall step lives in the running ruleset only, so a reboot reverses it (seawall.md, "The helper"). The model leaves that out.
