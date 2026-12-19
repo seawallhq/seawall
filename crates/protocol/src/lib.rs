@@ -20,8 +20,9 @@ pub mod sums;
 pub mod tables;
 
 /// The number of the last milestone of the check library whose pass condition has been met: 0
-/// for the first slice. docs/designs/check_library.md, "How the tasks are cut", rule MS1, says
-/// which milestone raises it.
+/// for the first slice. CL0 met its pass condition and keeps 0, because it adds no design row.
+/// docs/designs/check_library.md, "How the tasks are cut", rule MS1, says which milestone raises
+/// it.
 pub const MILESTONE: u8 = 0;
 
 /// Exit 0: the mode succeeded. For `inspect`, the fact is on stdout.
