@@ -109,16 +109,24 @@ Before the diff review, `cargo test -p helper --locked` (30 unit tests, `depende
 *   `crates/README.md` (a row and "seven crates"). better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
 *   `crates/protocol/README.md` (the task 5 sentence and `tables.rs`). better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
 *   `docs/dependencies.md` (the opening sentence, the `rustix` row, `helper` for `sha2`). better-writing: one finding. The 24-word sentence on the helper's reasons was split in two. no-ai-slop: no finding. humanizer: no finding.
+*   Code-review fixes, `crates/helper/README.md` (the `rustix` bullet now names `std::fs::File` and `std::fs::read_dir`). better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
+*   Code-review fixes, `docs/dependencies.md` (`open` in the `rustix` row). better-writing: no finding. no-ai-slop: no finding. humanizer: no finding.
 
 
 Spec review: required
 
+## Code-review fixes
+
+*   [x] 5. `Scratch::new` in `crates/helper/src/fsops.rs` canonicalizes `std::env::temp_dir()`, so the `open_no_follow` test passes under a symlinked temporary folder.
+*   [x] 6. The module comment of `crates/helper/src/fsops.rs` and the `rustix` bullet of `crates/helper/README.md` say that opens and `stat` go through `rustix`, reads through `std::fs::File` and folder listing through `std::fs::read_dir`.
+*   [x] 7. `docs/dependencies.md`: the `rustix` row names `open`.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, two P3 findings in followups.md).
-*   Reviewed head: 1597c85073164e231fd4f0089909ff9b702c8a39.
-*   Next: open the pull request and run the code review.
-*   Read: diff-review.md, followups.md.
+*   Step done: code-review fixes 5, 6 and 7 (code-review.md triage).
+*   Last reviewed head: 1597c85073164e231fd4f0089909ff9b702c8a39.
+*   Next: fix-diff review round 2 of git diff 1597c85 (diff-round-2.diff).
+*   Read: code-review.md, "## Code-review fixes" of this checklist.
 
 ---
 

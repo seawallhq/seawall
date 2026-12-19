@@ -11,7 +11,7 @@ Nothing installs or runs this binary yet. Targets still run the shell helper, un
 The facts, the forms of their arguments and values, and the parsers come from [crates/protocol](../protocol/README.md). This crate runs the programs, reads the files and passes their text to `protocol::parse`.
 
 *   Programs run with `std::process::Command`, by the absolute path of the program table `protocol::tables::Program`. The environment is cleared, except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`. No shell runs.
-*   Files are opened through `rustix`. `helper_checksum` opens `/usr/local/sbin/seawall-helper` with `openat2` and `RESOLVE_NO_SYMLINKS`, so a link at that path cannot be read. The shell helper's `sha256sum` follows the link.
+*   Files are opened and `stat`ed through `rustix`. An open file is read with `std::fs::File`, and folders are listed with `std::fs::read_dir`. `helper_checksum` opens `/usr/local/sbin/seawall-helper` with `openat2` and `RESOLVE_NO_SYMLINKS`, so a link at that path cannot be read. The shell helper's `sha256sum` follows the link.
 *   Each value must have the fact's form and fit in 64 KiB, else the fact cannot be read.
 
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.

@@ -1,6 +1,7 @@
 //! The file access of the read side: the only place where the helper opens, reads or lists a
-//! file. System calls go through `rustix` (docs/designs/check_library.md, "The Rust helper",
-//! "Code rules").
+//! file. Files are opened and `stat`ed through `rustix` (docs/designs/check_library.md, "The
+//! Rust helper", "Code rules"). Reads of an open descriptor go through `std::fs::File`, and
+//! folders are listed with `std::fs::read_dir`.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -277,7 +278,9 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
+            // A link on the path of the temporary folder would make `openat2` refuse every
+            // file under it, so the folder is resolved first.
+            let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
                 "seawall-helper-fsops-{name}-{}",
                 std::process::id()
             ));
