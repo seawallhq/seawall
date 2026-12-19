@@ -42,6 +42,15 @@ function roundFileOf(prompt) {
 }
 const review = (first) => (p) => ({ first_line: first, round_file: roundFileOf(p) })
 const ok = (head) => ({ outcome: 'ok', head })
+// A triage answer: the verdict line that the triage prompt asks for, read from
+// the prompt, so that only the flows that override it run a verdict-fix step.
+const VERDICT_LGTM = 'Final verdict: LGTM'
+function verdictOf(prompt) {
+  if (prompt.includes('end the section with exactly "' + VERDICT_LGTM + '"')) return VERDICT_LGTM
+  if (prompt.includes('end the section with "Final verdict: known risks" instead')) return 'Final verdict: known risks'
+  return 'Final verdict: findings 1 P1'
+}
+const triaged = (head, line) => (prompt) => ({ outcome: 'ok', head, final_verdict: line === undefined ? verdictOf(prompt) : line })
 const PUBLISH_OK = { outcome: 'ok', head: H.hp, pr_url: 'https://example.invalid/pr/7', pr_number: 7, gate_files_changed: [] }
 const NOT_REBASED = { outcome: 'ok', rebased: false, unreviewed: false, head: H.hp }
 const CR_CLEAN = { outcome: 'ok', to_fix: 0, contested_important: 0, head: H.hc }
@@ -95,10 +104,10 @@ function cleanScript() {
   return {
     checklist: { outcome: 'ok', head: H.h0, spec_review_required: true },
     'review:spec-1': review(LGTM),
-    'triage:spec-1': ok(H.h1),
+    'triage:spec-1': triaged(H.h1),
     build: ok(H.h2),
     'review:diff-1': review(LGTM),
-    'triage:diff-1': ok(H.h3),
+    'triage:diff-1': triaged(H.h3),
     publish: PUBLISH_OK,
     'code-review': CR_CLEAN,
     'code-review-count': COUNT_CLEAN,
@@ -193,13 +202,13 @@ flow('clean run: ready', async () => {
 
 // spec
 flow('spec: P1 in round 1, then LGTM', async () => {
-  const s = { ...cleanScript(), 'review:spec-1': review(P1), 'review:spec-2': review(LGTM), 'triage:spec-2': ok(H.h1b) }
+  const s = { ...cleanScript(), 'review:spec-1': review(P1), 'review:spec-2': review(LGTM), 'triage:spec-2': triaged(H.h1b) }
   const o = await run(baseArgs(), s)
   ready(o)
   assert.ok(!o.prompt('triage:spec-2').includes('Final verdict: known risks'))
 })
 flow('spec: P1 in both rounds, the run goes on with known risks', async () => {
-  const s = { ...cleanScript(), 'review:spec-1': review(P1), 'review:spec-2': review(P1), 'triage:spec-2': ok(H.h1b),
+  const s = { ...cleanScript(), 'review:spec-1': review(P1), 'review:spec-2': review(P1), 'triage:spec-2': triaged(H.h1b),
     verify: verifyAnswer({ spec_final: 'Final verdict: known risks', known_risks: true }) }
   const o = await run(baseArgs(), s)
   ready(o)
@@ -209,18 +218,90 @@ flow('spec: P1 in both rounds, the run goes on with known risks', async () => {
 
 // diff
 flow('diff: P1 in round 1, then LGTM', async () => {
-  const s = { ...cleanScript(), 'review:diff-1': review(P1), 'review:diff-2': review(LGTM), 'triage:diff-2': ok(H.h4) }
+  const s = { ...cleanScript(), 'review:diff-1': review(P1), 'review:diff-2': review(LGTM), 'triage:diff-2': triaged(H.h4) }
   const o = await run(baseArgs(), s)
   ready(o)
   assert.deepEqual(o.result.verdicts.filter((v) => v.review === 'diff').map((v) => v.heading), ['## Round 1', '## Round 2'])
 })
 flow('diff: P1 in rounds 1 to 3 escalates diff', async () => {
-  const s = { ...cleanScript(), 'review:diff-1': review(P1), 'review:diff-2': review(P1), 'review:diff-3': review(P1), 'triage:diff-2': ok(H.h4), 'triage:diff-3': ok(H.h5) }
+  const s = { ...cleanScript(), 'review:diff-1': review(P1), 'review:diff-2': review(P1), 'review:diff-3': review(P1), 'triage:diff-2': triaged(H.h4), 'triage:diff-3': triaged(H.h5) }
   const o = await run(baseArgs(), s)
   noUnknown(o)
   esc(o.result, 'diff', 'round 3')
   assert.equal(o.result.record_file, DIFF_FILE + ', ## Round 3')
   assert.ok(!o.labels.includes('publish'))
+})
+
+// the verdict guard after each triage
+flow('verdict: a passing diff round whose triage wrote findings gets one verdict-fix step and is ready', async () => {
+  const s = { ...cleanScript(), 'triage:diff-1': triaged(H.h3, 'Final verdict: findings 2 P3'), 'verdict-fix:diff-1': triaged(H.hx, VERDICT_LGTM) }
+  const o = await run(baseArgs(), s)
+  ready(o)
+  assert.deepEqual(o.labels.slice(4, 8), ['review:diff-1', 'triage:diff-1', 'verdict-fix:diff-1', 'publish'])
+  const p = o.prompt('verdict-fix:diff-1')
+  assert.ok(p.includes(DIFF_FILE + ', ## Round 1'), 'the fix prompt does not name the records file')
+  assert.ok(p.includes('"' + VERDICT_LGTM + '"'), 'the fix prompt does not ask for Final verdict: LGTM')
+  assert.ok(p.includes('"Final verdict: findings 2 P3"'), 'the fix prompt does not quote the wrong line')
+  assert.ok(!p.includes('diff-round-2.diff'), 'the fix of a passing round writes a next diff file')
+  assert.equal(o.calls.find((c) => c.label === 'verdict-fix:diff-1').phase, 'Diff')
+})
+flow('verdict: a verdict-fix step that returns the wrong line again escalates diff', async () => {
+  const s = { ...cleanScript(), 'triage:diff-1': triaged(H.h3, 'Final verdict: findings 2 P3'), 'verdict-fix:diff-1': triaged(H.hx, 'Final verdict: findings 2 P3') }
+  const o = await run(baseArgs(), s)
+  noUnknown(o)
+  esc(o.result, 'diff', '"Final verdict: findings 2 P3" after the verdict-fix step')
+  assert.ok(o.result.reason.includes(DIFF_FILE), 'the reason does not name the records file')
+  assert.equal(o.result.record_file, DIFF_FILE + ', ## Round 1')
+  assert.equal(o.labels.filter((l) => l.startsWith('verdict-fix')).length, 1)
+  assert.ok(!o.labels.includes('publish'))
+})
+flow('verdict: a passing spec round whose triage wrote findings gets a verdict-fix step', async () => {
+  const s = { ...cleanScript(), 'triage:spec-1': triaged(H.h1, 'Final verdict: findings 1 P3'), 'verdict-fix:spec-1': triaged(H.hx, VERDICT_LGTM) }
+  const o = await run(baseArgs(), s)
+  ready(o)
+  assert.deepEqual(o.labels.slice(2, 5), ['triage:spec-1', 'verdict-fix:spec-1', 'build'])
+  assert.ok(o.prompt('verdict-fix:spec-1').includes(SPEC_FILE + ', ## Round 1'))
+})
+flow('verdict: the last failing spec round asks for known risks only, and its verdict-fix step adds the Known risks section', async () => {
+  const s = { ...cleanScript(), 'review:spec-1': review(P1), 'review:spec-2': review(P1), 'triage:spec-2': triaged(H.h1b, 'Final verdict: findings 1 P1'),
+    'verdict-fix:spec-2': triaged(H.hx, 'Final verdict: known risks'),
+    verify: verifyAnswer({ spec_final: 'Final verdict: known risks', known_risks: true }) }
+  const o = await run(baseArgs(), s)
+  ready(o)
+  assert.ok(!o.prompt('triage:spec-2').includes('with a count'))
+  assert.ok(o.prompt('triage:spec-2').includes('end the section with exactly "Final verdict: known risks"'))
+  assert.ok(o.prompt('verdict-fix:spec-2').includes('"## Known risks" section'))
+})
+flow('verdict: a failing diff round whose triage wrote LGTM is fixed before the next round, which reviews the fix head', async () => {
+  const s = { ...cleanScript(), 'review:diff-1': review(P1), 'triage:diff-1': triaged(H.h3, VERDICT_LGTM),
+    'verdict-fix:diff-1': triaged(H.hx, 'Final verdict: findings 1 P1'), 'review:diff-2': review(LGTM), 'triage:diff-2': triaged(H.h4) }
+  const o = await run(baseArgs(), s)
+  ready(o)
+  const p = o.prompt('verdict-fix:diff-1')
+  assert.ok(p.includes('"Final verdict: findings "'), 'the fix prompt does not ask for a findings line')
+  assert.ok(p.includes('scripts/check.sh') && p.includes(RD + '/diff-round-2.diff'), 'the fix does not rerun the check and the next diff file')
+  assert.ok(o.prompt('review:diff-2').includes('- head: ' + H.hx), 'the next round does not review the fix head')
+  assert.ok(o.prompt('triage:diff-2').includes('"Reviewed head: ' + H.hx + '"'))
+})
+flow('verdict: a passing round with the right line runs no verdict-fix step', async () => {
+  const o = await run(baseArgs(), cleanScript())
+  ready(o)
+  assert.ok(!o.labels.some((l) => l.startsWith('verdict-fix')))
+})
+flow('verdict: a triage answer without final_verdict escalates', async () => {
+  const o = await run(baseArgs(), { ...cleanScript(), 'triage:diff-1': ok(H.h3) })
+  esc(o.result, 'diff', 'agent failed: triage:diff-1')
+  assert.equal(o.result.round_file, RD + '/diff-round-1.md')
+})
+flow('verdict: the triage prompt keeps LGTM for P2 and P3 findings and runs check_docs.py', async () => {
+  const o = await run(baseArgs(), { ...cleanScript(), 'review:diff-1': review(P1), 'review:diff-2': review(LGTM), 'triage:diff-2': triaged(H.h4) })
+  ready(o)
+  const passed = o.prompt('triage:diff-2')
+  assert.ok(passed.includes('P2 and P3 findings do not change "' + VERDICT_LGTM + '"'))
+  assert.ok(passed.includes('end the section with exactly "' + VERDICT_LGTM + '"'))
+  assert.ok(passed.includes('Run python3 scripts/check_docs.py ' + DIFF_FILE))
+  assert.ok(passed.includes('Return the head sha and final_verdict'))
+  assert.ok(!o.prompt('triage:diff-1').includes('do not change "' + VERDICT_LGTM + '"'), 'a failing round keeps LGTM')
 })
 
 // agent failures
@@ -267,7 +348,7 @@ flow('code review: a contested important finding escalates', async () => {
 })
 flow('code review: to_fix 1 runs the fixes and one fix-diff round', async () => {
   const s = { ...cleanScript(), 'code-review': { ...CR_CLEAN, to_fix: 1 }, 'code-review-count': { ...COUNT_CLEAN, to_fix: 1 },
-    'code-review-fixes': ok(H.hf), 'review:diff-2-fix-diff': review(LGTM), 'triage:diff-2': ok(H.hg) }
+    'code-review-fixes': ok(H.hf), 'review:diff-2-fix-diff': review(LGTM), 'triage:diff-2': triaged(H.hg) }
   const o = await run(baseArgs(), s)
   ready(o)
   assert.equal(o.result.verdicts.at(-1).heading, '## Round 2 (fix-diff)')
@@ -276,7 +357,7 @@ flow('code review: to_fix 1 runs the fixes and one fix-diff round', async () => 
 })
 flow('code review: a P1 in the fix-diff round escalates fix-diff', async () => {
   const s = { ...cleanScript(), 'code-review': { ...CR_CLEAN, to_fix: 1 }, 'code-review-count': { ...COUNT_CLEAN, to_fix: 1 },
-    'code-review-fixes': ok(H.hf), 'review:diff-2-fix-diff': review(P1), 'triage:diff-2': ok(H.hg) }
+    'code-review-fixes': ok(H.hf), 'review:diff-2-fix-diff': review(P1), 'triage:diff-2': triaged(H.hg) }
   const o = await run(baseArgs(), s)
   noUnknown(o)
   esc(o.result, 'fix-diff', 'P0 or P1 in the fix-diff round')
@@ -315,14 +396,14 @@ flow('code review: a forked skill run is followed by its instructions under a no
 // publish
 flow('publish: a check.sh failure gets one fix and the owed round', async () => {
   const s = { ...cleanScript(), publish: [{ outcome: 'fixed', head: H.hx }, PUBLISH_OK, PUBLISH_OK],
-    'review:diff-2': review(LGTM), 'triage:diff-2': ok(H.hy) }
+    'review:diff-2': review(LGTM), 'triage:diff-2': triaged(H.hy) }
   const o = await run(baseArgs(), s)
   ready(o)
   assert.deepEqual(o.labels.slice(5, 10), ['triage:diff-1', 'publish', 'review:diff-2', 'triage:diff-2', 'publish'])
 })
 flow('publish: a second check.sh failure escalates', async () => {
   const s = { ...cleanScript(), publish: [{ outcome: 'fixed', head: H.hx }, { outcome: 'fixed', head: H.hz }],
-    'review:diff-2': review(LGTM), 'triage:diff-2': ok(H.hy) }
+    'review:diff-2': review(LGTM), 'triage:diff-2': triaged(H.hy) }
   const o = await run(baseArgs(), s)
   noUnknown(o)
   esc(o.result, 'finish', 'check failed after a fix')
@@ -331,7 +412,7 @@ flow('publish: a second check.sh failure escalates', async () => {
 // rebase
 const rebased = (extra) => ({ outcome: 'ok', rebased: true, unreviewed: false, head: H.nh, clean: true, range_diff_file: RD + '/diff-round-2.range-diff', ...SHAS, ...extra })
 function rebaseScript(first) {
-  return { ...cleanScript(), rebase: [first, NOT_REBASED], 'review:diff-2-rebase': review(LGTM), 'triage:diff-2': ok(H.hr) }
+  return { ...cleanScript(), rebase: [first, NOT_REBASED], 'review:diff-2-rebase': review(LGTM), 'triage:diff-2': triaged(H.hr) }
 }
 flow('rebase: a clean rebase gets the range-diff round', async () => {
   const o = await run(baseArgs(), rebaseScript(rebased()))
@@ -382,7 +463,7 @@ const CLEAN_PASS = clean('rebase-clean: PASS ' + NEW_HEAD, 0, { head: NEW_HEAD, 
 const GATES = { 'gate-files': { outcome: 'ok', head: NEW_HEAD, gate_files_changed: [] }, verify: verifyAnswer() }
 // Today's rebase flow after the scripted step: the rebase, its round and the publish.
 const fallbackScript = (first) => ({ 'rebase-clean': first, rebase: [rebased({ range_diff_file: RD + '/diff-round-4.range-diff' }), NOT_REBASED],
-  'review:diff-4-rebase': review(LGTM), 'triage:diff-4': ok(H.hr), publish: PUBLISH_OK, verify: verifyAnswer() })
+  'review:diff-4-rebase': review(LGTM), 'triage:diff-4': triaged(H.hr), publish: PUBLISH_OK, verify: verifyAnswer() })
 
 flow('rebase mode: before main has the script, ready after one clean round', async () => {
   const o = await run(rebaseArgs(), fallbackScript(MISSING))
@@ -391,7 +472,7 @@ flow('rebase mode: before main has the script, ready after one clean round', asy
   assert.ok(o.prompt('review:diff-4-rebase').includes('- range-diff file: '))
 })
 flow('rebase mode: a P1 in its round escalates', async () => {
-  const s = { 'rebase-clean': MISSING, rebase: [rebased({ range_diff_file: RD + '/diff-round-4.range-diff' })], 'review:diff-4-rebase': review(P1), 'triage:diff-4': ok(H.hr) }
+  const s = { 'rebase-clean': MISSING, rebase: [rebased({ range_diff_file: RD + '/diff-round-4.range-diff' })], 'review:diff-4-rebase': review(P1), 'triage:diff-4': triaged(H.hr) }
   const o = await run(rebaseArgs(), s)
   noUnknown(o)
   esc(o.result, 'rebase', 'P0 or P1 in the rebase round')

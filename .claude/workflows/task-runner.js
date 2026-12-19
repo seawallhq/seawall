@@ -129,6 +129,16 @@ const SPEC_SCHEMA = {
   },
   required: ['outcome', 'head', 'spec_review_required'],
 }
+// The triage of a review round, and the verdict-fix step after it, return the
+// verdict line they wrote, so that the runner can check it (reviewRound).
+const TRIAGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    ...STEP_SCHEMA.properties,
+    final_verdict: { type: 'string', description: 'the last line of the section that starts with Final verdict:, exactly as written' },
+  },
+  required: [...STEP_SCHEMA.required, 'final_verdict'],
+}
 const REVIEW_SCHEMA = {
   type: 'object',
   properties: {
@@ -243,6 +253,12 @@ async function step(phaseName, label, prompt, schema, recordFile, key, roundFile
   return r
 }
 
+// A records line as scripts/merge.sh reads it: only a trailing carriage return is stripped.
+const exact = (s) => String(s === undefined || s === null ? '' : s).replace(/\r$/, '')
+const VERDICT_LGTM = 'Final verdict: LGTM'
+const VERDICT_KNOWN_RISKS = 'Final verdict: known risks'
+const VERDICT_FINDINGS = 'Final verdict: findings '
+
 const st = {
   specRounds: 0,
   diffRounds: 0, // rounds without a kind, the ones rule 15 caps
@@ -334,18 +350,55 @@ async function reviewRound(kind, n, roundKind, opts) {
       ', then a blank line, then the round file text unchanged. Do not read the reviewer output for any other purpose than this step.',
     '   The only change allowed is to a local absolute path that scripts/check_docs.py refuses: replace it as AGENTS.md rule 4 says, and add the note at the top of the file once.',
     '2. Under it, write "### Triage": each finding as PROPOSE FIX or CONTEST with evidence (egm-lite section 5). Write P2 and P3 findings to ' + REC + '/followups.md' +
-      (isSpec ? ' unless the fix is trivial and clearly right.' : ' unless you fix them in this round as item 4 allows.'),
-    '3. End the section with "Final verdict: LGTM" when the first line was ' + LGTM + ', otherwise "Final verdict: findings ..." with a count.',
-    pass && isSpec ? '4. The round passed. Apply trivial P2 or P3 fixes to the checklist only.'
-      : pass ? '4. The round passed. Change nothing outside the records folder: a change after the last reviewed head needs a new round (rule 5).'
-      : last && isSpec ? '4. This was the last spec round (rule 14). Fix what you can in the checklist, record every P0 or P1 still open under a "## Known risks" heading above the legend line, and end the section with "Final verdict: known risks" instead.'
-      : last ? '4. This is the last round of its kind. Do not change code: record the proposed fixes in the triage, so the coordinator can decide on them (rules 15 and 16).'
-      : isSpec ? '4. Apply the fixes to the checklist.'
-      : '4. Apply the fixes to the code and the checklist. ' + diffInstruction(n + 1, false),
-    '5. Commit the records' + (isSpec ? '' : ' and every change') + ' with a Conventional Commits message, and return the head sha.',
+      (isSpec ? ' unless the fix is trivial and clearly right.' : ' unless you fix them in this round as item 5 allows.'),
+    pass
+      ? '3. The first line was ' + LGTM + ', so the round passed (rules 4 and 13): end the section with exactly "' + VERDICT_LGTM + '". P2 and P3 findings listed after the first line go to followups.md, or are fixed as item 5 allows, and do not change the verdict: P2 and P3 findings do not change "' + VERDICT_LGTM + '". Never write "Final verdict: findings ..." for this round.'
+      : last && isSpec ? '3. The first line was not ' + LGTM + ', so the round did not pass, and it was the last spec round: end the section with exactly "' + VERDICT_KNOWN_RISKS + '" as item 5 says. Never write "Final verdict: findings ..." for this round.'
+      : '3. The first line was not ' + LGTM + ', so the round did not pass: end the section with "Final verdict: findings ..." with a count.',
+    '4. Run python3 scripts/check_docs.py ' + records + ' and fix what it reports in that file. Its verdict rule checks the verdict line of each round against its first line.',
+    pass && isSpec ? '5. The round passed. Apply trivial P2 or P3 fixes to the checklist only.'
+      : pass ? '5. The round passed. Change nothing outside the records folder: a change after the last reviewed head needs a new round (rule 5).'
+      : last && isSpec ? '5. This was the last spec round (rule 14). Fix what you can in the checklist, record every P0 or P1 still open under a "## Known risks" heading above the legend line, and end the section with "' + VERDICT_KNOWN_RISKS + '" instead.'
+      : last ? '5. This is the last round of its kind. Do not change code: record the proposed fixes in the triage, so the coordinator can decide on them (rules 15 and 16).'
+      : isSpec ? '5. Apply the fixes to the checklist.'
+      : '5. Apply the fixes to the code and the checklist. ' + diffInstruction(n + 1, false),
+    '6. Commit the records' + (isSpec ? '' : ' and every change') + ' with a Conventional Commits message. Return the head sha and final_verdict, the last line of the section that starts with "Final verdict:", exactly as written.',
   ].join('\n')
-  const tr = await step(phaseName, 'triage:' + kind + '-' + n, triagePrompt, STEP_SCHEMA, where, key, roundFile)
+  const tr = await step(phaseName, 'triage:' + kind + '-' + n, triagePrompt, TRIAGE_SCHEMA, where, key, roundFile)
   st.head = tr.head
+
+  // The verdict guard. TEST-2358, TEST-2364 and TEST-2366 stopped at the verify
+  // step because the triage of a passing diff round, whose open findings were
+  // all P2 or P3 in followups.md, wrote "Final verdict: findings N P3". The
+  // triage returns the line it wrote, and the runner compares it here: a
+  // passing round ends with "Final verdict: LGTM", a failing one with a
+  // findings line, or with known risks after the last spec round. A wrong
+  // line gets one records-only fix step, which needs no new round (rule 5), so
+  // st.lastReviewed and st.lastRoundHead stay. A line still wrong escalates.
+  const want = pass ? VERDICT_LGTM : last && isSpec ? VERDICT_KNOWN_RISKS : ''
+  const fits = (line) => (want ? exact(line) === want : exact(line).startsWith(VERDICT_FINDINGS))
+  if (!fits(tr.final_verdict)) {
+    const wantText = want ? '"' + want + '"' : 'a line that starts with "' + VERDICT_FINDINGS + '" and carries the count of the open findings'
+    // In a failing, non-last diff round the triage already ran scripts/check.sh
+    // and wrote the next round's diff file. They run again after the fix, so the
+    // next round's Reviewed head, its diff file and its check log name one commit.
+    const again = !pass && !last && !isSpec
+    // After the last failing spec round, known risks need their checklist section: the verify step checks it.
+    const risks = want === VERDICT_KNOWN_RISKS
+    const fx = await step(phaseName, 'verdict-fix:' + kind + '-' + n, [
+      BUILDER, '',
+      'Step: verdict fix of ' + where + '. The triage ended that section with ' + JSON.stringify(exact(tr.final_verdict)) + '. Its first line ' + (pass ? 'was ' + LGTM + ', so the round passed' : 'was not ' + LGTM + ', so the round did not pass') + ', and the section must end with ' + wantText + ' (AGENTS.md rule 4).',
+      '1. In ' + records + ', replace the last line of that section that starts with "Final verdict:" with ' + wantText + '. Change nothing else in that file. Outside it, change only the "## Handoff" section of ' + CHECKLIST + (risks ? ' and the "## Known risks" section of item 2' : '') + ': this records-only fix needs no new round (rule 5).',
+      ...(risks ? ['2. This was the last spec round (rule 14). When ' + CHECKLIST + ' has no "## Known risks" section, add one above the legend line that records every P0 or P1 of that round still open, as the triage of that section lists them.'] : []),
+      (risks ? '3' : '2') + '. Run python3 scripts/check_docs.py ' + records + ' and fix what it reports in that file.',
+      (risks ? '4' : '3') + '. Update "## Handoff" and commit with a Conventional Commits message.' + (again ? ' The triage ran scripts/check.sh and wrote the diff file of the next round before this fix, so run them again on the new head. ' + diffInstruction(n + 1, false) : ''),
+      'Return the head sha and final_verdict, the last line of that section that starts with "Final verdict:", exactly as written.',
+    ].join('\n'), TRIAGE_SCHEMA, where, key, roundFile)
+    st.head = fx.head
+    if (!fits(fx.final_verdict)) {
+      escalate(key, 'the verdict line of ' + where + ' is ' + JSON.stringify(exact(fx.final_verdict)) + ' after the verdict-fix step, not ' + wantText, where, roundFile)
+    }
+  }
   st.verdicts.push({ review: kind, heading, first_line: rv.first_line.trim() })
   if (!isSpec) {
     st.lastReviewed = opts.reviewedHead
@@ -665,7 +718,6 @@ async function verifyRecords() {
     'Copy each line exactly as the file holds it, trailing spaces included: do not fix, trim, shorten or rewrite any line, even one that looks wrong.',
     'Return spec_lines, spec_final, known_risks, diff_final, diff_rounds, round_heads, cr_blocking and head, as their descriptions say.',
   ].join('\n'), VERIFY_SCHEMA, REC)
-  const exact = (s) => String(s === undefined || s === null ? '' : s).replace(/\r$/, '')
   const q = (s) => JSON.stringify(exact(s))
   const specLines = (Array.isArray(v.spec_lines) ? v.spec_lines : []).map(exact)
   if (specLines.length !== 1 || !['Spec review: required', 'Spec review: not required'].includes(specLines[0])) {
@@ -673,7 +725,7 @@ async function verifyRecords() {
   }
   if (specLines[0] === 'Spec review: required') {
     const f = exact(v.spec_final)
-    if (f !== 'Final verdict: LGTM' && f !== 'Final verdict: known risks') escalate('verify', 'the last "Final verdict:" line of spec-review.md is ' + q(f) + ', not "Final verdict: LGTM" or "Final verdict: known risks"', SPEC_FILE)
+    if (f !== VERDICT_LGTM && f !== VERDICT_KNOWN_RISKS) escalate('verify', 'the last "Final verdict:" line of spec-review.md is ' + q(f) + ', not "Final verdict: LGTM" or "Final verdict: known risks"', SPEC_FILE)
     if (f === 'Final verdict: known risks' && v.known_risks !== true) escalate('verify', 'spec-review.md ends with "Final verdict: known risks", and the checklist has no "## Known risks" section', CHECKLIST)
   }
   if (exact(v.diff_final) !== 'Final verdict: LGTM') escalate('verify', 'the last "Final verdict:" line of diff-review.md is ' + q(v.diff_final) + ', not "Final verdict: LGTM"', DIFF_FILE)
