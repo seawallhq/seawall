@@ -31,3 +31,11 @@ condition = "AND"
 paths = ['''(^|/)docs/tasks/test-2322/egm_lite_checklist\.md$''']
 regexTarget = "match"
 regexes = ['''chacha20-poly1305''']
+
+# The code review of TEST-2357 quotes two made-up curl -u values, which match the curl-auth-user rule.
+[[allowlists]]
+description = "the made-up curl -u values in the code review of TEST-2357"
+targetRules = ["curl-auth-user"]
+condition = "AND"
+paths = ['''(^|/)docs/tasks/test-2357/code-review\.md$''']
+regexes = ['''^admin:(RealPassw0rdQ7|seawall-fixture-secret-1)$''']

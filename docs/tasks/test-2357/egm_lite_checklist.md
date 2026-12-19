@@ -114,11 +114,12 @@ Spec review: required
 
 *   Finding 1 (important), `.gitleaks.toml`: fixed. The fixture allowlist drops `regexTarget = "match"`, so its regex is tested against the captured secret, and its comment says why. `scripts/tests/test_check_gitleaks.sh` adds case 6: `curl -H 'X-Note: seawall-fixture-secret-1' -u admin:<real password> ...` in a fixture fails check.sh. With the old config the case fails, because check.sh passed. With the fix the whole test passes. AGENTS.md "Build and test" step 5 names the new case.
 *   Findings 2 and 3: follow-ups, already in followups.md.
+*   check.sh failed at gitleaks: `docs/tasks/test-2357/code-review.md` quotes the made-up values `admin:RealPassw0rdQ7` and `admin:seawall-fixture-secret-1`, which `curl-auth-user` flags. `.gitleaks.toml` gets an allowlist for that file and those two secrets only, as for the checklist of TEST-2322.
 
 ## Handoff
 
 *   Step done: code-review fixes. Finding 1 is fixed, findings 2 and 3 are in followups.md.
-*   Head: the commit "fix: test the fixture allowlist against the captured secret (TEST-2357)" on task/test-2357.
+*   Head: the commit "fix: allow the made-up curl values of the code review of TEST-2357" on task/test-2357.
 *   Next: diff review round 2 of the fixes since 41eb9354159e015c779c7b36a770c783373dd5ae.
 *   Read: code-review.md, "## Code-review fixes" in the checklist.
 
