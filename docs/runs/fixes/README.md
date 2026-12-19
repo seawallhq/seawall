@@ -15,6 +15,8 @@ This folder holds the record of one run of the fix range test, `range/test-fixes
 
 The last fingerprint of the record is `d8c22b4437cfd83e651e8da1d1070aa95850fda71ddcedfe934fbdb9d060f420`.
 
+This run came before approvals were signed, so its `approval` lines hold no signature. [docs/runs/signed-plans/](../signed-plans/README.md) holds the record of a run with signed plans.
+
 The record has no line of the `guard-reverse` and `refused-input` cases. In those cases, the test calls the helper over SSH itself, with no gateway.
 
 ## Check the record
