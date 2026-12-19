@@ -222,6 +222,10 @@ fn decimal(word: &str) -> Option<usize> {
 }
 
 /// Reads the output of a batch back into its entries, in order. An empty output has no entry.
+///
+/// The output does not say how many lines the batch had, so an output cut between two entries
+/// parses as `Ok` with fewer entries. The caller compares the number of entries with the number
+/// of lines it sent, and treats a different number as a failed batch.
 pub fn parse_output(output: &[u8]) -> Result<Vec<Entry<'_>>, FramingError> {
     let mut entries = Vec::new();
     let mut rest = output;

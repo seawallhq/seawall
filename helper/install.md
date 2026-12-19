@@ -271,7 +271,9 @@ The helper checks the whole input before it reads any fact. At the first check t
 | The same line: its fact is not `batch` | `batch line <n>: batch cannot nest` |
 | The same line: the argument words of a known fact pass the checks of a single `inspect` | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
 
-`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. So a helper of an earlier version reads every fact it knows in a batch from a later tool.
+`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines.
+
+So a helper that has `inspect batch` reads every fact it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
 
 Then the helper reads the facts in the order of the lines. For each fact, it prints a header line, the bytes of the entry and a line feed:
 
