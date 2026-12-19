@@ -202,6 +202,17 @@ if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
   failures=$((failures + 1))
 fi
 
+# Case 10: the host-key line of case 7 under docs/runs/<name>/ in a file that is not a record export. check.sh
+# fails, so the allowlist path takes in only the file name evidence-<6 digits>.jsonl.
+repo="$work/host-key-not-export"
+new_config_repo "$repo"
+commit_file "$repo" docs/runs/demo/notes.jsonl "$host_key_line"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (host key in another file under docs/runs): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
+  failures=$((failures + 1))
+fi
+
 if [ "$failures" -gt 0 ]; then
   exit 1
 fi
