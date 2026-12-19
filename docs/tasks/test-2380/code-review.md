@@ -67,3 +67,5 @@ The findings are numbered [1] to [5] in the order above. Each was checked agains
 *   [5] nit, `.claude/workflows/task-runner.js` line 103, the two read rules seem to conflict: fixed with [2]. It repeats the P3 of diff review round 1, already in `followups.md`. The wording of the fix for [2] takes it in.
 
 To fix: [2]. Contested: [1].
+
+Blocking issues: none

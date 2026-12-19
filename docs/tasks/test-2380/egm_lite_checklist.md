@@ -61,10 +61,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: the code-review fix of finding [2] (the whole-file read line in the runner's `BUILDER` brief and SKILL.md manual-flow step 1, also covering [5] and the round-1 P3). The coordinator accepted the contest of [1].
-*   Head: the records commit that names the fix 57d6794 in code-review.md. Last reviewed head: ed45923.
-*   Next: the one fix-diff round (rule 16), `git diff ed45923fd8de1348c612a0852def79be92ff92d2`.
-*   Read: this checklist, code-review.md and diff-review.md.
+*   Step done: the fix-diff round 2 of diff-review.md passed (LGTM, two P2 and one P3 to followups.md), and code-review.md ends with `Blocking issues: none`.
+*   Head: the records commit after 4c75477, the last reviewed head.
+*   Next: the coordinator merges with `scripts/merge.sh 59`.
+*   Read: diff-review.md, code-review.md and followups.md.
 
 ---
 
