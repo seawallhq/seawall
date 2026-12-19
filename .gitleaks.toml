@@ -42,3 +42,14 @@ targetRules = ["curl-auth-user"]
 condition = "AND"
 paths = ['''(^|/)docs/tasks/test-2357/(code|diff)-review\.md$''']
 regexes = ['''^admin:(RealPassw0rdQ7|seawall-fixture-secret-1)$''']
+
+# A signed plan block names the target's host key by its public SHA-256 fingerprint, in the line
+# "host-key SHA256:<fingerprint>". The checked record exports in docs/runs/ hold those blocks, and the
+# generic-api-key rule takes the fingerprint for a key. A host-key fingerprint is public, so it holds no secret.
+[[allowlists]]
+description = "the public host-key fingerprints in the plan blocks of the record exports in docs/runs/"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^docs/runs/[a-z0-9-]+/evidence-[0-9]{6}\.jsonl$''']
+regexTarget = "match"
+regexes = ['''host-key SHA256:[A-Za-z0-9+/]{43}''']
