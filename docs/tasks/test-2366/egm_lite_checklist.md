@@ -45,6 +45,7 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 
 *   The `integration` run of the pull request: the change is heavy (`.github/workflows/` is not a light path), and it must stay green.
 *   The `ci` run of the pull request: `scripts/check.sh` passes. The release workflow itself does not run on a pull request.
+*   The first run of `.github/workflows/release.yml`: the first real release, or before it the fork rehearsal of `followups.md`. It checks the third [⏳ ACK] of "Unverified blind-spot risks".
 
 ## Unverified blind-spot risks
 
@@ -88,10 +89,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (1 P1, 2 P3, all fixed), committed as "fix: diff review round 1 of TEST-2366".
-*   Head: that commit. `scripts/check.sh` ran once after it.
-*   Next: diff review round 2, with the diff against the merge base of HEAD and origin/main.
-*   Read: diff-review.md "## Round 1", `CONTRIBUTING.md` "Releases", this checklist ("Decisions", "Writing audit").
+*   Step done: triage of diff review round 2 (LGTM, 2 P3: one to followups.md, one fixed in the checklist), committed as "docs: triage diff review round 2 of TEST-2366".
+*   Head: that commit. Reviewed head of round 2: bc4695e1968ffba788ef6f7d6c3257e85649f6dc.
+*   Next: open the pull request and run the code review.
+*   Read: diff-review.md "## Round 2", followups.md, this checklist ("Gate changes").
 
 ---
 
