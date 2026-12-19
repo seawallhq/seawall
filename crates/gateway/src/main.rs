@@ -1363,7 +1363,7 @@ impl<'a> Fix<'a> {
         if gateway.plans.stopped() {
             return self.refuse(None, None, "stopped", None);
         }
-        let settings = match fix_flow::load_settings(&gateway.config.config_file) {
+        let settings = match gateway::config::load_settings(&gateway.config.config_file) {
             Ok(settings) => settings,
             Err(detail) => return self.refuse(None, None, "config_invalid", Some(detail)),
         };

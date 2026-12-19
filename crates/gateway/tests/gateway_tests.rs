@@ -1599,6 +1599,34 @@ fn a_plan_expires() {
 }
 
 #[test]
+fn the_check_deadline_of_the_configuration_has_a_range() {
+    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let _executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    for seconds in [59, 3601] {
+        let text = format!("{}check_deadline_seconds = {seconds}\n", config(30, 1));
+        fs::write(gw.dir.path("config.toml"), text).unwrap();
+        refused(&client.send(PLAN), "config_invalid");
+        let lines = gw.records();
+        let detail = lines.last().unwrap()["outputs"]["detail"].as_str().unwrap();
+        assert!(detail.contains("check_deadline_seconds"), "{detail}");
+    }
+    for seconds in [60, 3600] {
+        let text = format!("{}check_deadline_seconds = {seconds}\n", config(30, 1));
+        fs::write(gw.dir.path("config.toml"), text).unwrap();
+        plan_id(&mut client);
+        // The plan expires, so the next plan of web-1 is not refused with target_busy.
+        thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn the_check_deadline_defaults_to_900_seconds() {
+    let settings = gateway::config::parse_settings(&config(30, 3600)).unwrap();
+    assert_eq!(settings.check_deadline, 900);
+}
+
+#[test]
 fn fix_plan_without_a_finding() {
     let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "disabled");
     let mut client = gw.connect();

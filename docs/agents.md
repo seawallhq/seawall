@@ -701,7 +701,7 @@ The gateway reads the configuration file of `--config` (`/etc/seawall/config.tom
 | Reason | When |
 | --- | --- |
 | `stopped` | The gateway is stopped. See "The stop operation". |
-| `config_invalid` | The configuration file is missing, over 64 KiB, or invalid. `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800) are required. The line's `outputs` hold the error in `detail`. |
+| `config_invalid` | The configuration file is missing, over 64 KiB, or invalid. `guard_delay_seconds` (30 to 3600) and `plan_expiry_seconds` (1 to 604800) are required. `check_deadline_seconds`, when present, is 60 to 3600. The line's `outputs` hold the error in `detail`. |
 | `scope_file_invalid` | The scope file is missing, unreadable or invalid. |
 | `not_in_scope` | The scope file has no target of that name. |
 | `unknown_check` | No built-in check file has that id. |

@@ -676,14 +676,14 @@ Every other line gives 1: `finding` without a full exception, `check_failed` (wi
 
 ### Configuration file
 
-The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid). The loader is in `fix_flow.rs`. Not built yet: it moves into `crates/gateway/src/config.rs`, unchanged, and reads every key below. The record folder comes only from the `--record` argument. Tests pass the file's path as the fix flow tests do.
+The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid). The loader is in `crates/gateway/src/config.rs`. It reads the keys whose status is built, and each key that is not built yet joins it when it is built. The record folder comes only from the `--record` argument. Tests pass the file's path as the fix flow tests do.
 
 | Key | Type and range | Default | Required | Status |
 | --- | --- | --- | --- | --- |
 | `guard_delay_seconds` | Integer, 30 to 3600 | None | Yes | built |
 | `plan_expiry_seconds` | Integer, 1 to 604800 | None | Yes | built |
 | `record_dir`, `record_file_bytes` | Allowed and ignored, as in the base design | | No | built |
-| `check_deadline_seconds` | Integer, 60 to 3600 | 900 | No | not built yet |
+| `check_deadline_seconds` | Integer, 60 to 3600 | 900 | No | built: read and checked. The check flow does not use it yet ("Changes to the gateway's check flow", "A deadline per target", not built yet) |
 | `profiles_dir` | Absolute path | `/etc/seawall/profiles` | No | not built yet |
 | `watch_hours_default` | Integer, 0 to 72 | 0 | No | not built yet |
 | `[advisories]` | Table, [check_library_advisories.md](check_library_advisories.md) | | No | not built yet |
@@ -937,7 +937,7 @@ The Rust test `seawall-range-test --run <run folder> [--case <name>] [--out <fol
 
 ### Target Files
 
-Paths are relative to the repository root. The built parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, `crates/range-test`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`. The signed plans also live in `crates/gateway/src/approvers.rs`, `crates/gateway/src/fix_flow.rs`, `crates/executor/src/main.rs`, `crates/cli/src/commands/key.rs` and `approve.rs`, and `packaging/approvers` and `packaging/approvers-revoked`. The README of each crate lists its files. The parts that are not built yet name their files in the sections above.
+Paths are relative to the repository root. The built parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, `crates/range-test`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`. The configuration loader lives in `crates/gateway/src/config.rs`. The signed plans also live in `crates/gateway/src/approvers.rs`, `crates/gateway/src/fix_flow.rs`, `crates/executor/src/main.rs`, `crates/cli/src/commands/key.rs` and `approve.rs`, and `packaging/approvers` and `packaging/approvers-revoked`. The README of each crate lists its files. The parts that are not built yet name their files in the sections above.
 
 ### Verification Plan
 
