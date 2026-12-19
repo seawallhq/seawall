@@ -109,6 +109,7 @@ With the fix, each host gives the same bytes. Each run started from an empty `ta
 | macOS, aarch64 | a copy at another path | `d0a1b8ca…0774` | `ddd435db…28cf` |
 | Linux, aarch64, the `rust:1.100.1` container | a copy at another path, cargo home `/usr/local/cargo` | `d0a1b8ca…0774` | `ddd435db…28cf` |
 | Linux, aarch64, the `rust:1.100.1` container | a copy at another path, a normal user, another cargo home | `d0a1b8ca…0774` | `ddd435db…28cf` |
+| Linux, x86_64, the GitHub-hosted runner `ubuntu-26.04`, image version 20261214.36.1 | the runner's checkout, cargo home `~/.cargo` | `d0a1b8ca…0774` | `ddd435db…28cf` |
 
 The full sums are in [helper/SHA256SUMS](../helper/SHA256SUMS):
 
@@ -117,7 +118,7 @@ d0a1b8ca7d625452fc0287dfe3a3fbf5ee81cfff991d013a197fa0bcc1f90774  seawall-helper
 ddd435db8576975732c448d9030ee88a306758d484c3002a054948319be628cf  seawall-helper-aarch64
 ```
 
-x86_64 Linux, the host of `ci.yml` and the `integration` job, did not run here: Docker on the task's Mac has no amd64 emulation. The `ci` job checks it. It runs `scripts/check.sh` on `ubuntu-26.04`, an x86_64 host, and `scripts/check.sh` runs `helper-build --check` from CL0 task 8 on. [⚠️ UNVERIFIED] until that run: the same bytes on x86_64 Linux.
+x86_64 Linux is the host of `ci.yml` and the `integration` job. Docker on the task's Mac has no amd64 emulation, so a temporary workflow ran the check there, on `ubuntu-26.04`. It installed rustup 1.29.4 at the checksum that `.github/workflows/integration.yml` pins, then ran `cargo run --locked -p xtask -- helper-build --check`. The run is 50443383115, on 2026-12-19, and it exited 0. `sha256sum` printed the two sums of the file above. The task deleted the workflow in its next commit. From CL0 task 8 on, `scripts/check.sh` runs `helper-build --check` in every `ci` run.
 
 ## A7
 
