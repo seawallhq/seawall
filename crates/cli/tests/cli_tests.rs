@@ -8,13 +8,17 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 
 use evidence::{Event, Kind, State, Writer, ZERO_FINGERPRINT};
+use protocol::plan_block::PlanBlock;
+use protocol::steps::StepType;
 use serde_json::{Value, json};
-use ssh_key::{Algorithm, PrivateKey};
+use sha2::{Digest, Sha256};
+use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
 const BIN: &str = env!("CARGO_BIN_EXE_seawall");
 
@@ -1363,29 +1367,271 @@ fn run_response(state: &str, health: Value) -> String {
     json!({"ok": true, "plan_id": PLAN_ID, "target": "web-1", "state": state, "health": health, "fingerprint": FP2}).to_string()
 }
 
+/// A fake gateway that answers one connection with each response, in order, and returns the
+/// request lines that it got. It stops when the test sets `done`, so a command that stops
+/// early leaves the other responses unused.
+struct Gateway {
+    done: Arc<AtomicBool>,
+    thread: JoinHandle<Vec<String>>,
+}
+
+impl Gateway {
+    fn start(socket: &Path, responses: Vec<String>) -> Gateway {
+        let listener = UnixListener::bind(socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
+        let thread = thread::spawn(move || {
+            let mut requests = Vec::new();
+            let mut responses = responses.into_iter();
+            loop {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        let mut reader = BufReader::new(&stream);
+                        let mut request = String::new();
+                        reader.read_line(&mut request).unwrap();
+                        requests.push(request);
+                        let response = responses.next().expect("more requests than responses");
+                        (&stream)
+                            .write_all(format!("{response}\n").as_bytes())
+                            .unwrap();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        if stop.load(Ordering::SeqCst) {
+                            return requests;
+                        }
+                        thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(e) => panic!("{e}"),
+                }
+            }
+        });
+        Gateway { done, thread }
+    }
+
+    /// The request lines, parsed, after the command ended.
+    fn requests(self) -> Vec<Value> {
+        self.done.store(true, Ordering::SeqCst);
+        self.thread
+            .join()
+            .unwrap()
+            .iter()
+            .map(|line| {
+                assert!(line.ends_with('\n'), "{line}");
+                serde_json::from_str(line).unwrap()
+            })
+            .collect()
+    }
+}
+
+/// The approver key of the tests, made from a fixed seed, with the key id as its comment.
+fn approver_key(seed: u8) -> PrivateKey {
+    let mut key = PrivateKey::from(ssh_key::private::Ed25519Keypair::from_seed(&[seed; 32]));
+    key.set_comment("test-approver");
+    key
+}
+
+/// Writes the key unencrypted with mode 0600, and its `.pub` file.
+fn write_key(path: &Path, key: &PrivateKey) {
+    fs::write(path, key.to_openssh(LineEnding::LF).unwrap().as_bytes()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let public = key.public_key().to_openssh().unwrap();
+    fs::write(format!("{}.pub", path.display()), format!("{public}\n")).unwrap();
+}
+
+/// The plan block of a plan of the tests, as text.
+fn block_of(plan: &str, step: StepType, args: &[&str], guard: Option<u64>) -> String {
+    let block = PlanBlock {
+        target: "web-1".into(),
+        host_key: "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU".into(),
+        plan_id: plan.into(),
+        step,
+        args: args.iter().map(|a| a.to_string()).collect(),
+        guard,
+        not_after: 1_798_000_000,
+        nonce: "0123456789abcdef0123456789abcdef".into(),
+    };
+    String::from_utf8(block.to_bytes().unwrap()).unwrap()
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The `plan_show` answer for the block.
+fn show_response(block: &str) -> String {
+    let parsed = PlanBlock::parse(block.as_bytes()).unwrap();
+    json!({
+        "ok": true,
+        "plan_id": parsed.plan_id,
+        "target": parsed.target,
+        "block": block,
+        "block_sha256": hex_sha256(block.as_bytes()),
+        "card": {
+            "check": "ssh-password-login",
+            "step": parsed.step.name(),
+            "words": parsed.args,
+            "health": ["ssh_reconnect"],
+            "worst_effect": parsed.step.worst_effect(),
+        },
+        "not_after": "2026-12-23T00:26:40Z",
+    })
+    .to_string()
+}
+
+fn ssh_block(plan: &str) -> String {
+    block_of(plan, StepType::SshDisablePasswordLogin, &[], Some(300))
+}
+
+/// The card lines that `fix approve` and `fix export` print for `ssh_block(PLAN_ID)`.
+fn ssh_card() -> String {
+    let step = StepType::SshDisablePasswordLogin;
+    let sha = hex_sha256(ssh_block(PLAN_ID).as_bytes());
+    let not_after = protocol::plan_block::format_utc(1_798_000_000).unwrap();
+    format!(
+        "plan: {PLAN_ID}\n\
+         target: web-1\n\
+         host key: SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU\n\
+         finding: ssh-password-login\n\
+         step: ssh_disable_password_login -\n\
+         what changes: {}\n\
+         worst effect: {}\n\
+         health checks: ssh_reconnect\n\
+         guard delay: 300 seconds: the target reverses the step by itself when the tool does not confirm it in time\n\
+         not after: {not_after}\n\
+         block sha256: {sha}\n\
+         revocation: until {not_after}, this signed plan can still reach the target after the key is revoked, if an attacker holds the executor. When a key is lost, remove it from the approvers file of every target first\n",
+        step.description(),
+        step.worst_effect()
+    )
+}
+
+/// Checks that `signature` is the test key's signature over `block`, as the gateway and the
+/// helper check it.
+fn assert_signed(block: &str, signature: &Value, seed: u8) {
+    let public = approver_key(seed).public_key().to_openssh().unwrap();
+    let mut words = public.split(' ');
+    let line = format!(
+        "test-approver {} {}\n",
+        words.next().unwrap(),
+        words.next().unwrap()
+    );
+    let approvers = protocol::parse::approvers::parse(line.as_bytes()).unwrap();
+    let signature = signature.as_str().unwrap();
+    assert!(
+        signature.ends_with("-----END SSH SIGNATURE-----\n"),
+        "{signature}"
+    );
+    let id = protocol::sshsig::verify(block.as_bytes(), signature, &approvers).unwrap();
+    assert_eq!(id.as_str(), "test-approver");
+}
+
+/// A test folder with a socket path and the unencrypted test key `key`.
+struct Approve {
+    dir: TempDir,
+}
+
+impl Approve {
+    fn new() -> Approve {
+        let dir = TempDir::new();
+        write_key(&dir.path("key"), &approver_key(7));
+        Approve { dir }
+    }
+
+    fn key(&self) -> String {
+        self.dir.path("key").display().to_string()
+    }
+
+    /// Runs `seawall <words> --socket <fake gateway> <extra>` with `input` on standard input,
+    /// and returns the output and the requests of the gateway.
+    fn run(
+        &self,
+        words: &[&str],
+        responses: Vec<String>,
+        extra: &[&str],
+        input: &str,
+    ) -> (Output, Vec<Value>) {
+        let socket = self.dir.path("gw.sock");
+        let _ = fs::remove_file(&socket);
+        let gateway = Gateway::start(&socket, responses);
+        let mut args: Vec<&str> = words.to_vec();
+        args.extend_from_slice(&["--socket", socket.to_str().unwrap()]);
+        args.extend_from_slice(extra);
+        let mut child = Command::new(BIN)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out, gateway.requests())
+    }
+
+    /// `fix approve PLAN_ID --key <test key>` with the plan shown and this `fix_approve`
+    /// response.
+    fn approve(&self, response: String, extra: &[&str]) -> (Output, Vec<Value>) {
+        let key = self.key();
+        let mut args = vec!["--key", key.as_str()];
+        args.extend_from_slice(extra);
+        self.run(
+            &["fix", "approve", PLAN_ID],
+            vec![show_response(&ssh_block(PLAN_ID)), response],
+            &args,
+            "",
+        )
+    }
+}
+
+/// Checks the two requests of an approval of PLAN_ID: `plan_show`, then `fix_approve` with the
+/// signature of the block.
+fn assert_approval_requests(requests: &[Value]) {
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0], json!({"op": "plan_show", "plan_id": PLAN_ID}));
+    assert_eq!(requests[1]["op"], "fix_approve");
+    assert_eq!(requests[1]["plan_id"], PLAN_ID);
+    assert_eq!(requests[1].as_object().unwrap().len(), 3);
+    assert_signed(&ssh_block(PLAN_ID), &requests[1]["signature"], 7);
+}
+
 #[test]
 fn fix_approve_applied() {
+    let t = Approve::new();
     let response = run_response(
         "applied",
         json!([{"health": "ssh_reconnect", "argument": null, "passed": true, "reason": null, "detail": "ok"}]),
     );
-    let (out, request) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
-    assert_eq!(request, json!({"op": "fix_approve", "plan_id": PLAN_ID}));
+    let (out, requests) = t.approve(response.clone(), &[]);
+    assert_approval_requests(&requests);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(stderr(&out), "");
     assert_eq!(
         stdout(&out),
         format!(
-            "plan: {PLAN_ID}\ntarget: web-1\nstate: applied\nhealth ssh_reconnect passed\nfingerprint: {FP2}\n"
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: applied\nhealth ssh_reconnect passed\nfingerprint: {FP2}\n",
+            ssh_card()
         )
     );
-    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &["--json"]);
+    // With --json, the card goes to standard error, and standard output is the response.
+    let (out, _) = t.approve(response.clone(), &["--json"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(json_of(&out), as_printed(&response));
+    assert_eq!(stderr(&out), ssh_card());
 }
 
 #[test]
 fn fix_approve_reversed_after_a_failed_health_check() {
+    let t = Approve::new();
     let response = run_response(
         "reversed",
         json!([
@@ -1393,31 +1639,27 @@ fn fix_approve_reversed_after_a_failed_health_check() {
             {"health": "tcp_connect", "argument": "8080", "passed": false, "reason": "connect_failed"},
         ]),
     );
-    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
+    let (out, _) = t.approve(response.clone(), &[]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
         format!(
-            "plan: {PLAN_ID}\ntarget: web-1\nstate: reversed\nhealth ssh_reconnect passed\nhealth tcp_connect 8080 failed connect_failed\nfingerprint: {FP2}\n"
+            "{}plan: {PLAN_ID}\ntarget: web-1\nstate: reversed\nhealth ssh_reconnect passed\nhealth tcp_connect 8080 failed connect_failed\nfingerprint: {FP2}\n",
+            ssh_card()
         )
     );
     assert_eq!(
         stderr(&out),
         format!("seawall: fix approve: plan {PLAN_ID} ended reversed\n")
     );
-    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &["--json"]);
+    let (out, _) = t.approve(response.clone(), &["--json"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(json_of(&out), as_printed(&response));
-    assert_eq!(stderr(&out), "");
 }
 
 #[test]
 fn fix_approve_unknown() {
-    let (out, _) = ask_gateway(
-        &["fix", "approve", PLAN_ID],
-        run_response("unknown", json!([])),
-        &[],
-    );
+    let (out, _) = Approve::new().approve(run_response("unknown", json!([])), &[]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stdout(&out).contains("state: unknown\n"));
     assert_eq!(
@@ -1428,17 +1670,27 @@ fn fix_approve_unknown() {
 
 #[test]
 fn fix_approve_refusals() {
-    for reason in ["not_allowed", "stopped", "plan_expired"] {
+    let t = Approve::new();
+    for reason in [
+        "not_allowed",
+        "stopped",
+        "plan_expired",
+        "signature_invalid",
+        "key_unknown",
+        "key_revoked",
+        "key_not_yours",
+        "approvers_file_invalid",
+    ] {
         let response = format!(r#"{{"ok":false,"error":"{reason}","fingerprint":"{FP}"}}"#);
-        let (out, request) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
-        assert_eq!(request, json!({"op": "fix_approve", "plan_id": PLAN_ID}));
+        let (out, requests) = t.approve(response.clone(), &[]);
+        assert_approval_requests(&requests);
         assert_eq!(out.status.code(), Some(1));
-        assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+        assert_eq!(stdout(&out), format!("{}fingerprint: {FP}\n", ssh_card()));
         assert_eq!(
             stderr(&out),
             format!("seawall: fix approve refused: {reason}\n")
         );
-        let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response, &["--json"]);
+        let (out, _) = t.approve(response, &["--json"]);
         assert_eq!(
             json_of(&out),
             json!({"ok": false, "error": reason, "detail": null, "fingerprint": FP})
@@ -1448,23 +1700,393 @@ fn fix_approve_refusals() {
 
 #[test]
 fn fix_approve_record_failed_with_the_plan_state() {
+    let t = Approve::new();
     let response =
         json!({"ok": false, "error": "record_failed", "plan_id": PLAN_ID, "state": "applied"})
             .to_string();
-    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response.clone(), &[]);
+    let (out, _) = t.approve(response.clone(), &[]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
-        format!("plan: {PLAN_ID}\nstate: applied\nfingerprint: unknown\n")
+        format!(
+            "{}plan: {PLAN_ID}\nstate: applied\nfingerprint: unknown\n",
+            ssh_card()
+        )
     );
     assert_eq!(
         stderr(&out),
         "seawall: fix approve refused: record_failed\n"
     );
-    let (out, _) = ask_gateway(&["fix", "approve", PLAN_ID], response, &["--json"]);
+    let (out, _) = t.approve(response, &["--json"]);
     assert_eq!(
         json_of(&out),
         json!({"ok": false, "error": "record_failed", "detail": null, "plan_id": PLAN_ID, "state": "applied", "fingerprint": null})
+    );
+}
+
+#[test]
+fn fix_approve_of_an_unknown_plan_signs_nothing() {
+    let t = Approve::new();
+    let key = t.key();
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID],
+        vec![r#"{"ok":false,"error":"unknown_plan"}"#.into()],
+        &["--key", &key],
+        "",
+    );
+    assert_eq!(requests, [json!({"op": "plan_show", "plan_id": PLAN_ID})]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+    assert_eq!(stderr(&out), "seawall: fix approve refused: unknown_plan\n");
+}
+
+#[test]
+fn fix_approve_refuses_a_block_that_does_not_match() {
+    let t = Approve::new();
+    let key = t.key();
+    let block = ssh_block(PLAN_ID);
+    let mut wrong_sha: Value = serde_json::from_str(&show_response(&block)).unwrap();
+    wrong_sha["block_sha256"] = json!(hex_sha256(b"another block"));
+    let other_plan = show_response(&ssh_block("p1111111111111111"));
+    for response in [wrong_sha.to_string(), other_plan] {
+        let (out, requests) = t.run(
+            &["fix", "approve", PLAN_ID],
+            vec![response],
+            &["--key", &key, "--json"],
+            "",
+        );
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(out.status.code(), Some(1));
+        let json = json_of(&out);
+        assert_eq!(json["error"], "bad_response", "{json}");
+    }
+}
+
+#[test]
+fn fix_approve_with_an_encrypted_key_asks_once_for_several_plans() {
+    let t = Approve::new();
+    let key = t.dir.path("enc").display().to_string();
+    let out = Command::new(BIN)
+        .args(["key", "create", "--id", "test-approver", "--key", &key])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(b"test pass\ntest pass\n")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let second = "p1111111111111111";
+    let applied = |plan: &str| {
+        json!({"ok": true, "plan_id": plan, "target": "web-1", "state": "applied", "health": [], "fingerprint": FP2})
+            .to_string()
+    };
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID, second],
+        vec![
+            show_response(&ssh_block(PLAN_ID)),
+            show_response(&ssh_block(second)),
+            applied(PLAN_ID),
+            applied(second),
+        ],
+        &["--key", &key, "--json"],
+        "test pass\n",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let ops: Vec<&str> = requests.iter().map(|r| r["op"].as_str().unwrap()).collect();
+    assert_eq!(
+        ops,
+        ["plan_show", "plan_show", "fix_approve", "fix_approve"]
+    );
+    assert_eq!(requests[3]["plan_id"], second);
+    let public = fs::read_to_string(format!("{key}.pub")).unwrap();
+    let parsed = ssh_key::PublicKey::from_openssh(public.trim_end()).unwrap();
+    for (n, plan) in [(2, PLAN_ID), (3, second)] {
+        let sig = ssh_key::SshSig::from_pem(requests[n]["signature"].as_str().unwrap()).unwrap();
+        parsed
+            .verify("seawall-plan", ssh_block(plan).as_bytes(), &sig)
+            .unwrap();
+    }
+    let json = json_of(&out);
+    assert_eq!(json["ok"], true);
+    assert_eq!(json["plans"].as_array().unwrap().len(), 2);
+    assert_eq!(json["not_sent"], json!([]));
+    assert_eq!(json["fingerprint"], FP2);
+
+    // A wrong passphrase sends nothing after plan_show.
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID],
+        vec![show_response(&ssh_block(PLAN_ID))],
+        &["--key", &key],
+        "wrong\n",
+    );
+    assert_eq!(requests.len(), 1);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).starts_with("seawall: key_invalid: "),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn fix_approve_stops_at_the_first_plan_that_is_not_applied() {
+    let t = Approve::new();
+    let key = t.key();
+    let second = "p1111111111111111";
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID, second],
+        vec![
+            show_response(&ssh_block(PLAN_ID)),
+            show_response(&ssh_block(second)),
+            run_response("reversed", json!([])),
+        ],
+        &["--key", &key],
+        "",
+    );
+    assert_eq!(requests.len(), 3);
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out);
+    assert!(text.contains("state: reversed\n"), "{text}");
+    assert!(
+        text.ends_with(&format!("plan: {second} not sent\nfingerprint: {FP2}\n")),
+        "{text}"
+    );
+    assert_eq!(
+        stderr(&out),
+        format!("seawall: fix approve: plan {PLAN_ID} ended reversed\n")
+    );
+}
+
+#[test]
+fn fix_approve_with_signatures_from_a_folder() {
+    let t = Approve::new();
+    let folder = t.dir.path("sigs");
+    fs::create_dir(&folder).unwrap();
+    let block = ssh_block(PLAN_ID);
+    let signature = approver_key(7)
+        .sign("seawall-plan", HashAlg::Sha512, block.as_bytes())
+        .unwrap()
+        .to_pem(LineEnding::LF)
+        .unwrap();
+    let folder_arg = folder.display().to_string();
+    // No signature file: nothing is sent after plan_show.
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID],
+        vec![show_response(&block)],
+        &["--signatures", &folder_arg],
+        "",
+    );
+    assert_eq!(requests.len(), 1);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).starts_with("seawall: signature_unreadable: "),
+        "{}",
+        stderr(&out)
+    );
+    fs::write(folder.join(format!("{PLAN_ID}.plan.sig")), &signature).unwrap();
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID],
+        vec![show_response(&block), run_response("applied", json!([]))],
+        &["--signatures", &folder_arg],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_approval_requests(&requests);
+}
+
+#[test]
+fn fix_approve_with_ssh_keygen() {
+    if !Path::new("/usr/bin/ssh-keygen").exists() {
+        eprintln!("skipped: /usr/bin/ssh-keygen is not on this machine");
+        return;
+    }
+    let t = Approve::new();
+    let key = t.key();
+    let (out, requests) = t.run(
+        &["fix", "approve", PLAN_ID],
+        vec![
+            show_response(&ssh_block(PLAN_ID)),
+            run_response("applied", json!([])),
+        ],
+        &["--key", &key, "--signer", "ssh-keygen"],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_approval_requests(&requests);
+}
+
+#[test]
+fn fix_export_writes_each_block() {
+    let t = Approve::new();
+    let second = "p1111111111111111";
+    let blocks = [
+        ssh_block(PLAN_ID),
+        block_of(second, StepType::AccountLock, &["guest"], None),
+    ];
+    let out_dir = t.dir.path("plans");
+    let out_arg = out_dir.display().to_string();
+    let (out, requests) = t.run(
+        &["fix", "export", PLAN_ID, second],
+        blocks.iter().map(|b| show_response(b)).collect(),
+        &["--out", &out_arg],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        requests,
+        [
+            json!({"op": "plan_show", "plan_id": PLAN_ID}),
+            json!({"op": "plan_show", "plan_id": second}),
+        ]
+    );
+    assert_eq!(mode(&out_dir), 0o700);
+    for (plan, block) in [PLAN_ID, second].iter().zip(&blocks) {
+        let file = out_dir.join(format!("{plan}.plan"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), *block);
+        assert_eq!(mode(&file), 0o644);
+    }
+    let text = stdout(&out);
+    assert!(text.starts_with(&ssh_card()), "{text}");
+    assert!(text.contains("step: account_lock guest\n"), "{text}");
+    assert!(text.contains("guard delay: none\n"), "{text}");
+    assert!(text.ends_with(&format!(
+        "written: {}\nwritten: {}\nfingerprint: unknown\n",
+        out_dir.join(format!("{PLAN_ID}.plan")).display(),
+        out_dir.join(format!("{second}.plan")).display()
+    )));
+    // A second export refuses the files that exist and writes nothing.
+    let (out, _) = t.run(
+        &["fix", "export", PLAN_ID],
+        vec![show_response(&blocks[0])],
+        &["--out", &out_arg, "--json"],
+        "",
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["error"], "export_failed");
+}
+
+/// Runs `seawall key <words> --key <dir>/<name>` with `input` on standard input.
+fn key_command(words: &[&str], key: &Path, input: &str) -> Output {
+    let mut child = Command::new(BIN)
+        .args(words)
+        .arg("--key")
+        .arg(key)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn key_create_writes_an_encrypted_key_pair() {
+    let dir = TempDir::new();
+    let key = dir.path("keys/approver_ed25519");
+    let out = key_command(
+        &["key", "create", "--id", "alice-laptop"],
+        &key,
+        "pass word\npass word\n",
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(mode(&dir.path("keys")), 0o700);
+    assert_eq!(mode(&key), 0o600);
+    let public_file = dir.path("keys/approver_ed25519.pub");
+    assert_eq!(mode(&public_file), 0o644);
+    let private = PrivateKey::from_openssh(fs::read(&key).unwrap()).unwrap();
+    assert!(private.is_encrypted());
+    let opened = private.decrypt("pass word").unwrap();
+    assert_eq!(opened.algorithm(), Algorithm::Ed25519);
+    assert_eq!(opened.comment().as_bytes(), b"alice-laptop");
+    let public = fs::read_to_string(&public_file).unwrap();
+    let words: Vec<&str> = public.trim_end().split(' ').collect();
+    assert_eq!(words[0], "ssh-ed25519");
+    assert_eq!(words[2], "alice-laptop");
+    let user = id_of("-un");
+    let line = format!("alice-laptop ssh-ed25519 {} {user}", words[1]);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "key: {}\npublic key: {}\napprover: {line}\nfingerprint: unknown\n",
+            key.display(),
+            public_file.display()
+        )
+    );
+
+    let shown = key_command(&["key", "show", "--json"], &key, "");
+    assert_eq!(shown.status.code(), Some(0), "{}", stderr(&shown));
+    let json = json_of(&shown);
+    assert_eq!(json["line"], line);
+    assert_eq!(json["key_id"], "alice-laptop");
+    assert_eq!(json["user"], user);
+    assert_eq!(json["fingerprint"], Value::Null);
+
+    // The key exists: nothing changes.
+    let before = fs::read(&key).unwrap();
+    let again = key_command(&["key", "create", "--id", "alice-laptop"], &key, "a\na\n");
+    assert_eq!(again.status.code(), Some(1));
+    assert!(
+        stderr(&again).starts_with("seawall: key_exists: "),
+        "{}",
+        stderr(&again)
+    );
+    assert_eq!(fs::read(&key).unwrap(), before);
+}
+
+#[test]
+fn key_create_refuses_an_empty_or_mismatched_passphrase() {
+    let dir = TempDir::new();
+    let key = dir.path("approver_ed25519");
+    for (input, reason) in [
+        ("\n\n", "passphrase_empty"),
+        ("one\ntwo\n", "passphrase_mismatch"),
+        ("one\n", "passphrase_unreadable"),
+    ] {
+        let out = key_command(&["key", "create", "--id", "a"], &key, input);
+        assert_eq!(out.status.code(), Some(1), "{input:?}");
+        assert!(
+            stderr(&out).starts_with(&format!("seawall: {reason}: ")),
+            "{}",
+            stderr(&out)
+        );
+        assert!(!key.exists());
+        assert!(!dir.path("approver_ed25519.pub").exists());
+    }
+}
+
+#[test]
+fn key_show_refuses_a_key_without_a_key_id() {
+    let dir = TempDir::new();
+    let key = dir.path("k");
+    let mut other = approver_key(9);
+    other.set_comment("alice@host");
+    write_key(&key, &other);
+    let out = key_command(&["key", "show"], &key, "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).starts_with("seawall: key_invalid: "),
+        "{}",
+        stderr(&out)
+    );
+    let out = key_command(&["key", "show"], &dir.path("missing"), "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).starts_with("seawall: key_invalid: "),
+        "{}",
+        stderr(&out)
     );
 }
 

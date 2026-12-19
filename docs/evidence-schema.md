@@ -112,7 +112,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `plan_malformed` | `outcome` | The helper's refusal: the plan block is not in its form |
 | `plan_mismatch` | `outcome` | The helper's refusal: the plan block differs from the command |
 | `host_key_mismatch` | `refusal`, `outcome` | The target offered another host key, or the helper's refusal: the block names a host key that the target does not have |
-| `approvers_file_invalid` | `outcome` | The helper's refusal: the approvers file on the target is invalid |
+| `approvers_file_invalid` | `refusal`, `outcome` | The refusal of `fix_approve`: an approvers file of the tool's machine, `/etc/seawall/approvers` or `/etc/seawall/approvers-revoked`, is invalid. Or the helper's refusal: the approvers file on the target is invalid |
 | `key_unknown` | `refusal`, `outcome` | The signing key is not enrolled |
 | `key_not_yours` | `refusal` | The signing key belongs to another user |
 | `key_revoked` | `refusal` | The signing key is revoked |

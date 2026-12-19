@@ -1,4 +1,5 @@
-//! The fix commands of `seawall`: `fix plan`, `fix approve` and `fix reverse`.
+//! The fix commands of `seawall`: `fix plan`, the request of `fix approve`, and `fix reverse`.
+//! `commands/approve.rs` signs the plans of `fix approve` and writes the files of `fix export`.
 //!
 //! Each sends one request to the gateway socket through the exchange of `scope check` and
 //! `check`, and follows their output rules. The design is docs/designs/seawall.md: "7.
@@ -285,8 +286,16 @@ fn fix_card(plan: &Map<String, Value>, target: &str) -> Result<Vec<String>, Stri
     Ok(card)
 }
 
-pub(crate) fn approve(socket: &Path, plan_id: &str) -> Outcome {
-    let request = request("fix_approve", vec![("plan_id", Value::from(plan_id))]);
+/// Sends `fix_approve` with the signature of the plan's block. `commands/approve.rs` gets the
+/// block and the signature.
+pub(crate) fn approve_signed(socket: &Path, plan_id: &str, signature: &str) -> Outcome {
+    let request = request(
+        "fix_approve",
+        vec![
+            ("plan_id", Value::from(plan_id)),
+            ("signature", Value::from(signature)),
+        ],
+    );
     ask(socket, request, &FIX_APPROVE_LIMITS, |line| {
         run_outcome(line, Run::Approve)
     })

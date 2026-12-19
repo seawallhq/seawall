@@ -3,6 +3,8 @@
 //! the test, never a real server or a key of the user. The fix cases answer the gateway from a
 //! fake executor on a Unix socket in the same folder, never the real executor.
 
+#[path = "support/signing.rs"]
+mod signing;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
@@ -19,6 +21,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 // The accounts of `default-account-unlocked`, in file order: the helper's account list.
+use protocol::plan_block::{PlanBlock, format_utc};
+use protocol::steps::StepType;
 use protocol::sums::Arch;
 use protocol::tables::ACCOUNTS;
 use russh::keys::PrivateKey;
@@ -75,6 +79,10 @@ fn spawn(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Chil
         .args(["--installation", "test-install"])
         .arg("--scope")
         .arg(dir.join("scope.toml"))
+        .arg("--approvers")
+        .arg(dir.join("approvers"))
+        .arg("--approvers-revoked")
+        .arg(dir.join("approvers-revoked"))
         .arg("--read-key")
         .arg(dir.join("read-key"))
         .arg("--config")
@@ -158,11 +166,27 @@ impl Gateway {
     }
 }
 
-/// A new folder with the configuration file `config.toml`, the scope file `scope.toml` when
-/// `scope` is given, and the read key `read-key` with mode 0600 when `key` is given.
+/// The seed of the test approver's key, which the approvers file of `prepare` enrolls for the
+/// test user as `test-approver`.
+const APPROVER: u8 = 7;
+
+/// The name of the test user.
+fn user_name() -> String {
+    let out = Command::new("id").arg("-un").output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// A new folder with the configuration file `config.toml`, the approvers file `approvers` that
+/// enrolls the key of [`APPROVER`] for the test user, an empty `approvers-revoked`, the scope
+/// file `scope.toml` when `scope` is given, and the read key `read-key` with mode 0600 when
+/// `key` is given.
 fn prepare(scope: Option<&str>, key: Option<&PrivateKey>) -> TempDir {
     let dir = TempDir::new();
     fs::write(dir.path("config.toml"), config(30, 3600)).unwrap();
+    let approvers = signing::approvers_line("test-approver", &user_name(), APPROVER);
+    fs::write(dir.path("approvers"), format!("# test\n{approvers}")).unwrap();
+    fs::write(dir.path("approvers-revoked"), "# none\n").unwrap();
     if let Some(scope) = scope {
         fs::write(dir.path("scope.toml"), scope).unwrap();
     }
@@ -1198,11 +1222,39 @@ fn plan_id(client: &mut Client) -> String {
     assert!(plan["expires"].as_str().unwrap().ends_with('Z'));
     assert_eq!(response["lines"][0]["check"], "ssh-password-login");
     assert_eq!(response["lines"][0]["state"], "finding");
-    plan["plan_id"].as_str().unwrap().to_string()
+    let id = plan["plan_id"].as_str().unwrap();
+    // The block names the same change, for the target's pinned host key.
+    let text = plan["block"].as_str().unwrap();
+    assert_eq!(plan["block_sha256"], signing::sha256_hex(text.as_bytes()));
+    let block = PlanBlock::parse(text.as_bytes()).unwrap();
+    assert_eq!(block.target, "web-1");
+    assert_eq!(block.plan_id, id);
+    assert_eq!(block.step, StepType::SshDisablePasswordLogin);
+    assert!(block.args.is_empty());
+    assert_eq!(block.guard, Some(30));
+    assert_eq!(format_utc(block.not_after).unwrap(), plan["expires"]);
+    assert!(block.host_key.starts_with("SHA256:"));
+    assert_eq!(block.nonce.len(), 32);
+    id.to_string()
 }
 
-fn approve(id: &str) -> String {
-    json!({ "op": "fix_approve", "plan_id": id }).to_string()
+/// The block of a plan, from `plan_show`.
+fn block_of(client: &mut Client, id: &str) -> String {
+    let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+    assert_eq!(shown["ok"], true, "{shown}");
+    shown["block"].as_str().unwrap().to_string()
+}
+
+/// The `fix_approve` request of a plan with this signature.
+fn signed(id: &str, signature: &str) -> String {
+    json!({ "op": "fix_approve", "plan_id": id, "signature": signature }).to_string()
+}
+
+/// Sends `fix_approve` for the plan with the test approver's signature over its block, which
+/// `plan_show` gives, and returns the response.
+fn approve(client: &mut Client, id: &str) -> Value {
+    let block = block_of(client, id);
+    client.send(&signed(id, &signing::sign(block.as_bytes(), APPROVER)))
 }
 
 fn reverse(id: &str) -> String {
@@ -1230,7 +1282,7 @@ fn non_approver_approves() {
     let executor = FakeExecutor::ok(&gw);
     let mut client = gw.connect();
     let id = plan_id(&mut client);
-    refused(&client.send(&approve(&id)), "not_allowed");
+    refused(&approve(&mut client, &id), "not_allowed");
     refused(&client.send(&reverse(&id)), "not_allowed");
     refused(&client.send(r#"{"op":"evidence_export"}"#), "not_available");
     assert!(executor.requests().is_empty());
@@ -1278,7 +1330,7 @@ fn record_write_fails_before_apply() {
     let id = plan_id(&mut client);
     fs::remove_dir_all(&gw.record).unwrap();
     fs::write(&gw.record, b"not a folder").unwrap();
-    let response = client.send(&approve(&id));
+    let response = approve(&mut client, &id);
     assert_eq!(response["ok"], false, "{response}");
     assert_eq!(response["error"], "record_failed", "{response}");
     assert!(executor.requests().is_empty());
@@ -1298,7 +1350,7 @@ fn failed_health_check_reverses() {
     let executor = FakeExecutor::start(&gw, answer);
     let mut client = gw.connect();
     let id = plan_id(&mut client);
-    let response = client.send(&approve(&id));
+    let response = approve(&mut client, &id);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["state"], "reversed", "{response}");
     assert_eq!(response["plan_id"], id.as_str());
@@ -1336,13 +1388,13 @@ fn health_checks_pass_then_the_fix_reverses() {
     let executor = FakeExecutor::ok(&gw);
     let mut client = gw.connect();
     let id = plan_id(&mut client);
-    let response = client.send(&approve(&id));
+    let response = approve(&mut client, &id);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["state"], "applied", "{response}");
     assert_eq!(response["health"][0]["passed"], true);
     assert_eq!(executor.ops(), ["apply", "confirm"]);
     assert_eq!(executor.requests()[0]["guard_delay"], 30);
-    refused(&client.send(&approve(&id)), "plan_not_pending");
+    refused(&approve(&mut client, &id), "plan_not_pending");
 
     let response = client.send(&reverse(&id));
     assert_eq!(response["ok"], true, "{response}");
@@ -1374,7 +1426,7 @@ fn a_plan_expires() {
     let mut client = gw.connect();
     let id = plan_id(&mut client);
     thread::sleep(Duration::from_secs(2));
-    refused(&client.send(&approve(&id)), "plan_expired");
+    refused(&approve(&mut client, &id), "plan_expired");
     assert!(executor.requests().is_empty());
     plan_id(&mut client);
 }
@@ -1425,7 +1477,10 @@ fn fix_plan_refusals() {
             r#"{"op":"fix_plan","target":"web-1","check":"package-below-fixed"}"#,
             "argument_not_in_file",
         ),
-        (r#"{"op":"fix_approve","plan_id":"p0"}"#, "unknown_plan"),
+        (
+            r#"{"op":"fix_approve","plan_id":"p0","signature":"x"}"#,
+            "unknown_plan",
+        ),
         (r#"{"op":"fix_reverse","plan_id":"p0"}"#, "unknown_plan"),
     ];
     for (request, reason) in cases {
@@ -1500,6 +1555,236 @@ fn fix_plan_of_a_human_only_finding() {
     assert_eq!(response["lines"][0]["state"], "clean");
 }
 
+// --- signed approvals and plan_show -------------------------------------------------------------
+
+#[test]
+fn a_signed_approval_sends_the_block_and_the_signature() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let block = block_of(&mut client, &id);
+    let signature = signing::sign(block.as_bytes(), APPROVER);
+    let response = client.send(&signed(&id, &signature));
+    assert_eq!(response["state"], "applied", "{response}");
+    assert_eq!(executor.ops(), ["apply", "confirm"]);
+    let apply = &executor.requests()[0];
+    assert_eq!(apply["block"], block.as_str());
+    assert_eq!(apply["signature"], signature.as_str());
+    assert_eq!(apply["step"], "ssh_disable_password_login");
+    assert_eq!(apply["guard_delay"], 30);
+    // The confirm carries neither.
+    assert!(executor.requests()[1].get("block").is_none());
+    assert!(executor.requests()[1].get("signature").is_none());
+    let lines = gw.records();
+    let approval = &lines[1];
+    assert_eq!(approval["kind"], "approval");
+    assert_eq!(approval["corr"], id.as_str());
+    let outputs = &approval["outputs"];
+    assert_eq!(outputs["key_id"], "test-approver");
+    assert_eq!(outputs["key_fingerprint"], signing::fingerprint(APPROVER));
+    assert_eq!(
+        outputs["block_sha256"],
+        signing::sha256_hex(block.as_bytes())
+    );
+    assert_eq!(outputs["block"], block.as_str());
+    assert_eq!(outputs["signature"], signature.as_str());
+    assert_eq!(lines[2]["kind"], "intent");
+    assert_eq!(lines[2]["outputs"]["block"], block.as_str());
+    assert!(lines[2]["outputs"].get("signature").is_none());
+    assert_eq!(
+        evidence::verify_chain(&gw.record).unwrap(),
+        response["fingerprint"]
+    );
+    assert_eq!(
+        server.commands()[..2],
+        ["inspect helper_checksum", "inspect ssh_password_login"]
+    );
+}
+
+/// Asserts that the last record line is the refusal of `fix_approve` with this reason, on
+/// `web-1` with the plan id as `corr`.
+fn approve_refused(gw: &Gateway, response: &Value, id: &str, reason: &str) {
+    let fingerprint = refused(response, reason);
+    let lines = gw.records();
+    let last = lines.last().unwrap();
+    assert_eq!(last["kind"], "refusal", "{reason}");
+    assert_eq!(last["action"], "fix_approve", "{reason}");
+    assert_eq!(last["target"], "web-1", "{reason}");
+    assert_eq!(last["corr"], id, "{reason}");
+    assert_eq!(last["outputs"]["reason"], reason);
+    assert_eq!(evidence::verify_chain(&gw.record).unwrap(), fingerprint);
+}
+
+#[test]
+fn each_refused_signature_sends_nothing() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let block = block_of(&mut client, &id);
+    let good = signing::sign(block.as_bytes(), APPROVER);
+    let approvers = gw.dir.path("approvers");
+    let revoked = gw.dir.path("approvers-revoked");
+    let enrolled = fs::read_to_string(&approvers).unwrap();
+    let commands = server.commands().len();
+
+    // No signature, and an empty one.
+    let missing = json!({ "op": "fix_approve", "plan_id": id }).to_string();
+    approve_refused(&gw, &client.send(&missing), &id, "signature_missing");
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, "")),
+        &id,
+        "signature_missing",
+    );
+    // A key that the approvers file does not hold.
+    let other = signing::sign(block.as_bytes(), APPROVER + 1);
+    approve_refused(&gw, &client.send(&signed(&id, &other)), &id, "key_unknown");
+    // A signature over an altered block, and one in another namespace.
+    let altered = block.replacen("guard 30", "guard 31", 1);
+    assert_ne!(altered, block);
+    let over_altered = signing::sign(altered.as_bytes(), APPROVER);
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, &over_altered)),
+        &id,
+        "signature_invalid",
+    );
+    let file_namespace = signing::sign_in(block.as_bytes(), APPROVER, "file");
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, &file_namespace)),
+        &id,
+        "signature_invalid",
+    );
+    // A revoked key.
+    fs::write(&revoked, format!("{}\n", signing::fingerprint(APPROVER))).unwrap();
+    approve_refused(&gw, &client.send(&signed(&id, &good)), &id, "key_revoked");
+    fs::write(&revoked, "").unwrap();
+    // A key of another user.
+    let theirs = signing::approvers_line("test-approver", "someone-else", APPROVER);
+    fs::write(&approvers, theirs).unwrap();
+    approve_refused(&gw, &client.send(&signed(&id, &good)), &id, "key_not_yours");
+    // An approvers file of another form, and a missing revoked file.
+    fs::write(&approvers, "test-approver\n").unwrap();
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, &good)),
+        &id,
+        "approvers_file_invalid",
+    );
+    let detail = gw.records().last().unwrap()["outputs"]["detail"].clone();
+    assert!(detail.as_str().unwrap().contains("approvers"), "{detail}");
+    fs::write(&approvers, &enrolled).unwrap();
+    fs::remove_file(&revoked).unwrap();
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, &good)),
+        &id,
+        "approvers_file_invalid",
+    );
+    fs::write(&revoked, "").unwrap();
+
+    // Nothing reached the executor or the target, and the plan is still pending.
+    assert!(executor.requests().is_empty());
+    assert_eq!(server.commands().len(), commands);
+    let response = client.send(&signed(&id, &good));
+    assert_eq!(response["state"], "applied", "{response}");
+    assert_eq!(executor.ops(), ["apply", "confirm"]);
+}
+
+#[test]
+fn the_refusals_of_fix_approve_come_in_order() {
+    let (gw, _server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let executor = FakeExecutor::ok(&gw);
+    let mut client = gw.connect();
+    let id = plan_id(&mut client);
+    let block = block_of(&mut client, &id);
+    let good = signing::sign(block.as_bytes(), APPROVER);
+    let approvers = gw.dir.path("approvers");
+    let revoked = gw.dir.path("approvers-revoked");
+    let enrolled = fs::read_to_string(&approvers).unwrap();
+
+    // With a broken approvers file: a missing signature comes first, then an unknown plan,
+    // whose refusal line has no target.
+    fs::write(&approvers, "broken\n").unwrap();
+    let missing = json!({ "op": "fix_approve", "plan_id": id }).to_string();
+    approve_refused(&gw, &client.send(&missing), &id, "signature_missing");
+    let unknown = client.send(&signed("p0", &good));
+    refused(&unknown, "unknown_plan");
+    let last = gw.records().last().unwrap().clone();
+    assert_eq!(last["target"], Value::Null);
+    assert_eq!(last["corr"], "p0");
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, &good)),
+        &id,
+        "approvers_file_invalid",
+    );
+    fs::write(&approvers, &enrolled).unwrap();
+
+    // A revoked key: a bad signature or an unknown key is refused as such, so a forged
+    // signature never shows whether a key is revoked.
+    fs::write(&revoked, format!("{}\n", signing::fingerprint(APPROVER))).unwrap();
+    let altered = signing::sign(b"another block\n", APPROVER);
+    approve_refused(
+        &gw,
+        &client.send(&signed(&id, &altered)),
+        &id,
+        "signature_invalid",
+    );
+    // Revocation comes before ownership.
+    let theirs = signing::approvers_line("test-approver", "someone-else", APPROVER);
+    fs::write(&approvers, theirs).unwrap();
+    approve_refused(&gw, &client.send(&signed(&id, &good)), &id, "key_revoked");
+    assert!(executor.requests().is_empty());
+}
+
+#[test]
+fn plan_show_gives_the_block_and_the_card() {
+    for operator in [true, false] {
+        let (operators, approvers) = if operator {
+            (primary_group(), NO_GROUP.to_string())
+        } else {
+            (NO_GROUP.to_string(), primary_group())
+        };
+        let (gw, _server) = fix_gateway(&operators, &approvers, "enabled");
+        let mut client = gw.connect();
+        let id = plan_id(&mut client);
+        let lines = gw.records().len();
+        let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+        assert_eq!(shown["ok"], true, "{shown}");
+        assert_eq!(shown["plan_id"], id.as_str());
+        assert_eq!(shown["target"], "web-1");
+        let block = shown["block"].as_str().unwrap();
+        assert_eq!(shown["block_sha256"], signing::sha256_hex(block.as_bytes()));
+        let parsed = PlanBlock::parse(block.as_bytes()).unwrap();
+        assert_eq!(parsed.plan_id, id);
+        assert_eq!(shown["not_after"], format_utc(parsed.not_after).unwrap());
+        assert_eq!(
+            shown["card"],
+            json!({
+                "check": "ssh-password-login",
+                "step": "ssh_disable_password_login",
+                "words": [],
+                "health": ["ssh_reconnect"],
+                "worst_effect": StepType::SshDisablePasswordLogin.worst_effect(),
+            })
+        );
+        // It is the block of the fix_plan answer, and asking again gives the same block.
+        assert_eq!(gw.records()[0]["outputs"]["plan"]["block"], block);
+        assert_eq!(block_of(&mut client, &id), block);
+        // An unknown plan, and a request without a plan id.
+        let unknown = client.send(r#"{"op":"plan_show","plan_id":"p0"}"#);
+        assert_eq!(unknown, json!({ "ok": false, "error": "unknown_plan" }));
+        // plan_show writes no record line.
+        assert_eq!(gw.records().len(), lines);
+        refused(&client.send(r#"{"op":"plan_show"}"#), "malformed_request");
+        assert_eq!(gw.records().len(), lines + 1);
+    }
+}
+
 // --- stop, resume and recovery ---------------------------------------------------------------
 
 const STOP: &str = r#"{"op":"stop"}"#;
@@ -1545,9 +1830,9 @@ fn stop_then_resume() {
     let id = plan_id(&mut client);
     // A stop refuses the approval and leaves the plan pending.
     controlled(&client.send(STOP), true);
-    refused(&client.send(&approve(&id)), "stopped");
+    refused(&approve(&mut client, &id), "stopped");
     controlled(&client.send(RESUME), false);
-    let response = client.send(&approve(&id));
+    let response = approve(&mut client, &id);
     assert_eq!(response["state"], "applied", "{response}");
     assert_eq!(executor.ops(), ["apply", "confirm"]);
     assert_eq!(
@@ -1697,6 +1982,9 @@ fn an_unfinished_action_is_found_at_start() {
         }
 
         let mut client = gw.connect();
+        // A plan restored from an intent line without a block has nothing to show or sign.
+        let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+        assert_eq!(shown, json!({ "ok": false, "error": "unknown_plan" }));
         if state == "unknown" {
             refused(&client.send(PLAN), "target_busy");
         } else {

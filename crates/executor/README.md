@@ -1,6 +1,6 @@
 # crates/executor
 
-This crate is `seawall-executord`, the executor service of Seawall. It holds the write key and runs `seawall-helper apply`, `confirm` and `reverse` over SSH as `seawall-write` on the target that a request names. It implements "Processes on the tool's machine" and "6. `crates/executor/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
+This crate is `seawall-executord`, the executor service of Seawall. It holds the write key and runs `seawall-helper apply`, `confirm` and `reverse` over SSH as `seawall-write` on the target that a request names. An `apply` request carries the plan block and the approver's signature over it. The executor writes both to the helper's standard input, and the helper checks them before any change. `confirm` and `reverse` send no input. It implements "Processes on the tool's machine" and "6. `crates/executor/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
 Its socket is for the gateway only. The executor admits only the user in `--gateway-user`, and answers any other user with `not_allowed`. An agent never connects to it, as [docs/agents.md](../../docs/agents.md) says. The gateway calls it from `fix_approve` and `fix_reverse`.
 
@@ -19,13 +19,13 @@ seawall-executord --socket <path> --write-key <file> --scope <file> --gateway-us
 
 All four arguments are required. The executor exits 2 for a usage error. It exits 1 when it cannot start, for example for an unknown `--gateway-user` or a socket that another executor listens on.
 
-Before each mode, the executor runs the gateway's gate on the same SSH session. The host key must equal the pin. The output of `seawall-helper inspect helper_checksum` must equal a line of `helper/SHA256SUMS`, the helper that ships with the tool, for either architecture. A line of `helper/SHA256SUMS.previous`, the helper of the previous release, does not pass. The gateway reads such a target, but the executor changes nothing on it. A gate that fails runs no mode, with the reason `helper_checksum_mismatch` and a detail that names the installed checksum and both lines. The executor writes no record line. It logs one line for each request to standard error, with no key material.
+Before each mode, the executor runs the gateway's gate on the same SSH session. The host key must equal the pin. The output of `seawall-helper inspect helper_checksum` must equal a line of `helper/SHA256SUMS`, the helper that ships with the tool, for either architecture. A line of `helper/SHA256SUMS.previous`, the helper of the previous release, does not pass. The gateway reads such a target, but the executor changes nothing on it. A gate that fails runs no mode, with the reason `helper_checksum_mismatch` and a detail that names the installed checksum and both lines. An `apply` needs a `block` string and a `signature` string, with at most 8192 bytes of the two together. Any other `apply` is `malformed_request` before any connection. The executor checks no more of them: the helper on the target checks the signature. The executor writes no record line. It logs one line for each request to standard error, with no key material.
 
 ## Files
 
 *   [Cargo.toml](Cargo.toml): the crate and its binary `seawall-executord`. It uses the `scope` and `read` modules of the [gateway](../gateway/README.md) crate. It takes the forms of the step types and of the plan id, and the guard delay range, from the [protocol](../protocol/README.md) crate.
 *   [src/main.rs](src/main.rs): the arguments, the socket, the caller check, the framing, the request checks, the gate, the mode call and its exit mapping, and the responses.
-*   [tests/executor_tests.rs](tests/executor_tests.rs): the caller check, the refusals and `apply`, `confirm` and `reverse` against a test SSH server.
+*   [tests/executor_tests.rs](tests/executor_tests.rs): the caller check, the refusals and `apply`, `confirm` and `reverse` against a test SSH server. The server keeps the standard input of each command: the exact block and signature for `apply`, and no bytes for the others.
 
 ## Test
 

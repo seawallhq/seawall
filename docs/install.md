@@ -48,6 +48,14 @@ The file holds four settings with these defaults:
 
 The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
 
+Install the two approvers files too. They hold no key yet: step 9 adds the keys.
+
+```sh
+sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
+```
+
+The gateway reads both at each `fix_approve`. `/etc/seawall/approvers` holds one line `<key id> <user> <key type> <base64 public key>` for each approver key, at most 64. `/etc/seawall/approvers-revoked` holds one `SHA256:<base64>` fingerprint for each revoked key. Lines that start with `#` are comments, and no line is empty. A file that is missing or breaks a rule makes `fix_approve` refuse with `approvers_file_invalid`.
+
 ## 4. Create the installation and the keys
 
 ```sh
@@ -78,7 +86,7 @@ sudo systemctl enable --now seawall-gatewayd.service
 systemctl status seawall-gatewayd.service
 ```
 
-The unit reads the installation identifier from `/etc/seawall/installation`. Before `seawall init` has run, the start fails, and `systemctl status` names the missing file.
+The unit reads the installation identifier from `/etc/seawall/installation`. Before `seawall init` has run, the start fails, and `systemctl status` names the missing file. The unit passes the scope file, the two approvers files of step 3 and the read key to the gateway.
 
 ## 7. Start the executor
 
@@ -114,9 +122,26 @@ sudo usermod -aG seawall-operators <user>
 
 The record folder belongs to the group `seawall-operators`. So add an approver who runs the `seawall evidence` commands to `seawall-operators` too. A new group takes effect at the user's next login.
 
+Each approver signs every plan that they approve with a key of their own. The approver makes the key and prints its line:
+
+```sh
+seawall key create --id <key id>
+seawall key show
+```
+
+The key id is 1 to 32 of `a-z`, `0-9` and `-`, and does not start with `-`. `seawall key create` writes `~/.config/seawall/approver_ed25519` and its `.pub` file, encrypted with a passphrase that it asks for twice. `seawall key show` prints `<key id> <key type> <base64 public key> <user>`. Add the key to `/etc/seawall/approvers` with the user name in the second field:
+
+```sh
+seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | sudo tee -a /etc/seawall/approvers
+```
+
+Run the first command as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 10.
+
+To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says.
+
 ## 10. Prepare each target
 
-Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers.
+Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 9.
 
 ## 11. Check the targets
 
@@ -150,6 +175,9 @@ It prints one line for each check on each target, with its state, such as `clean
 | `/etc/seawall/config.toml` | root, 0644 | The configuration file |
 | `/etc/seawall/installation` | root, 0644 | The installation identifier, from `seawall init` |
 | `/etc/seawall/scope.toml` | root, 0644 | The scope file |
+| `/etc/seawall/approvers` | root, 0644 | The approvers' keys, each with its user |
+| `/etc/seawall/approvers-revoked` | root, 0644 | The fingerprints of the revoked approver keys |
+| `~/.config/seawall/approver_ed25519`, `.pub` | the approver, 0600 and 0644 | An approver's key pair, from `seawall key create`, in the approver's home folder |
 | `/var/lib/seawall/` | root, 0755 | The home folder of the three service users |
 | `/var/lib/seawall/keys/` | root, 0755 | The keys, from `seawall init` |
 | `/var/lib/seawall/keys/gw/` | `seawall-gw`, 0700 | The read key `read`, mode 0600 |
@@ -179,7 +207,7 @@ sudo seawall uninstall
 It stops and disables the re-test timer, the gateway and the executor, and stops a re-test that is running. Then it removes these items, when they exist, and prints `removed` and the item for each:
 
 *   The four unit files in `/etc/systemd/system/`, then it runs `systemctl daemon-reload`.
-*   `/etc/seawall/`, with the configuration, the installation identifier and the scope file.
+*   `/etc/seawall/`, with the configuration, the installation identifier, the scope file and the approvers files.
 *   `/var/lib/seawall/keys/`, with both key pairs.
 *   `/etc/sysusers.d/seawall.conf`.
 *   The users `seawall-retest`, `seawall-exec` and `seawall-gw`, their groups and the groups `seawall-operators` and `seawall-approvers`.

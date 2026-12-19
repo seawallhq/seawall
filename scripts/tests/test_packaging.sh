@@ -48,11 +48,26 @@ grep -qxF 'const RECORD_FILE_BYTES: u64 = 16 * 1024 * 1024;' "$root/crates/gatew
 gw_exec="$(unit_value "$gw" ExecStart)"
 [ -n "$gw_exec" ] || fail "the gateway unit has no ExecStart="
 for arg in "--record $record_dir " "--socket /run/seawall/gateway.sock " \
+  "--approvers /etc/seawall/approvers " "--approvers-revoked /etc/seawall/approvers-revoked " \
   "--read-key /var/lib/seawall/keys/gw/read'" "< /etc/seawall/installation "; do
   case "$gw_exec" in
     *"$arg"*) ;;
     *) fail "the gateway ExecStart= lacks '$arg'" ;;
   esac
+done
+
+# The two approvers files ship with their header and no key line: only comment lines, and no
+# empty line, which the gateway refuses.
+for name in approvers approvers-revoked; do
+  f="$pkg/$name"
+  [ -f "$f" ] || fail "packaging/$name is missing"
+  case "$(head -n 1 "$f")" in
+    "# /etc/seawall/$name: "*) ;;
+    *) fail "packaging/$name has no header line" ;;
+  esac
+  if grep -qv '^#' "$f"; then
+    fail "packaging/$name has a line that is not a comment"
+  fi
 done
 # The executor unit passes its socket, the write key of init, the scope file and the gateway's
 # user.

@@ -8,11 +8,11 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2 and 64, and the plan id and guard delay limits. Also `SIGNED_PLANS_REQUIRED`, `false` today: the helper's `apply` then still runs a plan that comes with no signature.
+*   [src/lib.rs](src/lib.rs): the modules, the exit codes 0, 1, 2 and 64, and the plan id and guard delay limits. Also `SIGNED_PLANS_REQUIRED`, which is `true`: the helper's `apply` refuses a plan that comes with no signature.
 *   [src/facts.rs](src/facts.rs): `FACTS` and `Fact`, with the form of each fact's arguments and of its value, and the 64 KiB output limit. The fact `approver_keys` (`APPROVER_KEYS`) prints the keys of a target's approvers file.
 *   [src/plan_block.rs](src/plan_block.rs): `PlanBlock`, which writes and parses the nine lines of the plan block, and `format_utc` and `parse_utc` for its `not-after` time. Like the parsers, it asks no clock.
 *   [src/sshsig.rs](src/sshsig.rs): `verify`, which checks an `SSHSIG` signature over a block against the enrolled keys and returns the key id. It also holds `PublicKey` with its fingerprint, `KeyId`, `SigError` and the armor lines `BEGIN` and `END`. `fingerprint_of_blob` and `fingerprint_of_public_key_line` give the fingerprint of a public key of any type. The helper compares it with a block's `host-key`. It accepts `ssh-ed25519` and `sk-ssh-ed25519@openssh.com` keys, and checks with `ed25519-dalek`.
-*   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and what it changes. Also `HEALTH_TYPES` and `HealthType`.
+*   [src/steps.rs](src/steps.rs): `STEP_TYPES`, `IMPLEMENTED_STEPS` and `StepType`, with the form of each step's words, its health types and what it changes. `StepType::description()` and `StepType::worst_effect()` give the text of the fix card that an approver reads before signing. The gateway's `plan_show` and `seawall fix approve` both print it. Also `HEALTH_TYPES` and `HealthType`.
 *   [src/tables.rs](src/tables.rs): `ACCOUNTS`, `NEVER_LOCKED` and `LISTENING_VALUES`, and `Program`, the programs that the helper runs, each with its absolute path.
 *   [src/args.rs](src/args.rs): the `valid_*` functions for each word form, and `ArgError`.
 *   [src/sums.rs](src/sums.rs): `HelperSums`, which parses `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` and matches a checksum against them, and `sha256_hex`.

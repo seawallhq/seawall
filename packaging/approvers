@@ -1,0 +1,6 @@
+# /etc/seawall/approvers: the approvers' keys that the gateway accepts on fix_approve.
+# Install it owned by root with mode 0644. One line for each approver key:
+#   <key id> <user> <key type> <base64 public key>
+# <key id> is the key id of seawall key show, <user> the approver's user name on this machine,
+# and <key type> ssh-ed25519 or sk-ssh-ed25519@openssh.com. At most 64 key lines. Lines that
+# start with # are comments. Empty lines are not allowed.
