@@ -611,7 +611,7 @@ A human-only check file, such as `package-below-fixed`, has no fix, so its findi
 *   For a check file of another fact, the advice is `<fact> [<argument>] is <value>`.
 *   The check line with state `finding` opens a human-only pair for `retest`, as a `check` line does.
 
-When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[],"fingerprint":"<fp>"}`, with the lines written.
+When the gate stops the target, or the read is `clean` or `check_failed`, no plan exists and the target stays free. The response is `{"ok":false,"error":"not_a_finding","lines":[...],"fingerprint":"<fp>"}`, with the lines written. When the read is `clean` or `check_failed`, `lines` has the form of the `check` response. When the gate stops the target, `lines` holds one response line of the gate, with state `refused` and the reason of the refusal.
 
 The gate of `fix_plan` is stricter than the gate of `check`. A target on the helper of the previous release gets no plan, because the executor applies a plan only with the current helper. The gateway writes a `refusal` line with `outputs` `{"reason":"helper_too_old","expected":"<the matched previous line>","installed":"<hex>"}`. Its response line has state `refused` and reason `helper_too_old`, and the response is `not_a_finding`. A helper that matches no line gives the `refusal` line of `helper_checksum_mismatch`, with `expected` the `x86_64` line of `helper/SHA256SUMS`, as for `scope_check`.
 

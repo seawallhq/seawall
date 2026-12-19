@@ -87,24 +87,36 @@ Each skill ran over the changed text of each document, in the order better-writi
 | Document | better-writing | no-ai-slop | humanizer |
 | --- | --- | --- | --- |
 | `helper/README.md` | The 27-word opening sentence split in two. | Colons are file-list labels, no pattern found. No change. | No pattern found. No change. |
-| `helper/install.md` | Four sentences over 20 words split: the `FAILED` stop, the pending-plan step, the rebuild opening, the intro list. Conditions moved before the command ("If it prints ..."). | No pattern found. No change. | No pattern found. No change. |
+| `helper/install.md` | Four sentences over 20 words split: the `FAILED` stop, the pending-plan step, the rebuild opening, the intro list. Conditions moved before the command ("If it prints ..."). Code-review fixes: the new pointer to "Replace a shell helper" and the `&&` sentences are within 20 words, no finding. | No pattern found. No change. Code-review fixes: no pattern found. | No pattern found. No change. Code-review fixes: no pattern found. |
 | `scripts/README.md` | No finding. | No pattern found. No change. | No pattern found. No change. |
 | `docs/threat-model.md` | Two long sentences of "The helper checksum" split, the file name moved to the subject. | Colon reveal "It starts no shell: it runs ..." made two sentences. | No pattern found. No change. |
-| `range/README.md` | The seed paragraph and the last provision step split into shorter sentences. | No pattern found. No change. | No pattern found. No change. |
+| `range/README.md` | The seed paragraph and the last provision step split into shorter sentences. Code-review fixes: the seed sentence lost its size claim, no finding. | No pattern found. No change. Code-review fixes: no pattern found. | No pattern found. No change. Code-review fixes: no pattern found. |
 | `crates/helper/README.md` | The 31-word sentence on the same words and codes split. The first paragraph, then six sentences, split in two. | Colon reveal in the opening sentence rewritten as a plain sentence. | No pattern found. No change. |
 | `crates/README.md` | No finding: a table cell. | No pattern found. No change. | No pattern found. No change. |
 | `crates/executor/README.md` | The colon sentence on the previous helper split in two. | No pattern found. No change. | No pattern found. No change. |
-| `docs/agents.md` | The `scope_check` opening and the `helper_too_old` sentence split or shortened. | No pattern found. No change. | No pattern found. No change. |
+| `docs/agents.md` | The `scope_check` opening and the `helper_too_old` sentence split or shortened. Code-review fixes: the `fix_plan` gate-stop sentence became three sentences of at most 22 words, no finding. | No pattern found. No change. Code-review fixes: no pattern found. | No pattern found. No change. Code-review fixes: no pattern found. |
 
 Spec review: required
 
+## Code-review fixes
+
+The triage of `code-review.md` marks [3] to [7] to fix. Each is fixed:
+
+*   [3] `crates/gateway/src/main.rs`: the line "The response of a `fix_plan` that found no finding for the argument." moved above `fn not_a_finding`.
+*   [4] `docs/agents.md`, the `fix_plan` section: the gate-stop response shows `"lines":[...]` and says that `lines` holds one gate line with state `refused` and the reason.
+*   [5] `range/up.sh` and `range/README.md`: the claim "a static binary of a few MiB" is dropped in both places.
+*   [6] `helper/install.md` step 3: `sha256sum -c` and `install` are joined with `&&`, so a failed check installs nothing.
+*   [7] `helper/install.md` step 3: a pointer to "Replace a shell helper" now comes before the install block.
+
+The three P3 findings of `followups.md` are the same as [3], [4] and [5], so they are fixed too.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1: `[✅ LGTM]`, three P3 findings written to `followups.md`, no change outside the records folder.
+*   Step done: code-review fixes [3] to [7], see "## Code-review fixes".
 *   Reviewed head: 5481ccdd5d764cbbb8b5e5407a97d05f9356089e.
-*   Head: the commit "docs: triage of diff review round 1 of TEST-2362".
-*   Next: open the pull request and run the code review.
-*   Read: this checklist, `diff-review.md`, `followups.md`.
+*   Head: the commit "fix: code-review findings of TEST-2362".
+*   Next: diff review of the fixes (rule 16), input `git diff 5481ccdd5d764cbbb8b5e5407a97d05f9356089e`.
+*   Read: this checklist, `code-review.md`.
 
 ---
 

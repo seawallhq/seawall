@@ -37,15 +37,17 @@ The accounts get no password. Debian and Ubuntu set `UsePAM yes` in `/etc/ssh/ss
 
 ## 3. Install the helper
 
-Check the binary against its line of `SHA256SUMS`, then install it:
+If the target has the shell helper of an earlier version, do "Replace a shell helper" below first.
+
+Check the binary against its line of `SHA256SUMS`. The install runs only when the check passes:
 
 ```sh
 arch=$(uname -m)
-grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c -
-install -o root -g root -m 0755 "seawall-helper-$arch" /usr/local/sbin/seawall-helper
+grep "  seawall-helper-$arch\$" SHA256SUMS | sha256sum -c - &&
+  install -o root -g root -m 0755 "seawall-helper-$arch" /usr/local/sbin/seawall-helper
 ```
 
-`sha256sum -c` prints `seawall-helper-<arch>: OK`. If it prints `FAILED`, or if `grep` finds no line, stop. Then the binary is not the one of this version, or the architecture has no helper.
+`sha256sum -c` prints `seawall-helper-<arch>: OK`. If it prints `FAILED`, or if `grep` finds no line, the install does not run. Stop there. Then the binary is not the one of this version, or the architecture has no helper.
 
 ### Replace a shell helper
 

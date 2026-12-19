@@ -339,8 +339,7 @@ for m in $machines; do
     echo 'bootcmd:'
     echo '  - [sh, -c, "systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true; systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true"]'
     echo 'write_files:'
-    # The helper does not go here: a static binary of a few MiB does not fit the seed in base64.
-    # It goes on the seed as a file of its own, below.
+    # The helper binary does not go here. It goes on the seed as a file of its own, below.
     for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
       "sudoers.d/seawall:0440:$sudoers"; do
       target=${entry%%:*}

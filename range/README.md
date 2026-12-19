@@ -186,7 +186,7 @@ The `integration` workflow runs the test after the M1 range test, with the expor
 
 ## How a machine is provisioned
 
-Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 16 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, because a static binary of a few MiB does not fit the user data. It uses `mkfs.vfat` and `mcopy`, which need no root.
+Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 16 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, not in the user data. It uses `mkfs.vfat` and `mcopy`, which need no root.
 
 *   The machine gets one ed25519 host key from the run and no other.
 *   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the list of `default-account-unlocked.toml`, so with it a clean machine has a finding.

@@ -1476,7 +1476,6 @@ impl<'a> Fix<'a> {
     }
 }
 
-/// The response of a `fix_plan` that found no finding for the argument.
 /// The response of `fix_plan` for a target that the gate stopped: `not_a_finding` with one
 /// response line that has no check and no results.
 fn gate_stopped_response(name: &str, state: &str, reason: &str, fingerprint: &str) -> Value {
@@ -1490,6 +1489,7 @@ fn gate_stopped_response(name: &str, state: &str, reason: &str, fingerprint: &st
     }))
 }
 
+/// The response of a `fix_plan` that found no finding for the argument.
 fn not_a_finding(line: Value) -> Value {
     let fingerprint = line["fingerprint"].clone();
     json!({

@@ -75,3 +75,7 @@ The findings are numbered [1] to [7] in the order of the output. Each was checke
 *   [7] nit, `helper/install.md` line 50: fix. Confirmed: "Replace a shell helper" (line 50) follows the install block (lines 42 to 46), but it tells the operator what to check before the binary replaces the shell helper. Trivial: move the section, or a one-line pointer to it, above the install block.
 
 To fix: [3], [4], [5], [6], [7]. Contested: [1], [2], both `nit`, recorded here alone (rule 17). No `important` finding is contested.
+
+## Fixes
+
+Fixed: [3], [4], [5], [6], [7], in the commit "fix: code-review findings of TEST-2362". See "## Code-review fixes" in `egm_lite_checklist.md`.
