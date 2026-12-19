@@ -71,10 +71,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, the P1 fixed (the "## Writing audit" section restored), scripts/check.sh run.
-*   Head: the commit "docs: triage diff review round 1 of TEST-2363".
-*   Next: diff review round 2 of the diff against the merge base with origin/main.
-*   Read: this checklist, diff-review.md.
+*   Step done: triage of diff review round 2, Final verdict: LGTM, two P3 findings in followups.md.
+*   Head: the commit "docs: triage diff review round 2 of TEST-2363".
+*   Next: open the pull request and run the code review.
+*   Read: this checklist, diff-review.md, followups.md.
 
 ---
 

@@ -13,3 +13,22 @@ Notes (no finding): I checked the rest of the diff. scripts/check-integration.sh
 *   [1] [P1] PROPOSE FIX (applied): confirmed. The build step's edit anchored on the `## Gate changes` text inside the rule 8 entry of the "AGENTS.md rules for the reviewers:" line. That line is back as it was at 62a7cd7, and the six records now sit unchanged under their own "## Writing audit" heading, before "## Gate changes".
 
 Final verdict: findings 1
+
+## Round 2
+
+Reviewed head: 885da2c525b13e1c3da0bb3af0a959a42bfe5b40
+
+[✅ LGTM]
+
+[P3] AGENTS.md line 77 ("The integration check"): "scripts/tests/test_check_integration.sh checks both steps with stub range scripts in step 9 of scripts/check.sh" leaves out the stub `cargo` that the test now puts first on PATH for the `helper-test` call. Fix: "with stub range scripts and a stub `cargo`".
+
+[P3] scripts/tests/test_check_integration.sh lines 4-11: the reflowed header comment has two lines far longer than the rest ("files, docs/ or .claude/ only is light; ... a rename of a heavy file to a light path, an all-zero base, an unknown" and "base and a missing base are heavy. Step 2: every heavy case first calls cargo run ... helper-test"). Fix: rewrap the paragraph to the ~100-column width of the other lines.
+
+Notes (no finding): the round 1 P1 is fixed: the "AGENTS.md rules for the reviewers:" line is whole again, and the six records sit under their own "## Writing audit" heading, one per document and skill. scripts/check-integration.sh runs the `helper-test` call from the repository root after both setup checks and before the `finish` trap, the `rm -rf` of `<dir>/logs` and `<dir>/m2-record` and range/up.sh, and fails as `aarch64` with exit 1 and no range/down.sh. A light change and an existing `<dir>/run/` never reach it. xtask `helper-test` sets `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64` (crates/xtask/src/main.rs lines 497-503 and 755-761). The workflow installs `qemu-user` and `qemu-user-binfmt`, lists them in `dpkg-query`, and checks that `/proc/sys/fs/binfmt_misc/qemu-aarch64` is readable and its first line is `enabled`, with an `::error::` line otherwise. It prints the entry. The last-line check of the run step is unchanged and still matches `PASS range`. `bash scripts/tests/test_check_integration.sh` passes all 20 cases locally, the new `FAIL aarch64` case and both `GIT_DIR` cases included. The test checks that `m2-record` and `logs` survive a failed `helper-test`. shellcheck is clean on both shell files. AGENTS.md, scripts/README.md, crates/xtask/README.md and the failure line in docs/designs/check_library.md agree with the code. The task leaves crates/, Cargo.lock and rust-toolchain.toml alone, so HS1 needs no SHA256SUMS change. "## Gate changes" names both gate files and has no "Accepted by:" line. The commits carry no AI attribution. The two [⚠️ UNVERIFIED] risks (the helper tests under qemu as the runner's user, and the job's time) are deferred to the pull request's `integration` run, as the checklist says. The change adds no pinned dependency: `qemu-user` and `qemu-user-binfmt` are distribution packages, like the job's other packages.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX (deferred to followups.md): confirmed. AGENTS.md line 77 says the test uses "stub range scripts" only, while the test header (lines 3-4) also puts a stub `cargo` first on PATH for the `helper-test` call. The round passed, so the fix waits for a later edit of AGENTS.md (rule 5).
+*   [2] [P3] PROPOSE FIX (deferred to followups.md): confirmed. Lines 5 and 6 of the header comment in scripts/tests/test_check_integration.sh run to 148 and 116 columns, the others to about 95, and line 10 breaks after 45. The round passed, so the rewrap waits for a later edit of that file (rule 5).
+
+Final verdict: LGTM
