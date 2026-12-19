@@ -42,3 +42,24 @@ Checked:
 1.  [P3] `egm_lite_checklist.md` "## Decisions" says the `debver.rs` functions are copied unchanged, which no longer holds after code-review fix 2. PROPOSE FIX, fixed in this round inside the records folder. Evidence: `crates/protocol/src/debver.rs` lines 10-12 refuse a non-digit epoch, while `crates/checks/src/lib.rs` still accepts `+1`. The "**`debver.rs`.**" bullet now names the stricter epoch, the "**Sources.**" bullet points to it, and "## Pre-review exclusions" says task 4 brings the stricter form to `crates/checks`. No change outside the records folder.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 1bb5150e95a8f0bbbed7c8229a12f8981a3906a4
+
+[✅ LGTM]
+
+Clean claim checked (rebase round, reviewed head 1bb5150e95a8f0bbbed7c8229a12f8981a3906a4):
+- Re-running git range-diff --creation-factor=100 5ab8f82..4b5559a a2327e8..1bb5150 in the worktree gives the same output as the range-diff file (it differs only by a trailing newline).
+- All 10 task commits are paired. None is unpaired (no < or > lines). Nine pair as "=".
+- Pair 4 (feat: crates/protocol ...) differs only in one hunk header (@@ llms.txt: ...). The header changed because main rewrote llms.txt line "The work is at milestone M0." That is allowed. No added or removed line changed, and no file header line changed.
+- The new head equals the reviewed head and the worktree HEAD. The new base a2327e8 equals origin/main.
+- The last reviewed head b7a8b2d is an ancestor of the old head 4b5559a. git diff --name-only b7a8b2d 4b5559a lists only docs/tasks/test-2356/{code-review.md,diff-review.md,egm_lite_checklist.md}, all in the records folder. So the old head holds no unreviewed code.
+
+Sanity check against the new base: main between the old and new base touched none of Cargo.toml, Cargo.lock, deny.toml, crates/README.md or docs/dependencies.md. The task's llms.txt line "the Rust workspace and its six crates" still matches the six crate directories at the head (checks, cli, evidence, executor, gateway, protocol).
+
+### Triage
+
+No findings. The rebase onto `a2327e8` changed no added or removed line of the task, so nothing needs a fix or a follow-up.
+
+Final verdict: LGTM

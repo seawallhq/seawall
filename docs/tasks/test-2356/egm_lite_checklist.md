@@ -88,10 +88,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail. `code-review.md` ends with "Blocking issues: none".
-*   Last reviewed head: b7a8b2d900c2fa50a26f2e802839a7cb3dc13426. Head: the commit "docs: code review has no blocking issues (TEST-2356)" on task/test-2356.
+*   Step done: triage of diff review round 3 (rebase), verdict LGTM, no findings.
+*   Last reviewed head: 1bb5150e95a8f0bbbed7c8229a12f8981a3906a4. Head: the commit "docs: triage of diff review round 3 (TEST-2356)" on task/test-2356.
 *   Next: push, put the PASS line for the pushed head in the pull request body, then `gh pr ready`.
-*   Read: `code-review.md`, this checklist.
+*   Read: `diff-review.md` "## Round 3 (rebase)", this checklist.
 
 ## Known risks
 
