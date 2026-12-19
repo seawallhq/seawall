@@ -1,8 +1,7 @@
-//! The Rust port of `helper/seawall-helper`, read side: CL0 task 5 of
+//! The Rust port of `helper/seawall-helper`, read and write sides: CL0 tasks 5 and 6 of
 //! docs/designs/check_library.md. [`parse_args`] checks the words of a call as the shell helper
-//! does, in its order and with its reasons. On Linux, [`inspect`] reads the first slice's 7 facts.
-//! The write modes come with CL0 task 6. Until then, `apply`, `confirm` and `reverse` are
-//! refused.
+//! does, in its order and with its reasons. On Linux, [`inspect`] reads the first slice's 7 facts,
+//! and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step types.
 //!
 //! The argument checks are portable, so `cargo test --workspace` runs them on every host. The
 //! modules that run programs and read files are Linux only.
@@ -11,8 +10,12 @@
 
 use std::ffi::OsString;
 
-use protocol::args::ArgError;
+use protocol::args::{
+    ArgError, valid_account_name, valid_addresses, valid_guard_delay, valid_plan_id, valid_port,
+};
 use protocol::facts::Fact;
+use protocol::steps::StepType;
+use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
 #[cfg(target_os = "linux")]
 pub mod fsops;
@@ -20,6 +23,8 @@ pub mod fsops;
 pub mod inspect;
 #[cfg(target_os = "linux")]
 pub mod run;
+#[cfg(target_os = "linux")]
+pub mod write;
 
 /// The prefix of the one stderr line of a refusal or a failure.
 pub const PREFIX: &str = "seawall-helper: ";
@@ -44,6 +49,27 @@ pub enum Command {
         /// The argument word of the fact, for a fact that takes one.
         argument: Option<String>,
     },
+    /// `apply <step type> <parameter>... <plan id> [<guard delay>]`
+    Apply {
+        /// The step type.
+        step: StepType,
+        /// The parameter words of the step type, checked by [`check_step`].
+        words: Vec<String>,
+        /// The plan id.
+        plan_id: String,
+        /// The guard delay in seconds, from 30 to 3600.
+        delay: Option<u32>,
+    },
+    /// `confirm <plan id>`
+    Confirm {
+        /// The plan id.
+        plan_id: String,
+    },
+    /// `reverse <plan id>`
+    Reverse {
+        /// The plan id.
+        plan_id: String,
+    },
 }
 
 /// The words of the call after the program name, as text. A word that is not UTF-8 gets U+FFFD in
@@ -63,7 +89,13 @@ pub fn parse_args(words: &[&str]) -> Result<Command, Refusal> {
     };
     match mode {
         "inspect" => parse_inspect(rest),
-        "apply" | "confirm" | "reverse" => Err(Refusal::new("this build has no write modes")),
+        "apply" => parse_apply(rest),
+        "confirm" => Ok(Command::Confirm {
+            plan_id: one_plan_id(mode, rest)?,
+        }),
+        "reverse" => Ok(Command::Reverse {
+            plan_id: one_plan_id(mode, rest)?,
+        }),
         _ => Err(Refusal::new("unknown mode")),
     }
 }
@@ -82,6 +114,114 @@ fn parse_inspect(words: &[&str]) -> Result<Command, Refusal> {
         fact,
         argument: arguments.first().map(|a| a.to_string()),
     })
+}
+
+/// The checks of `apply`, in the shell's order: a step type, a known step type, the number of
+/// words, the step's parameters ([`check_step`]), the plan id, then the guard delay.
+fn parse_apply(words: &[&str]) -> Result<Command, Refusal> {
+    let Some((&name, rest)) = words.split_first() else {
+        return Err(Refusal::new("apply needs a step type"));
+    };
+    let Some(step) = StepType::from_name(name) else {
+        return Err(Refusal::new("unknown step type"));
+    };
+    let np = step.words().len();
+    if rest.len() != np + 1 && rest.len() != np + 2 {
+        return Err(Refusal(format!(
+            "{name} takes {np} parameters, a plan id and an optional guard delay"
+        )));
+    }
+    let (parameters, rest) = rest.split_at(np);
+    check_step(step, parameters)?;
+    let plan_id = rest[0];
+    if !valid_plan_id(plan_id) {
+        return Err(Refusal::new("the plan id is not valid"));
+    }
+    let delay = match rest.get(1) {
+        None => None,
+        Some(&d) => match d.parse::<u32>() {
+            Ok(seconds) if valid_guard_delay(d) => Some(seconds),
+            _ => {
+                return Err(Refusal::new(
+                    "the guard delay is not a number of seconds from 30 to 3600",
+                ));
+            }
+        },
+    };
+    Ok(Command::Apply {
+        step,
+        words: parameters.iter().map(|w| w.to_string()).collect(),
+        plan_id: plan_id.to_string(),
+        delay,
+    })
+}
+
+/// The one plan id of `confirm` and `reverse`: the shell's `write_mode_plan` checks.
+fn one_plan_id(mode: &str, words: &[&str]) -> Result<String, Refusal> {
+    let [plan_id] = words else {
+        return Err(Refusal(format!("{mode} takes one plan id")));
+    };
+    if !valid_plan_id(plan_id) {
+        return Err(Refusal::new("the plan id is not valid"));
+    }
+    Ok(plan_id.to_string())
+}
+
+/// Checks the parameter words of a step type against the input rules of `apply`, as the shell's
+/// `check_step` does, and returns the step line: the step type and its words, one blank between
+/// them. `apply` and the check of a saved step file in `reverse` both call it.
+pub fn check_step(step: StepType, words: &[&str]) -> Result<String, Refusal> {
+    match step {
+        StepType::SshDisablePasswordLogin => {
+            if !words.is_empty() {
+                return Err(Refusal::new(
+                    "ssh_disable_password_login takes no parameter",
+                ));
+            }
+        }
+        StepType::AccountLock => {
+            let [name] = words else {
+                return Err(Refusal::new("account_lock takes one account name"));
+            };
+            check_account(name)?;
+        }
+        StepType::FirewallRestrictPort => {
+            let [port, addresses] = words else {
+                return Err(Refusal::new(
+                    "firewall_restrict_port takes a port and a list of allowed addresses",
+                ));
+            };
+            if !valid_port(port) {
+                return Err(Refusal::new("the port is not valid"));
+            }
+            if !valid_addresses(addresses) {
+                return Err(Refusal::new("the list of allowed addresses is not valid"));
+            }
+        }
+    }
+    let mut line = step.name().to_string();
+    for word in words {
+        line.push(' ');
+        line.push_str(word);
+    }
+    Ok(line)
+}
+
+/// Whether `account_lock` may lock the account: the shell's `check_account`, with the closed
+/// account list of `protocol::tables`.
+fn check_account(name: &str) -> Result<(), Refusal> {
+    if !valid_account_name(name) {
+        return Err(Refusal::new("the account name is not valid"));
+    }
+    if NEVER_LOCKED.contains(&name) {
+        return Err(Refusal(format!("the account {name} may not be locked")));
+    }
+    if ACCOUNTS.contains(&name) {
+        return Ok(());
+    }
+    Err(Refusal(format!(
+        "the account {name} is not in the helper's account list"
+    )))
 }
 
 /// The shell's reason for an argument error of a fact.

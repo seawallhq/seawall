@@ -1,0 +1,2047 @@
+//! `apply`, `confirm` and `reverse` of the first slice's 3 step types, as `apply`, `confirm`,
+//! `reverse` and the functions that they call in `helper/seawall-helper` do them: the same order
+//! of checks and effects, the same saved state, lock, reverse timer, `reverse-failed` marker,
+//! reasons and exit codes. A saved state that the shell helper wrote is read here, and the other
+//! way round.
+//!
+//! The effects go through the [`Target`] trait: [`RealTarget`] for the binary, and a fake target
+//! with a temporary folder and a fake program runner in the unit tests. Every file change goes
+//! through [`crate::fsops`], and every program through [`crate::run`].
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use protocol::facts::Fact;
+use protocol::parse::passwd_shadow;
+use protocol::steps::StepType;
+use protocol::tables::Program;
+use protocol::{EXIT_CANNOT, EXIT_CHANGED};
+
+use crate::fsops;
+use crate::inspect::{self, HELPER_PATH, STATE_DIR};
+use crate::run::{self, Output, RunError};
+use crate::{Refusal, check_step};
+
+/// The folder of the sshd drop-ins.
+pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
+/// The name of the drop-in of `ssh_disable_password_login` in [`DROP_IN_DIR`].
+pub const DROP_IN_NAME: &str = "00-seawall.conf";
+/// The text of the drop-in.
+const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n";
+/// The longest wait for the lock of a run that the reverse timer did not start.
+pub const LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// A write mode that failed: exit [`EXIT_CANNOT`] (the target is as before) or
+/// [`EXIT_CHANGED`] (the target can be changed, the saved state stays), with the reason of the
+/// one stderr line, without its prefix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// The exit code, 1 or 2.
+    pub code: i32,
+    /// The reason.
+    pub reason: String,
+}
+
+/// The shell's `quit <code> <reason>`.
+fn quit<T>(code: i32, reason: impl Into<String>) -> Result<T, Failure> {
+    Err(Failure {
+        code,
+        reason: reason.into(),
+    })
+}
+
+/// What the write modes need from the machine.
+pub trait Target {
+    /// Runs a program and captures its standard output: [`run::run`].
+    fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError>;
+    /// Runs a program with its standard output to `/dev/null`: [`run::status`].
+    fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError>;
+    /// Runs a program with `input` on its standard input: [`run::run_with_input`].
+    fn status_with_input(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Option<i32>, RunError>;
+    /// The folder of the saved states, [`STATE_DIR`].
+    fn state_dir(&self) -> PathBuf;
+    /// The folder of the sshd drop-ins, [`DROP_IN_DIR`].
+    fn drop_in_dir(&self) -> PathBuf;
+    /// The owner and group that the drop-in gets: root:root.
+    fn drop_in_owner(&self) -> (u32, u32);
+    /// The value of an `inspect` fact, or an empty value when it cannot be read: the shell's
+    /// `read_fact`, which drops the reason.
+    fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String;
+    /// The text of `/proc/self/cgroup`, or `None` when it cannot be read.
+    fn self_cgroup(&self) -> Option<String>;
+    /// The longest wait for the lock of a run that the reverse timer did not start, [`LOCK_WAIT`].
+    fn lock_wait(&self) -> Duration;
+}
+
+/// The machine the helper runs on.
+pub struct RealTarget;
+
+impl Target for RealTarget {
+    fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+        run::run(program, args)
+    }
+
+    fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
+        run::status(program, args)
+    }
+
+    fn status_with_input(
+        &self,
+        program: Program,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<Option<i32>, RunError> {
+        run::run_with_input(program, args, input)
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        PathBuf::from(STATE_DIR)
+    }
+
+    fn drop_in_dir(&self) -> PathBuf {
+        PathBuf::from(DROP_IN_DIR)
+    }
+
+    fn drop_in_owner(&self) -> (u32, u32) {
+        (0, 0)
+    }
+
+    fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
+        inspect::run(fact, argument).unwrap_or_default()
+    }
+
+    fn self_cgroup(&self) -> Option<String> {
+        fsops::read_self_cgroup().ok()
+    }
+
+    fn lock_wait(&self) -> Duration {
+        LOCK_WAIT
+    }
+}
+
+/// Whether a program started and exited 0.
+fn ok(result: Result<Option<i32>, RunError>) -> bool {
+    matches!(result, Ok(Some(0)))
+}
+
+/// The standard output of a program that exited 0, else `None`: the shell's `x=$(...) || ...`.
+fn output_of(target: &dyn Target, program: Program, args: &[&str]) -> Option<String> {
+    match target.capture(program, args) {
+        Ok(out) if out.success() => Some(out.stdout),
+        _ => None,
+    }
+}
+
+/// A saved state file's text, or `None`: the shell's `$(cat <file>)`.
+fn read(path: &Path) -> Option<String> {
+    fsops::read_text(path).ok()
+}
+
+/// The shell's `enter_write_mode`. Standard output and the standard error of the programs go to
+/// `/dev/null` through [`crate::run`], so only the mask is left.
+fn enter_write_mode() {
+    fsops::private_umask();
+}
+
+/// The lock file in the state folder.
+fn lock_path(target: &dyn Target) -> PathBuf {
+    target.state_dir().join(".lock")
+}
+
+/// Takes the exclusive lock of the write modes, so that a reverse started by the timer and a
+/// confirm or a manual reverse never run at the same time: the shell's `take_lock`. The timer's
+/// own reverse waits with no limit, because nothing retries it. Every other run waits at most
+/// [`Target::lock_wait`]. The caller keeps the descriptor, and with it the lock, until it returns
+/// to `main`, which exits.
+fn take_lock(target: &dyn Target, timer_run: bool) -> Result<std::os::fd::OwnedFd, Failure> {
+    let path = lock_path(target);
+    let shown = path.display();
+    let Ok(fd) = fsops::open_lock(&path) else {
+        return quit(EXIT_CANNOT, format!("cannot open {shown}"));
+    };
+    if timer_run {
+        if fsops::lock(&fd).is_err() {
+            return quit(EXIT_CANNOT, format!("cannot take the lock {shown}"));
+        }
+    } else if !matches!(fsops::lock_within(&fd, target.lock_wait()), Ok(true)) {
+        return quit(
+            EXIT_CANNOT,
+            format!("another run of the helper held {shown} for 60 seconds"),
+        );
+    }
+    Ok(fd)
+}
+
+/// The shell's `fail_reverse`: leaves the marker `reverse-failed` in the saved state, then
+/// exits 2. A failure to write it is ignored, because the exit 2 already says that the target can
+/// be changed.
+fn fail_reverse<T>(saved: &Path, reason: impl Into<String>) -> Result<T, Failure> {
+    let _ = fsops::touch(&saved.join("reverse-failed"));
+    quit(EXIT_CHANGED, reason)
+}
+
+/// The shell's `account_letter`: the status letter of `passwd -S` (`L`, `P` or `NP`), or an
+/// empty one.
+fn account_letter(target: &dyn Target, name: &str) -> &'static str {
+    let Some(out) = output_of(target, Program::Passwd, &["-S", name]) else {
+        return "";
+    };
+    match passwd_shadow::status_letter(&out, name) {
+        Ok(passwd_shadow::Letter::L) => "L",
+        Ok(passwd_shadow::Letter::P) => "P",
+        Ok(passwd_shadow::Letter::Np) => "NP",
+        Err(_) => "",
+    }
+}
+
+/// The shell's `account_expiry`: field 8 of `getent shadow` as it is written there, empty for
+/// never, or `None` when `getent` fails or the line does not have the form of
+/// [`passwd_shadow::expiry`].
+fn account_expiry(target: &dyn Target, name: &str) -> Option<String> {
+    let out = output_of(target, Program::Getent, &["shadow", name])?;
+    passwd_shadow::expiry(&out, name).ok()?;
+    // The parser checked one line of 9 fields, so its field 8 is there.
+    out.split('\n')
+        .next()
+        .and_then(|line| line.split(':').nth(7))
+        .map(str::to_string)
+}
+
+/// The shell's `timer_loaded`: whether the reverse timer of the plan is loaded.
+fn timer_loaded(target: &dyn Target, plan_id: &str) -> Result<bool, Failure> {
+    let unit = format!("seawall-reverse-{plan_id}.timer");
+    match output_of(
+        target,
+        Program::Systemctl,
+        &["show", "-p", "LoadState", "--value", &unit],
+    ) {
+        Some(state) => Ok(state == "loaded"),
+        None => quit(EXIT_CANNOT, "systemctl show failed"),
+    }
+}
+
+/// The shell's `stop_unit`: stops the unit. A unit that is not loaded counts as stopped.
+fn stop_unit(target: &dyn Target, unit: &str) -> bool {
+    if ok(target.status(Program::Systemctl, &["stop", unit])) {
+        return true;
+    }
+    output_of(
+        target,
+        Program::Systemctl,
+        &["show", "-p", "LoadState", "--value", unit],
+    )
+    .is_some_and(|state| state == "not-found")
+}
+
+/// What `nft list tables` says of a table: the shell's `table_present` and its exit codes 0, 1
+/// and 2.
+#[derive(Debug, PartialEq, Eq)]
+enum Table {
+    Present,
+    Absent,
+    Failed,
+}
+
+fn table_present(target: &dyn Target, table: &str) -> Table {
+    let Some(tables) = output_of(target, Program::Nft, &["list", "tables"]) else {
+        return Table::Failed;
+    };
+    if format!("\n{tables}\n").contains(&format!("\ntable inet {table}\n")) {
+        Table::Present
+    } else {
+        Table::Absent
+    }
+}
+
+/// A step that passed [`check_step`]: its type, its words and its step line.
+struct Step {
+    step: StepType,
+    words: Vec<String>,
+    line: String,
+}
+
+impl Step {
+    fn new(step: StepType, words: &[&str]) -> Result<Self, Refusal> {
+        Ok(Self {
+            step,
+            line: check_step(step, words)?,
+            words: words.iter().map(|w| w.to_string()).collect(),
+        })
+    }
+
+    /// The account of `account_lock`.
+    fn account(&self) -> &str {
+        self.words.first().map_or("", String::as_str)
+    }
+}
+
+/// The paths of one plan: its saved state and the drop-in.
+struct Plan<'a> {
+    target: &'a dyn Target,
+    plan_id: &'a str,
+    saved: PathBuf,
+}
+
+impl Plan<'_> {
+    fn drop_in(&self) -> PathBuf {
+        self.target.drop_in_dir().join(DROP_IN_NAME)
+    }
+
+    fn table(&self) -> String {
+        format!("seawall-{}", self.plan_id)
+    }
+
+    fn timer(&self) -> String {
+        format!("seawall-reverse-{}.timer", self.plan_id)
+    }
+
+    fn service(&self) -> String {
+        format!("seawall-reverse-{}.service", self.plan_id)
+    }
+}
+
+// --- The prior state, the step and its restore, for each step type -------------------------
+// The perform_ and restore_ functions give the reason of a failure, or None on success.
+
+fn save_ssh(plan: &Plan<'_>, dir: &Path) -> Result<(), String> {
+    let drop_in = plan.drop_in();
+    if fsops::exists_or_link(&drop_in) {
+        if fsops::is_link(&drop_in) || !fsops::is_file(&drop_in) {
+            return Err(format!("{} is not a regular file", drop_in.display()));
+        }
+        if fsops::copy_new(&drop_in, &dir.join("sshd_conf")).is_err() {
+            return Err(format!("cp of {} failed", drop_in.display()));
+        }
+    }
+    Ok(())
+}
+
+fn perform_ssh(plan: &Plan<'_>) -> Option<String> {
+    let target = plan.target;
+    let drop_in = plan.drop_in();
+    if fsops::write_replace(
+        &target.drop_in_dir(),
+        DROP_IN_NAME,
+        DROP_IN_TEXT.as_bytes(),
+        target.drop_in_owner(),
+        0o644,
+    )
+    .is_err()
+    {
+        return Some(format!("cannot write {}", drop_in.display()));
+    }
+    if !ok(target.status(Program::Sshd, &["-t"])) {
+        return Some("sshd -t refused the configuration".to_string());
+    }
+    let value = target.read_fact(Fact::SshPasswordLogin, None);
+    if value != "disabled" {
+        let value = if value.is_empty() {
+            "unreadable"
+        } else {
+            &value
+        };
+        return Some(format!(
+            "ssh_password_login is {value} after the step, not disabled"
+        ));
+    }
+    reload_ssh(target)
+}
+
+fn reload_ssh(target: &dyn Target) -> Option<String> {
+    if ok(target.status(
+        Program::Systemctl,
+        &["try-reload-or-restart", "ssh.service"],
+    )) {
+        None
+    } else {
+        Some("systemctl try-reload-or-restart ssh.service failed".to_string())
+    }
+}
+
+fn restore_ssh(plan: &Plan<'_>) -> Option<String> {
+    let target = plan.target;
+    let drop_in = plan.drop_in();
+    let copy = plan.saved.join("sshd_conf");
+    if fsops::is_file(&copy) {
+        if fsops::restore_copy(&copy, &target.drop_in_dir(), DROP_IN_NAME).is_err() {
+            return Some(format!("cannot put back {}", drop_in.display()));
+        }
+    } else if fsops::remove_file(&drop_in).is_err() || fsops::exists(&drop_in) {
+        return Some(format!("cannot remove {}", drop_in.display()));
+    }
+    if !ok(target.status(Program::Sshd, &["-t"])) {
+        return Some("sshd -t refused the restored configuration".to_string());
+    }
+    reload_ssh(target)
+}
+
+fn save_account(plan: &Plan<'_>, step: &Step, dir: &Path) -> Result<(), String> {
+    let name = step.account();
+    let letter = account_letter(plan.target, name);
+    if letter.is_empty() {
+        return Err("passwd -S failed or printed an unexpected form".to_string());
+    }
+    let Some(expiry) = account_expiry(plan.target, name) else {
+        return Err("cannot read the expiry date".to_string());
+    };
+    // One line each: the letter, and the prior field 8, empty for never.
+    if fsops::write_new(&dir.join("status"), format!("{letter}\n").as_bytes()).is_err()
+        || fsops::write_new(&dir.join("expire"), format!("{expiry}\n").as_bytes()).is_err()
+    {
+        return Err("cannot write the saved state".to_string());
+    }
+    Ok(())
+}
+
+/// The step locks the password and expires the account in one shadow write. sshd checks the
+/// expiry date through PAM also for a key login, so the account takes no new login.
+fn perform_account(plan: &Plan<'_>, step: &Step) -> Option<String> {
+    let target = plan.target;
+    let name = step.account();
+    if !ok(target.status(Program::Usermod, &["-L", "-e", "1", name])) {
+        return Some("usermod -L -e 1 failed".to_string());
+    }
+    if account_letter(target, name) != "L" {
+        return Some("passwd -S does not give L after usermod -L -e 1".to_string());
+    }
+    if account_expiry(target, name).as_deref() != Some("1") {
+        return Some("the expiry date is not 1 after usermod -L -e 1".to_string());
+    }
+    None
+}
+
+/// The letter of `status` says how to restore the password lock. `L` changes nothing. Then
+/// `chage -E` puts back the expiry date of `expire`, `-1` for an empty one (never). The check
+/// compares both with the saved values exactly. A saved state with no `expire` file comes from a
+/// helper before the expiry date, which never changed it, so the expiry date stays as it is.
+fn restore_account(plan: &Plan<'_>, step: &Step) -> Option<String> {
+    let target = plan.target;
+    let name = step.account();
+    let letter = read(&plan.saved.join("status")).unwrap_or_default();
+    match letter.as_str() {
+        "L" => {}
+        "P" => {
+            if !ok(target.status(Program::Usermod, &["-U", name])) {
+                return Some("usermod -U failed".to_string());
+            }
+        }
+        "NP" => {
+            if !ok(target.status(Program::Passwd, &["-d", name])) {
+                return Some("passwd -d failed".to_string());
+            }
+        }
+        _ => return Some("the saved status letter is not L, P or NP".to_string()),
+    }
+    let expire_path = plan.saved.join("expire");
+    if !fsops::exists_or_link(&expire_path) {
+        if account_letter(target, name) != letter {
+            return Some(format!(
+                "passwd -S does not give {letter} after the restore"
+            ));
+        }
+        return None;
+    }
+    let expire = read(&expire_path).unwrap_or_else(|| "x".to_string());
+    if !expire.bytes().all(|c| c.is_ascii_digit()) {
+        return Some("the saved expiry date is not empty or a number of days".to_string());
+    }
+    let days = if expire.is_empty() { "-1" } else { &expire };
+    if !ok(target.status(Program::Chage, &["-E", days, name])) {
+        return Some("chage -E failed".to_string());
+    }
+    if account_letter(target, name) != letter {
+        return Some(format!(
+            "passwd -S does not give {letter} after the restore"
+        ));
+    }
+    if account_expiry(target, name).as_deref() != Some(expire.as_str()) {
+        let shown = if expire.is_empty() { "never" } else { &expire };
+        return Some(format!("the expiry date is not {shown} after the restore"));
+    }
+    None
+}
+
+fn save_firewall(plan: &Plan<'_>, dir: &Path) -> Result<(), String> {
+    if fsops::write_new(&dir.join("table"), format!("{}\n", plan.table()).as_bytes()).is_err() {
+        return Err("cannot write the saved state".to_string());
+    }
+    Ok(())
+}
+
+/// The rules of the table of `firewall_restrict_port`, as the shell's `perform_firewall` writes
+/// them for `nft -f -`, with the newline of its `printf '%s\n'`.
+fn firewall_rules(table: &str, port: u16, addresses: &str) -> String {
+    let other = match port {
+        1 => "0, 2-65535".to_string(),
+        65535 => "0-65534".to_string(),
+        _ => format!("0-{}, {}-65535", port - 1, port + 1),
+    };
+    let (v6, v4): (Vec<&str>, Vec<&str>) = addresses.split(',').partition(|a| a.contains(':'));
+    let mut rules = format!(
+        "table inet {table} {{\n\
+         \tchain input {{\n\
+         \t\ttype filter hook input priority -10; policy drop;\n\
+         \t\tiif \"lo\" accept\n\
+         \t\tct state established,related accept\n\
+         \t\tmeta l4proto {{ 0-5, 7-255 }} accept\n\
+         \t\ttcp dport {{ {other} }} accept"
+    );
+    if !v4.is_empty() {
+        rules.push_str(&format!(
+            "\n\t\ttcp dport {port} ip saddr {{ {} }} accept",
+            v4.join(", ")
+        ));
+    }
+    if !v6.is_empty() {
+        rules.push_str(&format!(
+            "\n\t\ttcp dport {port} ip6 saddr {{ {} }} accept",
+            v6.join(", ")
+        ));
+    }
+    rules.push_str("\n\t}\n}\n");
+    rules
+}
+
+/// The table drops new TCP connections to the port from addresses outside the list, and accepts
+/// every other packet. nftables drops a packet that any base chain drops, so the other tables
+/// keep their own rules.
+fn perform_firewall(plan: &Plan<'_>, step: &Step) -> Option<String> {
+    let target = plan.target;
+    let table = plan.table();
+    let port_word = step.words[0].as_str();
+    // check_step checked the port, so the parse does not fail.
+    let Ok(port) = port_word.parse::<u16>() else {
+        return Some("the port is not valid".to_string());
+    };
+    let rules = firewall_rules(&table, port, &step.words[1]);
+    if !ok(target.status_with_input(Program::Nft, &["-f", "-"], rules.as_bytes())) {
+        return Some("nft -f refused the table".to_string());
+    }
+    if !ok(target.status(Program::Nft, &["list", "table", "inet", &table])) {
+        return Some(format!(
+            "nft list table found no table {table} after the step"
+        ));
+    }
+    let value = target.read_fact(Fact::Listening, Some(port_word));
+    match value.as_str() {
+        "" => Some(format!(
+            "listening {port_word} cannot be read after the step"
+        )),
+        // blocked: the list holds no entry of any family that the listener serves, so no served
+        // family has a counted accept under the table's policy drop chain.
+        "non-local firewall=restricted" | "non-local firewall=blocked" => None,
+        v if v.starts_with("non-local") => Some(format!(
+            "listening {port_word} is {v} after the step, not non-local firewall=restricted or blocked"
+        )),
+        _ => None,
+    }
+}
+
+/// A table that is already gone counts as restored.
+fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
+    let target = plan.target;
+    let table = plan.table();
+    let _ = target.status(Program::Nft, &["delete", "table", "inet", &table]);
+    match table_present(target, &table) {
+        Table::Present => Some("nft delete table failed".to_string()),
+        Table::Failed => Some("nft list tables failed".to_string()),
+        Table::Absent => None,
+    }
+}
+
+/// Restores the prior state of the step type.
+fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
+    match step.step {
+        StepType::SshDisablePasswordLogin => restore_ssh(plan),
+        StepType::AccountLock => restore_account(plan, step),
+        StepType::FirewallRestrictPort => restore_firewall(plan),
+    }
+}
+
+/// `apply <step type> <parameter>... <plan id> [<guard delay>]`, after [`crate::parse_args`]
+/// accepted the words: saves the prior state, schedules the reverse timer when a guard delay is
+/// given, then runs the step. A step that fails is restored at once.
+pub fn apply(
+    target: &dyn Target,
+    step: StepType,
+    words: &[String],
+    plan_id: &str,
+    delay: Option<u32>,
+) -> Result<(), Failure> {
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let step = match Step::new(step, &words) {
+        Ok(step) => step,
+        // parse_args checked the words, so this does not happen.
+        Err(Refusal(reason)) => return quit(protocol::EXIT_REFUSED, reason),
+    };
+    enter_write_mode();
+    let state_dir = target.state_dir();
+    let shown = state_dir.display();
+    if !fsops::is_directory(&state_dir) {
+        if fsops::exists_or_link(&state_dir) {
+            return quit(EXIT_CANNOT, format!("{shown} is not a directory"));
+        }
+        // Another first-time apply can create it at the same time.
+        if fsops::make_private_dir(&state_dir).is_err() && !fsops::is_directory(&state_dir) {
+            return quit(EXIT_CANNOT, format!("cannot create {shown}"));
+        }
+    }
+    let _lock = take_lock(target, false)?;
+    let plan = Plan {
+        target,
+        plan_id,
+        saved: state_dir.join(plan_id),
+    };
+    if fsops::exists_or_link(&plan.saved) {
+        return quit(
+            EXIT_CANNOT,
+            format!("plan {plan_id} already has a saved state"),
+        );
+    }
+    if timer_loaded(target, plan_id)? {
+        return quit(
+            EXIT_CANNOT,
+            format!("plan {plan_id} already has a scheduled reverse"),
+        );
+    }
+
+    // The precondition of the step type.
+    match step.step {
+        StepType::SshDisablePasswordLogin => {
+            // The drop-in and its restore open the folder with no link on its path, so a folder
+            // that only a link reaches is refused here, before the saved state exists.
+            let dir = target.drop_in_dir();
+            if !fsops::is_dir_no_follow(&dir) {
+                return quit(EXIT_CANNOT, format!("{} is not a directory", dir.display()));
+            }
+        }
+        StepType::AccountLock => {
+            let name = step.account();
+            match target.status(Program::Getent, &["passwd", name]) {
+                Ok(Some(0)) => {}
+                Ok(Some(2)) => {
+                    return quit(EXIT_CANNOT, format!("the account {name} does not exist"));
+                }
+                _ => return quit(EXIT_CANNOT, "getent failed"),
+            }
+        }
+        StepType::FirewallRestrictPort => match table_present(target, &plan.table()) {
+            Table::Absent => {}
+            Table::Present => {
+                return quit(
+                    EXIT_CANNOT,
+                    format!("the table inet {} already exists", plan.table()),
+                );
+            }
+            Table::Failed => return quit(EXIT_CANNOT, "nft list tables failed"),
+        },
+    }
+
+    // The prior state goes into a temporary folder, renamed when complete. Its name starts with
+    // ".", which valid_plan_id refuses and pending does not count.
+    let tmp = state_dir.join(format!(".{plan_id}.new"));
+    if fsops::remove_tree(&tmp).is_err() {
+        return quit(EXIT_CANNOT, format!("cannot remove {}", tmp.display()));
+    }
+    if fsops::make_private_dir(&tmp).is_err() {
+        return quit(EXIT_CANNOT, format!("cannot create {}", tmp.display()));
+    }
+    let saved_ok = (|| {
+        const CANNOT: &str = "cannot write the saved state";
+        fsops::write_new(&tmp.join("step"), format!("{}\n", step.line).as_bytes())
+            .map_err(|_| CANNOT.to_string())?;
+        match step.step {
+            StepType::SshDisablePasswordLogin => save_ssh(&plan, &tmp)?,
+            StepType::AccountLock => save_account(&plan, &step, &tmp)?,
+            StepType::FirewallRestrictPort => save_firewall(&plan, &tmp)?,
+        }
+        fsops::rename(&tmp, &plan.saved).map_err(|_| CANNOT.to_string())
+    })();
+    if let Err(why) = saved_ok {
+        let _ = fsops::remove_tree(&tmp);
+        return quit(EXIT_CANNOT, why);
+    }
+
+    // The guard: the reverse is scheduled before the step, so a step never runs without it.
+    if let Some(delay) = delay {
+        let unit = format!("--unit=seawall-reverse-{plan_id}");
+        let on_active = format!("--on-active={delay}s");
+        let started = ok(target.status(
+            Program::SystemdRun,
+            &[
+                &unit,
+                &on_active,
+                "--timer-property=AccuracySec=1s",
+                "--timer-property=RemainAfterElapse=no",
+                "--collect",
+                HELPER_PATH,
+                "reverse",
+                plan_id,
+            ],
+        ));
+        if !started {
+            // systemd-run can fail after it created the units, which would block a retry.
+            stop_unit(target, &plan.timer());
+            stop_unit(target, &plan.service());
+            let _ = fsops::remove_tree(&plan.saved);
+            return quit(EXIT_CANNOT, "systemd-run failed, so the step did not run");
+        }
+    }
+
+    let step_why = match step.step {
+        StepType::SshDisablePasswordLogin => perform_ssh(&plan),
+        StepType::AccountLock => perform_account(&plan, &step),
+        StepType::FirewallRestrictPort => perform_firewall(&plan, &step),
+    };
+    let Some(step_why) = step_why else {
+        return Ok(());
+    };
+    if let Some(why) = restore(&plan, &step) {
+        return fail_reverse(
+            &plan.saved,
+            format!("{step_why}, and the restore failed: {why}. The saved state stays"),
+        );
+    }
+    if delay.is_some() && !stop_unit(target, &plan.timer()) {
+        return quit(
+            EXIT_CANNOT,
+            format!(
+                "{step_why}. The state is restored, and the saved state stays for the reverse timer"
+            ),
+        );
+    }
+    let _ = fsops::remove_tree(&plan.saved);
+    quit(EXIT_CANNOT, format!("{step_why}. The state is restored"))
+}
+
+/// The shell's `write_mode_plan` after the argument checks: tells the timer's own reverse, enters
+/// the write mode and takes the lock. Gives the plan, whose saved state is a folder, whether this
+/// is the timer's run, and the lock.
+fn write_mode_plan<'a>(
+    target: &'a dyn Target,
+    reverse: bool,
+    plan_id: &'a str,
+) -> Result<(Plan<'a>, bool, std::os::fd::OwnedFd), Failure> {
+    let service = format!("seawall-reverse-{plan_id}.service");
+    let mut timer_run = false;
+    // The reverse that the timer starts runs in the control group of its transient service. A
+    // reverse over SSH runs in the session scope of seawall-write, under /user.slice/, and that
+    // account cannot move a process into a system service. A host with the legacy or hybrid
+    // hierarchy lists one line per hierarchy, so any line that ends in the service counts.
+    if reverse {
+        let cgroup = target.self_cgroup().unwrap_or_default();
+        if format!("\n{cgroup}\n").contains(&format!(":/system.slice/{service}\n")) {
+            timer_run = true;
+        }
+    }
+    enter_write_mode();
+    let state_dir = target.state_dir();
+    // Only apply creates the state folder.
+    if !fsops::is_directory(&state_dir) {
+        return quit(EXIT_CANNOT, format!("no applied step for {plan_id}"));
+    }
+    // The timer runs the helper as the main process of the service, so its PID tells that run
+    // also when the control group check above does not.
+    if reverse && !timer_run {
+        let pid = output_of(
+            target,
+            Program::Systemctl,
+            &["show", "-p", "MainPID", "--value", &service],
+        )
+        .unwrap_or_default();
+        if pid == std::process::id().to_string() {
+            timer_run = true;
+        }
+    }
+    let lock = take_lock(target, timer_run)?;
+    let plan = Plan {
+        target,
+        plan_id,
+        saved: state_dir.join(plan_id),
+    };
+    if !fsops::is_directory(&plan.saved) {
+        return quit(EXIT_CANNOT, format!("no applied step for {plan_id}"));
+    }
+    Ok((plan, timer_run, lock))
+}
+
+/// `confirm <plan id>`: stops the reverse timer and its service. The saved state stays, so that
+/// a later reverse can restore it.
+pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
+    let (plan, _, _lock) = write_mode_plan(target, false, plan_id)?;
+    // After a failed reverse, the units stay as they are, so a loaded timer still runs.
+    if fsops::exists(&plan.saved.join("reverse-failed")) {
+        return quit(
+            EXIT_CHANGED,
+            format!(
+                "a reverse of {plan_id} failed, so the target can be changed. The saved state stays"
+            ),
+        );
+    }
+    if !stop_unit(target, &plan.timer()) {
+        return quit(
+            EXIT_CHANGED,
+            format!("cannot stop the reverse timer of {plan_id}"),
+        );
+    }
+    // Stopping the service ends a reverse that the timer started and that waits for the lock.
+    if !stop_unit(target, &plan.service()) {
+        return quit(
+            EXIT_CHANGED,
+            format!("cannot stop the reverse service of {plan_id}"),
+        );
+    }
+    Ok(())
+}
+
+/// `reverse <plan id>`: restores the prior state from the saved state, then removes it. A reverse
+/// does not use the guard. When the timer runs it, the reason goes to the journal of
+/// `seawall-reverse-<plan id>.service`.
+pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
+    let (plan, timer_run, _lock) = write_mode_plan(target, true, plan_id)?;
+    let saved = &plan.saved;
+    let step_file = saved.join("step");
+    if !fsops::is_file(&step_file) || fsops::is_link(&step_file) {
+        return fail_reverse(
+            saved,
+            format!("the saved state of {plan_id} has no step file"),
+        );
+    }
+    let Some(line) = read(&step_file) else {
+        return fail_reverse(saved, format!("cannot read the saved state of {plan_id}"));
+    };
+    if line.contains('\n') {
+        return fail_reverse(
+            saved,
+            format!("the step file of {plan_id} has more than one line"),
+        );
+    }
+    // The words are checked one by one, and the line must read back the same. The shell splits
+    // the line on blanks, tabs and newlines.
+    let broken = || {
+        fail_reverse(
+            saved,
+            format!("the step file of {plan_id} breaks the input rules"),
+        )
+    };
+    let words: Vec<&str> = line
+        .split([' ', '\t', '\n'])
+        .filter(|w| !w.is_empty())
+        .collect();
+    let Some((&name, parameters)) = words.split_first() else {
+        return broken();
+    };
+    if words.len() > 3 {
+        return broken();
+    }
+    let Some(step) = StepType::from_name(name)
+        .and_then(|s| Step::new(s, parameters).ok())
+        .filter(|s| s.line == line)
+    else {
+        return broken();
+    };
+    match step.step {
+        StepType::AccountLock => {
+            let status = read(&saved.join("status")).unwrap_or_default();
+            if !matches!(status.as_str(), "L" | "P" | "NP") {
+                return fail_reverse(
+                    saved,
+                    format!("the saved status letter of {plan_id} is not L, P or NP"),
+                );
+            }
+            // A saved state from a helper before the expiry date has no expire file. That
+            // helper never changed the expiry date, so the reverse leaves it as it is.
+            let expire = saved.join("expire");
+            if fsops::exists_or_link(&expire) {
+                let valid = fsops::is_file(&expire)
+                    && !fsops::is_link(&expire)
+                    && read(&expire).is_some_and(|e| e.bytes().all(|c| c.is_ascii_digit()));
+                if !valid {
+                    return fail_reverse(
+                        saved,
+                        format!("the saved expiry date of {plan_id} is not valid"),
+                    );
+                }
+            }
+        }
+        StepType::FirewallRestrictPort => {
+            let table = read(&saved.join("table")).unwrap_or_default();
+            if table != plan.table() {
+                return fail_reverse(
+                    saved,
+                    format!("the saved table name of {plan_id} is not {}", plan.table()),
+                );
+            }
+        }
+        StepType::SshDisablePasswordLogin => {}
+    }
+    // Also when the timer started this reverse.
+    if !stop_unit(target, &plan.timer()) {
+        return fail_reverse(saved, format!("cannot stop the reverse timer of {plan_id}"));
+    }
+    // A manual reverse also stops the reverse service, which ends a reverse of the timer that
+    // waits for the lock, so that it never acts on a later apply of the same plan id. The timer's
+    // own run, told by its control group or its PID, never stops its service, which would end
+    // the run itself.
+    if !timer_run && !stop_unit(target, &plan.service()) {
+        return fail_reverse(
+            saved,
+            format!("cannot stop the reverse service of {plan_id}"),
+        );
+    }
+    if let Some(why) = restore(&plan, &step) {
+        return fail_reverse(saved, format!("{why}. The saved state stays"));
+    }
+    if fsops::remove_tree(saved).is_err() {
+        return fail_reverse(
+            saved,
+            "the state is restored, but its saved state cannot be removed",
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::{HashMap, VecDeque};
+    use std::io;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    const P: &str = "p1";
+    const SSH: &str = "ssh_disable_password_login";
+
+    /// How a fake program ends.
+    #[derive(Clone)]
+    enum Reply {
+        Exit(i32, String),
+        Missing,
+    }
+
+    /// A machine in a temporary folder with a fake program runner. A program with no reply exits
+    /// 0 and prints nothing. A program with several replies gives them in order, the last one
+    /// again and again.
+    struct Fake {
+        root: PathBuf,
+        replies: RefCell<HashMap<String, VecDeque<Reply>>>,
+        facts: RefCell<HashMap<String, VecDeque<String>>>,
+        calls: RefCell<Vec<String>>,
+        inputs: RefCell<Vec<String>>,
+        cgroup: Option<String>,
+        wait: Duration,
+    }
+
+    impl Fake {
+        fn new(name: &str) -> Self {
+            // A link on the path of the temporary folder would make openat2 refuse every file
+            // under it, so the folder is resolved first.
+            let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "seawall-helper-write-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("sshd_config.d")).unwrap();
+            Self {
+                root,
+                replies: RefCell::new(HashMap::new()),
+                facts: RefCell::new(HashMap::new()),
+                calls: RefCell::new(Vec::new()),
+                inputs: RefCell::new(Vec::new()),
+                cgroup: Some("0::/user.slice/user-1000.slice/session-1.scope\n".to_string()),
+                wait: Duration::from_millis(300),
+            }
+        }
+
+        fn reply(self, command: &str, replies: &[(i32, &str)]) -> Self {
+            self.replies.borrow_mut().insert(
+                command.to_string(),
+                replies
+                    .iter()
+                    .map(|&(c, o)| Reply::Exit(c, o.to_string()))
+                    .collect(),
+            );
+            self
+        }
+
+        fn missing(self, command: &str) -> Self {
+            self.replies
+                .borrow_mut()
+                .insert(command.to_string(), VecDeque::from([Reply::Missing]));
+            self
+        }
+
+        fn fact(self, key: &str, values: &[&str]) -> Self {
+            self.facts.borrow_mut().insert(
+                key.to_string(),
+                values.iter().map(|v| v.to_string()).collect(),
+            );
+            self
+        }
+
+        fn next(&self, key: &str) -> Reply {
+            let mut replies = self.replies.borrow_mut();
+            match replies.get_mut(key) {
+                Some(list) if list.len() > 1 => list.pop_front().unwrap(),
+                Some(list) => list[0].clone(),
+                None => Reply::Exit(0, String::new()),
+            }
+        }
+
+        fn call(&self, program: Program, args: &[&str]) -> Reply {
+            let key = std::iter::once(program.name())
+                .chain(args.iter().copied())
+                .collect::<Vec<_>>()
+                .join(" ");
+            // systemd-run must find the saved state complete.
+            if program == Program::SystemdRun {
+                let saved = self.state().join(P).join("step").exists();
+                self.calls
+                    .borrow_mut()
+                    .push(format!("{key} [saved={saved}]"));
+            } else {
+                self.calls.borrow_mut().push(key.clone());
+            }
+            self.next(&key)
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.borrow().clone()
+        }
+
+        fn state(&self) -> PathBuf {
+            self.root.join("state")
+        }
+
+        fn saved(&self) -> PathBuf {
+            self.state().join(P)
+        }
+
+        fn drop_in(&self) -> PathBuf {
+            self.root.join("sshd_config.d").join(DROP_IN_NAME)
+        }
+
+        /// A saved state of the plan, as an apply leaves it.
+        fn with_saved(self, files: &[(&str, &str)]) -> Self {
+            std::fs::create_dir_all(self.saved()).unwrap();
+            for (name, text) in files {
+                std::fs::write(self.saved().join(name), text).unwrap();
+            }
+            self
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Target for Fake {
+        fn capture(&self, program: Program, args: &[&str]) -> Result<Output, RunError> {
+            match self.call(program, args) {
+                Reply::Exit(code, out) => Ok(Output {
+                    code: Some(code),
+                    stdout: run::text(out.as_bytes()),
+                }),
+                Reply::Missing => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
+            }
+        }
+
+        fn status(&self, program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
+            match self.call(program, args) {
+                Reply::Exit(code, _) => Ok(Some(code)),
+                Reply::Missing => Err(RunError(io::Error::from(io::ErrorKind::NotFound))),
+            }
+        }
+
+        fn status_with_input(
+            &self,
+            program: Program,
+            args: &[&str],
+            input: &[u8],
+        ) -> Result<Option<i32>, RunError> {
+            self.inputs
+                .borrow_mut()
+                .push(String::from_utf8(input.to_vec()).unwrap());
+            self.status(program, args)
+        }
+
+        fn state_dir(&self) -> PathBuf {
+            self.state()
+        }
+
+        fn drop_in_dir(&self) -> PathBuf {
+            self.root.join("sshd_config.d")
+        }
+
+        fn drop_in_owner(&self) -> (u32, u32) {
+            (
+                rustix::process::getuid().as_raw(),
+                rustix::process::getgid().as_raw(),
+            )
+        }
+
+        fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
+            let key = match argument {
+                Some(a) => format!("{} {a}", fact.name()),
+                None => fact.name().to_string(),
+            };
+            self.calls.borrow_mut().push(format!("fact {key}"));
+            let mut facts = self.facts.borrow_mut();
+            match facts.get_mut(&key) {
+                Some(list) if list.len() > 1 => list.pop_front().unwrap(),
+                Some(list) => list[0].clone(),
+                None => String::new(),
+            }
+        }
+
+        fn self_cgroup(&self) -> Option<String> {
+            self.cgroup.clone()
+        }
+
+        fn lock_wait(&self) -> Duration {
+            self.wait
+        }
+    }
+
+    fn words(w: &[&str]) -> Vec<String> {
+        w.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn fail(code: i32, reason: &str) -> Result<(), Failure> {
+        Err(Failure {
+            code,
+            reason: reason.to_string(),
+        })
+    }
+
+    fn apply_ssh(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
+        apply(fake, StepType::SshDisablePasswordLogin, &[], P, delay)
+    }
+
+    fn apply_account(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
+        apply(fake, StepType::AccountLock, &words(&["admin"]), P, delay)
+    }
+
+    fn apply_firewall(fake: &Fake, addresses: &str) -> Result<(), Failure> {
+        apply(
+            fake,
+            StepType::FirewallRestrictPort,
+            &words(&["22", addresses]),
+            P,
+            None,
+        )
+    }
+
+    fn text(path: &Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    const LOAD_TIMER: &str = "systemctl show -p LoadState --value seawall-reverse-p1.timer";
+    const LOAD_SERVICE: &str = "systemctl show -p LoadState --value seawall-reverse-p1.service";
+    const MAIN_PID: &str = "systemctl show -p MainPID --value seawall-reverse-p1.service";
+    const SYSTEMD_RUN: &str = "systemd-run --unit=seawall-reverse-p1 --on-active=300s \
+        --timer-property=AccuracySec=1s --timer-property=RemainAfterElapse=no --collect \
+        /usr/local/sbin/seawall-helper reverse p1";
+    const PASSWD_P: &str = "admin P 2026-01-01 0 99999 7 -1";
+    const PASSWD_L: &str = "admin L 2026-01-01 0 99999 7 -1";
+    const SHADOW_NEVER: &str = "admin:x:20000:0:99999:7:::";
+    const SHADOW_1: &str = "admin:!x:20000:0:99999:7::1:";
+
+    // --- apply ----------------------------------------------------------------------------------
+
+    #[test]
+    fn apply_ssh_saves_then_schedules_then_steps() {
+        let fake = Fake::new("ssh-ok").fact("ssh_password_login", &["disabled"]);
+        assert_eq!(apply_ssh(&fake, Some(300)), Ok(()));
+        assert_eq!(
+            fake.calls(),
+            [
+                LOAD_TIMER.to_string(),
+                format!("{SYSTEMD_RUN} [saved=true]"),
+                "sshd -t".to_string(),
+                "fact ssh_password_login".to_string(),
+                "systemctl try-reload-or-restart ssh.service".to_string(),
+            ]
+        );
+        assert_eq!(text(&fake.saved().join("step")), format!("{SSH}\n"));
+        // No drop-in before the step, so no copy.
+        assert!(!fake.saved().join("sshd_conf").exists());
+        assert_eq!(
+            text(&fake.drop_in()),
+            "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+        );
+        let meta = std::fs::metadata(fake.drop_in()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+        assert!(
+            !fake
+                .root
+                .join("sshd_config.d")
+                .join(fsops::DROP_IN_NEW)
+                .exists()
+        );
+        let state = std::fs::metadata(fake.state()).unwrap();
+        assert_eq!(state.permissions().mode() & 0o7777, 0o700);
+        let saved = std::fs::metadata(fake.saved()).unwrap();
+        assert_eq!(saved.permissions().mode() & 0o7777, 0o700);
+        assert!(!fake.state().join(".p1.new").exists());
+    }
+
+    #[test]
+    fn apply_ssh_copies_a_prior_drop_in_with_its_mode_and_times() {
+        let fake = Fake::new("ssh-copy").fact("ssh_password_login", &["disabled"]);
+        std::fs::write(fake.drop_in(), "PasswordAuthentication yes\n").unwrap();
+        std::fs::set_permissions(fake.drop_in(), std::fs::Permissions::from_mode(0o640)).unwrap();
+        let before = std::fs::metadata(fake.drop_in()).unwrap();
+        // A stale temporary file from a killed run is replaced.
+        std::fs::write(
+            fake.root.join("sshd_config.d").join(fsops::DROP_IN_NEW),
+            "x",
+        )
+        .unwrap();
+        assert_eq!(apply_ssh(&fake, None), Ok(()));
+        let copy = fake.saved().join("sshd_conf");
+        assert_eq!(text(&copy), "PasswordAuthentication yes\n");
+        let meta = std::fs::metadata(&copy).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+        assert_eq!(meta.mtime(), before.mtime());
+        assert_eq!(meta.mtime_nsec(), before.mtime_nsec());
+        assert_eq!(meta.uid(), before.uid());
+        assert!(text(&fake.drop_in()).starts_with("PasswordAuthentication no"));
+    }
+
+    #[test]
+    fn apply_ssh_refuses_a_drop_in_that_is_a_link() {
+        let fake = Fake::new("ssh-link");
+        std::fs::write(fake.root.join("elsewhere"), "x").unwrap();
+        symlink(fake.root.join("elsewhere"), fake.drop_in()).unwrap();
+        let reason = format!("{} is not a regular file", fake.drop_in().display());
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        assert!(!fake.saved().exists());
+        assert!(!fake.state().join(".p1.new").exists());
+    }
+
+    #[test]
+    fn a_failed_ssh_step_is_restored() {
+        let fake = Fake::new("ssh-restore").reply("sshd -t", &[(1, ""), (0, "")]);
+        std::fs::write(fake.drop_in(), "old\n").unwrap();
+        assert_eq!(
+            apply_ssh(&fake, Some(300)),
+            fail(
+                1,
+                "sshd -t refused the configuration. The state is restored"
+            )
+        );
+        assert_eq!(text(&fake.drop_in()), "old\n");
+        assert!(!fake.saved().exists());
+        assert!(
+            !fake
+                .root
+                .join("sshd_config.d")
+                .join(fsops::DROP_IN_NEW)
+                .exists()
+        );
+        let calls = fake.calls();
+        assert_eq!(
+            calls[calls.len() - 3..],
+            [
+                "sshd -t",
+                "systemctl try-reload-or-restart ssh.service",
+                "systemctl stop seawall-reverse-p1.timer",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_ssh_step_with_no_prior_drop_in_removes_it() {
+        let fake = Fake::new("ssh-remove").fact("ssh_password_login", &["enabled"]);
+        assert_eq!(
+            apply_ssh(&fake, None),
+            fail(
+                1,
+                "ssh_password_login is enabled after the step, not disabled. The state is restored"
+            )
+        );
+        assert!(!fake.drop_in().exists());
+        let fake = Fake::new("ssh-unreadable");
+        assert_eq!(
+            apply_ssh(&fake, None),
+            fail(
+                1,
+                "ssh_password_login is unreadable after the step, not disabled. The state is restored"
+            )
+        );
+    }
+
+    #[test]
+    fn apply_account_saves_the_letter_and_the_expiry() {
+        let fake = Fake::new("account-ok")
+            .reply("passwd -S admin", &[(0, PASSWD_P), (0, PASSWD_L)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER), (0, SHADOW_1)]);
+        assert_eq!(apply_account(&fake, Some(300)), Ok(()));
+        assert_eq!(
+            fake.calls(),
+            [
+                LOAD_TIMER.to_string(),
+                "getent passwd admin".to_string(),
+                "passwd -S admin".to_string(),
+                "getent shadow admin".to_string(),
+                format!("{SYSTEMD_RUN} [saved=true]"),
+                "usermod -L -e 1 admin".to_string(),
+                "passwd -S admin".to_string(),
+                "getent shadow admin".to_string(),
+            ]
+        );
+        assert_eq!(text(&fake.saved().join("step")), "account_lock admin\n");
+        assert_eq!(text(&fake.saved().join("status")), "P\n");
+        assert_eq!(text(&fake.saved().join("expire")), "\n");
+    }
+
+    #[test]
+    fn apply_account_reasons() {
+        let fake = Fake::new("account-absent").reply("getent passwd admin", &[(2, "")]);
+        assert_eq!(
+            apply_account(&fake, None),
+            fail(1, "the account admin does not exist")
+        );
+        let fake = Fake::new("account-getent").reply("getent passwd admin", &[(1, "")]);
+        assert_eq!(apply_account(&fake, None), fail(1, "getent failed"));
+        let fake = Fake::new("account-passwd").reply("passwd -S admin", &[(0, "admin X")]);
+        assert_eq!(
+            apply_account(&fake, None),
+            fail(1, "passwd -S failed or printed an unexpected form")
+        );
+        assert!(!fake.saved().exists());
+        assert!(!fake.state().join(".p1.new").exists());
+        let fake = Fake::new("account-shadow")
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(2, "")]);
+        assert_eq!(
+            apply_account(&fake, None),
+            fail(1, "cannot read the expiry date")
+        );
+        // The step's own checks, each restored.
+        let fake = Fake::new("account-usermod")
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER)])
+            .reply("usermod -L -e 1 admin", &[(1, "")]);
+        assert_eq!(
+            apply_account(&fake, None),
+            fail(1, "usermod -L -e 1 failed. The state is restored")
+        );
+        let fake = Fake::new("account-letter")
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER)]);
+        assert_eq!(
+            apply_account(&fake, None),
+            fail(
+                1,
+                "passwd -S does not give L after usermod -L -e 1. The state is restored"
+            )
+        );
+        let fake = Fake::new("account-expiry")
+            .reply(
+                "passwd -S admin",
+                &[(0, PASSWD_P), (0, PASSWD_L), (0, PASSWD_P)],
+            )
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER)]);
+        assert_eq!(
+            apply_account(&fake, None),
+            fail(
+                1,
+                "the expiry date is not 1 after usermod -L -e 1. The state is restored"
+            )
+        );
+        assert!(fake.calls().contains(&"usermod -U admin".to_string()));
+        assert!(fake.calls().contains(&"chage -E -1 admin".to_string()));
+    }
+
+    #[test]
+    fn apply_firewall_saves_the_table_and_writes_the_rules() {
+        let fake = Fake::new("fw-ok").fact("listening 22", &["non-local firewall=restricted"]);
+        assert_eq!(apply_firewall(&fake, "10.0.0.1,2001:db8::/32"), Ok(()));
+        assert_eq!(
+            fake.calls(),
+            [
+                LOAD_TIMER,
+                "nft list tables",
+                "nft -f -",
+                "nft list table inet seawall-p1",
+                "fact listening 22",
+            ]
+        );
+        assert_eq!(
+            text(&fake.saved().join("step")),
+            "firewall_restrict_port 22 10.0.0.1,2001:db8::/32\n"
+        );
+        assert_eq!(text(&fake.saved().join("table")), "seawall-p1\n");
+        assert_eq!(
+            fake.inputs.borrow()[0],
+            firewall_rules("seawall-p1", 22, "10.0.0.1,2001:db8::/32")
+        );
+        let fake = Fake::new("fw-blocked").fact("listening 22", &["non-local firewall=blocked"]);
+        assert_eq!(apply_firewall(&fake, "10.0.0.1"), Ok(()));
+        let fake = Fake::new("fw-local").fact("listening 22", &["not-listening"]);
+        assert_eq!(apply_firewall(&fake, "10.0.0.1"), Ok(()));
+    }
+
+    #[test]
+    fn apply_firewall_reasons() {
+        let tables = "table inet filter\ntable inet seawall-p1\ntable ip nat";
+        let fake = Fake::new("fw-exists").reply("nft list tables", &[(0, tables)]);
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(1, "the table inet seawall-p1 already exists")
+        );
+        // A table of another family, or one whose name only starts the same, is no match.
+        let fake = Fake::new("fw-other")
+            .reply(
+                "nft list tables",
+                &[(0, "table ip seawall-p1\ntable inet seawall-p10")],
+            )
+            .fact("listening 22", &["non-local firewall=restricted"]);
+        assert_eq!(apply_firewall(&fake, "10.0.0.1"), Ok(()));
+        let fake = Fake::new("fw-tables").reply("nft list tables", &[(1, "")]);
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(1, "nft list tables failed")
+        );
+        let fake = Fake::new("fw-refused").reply("nft -f -", &[(1, "")]);
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(1, "nft -f refused the table. The state is restored")
+        );
+        assert!(
+            fake.calls()
+                .contains(&"nft delete table inet seawall-p1".to_string())
+        );
+        let fake = Fake::new("fw-unread");
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(
+                1,
+                "listening 22 cannot be read after the step. The state is restored"
+            )
+        );
+        let fake = Fake::new("fw-allowed").fact("listening 22", &["non-local firewall=allowed"]);
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(
+                1,
+                "listening 22 is non-local firewall=allowed after the step, not non-local \
+                 firewall=restricted or blocked. The state is restored"
+            )
+        );
+    }
+
+    #[test]
+    fn a_failed_restore_leaves_the_marker_and_exits_2() {
+        let fake = Fake::new("fw-restore")
+            .reply("nft list table inet seawall-p1", &[(1, "")])
+            .reply("nft list tables", &[(0, ""), (0, "table inet seawall-p1")]);
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(
+                2,
+                "nft list table found no table seawall-p1 after the step, and the restore \
+                 failed: nft delete table failed. The saved state stays"
+            )
+        );
+        assert!(fake.saved().join("reverse-failed").exists());
+        assert!(fake.saved().join("step").exists());
+        let fake = Fake::new("fw-restore-list")
+            .reply("nft list table inet seawall-p1", &[(1, "")])
+            .reply("nft list tables", &[(0, ""), (1, "")]);
+        assert_eq!(
+            apply_firewall(&fake, "10.0.0.1"),
+            fail(
+                2,
+                "nft list table found no table seawall-p1 after the step, and the restore \
+                 failed: nft list tables failed. The saved state stays"
+            )
+        );
+    }
+
+    #[test]
+    fn a_stuck_timer_after_a_restore_keeps_the_saved_state() {
+        let fake = Fake::new("stuck")
+            .reply("sshd -t", &[(1, "")])
+            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
+            .reply(LOAD_TIMER, &[(0, ""), (0, "loaded")]);
+        assert_eq!(
+            apply_ssh(&fake, Some(300)),
+            fail(
+                2,
+                "sshd -t refused the configuration, and the restore failed: sshd -t refused the \
+                 restored configuration. The saved state stays"
+            )
+        );
+        let fake = Fake::new("stuck-timer")
+            .reply("sshd -t", &[(1, ""), (0, "")])
+            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
+            .reply(LOAD_TIMER, &[(0, ""), (0, "loaded")]);
+        assert_eq!(
+            apply_ssh(&fake, Some(300)),
+            fail(
+                1,
+                "sshd -t refused the configuration. The state is restored, and the saved state \
+                 stays for the reverse timer"
+            )
+        );
+        assert!(fake.saved().exists());
+    }
+
+    #[test]
+    fn a_failed_systemd_run_runs_no_step() {
+        let fake = Fake::new("systemd-run")
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(0, SHADOW_NEVER)])
+            .reply(SYSTEMD_RUN, &[(1, "")])
+            .reply("systemctl stop seawall-reverse-p1.timer", &[(5, "")])
+            .reply(LOAD_TIMER, &[(0, ""), (0, "not-found")]);
+        assert_eq!(
+            apply_account(&fake, Some(300)),
+            fail(1, "systemd-run failed, so the step did not run")
+        );
+        let calls = fake.calls();
+        assert!(!calls.iter().any(|c| c.starts_with("usermod")), "{calls:?}");
+        assert_eq!(
+            calls[calls.len() - 3..],
+            [
+                "systemctl stop seawall-reverse-p1.timer",
+                LOAD_TIMER,
+                "systemctl stop seawall-reverse-p1.service",
+            ]
+        );
+        assert!(!fake.saved().exists());
+        let fake = Fake::new("systemd-run-missing").missing(SYSTEMD_RUN);
+        assert_eq!(
+            apply_ssh(&fake, Some(300)),
+            fail(1, "systemd-run failed, so the step did not run")
+        );
+        assert!(!fake.drop_in().exists());
+    }
+
+    #[test]
+    fn apply_preconditions() {
+        let fake = Fake::new("saved").with_saved(&[]);
+        assert_eq!(
+            apply_ssh(&fake, None),
+            fail(1, "plan p1 already has a saved state")
+        );
+        let fake = Fake::new("saved-link");
+        std::fs::create_dir(fake.state()).unwrap();
+        symlink("/nowhere", fake.saved()).unwrap();
+        assert_eq!(
+            apply_ssh(&fake, None),
+            fail(1, "plan p1 already has a saved state")
+        );
+        let fake = Fake::new("timer").reply(LOAD_TIMER, &[(0, "loaded")]);
+        assert_eq!(
+            apply_ssh(&fake, None),
+            fail(1, "plan p1 already has a scheduled reverse")
+        );
+        let fake = Fake::new("show").reply(LOAD_TIMER, &[(1, "")]);
+        assert_eq!(apply_ssh(&fake, None), fail(1, "systemctl show failed"));
+        let fake = Fake::new("dropin-dir");
+        std::fs::remove_dir(fake.root.join("sshd_config.d")).unwrap();
+        let reason = format!(
+            "{} is not a directory",
+            fake.root.join("sshd_config.d").display()
+        );
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        // A drop-in folder that is a link to a folder: the shell's `[ -d ]` passes, but the
+        // write and its restore cannot open it, so the precondition refuses it.
+        let fake = Fake::new("dropin-link");
+        let dir = fake.root.join("sshd_config.d");
+        let real = fake.root.join("conf.d");
+        std::fs::rename(&dir, &real).unwrap();
+        symlink(&real, &dir).unwrap();
+        let reason = format!("{} is not a directory", dir.display());
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        assert!(!fsops::exists_or_link(&fake.saved()));
+        assert!(!real.join(DROP_IN_NAME).exists());
+        let fake = Fake::new("state-file");
+        std::fs::write(fake.state(), "").unwrap();
+        let reason = format!("{} is not a directory", fake.state().display());
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        assert!(fake.calls().is_empty());
+        let fake = Fake::new("state-parent");
+        std::fs::remove_dir_all(&fake.root).unwrap();
+        let reason = format!("cannot create {}", fake.state().display());
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+    }
+
+    #[test]
+    fn a_stale_temporary_saved_state_is_replaced() {
+        let fake = Fake::new("stale").fact("ssh_password_login", &["disabled"]);
+        let tmp = fake.state().join(".p1.new");
+        std::fs::create_dir_all(tmp.join("inner")).unwrap();
+        std::fs::write(tmp.join("inner/file"), "x").unwrap();
+        symlink("/", tmp.join("root-link")).unwrap();
+        assert_eq!(apply_ssh(&fake, None), Ok(()));
+        assert!(!tmp.exists());
+        assert_eq!(text(&fake.saved().join("step")), format!("{SSH}\n"));
+    }
+
+    #[test]
+    fn a_held_lock_ends_the_wait_with_the_60_second_reason() {
+        let fake = Fake::new("lock");
+        std::fs::create_dir(fake.state()).unwrap();
+        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
+        fsops::lock(&held).unwrap();
+        let start = std::time::Instant::now();
+        let reason = format!(
+            "another run of the helper held {} for 60 seconds",
+            fake.state().join(".lock").display()
+        );
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        assert!(start.elapsed() >= Duration::from_millis(300));
+        assert_eq!(confirm(&fake, P), fail(1, &reason));
+        drop(held);
+        // The lock is free again: the run goes on to the next check.
+        assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
+    }
+
+    #[test]
+    fn the_firewall_rules_of_each_port_and_family() {
+        let head = |table: &str, other: &str| {
+            format!(
+                "table inet {table} {{\n\tchain input {{\n\t\ttype filter hook input priority -10; \
+                 policy drop;\n\t\tiif \"lo\" accept\n\t\tct state established,related accept\n\
+                 \t\tmeta l4proto {{ 0-5, 7-255 }} accept\n\t\ttcp dport {{ {other} }} accept"
+            )
+        };
+        let tail = "\n\t}\n}\n";
+        assert_eq!(
+            firewall_rules("seawall-p1", 1, "10.0.0.1"),
+            format!(
+                "{}\n\t\ttcp dport 1 ip saddr {{ 10.0.0.1 }} accept{tail}",
+                head("seawall-p1", "0, 2-65535")
+            )
+        );
+        assert_eq!(
+            firewall_rules("seawall-p1", 65535, "2001:db8::/32,::1"),
+            format!(
+                "{}\n\t\ttcp dport 65535 ip6 saddr {{ 2001:db8::/32, ::1 }} accept{tail}",
+                head("seawall-p1", "0-65534")
+            )
+        );
+        assert_eq!(
+            firewall_rules("seawall-x", 22, "::1,10.0.0.0/8,fe80::/10,192.168.1.0/24"),
+            format!(
+                "{}\n\t\ttcp dport 22 ip saddr {{ 10.0.0.0/8, 192.168.1.0/24 }} accept\
+                 \n\t\ttcp dport 22 ip6 saddr {{ ::1, fe80::/10 }} accept{tail}",
+                head("seawall-x", "0-21, 23-65535")
+            )
+        );
+    }
+
+    // --- confirm --------------------------------------------------------------------------------
+
+    #[test]
+    fn confirm_stops_the_timer_and_the_service() {
+        let fake = Fake::new("confirm").with_saved(&[("step", "ssh_disable_password_login\n")]);
+        assert_eq!(confirm(&fake, P), Ok(()));
+        assert_eq!(
+            fake.calls(),
+            [
+                "systemctl stop seawall-reverse-p1.timer",
+                "systemctl stop seawall-reverse-p1.service",
+            ]
+        );
+        assert!(fake.saved().join("step").exists());
+    }
+
+    #[test]
+    fn confirm_reasons() {
+        let fake = Fake::new("confirm-none");
+        assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
+        assert!(!fake.state().exists());
+        let fake = Fake::new("confirm-noplan");
+        std::fs::create_dir(fake.state()).unwrap();
+        assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
+        let fake = Fake::new("confirm-marker").with_saved(&[("reverse-failed", "")]);
+        assert_eq!(
+            confirm(&fake, P),
+            fail(
+                2,
+                "a reverse of p1 failed, so the target can be changed. The saved state stays"
+            )
+        );
+        assert!(fake.calls().is_empty());
+        let fake = Fake::new("confirm-timer")
+            .with_saved(&[])
+            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
+            .reply(LOAD_TIMER, &[(0, "loaded")]);
+        assert_eq!(
+            confirm(&fake, P),
+            fail(2, "cannot stop the reverse timer of p1")
+        );
+        let fake = Fake::new("confirm-service")
+            .with_saved(&[])
+            .reply("systemctl stop seawall-reverse-p1.service", &[(1, "")])
+            .reply(LOAD_SERVICE, &[(1, "")]);
+        assert_eq!(
+            confirm(&fake, P),
+            fail(2, "cannot stop the reverse service of p1")
+        );
+        // A unit that is not loaded counts as stopped.
+        let fake = Fake::new("confirm-gone")
+            .with_saved(&[])
+            .reply("systemctl stop seawall-reverse-p1.timer", &[(5, "")])
+            .reply(LOAD_TIMER, &[(0, "not-found")]);
+        assert_eq!(confirm(&fake, P), Ok(()));
+    }
+
+    // --- reverse --------------------------------------------------------------------------------
+
+    #[test]
+    fn reverse_restores_and_removes_the_saved_state() {
+        let fake = Fake::new("reverse-ssh").with_saved(&[("step", "ssh_disable_password_login\n")]);
+        std::fs::write(fake.drop_in(), "PasswordAuthentication no\n").unwrap();
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(!fake.drop_in().exists());
+        assert!(!fake.saved().exists());
+        assert_eq!(
+            fake.calls(),
+            [
+                MAIN_PID,
+                "systemctl stop seawall-reverse-p1.timer",
+                "systemctl stop seawall-reverse-p1.service",
+                "sshd -t",
+                "systemctl try-reload-or-restart ssh.service",
+            ]
+        );
+    }
+
+    #[test]
+    fn reverse_puts_back_a_saved_drop_in() {
+        let fake = Fake::new("reverse-copy").with_saved(&[
+            ("step", "ssh_disable_password_login\n"),
+            ("sshd_conf", "PasswordAuthentication yes\n"),
+        ]);
+        let copy = fake.saved().join("sshd_conf");
+        std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let before = std::fs::metadata(&copy).unwrap();
+        std::fs::write(fake.drop_in(), "PasswordAuthentication no\n").unwrap();
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert_eq!(text(&fake.drop_in()), "PasswordAuthentication yes\n");
+        let meta = std::fs::metadata(fake.drop_in()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o640);
+        assert_eq!(meta.mtime(), before.mtime());
+        assert_eq!(meta.mtime_nsec(), before.mtime_nsec());
+        assert!(!fake.saved().exists());
+        // A drop-in folder that is a link cannot take the copy back.
+        let fake = Fake::new("reverse-copy-link").with_saved(&[
+            ("step", "ssh_disable_password_login\n"),
+            ("sshd_conf", "PasswordAuthentication yes\n"),
+        ]);
+        let dir = fake.root.join("sshd_config.d");
+        std::fs::rename(&dir, fake.root.join("real.d")).unwrap();
+        symlink(fake.root.join("real.d"), &dir).unwrap();
+        let reason = format!(
+            "cannot put back {}. The saved state stays",
+            fake.drop_in().display()
+        );
+        assert_eq!(reverse(&fake, P), fail(2, &reason));
+        assert!(fake.saved().join("reverse-failed").exists());
+    }
+
+    #[test]
+    fn a_step_file_that_ends_in_two_newlines_is_accepted() {
+        let fake =
+            Fake::new("two-newlines").with_saved(&[("step", "ssh_disable_password_login\n\n")]);
+        assert_eq!(reverse(&fake, P), Ok(()));
+    }
+
+    #[test]
+    fn the_timers_own_run_does_not_stop_its_service() {
+        let mut fake =
+            Fake::new("timer-cgroup").with_saved(&[("step", "ssh_disable_password_login\n")]);
+        fake.cgroup = Some(
+            "12:pids:/system.slice/seawall-reverse-p1.service\n\
+             0::/system.slice/seawall-reverse-p1.service\n"
+                .to_string(),
+        );
+        assert_eq!(reverse(&fake, P), Ok(()));
+        let calls = fake.calls();
+        assert!(!calls.iter().any(|c| c.contains("MainPID")), "{calls:?}");
+        assert!(calls.contains(&"systemctl stop seawall-reverse-p1.timer".to_string()));
+        assert!(!calls.contains(&"systemctl stop seawall-reverse-p1.service".to_string()));
+
+        // Another plan's service, or a name that only starts the same, is not this plan's.
+        let mut fake =
+            Fake::new("timer-other").with_saved(&[("step", "ssh_disable_password_login\n")]);
+        fake.cgroup = Some("0::/system.slice/seawall-reverse-p10.service\n".to_string());
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(
+            fake.calls()
+                .contains(&"systemctl stop seawall-reverse-p1.service".to_string())
+        );
+
+        // The PID of the service's main process tells the run when the control group does not.
+        let pid = std::process::id().to_string();
+        let fake = Fake::new("timer-pid")
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
+            .reply(MAIN_PID, &[(0, &pid)]);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(
+            !fake
+                .calls()
+                .contains(&"systemctl stop seawall-reverse-p1.service".to_string())
+        );
+    }
+
+    #[test]
+    fn reverse_of_a_broken_saved_state_leaves_the_marker() {
+        let cases: [(&[(&str, &str)], &str); 14] = [
+            (&[], "the saved state of p1 has no step file"),
+            (
+                &[("step", "ssh_disable_password_login\nx\n")],
+                "the step file of p1 has more than one line",
+            ),
+            (
+                &[("step", "")],
+                "the step file of p1 breaks the input rules",
+            ),
+            (
+                &[("step", "account_lock root\n")],
+                "the step file of p1 breaks the input rules",
+            ),
+            (
+                &[("step", "account_lock  admin\n")],
+                "the step file of p1 breaks the input rules",
+            ),
+            (
+                &[("step", " ssh_disable_password_login\n")],
+                "the step file of p1 breaks the input rules",
+            ),
+            (
+                &[("step", "firewall_restrict_port 22 10.0.0.1 extra\n")],
+                "the step file of p1 breaks the input rules",
+            ),
+            (
+                &[("step", "unknown_step\n")],
+                "the step file of p1 breaks the input rules",
+            ),
+            (
+                &[("step", "account_lock admin\n"), ("status", "X\n")],
+                "the saved status letter of p1 is not L, P or NP",
+            ),
+            (
+                &[("step", "account_lock admin\n")],
+                "the saved status letter of p1 is not L, P or NP",
+            ),
+            (
+                &[
+                    ("step", "account_lock admin\n"),
+                    ("status", "P\n"),
+                    ("expire", "-1\n"),
+                ],
+                "the saved expiry date of p1 is not valid",
+            ),
+            (
+                &[
+                    ("step", "account_lock admin\n"),
+                    ("status", "P\n"),
+                    ("expire", "12 3\n"),
+                ],
+                "the saved expiry date of p1 is not valid",
+            ),
+            (
+                &[
+                    ("step", "firewall_restrict_port 22 10.0.0.1\n"),
+                    ("table", "seawall-p2\n"),
+                ],
+                "the saved table name of p1 is not seawall-p1",
+            ),
+            (
+                &[("step", "firewall_restrict_port 22 10.0.0.1\n")],
+                "the saved table name of p1 is not seawall-p1",
+            ),
+        ];
+        for (i, (files, reason)) in cases.iter().enumerate() {
+            let fake = Fake::new(&format!("broken-{i}")).with_saved(files);
+            assert_eq!(reverse(&fake, P), fail(2, reason), "{files:?}");
+            assert!(fake.saved().join("reverse-failed").exists(), "{files:?}");
+            assert!(
+                !fake.calls().iter().any(|c| c.starts_with("systemctl stop")),
+                "{files:?}"
+            );
+        }
+        // A step file that is a link, and an expire file that is a folder.
+        let fake =
+            Fake::new("broken-link").with_saved(&[("elsewhere", "ssh_disable_password_login\n")]);
+        symlink(fake.saved().join("elsewhere"), fake.saved().join("step")).unwrap();
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "the saved state of p1 has no step file")
+        );
+        let fake = Fake::new("broken-expire")
+            .with_saved(&[("step", "account_lock admin\n"), ("status", "L\n")]);
+        std::fs::create_dir(fake.saved().join("expire")).unwrap();
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "the saved expiry date of p1 is not valid")
+        );
+    }
+
+    #[test]
+    fn reverse_reasons_after_the_checks() {
+        let fake = Fake::new("rev-timer")
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
+            .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
+            .reply(LOAD_TIMER, &[(0, "loaded")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "cannot stop the reverse timer of p1")
+        );
+        let fake = Fake::new("rev-service")
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
+            .reply("systemctl stop seawall-reverse-p1.service", &[(1, "")])
+            .reply(LOAD_SERVICE, &[(0, "loaded")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "cannot stop the reverse service of p1")
+        );
+        let fake = Fake::new("rev-restore")
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
+            .reply("sshd -t", &[(1, "")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(
+                2,
+                "sshd -t refused the restored configuration. The saved state stays"
+            )
+        );
+        assert!(fake.saved().join("reverse-failed").exists());
+        let fake = Fake::new("rev-none");
+        assert_eq!(reverse(&fake, P), fail(1, "no applied step for p1"));
+    }
+
+    /// The restore of account_lock for each saved letter, with an empty, a numeric and no expiry.
+    #[test]
+    fn reverse_restores_an_account() {
+        for letter in ["L", "P", "NP"] {
+            for expire in [Some(""), Some("19500"), None] {
+                let mut files = vec![
+                    ("step", "account_lock admin\n".to_string()),
+                    ("status", format!("{letter}\n")),
+                ];
+                if let Some(e) = expire {
+                    files.push(("expire", format!("{e}\n")));
+                }
+                let files: Vec<(&str, &str)> =
+                    files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+                let status = format!("admin {letter} 2026-01-01 0 99999 7 -1");
+                let field = expire.unwrap_or("1");
+                let shadow = format!("admin:x:20000:0:99999:7::{field}:");
+                let fake = Fake::new(&format!("account-{letter}-{}", expire.unwrap_or("none")))
+                    .with_saved(&files)
+                    .reply("passwd -S admin", &[(0, &status)])
+                    .reply("getent shadow admin", &[(0, &shadow)]);
+                assert_eq!(reverse(&fake, P), Ok(()), "{letter} {expire:?}");
+                let calls = fake.calls();
+                let unlock = match letter {
+                    "P" => Some("usermod -U admin"),
+                    "NP" => Some("passwd -d admin"),
+                    _ => None,
+                };
+                for command in ["usermod -U admin", "passwd -d admin"] {
+                    assert_eq!(
+                        calls.contains(&command.to_string()),
+                        unlock == Some(command),
+                        "{letter} {expire:?} {calls:?}"
+                    );
+                }
+                let chage = match expire {
+                    Some("") => Some("chage -E -1 admin"),
+                    Some(_) => Some("chage -E 19500 admin"),
+                    None => None,
+                };
+                assert_eq!(
+                    calls
+                        .iter()
+                        .find(|c| c.starts_with("chage"))
+                        .map(String::as_str),
+                    chage,
+                    "{letter} {expire:?}"
+                );
+                assert!(!fake.saved().exists());
+            }
+        }
+    }
+
+    #[test]
+    fn reverse_account_reasons() {
+        let saved = [
+            ("step", "account_lock admin\n"),
+            ("status", "P\n"),
+            ("expire", "\n"),
+        ];
+        let fake = Fake::new("acc-usermod")
+            .with_saved(&saved)
+            .reply("usermod -U admin", &[(1, "")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "usermod -U failed. The saved state stays")
+        );
+        let fake = Fake::new("acc-chage")
+            .with_saved(&saved)
+            .reply("chage -E -1 admin", &[(1, "")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "chage -E failed. The saved state stays")
+        );
+        let fake = Fake::new("acc-letter")
+            .with_saved(&saved)
+            .reply("passwd -S admin", &[(0, PASSWD_L)]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(
+                2,
+                "passwd -S does not give P after the restore. The saved state stays"
+            )
+        );
+        let fake = Fake::new("acc-expiry")
+            .with_saved(&saved)
+            .reply("passwd -S admin", &[(0, PASSWD_P)])
+            .reply("getent shadow admin", &[(0, SHADOW_1)]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(
+                2,
+                "the expiry date is not never after the restore. The saved state stays"
+            )
+        );
+        let fake = Fake::new("acc-np")
+            .with_saved(&[("step", "account_lock admin\n"), ("status", "NP\n")])
+            .reply("passwd -d admin", &[(1, "")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "passwd -d failed. The saved state stays")
+        );
+    }
+
+    #[test]
+    fn reverse_firewall_removes_the_table() {
+        let fake = Fake::new("rev-fw").with_saved(&[
+            ("step", "firewall_restrict_port 22 10.0.0.1\n"),
+            ("table", "seawall-p1\n"),
+        ]);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        let calls = fake.calls();
+        assert_eq!(
+            calls[calls.len() - 2..],
+            ["nft delete table inet seawall-p1", "nft list tables"]
+        );
+        assert!(!fake.saved().exists());
+    }
+}

@@ -1,8 +1,12 @@
-//! Runs the programs of the facts: by absolute path, with the environment cleared except `PATH`
+//! Runs the programs of both sides: by absolute path, with the environment cleared except `PATH`
 //! and `LC_ALL`, and no shell (docs/designs/check_library.md, "The Rust helper", "Code rules").
+//! Standard error always goes to `/dev/null`. [`run`] captures standard output, as the shell's
+//! `$(...)` does. The write modes send the standard output of every other program to `/dev/null`,
+//! as the shell's `exec >/dev/null 2>/dev/null` of `enter_write_mode` does: [`status`] and
+//! [`run_with_input`].
 
 use std::fmt;
-use std::io;
+use std::io::{self, Write};
 use std::process::{Command, Stdio};
 
 use protocol::tables::Program;
@@ -43,11 +47,7 @@ impl std::error::Error for RunError {}
 /// `/dev/null`, as the shell's `2>/dev/null` of `run_fact`, and standard output is captured.
 /// There is no timeout, as in the shell helper.
 pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError> {
-    let output = Command::new(program.path())
-        .args(args)
-        .env_clear()
-        .env("PATH", PATH)
-        .env("LC_ALL", "C")
+    let output = command(program, args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
@@ -57,6 +57,54 @@ pub fn run(program: Program, args: &[&str]) -> Result<Output, RunError> {
         code: output.status.code(),
         stdout: text(&output.stdout),
     })
+}
+
+/// Runs `program` with `args`, standard input from `/dev/null` and standard output and error to
+/// `/dev/null`. Gives the exit code, or `None` when a signal ended the program.
+pub fn status(program: Program, args: &[&str]) -> Result<Option<i32>, RunError> {
+    let status = command(program, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(RunError)?;
+    Ok(status.code())
+}
+
+/// Runs `program` with `args` and writes `input` to its standard input, as the shell's
+/// `printf '%s\n' "$pf_rules" | nft -f -`. Standard output and error go to `/dev/null`. A failed
+/// write of the input is an error after the program has been waited for, so the caller never
+/// takes a program that read only part of its input for a success.
+pub fn run_with_input(
+    program: Program,
+    args: &[&str],
+    input: &[u8],
+) -> Result<Option<i32>, RunError> {
+    let mut child = command(program, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(RunError)?;
+    let written = match child.stdin.take() {
+        Some(mut stdin) => stdin.write_all(input),
+        None => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+    };
+    // The pipe is closed here, so the program sees the end of its input.
+    let status = child.wait().map_err(RunError)?;
+    written.map_err(RunError)?;
+    Ok(status.code())
+}
+
+/// The command of `program`: its absolute path, `args` and the cleared environment.
+fn command(program: Program, args: &[&str]) -> Command {
+    let mut command = Command::new(program.path());
+    command
+        .args(args)
+        .env_clear()
+        .env("PATH", PATH)
+        .env("LC_ALL", "C");
+    command
 }
 
 /// The text of a program's output: invalid UTF-8 bytes become U+FFFD, and trailing newlines are
@@ -90,5 +138,21 @@ mod tests {
         let absent = run(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap();
         assert_eq!(absent.code, Some(2));
         assert_eq!(absent.stdout, "");
+    }
+
+    #[test]
+    fn status_and_run_with_input_give_the_exit_code() {
+        assert_eq!(
+            status(Program::Getent, &["passwd", "root"]).unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            status(Program::Getent, &["passwd", "seawall-no-such-account"]).unwrap(),
+            Some(2)
+        );
+        assert_eq!(
+            run_with_input(Program::Getent, &["passwd", "root"], b"input\n").unwrap(),
+            Some(0)
+        );
     }
 }
