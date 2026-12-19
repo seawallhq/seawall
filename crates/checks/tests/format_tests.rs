@@ -8,6 +8,8 @@ use checks::{
     ACCOUNTS, CheckFailed, Class, FACTS, FormatError, HEALTH_TYPES, HealthCheck, ReadFailed,
     STEP_TYPES, State, StepType, load, parse,
 };
+use protocol::MILESTONE;
+use protocol::steps::IMPLEMENTED_STEPS;
 
 const SSH: &str = r#"
 id = "ssh-password-login"
@@ -279,7 +281,7 @@ fn finding_the_fact_cannot_print() {
     };
     assert!(parse(&pending("none")).is_ok());
     assert!(parse(&pending("p1")).is_ok());
-    for bad in ["-p", "p1\\np2", ""] {
+    for bad in ["-p", "p1\\np2", "", "0p1", "1"] {
         assert!(
             matches!(refused(&pending(bad)), FormatError::BadFinding(_)),
             "{bad}"
@@ -702,55 +704,6 @@ fn pending_states() {
 
 // --- The one list ----------------------------------------------------------------------------
 
-/// The lines of the shell function `name`, from its opening line to the `}` that closes it.
-fn function_body<'a>(script: &'a str, name: &str) -> Vec<&'a str> {
-    let open = format!("{name}() {{");
-    script
-        .lines()
-        .skip_while(|l| *l != open)
-        .skip(1)
-        .take_while(|l| *l != "}")
-        .collect()
-}
-
-/// The facts of the arms of the `case $fact in` block of `run_fact()`, one fact per arm in the
-/// form `(name)`.
-fn helper_facts(script: &str) -> BTreeSet<String> {
-    function_body(script, "run_fact")
-        .into_iter()
-        .skip_while(|l| l.trim() != "case $fact in")
-        .skip(1)
-        .take_while(|l| l.trim() != "esac")
-        .filter_map(|l| {
-            let arm = l.trim().strip_prefix('(')?;
-            Some(arm[..arm.find(')')?].to_string())
-        })
-        .collect()
-}
-
-/// The step types of the arms of `check_step()`.
-fn helper_steps(script: &str) -> BTreeSet<String> {
-    function_body(script, "check_step")
-        .into_iter()
-        .filter_map(|l| {
-            let name = l.trim().strip_suffix(')')?;
-            (!name.is_empty() && name.bytes().all(|c| c.is_ascii_lowercase() || c == b'_'))
-                .then(|| name.to_string())
-        })
-        .collect()
-}
-
-/// The accounts of the `return 0` arm of `check_account()`.
-fn helper_accounts(script: &str) -> BTreeSet<String> {
-    let body = function_body(script, "check_account");
-    let arm = body
-        .iter()
-        .find(|l| l.trim_end().ends_with(") return 0 ;;"))
-        .expect("the return 0 arm of check_account");
-    let names = &arm[..arm.find(')').unwrap()];
-    names.split('|').map(|n| n.trim().to_string()).collect()
-}
-
 /// The line of "Closed lists" that starts with this bullet label.
 fn design_bullet<'a>(design: &'a str, label: &str) -> &'a str {
     let start = format!("*   **{label}");
@@ -812,30 +765,95 @@ fn design_accounts(bullet: &str) -> BTreeSet<String> {
         .collect()
 }
 
-/// The names of the `FACTS` array of crates/gateway/src/read.rs.
-fn gateway_facts(source: &str) -> BTreeSet<String> {
-    source
-        .lines()
-        .skip_while(|l| !l.starts_with("pub const FACTS"))
-        .skip(1)
-        .take_while(|l| l.trim() != "];")
-        .map(|l| l.trim().trim_end_matches(',').trim_matches('"').to_string())
+/// The milestone of a "From" cell of check_library.md: "First slice" is 0, "CLn" is n, and a
+/// cell that names two milestones counts its first. `None` for any other cell.
+fn milestone(from: &str) -> Option<u8> {
+    if from.starts_with("First slice") {
+        return Some(0);
+    }
+    let digits: String = from
+        .strip_prefix("CL")?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// A row of a table of check_library.md: the back-quoted names of its first cell, and its
+/// last cell, the "From" cell, when the row has as many cells as the header.
+struct Row {
+    names: Vec<String>,
+    from: Option<String>,
+}
+
+/// The cells of a table line, with `\|` kept inside its cell.
+fn cells(line: &str) -> Vec<String> {
+    let line = line.trim().trim_start_matches('|').trim_end_matches('|');
+    line.replace("\\|", "\u{0}")
+        .split('|')
+        .map(|c| c.replace('\u{0}', "|").trim().to_string())
         .collect()
 }
 
-#[test]
-fn one_list_matches_the_helper() {
-    let script = fs::read_to_string(repo().join("helper/seawall-helper")).unwrap();
-    assert_eq!(helper_facts(&script), set(&FACTS));
-    assert_eq!(helper_steps(&script), set(&STEP_TYPES));
-    assert_eq!(helper_accounts(&script), set(&ACCOUNTS));
-    // A rename in the helper fails the comparison.
-    let renamed = script.replace("(listening) fact_listening", "(listen) fact_listening");
-    assert_ne!(helper_facts(&renamed), set(&FACTS));
-    let renamed = script.replace("\taccount_lock)\n", "\taccount_lock_now)\n");
-    assert_ne!(helper_steps(&renamed), set(&STEP_TYPES));
-    let renamed = script.replace("| pi |", "| raspberry |");
-    assert_ne!(helper_accounts(&renamed), set(&ACCOUNTS));
+/// The rows of the first table of the design whose header line starts with `header`.
+fn table_rows(design: &str, header: &str) -> Vec<Row> {
+    let mut lines = design.lines().skip_while(|l| !l.starts_with(header));
+    let width = cells(lines.next().unwrap_or_else(|| panic!("no table {header}"))).len();
+    lines
+        .skip(1)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let row = cells(l);
+            let names = row[0]
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_string)
+                .collect();
+            let from = (row.len() == width).then(|| row[width - 1].clone());
+            Row { names, from }
+        })
+        .collect()
+}
+
+/// The header of the fact table of "Sources, parsers and milestones".
+const FACT_TABLE: &str = "| Facts | Source on the target | Module | From |";
+/// The header of the From table of "Health types".
+const HEALTH_TABLE: &str = "| Health type | From |";
+/// The header of the table of "Step types".
+const STEP_TABLE: &str = "| Step type | Argument |";
+
+/// Checks the rows of check_library.md against crates/protocol at a milestone: a fact or health
+/// type row with From at or below it has each name in `FACTS` or `HEALTH_TYPES`, and a step type
+/// row with From at or below it is in `IMPLEMENTED_STEPS`. Each table needs a row, and each row
+/// a From cell that names a milestone.
+fn rows_match(design: &str, at: u8) -> Result<(), String> {
+    let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
+    let tables: [(&str, &[&str]); 3] = [
+        (FACT_TABLE, &FACTS),
+        (HEALTH_TABLE, &HEALTH_TYPES),
+        (STEP_TABLE, &implemented),
+    ];
+    for (header, known) in tables {
+        let rows = table_rows(design, header);
+        if rows.is_empty() {
+            return Err(format!("no row in the table {header}"));
+        }
+        for row in rows {
+            let Some(from) = row.from.as_deref().and_then(milestone) else {
+                return Err(format!("{:?} has no From milestone", row.names));
+            };
+            if from > at {
+                continue;
+            }
+            if let Some(name) = row.names.iter().find(|n| !known.contains(&n.as_str())) {
+                return Err(format!(
+                    "{name} is from milestone {from}, not in crates/protocol"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -858,12 +876,45 @@ fn one_list_matches_the_design() {
     assert_ne!(design_names(&renamed), set(&HEALTH_TYPES));
     let renamed = accounts.replace("`guest`", "`visitor`");
     assert_ne!(design_accounts(&renamed), set(&ACCOUNTS));
-}
 
-#[test]
-fn one_list_matches_the_gateway() {
-    let source = fs::read_to_string(repo().join("crates/gateway/src/read.rs")).unwrap();
-    assert_eq!(gateway_facts(&source), set(&FACTS));
-    let renamed = source.replace("    \"helper_checksum\",", "    \"checksum\",");
-    assert_ne!(gateway_facts(&renamed), set(&FACTS));
+    // MS1: the rows of check_library.md up to the milestone are in crates/protocol.
+    let library = fs::read_to_string(repo().join("docs/designs/check_library.md")).unwrap();
+    assert_eq!(rows_match(&library, MILESTONE), Ok(()));
+    // The fact table has no First slice row. Its rows parse with their From value, and the
+    // comparison at milestone 1 fails on approver_keys, which is not in FACTS yet.
+    let from = |name: &str| {
+        table_rows(&library, FACT_TABLE)
+            .into_iter()
+            .find(|r| r.names.iter().any(|n| n == name))
+            .and_then(|r| r.from.as_deref().and_then(milestone))
+    };
+    assert_eq!(from("approver_keys"), Some(1));
+    assert_eq!(from("scan"), Some(4));
+    let at_one = rows_match(&library, 1).unwrap_err();
+    assert!(at_one.contains("approver_keys"), "{at_one}");
+    // A rename of a First slice name in the design fails the comparison.
+    let renamed = library.replace(
+        "| `ssh_reconnect`, `tcp_connect` | First slice |",
+        "| `ssh_login`, `tcp_connect` | First slice |",
+    );
+    assert_ne!(renamed, library);
+    assert!(rows_match(&renamed, MILESTONE).is_err());
+    let renamed = library.replace(
+        "| `account_lock` | The first slice's account list |",
+        "| `lock_account` | The first slice's account list |",
+    );
+    assert_ne!(renamed, library);
+    assert!(rows_match(&renamed, MILESTONE).is_err());
+    // A step type row with no From cell fails the test.
+    let row =
+        "| `ssh_disable_password_login` | None | Unchanged | Unchanged | Unchanged | First slice |";
+    assert!(library.contains(row));
+    let cut = library.replace(
+        row,
+        "| `ssh_disable_password_login` | None | Unchanged | Unchanged | Unchanged |",
+    );
+    assert!(rows_match(&cut, MILESTONE).is_err());
+    assert_eq!(milestone("First slice, file in CL8"), Some(0));
+    assert_eq!(milestone("CL3"), Some(3));
+    assert_eq!(milestone("later"), None);
 }

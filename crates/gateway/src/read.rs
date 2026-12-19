@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use protocol::facts::Fact;
 use russh::client::{self, Handle};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
@@ -24,19 +25,9 @@ pub const READ_USER: &str = "seawall-read";
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one whole call may take, connect included.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
-/// The most bytes of stdout, and of stderr, that a call takes.
-pub const MAX_OUTPUT: usize = 64 * 1024;
-
-/// The facts of the closed list, as the helper names them.
-pub const FACTS: [&str; 7] = [
-    "ssh_password_login",
-    "account_state",
-    "listening",
-    "package_version",
-    "helper_checksum",
-    "pending",
-    "os_release",
-];
+/// The facts of the closed list, as the helper names them, and the most bytes of stdout, and of
+/// stderr, that a call takes. Both come from crates/protocol.
+pub use protocol::facts::{FACTS, MAX_OUTPUT};
 
 /// Why a call gave no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,56 +78,20 @@ impl ReadError {
     }
 }
 
-/// An account name: `^[a-z_][a-z0-9_-]{0,31}$`.
-fn valid_account_name(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 32
-        && (b[0].is_ascii_lowercase() || b[0] == b'_')
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-}
-
-/// A port: a decimal from 1 to 65535 with no leading zero.
-fn valid_port(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 5
-        && !s.starts_with('0')
-        && s.bytes().all(|c| c.is_ascii_digit())
-        && s.parse::<u32>().is_ok_and(|p| p <= 65_535)
-}
-
-/// A package name: `^[a-z0-9][a-z0-9+.-]+$`.
-fn valid_package_name(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() >= 2
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter().all(|&c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'+' || c == b'.' || c == b'-'
-        })
-}
-
-/// The helper's words for a fact and its argument, checked with the forms of the helper.
+/// The helper's words for a fact and its argument, checked with the forms of the helper in
+/// crates/protocol.
 pub fn command(fact: &str, argument: Option<&str>) -> Result<String, ReadError> {
-    if !FACTS.contains(&fact) {
+    let Some(known) = Fact::from_name(fact) else {
         return Err(ReadError::InvalidFact(format!("unknown fact {fact:?}")));
-    }
-    let check: Option<fn(&str) -> bool> = match fact {
-        "ssh_password_login" | "helper_checksum" | "pending" | "os_release" => None,
-        "account_state" => Some(valid_account_name),
-        "listening" => Some(valid_port),
-        "package_version" => Some(valid_package_name),
-        _ => return Err(ReadError::InvalidFact(format!("unknown fact {fact:?}"))),
     };
-    match (check, argument) {
-        (None, None) => Ok(format!("inspect {fact}")),
-        (None, Some(_)) => Err(ReadError::InvalidFact(format!("{fact} takes no argument"))),
-        (Some(_), None) => Err(ReadError::InvalidFact(format!("{fact} needs an argument"))),
-        (Some(valid), Some(arg)) if valid(arg) => Ok(format!("inspect {fact} {arg}")),
-        (Some(_), Some(arg)) => Err(ReadError::InvalidFact(format!(
-            "the argument {arg:?} of {fact} is not valid"
-        ))),
-    }
+    let words: Vec<&str> = argument.into_iter().collect();
+    known
+        .check_arguments(&words)
+        .map_err(|e| ReadError::InvalidFact(format!("{fact}: {e}")))?;
+    Ok(match argument {
+        None => format!("inspect {fact}"),
+        Some(arg) => format!("inspect {fact} {arg}"),
+    })
 }
 
 /// The first line of the helper's stderr, or a text that says it printed none.

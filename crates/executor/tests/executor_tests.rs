@@ -523,12 +523,12 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
             "apply ssh_disable_password_login p2 300",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p3","step":"account_lock","params":["olduser"],"guard_delay":null}"#,
-            "apply account_lock olduser p3",
+            r#"{"op":"apply","target":"web-1","plan_id":"p3","step":"account_lock","params":["guest"],"guard_delay":null}"#,
+            "apply account_lock guest p3",
         ),
         (
-            r#"{"op":"apply","target":"web-1","plan_id":"p4","step":"account_lock","params":["olduser"],"guard_delay":30}"#,
-            "apply account_lock olduser p4 30",
+            r#"{"op":"apply","target":"web-1","plan_id":"p4","step":"account_lock","params":["guest"],"guard_delay":30}"#,
+            "apply account_lock guest p4 30",
         ),
         (
             r#"{"op":"apply","target":"web-1","plan_id":"p5","step":"firewall_restrict_port","params":["5432","10.0.0.0/8"],"guard_delay":null}"#,

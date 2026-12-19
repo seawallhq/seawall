@@ -34,8 +34,6 @@ use crate::health::Outcome;
 
 /// The largest configuration file.
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
-/// The guard delay range of the executor and the helper, in seconds.
-const GUARD_DELAY: std::ops::RangeInclusive<i64> = 30..=3600;
 /// The plan expiry range, in seconds: up to 7 days.
 const PLAN_EXPIRY: std::ops::RangeInclusive<i64> = 1..=604_800;
 /// The longest executor response line, without its line feed.
@@ -74,21 +72,25 @@ struct RawSettings {
 /// Checks the text of a configuration file. The error is a text for the record.
 pub fn parse_settings(text: &str) -> Result<Settings, String> {
     let raw: RawSettings = toml::from_str(text).map_err(|e| e.message().to_string())?;
-    if !GUARD_DELAY.contains(&raw.guard_delay_seconds) {
+    // The guard delay range of the executor and the helper comes from crates/protocol.
+    let Some(guard_delay) = u64::try_from(raw.guard_delay_seconds)
+        .ok()
+        .filter(|d| protocol::GUARD_DELAY_SECONDS.contains(d))
+    else {
         return Err(format!(
             "guard_delay_seconds is {}, not 30 to 3600",
             raw.guard_delay_seconds
         ));
-    }
+    };
     if !PLAN_EXPIRY.contains(&raw.plan_expiry_seconds) {
         return Err(format!(
             "plan_expiry_seconds is {}, not 1 to 604800",
             raw.plan_expiry_seconds
         ));
     }
-    // Both are positive after the range checks.
+    // The expiry is positive after its range check.
     Ok(Settings {
-        guard_delay: raw.guard_delay_seconds.unsigned_abs(),
+        guard_delay,
         plan_expiry: raw.plan_expiry_seconds.unsigned_abs(),
     })
 }
@@ -215,7 +217,7 @@ impl Plan {
             "plan_id": self.id,
             "check": self.check,
             "argument": self.argument,
-            "step": self.step.as_str(),
+            "step": self.step.name(),
             "params": self.params,
             "reachability_affecting": self.step.reachability_affecting(),
             "guard_delay": self.guard_delay,
@@ -231,13 +233,7 @@ impl Plan {
     pub fn from_json(target: &str, outputs: &Value) -> Option<Plan> {
         let text = |key: &str| outputs.get(key).and_then(Value::as_str).map(str::to_owned);
         let step_name = text("step")?;
-        let step = [
-            StepType::SshDisablePasswordLogin,
-            StepType::AccountLock,
-            StepType::FirewallRestrictPort,
-        ]
-        .into_iter()
-        .find(|s| s.as_str() == step_name)?;
+        let step = StepType::from_name(&step_name)?;
         let argument = match outputs.get("argument")? {
             Value::Null => None,
             Value::String(a) => Some(a.clone()),
@@ -705,7 +701,7 @@ impl Lines<'_, '_> {
 fn request(op: &str, plan: &Plan) -> Value {
     let mut request = json!({ "op": op, "target": plan.target, "plan_id": plan.id });
     if op == "apply" {
-        request["step"] = json!(plan.step.as_str());
+        request["step"] = json!(plan.step.name());
         request["params"] = json!(plan.params);
         request["guard_delay"] = json!(plan.guard_delay);
     }
