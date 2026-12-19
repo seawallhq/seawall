@@ -49,3 +49,21 @@ Reviewed head: 8158eb66a72c7bde8345c58957c1791f3133246b
 *   [P3] AGENTS.md rule 18 no longer excludes `docs/tasks/test-2377/`, which stays in the tree until the next task: PROPOSE FIX, deferred to followups.md.
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 0bc5a5ed12035ab6e3bbf1f8d88125fcced3d31c
+
+[✅ LGTM]
+
+The fix-diff changes one sentence of .claude/skills/task/SKILL.md (line 354, "When to ask the user"): contesting a P0 or P1 now gives its entry in a `## Coordinator decisions` comment the line `Accepted by: coordinator`, instead of a checklist entry. This matches AGENTS.md line 109, rule 15 (line 274, 278), rule 17 (line 289), SKILL.md lines 179, 201, 225 and 356, and the checklist's "Coordinator decisions and contested findings" item. No other place in SKILL.md, AGENTS.md, the runner or the reviewer prompts still tells the coordinator to write `Accepted by: coordinator` into the checklist.
+
+The rest of the diff is records in docs/tasks/test-2377/ (code-review.md, the round 2 entry of diff-review.md, the checklist's "## Code-review fixes" and "## Handoff", and followups.md). They are consistent with each other: code-review finding [1] is fixed and marked [x] in the checklist, findings [2] and [3] are follow-ups (finding [2] is already in followups.md from diff round 2, finding [3] is added), and the five P3 findings of diff round 2 are each in followups.md. The handoff names the last reviewed head 8158eb66a72c7bde8345c58957c1791f3133246b, which is the baseline of this round. The records hold no local absolute path.
+
+[P3] .claude/skills/task/SKILL.md line 354: "which gives its entry in a `## Coordinator decisions` comment the line `Accepted by: coordinator`" is hard to parse (two objects after "gives"). Fix: "You can decide it by contesting it, with an entry that has the line `Accepted by: coordinator` in a `## Coordinator decisions` comment, or by approving a fix."
+
+### Triage
+
+*   [P3] SKILL.md "When to ask the user": the sentence "which gives its entry in a `## Coordinator decisions` comment the line `Accepted by: coordinator`" is hard to parse: PROPOSE FIX, deferred to followups.md. The round passed, and a change after the reviewed head needs a new round (AGENTS.md rule 5).
+
+Final verdict: LGTM
