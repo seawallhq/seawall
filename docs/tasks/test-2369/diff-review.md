@@ -39,3 +39,27 @@ Checked the fixes since 4333c70 at head 8bf7da2:
 The round has no findings. Findings 1 and 2 of the code review are fixed at 8bf7da2, and finding 3 stays in followups.md.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 0a68eaa8c24d747495e6b84e7ea777f59ce8b716
+
+[✅ LGTM]
+
+(rebase) round, reviewed head 0a68eaa8c24d747495e6b84e7ea777f59ce8b716.
+
+Clean claim checked:
+- I ran git range-diff --creation-factor=100 1678adaced2126eb8710541ec8b8776680d27b14..01f14f34a71228ab9d4e6002dd024beca96bfd91 a9d859c96eddd04fb8d27c5463454f27d903bce1..0a68eaa8c24d747495e6b84e7ea777f59ce8b716 in the worktree. Its output matches the range-diff file; the only difference is the trailing newline.
+- All 10 task commits pair as "=". There is no unpaired commit (< or >) and no changed added, removed or file header line.
+- The new head equals the reviewed head 0a68eaa (the worktree HEAD). The new base a9d859c is origin/main and the merge-base of the head.
+- The last reviewed head 8bf7da2 is an ancestor of the old head 01f14f3. git diff --name-only 8bf7da2 01f14f3 lists only docs/tasks/test-2369/code-review.md, docs/tasks/test-2369/diff-review.md and docs/tasks/test-2369/egm_lite_checklist.md, all in the records folder. The old head holds no unreviewed code.
+
+Note: the new base (a9d859c, "M3 close: documentation drift (TEST-2368)") also touches docs/agents.md, which the task changes too. The two changes sit in different hunks: lines 257-260 on main, and lines 525-616 in the task. The task commits still pair as "=", so nothing needs a review. The base's edit to docs/designs/check_library.md changes the HelperSums return type and the binary.rs root rule. Neither touches the CL1 record version 2 interfaces.
+
+No findings.
+
+### Triage
+
+None: the reviewer reported no findings.
+
+Final verdict: LGTM
