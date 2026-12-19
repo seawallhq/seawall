@@ -69,10 +69,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: build. Change targets done, scripts/check.sh run once after the commit.
-*   Head: the commit "docs: CL0 pass condition evidence" on task/test-2365.
-*   Next: diff review round 1, diff against the merge base with origin/main.
-*   Read: this checklist, docs/check-library-answers.md "CL0 pass condition", crates/protocol/src/lib.rs.
+*   Step done: triage of diff review round 1 (LGTM with 1 P3, written to followups.md).
+*   Reviewed head: f612e8b5e7b92103514d2fc44a3c45c58e77a0ce. The records commit is on top of it.
+*   Next: the step after diff review round 1 (pull request, then code review).
+*   Read: this checklist, diff-review.md, followups.md.
 
 ---
 
