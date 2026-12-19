@@ -23,3 +23,24 @@ Checked: every parser against the awk program or shell function of `helper/seawa
 3.  [P3] `Ruleset::walk` in `crates/protocol/src/parse/nft.rs` is exponential in the jump fan-out: PROPOSE FIX. A faithful port of `nft_awk`'s `walk`, and only root can write the ruleset. Written to `followups.md` for task 5 or CL3.
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: 8940e295c9171f0dfd7a8ee068e37db0c3d2d573
+
+[✅ LGTM]
+
+Scope: the fixes since 41eb9354159e015c779c7b36a770c783373dd5ae (.gitleaks.toml, AGENTS.md step 5, scripts/tests/test_check_gitleaks.sh, the checklist, code-review.md, followups.md), reviewed at head 8940e295c9171f0dfd7a8ee068e37db0c3d2d573.
+
+Checked: `scripts/tests/test_check_gitleaks.sh` passes at the head. `gitleaks git --log-opts=HEAD` and `gitleaks dir` (8.30.1) report no leak at the head. In a temporary repository with the fixed `.gitleaks.toml`, the case-6 line under `crates/protocol/tests/fixtures/` is reported with secret `admin:RealPassw0rdQ7`, and the case-4 line `curl -u admin:seawall-fixture-secret-1 ...` stays hidden. So code-review finding 1 is fixed. The new allowlist for `docs/tasks/test-2357/code-review.md` is narrow: one rule (`curl-auth-user`), one path, and an anchored regex on the captured secret (the default target) for the two made-up values. The design ("CL0 Rust helper", "Interfaces", "Gitleaks") does not name `regexTarget`, so dropping it does not drift from the design. The follow-ups for findings 2 and 3 are recorded in followups.md with concrete fixes.
+
+[P2] docs/tasks/test-2357/egm_lite_checklist.md line 37 (the "Gitleaks" item): it still says the test "adds three cases" and that AGENTS.md step 5 is changed "with the new three named". The fix adds case 6, so there are now four new cases, and AGENTS.md step 5 names four. Fix: write "adds four cases", describe case 6 next to cases 3 to 5 in that item, and write "with the new four named".
+
+[P3] scripts/tests/test_check_gitleaks.sh lines 141-150: case 6 comes before case 5, and the case 5 comment ("so the allowlist is what hides case 4") reads as the next step after case 4. Fix: move case 6 after case 5.
+
+### Triage
+
+1.  [P2] Checklist, "Decisions", "Gitleaks" still says "adds three cases" and "with the new three named": PROPOSE FIX. Confirmed: `scripts/tests/test_check_gitleaks.sh` has cases 3 to 6, and the item describes cases 3 to 5 only. Applied in this round, in the records folder: the item says "adds four cases", describes case 6 after case 5, and says "with the new four named".
+2.  [P3] `scripts/tests/test_check_gitleaks.sh`: case 6 comes before case 5: PROPOSE FIX. Confirmed: case 6 is at lines 141-150 and case 5 follows it. The fix changes a file outside the records folder, so it needs a new round (rule 5). Written to `followups.md`.
+
+Final verdict: LGTM
