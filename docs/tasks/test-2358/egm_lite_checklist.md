@@ -81,10 +81,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1, LGTM, 2 P3 findings in followups.md.
-*   Head: the commit "docs: triage diff review round 1 (TEST-2358)" on task/test-2358. Last reviewed head: 9993336cb16867b39fdcc8652edab2036784f699.
-*   Next: open the pull request and run the code review.
-*   Read: this checklist, diff-review.md, followups.md.
+*   Step done: code-review tail, "Blocking issues: none" added to code-review.md (1 nit, contested).
+*   Head: the commit "docs: record no blocking issues in code review (TEST-2358)" on task/test-2358, parent 4c3bf256ad141a71bc884a1c76527b0d14e51d3a.
+*   Next: push, mark pull request #45 ready, run the verify step.
+*   Read: this checklist, code-review.md.
 
 ---
 

@@ -25,3 +25,5 @@
     *   The finding is a missing check, not a defect that a user can hit at this head, so it is not blocking.
 
 Findings: 1 (1 nit, contested). No finding is marked to fix. No important finding.
+
+Blocking issues: none
