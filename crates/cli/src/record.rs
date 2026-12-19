@@ -15,9 +15,9 @@ pub(crate) fn record_reason(e: &evidence::Error) -> &'static str {
     match e {
         evidence::Error::Io(_) => "record_io",
         evidence::Error::BrokenChain { .. } => "record_broken",
-        evidence::Error::Malformed { .. } | evidence::Error::StateNotAllowed { .. } => {
-            "record_malformed"
-        }
+        evidence::Error::Malformed { .. }
+        | evidence::Error::StateNotAllowed { .. }
+        | evidence::Error::VersionLowered { .. } => "record_malformed",
     }
 }
 

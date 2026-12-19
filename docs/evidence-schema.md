@@ -1,6 +1,6 @@
 # Evidence record format
 
-This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format are in the design section [Record](designs/seawall.md#record). The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
+This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format are in the design section [Record](designs/seawall.md#record) of the first slice. Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
 
 ## Files
 
@@ -16,7 +16,7 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 
 | Key | Type |
 | --- | --- |
-| `v` | integer, always `1` |
+| `v` | integer from `1` to `2`, the version of the line |
 | `installation` | string |
 | `seq` | integer from 1, the previous line's `seq` plus 1 |
 | `time` | string, as the caller writes it |
@@ -34,15 +34,102 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 
 The crate writes every value with `serde_json`. It sorts the object keys inside `inputs` and `outputs` and escapes strings as JSON requires.
 
+## Versions
+
+Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes new lines as version 2. A record written before version 2 keeps its version 1 lines, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of the version 1 line in `prev`. So one record can hold version 1 lines and then version 2 lines. The keys, the fingerprints and the chain are the same in both versions.
+
+A line's `v` is never lower than the `v` of the line before it, also across files. A version 1 line after a version 2 line is malformed: `v is 1, lower than v 2 of the previous line`.
+
 ## Kinds and states
 
-| Kind | States |
-| --- | --- |
-| `check` | `finding`, `clean`, `not_checked` or `check_failed` |
-| `outcome` | `applied`, `reversed`, `failed` or `unknown` |
-| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | `null` |
+| Kind | Versions | States |
+| --- | --- | --- |
+| `check` | 1 and 2 | `finding`, `clean`, `not_checked` or `check_failed` |
+| `outcome` | 1 | `applied`, `reversed`, `failed` or `unknown` |
+| `outcome` | 2 | the four of version 1, and `not_started`, `watch_passed` or `watch_failed` |
+| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 and 2 | `null` |
+| `run`, `read`, `exception`, `data_import` | 2 only | `null` |
 
-What each kind records is in the design section [Record](designs/seawall.md#record).
+A kind of version 2 only is malformed in a version 1 line, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 2 is malformed: `v is 3, not from 1 to 2`.
+
+What each kind of version 1 records is in the design section [Record](designs/seawall.md#record) of the first slice. The kinds of version 2 record these events:
+
+*   `run`: a run of checks started, completed or stopped.
+*   `read`: the gateway read one fact on a target.
+*   `exception`: an approver added or removed an exception.
+*   `data_import`: the gateway imported advisory data.
+
+## Fields in outputs, version 2
+
+Version 2 adds no key to a line. Its new fields live in `outputs`:
+
+| Kind | Fields in `outputs` |
+| --- | --- |
+| `run` | `phase` (`started`, `complete` or `stopped`), `targets`, `profiles` |
+| `read` | `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or else `value_head` (its first 16 KiB), `bytes` and `sha256` |
+| `check` | `profile`, `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items when the line was written) and `uncovered_items` (the item keys that no exception covered then) |
+| `exception` | `outputs` is empty. The request is in `inputs`: `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove` |
+| `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version` |
+| `approval` | `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours` |
+| plan lines | `block`, the plan block that the approver signs |
+| gate lines | `expected`, `helper_arch`, `helper_version`, as in "Gate lines" below |
+| `placed` | `files`, the paths that a step wrote |
+
+An `exception` line has `component` `gateway`, `target` the target's name, a new `corr` per request, and `action` `add` or `remove`. An expired exception writes no line, because expiry is evaluated when the gateway answers. A `data_import` line has `component` `gateway`, `target` the release, such as `debian-13` or `ubuntu-24.04`, a `corr` per import request, `action` `import`, and `inputs` with `generation`, the name of the imported folder.
+
+### Gate lines
+
+The gate is the gateway's comparison of the helper installed on a target with the helpers that ship with the tool. When the target passes, the gate writes a `check` line with state `clean`. Otherwise it writes a `refusal` line with `helper_checksum_mismatch` or `helper_too_old`. In version 2, these lines carry three fields in `outputs`:
+
+*   `expected`: the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, `{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{"x86_64":"<hex>","aarch64":"<hex>"}}`. `previous` is `{}` while `helper/SHA256SUMS.previous` has no line.
+*   `helper_arch`: the architecture of the line that the installed checksum matched, `x86_64` or `aarch64`, or `none` when it matched no line.
+*   `helper_version`: `current` or `previous`, the file of the matched line, or `none`.
+
+The passing line also holds `host_key` and `helper_checksum`. The refusal lines also hold `reason` and `installed`, the checksum that the target printed. A version 1 gate line holds `expected` as one hex string and no `helper_arch` or `helper_version`. The `host_key_mismatch` refusal and the `check_failed` lines of the gate compare no checksum, so they have none of the three fields.
+
+## Reasons, version 2
+
+A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of the first slice, such as `helper_checksum_mismatch`. A reason can appear on more than one kind.
+
+| Reason | Kinds | When |
+| --- | --- | --- |
+| `requirement_not_met` | `check` | `not_checked`: a check that this check requires is not `clean` on the target |
+| `scan_incomplete` | `check` | `not_checked`: the class is empty, but the scan did not complete |
+| `owner_lookup_failed` | `check` | `check_failed`: `getent` gave no answer for the owner of a file |
+| `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
+| `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact. The refusal of `fix_plan` on a target with the previous helper |
+| `read_failed` | `check` | `check_failed`: a read failed or was partial |
+| `unexpected_value` | `check` | `check_failed`: the value does not have the form that the test needs |
+| `fix_not_yet_available` | `check` | A finding whose step type the helper does not perform yet, so `fix_plan` gives advice and no plan |
+| `profile_invalid` | `check`, `refusal` | `check_failed` on every check of the last valid profile, or a refusal when the target has none |
+| `profile_unknown` | `check`, `refusal` | As `profile_invalid`, when no profile file has the name |
+| `no_advisory_data` | `check` | `check_failed`: no advisory data for the target's release |
+| `advisory_data_stale` | `check` | `check_failed`: the advisory data is older than the limit |
+| `run_stopped` | `outcome` | `not_started`: an earlier plan of the group failed, so the group stopped |
+| `stopped` | `outcome` | `not_started`: `seawall stop` stopped the group |
+| `plan_expired` | `outcome`, `refusal` | `not_started` when the plan's turn came after its expiry. The refusal of `fix_approve` on an expired plan, or the helper's refusal of one |
+| `signature_missing` | `refusal`, `outcome` | The approval or the plan has no signature |
+| `plan_malformed` | `outcome` | The helper's refusal: the plan block is not in its form |
+| `plan_mismatch` | `outcome` | The helper's refusal: the plan block differs from the command |
+| `host_key_mismatch` | `refusal`, `outcome` | The target offered another host key, or the helper's refusal: the block names a host key that the target does not have |
+| `approvers_file_invalid` | `outcome` | The helper's refusal: the approvers file on the target is invalid |
+| `key_unknown` | `refusal`, `outcome` | The signing key is not enrolled |
+| `key_not_yours` | `refusal` | The signing key belongs to another user |
+| `key_revoked` | `refusal` | The signing key is revoked |
+| `signature_invalid` | `refusal`, `outcome` | The signature does not verify |
+| `plan_replayed` | `outcome` | The helper's refusal: the plan was already used |
+| `not_allowed_here` | `outcome` | The helper's refusal: the target's allow file does not allow the step |
+| `allow_file_invalid` | `outcome` | The helper's refusal: the target's allow file is invalid |
+| `busy` | `outcome` | Another plan's saved state holds the same object |
+| `port_lost` | `outcome` | The health check after the step found a port that no longer listens or accepts |
+| `unit_lost` | `outcome` | The health check after the step found a unit that failed or stopped |
+| `value_differs` | `outcome` | The fact read after the step differs from the plan's value |
+| `advisory_parse_failed` | `refusal` | An advisory import was refused |
+| `unknown_check` | `refusal` | An exception request names a check that the library does not have |
+| `unknown_item` | `refusal` | An exception request names an item that the check does not have |
+| `exception_invalid` | `refusal` | An exception request is not valid |
+
+The readers do not check `outputs`, so they accept any reason, as in version 1. This table is the contract that the writers follow. A test of the `evidence` crate checks that the table names every reason of `REASONS` in `crates/evidence/src/event.rs`.
 
 ### Control lines
 
@@ -75,7 +162,7 @@ The last fingerprint of the record is the fingerprint of its last line.
 
 ## Anchor file
 
-An anchor file holds the last fingerprint that the operator stored off the machine: 64 lower-case hexadecimal characters and a line feed. The verifier ignores whitespace around the fingerprint. The command `seawall evidence anchor <file>` writes this format. [crates/evidence/tests/sample/last-fingerprint](../crates/evidence/tests/sample/last-fingerprint) is an example.
+An anchor file holds the last fingerprint that the operator stored off the machine: 64 lower-case hexadecimal characters and a line feed. The verifier ignores whitespace around the fingerprint. The command `seawall evidence anchor <file>` writes this format. [crates/evidence/tests/sample/v1/last-fingerprint](../crates/evidence/tests/sample/v1/last-fingerprint) is an example.
 
 ## Running the verifier
 
@@ -85,7 +172,7 @@ The verifier needs Python 3.9 or newer and nothing outside the standard library:
 python3 scripts/verify_chain.py [--anchor <file>] <record directory>
 ```
 
-It checks every line in order and stops at the first failure. For each line it checks the line feed, UTF-8, the nesting depth, the keys and their order, the types, `v`, the kind and its state, `seq` and `prev`.
+It checks every line in order and stops at the first failure. For each line it checks the line feed, UTF-8, the nesting depth, the keys and their order, the types, `v`, the kind and its state under the line's version, that `v` is not lower than the `v` of the line before, `seq` and `prev`.
 
 | Exit | Last line of the output | Meaning |
 | --- | --- | --- |
@@ -113,12 +200,19 @@ No later line holds the fingerprint of the last line. Without an anchor, the cha
 
 Only an anchor that the operator stored off the machine shows them, as `ANCHOR MISMATCH`.
 
-## The fixed sample
+## The fixed samples
 
-[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds a record of seven lines in two files, one line of each kind but `control`, and its last fingerprint. The Rust test `sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) writes the same events with the crate and compares the files byte for byte. The test `sample_verified_by_the_crate` checks the sample with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the sample and on edited copies of it.
+[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds two records, each with its last fingerprint in `last-fingerprint`:
 
-After an intended change of the line format, rebuild the sample and commit it:
+*   `v1/`, the version 1 sample: seven version 1 lines in two files, one line of each kind of version 1 but `control`. It is frozen: no test rewrites it.
+*   `mixed/`, the mixed sample: the version 1 sample, continued by the version 2 writer. It adds one line of each new kind, an `outcome` line with each new state, and a `check` and an `approval` line with version 2 fields. The version 1 sample is a byte prefix of it.
+
+The Rust tests `v1_sample_written_by_the_crate` and `mixed_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate` and `mixed_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on both samples and on edited copies of them.
+
+After an intended change of the line format, rebuild the version 2 part of the mixed sample and commit it:
 
 ```sh
-EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests sample_written_by_the_crate
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests mixed_sample_written_by_the_crate
 ```
+
+Before it writes anything, the test checks that the version 1 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 2 lines.

@@ -41,7 +41,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use checks::{CheckFile, HealthCheck};
-use evidence::{Event, Kind, State, Writer};
+use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::read::{self, ReadError};
 use gateway::scope;
 use nix::errno::Errno;
@@ -49,7 +49,7 @@ use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{Group, Uid, User};
 use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::runtime::Runtime;
 
 /// The longest request line, without its line feed.
@@ -541,17 +541,16 @@ enum GateUse {
     FixPlan,
 }
 
-/// What the gate decides from the installed helper checksum.
+/// What the gate decides from the installed helper checksum. Each decision keeps the line that the
+/// checksum matched, for the gate fields of the record line.
 #[derive(Debug, PartialEq, Eq)]
 enum HelperDecision {
     /// The target passes. `previous` is true when the helper is the one of the previous release.
-    Pass { previous: bool },
-    /// The target is refused with this reason. `expected` is the line that matched, or else the
-    /// current `x86_64` line: the gate reads only `helper_checksum`, so on no match it does not
-    /// know the target's architecture.
+    Pass { previous: bool, matched: SumMatch },
+    /// The target is refused with this reason.
     Refuse {
         reason: &'static str,
-        expected: String,
+        matched: SumMatch,
     },
 }
 
@@ -559,22 +558,51 @@ enum HelperDecision {
 /// line passes a read and refuses `fix_plan` with `helper_too_old`, and any other checksum is
 /// refused with `helper_checksum_mismatch`.
 fn helper_decision(sums: &HelperSums, installed: &str, use_: GateUse) -> HelperDecision {
-    match (sums.matches(installed), use_) {
-        (SumMatch::Current(_), _) => HelperDecision::Pass { previous: false },
-        (SumMatch::Previous(_), GateUse::Read) => HelperDecision::Pass { previous: true },
-        (SumMatch::Previous(arch), GateUse::FixPlan) => HelperDecision::Refuse {
+    let matched = sums.matches(installed);
+    match (matched, use_) {
+        (SumMatch::Current(_), _) => HelperDecision::Pass {
+            previous: false,
+            matched,
+        },
+        (SumMatch::Previous(_), GateUse::Read) => HelperDecision::Pass {
+            previous: true,
+            matched,
+        },
+        (SumMatch::Previous(_), GateUse::FixPlan) => HelperDecision::Refuse {
             reason: "helper_too_old",
-            expected: sums
-                .previous
-                .get(&arch)
-                .map(scope::sum_hex)
-                .unwrap_or_default(),
+            matched,
         },
         (SumMatch::Unknown, _) => HelperDecision::Refuse {
             reason: "helper_checksum_mismatch",
-            expected: scope::current_checksum(sums, Arch::X86_64),
+            matched,
         },
     }
+}
+
+/// The gate fields of a version 2 record line, as docs/designs/check_library.md "Record" gives
+/// them: `expected`, the lines of both files by architecture
+/// (`{"current":{"x86_64":<hex>,"aarch64":<hex>},"previous":{...}}`, with `previous` `{}` while
+/// `helper/SHA256SUMS.previous` is empty), `helper_arch`, the architecture of the matched line or
+/// `none`, and `helper_version`, `current`, `previous` or `none`.
+fn gate_fields(sums: &HelperSums, matched: SumMatch) -> Map<String, Value> {
+    let lines = |file: &std::collections::BTreeMap<Arch, [u8; 32]>| -> Map<String, Value> {
+        file.iter()
+            .map(|(arch, sum)| (arch.name().to_owned(), Value::from(scope::sum_hex(sum))))
+            .collect()
+    };
+    let (arch, version) = match matched {
+        SumMatch::Current(arch) => (arch.name(), "current"),
+        SumMatch::Previous(arch) => (arch.name(), "previous"),
+        SumMatch::Unknown => ("none", "none"),
+    };
+    let mut fields = Map::new();
+    fields.insert(
+        "expected".into(),
+        json!({ "current": lines(&sums.current), "previous": lines(&sums.previous) }),
+    );
+    fields.insert("helper_arch".into(), Value::from(arch));
+    fields.insert("helper_version".into(), Value::from(version));
+    fields
 }
 
 /// The gate of one target: it reads `helper_checksum` with the pinned host key and compares it
@@ -615,28 +643,29 @@ fn gate_outcome(
     };
     match result {
         Ok(installed) => match helper_decision(sums, &installed, use_) {
-            HelperDecision::Pass { previous } => Gate::Passed {
-                entry: Entry {
-                    kind: Kind::Check,
-                    target: Some(target.name.clone()),
-                    outputs: json!({
-                        "host_key": scope::fingerprint(&target.host_key),
-                        "helper_checksum": installed,
-                    }),
-                    state: Some(State::Clean),
-                },
-                previous,
-            },
-            HelperDecision::Refuse { reason, expected } => stopped(
-                Kind::Refusal,
-                json!({
-                    "reason": reason,
-                    "expected": expected,
-                    "installed": installed,
-                }),
-                "refused",
-                reason,
-            ),
+            HelperDecision::Pass { previous, matched } => {
+                let mut outputs = gate_fields(sums, matched);
+                outputs.insert(
+                    "host_key".into(),
+                    Value::from(scope::fingerprint(&target.host_key)),
+                );
+                outputs.insert("helper_checksum".into(), Value::from(installed));
+                Gate::Passed {
+                    entry: Entry {
+                        kind: Kind::Check,
+                        target: Some(target.name.clone()),
+                        outputs: Value::Object(outputs),
+                        state: Some(State::Clean),
+                    },
+                    previous,
+                }
+            }
+            HelperDecision::Refuse { reason, matched } => {
+                let mut outputs = gate_fields(sums, matched);
+                outputs.insert("reason".into(), Value::from(reason));
+                outputs.insert("installed".into(), Value::from(installed));
+                stopped(Kind::Refusal, Value::Object(outputs), "refused", reason)
+            }
         },
         Err(ReadError::HostKeyMismatch { pinned, offered }) => stopped(
             Kind::Refusal,
@@ -752,6 +781,7 @@ impl Gateway {
         entry: Entry,
     ) -> Option<String> {
         let mut event = Event {
+            version: VERSION,
             installation: self.config.installation.clone(),
             time: String::new(),
             corr: corr.map(str::to_owned),
@@ -1742,6 +1772,7 @@ fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) {
     });
     for line in resolution.lines {
         let event = Event {
+            version: VERSION,
             installation: config.installation.clone(),
             time: now(),
             corr: Some(line.plan_id),
@@ -1866,7 +1897,10 @@ mod tests {
             for use_ in [GateUse::Read, GateUse::FixPlan] {
                 assert_eq!(
                     helper_decision(&sums, installed, use_),
-                    HelperDecision::Pass { previous: false },
+                    HelperDecision::Pass {
+                        previous: false,
+                        matched: sums.matches(installed),
+                    },
                     "{installed} {use_:?}"
                 );
             }
@@ -1881,20 +1915,23 @@ mod tests {
         for installed in [PREV_X86, PREV_ARM] {
             assert_eq!(
                 helper_decision(&sums, installed, GateUse::Read),
-                HelperDecision::Pass { previous: true }
+                HelperDecision::Pass {
+                    previous: true,
+                    matched: sums.matches(installed),
+                }
             );
         }
         assert_eq!(
             helper_decision(&sums, PREV_ARM, GateUse::FixPlan),
             HelperDecision::Refuse {
                 reason: "helper_too_old",
-                expected: PREV_ARM.into(),
+                matched: SumMatch::Previous(Arch::Aarch64),
             }
         );
     }
 
     #[test]
-    fn an_unknown_helper_is_refused_with_the_current_x86_64_line() {
+    fn an_unknown_helper_is_refused_with_no_matched_line() {
         let sums = test_sums();
         for use_ in [GateUse::Read, GateUse::FixPlan] {
             for installed in [OTHER, "not hex", ""] {
@@ -1902,7 +1939,7 @@ mod tests {
                     helper_decision(&sums, installed, use_),
                     HelperDecision::Refuse {
                         reason: "helper_checksum_mismatch",
-                        expected: CUR_X86.into(),
+                        matched: SumMatch::Unknown,
                     }
                 );
             }
@@ -1916,7 +1953,7 @@ mod tests {
             helper_decision(&no_previous, PREV_X86, GateUse::Read),
             HelperDecision::Refuse {
                 reason: "helper_checksum_mismatch",
-                expected: CUR_X86.into(),
+                matched: SumMatch::Unknown,
             }
         );
     }
@@ -1930,15 +1967,23 @@ mod tests {
         };
         assert!(previous);
         assert!(matches!(entry.kind, Kind::Check));
-        assert_eq!(entry.outputs["helper_checksum"], PREV_X86);
-        let gate = gate_outcome(&target, Ok(CUR_X86.into()), GateUse::Read, &test_sums());
-        assert!(matches!(
-            gate,
-            Gate::Passed {
-                previous: false,
-                ..
-            }
-        ));
+        assert_eq!(
+            entry.outputs,
+            json!({
+                "host_key": scope::fingerprint(&target.host_key),
+                "helper_checksum": PREV_X86,
+                "expected": expected_sums(),
+                "helper_arch": "x86_64",
+                "helper_version": "previous",
+            })
+        );
+        let gate = gate_outcome(&target, Ok(CUR_ARM.into()), GateUse::Read, &test_sums());
+        let Gate::Passed { entry, previous } = gate else {
+            panic!("the read did not pass");
+        };
+        assert!(!previous);
+        assert_eq!(entry.outputs["helper_arch"], "aarch64");
+        assert_eq!(entry.outputs["helper_version"], "current");
     }
 
     #[test]
@@ -1960,7 +2005,9 @@ mod tests {
             entry.outputs,
             json!({
                 "reason": "helper_too_old",
-                "expected": PREV_X86,
+                "expected": expected_sums(),
+                "helper_arch": "x86_64",
+                "helper_version": "previous",
                 "installed": PREV_X86,
             })
         );
@@ -1985,15 +2032,44 @@ mod tests {
     }
 
     #[test]
-    fn the_gate_refuses_an_unknown_helper_with_the_x86_64_line() {
+    fn the_gate_refuses_an_unknown_helper_with_every_line() {
         let target = test_target();
         let gate = gate_outcome(&target, Ok(OTHER.into()), GateUse::FixPlan, &test_sums());
         let Gate::Stopped { entry, reason, .. } = gate else {
             panic!("an unknown helper passed");
         };
         assert_eq!(reason, "helper_checksum_mismatch");
-        assert_eq!(entry.outputs["expected"], CUR_X86);
-        assert_eq!(entry.outputs["installed"], OTHER);
+        assert_eq!(
+            entry.outputs,
+            json!({
+                "reason": "helper_checksum_mismatch",
+                "expected": expected_sums(),
+                "helper_arch": "none",
+                "helper_version": "none",
+                "installed": OTHER,
+            })
+        );
+        // With no previous line, as before the first release, `previous` is an empty object.
+        let no_previous = HelperSums {
+            previous: Default::default(),
+            ..test_sums()
+        };
+        let gate = gate_outcome(&target, Ok(OTHER.into()), GateUse::Read, &no_previous);
+        let Gate::Stopped { entry, .. } = gate else {
+            panic!("an unknown helper passed");
+        };
+        assert_eq!(
+            entry.outputs["expected"],
+            json!({"current": {"x86_64": CUR_X86, "aarch64": CUR_ARM}, "previous": {}})
+        );
+    }
+
+    /// The `expected` gate field of `test_sums`.
+    fn expected_sums() -> Value {
+        json!({
+            "current": {"x86_64": CUR_X86, "aarch64": CUR_ARM},
+            "previous": {"x86_64": PREV_X86, "aarch64": PREV_ARM},
+        })
     }
 
     #[test]

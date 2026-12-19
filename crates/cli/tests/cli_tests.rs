@@ -79,6 +79,7 @@ fn id_of(flag: &str) -> String {
 
 fn event(n: u64) -> Event {
     Event {
+        version: evidence::VERSION,
         installation: "test-installation".into(),
         time: format!("2026-12-17T00:00:0{n}Z"),
         corr: None,
@@ -682,6 +683,7 @@ fn check_takes_a_response_over_one_mib() {
 
 fn check_event(target: &str, check: &str, state: State, reason: Option<&str>) -> Event {
     Event {
+        version: evidence::VERSION,
         installation: "test-installation".into(),
         time: "2026-12-18T00:00:00Z".into(),
         corr: None,

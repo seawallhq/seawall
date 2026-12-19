@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# CUJ 6 as a scripted test: scripts/verify_chain.py on a copy of the fixed sample record in
-# crates/evidence/tests/sample/, whole and with edits. The Rust test "Sample written by the crate"
-# shows that the crate writes the same bytes, so the two together show that the crate and the
-# verifier agree on the sample.
+# CUJ 6 as a scripted test: scripts/verify_chain.py on copies of the two fixed samples in
+# crates/evidence/tests/sample/, whole and with edits. The version 1 sample in v1/ is frozen. The
+# mixed sample in mixed/ is the version 1 sample continued with version 2 lines. The Rust tests
+# v1_sample_written_by_the_crate and mixed_sample_written_by_the_crate show that the crate writes
+# the same bytes, so together they show that the crate and the verifier agree on both samples.
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.
@@ -12,9 +13,12 @@ done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
 verifier="$root/scripts/verify_chain.py"
-sample="$root/crates/evidence/tests/sample"
+sample="$root/crates/evidence/tests/sample/v1"
 anchor="$sample/last-fingerprint"
 fingerprint="$(tr -d '\n' <"$anchor")"
+mixed="$root/crates/evidence/tests/sample/mixed"
+mixed_anchor="$mixed/last-fingerprint"
+mixed_fingerprint="$(tr -d '\n' <"$mixed_anchor")"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/verify-chain.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -25,12 +29,13 @@ fail() {
   failures=$((failures + 1))
 }
 
-# Copies the sample record into a new folder of its own and prints the folder. It runs in a
-# subshell, so it takes a new folder from mktemp rather than from a counter.
+# Copies a sample record, the version 1 sample or the one given, into a new folder of its own and
+# prints the folder. It runs in a subshell, so it takes a new folder from mktemp rather than from
+# a counter.
 fresh() {
-  local dir
+  local dir from="${1:-$sample}"
   dir="$(mktemp -d "$work/case.XXXXXX")" || exit 1
-  cp "$sample"/record/evidence-*.jsonl "$dir/"
+  cp "$from"/record/evidence-*.jsonl "$dir/"
   printf '%s\n' "$dir"
 }
 
@@ -206,6 +211,43 @@ dir="$(fresh)"
 : >"$dir/evidence-000003.jsonl"
 run --anchor "$anchor" "$dir"
 expect "empty last file" 0 "verify_chain: OK $fingerprint anchor matches"
+
+# The whole mixed sample with its anchor: version 1 lines and then version 2 lines.
+dir="$(fresh "$mixed")"
+run --anchor "$mixed_anchor" "$dir"
+expect "whole mixed sample" 0 "verify_chain: OK $mixed_fingerprint anchor matches"
+
+# A kind of version 2 in a version 1 line. The edit of the last line breaks no chain.
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 '/"kind":"refusal"/"kind":"run"/'
+run "$dir"
+expect "version 2 kind in a version 1 line" 1 "$f2:3:" "kind run does not exist in version 1"
+
+# An outcome state of version 2 in a version 1 line.
+dir="$(fresh)"
+edit_line "$dir/$f2" 1 '/"state":"applied"/"state":"not_started"/'
+run "$dir"
+expect "version 2 state in a version 1 line" 1 "$f2:1:" \
+  "kind outcome does not allow state not_started in version 1"
+
+# A v of 3.
+dir="$(fresh)"
+edit_line "$dir/$f1" 1 '/^{"v":1,/{"v":3,/'
+run "$dir"
+expect "v 3" 1 "$f1:1:" "v is 3, not from 1 to 2"
+
+# A version 1 line after a version 2 line: the check line of version 2 in the mixed sample set to
+# v 1, which version 1 also allows for its kind and state.
+dir="$(fresh "$mixed")"
+edit_line "$dir/evidence-000003.jsonl" 2 '/^{"v":2,/{"v":1,/'
+run "$dir"
+expect "lower v" 1 "evidence-000003.jsonl:2:" "v is 1, lower than v 2 of the previous line"
+
+# A kind of no version.
+dir="$(fresh)"
+edit_line "$dir/$f2" 3 '/"kind":"refusal"/"kind":"bogus"/'
+run "$dir"
+expect "unknown kind" 1 "$f2:3:" "unknown kind bogus"
 
 # A missing directory.
 run "$work/missing"

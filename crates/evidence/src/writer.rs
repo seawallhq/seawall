@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Event, ZERO_FINGERPRINT, file_name, parse_line, record_files};
+use crate::{Error, Event, MIN_VERSION, ZERO_FINGERPRINT, file_name, parse_line, record_files};
 
 /// The fingerprint of a line: the lower-case hexadecimal SHA-256 of the line without its line
 /// feed.
@@ -32,6 +32,9 @@ pub struct Writer {
     file_no: u64,
     seq: u64,
     prev: String,
+    /// The version of the last line, or [`MIN_VERSION`] for an empty record. An event of a lower
+    /// version is refused.
+    version: u64,
     /// Set when a rollback failed. The file can then hold a partial line, so the writer refuses
     /// every append until the record is opened again.
     failed: bool,
@@ -50,6 +53,10 @@ impl Writer {
     /// [`Writer::append`] never acknowledged, so `open` removes it. The writer goes on from the
     /// last line of the highest-numbered file that has lines, and appends into an empty last file.
     /// When the last file is empty, `open` also removes a torn tail from the file before it.
+    ///
+    /// The last line can be of any version from [`MIN_VERSION`] to [`crate::VERSION`], so the
+    /// writer goes on from a record whose last line is version 1: the next line has the next
+    /// `seq`, the fingerprint of that line in `prev` and its own event's version in `v`.
     pub fn open(dir: impl AsRef<Path>, max_bytes: u64) -> Result<Writer, Error> {
         let dir = dir.as_ref().to_path_buf();
         create_dirs(&dir)?;
@@ -60,6 +67,7 @@ impl Writer {
             file_no: 1,
             seq: 0,
             prev: ZERO_FINGERPRINT.to_string(),
+            version: MIN_VERSION,
             failed: false,
             #[cfg(test)]
             fail_writes: false,
@@ -93,8 +101,9 @@ impl Writer {
                 line: line_no,
                 reason: e.to_string(),
             })?;
-            let (_, seq, _) = parse_line(file, line_no, raw)?;
+            let (last, seq, _) = parse_line(file, line_no, raw)?;
             writer.seq = seq;
+            writer.version = last.version;
             writer.prev = fingerprint(raw);
             break;
         }
@@ -106,16 +115,28 @@ impl Writer {
     /// It returns `Ok` only after the line is written and synced to disk, so an error means
     /// that the caller must not start the action. On an error it removes what it wrote and keeps
     /// its chain state, so the next append retries from the same `seq` and fingerprint.
+    ///
+    /// Before it writes, it refuses an event whose version is outside [`MIN_VERSION`] to
+    /// [`crate::VERSION`], whose kind does not exist in its version or does not allow its state
+    /// there ([`Error::StateNotAllowed`]), and an event whose version is lower than the version
+    /// of the last line ([`Error::VersionLowered`]).
     pub fn append(&mut self, event: &Event) -> Result<String, Error> {
         if self.failed {
             return Err(Error::Io(io::Error::other(
                 "an earlier append could not roll back; open the record again",
             )));
         }
-        if !event.kind.allows(event.state) {
+        if !event.kind.allows(event.version, event.state) {
             return Err(Error::StateNotAllowed {
+                version: event.version,
                 kind: event.kind,
                 state: event.state,
+            });
+        }
+        if event.version < self.version {
+            return Err(Error::VersionLowered {
+                version: event.version,
+                previous: self.version,
             });
         }
         let seq = self.seq + 1;
@@ -153,6 +174,7 @@ impl Writer {
         self.file_no = file_no;
         self.seq = seq;
         self.prev = fingerprint(&body);
+        self.version = event.version;
         Ok(self.prev.clone())
     }
 
@@ -232,10 +254,11 @@ mod tests {
     use serde_json::json;
 
     use super::{Writer, fingerprint};
-    use crate::{Event, Kind, State, file_name, read_all, verify_chain};
+    use crate::{Event, Kind, State, VERSION, file_name, read_all, verify_chain};
 
     fn event(target: &str) -> Event {
         Event {
+            version: VERSION,
             installation: "inst-1".into(),
             time: "2026-12-17T10:00:00Z".into(),
             corr: None,

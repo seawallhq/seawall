@@ -558,8 +558,19 @@ fn scope_check_refuses_another_helper_checksum() {
     assert_eq!(lines[0]["kind"], "refusal");
     let outputs = &lines[0]["outputs"];
     assert_eq!(outputs["reason"], "helper_checksum_mismatch");
-    // The gate does not know the target's architecture, so it names the x86_64 line.
-    assert_eq!(outputs["expected"], helper_checksum_of(Arch::X86_64));
+    // The gate does not know the target's architecture, so it names the lines of both files.
+    assert_eq!(
+        outputs["expected"],
+        json!({
+            "current": {
+                "x86_64": helper_checksum_of(Arch::X86_64),
+                "aarch64": helper_checksum_of(Arch::Aarch64),
+            },
+            "previous": {},
+        })
+    );
+    assert_eq!(outputs["helper_arch"], "none");
+    assert_eq!(outputs["helper_version"], "none");
     assert_eq!(outputs["installed"], wrong);
 }
 
@@ -605,6 +616,8 @@ fn scope_check_accepts_the_aarch64_line() {
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["kind"], "check");
     assert_eq!(lines[0]["outputs"]["helper_checksum"], arm);
+    assert_eq!(lines[0]["outputs"]["helper_arch"], "aarch64");
+    assert_eq!(lines[0]["outputs"]["helper_version"], "current");
 }
 
 #[test]
@@ -989,8 +1002,19 @@ fn check_refuses_another_helper_checksum() {
     assert_eq!(lines[0]["kind"], "refusal");
     let outputs = &lines[0]["outputs"];
     assert_eq!(outputs["reason"], "helper_checksum_mismatch");
-    // The gate does not know the target's architecture, so it names the x86_64 line.
-    assert_eq!(outputs["expected"], helper_checksum_of(Arch::X86_64));
+    // The gate does not know the target's architecture, so it names the lines of both files.
+    assert_eq!(
+        outputs["expected"],
+        json!({
+            "current": {
+                "x86_64": helper_checksum_of(Arch::X86_64),
+                "aarch64": helper_checksum_of(Arch::Aarch64),
+            },
+            "previous": {},
+        })
+    );
+    assert_eq!(outputs["helper_arch"], "none");
+    assert_eq!(outputs["helper_version"], "none");
     assert_eq!(outputs["installed"], wrong);
     assert_eq!(response["lines"][0]["reason"], "helper_checksum_mismatch");
     assert_eq!(server.commands(), ["inspect helper_checksum"]);
@@ -1585,6 +1609,7 @@ fn interrupted_record(dir: &TempDir, id: &str) {
         (evidence::Kind::Intent, "apply"),
     ] {
         let event = evidence::Event {
+            version: evidence::VERSION,
             installation: "test-install".into(),
             time: "2026-12-18T09:00:00Z".into(),
             corr: Some(id.into()),
@@ -1677,6 +1702,7 @@ fn checked_record(dir: &TempDir, lines: &[(&str, &str, evidence::State)]) {
     let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
     for (target, check, state) in lines {
         let event = evidence::Event {
+            version: evidence::VERSION,
             installation: "test-install".into(),
             time: "2026-12-18T09:00:00Z".into(),
             corr: None,
