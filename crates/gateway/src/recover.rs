@@ -608,9 +608,10 @@ mod tests {
             .into_iter()
             .find(|f| f.id == "management-port-public")
             .unwrap();
-        let settings = crate::fix_flow::Settings {
+        let settings = gateway::config::Settings {
             guard_delay: 45,
             plan_expiry: 60,
+            check_deadline: 900,
         };
         let seal = crate::fix_flow::Seal {
             host_key: format!("SHA256:{}", "A".repeat(43)),
