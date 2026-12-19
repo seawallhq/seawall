@@ -613,8 +613,10 @@ pub fn apply(
     // The precondition of the step type.
     match step.step {
         StepType::SshDisablePasswordLogin => {
+            // The drop-in and its restore open the folder with no link on its path, so a folder
+            // that only a link reaches is refused here, before the saved state exists.
             let dir = target.drop_in_dir();
-            if !fsops::is_directory(&dir) {
+            if !fsops::is_dir_no_follow(&dir) {
                 return quit(EXIT_CANNOT, format!("{} is not a directory", dir.display()));
             }
         }
@@ -1554,6 +1556,17 @@ mod tests {
             fake.root.join("sshd_config.d").display()
         );
         assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        // A drop-in folder that is a link to a folder: the shell's `[ -d ]` passes, but the
+        // write and its restore cannot open it, so the precondition refuses it.
+        let fake = Fake::new("dropin-link");
+        let dir = fake.root.join("sshd_config.d");
+        let real = fake.root.join("conf.d");
+        std::fs::rename(&dir, &real).unwrap();
+        symlink(&real, &dir).unwrap();
+        let reason = format!("{} is not a directory", dir.display());
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
+        assert!(!fsops::exists_or_link(&fake.saved()));
+        assert!(!real.join(DROP_IN_NAME).exists());
         let fake = Fake::new("state-file");
         std::fs::write(fake.state(), "").unwrap();
         let reason = format!("{} is not a directory", fake.state().display());

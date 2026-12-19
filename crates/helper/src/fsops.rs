@@ -156,6 +156,12 @@ pub fn is_directory(path: &Path) -> bool {
     is_dir(path)
 }
 
+/// Whether the path is a directory that [`open_dir`] reaches: a directory with no link anywhere
+/// on its path. The write side opens every folder this way, so a check before a change uses it.
+pub fn is_dir_no_follow(path: &Path) -> bool {
+    open_dir(path).is_ok()
+}
+
 /// Whether the path is a regular file after links: the shell's `[ -f ]`.
 pub fn is_file(path: &Path) -> bool {
     rustix::fs::stat(path)

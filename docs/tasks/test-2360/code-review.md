@@ -17,3 +17,7 @@ Note: the `code-review` skill (level medium, pull request #48) ran forked and re
 ## Triage
 
 *   [1] important, crates/helper/src/write.rs:617. Fix (blocking). Confirmed: `fsops::is_directory` (crates/helper/src/fsops.rs:155) uses `stat`, which follows links, while `open_dir` (crates/helper/src/fsops.rs:180) opens with `ResolveFlags::NO_SYMLINKS`, and both `write_replace` and `remove_file` go through `open_dir`. So a linked `sshd_config.d` passes the precondition, and the step and its restore both fail after the saved state and the timer exist, giving exit 2 and `reverse-failed`. The shell's `[ -d ]`, `printf >` and `rm -f` follow the link and succeed. Diff review round 1 raised the same defect as a P2 and sent it to `followups.md`. Under the code review's severity it is a bug that this change adds, so it is fixed in this task, and the follow-up entry is done by that fix.
+
+## Fixes
+
+*   [1] Fixed. `fsops::is_dir_no_follow` opens the folder as `open_dir` does, and the `ssh_disable_password_login` precondition uses it, so a drop-in folder that only a link reaches quits 1 with "<drop-in folder> is not a directory" before the saved state exists. `apply_preconditions` in `crates/helper/src/write.rs` tests a linked `sshd_config.d`.

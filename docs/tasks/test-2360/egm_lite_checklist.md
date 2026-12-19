@@ -94,12 +94,18 @@ M3-E (TEST-2359, CL0 task 5, the read side) is on `main` at fbf551b, the review 
 
 Spec review: required
 
+## Code-review fixes
+
+*   [1] `crates/helper/src/write.rs`: the `ssh_disable_password_login` precondition checks the drop-in folder with the new `fsops::is_dir_no_follow` (`crates/helper/src/fsops.rs`), which opens it as `open_dir` does, with `RESOLVE_NO_SYMLINKS`. A linked `sshd_config.d` now quits 1 with "<drop-in folder> is not a directory" before the saved state and the timer exist. `apply_preconditions` tests a linked `sshd_config.d`: exit 1, no saved state, no drop-in in the real folder. The P2 in `followups.md` is done by this fix.
+*   Runs: `cargo fmt --all --check` and `cargo clippy -p helper --all-targets --target x86_64-unknown-linux-musl -- -D warnings` pass on macOS. `cargo test -p helper --locked` passes in the `rust:1.100.1` Linux container as root with `SEAWALL_HELPER_TEST_AS_ROOT=1`.
+*   No user-facing document changed, so no writing audit.
+
 ## Handoff
 
-*   Step done: triage of diff review round 1, Final verdict: LGTM, 1 P2 in `followups.md`.
-*   Round 1 reviewed c4fd868 (the write side). Head: the commit that records round 1.
-*   Next: the step after a passing diff review (pull request and code review).
-*   Read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: code-review fixes, finding [1] of `code-review.md` fixed.
+*   Head: the commit "fix: refuse a linked drop-in folder before apply (TEST-2360)". Fix-diff base: c4fd8681e6dadb669841f07fd8b4b696172cd767.
+*   Next: the fix-diff review round (rule 16) on `git diff c4fd8681e6dadb669841f07fd8b4b696172cd767`.
+*   Read: this checklist ("Code-review fixes"), `code-review.md`, `diff-review.md`.
 
 ## Known risks
 
