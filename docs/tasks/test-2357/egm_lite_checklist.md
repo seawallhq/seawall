@@ -117,12 +117,18 @@ Spec review: required
 *   check.sh failed at gitleaks: `docs/tasks/test-2357/code-review.md` quotes the made-up values `admin:RealPassw0rdQ7` and `admin:seawall-fixture-secret-1`, which `curl-auth-user` flags. `.gitleaks.toml` gets an allowlist for that file and those two secrets only, as for the checklist of TEST-2322.
 *   check.sh failed at gitleaks in the publish step: `docs/tasks/test-2357/diff-review.md` (round 2) quotes `admin:seawall-fixture-secret-1` too. The same allowlist now covers `code-review.md` and `diff-review.md`, with the same rule and the same two secrets.
 
+## Coordinator decisions
+
+*   After the one fix-diff round (diff review round 2, reviewed head 8940e295c9171f0dfd7a8ee068e37db0c3d2d573), commit 6ab9f3b changed `.gitleaks.toml`: the allowlist for the made-up `curl -u` values `admin:RealPassw0rdQ7` and `admin:seawall-fixture-secret-1` now covers `docs/tasks/test-2357/diff-review.md` too, because round 2 quotes them. The coordinator approves this change. One decision round reviews it (rule 15).
+
+Accepted by: coordinator
+
 ## Handoff
 
-*   Step done: publish found check.sh FAIL gitleaks (diff-review.md). The code-review allowlist in .gitleaks.toml now covers diff-review.md too.
-*   Head: the commit "fix: allow the made-up curl value of the diff review of TEST-2357" on task/test-2357.
-*   Next: diff review round 3 of the fixes since 8940e295c9171f0dfd7a8ee068e37db0c3d2d573.
-*   Read: .gitleaks.toml, diff-review.md, the checklist "Fixes" lines.
+*   Step done: the coordinator approved the change of `.gitleaks.toml` in 6ab9f3b, recorded under "Coordinator decisions".
+*   Head: the commit "docs: coordinator decision on the gitleaks allowlist change (TEST-2357)" on task/test-2357.
+*   Next: the decision round of the diff review, over the fixes since 8940e295c9171f0dfd7a8ee068e37db0c3d2d573.
+*   Read: .gitleaks.toml, diff-review.md, the checklist "Code-review fixes" and "Coordinator decisions".
 
 ---
 
