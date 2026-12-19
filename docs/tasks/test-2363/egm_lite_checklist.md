@@ -81,13 +81,15 @@ The pull request changes these gate files.
 
 The owner's acceptance line goes here.
 
+Accepted by: owner
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 3 (decision): LGTM, one P3 deferred to followups.md.
-*   Head: the commit "docs: diff review round 3 of TEST-2363".
-*   Next: the owner's acceptance line under "## Gate changes", then the merge.
+*   Step done: the owner accepted the gate changes ("Accepted by: owner" under "## Gate changes").
+*   Head: the commit "docs: owner accepts the gate changes (TEST-2363)".
+*   Next: the merge.
 *   Read: this checklist, diff-review.md, code-review.md.
 
 ---
