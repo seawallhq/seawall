@@ -980,8 +980,10 @@ name = "range-test"
 version = "0.0.0"
 dependencies = [
  "protocol",
+ "rand",
  "russh",
  "serde",
+ "serde_json",
  "tokio",
  "toml",
 ]

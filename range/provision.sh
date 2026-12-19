@@ -3,7 +3,9 @@
 # machine, from the cloud-init runcmd that range/up.sh writes. up.sh puts this script, the
 # file provision.env and staging copies of the permission rule and of the approvers file in
 # /var/lib/seawall-range/, and the amd64 helper binary on the cloud-init seed, the vfat disk with
-# the label CIDATA. The steps follow helper/install.md.
+# the label CIDATA. The steps follow helper/install.md. Beyond them, it installs and starts
+# qemu-guest-agent, the admin channel of the range (range/README.md), and adds no account,
+# sudo rule or SSH setting for it.
 #
 # The script stops at the first error. Then it writes "seawall-range: provision failed" to the
 # serial console, where up.sh looks for it. It installs the helper as its last command, so a
@@ -58,8 +60,12 @@ deb %s %s-security main
   >/etc/apt/sources.list.d/seawall-range-snapshot.list
 apt_get update
 
-# helper/install.md step 1: the packages. python3 serves the planted listener.
-apt_get install openssh-server iproute2 nftables sudo python3
+# helper/install.md step 1: the packages. python3 serves the planted listener, and
+# qemu-guest-agent answers on the admin channel that range/up.sh gives the machine.
+apt_get install openssh-server iproute2 nftables sudo python3 qemu-guest-agent
+# The package's udev rule can have started the agent already; a start of a running unit does
+# nothing.
+systemctl start qemu-guest-agent
 
 # Step 2: the two accounts.
 for account in seawall-read seawall-write; do

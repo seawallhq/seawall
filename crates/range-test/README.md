@@ -1,8 +1,8 @@
 # crates/range-test
 
-This crate is `seawall-range-test`, the Rust range test. It runs its cases over SSH against the machines of one run of `range/up.sh`. It uses the keys and the pinned host keys of the run folder.
+This crate is `seawall-range-test`, the Rust range test. It runs its cases over SSH against the machines of one run of `range/up.sh`. It uses the keys and the pinned host keys of the run folder. It reads machine state through the admin channel, the QEMU guest agent of each machine.
 
-"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. This crate has one of them, `refused-forced`. The other cases are not built yet, and the cases of `range/test-inspect.sh` and `range/test-fixes.sh` are still shell scripts.
+"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. This crate has two of them, `refused-forced` and `signed-plans`. The other cases are not built yet, and the cases of `range/test-inspect.sh` and `range/test-fixes.sh` are still shell scripts.
 
 ## Run
 
@@ -12,7 +12,9 @@ Run it on Linux, from the repository root, after `range/up.sh`:
 cargo run --locked --release -p range-test -- --run <run folder> [--case <name>]
 ```
 
-The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key` and `write_key`. The test never writes to it. Without `--case`, the program runs every case, which is `refused-forced` alone for now. `scripts/check-integration.sh` runs `--case refused-forced` after `range/test-fixes.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
+The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key`, `write_key` and `approver_ed25519`. The case `signed-plans` also needs the socket `debian-planted.qga` of the admin channel, and checks it itself. The test never writes to the run folder.
+
+Without `--case`, the program runs every case: `refused-forced`, then `signed-plans`. `scripts/check-integration.sh` runs `--case refused-forced` and then `--case signed-plans` after `range/test-fixes.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
 
 Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 
@@ -20,7 +22,7 @@ Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>:
 | --- | --- |
 | 0 | Every case passed |
 | 1 | A case failed |
-| 2 | A usage error. `--run` is missing, a flag is unknown or given twice, or the case is unknown. Or the run folder lacks a readable `scope.toml`, `read_key` or `write_key`. The program prints one line on standard error, then the usage line |
+| 2 | A usage error. `--run` is missing, a flag is unknown or given twice, or the case is unknown. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key` or `approver_ed25519`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux. The program prints `seawall-range-test: Linux only` on standard error |
 
 ## The case refused-forced
@@ -47,9 +49,42 @@ The SSH client accepts only the `host_key` of the target in `scope.toml`. It sig
 
 A different host key, a timeout, a lost session or a call with no exit status fails the case. The message names the machine, the account and the words.
 
+## The case signed-plans
+
+The case sends plans of the step `account_lock guest` to `debian-planted`, as `seawall-write`, through the forced command. Each plan has a plan id and a nonce of its own, and no guard delay. The case builds each plan block as the gateway does, with `PlanBlock::to_bytes` of `crates/protocol`. A block names the target, the SHA-256 fingerprint of the target's `host_key` in `scope.toml`, the plan id, and the step with its words. Its `not-after` time is one hour ahead of the range host's clock. The case signs it with `approver_ed25519` in the namespace `seawall-plan`, with `sha512`. It sends the block and the signature on the standard input of `apply`, in the executor's form. That form is the nine lines of the block, then the armored signature, which ends in one line feed. After the input, the case sends the end of input.
+
+The step's object is `/etc/shadow`. Before the first plan, the case reads the object's SHA-256, mode, owner and inode through the admin channel. It never writes the file's content into a message.
+
+The plans, in order:
+
+| Plan | What passes |
+| --- | --- |
+| No standard input | Refused with `signature_missing` |
+| A signed block for `guest`, sent as `apply account_lock user <plan id>` | Refused with `plan_mismatch` |
+| A signed block whose `not-after` time is one day in the past | Refused with `plan_expired` |
+| A block signed by an Ed25519 key from a fixed seed, which no approvers file enrolls | Refused with `key_unknown` |
+| A signed block with the host key of `debian-clean` | Refused with `host_key_mismatch` |
+| A signed block | Exit 0 and no standard output. `inspect account_state guest` as `seawall-read` reads `locked`. Then `reverse <plan id>` exits 0 with no standard output |
+| The same signed block again, after its reverse | Refused with `plan_replayed` |
+
+A refusal passes on exit 64, no standard output, and a standard error of exactly `seawall-helper: refused: <reason>`. After each refusal, the object's SHA-256, mode, owner and inode equal what the case read before the first plan. After the reverse, its SHA-256, mode and owner equal them too. The reverse can give the file a new inode.
+
+After `plan_replayed`, all four equal their values after the reverse. When the SHA-256 differs, the message names the fields of the `guest` line that differ, or says that another line differs.
+
+The case reads `inspect pending` before and after, as `refused-forced` does, and requires the same answer. When the read of `account_state` fails, the case still sends the reverse, so that `guest` is not left locked.
+
+## The admin channel
+
+`range/up.sh` gives each machine a `virtio-serial` port `org.qemu.guest_agent.0` on the Unix socket `<run folder>/<machine>.qga`, and `range/provision.sh` installs `qemu-guest-agent`. The agent runs as root. The case reads the object with `guest-exec` of `sha256sum` and `stat`, and reads the file into memory with `guest-file-open`, `guest-file-read` and `guest-file-close`. Before that, it writes a probe file with `guest-file-write`, reads it back and removes it, which checks the channel.
+
+The agent answers one JSON object per line. The client first sends `guest-sync` with a random id. It drops every line until the answer with that id, so bytes that an earlier client left behind do no harm.
+
+It tries to connect and sync for up to 60 seconds, for an agent that is still starting. A connect has 5 seconds, a command 30 seconds, and a program of `guest-exec` 60 seconds. The client reads at most 4 MiB for one command. A timeout, too many bytes, or an `error` answer of the agent fails the case. The message names the machine and the command.
+
 ## Files
 
-*   [src/main.rs](src/main.rs): the program. Four parts run on every host: the argument parsing, the filter of the cases that the forced command can carry, the expected refusal and the loader of `scope.toml`. Their unit tests run in `scripts/check.sh`. The SSH client and the case are Linux only.
+*   [src/main.rs](src/main.rs): the program. These parts run on every host: the argument parsing, the filter of the cases that the forced command can carry, the expected refusal, the loader of `scope.toml`, the plan blocks and signed inputs of `signed-plans`, and the object checks. Their unit tests run in `scripts/check.sh`. The SSH client and the cases are Linux only.
+*   [src/agent.rs](src/agent.rs): the client of the admin channel. The JSON commands and answers, the base64 of the agent and the match of the `guest-sync` answer run on every host, with unit tests. The socket part is Linux only.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs`, with `#[path]`. The helper's tests `refused_input.rs` and `binary.rs` read the same file, so the three runs use one list.
 

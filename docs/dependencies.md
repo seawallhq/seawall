@@ -8,17 +8,17 @@ Checked on 2026-12-19. The version is the one in `Cargo.lock`. The newest releas
 
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
-| SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway`, `executor` | Apache-2.0 | 0.66.2 |
-| Async runtime | `tokio` | 1.54.2 | `rt`, `net`, `time` | `gateway`, `executor`, `russh` | MIT | 1.54.2 |
+| SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.66.2 |
+| Async runtime | `tokio` | 1.54.2 | `rt`, `net`, `time`, and in `range-test` `io-util` for the socket of the range's admin channel | `gateway`, `executor`, `range-test`, `russh` | MIT | 1.54.2 |
 | Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum, plan block hash | `sha2` | 0.11.3 | Default | `evidence`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
-| JSON | `serde` | 1.0.230 | `derive` | `checks`, `gateway` | MIT OR Apache-2.0 | 1.0.230 |
-| JSON | `serde_json` | 1.0.157 | `float_roundtrip` | `evidence`, `gateway`, `executor`, `cli` | MIT OR Apache-2.0 | 1.0.157 |
-| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
+| JSON | `serde` | 1.0.230 | `derive` | `checks`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
+| JSON | `serde_json` | 1.0.157 | `float_roundtrip` | `evidence`, `gateway`, `executor`, `cli`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
+| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
 | Command line | `clap` | 4.6.10 | `derive` | `cli` | MIT OR Apache-2.0 | 4.6.10 |
-| SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519`, and in `cli` `encryption` for the passphrase of `key create` and `fix approve` (`bcrypt-pbkdf` and AES). The CLI passes `rand::rng()`, whose `rand_core` 0.10 is the one of `ssh-key` 0.7.0 | `cli`, `russh` | Apache-2.0 OR MIT | 0.7.0 |
+| SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519`, and in `cli` `encryption` for the passphrase of `key create` and `fix approve` (`bcrypt-pbkdf` and AES). The CLI passes `rand::rng()`, whose `rand_core` 0.10 is the one of `ssh-key` 0.7.0 | `cli`, `russh`, and `range-test` through `russh::keys` for the signatures of its signed plans | Apache-2.0 OR MIT | 0.7.0 |
 | Passphrase prompt without echo | `rpassword` | 7.5.5 | Default | `cli` | Apache-2.0 | 7.5.5 |
-| Random keys and the installation identifier | `rand` | 0.10.5 | Default | `cli`, and `gateway` and `executor` for their tests | MIT OR Apache-2.0 | 0.10.5 |
+| Random keys and the installation identifier | `rand` | 0.10.5 | Default | `cli`, `range-test` for the nonces and plan ids of its signed plans, and `gateway` and `executor` for their tests | MIT OR Apache-2.0 | 0.10.5 |
 | System calls of the helper: `open`, `openat2`, `fstat`, `lstat` and `stat` on the read side, and `flock`, `mkdirat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `futimens` and `umask` on the write side | `rustix` | 1.1.6 | `default-features = false`, `fs`, `process`, `system`, `std`, on Linux only | `helper` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.1.6 |
 | Caller's user and groups, record lock, owners and modes of `init` | `nix` | 0.32.0 | `fs`, `socket` and `user` in `gateway`, `socket` and `user` in `executor`, `fs` and `user` in `cli` | `gateway`, `executor`, `cli` | MIT | 0.32.0 |
 
@@ -54,6 +54,8 @@ The helper uses these tools on a target. [helper/install.md](../helper/install.m
 ## Tools on the range host
 
 [range/README.md](../range/README.md) lists what the range host needs. The range run of 2026-12-18 used QEMU 10.1.0, the UEFI firmware OVMF from edk2 20260221, dosfstools 4.2 and mtools 4.0.43.
+
+Each range machine installs `qemu-guest-agent` from its pinned apt snapshot, for the range's admin channel ([range/README.md](../range/README.md), "The admin channel").
 
 The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`, with the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution.
 
