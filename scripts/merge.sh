@@ -302,6 +302,22 @@ if [ -n "$last_diff" ]; then
   fi
 fi
 
+# Rule 3: the task process. One "Task process: <source>@<full sha>" line names the version of the task process
+# that built the pull request. <source> is the name of this repository, from the pull request URL, or skills,
+# the global skills repository; any other source refuses. For the name of this repository, the sha is a commit
+# on main: any other answer of git merge-base --is-ancestor, also for a sha that is no commit, refuses.
+if block_value "Task process"; then
+  if ! [[ "$bv" =~ ^([a-z0-9._-]+)@([0-9a-f]{40})$ ]]; then
+    refuse_later "the PR body says 'Task process: $bv', not '<source>@<full sha>' (AGENTS.md rule 3)"
+  elif [ "${BASH_REMATCH[1]}" = "${pr_repo#*/}" ]; then
+    process_sha="${BASH_REMATCH[2]}"
+    git merge-base --is-ancestor "$process_sha" "$main_sha" 2>/dev/null ||
+      refuse_later "the PR body says 'Task process: $bv', but $process_sha is not a commit on main of $pr_repo (AGENTS.md rule 3)"
+  elif [ "${BASH_REMATCH[1]}" != skills ]; then
+    refuse_later "the PR body says 'Task process: $bv', but its source is neither ${pr_repo#*/}, the repository of the pull request, nor skills (AGENTS.md rule 3)"
+  fi
+fi
+
 # Rule 3: the code review. The last "Blocking issues:" line of the code review comments counts.
 code_rounds="$(rounds_of code)"
 first_code="$(head -n 1 <<<"$code_rounds")"

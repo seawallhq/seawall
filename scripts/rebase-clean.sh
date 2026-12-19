@@ -10,10 +10,13 @@
 # scripts/check.sh on the rebased head, checks the round comment with scripts/check-comment.sh, pushes with
 # --force-with-lease, posts the "## Diff review round N (rebase)" comment on the pull request and updates the
 # "## Records" block of the pull request body: "Diff verdict: Final verdict: LGTM", "Last reviewed head:" and
-# "check.sh: PASS" name the rebased head. The push comes before the comment, so the round never names a head
-# that is not on GitHub. It makes no commit of its own. --onto <commit> rebases with git rebase --onto
-# origin/main <commit>, for a branch that carries squash-merged commits of another task, and the commit is then
-# the old base of the range-diff. --round <n> refuses unless n is the number of "## Diff review round "
+# "check.sh: PASS" name the rebased head, and "Task process: <repository>@<sha>" names the last commit of the
+# new base that changed .claude/skills/task or .claude/workflows/task-runner.js (AGENTS.md rule 3). A
+# "Task process:" line of another source, such as skills@<sha>, stays as it is, wherever it is in the body, and
+# only a body with no such line anywhere gets the repository form before its "check.sh: PASS" line. The push
+# comes before the comment, so the round never names a head that is not on GitHub. It makes no commit of its own. --onto <commit> rebases with
+# git rebase --onto origin/main <commit>, for a branch that carries squash-merged commits of another task, and
+# the commit is then the old base of the range-diff. --round <n> refuses unless n is the number of "## Diff review round "
 # comments of a user account plus one.
 #
 # The range-diff file, the round comment file and the check log go to TASK_ROUND_DIR when it is set, otherwise
@@ -24,8 +27,10 @@
 #   rebase-clean: UP-TO-DATE <head>      0  origin/main is an ancestor of HEAD: no round, no push
 #   rebase-clean: NOT-CLEAN <reason>     2  unreviewed, conflict or range-diff: HEAD is the old head
 #   rebase-clean: CHECK-FAIL <step>      3  HEAD is the old head, nothing pushed
-#   rebase-clean: ERROR <what>           1  usage, a refused start, the push, the round comment (records) or
-#                                           the body update (pr-body). After the push, HEAD stays the new head.
+#   rebase-clean: ERROR <what>           1  usage, a refused start, no task process commit on the new base
+#                                           (task-process, HEAD is the old head, nothing pushed), the push, the
+#                                           round comment (records) or the body update (pr-body). After the
+#                                           push, HEAD stays the new head.
 set -uo pipefail
 
 LGTM='[✅ LGTM]'
@@ -169,6 +174,15 @@ if ! git -c rebase.autoSquash=false -c rebase.updateRefs=false -c rebase.autoSta
 fi
 new_head="$(git rev-parse HEAD)"
 
+# The task process of the new base, for the "Task process:" line (AGENTS.md rule 3): after the rebase, also
+# with --onto, the new base is the merge base of the new head and origin/main.
+process_source="${pr_repo#*/}"
+process_sha="$(git log -1 --format=%H "$new_base" -- .claude/skills/task .claude/workflows/task-runner.js)"
+if ! [[ "$process_sha" =~ ^[0-9a-f]{40}$ ]]; then
+  restore
+  result 1 "ERROR task-process"
+fi
+
 # 5. The range-diff: every task commit paired, the same number of commits on both sides, and no changed
 # added or removed line and no changed file header line.
 range_diff="$out_dir/rebase-clean-$task_id-round-$next_round.range-diff"
@@ -250,17 +264,33 @@ if ! gh pr view "$branch" --json body --jq .body >"$body.old"; then
   rm -f "$body" "$body.old"
   result 1 "ERROR pr-body"
 fi
-tr -d '\r' <"$body.old" | awk -v head="$new_head" '
+# A "Task process:" line anywhere in the body, also after its "check.sh: PASS" line, means that none is added.
+has_process=0
+if tr -d '\r' <"$body.old" | grep '^Task process: ' >/dev/null; then
+  has_process=1
+fi
+tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$process_sha" -v source="$process_source" \
+  -v has_process="$has_process" '
   function put(label, value) {
     if (!(label in seen)) { print label ": " value; seen[label] = 1 }
   }
   /^Diff verdict: / { put("Diff verdict", "Final verdict: LGTM"); next }
   /^Last reviewed head: / { put("Last reviewed head", head); next }
-  /^check\.sh: PASS / { put("check.sh", "PASS " head); next }
+  /^Task process: / {
+    if (index($0, "Task process: " source "@") == 1) put("Task process", process)
+    else { print; seen["Task process"] = 1 }
+    next
+  }
+  /^check\.sh: PASS / {
+    if (!has_process) put("Task process", process)
+    put("check.sh", "PASS " head)
+    next
+  }
   { print }
   END {
     if (!("Diff verdict" in seen)) print "Diff verdict: Final verdict: LGTM"
     if (!("Last reviewed head" in seen)) print "Last reviewed head: " head
+    if (!has_process && !("Task process" in seen)) print "Task process: " process
     if (!("check.sh" in seen)) print "check.sh: PASS " head
   }
 ' >"$body"

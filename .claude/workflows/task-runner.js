@@ -9,7 +9,7 @@ export const meta = {
     { title: 'Finish', detail: 'check.sh, push, pull request' },
     { title: 'Code review', detail: 'code review, fixes, one fix-diff round' },
     { title: 'Rebase', detail: 'rebase on origin/main, one rebase round, or in rebase mode the scripted clean rebase' },
-    { title: 'Verify', detail: 'the exact verdict, head and blocking lines of the pull request records, before ready' },
+    { title: 'Verify', detail: 'the exact verdict, head, blocking and task process lines of the pull request records, before ready' },
   ],
 }
 
@@ -27,9 +27,9 @@ export const meta = {
 // or reports NOT-CLEAN or CHECK-FAIL, the rebase step and its reviewer round
 // run as before.
 // Both modes end with the verify step: a checker agent copies the verdict,
-// head and blocking lines of the pull request (its body block and its record
-// comments), and the script compares them exactly, as scripts/merge.sh does,
-// before it returns ready.
+// head, blocking and task process lines of the pull request (its body block
+// and its record comments), and the script compares them exactly, as
+// scripts/merge.sh does, before it returns ready.
 // The records of a task live outside the repository (AGENTS.md rule 3): the
 // checklist in the round folder (args.round_dir/checklist.md, never
 // committed), each review round in one pull request comment, and the
@@ -78,6 +78,14 @@ const CHECKLIST = A.round_dir + '/checklist.md'
 const CR_COMMENT = A.round_dir + '/code-review.comment.md'
 const CR_CONTINUED = A.round_dir + '/code-review-continued.comment.md'
 const PR_RECORDS = 'the pull request records (the "## Records" block of its body and its record comments)'
+// The "Task process:" line of the "## Records" block (AGENTS.md rule 3): the
+// repository name of the pull request URL from gh, as scripts/merge.sh and
+// scripts/rebase-clean.sh read it, and the last commit of the merge base with
+// origin/main that changed the task skill or this runner. A step runs
+// the command in the worktree and copies the line it prints.
+const TASK_PROCESS_CMD = 'git fetch -q origin main && echo "Task process: $(gh pr view --json url --jq \'.url | split("/") | .[-3]\')@$(git log -1 --format=%H "$(git merge-base HEAD origin/main)" -- .claude/skills/task .claude/workflows/task-runner.js)"'
+// The form that scripts/merge.sh requires of that line.
+const TASK_PROCESS_LINE = /^Task process: [a-z0-9._-]+@[0-9a-f]{40}$/
 // The review prompts come from the main checkout, as the runner does, so a task
 // that changes them is not reviewed with its own changed rubric.
 const PROMPTS = A.prompts_dir
@@ -246,10 +254,12 @@ const VERIFY_SCHEMA = {
     last_reviewed_lines: { type: 'array', items: { type: 'string' }, description: 'every line of the body that starts with "Last reviewed head:", exactly as written' },
     cr_blocking: { type: 'string', description: 'the last line that starts with "Blocking issues:" of the comments whose first line is "## Code review" or "## Code review (continued)", taken in posting order, exactly as written, or "" when there is none' },
     body_blocking_lines: { type: 'array', items: { type: 'string' }, description: 'every line of the body that starts with "Blocking issues:", exactly as written' },
+    task_process_lines: { type: 'array', items: { type: 'string' }, description: 'every line of the body that starts with "Task process:", exactly as written' },
+    task_process_expected: { type: 'string', description: 'the line that the task process command of the prompt prints in the worktree, exactly as printed' },
     pr_head: { type: 'string', description: 'the output of gh pr view <n> --json headRefOid --jq .headRefOid' },
     head: { type: 'string', description: 'the output of git rev-parse HEAD' },
   },
-  required: ['spec_lines', 'spec_verdict_lines', 'spec_final', 'known_risks', 'diff_verdict_lines', 'diff_final', 'diff_rounds', 'round_heads', 'last_reviewed_lines', 'cr_blocking', 'body_blocking_lines', 'pr_head', 'head'],
+  required: ['spec_lines', 'spec_verdict_lines', 'spec_final', 'known_risks', 'diff_verdict_lines', 'diff_final', 'diff_rounds', 'round_heads', 'last_reviewed_lines', 'cr_blocking', 'body_blocking_lines', 'task_process_lines', 'task_process_expected', 'pr_head', 'head'],
 }
 const GATE_SCHEMA = {
   type: 'object',
@@ -579,11 +589,11 @@ async function publish(onRebasePath) {
         ? '   On FAIL, fix the cause within the checklist, run the failing check again, commit, then: ' + diffInstruction(st.nextRound, kind === 'fix-diff', true) + ' Return outcome "fixed" and stop here.'
         : '   On FAIL, return outcome escalate with reason "check failed after a fix: <step>".',
       '3. git push --force-with-lease -u origin ' + A.branch + ', through the pre-push hook.',
-      '4. ' + (st.pr ? 'Replace the check.sh line in the body of pull request #' + st.pr.number + ' with the new one: gh pr view ' + st.pr.number + ' --json body --jq .body 2>/dev/null > <file>, so that no hint of gh on stderr lands in the body, then edit the file, then gh pr edit ' + st.pr.number + ' --body-file <file>.'
+      '4. ' + (st.pr ? 'Replace the check.sh line in the body of pull request #' + st.pr.number + ' with the new one, and the "Task process:" line with the line that this command prints in the worktree: ' + TASK_PROCESS_CMD + '. When the body has no "Task process:" line, add it right after the "Blocking issues:" line. Read the body with gh pr view ' + st.pr.number + ' --json body --jq .body 2>/dev/null > <file>, so that no hint of gh on stderr lands in the body, then edit the file, then gh pr edit ' + st.pr.number + ' --body-file <file>.'
         : 'gh pr create --draft --base main --head ' + A.branch + ' --body-file <file>. The body has a summary and the line "check.sh: PASS <full head sha>" on its own line.'),
       ...(st.pr ? [] : [
         '4a. Post each of these files of the round folder that exists, in this order, as a comment on the new pull request, as the builder brief says: ' + (st.pending.length ? st.pending.join(', ') : '(none)') + '.',
-        '4b. Then write the "## Records" block into the body as the builder brief says: a "## Records" heading, then these lines, each alone on its line: ' + block + ', and last the "check.sh: PASS <full head sha>" line, moved there.',
+        '4b. Then write the "## Records" block into the body as the builder brief says: a "## Records" heading, then these lines, each alone on its line: ' + block + ', then the line that this command prints in the worktree: ' + TASK_PROCESS_CMD + ', and last the "check.sh: PASS <full head sha>" line, moved there.',
       ]),
       '5. gate_files_changed: git fetch origin main, then git diff --name-only --no-renames origin/main HEAD -- ' + GATE_FILES + '. When the list is not empty, the body has one "## Gate changes" section that names each of these files in backticks: add or update it the way item 4 edits the body. The owner accepts them with a comment (AGENTS.md rule 8): never write that comment yourself.',
       ...(st.codeReviewRan ? [
@@ -810,7 +820,8 @@ async function verifyRecords() {
     'You check the records of one task: the body and the comments of pull request #' + n + '. Work in ' + A.worktree + '. Change nothing, post nothing and make no commit.',
     'Write gh pr view ' + n + ' --json body --jq .body 2>/dev/null and gh api repos/{owner}/{repo}/issues/' + n + '/comments --paginate to files in ' + A.round_dir + ', and read each file whole with cat or the Read tool. Run gh pr view ' + n + ' --json headRefOid --jq .headRefOid and git rev-parse HEAD.',
     'Copy each line exactly as the body or the comment holds it, trailing spaces included: do not fix, trim, shorten or rewrite any line, even one that looks wrong.',
-    'Return spec_lines, spec_verdict_lines, spec_final, known_risks, diff_verdict_lines, diff_final, diff_rounds, round_heads, last_reviewed_lines, cr_blocking, body_blocking_lines, pr_head and head, as their descriptions say.',
+    'The task process command: ' + TASK_PROCESS_CMD,
+    'Return spec_lines, spec_verdict_lines, spec_final, known_risks, diff_verdict_lines, diff_final, diff_rounds, round_heads, last_reviewed_lines, cr_blocking, body_blocking_lines, task_process_lines, task_process_expected, pr_head and head, as their descriptions say.',
   ].join('\n'), VERIFY_SCHEMA, PR_RECORDS)
   const q = (s) => JSON.stringify(exact(s))
   const lines = (x) => (Array.isArray(x) ? x : []).map(exact)
@@ -843,6 +854,11 @@ async function verifyRecords() {
   one(v.last_reviewed_lines, 'Last reviewed head: ' + reviewed, 'the head of the last diff round')
   if (exact(v.cr_blocking) !== 'Blocking issues: none') escalate('verify', 'the last "Blocking issues:" line of the code review comments is ' + q(v.cr_blocking) + ', not "Blocking issues: none"', PR_RECORDS)
   one(v.body_blocking_lines, 'Blocking issues: none', 'the code review')
+  // Rule 3: one "Task process:" line, in the form of scripts/merge.sh, that
+  // names the task process of the merge base.
+  const processLine = exact(v.task_process_expected)
+  if (!TASK_PROCESS_LINE.test(processLine)) escalate('verify', 'the task process command printed ' + q(processLine) + ', not "Task process: <source>@<full sha>"', PR_RECORDS)
+  one(v.task_process_lines, processLine, 'the task process of the merge base')
   if (exact(v.head) !== st.head) escalate('verify', 'HEAD is ' + exact(v.head) + ', not ' + st.head + ', the head of the last step', PR_RECORDS)
   if (exact(v.pr_head) !== st.head) escalate('verify', 'the pull request head is ' + exact(v.pr_head) + ', not ' + st.head + ', the head of the last step', PR_RECORDS)
   // Rule 5: records commits no longer exist, so the last reviewed head is the head.
