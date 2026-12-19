@@ -1,0 +1,9 @@
+seawall-plan 1
+target web-1.example
+host-key SHA256:hostkeyhostkeyhostkeyhostkeyhostkeyhostkeyA
+plan p20261219a
+step firewall_restrict_port
+args 22 10.0.0.0/8
+guard 120
+not-after 2026-12-26T09:30:00Z
+nonce 0123456789abcdef0123456789abcdef

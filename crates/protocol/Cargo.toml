@@ -7,4 +7,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ed25519-dalek = { version = "3.0.0", default-features = false }
 sha2 = "0.11.3"

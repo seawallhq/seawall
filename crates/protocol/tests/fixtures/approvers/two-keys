@@ -1,0 +1,5 @@
+# The approvers of this target, one key per line:
+# <key id> <key type> <base64 public key> [comment]
+alice ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA4kAyAhI2xdSX4cCGWUMnWCQ7RhSv9LIqKs2Cijxdge test-approver
+#
+bob ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM9Zky4MY/jN51E+zNId9g/bZ7SQuYZ3A0032K6k8Ug1 second approver key
