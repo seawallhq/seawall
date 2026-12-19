@@ -1,6 +1,6 @@
 # specs
 
-This folder holds TLA+ models of the parts of Seawall whose correctness depends on the order of events. A model checker tries every order and every failure point of a small model. Unit tests and single range runs do not. `scripts/check.sh` checks the models on every change. The integration job checks a real range run against all three: the record of the fix range test against FixFlow and Record, and the helper calls of the `signed-plans` range case against SignedPlans.
+This folder holds TLA+ models of the parts of Seawall whose correctness depends on the order of events. A model checker tries every order and every failure point of a small model. Unit tests and single range runs do not. `scripts/check.sh` checks the models on every change. The integration job checks a real range run against all three. It checks the record of the fix range test against FixFlow and Record. It checks the helper calls of the `signed-plans` range case against SignedPlans.
 
 The models follow the code and the design. When the model checker finds that the code and the design disagree, the finding goes to a follow-up task. The model keeps the behavior of the code and names the finding under "Model findings" below.
 
@@ -61,7 +61,7 @@ everystate test specs/suite.json
 
 [suite.json](suite.json) lists each config with the outcome it expects: `ok` for a main config and `safety` for a seeded config. The directory form, `everystate test specs/`, checks `SPEC.cfg` and every `SPEC.*.cfg` beside a spec. It expects one outcome for all of them, `ok` by default. It cannot expect a violation from the seeded configs only, and it also checks the conform configs. So the step runs the manifest.
 
-The manifest leaves out the conform configs: `Record.conform.cfg`, `FixFlow.conform.cfg` and `SignedPlans.conform.cfg`. The first two have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. `SignedPlans.conform.cfg` has six blocks, one for each plan of the range case, which makes its model too large for the suite. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks the three configs against real and altered traces instead.
+The manifest leaves out the conform configs: `Record.conform.cfg`, `FixFlow.conform.cfg` and `SignedPlans.conform.cfg`. The first two have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. `SignedPlans.conform.cfg` has six blocks, one for each plan of the range case. That makes its model too large for the suite. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks the three configs against real and altered traces instead.
 
 Check one config:
 
@@ -90,7 +90,9 @@ everystate conform -config specs/FixFlow.conform.cfg -hidden 12 -trace <plan>.fi
 
 Exit 0 means that the record is a behavior of the spec. Exit 20 means that it is not, and exit 12 that it breaks an invariant of the config. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) runs the same commands on [docs/runs/fixes/](../docs/runs/fixes/README.md) in `scripts/check.sh`. It checks that three altered copies of the record do not conform. It also checks two records with a refusal of `fix_approve`, which must conform. One refusal comes while the plan's apply runs. The other is for a plan id that the gateway does not hold. The gateway writes such a refusal, with the plan id as its `corr`, in any plan state. A last record has two recovery lines after an unknown apply outcome, from two restarts of the gateway, and must conform too.
 
-The conform configs, [Record.conform.cfg](Record.conform.cfg) and [FixFlow.conform.cfg](FixFlow.conform.cfg), have one plan, `p1`, and no `CONSTRAINT`, so a long record is not cut short. The converter maps the `corr` of every plan to `p1`, for example `pce91868a6b071a52` to `p1`. The lines with no `corr`, such as gate lines and plain `check` lines, belong to no plan. The converter counts and skips them, so conformance covers the plan lines only. Record.tla still models where a `fix_plan` with no finding writes its one line, in its variable `run`.
+The conform configs, [Record.conform.cfg](Record.conform.cfg) and [FixFlow.conform.cfg](FixFlow.conform.cfg), have one plan, `p1`, and no `CONSTRAINT`, so a long record is not cut short. The converter maps the `corr` of every plan to `p1`, for example `pce91868a6b071a52` to `p1`. The lines with no `corr`, such as gate lines and plain `check` lines, belong to no plan. The converter counts and skips them, so conformance covers the plan lines only.
+
+Record.tla still models where a `fix_plan` with no finding writes its one line, in its variable `run`.
 
 Record.conform.cfg allows 4 restarts of the gateway (`MaxRestarts`). Each restart writes at most one recovery line for a plan. So the converter stops with exit 1, and names the plan, when a plan has more than 4 recovery lines. A unit test of the converter checks that its bound equals the config's.
 
@@ -128,7 +130,9 @@ The state of a Record observation is `log`, the plan's lines so far: `{"log": {"
 
 ### The signed-plans trace
 
-The `signed-plans` range case sends its plans to the helper directly, so the gateway writes no record line for them. With `--out <folder>`, the case writes `<folder>/signed-plans.jsonl` instead. It holds one JSON object for each helper call, in the order sent ([crates/range-test/README.md](../crates/range-test/README.md), "The call lines"). `seawall-record-trace --signed-plans` converts the file into one trace, `signed-plans.signedplans.jsonl`. `scripts/check-integration.sh` then runs:
+The `signed-plans` range case sends its plans to the helper directly, so the gateway writes no record line for them. With `--out <folder>`, the case writes `<folder>/signed-plans.jsonl` instead. It holds one JSON object for each helper call, in the order sent ([crates/range-test/README.md](../crates/range-test/README.md), "The call lines").
+
+`seawall-record-trace --signed-plans` converts the file into one trace, `signed-plans.signedplans.jsonl`. `scripts/check-integration.sh` then runs:
 
 ```sh
 everystate conform -config specs/SignedPlans.conform.cfg -hidden 1 -trace signed-plans.signedplans.jsonl specs/SignedPlans.tla
@@ -149,15 +153,19 @@ The converter gives each plan id a block number, 1 to 6, in the order of its fir
 
 The observed fields give the outcome:
 
-*   Refused: exit 64, no standard output, a standard error of `seawall-helper: refused: <reason>`, and an unchanged object. The trace has a `Start` that leaves the helper process idle. For `replayed`, it has a `Start`, a `TakeLock` and a `Claim` that changes nothing, because the helper refuses a used nonce under the lock.
-*   Applied: exit 0, no output on either stream, and a changed object. The trace has a `Start`, a `TakeLock` and a `Claim` that adds the apply to `applied`. The `ok` of the new entry is what the model computes for the message. So the apply of an invalid message adds an entry that `Claim` never adds with every guard on, and the trace does not conform.
+*   Refused: exit 64, no standard output, a standard error of `seawall-helper: refused: <reason>`, and an unchanged object. The trace has a `Start` that leaves the helper process idle. For `replayed`, it has a `Start`, a `TakeLock` and a `Claim` that changes nothing. The helper refuses a used nonce under the lock.
+*   Applied: exit 0, no output on either stream, and a changed object. The trace has a `Start`, a `TakeLock` and a `Claim` that adds the apply to `applied`. The `ok` of the new entry is what the model computes for the message. So the apply of an invalid message adds an entry that `Claim` never adds with every guard on. The trace then does not conform.
 *   Any other combination, or a null `changed`, stops the converter with exit 1.
 
-everystate cannot name `Start` in a trace, because the spec applies it under an `\E` over a set that depends on the state. So a `Start` line names `Next`, and its `pc` and `msg` say which step it is. Each `Start` and `Claim` line gives `pc` and `msg`. Each `Claim` line also gives `applied`, `used` and `nonces`, and every line gives `clock`. So no unlogged step can stand in for an observed call.
+everystate cannot name `Start` in a trace, because the spec applies it under an `\E` over a set that depends on the state. So a `Start` line names `Next`, and its `pc` and `msg` say which step it is.
 
-The case signs its blocks itself, outside the gateway. For each block that the case signed with the enrolled key, the trace starts with a `Sign` and an `Approve` at clock 0. They stand for the case's own signing, and only put the message into `seen`. `Approve` needs a clock up to the block's `not-after`, so every `Sign` and `Approve` comes before any `Tick` and any helper call. `NotAfter(b)` is `2b - 1`. Before the call of the `plan_expired` block, the trace ticks the clock to one past that block's `not-after`. In the range case, that block is block 3, and the clock reaches 6. Every other block is valid at its call.
+Each `Start` and `Claim` line gives `pc` and `msg`. Each `Claim` line also gives `applied`, `used` and `nonces`, and every line gives `clock`. So no unlogged step can stand in for an observed call.
 
-[scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Four altered copies must not conform: the replayed plan applied, the unsigned plan applied, the expired plan applied, and the unsigned plan applied right before the signed plan, while the signed block is already in `seen`.
+The case signs its blocks itself, outside the gateway. The trace starts with a `Sign` and an `Approve` at clock 0 for each block that the enrolled key signed. They stand for the case's own signing, and only put the message into `seen`. `Approve` needs a clock up to the block's `not-after`, so every `Sign` and `Approve` comes before any `Tick` and any helper call.
+
+`NotAfter(b)` is `2b - 1`. Before the call of the `plan_expired` block, the trace ticks the clock to one past that block's `not-after`. In the range case, that block is block 3, and the clock reaches 6. Every other block is valid at its call.
+
+[scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) converts the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, which must conform. Four altered copies must not conform. In each, one plan applied: the replayed plan, the unsigned plan, the expired plan, or the unsigned plan right before the signed plan, while the signed block is in `seen`.
 
 ## Known gaps
 

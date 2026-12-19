@@ -216,7 +216,11 @@ cargo run --locked --release -p range-test -- --run <dir>/run --case refused-for
 cargo run --locked --release -p range-test -- --run <dir>/run --case signed-plans
 ```
 
-The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs both cases after the fix range test, in this order. The `signed-plans` case sends its plans to the helper directly, so it writes no record line. With `--out <folder>`, it writes one line per helper call to `<folder>/signed-plans.jsonl`. The workflow runs it with `--out <dir>/signed-plans-record`. Its step `conform` checks those lines against `specs/SignedPlans.tla` ([specs/README.md](../specs/README.md), "The signed-plans trace"), and the workflow uploads them as the artifact `signed-plans-record`. The reason that each refused plan returned in a CI run is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
+The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs both cases after the fix range test, in this order.
+
+The `signed-plans` case sends its plans to the helper directly, so it writes no record line. With `--out <folder>`, it writes one line per helper call to `<folder>/signed-plans.jsonl`. The workflow runs it with `--out <dir>/signed-plans-record`.
+
+Its step `conform` checks those lines against `specs/SignedPlans.tla` ([specs/README.md](../specs/README.md), "The signed-plans trace"), and the workflow uploads them as the artifact `signed-plans-record`. The reason that each refused plan returned in a CI run is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
 
 ## How a machine is provisioned
 
