@@ -1,0 +1,57 @@
+# records-rerun: reruns the newest records run of a pull request head when a comment arrives, so that an
+# owner acceptance ("Accepted by: owner <full sha>") or a new record comment posted after the records job ran
+# changes its result without a manual rerun (AGENTS.md, "Build and test").
+#
+# A workflow that issue_comment starts runs from main and reports its check on the newest commit of main, not
+# on the pull request head. So this workflow does not run the record checks itself. It reruns the head's own
+# pull_request run of records.yml, which keeps its event and head sha, reports on the head and reads the
+# comments afresh.
+#
+# The job never checks out or runs code of the pull request: the checkout is the default one, of main, and the
+# step runs main's copy of scripts/records-rerun.sh. No step reads the comment body. The script reruns only a
+# run that ended failure, cancelled, timed_out or success, never a fork's run that waits for a maintainer's
+# approval, whose workflow file comes from the pull request head.
+#
+# The token has actions: write, to rerun a run, and contents: read. It is a write token, so a change to this
+# file waits for the owner's acceptance, as for a gate file (AGENTS.md, "Build and test"). It is not a gate
+# file of scripts/merge.sh: it runs from main, never on the pull request that changes it.
+name: records-rerun
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: write
+  contents: read
+
+# One rerun at a time per pull request. A later comment waits, so it can rerun the run that the earlier one
+# started once that run ended.
+concurrency:
+  group: records-rerun-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rerun:
+    if: github.event.issue.pull_request && github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-26.04
+    # Above the 10 minutes of the records job, so a wait for a running records run ends first.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # The runner image's gh and jq, with no version pin.
+      - name: Rerun the newest records run of the pull request head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          bash scripts/records-rerun.sh "$PR_NUMBER"

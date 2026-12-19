@@ -10,6 +10,7 @@ This folder holds the checks and the gates of the development process, and the s
 | [check_docs.py](check_docs.py) | Checks the links, the wording and the local paths of the Markdown files. With `--comment <file>`, it checks only the local paths and the AI attribution lines of a pull request comment. | AGENTS.md "Build and test" step 7, rule 18 |
 | [verify_chain.py](verify_chain.py) | Verifies a record with the Python standard library only | Design "Record" and "3. `crates/evidence/`", [docs/evidence-schema.md](../docs/evidence-schema.md) |
 | [merge.sh](merge.sh) | The only way to merge a pull request. It checks the records first. They are the `## Records` block of the pull request body, the review and code review comments, and the owner's acceptance of a gate change. It refuses a draft pull request. | AGENTS.md rule 8 |
+| [records-rerun.sh](records-rerun.sh) | Reruns the newest records run of a pull request head after a new comment, such as the owner's acceptance. It reruns only a run that ended `failure`, `cancelled`, `timed_out` or `success`. It reruns nothing when the pull request is closed or a draft, or when the head moved. The last line is `records-rerun: RERUN <run id>`, `records-rerun: SKIP <reason>` or `records-rerun: FAIL <reason>`. | AGENTS.md "Build and test", rule 8 |
 | [rebase-clean.sh](rebase-clean.sh) | Rebases a task branch and checks that the rebase is clean. After a clean rebase, it pushes, posts the `(rebase)` round comment and updates the `## Records` block. | AGENTS.md rule 6 |
 | [check-comment.sh](check-comment.sh) | Checks a comment file before anyone posts it on a pull request. It refuses a secret that gitleaks finds, a local absolute path, an AI attribution line and a file over 65,536 characters. The last line is `check-comment: OK`, `check-comment: REFUSED <kind>` or `check-comment: ERROR <reason>`. | AGENTS.md rules 3 and 4 |
 | [setup-hooks.sh](setup-hooks.sh) | Points the clone at the hooks in `.githooks/` | AGENTS.md "Before you begin", rule 9 |
@@ -17,7 +18,7 @@ This folder holds the checks and the gates of the development process, and the s
 | [lib/git-env.sh](lib/git-env.sh) | Clears the git variables of a hook before git runs in another folder | AGENTS.md rule 8, a gate file |
 | [tests/](tests/) | The shell tests of these scripts. `tests/test_record_conform.sh` runs the conformance check of `check-integration.sh` on the record in `docs/runs/fixes/` and on altered copies of it | AGENTS.md "Build and test" step 9 |
 
-In the design, "1. Repository root" of [docs/designs/seawall.md](../docs/designs/seawall.md), `.github/workflows/ci.yml` runs `check.sh`, `.github/workflows/records.yml` runs `merge.sh --check-only`, and `.github/workflows/integration.yml` runs `check-integration.sh`. The `records` job skips a draft pull request.
+In the design, "1. Repository root" of [docs/designs/seawall.md](../docs/designs/seawall.md), `.github/workflows/ci.yml` runs `check.sh`, and `.github/workflows/integration.yml` runs `check-integration.sh`. `.github/workflows/records.yml` runs `merge.sh --check-only`, and `.github/workflows/records-rerun.yml` runs `records-rerun.sh`. The `records` job skips a draft pull request.
 
 ## Test
 
