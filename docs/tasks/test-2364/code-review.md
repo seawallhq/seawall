@@ -29,3 +29,5 @@ Note: the `code-review` skill ran forked and returned no text. The output below 
 2.  **[nit] `AGENTS.md` line 77, the test also stubs `cargo`.** Fix. Evidence: `scripts/tests/test_check_integration.sh` now writes `$tmp/bin/cargo` and runs the script with `PATH="$tmp/bin:$PATH"`, while `AGENTS.md` line 77 still says "with stub range scripts". The fix is trivial: one changed phrase. It also closes the P3 entry of diff review round 1, finding [2], in `followups.md`.
 
 Both fixes change files outside the records folder, so they need the fix-diff round of rule 16.
+
+Blocking issues: none

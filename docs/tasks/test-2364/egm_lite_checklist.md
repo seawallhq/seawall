@@ -94,10 +94,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), reviewed head e837f5e. One P3, fixed in followups.md.
-*   Head: the commit "docs: triage of diff review round 2 of TEST-2364".
-*   Next: the code-review tail step, then the pull request's `integration` run (P2 in followups.md).
-*   Read: diff-review.md "## Round 2 (fix-diff)", followups.md, code-review.md.
+*   Step done: code-review tail, `Blocking issues: none` added to code-review.md.
+*   Head: the commit "docs: code-review tail of TEST-2364".
+*   Next: the pull request's `integration` run (P2 in followups.md).
+*   Read: code-review.md, followups.md.
 
 ---
 
