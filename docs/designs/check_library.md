@@ -133,7 +133,7 @@ Each is marked where the document relies on it. A part that relies on an assumpt
 *   **A10.** `rustix` exposes `ioprio_set`. If not, the scan runs at the normal I/O class with the lowest CPU priority.
 *   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
 *   **A12.** `sudo -n` under the forced command passes standard input to the helper, with `use_pty` set or not, also with Ubuntu 26.04's `sudo-rs`.
-*   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026. The catalogue's Debian numbers are still those of the CIS Debian Linux 12 Benchmark v1.1.0, until the mapping task maps them to the Debian 13 benchmark. "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
+*   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026. The catalogue's Debian numbers are still those of the CIS Debian Linux 12 Benchmark v1.1.0. The mapping to the Debian 13 benchmark is not built yet. "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
 *   **A15.** The pinned apt snapshots of both distributions hold `qemu-guest-agent`, and its `guest-exec` and `guest-file-*` commands work on the range machines.
 
 ## Critical User Journeys (CUJs)

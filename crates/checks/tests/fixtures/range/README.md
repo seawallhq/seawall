@@ -69,7 +69,7 @@ The files whose state is not `clean` come from changes made on the same machines
 *   `installed`: `auditd` installed, with its own rules only.
 *   `audit-rulesets-written` and `audit-rulesets-loaded`: the rules of the 13 `audit_rulesets` entries written to `/etc/audit/rules.d/zz-seawall-<ruleset>.rules`, then `augenrules --load`.
 *   `max-log-file-changed`: `max_log_file` changed from 8 to 32 in `/etc/audit/auditd.conf`, then `SIGHUP` to `auditd`, then `systemctl reload auditd.service`.
-*   `boot-efi-dropin` and `boot-efi`: a drop-in for `boot-efi.mount` with `Options=umask=0077,nodev,nosuid,noexec`, `systemctl daemon-reload`, and three ways to apply it at runtime, read in order.
+*   `boot-efi-dropin` and `boot-efi`: a drop-in for `boot-efi.mount` with `Options=umask=0077,nodev,nosuid,noexec`, `systemctl daemon-reload`, and three ways to apply it at runtime. They ran in this order: `mount-o-remount` (a plain `mount -o remount`), `systemctl-reload` (`systemctl reload boot-efi.mount`), then `mount-o-remount-options` (`mount -o remount,nodev,nosuid,noexec`). The plain remount left the fstab options in place, so the options that `systemctl-reload` shows come from the reload.
 *   `after-reboot`: the same machines after one reboot through the agent, with the drop-in and the audit rules still in place.
 
 ## Files
@@ -222,7 +222,7 @@ The exit codes are those of Debian 13 and Ubuntu 24.04. A dash means that the di
 | `sysctl-glob-order` | `exact-first` | script `sysctl-glob-order.exact-first` below | 0 | 0 | `sysctl_persisted` |
 | `sysctl-glob-order` | `glob-first` | script `sysctl-glob-order.glob-first` below | 0 | 0 | `sysctl_persisted` |
 | `systemctl-cat` | `boot-efi-dropin` | `systemctl cat boot-efi.mount` | 0 | 0 | `mount_option_add` (A2) |
-| `systemctl-reload-auditd` | `max-log-file-changed` | script `systemctl-reload-auditd.max-log-file-changed` below | 0 | 0 | `mount_option_add` (A2) |
+| `systemctl-reload-auditd` | `max-log-file-changed` | script `systemctl-reload-auditd.max-log-file-changed` below | 0 | 0 | `config_value`, `config_set` (the `auditd` reload) |
 | `systemctl-reload` | `boot-efi` | script `systemctl-reload.boot-efi` below | 0 | 0 | `mount_option_add` (A2) |
 | `systemctl-show-auditd` | `installed` | `systemctl show -p Id,LoadState,UnitFileState,ActiveState,SubState,ExecReload,RefuseManualStop auditd.service` | 0 | 0 | `audit_status`, `unit`, `glob_meta` (after install) |
 | `systemctl-show-p-Options` | `boot-efi-after-reboot` | `systemctl show -p Options,DropInPaths,FragmentPath boot-efi.mount` | 0 | 0 | `mount_option_add` (A2) |
