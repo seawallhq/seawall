@@ -55,3 +55,27 @@ Checked in this round:
 *   [P3] The plan block bullet of "## Decisions" in egm_lite_checklist.md still says `guard: u64` and "`guard` by `valid_guard_delay`": PROPOSE FIX, applied in the records. It now says `guard: Option<u64>` and "`guard` `-` or by `valid_guard_delay`", the form that "## Code-review fixes" item [1] records. Only the records folder changes.
 
 Final verdict: findings 2 (P3 2)
+
+## Round 4 (rebase)
+
+Reviewed head: d2e167f72f1473f2a9181a8736d14e6629824731
+
+[✅ LGTM]
+
+Round type: (rebase) round after a clean rebase, reviewed head d2e167f72f1473f2a9181a8736d14e6629824731.
+
+Clean claim checked:
+- The same git range-diff --creation-factor=100 1678adac..85879ae0 a9d859c9..d2e167f7, run in the worktree, gives the same output as the round's range-diff file (a trailing newline aside).
+- All 10 task commits are paired with "=" (no < or > lines, no changed added or removed lines, no changed file header lines).
+- The new head d2e167f equals the reviewed head and the worktree HEAD. The new base a9d859c equals origin/main.
+- The last reviewed head 9612a86 is an ancestor of the old head 85879ae. git diff --name-only 9612a86 85879ae lists only docs/tasks/test-2370/ files (code-review.md, diff-review.md, egm_lite_checklist.md, followups.md), so the old head holds no unreviewed code.
+
+What main brought in (1678adac..a9d859c9): crates/gateway/src/health.rs (ssh_reconnect now fails on a previous helper), two sentence edits in docs/designs/check_library.md (the HelperSums return type, the as-root rule of binary.rs), docs/agents.md and the TEST-2368 records. None of these touches crates/protocol, Cargo.lock, helper/SHA256SUMS or the CL1 plan-block and signature sections that this task implements, so the rebase adds no semantic interaction to review.
+
+No findings.
+
+### Triage
+
+No findings to triage: the reviewer confirmed the rebase is clean and every task commit pairs with "=".
+
+Final verdict: LGTM

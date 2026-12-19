@@ -105,10 +105,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
-*   Head: the records commit on top of c38efca.
-*   Next: the step after the code-review tail (push, PASS line, PR ready).
-*   Read: code-review.md "## Triage", the pull request body.
+*   Step done: diff review round 4 (rebase) triage, Final verdict: LGTM.
+*   Head: the records commit on top of d2e167f (base a9d859c, origin/main).
+*   Next: the step after the rebase round (push, PASS line, PR ready).
+*   Read: diff-review.md "## Round 4 (rebase)".
 
 ---
 
