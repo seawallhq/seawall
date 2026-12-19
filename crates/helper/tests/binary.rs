@@ -13,6 +13,10 @@
 //! `apply` also reads its standard input: empty input, a long input, a malformed block and a block
 //! with no signature are refused with exit 64 and one line `seawall-helper: refused: <reason>`,
 //! before anything else, as any user.
+//!
+//! `inspect batch` prints each fact as a single `inspect` of it does, behind its header, gives an
+//! unknown fact status 64 and goes on, and refuses an oversize batch, too many lines or a bad line
+//! with exit 64, one stderr line and no stdout. A batch of 512 lines ends with no entry skipped.
 
 #![cfg(target_os = "linux")]
 
@@ -21,6 +25,7 @@ mod common;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
+use protocol::batch::{EntryStatus, parse_output};
 use protocol::plan_block::PlanBlock;
 use protocol::steps::StepType;
 
@@ -157,4 +162,133 @@ fn an_apply_with_empty_input_is_signature_missing() {
         b"seawall-helper: refused: signature_missing
 "
     );
+}
+
+/// Runs `inspect batch` with these bytes on its standard input.
+fn batch_with(input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seawall-helper"))
+        .args(["inspect", "batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the helper starts");
+    let mut stdin = child.stdin.take().unwrap();
+    // The helper stops reading after 65,537 bytes.
+    let _ = stdin.write_all(input);
+    drop(stdin);
+    child.wait_with_output().expect("the helper ends")
+}
+
+/// The entries of a batch's output, each checked against its header.
+fn entries(out: &[u8]) -> Vec<(EntryStatus, Vec<u8>)> {
+    parse_output(out)
+        .expect("the framing")
+        .into_iter()
+        .map(|e| (e.status, e.bytes.to_vec()))
+        .collect()
+}
+
+/// The entry that a single `inspect` of these words gives: its status and its stdout or stderr
+/// line, without the line feed.
+fn single(words: &[&str]) -> (EntryStatus, Vec<u8>) {
+    let words: Vec<String> = std::iter::once("inspect")
+        .chain(words.iter().copied())
+        .map(str::to_string)
+        .collect();
+    let out = run(&words);
+    let (status, bytes) = match out.status.code() {
+        Some(0) => (EntryStatus::Ok, out.stdout),
+        Some(1) => (EntryStatus::Cannot, out.stderr),
+        Some(64) => (EntryStatus::Refused, out.stderr),
+        other => panic!("{words:?}: exit {other:?}"),
+    };
+    let bytes = bytes
+        .strip_suffix(b"\n")
+        .expect("a final line feed")
+        .to_vec();
+    (status, bytes)
+}
+
+#[test]
+fn a_batch_prints_each_fact_as_a_single_inspect_does() {
+    write_cases_run();
+    let out = batch_with(b"os_release\naccount_state root\npending\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let got = entries(&out.stdout);
+    assert_eq!(
+        got,
+        [
+            single(&["os_release"]),
+            single(&["account_state", "root"]),
+            single(&["pending"]),
+        ]
+    );
+    assert_eq!(got[0].0, EntryStatus::Ok);
+}
+
+#[test]
+fn an_unknown_fact_in_a_batch_is_status_64() {
+    write_cases_run();
+    let out = batch_with(b"os_release\nscan\nos_release");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let got = entries(&out.stdout);
+    let os = single(&["os_release"]);
+    assert_eq!(
+        got,
+        [
+            os.clone(),
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: unknown fact".to_vec()
+            ),
+            os,
+        ]
+    );
+    assert_eq!(single(&["scan"]), got[1]);
+}
+
+#[test]
+fn the_binary_refuses_a_bad_batch() {
+    write_cases_run();
+    let mut long = "os_release\n".repeat(6000).into_bytes();
+    long.truncate(65_537);
+    let cases: [(&str, Vec<u8>); 5] = [
+        ("the batch is over 65536 bytes", long),
+        (
+            "the batch is over 512 lines",
+            "pending\n".repeat(513).into_bytes(),
+        ),
+        ("the batch is empty", Vec::new()),
+        (
+            "batch line 2: the port is not valid",
+            b"os_release\nlistening 0\nlistening  22\n".to_vec(),
+        ),
+        ("batch line 1: batch cannot nest", b"batch\n".to_vec()),
+    ];
+    for (reason, input) in cases {
+        let out = batch_with(&input);
+        assert_eq!(out.status.code(), Some(64), "{reason}");
+        assert!(out.stdout.is_empty(), "{reason}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("seawall-helper: {reason}\n")
+        );
+    }
+    let out = run(&["inspect".to_string(), "batch".to_string(), "x".to_string()]);
+    assert_eq!(out.status.code(), Some(64));
+    assert_eq!(out.stderr, b"seawall-helper: batch takes no argument\n");
+}
+
+/// 512 reads of a file finish well inside the deadline: no entry is skipped.
+#[test]
+fn a_full_batch_finishes_before_the_deadline() {
+    write_cases_run();
+    let out = batch_with("os_release\n".repeat(512).as_bytes());
+    assert_eq!(out.status.code(), Some(0));
+    let got = entries(&out.stdout);
+    assert_eq!(got.len(), 512);
+    assert!(got.iter().all(|e| e == &got[0] && e.0 == EntryStatus::Ok));
 }

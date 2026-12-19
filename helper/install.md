@@ -69,7 +69,7 @@ install -o root -g root -m 0440 sudoers.d/seawall /etc/sudoers.d/seawall
 visudo -c
 ```
 
-The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows.
+The rule lets `seawall-read` run `seawall-helper inspect` and `seawall-write` run `seawall-helper apply`, `confirm` and `reverse`, as root, with no password. The helper checks every argument, so the wildcards in the rule give no more than the helper allows. `inspect batch`, which reads a list of facts on standard input, is an `inspect` call, so the same rule allows it.
 
 The rule also lets `seawall-write` run `seawall-helper inspect helper_checksum`, with exactly these words. The executor reads this fact before each mode, as its gate. A target with the earlier rule refuses that read with exit 1, and the executor then acts on nothing there. Install this rule on such a target before the executor acts on it.
 
@@ -244,6 +244,51 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
 `ssh_password_login` runs `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the fact exits 1. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
+
+### A batch of facts
+
+`seawall-helper inspect batch` reads many facts in one call. It takes no further word. It reads the facts from standard input, one per line. Each line holds the words of a single `inspect` after `inspect`:
+
+```text
+helper_checksum
+os_release
+account_state admin
+listening 22
+```
+
+The input holds at most 512 lines and 65,536 bytes. A line ends with a line feed, which the last line can leave out. One space separates the words of a line.
+
+The helper checks the whole input before it reads any fact. At the first check that fails, it refuses the batch with exit 64. It prints one line `seawall-helper: <reason>` on stderr and nothing on stdout. The checks run in this order:
+
+| Check | Reason |
+| --- | --- |
+| Standard input can be read | `the batch cannot be read` |
+| At most 65,536 bytes | `the batch is over 65536 bytes` |
+| UTF-8 | `the batch is not UTF-8` |
+| At least one line | `the batch is empty` |
+| At most 512 lines | `the batch is over 512 lines` |
+| Each line, in order: words separated by one space, with no empty line, no leading, trailing or doubled space, no tab and no carriage return | `batch line <n>: the line is not words separated by one space` |
+| The same line: its fact is not `batch` | `batch line <n>: batch cannot nest` |
+| The same line: the argument words of a known fact pass the checks of a single `inspect` | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
+
+`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines.
+
+So a helper that has `inspect batch` reads every fact it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
+
+Then the helper reads the facts in the order of the lines. For each fact, it prints a header line, the bytes of the entry and a line feed:
+
+```text
+#seawall <index> <status> <length>
+```
+
+*   `<index>` is the line number of the fact, from 1.
+*   `<status>` is `0`, `1` or `64`, the exit code of a single `inspect` of the fact, or `skipped`.
+*   `<length>` is the number of bytes of the entry, before its closing line feed.
+*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. A `skipped` entry has no bytes.
+
+A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
+
+The batch exits 0 when it printed every header. When stdout cannot be written, it stops, prints `seawall-helper: cannot write batch` on stderr and exits 1. Like `inspect`, it changes nothing on the target.
 
 ## The step types
 

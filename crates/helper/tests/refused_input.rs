@@ -7,7 +7,7 @@
 mod common;
 
 use helper::signature::REASONS;
-use helper::{Command, Refusal, check_step, parse_args};
+use helper::{BatchEntry, Command, Refusal, check_step, parse_args, parse_batch, read_batch};
 use protocol::facts::Fact;
 use protocol::steps::StepType;
 
@@ -151,4 +151,170 @@ fn check_step_gives_the_step_line() {
             "firewall_restrict_port takes a port and a list of allowed addresses".to_string()
         ))
     );
+}
+
+#[test]
+fn inspect_batch_takes_no_argument() {
+    assert_eq!(parse_args(&["inspect", "batch"]), Ok(Command::InspectBatch));
+    assert_eq!(
+        parse_args(&["inspect", "batch", "x"]),
+        Err(Refusal("batch takes no argument".to_string()))
+    );
+}
+
+fn batch_reason(input: &[u8]) -> String {
+    match parse_batch(input) {
+        Err(Refusal(reason)) => reason,
+        Ok(entries) => panic!("accepted {input:?}: {entries:?}"),
+    }
+}
+
+/// Each refusal of `parse_batch`, with its exact reason, in the order of the checks.
+#[test]
+fn the_batch_refusals() {
+    let pending = |n: usize| "pending\n".repeat(n).into_bytes();
+    let mut too_big = vec![b'a'; 65_537];
+    too_big[0] = 0xff;
+    let mut over = pending(513);
+    over[8] = b' ';
+    let cases: [(Vec<u8>, &str); 16] = [
+        (Vec::new(), "the batch is empty"),
+        (vec![b'x'; 65_537], "the batch is over 65536 bytes"),
+        // The size comes before UTF-8.
+        (too_big, "the batch is over 65536 bytes"),
+        (b"pending\n\xff\n".to_vec(), "the batch is not UTF-8"),
+        (pending(513), "the batch is over 512 lines"),
+        // The line count comes before a bad line 2.
+        (over, "the batch is over 512 lines"),
+        (
+            b"pending\n\n".to_vec(),
+            "batch line 2: the line is not words separated by one space",
+        ),
+        (
+            b"account_state  root\n".to_vec(),
+            "batch line 1: the line is not words separated by one space",
+        ),
+        (
+            b"os_release\n pending\n".to_vec(),
+            "batch line 2: the line is not words separated by one space",
+        ),
+        (
+            b"pending\r\n".to_vec(),
+            "batch line 1: the line is not words separated by one space",
+        ),
+        (
+            b"listening\t22\n".to_vec(),
+            "batch line 1: the line is not words separated by one space",
+        ),
+        (
+            b"os_release\nbatch\n".to_vec(),
+            "batch line 2: batch cannot nest",
+        ),
+        (
+            b"pending x\n".to_vec(),
+            "batch line 1: pending takes no argument",
+        ),
+        (
+            b"os_release\naccount_state\n".to_vec(),
+            "batch line 2: account_state takes one account name",
+        ),
+        (
+            b"package_version Vim\n".to_vec(),
+            "batch line 1: the package name is not valid",
+        ),
+        // A refused line 2 comes before a doubled space on line 3.
+        (
+            b"os_release\nlistening 0\nlistening  22\n".to_vec(),
+            "batch line 2: the port is not valid",
+        ),
+    ];
+    for (input, want) in cases {
+        assert_eq!(
+            batch_reason(&input),
+            want,
+            "{:?}",
+            String::from_utf8_lossy(&input)
+        );
+    }
+    // A doubled space on line 2 comes before a refused line 3.
+    assert_eq!(
+        batch_reason(b"os_release\nlistening  22\nlistening 0\n"),
+        "batch line 2: the line is not words separated by one space"
+    );
+}
+
+/// A line whose fact is unknown is its own entry, and the lines around it are read.
+#[test]
+fn an_unknown_fact_is_an_entry() {
+    assert_eq!(
+        parse_batch(b"os_release\nscan all\nlistening 22"),
+        Ok(vec![
+            BatchEntry::Fact {
+                fact: Fact::OsRelease,
+                argument: None,
+            },
+            BatchEntry::Unknown,
+            BatchEntry::Fact {
+                fact: Fact::Listening,
+                argument: Some("22".to_string()),
+            },
+        ])
+    );
+    // Every refused single inspect with a known fact is refused in a batch too, with its line.
+    let mut checked = 0;
+    for case in common::refused() {
+        let [mode, fact, rest @ ..] = &case.words[..] else {
+            continue;
+        };
+        if mode != "inspect" || fact == "batch" || case.reason == "unknown fact" {
+            continue;
+        }
+        // A word with a space or a control character has no line of its own in a batch.
+        let words = std::iter::once(fact).chain(rest);
+        if words
+            .clone()
+            .any(|w| w.is_empty() || w.contains([' ', '\n', '\t', '\r']))
+        {
+            continue;
+        }
+        let line = words.map(String::as_str).collect::<Vec<_>>().join(" ");
+        let input = format!("pending\n{line}\n");
+        assert_eq!(
+            parse_batch(input.as_bytes()),
+            Err(Refusal(format!("batch line 2: {}", case.reason))),
+            "{line:?}"
+        );
+        checked += 1;
+    }
+    // A dropped case changes the count.
+    assert_eq!(checked, 49);
+    // Every accepted single inspect is an entry of a batch.
+    let read_only = common::accepted_read_only();
+    let lines: Vec<String> = read_only
+        .iter()
+        .filter(|w| w[0] == "inspect")
+        .map(|w| w[1..].join(" "))
+        .collect();
+    let entries = parse_batch(lines.join("\n").as_bytes()).unwrap();
+    assert_eq!(entries.len(), lines.len());
+    assert!(entries.iter().all(|e| matches!(e, BatchEntry::Fact { .. })));
+}
+
+/// The standard input of a batch: a read error is refused, a long input is cut one byte past the
+/// limit.
+#[test]
+fn read_batch_reads_at_most_one_byte_past_the_limit() {
+    struct Failing;
+    impl std::io::Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("closed"))
+        }
+    }
+    assert_eq!(
+        read_batch(Failing),
+        Err(Refusal("the batch cannot be read".to_string()))
+    );
+    let long = vec![b'x'; 100_000];
+    assert_eq!(read_batch(&long[..]).unwrap().len(), 65_537);
+    assert_eq!(read_batch(&b"pending\n"[..]).unwrap(), b"pending\n");
 }

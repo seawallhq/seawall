@@ -1,15 +1,16 @@
-//! `inspect`: reads one of the helper's 8 facts. The first 7 read as `run_fact` and the `fact_*`
+//! `inspect`: reads one of the helper's 8 facts, or each fact of a batch ([`batch_on`]). The first 7 read as `run_fact` and the `fact_*`
 //! functions of `helper/seawall-helper` read them, and `approver_keys` reads the approvers file
 //! with the file checks of a signed `apply` ([`crate::signature`]). The programs run through [`crate::run`] and the files are read
 //! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
 //! a fake host. The parsers of `protocol::parse` turn the outputs into the values.
 
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::args::valid_plan_id;
+use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::{ParseError, dpkg_status, nft, os_release, passwd_shadow, ss, sshd};
@@ -19,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::fsops::{self, FsError};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE, SIGNED_DIR};
+use crate::{BatchEntry, PREFIX};
 
 /// The path of the installed helper, which `helper_checksum` hashes.
 pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
@@ -135,6 +137,50 @@ pub fn run_on(host: &dyn Host, fact: Fact, argument: Option<&str>) -> Result<Str
         return Err(Cannot::new("the value has an unexpected form"));
     }
     Ok(value)
+}
+
+/// Reads each entry of a checked batch on this machine and writes it to `out`, with the real
+/// clock.
+pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
+    batch_on(&RealHost, entries, out, Instant::now)
+}
+
+/// Reads each entry of a checked batch through `host`, in order, and writes each to `out` as
+/// soon as it is read: the header line `#seawall <index> <status> <length>`, then the bytes and
+/// a line feed. The bytes are the value of a single `inspect` for status 0, and its stderr line
+/// for status 1 and for an unknown fact, status 64. All without their line feed. The deadline
+/// is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by then is
+/// `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
+/// stops the batch.
+pub fn batch_on(
+    host: &dyn Host,
+    entries: &[BatchEntry],
+    out: &mut dyn Write,
+    mut now: impl FnMut() -> Instant,
+) -> io::Result<()> {
+    let deadline = now().checked_add(Duration::from_secs(DEADLINE_SECONDS));
+    for (i, entry) in entries.iter().enumerate() {
+        let (status, bytes) = if deadline.is_some_and(|d| now() >= d) {
+            (EntryStatus::Skipped, String::new())
+        } else {
+            match entry {
+                BatchEntry::Unknown => (EntryStatus::Refused, format!("{PREFIX}{UNKNOWN_FACT}")),
+                BatchEntry::Fact { fact, argument } => {
+                    match run_on(host, *fact, argument.as_deref()) {
+                        Ok(value) => (EntryStatus::Ok, value),
+                        Err(Cannot(reason)) => (
+                            EntryStatus::Cannot,
+                            format!("{PREFIX}cannot read {}: {reason}", fact.name()),
+                        ),
+                    }
+                }
+            }
+        };
+        out.write_all(batch::header(i + 1, status, bytes.len()).as_bytes())?;
+        out.write_all(bytes.as_bytes())?;
+        out.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 /// Runs a program and keeps its output when it exited 0, else gives `reason`.
@@ -1087,5 +1133,150 @@ mod tests {
         let mut fits = Fake::new().program(LIST_UNITS, 0, "");
         fits.plans = Some((0..100).map(|i| format!("p{i:063}")).collect());
         assert!(fits.read(Fact::Pending, None).is_ok());
+    }
+
+    // --- batch -----------------------------------------------------------------------------
+
+    fn entry(fact: Fact, argument: Option<&str>) -> BatchEntry {
+        BatchEntry::Fact {
+            fact,
+            argument: argument.map(str::to_string),
+        }
+    }
+
+    /// A host with `os_release` that reads and `pending` that cannot.
+    fn batch_host() -> Fake {
+        let mut fake = Fake::new().file(
+            OS_RELEASE,
+            &fixture("os_release", "debian-clean.os-release"),
+        );
+        fake.plans = None;
+        fake
+    }
+
+    /// A clock that reads `t0` for its first `early` calls and `t0 + late` after them.
+    fn clock(early: usize, late: Duration) -> impl FnMut() -> Instant {
+        let t0 = Instant::now();
+        let mut calls = 0;
+        move || {
+            calls += 1;
+            if calls <= early { t0 } else { t0 + late }
+        }
+    }
+
+    fn run_batch(host: &Fake, entries: &[BatchEntry], now: impl FnMut() -> Instant) -> String {
+        let mut out = Vec::new();
+        batch_on(host, entries, &mut out, now).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_batch_prints_each_entry_in_order() {
+        let entries = [
+            entry(Fact::OsRelease, None),
+            BatchEntry::Unknown,
+            entry(Fact::Pending, None),
+        ];
+        let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+        let cannot =
+            "seawall-helper: cannot read pending: /var/lib/seawall-target is not a directory";
+        let want = format!(
+            "#seawall 1 0 9\ndebian 13\n#seawall 2 64 28\nseawall-helper: unknown fact\n#seawall 3 1 {}\n{cannot}\n",
+            cannot.len()
+        );
+        assert_eq!(out, want);
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let statuses: Vec<EntryStatus> = parsed.iter().map(|e| e.status).collect();
+        assert_eq!(
+            statuses,
+            [EntryStatus::Ok, EntryStatus::Refused, EntryStatus::Cannot]
+        );
+    }
+
+    #[test]
+    fn a_batch_value_is_the_single_inspect_value() {
+        let fake = batch_host().program(LIST_UNITS, 0, "");
+        let mut multi = fake;
+        multi.plans = Some(vec!["p1".to_string(), "p2".to_string()]);
+        let out = run_batch(
+            &multi,
+            &[entry(Fact::Pending, None), entry(Fact::Pending, None)],
+            clock(usize::MAX, Duration::ZERO),
+        );
+        assert_eq!(out, "#seawall 1 0 5\np1\np2\n#seawall 2 0 5\np1\np2\n");
+        assert_eq!(multi.read(Fact::Pending, None).unwrap(), "p1\np2");
+    }
+
+    #[test]
+    fn entries_after_the_deadline_are_skipped() {
+        let entries = [
+            entry(Fact::OsRelease, None),
+            BatchEntry::Unknown,
+            entry(Fact::OsRelease, None),
+            entry(Fact::Pending, None),
+        ];
+        // The first reading sets the deadline, the second starts entry 1, then the clock is at
+        // the deadline.
+        let out = run_batch(
+            &batch_host(),
+            &entries,
+            clock(2, Duration::from_secs(DEADLINE_SECONDS)),
+        );
+        assert_eq!(
+            out,
+            "#seawall 1 0 9\ndebian 13\n#seawall 2 skipped 0\n\n#seawall 3 skipped 0\n\n#seawall 4 skipped 0\n\n"
+        );
+        // One second before the deadline, every entry still starts.
+        let out = run_batch(
+            &batch_host(),
+            &entries,
+            clock(1, Duration::from_secs(DEADLINE_SECONDS - 1)),
+        );
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        assert_eq!(parsed.len(), 4);
+        assert!(parsed.iter().all(|e| e.status != EntryStatus::Skipped));
+        // Skipped from the first entry on, the unknown fact included.
+        let out = run_batch(
+            &batch_host(),
+            &[BatchEntry::Unknown],
+            clock(1, Duration::from_secs(DEADLINE_SECONDS + 1)),
+        );
+        assert_eq!(out, "#seawall 1 skipped 0\n\n");
+    }
+
+    /// A writer that takes `room` bytes and then fails, as a closed pipe does.
+    struct Closed {
+        room: usize,
+    }
+
+    impl Write for Closed {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            let n = buf.len().min(self.room);
+            self.room -= n;
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_stops_the_batch() {
+        let entries = [entry(Fact::OsRelease, None), entry(Fact::OsRelease, None)];
+        for room in [0, 5, 20] {
+            let mut out = Closed { room };
+            let err = batch_on(
+                &batch_host(),
+                &entries,
+                &mut out,
+                clock(usize::MAX, Duration::ZERO),
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "{room}");
+        }
     }
 }

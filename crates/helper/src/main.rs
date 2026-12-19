@@ -1,5 +1,8 @@
 //! `seawall-helper`: the thin binary. [`helper::parse_args`] checks the words. On Linux,
 //! [`helper::inspect`] reads a fact and [`helper::write`] runs `apply`, `confirm` and `reverse`.
+//! `inspect batch` reads its list of facts on standard input, refuses the whole batch with exit 64
+//! when the list breaks a rule, and otherwise prints each fact behind its header and exits 0, or
+//! exits 1 when stdout cannot be written.
 //! `apply` reads its standard input, an optional signed plan block, after the words passed.
 //! A write mode prints nothing on stdout: it exits 0, or prints one stderr line and exits 1 or 2,
 //! or 3 when `apply` finds another run holding the plan id or its nonce.
@@ -15,7 +18,9 @@ fn main() -> ExitCode {
 
     use helper::signature::{MAX_INPUT, Reason};
     use helper::write::{self, Failure, RealTarget};
-    use helper::{Command, PREFIX, Refusal, inspect, parse_args, words_from_os};
+    use helper::{
+        Command, PREFIX, Refusal, inspect, parse_args, parse_batch, read_batch, words_from_os,
+    };
     use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED};
 
     // writeln! on a locked handle: a failed write, such as EPIPE on a closed stdout, exits 1
@@ -62,6 +67,25 @@ fn main() -> ExitCode {
                 code(EXIT_CANNOT)
             }
         },
+        Ok(Command::InspectBatch) => {
+            let entries = match read_batch(std::io::stdin().lock()).and_then(|i| parse_batch(&i)) {
+                Ok(entries) => entries,
+                Err(Refusal(reason)) => {
+                    line(false, &format!("{PREFIX}{reason}"));
+                    return code(EXIT_REFUSED);
+                }
+            };
+            let mut out = std::io::stdout().lock();
+            if inspect::batch(&entries, &mut out)
+                .and_then(|()| out.flush())
+                .is_ok()
+            {
+                code(EXIT_OK)
+            } else {
+                line(false, &format!("{PREFIX}cannot write batch"));
+                code(EXIT_CANNOT)
+            }
+        }
         Ok(Command::Apply {
             step,
             words,
