@@ -76,10 +76,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec of every change target, targeted checks, writing audit), committed.
-*   Head: the commit "feat: record version 2 (TEST-2369)" on top of 8b0254e.
-*   Next: diff review round 1 of the diff in the runner's scratchpad, diff-round-1.diff.
-*   Read: this checklist (Decisions, Change targets, Writing audit), then the diff.
+*   Step done: triage of diff review round 1 (LGTM, 3 P3 to followups.md), committed.
+*   Reviewed head: 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6. The triage commit adds records only.
+*   Next: the step after a passed diff review (pull request, code review).
+*   Read: diff-review.md, followups.md.
 
 ## Writing audit
 
