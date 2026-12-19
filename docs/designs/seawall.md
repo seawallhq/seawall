@@ -151,7 +151,7 @@ The operator installs these with their own administrator access. The tool never 
 
 The helper is the trust boundary. It is a static Rust binary, built for `x86_64` and `aarch64` and checked against `helper/SHA256SUMS` ([check_library.md](check_library.md), "The Rust helper"). It keeps the modes, arguments and exit codes of the shell script it replaced. It has four modes:
 
-*   `inspect <fact> [<argument>]`: prints one fact from a fixed list on one line, except `pending`, which prints one plan id per line, or `none`. Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
+*   `inspect <fact> [<argument>]`: prints one fact from a fixed list on one line, except `pending` and `approver_keys`, which print one plan id or one key per line, or `none` (and `approver_keys` prints `invalid <reason>` for an approvers file it refuses). Changes nothing: it writes no file, creates no temporary file and starts no long-running process.
 *   `apply <step type> <parameters> <plan id> [<guard delay>]`: checks the parameters against the rules for that step type, reads an optional signed plan on standard input and checks it, saves the prior state under the plan id, schedules the reverse if a guard delay is given, and performs the step. Empty standard input runs the plan unsigned, as the tool sends it today. A signed plan that fails a check is refused with exit 64 and the line `seawall-helper: refused: <reason>`, before any change ([check_library.md](check_library.md), "Approver-signed plans", "The helper").
 *   `confirm <plan id>`: cancels the scheduled reverse. The saved state stays, so that a later `reverse` can restore it.
 *   `reverse <plan id>`: restores the saved state for that plan and removes it.
