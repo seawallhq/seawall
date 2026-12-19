@@ -89,10 +89,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite exec), every change target done, targeted checks pass.
-*   Head: the commit "docs: writing audit placement in the checklist of TEST-2364".
-*   Next: diff review round 1 of the diff against the merge base with origin/main.
-*   Read: this checklist, crates/range-test/, scripts/check-integration.sh, scripts/tests/test_check_integration.sh.
+*   Step done: triage of diff review round 1, Final verdict: LGTM, reviewed head 46d7b01.
+*   Head: the commit "docs: triage of diff review round 1 of TEST-2364".
+*   Next: the step after a passed diff review (pull request and its integration run).
+*   Read: diff-review.md, followups.md, this checklist.
 
 ---
 
