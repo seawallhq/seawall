@@ -76,10 +76,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (LGTM, 3 P3 to followups.md), committed.
-*   Reviewed head: 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6. The triage commit adds records only.
-*   Next: the step after a passed diff review (pull request, code review).
-*   Read: diff-review.md, followups.md.
+*   Step done: code-review fixes (findings 1 and 2 fixed, finding 3 a follow-up), committed.
+*   Last reviewed head: 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6.
+*   Next: fix-diff review round (rule 16) on git diff 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6.
+*   Read: code-review.md, "## Code-review fixes" of this checklist.
 
 ## Writing audit
 
@@ -89,6 +89,13 @@ Spec review: required
 *   crates/evidence/README.md, better-writing: the sentence on the reader (30 words) split into two. No other finding.
 *   crates/evidence/README.md, no-ai-slop: no finding. humanizer: no finding.
 *   docs/agents.md, better-writing: no finding (sentences under 22 words with code counted as one word, no banned modal). no-ai-slop: no finding. humanizer: no finding.
+
+## Code-review fixes
+
+*   Finding 1 (nit), no final line feed: `scripts/verify_chain.py` and `scripts/tests/test_verify_chain.sh` end with a line feed again. This closes the first follow-up of `followups.md`.
+*   Finding 2 (nit), the reason test searches the whole page: `the_schema_names_every_reason` in `crates/evidence/tests/chain_tests.rs` now searches only the text from `## Reasons, version 2` to the next `## ` heading, and fails when that heading is missing.
+*   Finding 3 (nit): follow-up, already in `followups.md`. No change.
+*   Next: the fix-diff round of rule 16 on `git diff 4333c70a9744f3ed30e69eaa6c2a82b3105bdea6`.
 
 ## Known risks
 

@@ -813,11 +813,19 @@ fn event_version_round_trips() {
 #[test]
 fn the_schema_names_every_reason() {
     let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/evidence-schema.md");
-    let text = fs::read_to_string(schema).unwrap();
+    let page = fs::read_to_string(schema).unwrap();
+    let start = page
+        .find("## Reasons, version 2")
+        .expect("docs/evidence-schema.md has no \"Reasons, version 2\" section");
+    let section = &page[start..];
+    let text = match section[1..].find("\n## ") {
+        Some(end) => &section[..end + 1],
+        None => section,
+    };
     for reason in REASONS {
         assert!(
             text.contains(&format!("`{reason}`")),
-            "docs/evidence-schema.md does not name {reason}"
+            "\"Reasons, version 2\" of docs/evidence-schema.md does not name {reason}"
         );
     }
 }
