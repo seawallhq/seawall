@@ -14,7 +14,7 @@
 # that is not on GitHub. It makes no commit of its own. --onto <commit> rebases with git rebase --onto
 # origin/main <commit>, for a branch that carries squash-merged commits of another task, and the commit is then
 # the old base of the range-diff. --round <n> refuses unless n is the number of "## Diff review round "
-# comments plus one.
+# comments of a user account plus one.
 #
 # The range-diff file, the round comment file and the check log go to TASK_ROUND_DIR when it is set, otherwise
 # to TMPDIR. When TASK_ROUND_DIR holds checklist.md, the script also replaces its "## Handoff" section.
@@ -110,10 +110,12 @@ pr_repo="$(sed -n 's#^https://[^/]*/\([^/]*/[^/]*\)/pull/[0-9]*$#\1#p' <<<"$pr_u
 [ -n "$pr_number" ] && [ -n "$pr_host" ] && [ -n "$pr_repo" ] || result 1 "ERROR pr-head: no pull request URL for $branch"
 body_old="$(jq -r '.body // ""' <<<"$pr_json" | tr -d '\r')"
 
-# The round number: the "## Diff review round " comments plus one. --paginate prints one JSON array a page.
+# The round number: the "## Diff review round " comments of a user account (user.type "User") plus one, so a
+# bot's comment does not move it. A foreign round comment of a user still does, and --round then refuses.
+# --paginate prints one JSON array a page.
 comments="$(gh api "repos/$pr_repo/issues/$pr_number/comments?per_page=100" --hostname "$pr_host" --paginate)" ||
   result 1 "ERROR comments: gh api failed"
-done_rounds="$(jq -s '[.[][] | select((.body // "") | startswith("## Diff review round "))] | length' \
+done_rounds="$(jq -s '[.[][] | select(.user.type == "User" and ((.body // "") | startswith("## Diff review round ")))] | length' \
   <<<"$comments" 2>/dev/null)" || result 1 "ERROR comments: unreadable"
 next_round=$((done_rounds + 1))
 if [ -n "$round" ] && [ "$round" != "$next_round" ]; then

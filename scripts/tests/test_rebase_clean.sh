@@ -222,6 +222,7 @@ task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
 records
 records_comment dev "$(diff_round 2 "$(cat "$GH_STATE/head")")"
 records_comment dev "Not a round."
+records_comment ci "$(diff_round 3 "$(cat "$GH_STATE/head")")" Bot
 main_commit "feat: other file" sh -c 'echo b >b.txt'
 save_old
 rm -rf "$TASK_ROUND_DIR"

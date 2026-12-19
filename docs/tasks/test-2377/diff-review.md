@@ -1,0 +1,25 @@
+# Diff review: test-2377
+
+## Round 1
+
+Reviewed head: 01a866f7f8c0548c234ac27c3f812da06dc555e5
+
+[P1] docs/tasks/test-2377/egm_lite_checklist.md lines 24-38: the checklist was written back after a partial edit and is now corrupted, the failure that the safe-read rule of this task is meant to stop. The current "## Handoff" body (Step done: exec ... / Head / Next: scripts/check.sh, then diff review round 1 / Read) and the whole "## Writing audit" section were spliced into the middle of the "Checklist." bullet of "### Where each record lives". That bullet now reads "Same content as today: header, `Spec review:` line, `## Handoff", then the handoff lines, then "## Writing audit", and then a stray heading line "## Known risks`, `## Writing audit`, `## Code-review fixes`, legend." (git grep '^## ' shows it as a level-2 heading). The real "## Handoff" section at the end of the file (around line 148) is stale: it still says "Step done: triage of spec review round 2 ... Next: exec". Every builder step reads "## Handoff" first, so the next step (this round's triage) is told that exec comes next. The writing audit record of rule 18 also sits under "## Decisions" instead of in a section of its own. The splice came in with commit 46b0c96 and is still there at the reviewed head. Fix: restore the "Checklist." bullet to its text from e85f9cf ("... header, `Spec review:` line, `## Handoff`, `## Known risks`, `## Writing audit`, `## Code-review fixes`, legend."). Put the current handoff lines in place of the stale body of the "## Handoff" section under the "Spec review: required" line. Move "## Writing audit" to its own section, for example after "## Pre-review exclusions" and before the "---" rule. Read the whole file with cat before you write it back.
+
+[P3] scripts/check_docs.py last line: the change removes the newline at the end of the file ("\ No newline at end of file" after sys.exit(main(sys.argv[1:]))). Fix: add the newline back.
+
+[P3] .claude/workflows/task-runner.js, rebaseCleanStep item 3: the brief now says the script "runs scripts/check.sh and outlives the 10-minute limit". scripts/rebase-clean.sh still pushes through the pre-push hook, so check.sh runs twice, and SKILL.md section 5 still says "twice". Fix: keep "twice (its own run and the pre-push hook)" in the runner brief.
+
+[P3] scripts/rebase-clean.sh, the round number: done_rounds counts every comment whose body starts with "## Diff review round ", whatever its author. scripts/merge.sh counts only record comments by a user with write, maintain or admin. So a passer-by's fake round comment moves the number that --round must match, and the runner escalates with "ERROR round". It never weakens a merge check. Fix: count only comments whose user.type is "User", or say in the header comment that a foreign round comment makes --round mismatch.
+
+[P3] scripts/merge.sh block_value and the "Spec review:" count: they grep the whole pull request body, not only the "## Records" section. A summary paragraph that quotes a line such as "Last reviewed head: <sha>" on a line of its own makes the count 2 and refuses the merge. That is safe, but the refusal text points to the "## Records" block. Fix: limit the grep to the "## Records" section, or name "the PR body" in the refusal text.
+
+### Triage
+
+*   [P1] Checklist corrupted by a partial write-back: PROPOSE FIX, applied. The "Checklist." bullet of "Where each record lives" has its text from e85f9cf again, the current handoff replaces the stale body of "## Handoff", and "## Writing audit" is its own section after "## Pre-review exclusions". The file was read whole before the write.
+*   [P3] scripts/check_docs.py lost its final newline: PROPOSE FIX, applied. The newline is back.
+*   [P3] Runner rebase-clean brief drops "twice": PROPOSE FIX, applied. Item 3 of the brief says the script runs scripts/check.sh twice (its own run and the pre-push hook), as SKILL.md section 5 does.
+*   [P3] scripts/rebase-clean.sh counts round comments of any author: PROPOSE FIX, applied. The count keeps only comments whose user.type is "User", the header comment says that a foreign round comment of a user still moves the number and --round then refuses, and the case "round from the comments, no round folder" of scripts/tests/test_rebase_clean.sh adds a bot's round comment that does not count.
+*   [P3] scripts/merge.sh reads the block lines from the whole body: PROPOSE FIX, applied. The refusal text now says "the PR body needs exactly one '<label>:' line, found N, in its '## Records' block or anywhere else in the body", so it points to the whole body. The check stays strict.
+
+Final verdict: findings 1 P1, 4 P3

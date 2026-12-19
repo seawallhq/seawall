@@ -217,14 +217,14 @@ reviewed_head() {
   if [[ "$found" =~ ^Reviewed\ head:\ ([0-9a-f]{40})$ ]]; then echo "${BASH_REMATCH[1]}"; fi
 }
 
-# block_value <label>: sets bv to the value of the one "<label>: " line of the body, or refuses.
+# block_value <label>: sets bv to the value of the one "<label>: " line of the whole body, or refuses.
 block_value() {
   local found count
   bv=""
   found="$(grep -E "^$1: " <<<"$body")"
   count="$(grep -c . <<<"$found")"
   if [ "$count" != 1 ]; then
-    refuse_later "the '## Records' block of the PR body needs exactly one '$1:' line, found $count (AGENTS.md rule 3)"
+    refuse_later "the PR body needs exactly one '$1:' line, found $count, in its '## Records' block or anywhere else in the body (AGENTS.md rule 3)"
     return 1
   fi
   bv="${found#"$1: "}"
@@ -255,7 +255,7 @@ done
 # Rule 3: the spec review.
 spec_lines="$(grep -cE '^Spec review: (required|not required)$' <<<"$body")"
 [ "$spec_lines" = "1" ] ||
-  refuse_later "the '## Records' block of the PR body needs exactly one 'Spec review:' line, found $spec_lines (AGENTS.md rule 3)"
+  refuse_later "the PR body needs exactly one 'Spec review:' line, found $spec_lines, in its '## Records' block or anywhere else in the body (AGENTS.md rule 3)"
 if block_value "Spec verdict"; then
   if grep -qx 'Spec review: required' <<<"$body"; then
     last_spec="$(rounds_of spec | tail -n 1)"

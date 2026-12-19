@@ -19,23 +19,7 @@ TEST-2367 (dd9b94e), TEST-2368 (a9d859c), M4-A (TEST-2369, eb393c9) and M4-B (TE
 
 ### Where each record lives
 
-*   **Checklist.** `<round folder>/checklist.md`, the round folder that the coordinator already passes to the runner as `round_dir` (SKILL.md section 5). Never committed. Same content as today: header, `Spec review:` line, `## Handoff
-
-*   Step done: exec of every target and the contract probe (run 50481282506 passed, the probe file deleted).
-*   Head: the commit "docs: drop the verified tags from the TEST-2377 checklist" on task/test-2377.
-*   Next: scripts/check.sh, then diff review round 1.
-*   Read: this checklist, scripts/merge.sh, scripts/rebase-clean.sh, scripts/check-comment.sh, .claude/workflows/task-runner.js.
-
-## Writing audit
-
-Changed user-facing documents: `scripts/README.md` (three rows changed, one row added), `docs/m0-answers.md`, `docs/agents.md` and `docs/dagger-pilot.md` (link targets only). `README.md`, `CONTRIBUTING.md` and `llms.txt` name no record, so they are unchanged.
-
-*   `scripts/README.md`, better-writing: the `merge.sh` row and the new `check-comment.sh` row had sentences over the 22-word limit of a concept page and a passive "before it is posted". Each became two sentences, with "before anyone posts it". No fact, path or number changed.
-*   `scripts/README.md`, no-ai-slop (detect, then edit): no finding.
-*   `scripts/README.md`, humanizer: no finding.
-*   `docs/m0-answers.md`, `docs/agents.md`, `docs/dagger-pilot.md`, each skill: no finding. Only the link targets changed, to permalinks at the baseline commit.
-
-## Known risks`, `## Writing audit`, `## Code-review fixes`, legend.
+*   **Checklist.** `<round folder>/checklist.md`, the round folder that the coordinator already passes to the runner as `round_dir` (SKILL.md section 5). Never committed. Same content as today: header, `Spec review:` line, `## Handoff`, `## Known risks`, `## Writing audit`, `## Code-review fixes`, legend.
 *   **Spec round.** One pull request comment per round, posted by the triage step: `## Spec review round N`, then `Round date: <YYYY-MM-DD>` on its own line (UTC, the day the reviewer ran, written by the triage step and kept as is when the publish step posts the round later), the reviewer's answer verbatim, `### Triage`, and its `Final verdict:` line. Rule 20 and the reviewer prompts date a spec round by its `Round date:` line. A spec round that runs before the pull request exists is written to `<round folder>/spec-review-round-N.md` in the same form, and the publish step that opens the pull request posts each of them, in order, before it fills the block. After the last spec round with `Final verdict: known risks` (rule 14), that round's comment holds a `### Known risks` section after the triage and before the verdict line, with every open P0 or P1.
 *   **Diff round.** One comment per round: `## Diff review round N` or `## Diff review round N (<kind>)` for `decision`, `fix-diff` and `rebase`, then `Reviewed head: <full sha>` on its own line, the reviewer's answer verbatim (dated by the commit date of its `Reviewed head:`, as rule 20 says today), `### Triage`, and the `Final verdict:` line. The comment form of the `(rebase)` round of `scripts/rebase-clean.sh` keeps today's body (the `[✅ LGTM]` line, the four shas, the commit pairs, the checked line).
 *   **Code review.** One comment `## Code review`: the skill output verbatim, then the triage, ending with `Blocking issues: none` when nothing blocks. The code-review step posts it. The code-review fixes and the tail step never edit it: a fix or the closing line goes into a new comment `## Code review (continued)` whose last `Blocking issues:` line counts, so the comments together keep the "only add lines" rule of today.
@@ -137,6 +121,15 @@ It keeps every check of today and reads the pull request instead of files. `gh p
 *   Deleting `docs/tasks/test-2377/` and the narrowed `check_docs.py` rules: the next task.
 *   `.github/workflows/integration.yml`, `scripts/check-integration.sh` and `scripts/lib/git-env.sh` do not change, so this pull request needs no gate acceptance.
 
+## Writing audit
+
+Changed user-facing documents: `scripts/README.md` (three rows changed, one row added), `docs/m0-answers.md`, `docs/agents.md` and `docs/dagger-pilot.md` (link targets only). `README.md`, `CONTRIBUTING.md` and `llms.txt` name no record, so they are unchanged.
+
+*   `scripts/README.md`, better-writing: the `merge.sh` row and the new `check-comment.sh` row had sentences over the 22-word limit of a concept page and a passive "before it is posted". Each became two sentences, with "before anyone posts it". No fact, path or number changed.
+*   `scripts/README.md`, no-ai-slop (detect, then edit): no finding.
+*   `scripts/README.md`, humanizer: no finding.
+*   `docs/m0-answers.md`, `docs/agents.md`, `docs/dagger-pilot.md`, each skill: no finding. Only the link targets changed, to permalinks at the baseline commit.
+
 > **BLUF:** The change rewrites the record checks of two gate scripts (`scripts/merge.sh`, `scripts/rebase-clean.sh`), the runner workflow and `scripts/check_docs.py`, changes the runner's asynchronous agent steps and the pull request interface that `scripts/merge.sh` reads, and had unverified external contracts when it was planned, so a spec review comes before the build.
 
 ---
@@ -145,10 +138,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (findings 3 P1, 2 P2, 2 P3), fixed in the checklist, Final verdict: known risks.
-*   Head: the commit "docs: triage spec review round 2 of TEST-2377" on task/test-2377.
-*   Next: exec.
-*   Read: docs/tasks/test-2377/egm_lite_checklist.md, docs/tasks/test-2377/spec-review.md, docs/tasks/test-2377/followups.md.
+*   Step done: triage of diff review round 1 (1 P1, 4 P3, each fixed), Final verdict: findings 1 P1, 4 P3.
+*   Head: the commit "fix: triage diff review round 1 of TEST-2377" on task/test-2377.
+*   Next: diff review round 2 on the diff against the merge base.
+*   Read: this checklist, docs/tasks/test-2377/diff-review.md.
 
 ## Known risks
 
