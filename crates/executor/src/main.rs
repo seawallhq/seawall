@@ -364,7 +364,7 @@ fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, S
         Some(0) => Ok(()),
         Some(1) => Err(("mode_failed", first_line(&output.stderr))),
         Some(2) => Err(("mode_failed_changed", first_line(&output.stderr))),
-        // Only `apply` exits 3: another run of the helper holds the plan id or the lock.
+        // Only `apply` exits 3: another run of the helper holds the plan id or its nonce.
         Some(3) => Err(("plan_in_use", first_line(&output.stderr))),
         Some(64) => Err(("helper_refused", first_line(&output.stderr))),
         Some(n) => Err(("no_result", format!("the helper exited {n}"))),

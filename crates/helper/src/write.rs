@@ -38,7 +38,7 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 
 /// A write mode that failed: exit [`EXIT_CANNOT`] (the target is as before),
 /// [`EXIT_CHANGED`] (the target can be changed, the saved state stays) or, for `apply` only,
-/// [`EXIT_IN_USE`] (another run holds the plan id or the lock), with the reason of the one stderr
+/// [`EXIT_IN_USE`] (another run holds the plan id or its nonce), with the reason of the one stderr
 /// line, without its prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
@@ -187,7 +187,7 @@ fn lock_path(target: &dyn Target) -> PathBuf {
 /// confirm or a manual reverse never run at the same time: the shell's `take_lock`. The timer's
 /// own reverse waits with no limit, because nothing retries it. Every other run waits at most
 /// [`Target::lock_wait`], and exits `busy_code` when the wait ends: [`EXIT_IN_USE`] for `apply`,
-/// [`EXIT_CANNOT`] for `confirm` and `reverse`. The caller keeps the descriptor, and with it the
+/// which [`lock_wait_ended`] then settles, [`EXIT_CANNOT`] for `confirm` and `reverse`. The caller keeps the descriptor, and with it the
 /// lock, until it returns to `main`, which exits.
 fn take_lock(
     target: &dyn Target,
@@ -210,6 +210,39 @@ fn take_lock(
         );
     }
     Ok(fd)
+}
+
+/// The end of the 60-second lock wait of `apply`. The lock is per target, so its holder can be a
+/// run of another plan. Only a run that claimed this block's nonce can apply this plan's step, so
+/// the wait ends by claiming the nonce, without the lock (`O_EXCL` decides between two runs). A
+/// claim that succeeds exits 1: no run applied the step, and a later copy of the block gets
+/// `plan_replayed`. A nonce that another run claimed exits [`EXIT_IN_USE`]: that run can apply
+/// the step. An unsigned plan has no nonce and exits 1.
+fn lock_wait_ended(
+    state_dir: &Path,
+    signed: Option<&signature::Signed>,
+    reason: String,
+) -> Failure {
+    let Some(signed) = signed else {
+        return Failure {
+            code: EXIT_CANNOT,
+            reason,
+        };
+    };
+    match signature::claim_nonce(state_dir, signed) {
+        Ok(()) => Failure {
+            code: EXIT_CANNOT,
+            reason,
+        },
+        Err(ClaimError::Replayed) => Failure {
+            code: EXIT_IN_USE,
+            reason: format!("{reason}, and the nonce of the plan is used"),
+        },
+        Err(ClaimError::Cannot(why)) => Failure {
+            code: EXIT_CANNOT,
+            reason: why,
+        },
+    }
 }
 
 /// The shell's `fail_reverse`: leaves the marker `reverse-failed` in the saved state, then
@@ -643,9 +676,15 @@ pub fn apply(
             return quit(EXIT_CANNOT, format!("cannot create {shown}"));
         }
     }
-    // From here on, a plan id or a lock that another run holds exits 3: that run, such as a copy
-    // of the same signed block, can change the target.
-    let _lock = take_lock(target, false, EXIT_IN_USE)?;
+    // From here on, a plan id that another run holds exits 3: that run, such as a copy of the same
+    // signed block, can change the target.
+    let _lock = match take_lock(target, false, EXIT_IN_USE) {
+        Ok(fd) => fd,
+        Err(failure) if failure.code == EXIT_IN_USE => {
+            return Err(lock_wait_ended(&state_dir, signed.as_ref(), failure.reason));
+        }
+        Err(failure) => return Err(failure),
+    };
     let plan = Plan {
         target,
         plan_id,
@@ -697,7 +736,8 @@ pub fn apply(
     }
 
     // The nonce of a signed block, after every check that changes nothing. A refusal before this
-    // point leaves no nonce file, so the same block can come again. From here on, the block is
+    // point leaves no nonce file, so the same block can come again, except the end of the lock
+    // wait, which claims the nonce ([`lock_wait_ended`]). From here on, the block is
     // used, also when its step fails. The wait for the lock can outlast the block's `not-after`,
     // so the clock is read again here.
     if let Some(signed) = &signed {
@@ -1730,7 +1770,8 @@ mod tests {
             "another run of the helper held {} for 60 seconds",
             fake.state().join(".lock").display()
         );
-        assert_eq!(apply_ssh(&fake, None), fail(3, &reason));
+        // Another plan's run can hold the lock: this run claims its nonce and exits 1.
+        assert_eq!(apply_ssh(&fake, None), fail(1, &reason));
         assert!(start.elapsed() >= Duration::from_millis(300));
         drop(held);
         // The lock is free again: the run goes on to the next check.
@@ -2320,7 +2361,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_lock_leaves_no_nonce_file() {
+    fn a_lock_wait_that_ends_claims_the_nonce() {
         let fake = Fake::new("signed-lock");
         std::fs::create_dir(fake.state()).unwrap();
         let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
@@ -2329,12 +2370,21 @@ mod tests {
             "another run of the helper held {} for 60 seconds",
             fake.state().join(".lock").display()
         );
+        let input = signed(Some(300));
+        // No run claimed the nonce: this run claims it and exits 1, and a later copy is refused.
+        assert_eq!(apply_signed(&fake, Some(300), &input), fail(1, &reason));
+        assert!(nonce_file(&fake).exists());
+        // A run that claimed the nonce first can apply the step: exit 3.
         assert_eq!(
-            apply_signed(&fake, Some(300), &signed(Some(300))),
-            fail(3, &reason)
+            apply_signed(&fake, Some(300), &input),
+            fail(3, &format!("{reason}, and the nonce of the plan is used"))
         );
-        assert!(!fake.state().join("signed").exists());
+        assert!(!fake.saved().exists());
         drop(held);
+        assert_eq!(
+            apply_signed(&fake, Some(300), &input),
+            fail(64, "refused: plan_replayed")
+        );
     }
 
     #[test]

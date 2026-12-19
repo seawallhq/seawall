@@ -120,7 +120,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `key_revoked` | `refusal` | The signing key is revoked |
 | `signature_invalid` | `refusal`, `outcome` | The signature does not verify |
 | `plan_replayed` | `outcome` | The helper's refusal: the plan was already used |
-| `plan_in_use` | `outcome` | `unknown`: another run held the plan id or the lock, and the apply exited 3. That run can apply the step, such as a copy of the same signed block. When another plan's run held the lock, no run applied this step, and the next start settles the plan |
+| `plan_in_use` | `outcome` | `unknown`: another run held the plan id or its nonce, and the apply exited 3. That run can apply the step, such as a copy of the same signed block. When the copy ended before the apply and left no saved state, the apply gets `plan_replayed` and the outcome `failed` instead. The target is then as before |
 | `not_allowed_here` | `outcome` | The helper's refusal: the target's allow file does not allow the step |
 | `allow_file_invalid` | `outcome` | The helper's refusal: the target's allow file is invalid |
 | `busy` | `outcome` | Another plan's saved state holds the same object |

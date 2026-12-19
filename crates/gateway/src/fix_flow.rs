@@ -634,7 +634,7 @@ pub enum Effect {
 }
 
 /// The executor's reason when the helper's `apply` exits 3: another run of the helper held the
-/// plan id or the lock, such as a copy of the same signed block. That run can change the target,
+/// plan id or its nonce, such as a copy of the same signed block. That run can change the target,
 /// so the apply outcome is `unknown` and carries this reason.
 pub const PLAN_IN_USE: &str = "plan_in_use";
 
@@ -877,11 +877,12 @@ pub fn approve(
     if applied != Effect::Done {
         let state = outcome_state(applied, State::Applied);
         let mut outputs = json!({ "plan_id": plan.id, "apply": apply.outputs(), "health": [] });
-        // Another run held the plan id or the lock: the step can be applied by that run, so the
-        // record says why the outcome is `unknown`. The next start or a `fix_reverse` settles it.
-        if let Reply::Response(value) = &apply
-            && value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE)
-        {
+        // Another run held the plan id or its nonce: the step can be applied by that run, so the
+        // record and the response say why the outcome is `unknown`. The next start or a
+        // `fix_reverse` settles it.
+        let in_use = matches!(&apply, Reply::Response(value)
+            if value.get("error").and_then(Value::as_str) == Some(PLAN_IN_USE));
+        if in_use {
             outputs["reason"] = json!(PLAN_IN_USE);
         }
         lines.write(Line {
@@ -895,7 +896,11 @@ pub fn approve(
             _ => PlanState::Unknown,
         };
         table.set_state(&plan.id, end);
-        return lines.response(plan, end, Some(Vec::new()));
+        let mut response = lines.response(plan, end, Some(Vec::new()));
+        if in_use {
+            response["reason"] = json!(PLAN_IN_USE);
+        }
+        return response;
     }
     let mut health = Vec::new();
     let mut passed = true;
@@ -1706,12 +1711,14 @@ mod tests {
             assert_eq!(record.lines[2].state, Some(outcome));
             assert_eq!(response["state"], end);
             assert_eq!(state(&table, "p1").name(), end);
-            // Only `plan_in_use` puts a reason in the outcome.
+            // Only `plan_in_use` puts a reason in the outcome and in the response.
             let reason = &record.lines[2].outputs["reason"];
             if in_use {
                 assert_eq!(reason, "plan_in_use");
+                assert_eq!(response["reason"], "plan_in_use");
             } else {
                 assert_eq!(reason, &Value::Null);
+                assert_eq!(response["reason"], Value::Null);
             }
             if end == "unknown" {
                 // The target stays busy, and an approver can reverse the plan.
@@ -1726,8 +1733,9 @@ mod tests {
 
     #[test]
     fn a_reverse_that_changes_nothing_keeps_a_plan_in_use_unknown() {
-        // Another plan's run held the lock, so no run applied this step and the target holds no
-        // saved state for it: the reverse exits 1, and only the next start settles the plan.
+        // A copy of the block claimed the nonce, and its step failed and was restored, so the
+        // target holds no saved state for it: the reverse exits 1, and only the next start
+        // settles the plan.
         let plan = password_plan("p1");
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default()

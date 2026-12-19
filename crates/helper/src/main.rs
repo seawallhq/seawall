@@ -2,7 +2,7 @@
 //! [`helper::inspect`] reads a fact and [`helper::write`] runs `apply`, `confirm` and `reverse`.
 //! `apply` reads its standard input, an optional signed plan block, after the words passed.
 //! A write mode prints nothing on stdout: it exits 0, or prints one stderr line and exits 1 or 2,
-//! or 3 when `apply` finds another run holding the plan id or the lock.
+//! or 3 when `apply` finds another run holding the plan id or its nonce.
 //! Off Linux, it prints one line and exits 64.
 
 #![forbid(unsafe_code)]

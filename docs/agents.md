@@ -800,7 +800,7 @@ An `outcome` line's `outputs` hold `plan_id`, the executor responses under `appl
 | No connection to the executor socket, a refusal before the mode such as `busy`, `mode_failed` or `helper_refused` | `failed` | As before the request |
 | `mode_failed_changed`, `plan_in_use`, `no_result`, any other reason, a lost connection, a timeout after the request, or a response of another form | `unknown` | Not known |
 
-`plan_in_use` means that the helper's `apply` exited 3: another run of the helper held the plan id or the lock. That run can apply the step, for example a copy of the same signed block that a compromised executor sent. The plan ends `unknown`, never `failed`, so the target stays busy. When another plan's run held the lock, no run applied this plan's step. Its `fix_reverse` then changes nothing and leaves the plan `unknown`, and the next start of the gateway settles it.
+`plan_in_use` means that the helper's `apply` exited 3: another run of the helper held the plan id or its nonce. That run can apply the step, for example a copy of the same signed block that a compromised executor sent. The plan ends `unknown`, never `failed`, so the target stays busy. When the copy's step failed and was restored, `fix_reverse` changes nothing and leaves the plan `unknown`. The next start of the gateway settles it. A copy that ended before the apply and left no saved state gives `plan_replayed` and `failed` instead. The target is then as before.
 
 When the gateway cannot reach the executor, the response under `apply` or `reverse` is `{"ok":false,"error":"executor_unreachable","detail":"<text>"}`. When no response of the right form comes back, it is `{"ok":false,"error":"executor_no_response","detail":"<text>"}`. The gateway waits up to 180 seconds for a response.
 
@@ -814,7 +814,7 @@ The plan ends in one of five states:
 | `reverse_failed` | A reverse failed, and no guard timer can reverse the step. The step is still applied. Its `outcome` line has action `reverse` and state `failed`. `fix_reverse` can try again. | Busy |
 | `unknown` | The result is not known. | Busy until `fix_reverse`, or until the next start settles it |
 
-The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`. `health` lists only the checks that ran. When a record write after the intent fails, the gateway finishes the flow and answers `{"ok":false,"error":"record_failed","plan_id":"<id>","state":"<plan state>"}`. The record then misses the line that failed.
+The response is `{"ok":true,"plan_id":"<id>","target":"<name>","state":"<plan state>","health":[],"fingerprint":"<fp>"}`. `health` lists only the checks that ran. A plan that ends `unknown` after `plan_in_use` also has `"reason":"plan_in_use"` in the response. When a record write after the intent fails, the gateway finishes the flow and answers `{"ok":false,"error":"record_failed","plan_id":"<id>","state":"<plan state>"}`. The record then misses the line that failed.
 
 ### The fix_reverse operation
 

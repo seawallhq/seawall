@@ -2,7 +2,7 @@
 
 This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>]` for 8 facts. It also answers `apply`, `confirm` and `reverse` for 3 step types. `apply` runs a plan only with an approver's signature over it on its standard input.
 
-It replaced an earlier POSIX shell helper, and it keeps that helper's interface. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes, 0, 1, 2 and 64. It adds one: `apply` exits 3 when another run of the helper holds the plan id or the lock.
+It replaced an earlier POSIX shell helper, and it keeps that helper's interface. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes, 0, 1, 2 and 64. It adds one: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
 
 [docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules. [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`. [helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each. [helper/install.md](../../helper/install.md) installs it on a target.
 
@@ -32,7 +32,7 @@ A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that 
 
 Under the lock, after the checks that change nothing, `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`. An existing file gives `plan_replayed`. The file holds the line `not-after <time>`. `apply` removes the nonce files whose `not-after` passed more than a day ago.
 
-So a signed block runs at most once, also when its step fails. A refusal before the nonce file leaves none, so the same block can come again. The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`. The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
+So a signed block runs at most once, also when its step fails. A refusal before the nonce file leaves none, so the same block can come again. An `apply` whose wait for the lock ends claims the nonce too, so a later copy of the block gets `plan_replayed`. The saved state of a signed `apply` gets the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`. The plan id `signed` names the nonce folder, so the write modes refuse it with exit 1, and `pending` does not list it.
 
 ## How it changes a target
 
@@ -41,9 +41,9 @@ So a signed block runs at most once, also when its step fails. A refusal before 
 *   The programs run as for `inspect`. Their standard output goes to `/dev/null`, except where the helper reads it.
 *   Every file change goes through `rustix`. Each file and folder is opened with `openat2` and `RESOLVE_NO_SYMLINKS`, so a link on its path is refused. A name changes only relative to its folder (`mkdirat`, `renameat`, `unlinkat`).
 *   The drop-in `/etc/ssh/sshd_config.d/00-seawall.conf` is written to `.00-seawall.conf.new` with `O_CREAT | O_EXCL`. It gets owner root:root and mode 0644, and is then renamed. A restore writes the saved copy the same way, with the owner, mode and times of the copy. It compares the bytes before the rename.
-*   A run that the reverse timer did not start waits at most 60 seconds for the lock. Then `apply` exits 3, and `confirm` and `reverse` exit 1. The timer's own reverse waits with no limit.
+*   A run that the reverse timer did not start waits at most 60 seconds for the lock. Then `apply` claims the nonce of its block without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. The timer's own reverse waits with no limit.
 
-A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise it prints `seawall-helper: <reason>` on stderr. It exits 1 when the target is as before. It exits 2 when the target can be changed, and then the saved state stays for a later reverse. `apply` exits 3 when the plan id already has a saved state or a scheduled reverse. It also exits 3 when the wait for the lock ended. This run changed nothing, but the run that holds the plan id or the lock can change the target.
+A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise it prints `seawall-helper: <reason>` on stderr. It exits 1 when the target is as before. It exits 2 when the target can be changed, and then the saved state stays for a later reverse. `apply` exits 3 when the plan id already has a saved state or a scheduled reverse. It also exits 3 when the wait for the lock ended and another run had claimed the nonce of the plan. This run changed nothing, but the run that holds the plan id or its nonce can change the target.
 
 ## Files
 

@@ -25,8 +25,8 @@ CONSTANTS
     Exclusive,      \* OneApplyAtATime: the lock of the write modes, and target_busy in the gateway
     StopTimersFirst,\* NoActAfterUninstall: uninstall stops the guard timers before it removes the saved states
     MarkInUse       \* AppliedConfirmedOrReversed: apply exits 3 when another run holds the plan
-                    \* id or the lock, and the gateway maps exit 3 to unknown (plan_in_use).
-                    \* Off, apply exits 1 there, as before. MapUnknown does not cover exit 3:
+                    \* id or, after the lock wait, its nonce, and the gateway maps exit 3 to
+                    \* unknown (plan_in_use). Off, apply exits 1 there, as before. MapUnknown does not cover exit 3:
                     \* it seeds only the mapping of no_result and exit 2.
 
 \* The helper processes of one plan id, one of each role at a time. "replay"
@@ -95,22 +95,30 @@ NoProcess == \A p \in Plans : \A r \in Roles : pc[p][r] \in {"idle"} \cup Result
 -----------------------------------------------------------------------------
 (* The helper on the target *)
 
-\* The exit code of apply when another run holds the plan id or the lock.
+\* The exit code of apply when another run holds the plan id.
 InUse == IF MarkInUse THEN "r3" ELSE "r1"
 
 \* A write mode waits for the lock. A run that the timer did not start
-\* waits at most 60 seconds and then exits: apply exits 3 (the run that
-\* holds the lock can change the target), confirm and reverse exit 1.
+\* waits at most 60 seconds and then exits. The lock is per target, so its
+\* holder can be a run of another plan. apply then claims the nonce of its
+\* signed block without the lock (O_EXCL): a claim that succeeds exits 1, and
+\* a nonce that another run claimed exits 3 (that run can apply the step).
+\* Without MarkInUse, apply exits 1 and claims nothing, as before. confirm and
+\* reverse exit 1.
 TakeLock(p, r) ==
     /\ pc[p][r] = "wait"
     /\ \/ /\ Exclusive => lock = {}
           /\ lock' = IF Exclusive THEN lock \cup {Me(p, r)} ELSE lock
           /\ SetPc(p, r, IF r \in {"apply", "replay"} THEN "check" ELSE "run")
+          /\ UNCHANGED nonce
        \/ /\ r # "timer"
           /\ lock # {}
-          /\ Exit(p, r, ResultOf(r, IF r \in {"apply", "replay"} THEN InUse ELSE "r1"))
+          /\ Exit(p, r, ResultOf(r, IF r \in {"apply", "replay"} /\ MarkInUse /\ nonce[p]
+                                       THEN "r3" ELSE "r1"))
+          /\ nonce' = IF r \in {"apply", "replay"} /\ MarkInUse
+                         THEN [nonce EXCEPT ![p] = TRUE] ELSE nonce
     /\ UNCHANGED <<fact, saved, marker, timer, gw, guard, revFrom, toolUp,
-                   uninstalled, revOk, nonce, faults, replays, lines>>
+                   uninstalled, revOk, faults, replays, lines>>
 
 \* apply refuses a plan id that has a saved state or a loaded timer (exit 3:
 \* another run applied the step), then claims the nonce of the signed block
@@ -396,7 +404,7 @@ GwApplyFailed(p) ==
     /\ MayWrite
 
 \* outcome apply unknown: exit 2, no result, exit 3 (plan_in_use: another
-\* run held the plan id or the lock), a failed confirm, or a lost
+\* run held the plan id or its nonce), a failed confirm, or a lost
 \* connection after an ok apply.
 GwApplyUnknown(p) ==
     /\ \/ /\ gw[p] = "applying"
@@ -547,7 +555,7 @@ NoHalfApplied ==
 \* guard delay), reverse_failed or unknown: never to a plan that the gateway
 \* counts as failed, reversed or not applied, which frees the target. It
 \* holds with a replayed apply too: a copy that takes the plan id or the
-\* lock first makes the gateway's apply exit 3, which ends unknown.
+\* nonce first makes the gateway's apply exit 3, which ends unknown.
 Settled == /\ NoProcess
            /\ \A p \in Plans : timer[p] = "none" /\ gw[p] \notin Running \cup {"unreached"}
 AppliedConfirmedOrReversed ==
