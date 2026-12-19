@@ -690,14 +690,19 @@ pub fn apply(
 
     // The nonce of a signed block, after every check that changes nothing. A refusal before this
     // point leaves no nonce file, so the same block can come again. From here on, the block is
-    // used, also when its step fails.
+    // used, also when its step fails. The wait for the lock can outlast the block's `not-after`,
+    // so the clock is read again here.
     if let Some(signed) = &signed {
+        let now = target.now();
+        if now > signed.block.not_after {
+            return refused(Reason::PlanExpired);
+        }
         match signature::claim_nonce(&state_dir, signed) {
             Ok(()) => {}
             Err(ClaimError::Replayed) => return refused(Reason::PlanReplayed),
             Err(ClaimError::Cannot(why)) => return quit(EXIT_CANNOT, why),
         }
-        signature::purge(&state_dir, target.now());
+        signature::purge(&state_dir, now);
     }
 
     // The prior state goes into a temporary folder, renamed when complete. Its name starts with
@@ -1007,6 +1012,8 @@ mod tests {
         hosts: Vec<Vec<u8>>,
         approvers: Result<Vec<u8>, ApproversError>,
         now: u64,
+        /// The values that the clock gives first, one for each read, before `now`.
+        ticks: RefCell<VecDeque<u64>>,
     }
 
     impl Fake {
@@ -1030,6 +1037,7 @@ mod tests {
                 hosts: vec![testing::host_key_file(testing::HOST)],
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
                 now: testing::NOW,
+                ticks: RefCell::new(VecDeque::new()),
             }
         }
 
@@ -1127,7 +1135,7 @@ mod tests {
         }
 
         fn now(&self) -> u64 {
-            self.now
+            self.ticks.borrow_mut().pop_front().unwrap_or(self.now)
         }
     }
 
@@ -2285,6 +2293,28 @@ mod tests {
         );
         assert!(!fake.state().join("signed").exists());
         drop(held);
+    }
+
+    #[test]
+    fn a_block_that_expires_during_the_lock_wait_is_refused() {
+        let mut fake = Fake::new("signed-late").fact("ssh_password_login", &["disabled"]);
+        // The checks before the lock read the clock at NOW; it reads one second past
+        // `not-after` once the lock is held.
+        fake.ticks.borrow_mut().push_back(testing::NOW);
+        fake.now = testing::block(Some(300)).not_after + 1;
+        assert_eq!(
+            apply_signed(&fake, Some(300), &signed(Some(300))),
+            fail(64, "refused: plan_expired")
+        );
+        assert!(!nonce_file(&fake).exists());
+        assert!(!fake.saved().exists());
+        assert!(!fake.drop_in().exists());
+        assert!(
+            !fake
+                .calls()
+                .iter()
+                .any(|c| c.starts_with("systemd-run") || c.starts_with("sshd"))
+        );
     }
 
     #[test]

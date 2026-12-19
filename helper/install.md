@@ -301,7 +301,9 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
 | `plan_replayed` | The block's nonce was used before |
 
-`plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. It then creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again.
+`plan_replayed` comes last, under the lock, right before the first change. By then `apply` found no saved state and no timer of the plan id, and checked the precondition of the step type. It also read the clock again, because the wait for the lock can last up to 60 seconds. A plan whose `not-after` passed during the wait gets `plan_expired`.
+
+Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again.
 
 ## The saved states, the lock and the timers
 
