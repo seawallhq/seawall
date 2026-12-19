@@ -3,13 +3,13 @@
 Macro task: 01a28db2-faee-787a-b317-4cbc132f3c6e
 Task id: test-2380
 Branch: task/test-2380
-Review baseline: a9d859c96eddd04fb8d27c5463454f27d903bce1
+Review baseline: eb393c91c677deeef7dfb78841c53e4b9dbf1a71
 Design sections for the reviewers: none. No design document under `docs/designs/` describes the runner's step briefs, the `/task` skill's builder brief or the diff commands (`grep -rn 'rtk\|command-output filter' docs/designs` finds nothing).
 AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (the change is light for "The integration check": only `*.md` files and `.claude/` change, and the runner stub test of step 8 must pass), rule 1 (Start), rule 3 (Records), rule 10 (No AI attribution), rule 11 (Commits), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change: AGENTS.md and the skill change with the runner, and no user-facing document changes, so no writing audit), "Lessons from earlier repositories" (the diff line that changes)
 
 ## Goal
 
-The owner uninstalled the rtk command-output filter on 2026-12-19, so every `rtk bypass <cmd>` in the repository fails with "command not found". Remove every mention of rtk outside the records, write diffs and range-diffs with plain `git`, and tell every builder to read a whole file with `cat` or the Read tool and never to write back a file that it read only in part.
+The owner uninstalled the rtk command-output filter on 2026-12-19, so every `rtk bypass <cmd>` in the repository fails with "command not found". Remove every mention of rtk outside the records, write diffs and range-diffs with plain `git`, and tell every builder to read a whole file to its end (the Read tool part by part, or long shell output written to a file) and never to write back a file that it read only in part. The code-review fix of [2] replaced the first wording, which named `cat`.
 
 ## Dependency
 
@@ -21,7 +21,7 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 *   **Runner, `diffInstruction`** (line 282): the sentence becomes "Then write the diff for the next review to <diff file> with plain git, using <base text>. For example: git diff <base> > <diff file>." It drops "with rtk bypass", and the example has no `rtk bypass`.
 *   **Runner, rebase step** (line 549): step 4 becomes `4. git range-diff --creation-factor=100 <old base>..<old head> <new base>..<new head> > <range-diff file>.`
 *   **AGENTS.md** (line 319): the lesson becomes "Pass diffs to reviewers as files: `git diff <base> > FILE`. A reviewer reads the whole diff from the file." The sentence about the output filter goes.
-*   **Whole-file reads, runner.** The `BUILDER` brief (lines 92 to 112) is the shared preamble of every builder step brief, so one new line there reaches every step: "Read a whole file with cat or the Read tool. Never write back a file that you read only in part, such as a section found by grep." It goes right after the line "Read sections of large files by grep. ...", which it qualifies.
+*   **Whole-file reads, runner.** The `BUILDER` brief (lines 92 to 112) is the shared preamble of every builder step brief, so one new line there reaches every step. The code-review fix of [2] replaced the first wording ("Read a whole file with cat or the Read tool. ...") with the line that starts "When you need a whole file, read all of it": read with the Read tool part by part, with offset and limit, until the end, or write long shell output to a file and read that file, prefer exact-string edits, and never write back a file read only in part. It goes right after the line "Read sections of large files by grep. ...", which it qualifies.
 *   **Whole-file reads, skill.** `.claude/skills/task/references/` holds only the two reviewer prompts (`spec-review-prompt.md`, `diff-review-prompt.md`). Reviewers change no file, so the write-back rule does not apply to them, and the prompts stay as they are. The builder prompt of the manual flow is the brief list in [SKILL.md](../../../.claude/skills/task/SKILL.md) "The manual flow", step 1 (line 195), which lists what "the runner's builder steps hold". The new rule is added to that list, so the manual-flow builder gets it too.
 *   **The stub test.** `scripts/tests/task-runner/stub.mjs` checks no rtk text (`git grep` finds none) and checks `'git diff ' + H.h2 + ' '` in a fix-diff prompt (line 274), which the plain `git diff <base>` keeps. No test change is needed. The stub test must still pass.
 
@@ -61,10 +61,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: the fix-diff round 2 of diff-review.md passed (LGTM, two P2 and one P3 to followups.md), and code-review.md ends with `Blocking issues: none`.
-*   Head: the records commit after 4c75477, the last reviewed head.
-*   Next: the coordinator merges with `scripts/merge.sh 59`.
-*   Read: diff-review.md, code-review.md and followups.md.
+*   Step done: diff review round 3 (rebase) passed (LGTM, one P3 to followups.md, one P3 fixed in the records).
+*   Head: the records commit after 6af0643, the last reviewed head.
+*   Next: the rebase push and result line, then the coordinator merges.
+*   Read: diff-review.md, followups.md.
 
 ---
 

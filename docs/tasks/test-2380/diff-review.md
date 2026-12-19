@@ -41,3 +41,26 @@ Checked:
 No change outside the records folder follows from this round.
 
 Final verdict: LGTM
+
+## Round 3 (rebase)
+
+Reviewed head: 6af06439f1d1ee091d083598437a187439af351c
+
+[✅ LGTM]
+
+Scope: the whole task diff against the new origin/main (eb393c9), at head 6af0643. The diff file matches `git diff eb393c9` byte for byte. Checks run at the head: `scripts/tests/task-runner/test_task_runner.sh` (85 of 85 flows passed), `scripts/check_docs.py` (0 problems), and `git grep -n -i rtk -- . ':!docs/tasks'` (no match).
+
+The code part of the diff covers the three rtk lines (runner `diffInstruction`, runner rebase step 4, and AGENTS.md "Lessons from earlier repositories"), the new whole-file read line in the runner's `BUILDER` brief, and the matching item in SKILL.md "The manual flow" step 1. All of these meet the task and the checklist. The rebase conflict was in SKILL.md step 1, where main (#56, TEST-2367) added the triage sentence. The resolution keeps both main's sentence and the task's whole-file read item, so no text is lost.
+
+[P3] .claude/skills/task/SKILL.md line 196 (step 1): the conflict resolution moved main's sentence "The triage ends a round whose first line is `[✅ LGTM]` ... before it commits." from after "...runs again under the same heading." to before "When the file does not exist or holds no answer...". The new order still reads correctly, because the sentence now follows the round that the builder puts in first with its triage. But this reorders text from main, which the task did not ask for. Fix: put the sentence back in main's position, after "the round's reviewer runs again under the same heading.", or say in the records that the move is intended.
+
+[P3] docs/tasks/test-2380/egm_lite_checklist.md, "Decisions", the "Whole-file reads, runner" and "Whole-file reads, skill" bullets, and the "Review baseline:" line: the bullets still quote the first wording ("Read a whole file with cat or the Read tool..."), but the code now has the part-by-part Read tool wording that the code-review fix added. The baseline line still names a9d859c and not the new origin/main eb393c9. Fix: update the bullets to the current wording, or note that the code-review fix replaced them, and update the baseline line along with the Handoff after this round.
+
+### Triage
+
+*   [P3] .claude/skills/task/SKILL.md line 196 (step 1), the conflict resolution moved main's sentence "The triage ends a round whose first line is `[✅ LGTM]` ..." before "When the file does not exist or holds no answer...": PROPOSE FIX, as a follow-up. The finding holds: `git diff origin/main -- .claude/skills/task/SKILL.md` shows the sentence in a new position. The fix is outside the records folder, and this round passed, so a change now would need a new round (rule 5). It goes to followups.md.
+*   [P3] docs/tasks/test-2380/egm_lite_checklist.md, the "## Goal" line, the "Whole-file reads, runner" decision and the "Review baseline:" line are stale: PROPOSE FIX, fixed in this round. The finding holds: the decision quoted "Read a whole file with cat or the Read tool.", while task-runner.js line 103 holds the part-by-part Read tool wording, and the baseline named a9d859c, not origin/main eb393c9. The Goal line and the decision now name the shipped wording and say that the code-review fix of [2] replaced the first one, and the baseline line names eb393c91c677deeef7dfb78841c53e4b9dbf1a71. The change is in the records folder only.
+
+No change outside the records folder follows from this round.
+
+Final verdict: LGTM
