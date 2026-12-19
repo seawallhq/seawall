@@ -3,7 +3,10 @@
 # HEAD: a finding on another local branch does not fail check.sh, and a finding in the history of HEAD,
 # removed from the working tree by a later commit, still does. With the repository's .gitleaks.toml, the
 # fixture allowlist hides a fake secret seawall-fixture-secret-<n> under crates/protocol/tests/fixtures/
-# only, and never a real key on the same line, nor a real value whose rule match takes in the fake secret. The real gitleaks runs. The stand-in
+# only, and never a real key on the same line, nor a real value whose rule match takes in the fake secret. The
+# host-key allowlist hides a line "host-key SHA256:<43 chars>" in a record export
+# docs/runs/<name>/evidence-<6 digits>.jsonl only, and never a generic key on another field of the same line.
+# The real gitleaks runs. The stand-in
 # commands shellcheck and uv, and the stand-in script for the docs step, return at once. The
 # temporary repository has no pyproject.toml, ui/package.json, specs/suite.json or scripts/tests/*.sh, so the other steps
 # skip or run nothing.
@@ -46,6 +49,14 @@ fake_line="curl -u $fake_user https://example.invalid/"
 # A line that curl-auth-user flags for a real -u value, with a fake fixture secret between curl and -u.
 real_user="admin:""RealPassw0rdQ7"
 mixed_line="curl -H 'X-Note: seawall-fixture-secret-1' -u $real_user https://example.invalid/"
+# A record line whose plan block names a made-up host-key fingerprint of 43 characters, which the default rule
+# generic-api-key flags.
+host_key="SHA256:""Qm7Vx2Lp9Rt4Kc8Wn3Hz6Yb1Jf5Gd0SaUe7Xo2Ni4Mw"
+host_key_block='"block":"seawall-plan 1\ntarget debian-planted\nhost-key '"$host_key"'\nplan p1\n"'
+host_key_line="{$host_key_block}"
+# The same record line with a made-up generic key on another field.
+api_key="Zr8Tq2Wv""5Xn7Kp3Lm9Bc4Hd6Fj1Gs0Ya"
+host_key_api_line="{$host_key_block,\"api_key\":\"$api_key\"}"
 
 failures=0
 
@@ -155,6 +166,50 @@ commit_file "$repo" crates/protocol/tests/x "$fake_line"
 run_check "$repo"
 if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
   echo "FAIL check gitleaks (fake secret outside the fixtures): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
+  failures=$((failures + 1))
+fi
+
+# Case 7: a host-key fingerprint in a record export under docs/runs/. The allowlist hides it.
+repo="$work/runs-host-key"
+new_config_repo "$repo"
+commit_file "$repo" docs/runs/demo/evidence-000001.jsonl "$host_key_line"
+want="check.sh: PASS $(git -C "$repo" rev-parse HEAD)"
+run_check "$repo"
+if [ "$status" -ne 0 ] || [ "$last" != "$want" ]; then
+  echo "FAIL check gitleaks (host key in a record export): exit $status, last line '$last', want '$want'"
+  failures=$((failures + 1))
+fi
+
+# Case 8: the same line with a generic key on another field, in a record export. check.sh fails, so the
+# allowlist hides only the fingerprint.
+repo="$work/runs-api-key"
+new_config_repo "$repo"
+commit_file "$repo" docs/runs/demo/evidence-000001.jsonl "$host_key_api_line"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (generic key next to a host key in a record export): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
+  failures=$((failures + 1))
+fi
+
+# Case 9: the host-key line of case 7 outside docs/runs/. check.sh fails, so the allowlist is what hides
+# case 7.
+repo="$work/host-key-elsewhere"
+new_config_repo "$repo"
+commit_file "$repo" docs/other/evidence-000001.jsonl "$host_key_line"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (host key outside docs/runs): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
+  failures=$((failures + 1))
+fi
+
+# Case 10: the host-key line of case 7 under docs/runs/<name>/ in a file that is not a record export. check.sh
+# fails, so the allowlist path takes in only the file name evidence-<6 digits>.jsonl.
+repo="$work/host-key-not-export"
+new_config_repo "$repo"
+commit_file "$repo" docs/runs/demo/notes.jsonl "$host_key_line"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (host key in another file under docs/runs): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
   failures=$((failures + 1))
 fi
 

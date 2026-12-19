@@ -61,7 +61,7 @@ range-test: PASS
 | A signed block with the host key of `debian-clean` | `host_key_mismatch` |
 | The signed block, sent again after its reverse | `plan_replayed` |
 
-The case prints a `refused` line only after two checks pass. The call exited 64 with no standard output and the standard error `seawall-helper: refused: <reason>`. Then `/etc/shadow` still had its SHA-256, mode, owner and inode. The signed plan locked `guest`, and its reverse unlocked it again.
+The case prints a `refused` line only after two checks pass. The call exited 64 with no standard output and the standard error `seawall-helper: refused: <reason>`. Then the SHA-256, mode, owner and inode of `/etc/shadow` matched the case's last reading of them. That reading was the one before the first plan, or the one after the reverse for `plan_replayed`. The signed plan locked `guest`, and its reverse unlocked it again.
 
 ## Check the record
 
