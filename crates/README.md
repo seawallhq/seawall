@@ -12,13 +12,14 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [helper/](helper/README.md) | Program `seawall-helper` and library | The helper that runs on a target, read and write sides, built as a static binary for each architecture | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [protocol/](protocol/README.md) | Library | The lists, forms, exit codes and fact parsers that the helper and the tool share | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [range-test/](range-test/README.md) | Program `seawall-range-test` | The Rust range test, run on the machines of a range run | "Testing" of [check_library.md](../docs/designs/check_library.md) |
+| [record-trace/](record-trace/README.md) | Program `seawall-record-trace` | A build-time converter from the record of a run to traces for `everystate conform`, which the integration job checks against the TLA+ specs of [specs/](../specs/README.md) | "Verification Plan" |
 | [xtask/](xtask/README.md) | Program `xtask` | The build tool: builds and tests the static helper and checks `helper/SHA256SUMS` | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 
 The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md), except where a row links another design. The commands and the socket protocol, for an agent that runs the tool, are in [docs/agents.md](../docs/agents.md).
 
 ## Test
 
-Run every test of the nine crates from the repository root:
+Run every test of the ten crates from the repository root:
 
 ```sh
 cargo test --workspace --locked

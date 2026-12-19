@@ -26,3 +26,5 @@ scripts/verify_chain.py docs/runs/fixes
 ```
 
 It prints `verify_chain: OK d8c22b4437cfd83e651e8da1d1070aa95850fda71ddcedfe934fbdb9d060f420` and exits 0. [docs/evidence-schema.md](../../evidence-schema.md) gives the format of the record.
+
+The record is also the test input of the conformance check. [scripts/tests/test_record_conform.sh](../../../scripts/tests/test_record_conform.sh) checks it and altered copies of it against the TLA+ specs of [specs/](../../../specs/README.md).

@@ -194,7 +194,7 @@ The forced command of the key files splits the command on blanks. A case with an
 
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-fixes: PASS` (exit 0) or `test-fixes: FAIL <case>` (exit 1). A usage error exits 2.
 
-The `integration` workflow runs the test after the check range test, with the export folder `<dir>/fixes-record`. It uploads that folder as the artifact `fixes-record`. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
+The `integration` workflow runs the test after the check range test, with the export folder `<dir>/fixes-record`. After the cases of the Rust range test, `scripts/check-integration.sh` converts that export with `seawall-record-trace`. Then `everystate conform` checks each plan's lines against `specs/Record.tla` and `specs/FixFlow.tla` (step label `conform`, [specs/README.md](../specs/README.md), "Trace conformance"). The proof that a record with a line out of order fails is `scripts/tests/test_record_conform.sh` in `scripts/check.sh`. The stub test of `check-integration.sh` covers only how the step is wired. The workflow uploads the export folder as the artifact `fixes-record`. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## The Rust range test
 
