@@ -13,9 +13,8 @@
 # line of rule 7 go into the body after the push. A new comment does not start this workflow, because a
 # comment's workflow runs from main and reports on main. Instead, records-rerun.yml reruns the newest records
 # run of the head on each new comment of the owner, a member or a collaborator that is not a bot, such as the
-# owner's "Accepted by: owner <sha>". The ci workflow
-# cancels a running check on each new run, so the records job has a workflow and a concurrency group of its
-# own.
+# owner's "Accepted by: owner <sha>". The ci workflow cancels a running check on each new run, so the records
+# job has a workflow and a concurrency group of its own.
 #
 # A task pull request opens as a draft (AGENTS.md rule 7): the runner opens it before the code review runs, and
 # the "## Code review" comment exists only after the code review, whose last step marks the pull request

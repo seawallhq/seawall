@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests scripts/records-rerun.sh, which .github/workflows/records-rerun.yml runs on each new pull request
-# comment of the owner, a member or a collaborator that is not a bot, with a stub gh on PATH, and checks the workflow file itself: its trigger, its token and that no
-# step checks out pull request code or reads the comment into a shell.
+# comment of the owner, a member or a collaborator that is not a bot, with a stub gh on PATH, and checks the
+# workflow file itself: its trigger, its token and that no step checks out pull request code or reads the
+# comment into a shell.
 set -uo pipefail
 
 while IFS= read -r var; do unset "$var"; done < <(compgen -e | grep '^GIT_')
@@ -78,12 +79,14 @@ esac
 EOF
 chmod +x "$tmp/bin/gh"
 
-# new_case <name>: a fresh case folder with an open pull request at head_a and no runs.
+# new_case <name>: a fresh case folder with an open pull request at head_a, no runs, and the event payload
+# event.json of a comment created at 10:30.
 new_case() {
   STUB="$tmp/$1"
   mkdir -p "$STUB"
   pr_json open false "$head_a" >"$STUB/pr.json"
   echo '{"workflow_runs":[]}' >"$STUB/runs.json"
+  echo '{"comment":{"created_at":"2026-12-19T10:30:00Z"}}' >"$STUB/event.json"
 }
 
 # pr_json <state> <draft> <head sha>
@@ -92,12 +95,13 @@ pr_json() {
 }
 
 # run_json <id> <head sha> <status> <conclusion or null> <created_at> [<run_attempt>, 1 by default]
+#   [<run_started_at>, created_at by default]
 run_json() {
   local c="$4"
   [ "$c" = null ] || c="\"$c\""
   printf '{"id":%s,"head_sha":"%s","event":"pull_request","status":"%s","conclusion":%s,"created_at":"%s",' \
     "$1" "$2" "$3" "$c" "$5"
-  printf '"run_attempt":%s}' "${6:-1}"
+  printf '"run_attempt":%s,"run_started_at":"%s"}' "${6:-1}" "${7-$5}"
 }
 
 # runs <run json>...: writes runs.json with the given runs.
@@ -109,7 +113,9 @@ runs() {
 # expect <name> <exit code> <last line>: runs the script in the case folder and compares the result.
 expect() {
   local name="$1" want_code="$2" want_line="$3" code
-  PATH="$tmp/bin:$PATH" GH_REPO=o/r STUB="$STUB" RECORDS_RERUN_PAUSE=0 bash "$script" 7 >"$STUB/out" 2>&1
+  local event="$STUB/event.json"
+  PATH="$tmp/bin:$PATH" GH_REPO=o/r STUB="$STUB" RECORDS_RERUN_PAUSE=0 GITHUB_EVENT_PATH="$event" \
+    bash "$script" 7 >"$STUB/out" 2>&1
   code=$?
   last="$(tail -n 1 "$STUB/out")"
   if [ "$code" != "$want_code" ] || [ "$last" != "$want_line" ]; then
@@ -242,12 +248,41 @@ run_json 11 "$head_a" queued null 2026-12-19T10:00:00Z 2 >"$STUB/run2.json"
 echo "$refused_msg" >"$STUB/fail-rerun"
 expect "refused rerun read late" 0 "records-rerun: SKIP already running"
 
-# The run was rerun and already ended: its run_attempt is higher.
+# The run was rerun and already ended: its run_attempt is higher, and that attempt started after the comment.
 new_case refused-rerun-ended
 runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
-run_json 11 "$head_a" completed success 2026-12-19T10:00:00Z 2 >"$STUB/run.json"
+run_json 11 "$head_a" completed success 2026-12-19T10:00:00Z 2 2026-12-19T10:31:00Z >"$STUB/run.json"
 echo "$refused_msg" >"$STUB/fail-rerun"
 expect "refused rerun of a rerun run" 0 "records-rerun: SKIP already running"
+[ "$(grep -c '^run rerun 11$' "$STUB/calls")" = 1 ] || problem "refused rerun of a rerun run" "not one rerun"
+
+# The higher attempt started before the comment, or a time is missing or not a UTC time: the attempt may have
+# read the comments before the new one, so the run is rerun once more, with no wait.
+for when in before no-event bad-event no-start; do
+  new_case "refused-rerun-$when"
+  runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+  started=2026-12-19T10:20:00Z
+  case "$when" in
+    no-event) rm "$STUB/event.json" ;;
+    bad-event) echo '{"comment":{"created_at":"yesterday"}}' >"$STUB/event.json" ;;
+    no-start) started="" ;;
+  esac
+  [ "$when" = before ] || [ "$when" = no-start ] || started=2026-12-19T10:31:00Z
+  run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z 2 "$started" >"$STUB/run.json"
+  echo "$refused_msg" >"$STUB/fail-rerun-once"
+  expect "refused rerun, attempt $when" 0 "records-rerun: RERUN 11"
+  [ "$(grep -c '^run rerun 11$' "$STUB/calls")" = 2 ] || problem "refused rerun, attempt $when" "not two reruns"
+  not_called "refused rerun, attempt $when" '^run watch'
+done
+
+# The same rerun is refused again: FAIL with GitHub's message, and no third attempt.
+new_case refused-rerun-before-twice
+runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
+run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z 2 2026-12-19T10:20:00Z >"$STUB/run.json"
+echo "$refused_msg" >"$STUB/fail-rerun"
+expect "refused rerun before the comment, twice" 1 \
+  "records-rerun: FAIL rerun of run 11 refused: $refused_msg"
+[ "$(grep -c '^run rerun 11$' "$STUB/calls")" = 2 ] || problem "refused rerun before the comment, twice" "not two reruns"
 
 # The run is in_progress again and may have read the comments before the new one: it is watched and rerun once
 # more.
@@ -285,6 +320,23 @@ runs "$(run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z)"
 echo "$refused_msg" >"$STUB/fail-rerun"
 echo 'HTTP 502' >"$STUB/fail-run"
 expect "refused rerun, run read fails" 1 "records-rerun: FAIL rerun of run 11 refused: $refused_msg"
+
+# The pull request was closed or turned into a draft during the wait: nothing is rerun.
+for change in closed draft; do
+  new_case "$change-after-wait"
+  runs "$(run_json 11 "$head_a" in_progress null 2026-12-19T10:00:00Z)"
+  run_json 11 "$head_a" completed failure 2026-12-19T10:00:00Z >"$STUB/run.json"
+  if [ "$change" = closed ]; then
+    pr_json closed false "$head_a" >"$STUB/pr2.json"
+    want="records-rerun: SKIP pull request #7 is closed"
+  else
+    pr_json open true "$head_a" >"$STUB/pr2.json"
+    want="records-rerun: SKIP pull request #7 is a draft"
+  fi
+  expect "$change after the wait" 0 "$want"
+  called "$change after the wait" '^run watch 11( |$)'
+  not_called "$change after the wait" '^run rerun'
+done
 
 # The head moved between the first read and the rerun: nothing is rerun.
 new_case head-moved
