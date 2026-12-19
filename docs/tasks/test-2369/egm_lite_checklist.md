@@ -83,7 +83,7 @@ Spec review: required
 
 ## Writing audit
 
-*   docs/evidence-schema.md, better-writing: six sentences over the 22-word limit of a concept page (the intro, "Versions", "Gate lines", the reasons table note, the mixed sample bullet, the bless note) split into two each. One banned modal ("could" in the `owner_lookup_failed` row) replaced by a plain statement.
+*   docs/evidence-schema.md, better-writing: six sentences over the 22-word limit of a concept page (the intro, "Versions", "Gate lines", the reasons table note, the mixed sample bullet, the bless note) split into two each. One banned modal in the `owner_lookup_failed` row replaced by a plain statement.
 *   docs/evidence-schema.md, no-ai-slop: detect found no pattern (no contrast, reveal, kicker, recap or puffery). No edit.
 *   docs/evidence-schema.md, humanizer: no finding. No edit.
 *   crates/evidence/README.md, better-writing: the sentence on the reader (30 words) split into two. No other finding.
