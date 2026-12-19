@@ -81,10 +81,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec), every change target done, targeted checks pass.
-*   Head: the commit "docs: checklist audit wording (TEST-2358)" on task/test-2358, after the code commit "M3-D crates/checks, gateway and executor use crates/protocol (TEST-2358)".
-*   Next: diff review round 1 of diff-round-1.diff in the runner's scratchpad.
-*   Read: this checklist, the diff.
+*   Step done: triage of diff review round 1, LGTM, 2 P3 findings in followups.md.
+*   Head: the commit "docs: triage diff review round 1 (TEST-2358)" on task/test-2358. Last reviewed head: 9993336cb16867b39fdcc8652edab2036784f699.
+*   Next: open the pull request and run the code review.
+*   Read: this checklist, diff-review.md, followups.md.
 
 ---
 
