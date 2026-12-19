@@ -15,3 +15,21 @@
 3.  [P3] The `rg` checks need ripgrep. PROPOSE FIX, trivial and clearly right. Fixed in the checklist: the test plan writes them as `grep -rnE` with the same patterns and says that `rg` also does.
 
 Final verdict: findings 3 (1 P1, 1 P2, 1 P3, all fixed in the checklist)
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Decisions, "Executor", and the test plan: more of the existing executor unit assertions break than the checklist names. Today `word_forms_at_their_edges` in `crates/executor/src/main.rs` asserts that `account_lock` accepts `a` followed by 31 `b` and `_svc-1`. Neither is in `ACCOUNTS`, so `WordForm::LockableAccount` refuses both. Neither is an `olduser` case or a character-filter address. The `allowed(&"1".repeat(800))` assertion also flips. Fix: in the "Executor" decision, say that the account-form edge cases of `word_forms_at_their_edges` become refusals or are removed, because `crates/protocol/tests/args_tests.rs` already holds the 32-character edges of `valid_account_name`. Also say that the 800-character case becomes a refusal.
+
+[P2] Decisions, "Gateway, callers of the checks types": `crates/gateway/src/fix_flow.rs` keeps its own `const GUARD_DELAY: RangeInclusive<i64> = 30..=3600` for `guard_delay_seconds`. The task touches that file anyway, and the executor moves to `protocol::GUARD_DELAY_SECONDS`. That leaves a second copy of the guard delay range, while "The Rust helper", "Crates", asks for one copy of every form. Fix: check `raw.guard_delay_seconds` against `protocol::GUARD_DELAY_SECONDS` (after a non-negative conversion), with the same error text. If you keep the copy, list `fix_flow.rs`'s `GUARD_DELAY` under "Pre-review exclusions" next to `main.rs` and `recover.rs`.
+
+[P2] DOC1 and rule 18: the "Files" list of `crates/executor/README.md` says that [Cargo.toml](Cargo.toml) "uses the `scope` and `read` modules of the gateway crate". After this task, the executor also takes its request forms and the guard delay range from `crates/protocol`. Fix: add `crates/executor/README.md` to the DOC1 decision and the change targets. The Cargo.toml bullet should name `protocol` for the step and plan id forms. Add the file to the writing audit, since it is a user-facing document.
+
+### Triage
+
+1.  [P2] More executor unit assertions break than the checklist names. PROPOSE FIX, trivial and clearly right. Evidence: `word_forms_at_their_edges` in `crates/executor/src/main.rs` (lines 888 and 890) asserts that `account_lock` accepts `a` followed by 31 `b` and `_svc-1`, neither of them in `ACCOUNTS`, and line 921 asserts `allowed(&"1".repeat(800))`. `crates/protocol/tests/args_tests.rs` lines 12 and 13 hold the 32-character edges of `valid_account_name`. Fixed in the checklist: the "Executor" decision says that these account cases become refusals or are removed and that the 800-character case becomes a refusal.
+2.  [P2] `crates/gateway/src/fix_flow.rs` keeps a second copy of the guard delay range. PROPOSE FIX, trivial and clearly right. Evidence: `fix_flow.rs` line 38 is `const GUARD_DELAY: std::ops::RangeInclusive<i64> = 30..=3600;`, and `crates/protocol/src/lib.rs` line 43 is `pub const GUARD_DELAY_SECONDS: RangeInclusive<u64> = 30..=3600;`. Fixed in the checklist: the "Gateway, callers of the checks types" decision deletes `GUARD_DELAY` and checks `raw.guard_delay_seconds` against `protocol::GUARD_DELAY_SECONDS` after a non-negative conversion, with the same error text.
+3.  [P2] `crates/executor/README.md` goes out of date. PROPOSE FIX, trivial and clearly right. Evidence: its line 26 says that [Cargo.toml] "uses the `scope` and `read` modules of the gateway crate", with no word of `protocol`. Fixed in the checklist: DOC1, the change targets and the writing audit add `crates/executor/README.md`, whose Cargo.toml bullet names `protocol` for the step and plan id forms and the guard delay range.
+
+Final verdict: LGTM
