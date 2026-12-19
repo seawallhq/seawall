@@ -23,3 +23,29 @@ Reviewed head: 01a866f7f8c0548c234ac27c3f812da06dc555e5
 *   [P3] scripts/merge.sh reads the block lines from the whole body: PROPOSE FIX, applied. The refusal text now says "the PR body needs exactly one '<label>:' line, found N, in its '## Records' block or anywhere else in the body", so it points to the whole body. The check stays strict.
 
 Final verdict: findings 1 P1, 4 P3
+
+## Round 2
+
+Reviewed head: 8158eb66a72c7bde8345c58957c1791f3133246b
+
+[✅ LGTM]
+
+[P3] .claude/skills/task/references/diff-review-prompt.md lines 53-57 and spec-review-prompt.md lines 45-49: the new paragraph says "A contested P0 or P1 without an "Accepted by:" line may be raised again." and then "Recorded contested findings are not raised again." The second sentence is right only if the reader knows that AGENTS.md rule 17 counts a contested P0 or P1 as "recorded" only when it has an Accepted by: line. Read alone, it can tell a reviewer to drop a contested P1 that has no acceptance. Fix: delete the sentence, or write "A contested finding counts as recorded only as the sentences above say (AGENTS.md rule 17)."
+
+[P3] .claude/skills/task/SKILL.md line 209 (section 7): the text says that the runner writes the output to `code-review.md` in the round folder. The runner writes `code-review.comment.md`, `code-review-continued.comment.md` and `followups-code-review.md` (.claude/workflows/task-runner.js, CR_COMMENT, CR_CONTINUED, crFollowups). A coordinator who reads the round folder after an escalation looks for a file that does not exist. Fix: name the runner's file names in section 7. Section 7's manual steps (line 220) can keep `code-review.md`.
+
+[P3] .claude/skills/task/SKILL.md line 200 (manual flow, item 2): the list of values for a reviewer names the worktree, the task requirements, the checklist path and the diff file. Both reviewer prompts now also have an `<earlier rounds>` part, and the runner fills it in (the record comments of the pull request, or the *.comment.md files of the round folder). Fix: add "the earlier rounds: the record comments of the pull request, or the comment files in the round folder before it exists" to that list.
+
+[P3] .claude/workflows/task-runner.js reviewRound, postText (around line 402): once the pull request exists, the triage of a fix-diff round or of a reviewer's (rebase) round posts the round comment and sets "Last reviewed head:" to a head that is not pushed yet. The push comes later, in the publish step. In the rebase phase of a normal run, the pull request is already ready, so this body edit starts a records run that fails ("last reviewed head ... is not the PR head") until publish pushes. A run that escalates between the two steps leaves a round comment that names a commit GitHub does not have. scripts/rebase-clean.sh avoids this on purpose ("the push comes before the comment"). Fix: in the triage, when the pull request exists, push with --force-with-lease before posting, or have the publish step post the comment and update the block after its push. At the least, say in the runner's header comment that a records run is expected to fail for a short time here.
+
+[P3] AGENTS.md line 298 (rule 18): the exclusion list no longer names `docs/tasks/`. `docs/tasks/test-2377/` stays in the tree, and this change edits it. So under the new rule its checklist and review records are user-facing documents that need a writing audit, and the checklist's "## Writing audit" does not list them. scripts/check_docs.py still excludes that folder. Fix: add "and `docs/tasks/test-2377/` until the next task deletes it" to the rule 18 exclusion, as AGENTS.md step 7 already says for check_docs.py.
+
+### Triage
+
+*   [P3] Reviewer prompts: "Recorded contested findings are not raised again." reads as dropping a contested P1 with no "Accepted by:" line: PROPOSE FIX, deferred to followups.md. The round passed, and a change after the reviewed head needs a new round (AGENTS.md rule 5).
+*   [P3] SKILL.md section 7 names `code-review.md` in the round folder, where the runner writes `code-review.comment.md`, `code-review-continued.comment.md` and `followups-code-review.md`: PROPOSE FIX, deferred to followups.md.
+*   [P3] SKILL.md manual flow item 2 leaves out the `<earlier rounds>` value of the reviewer prompts: PROPOSE FIX, deferred to followups.md.
+*   [P3] Runner triage posts the round comment and sets "Last reviewed head:" before the publish step pushes that head: PROPOSE FIX, deferred to followups.md.
+*   [P3] AGENTS.md rule 18 no longer excludes `docs/tasks/test-2377/`, which stays in the tree until the next task: PROPOSE FIX, deferred to followups.md.
+
+Final verdict: LGTM

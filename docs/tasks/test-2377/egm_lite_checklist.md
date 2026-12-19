@@ -138,10 +138,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 1 (1 P1, 4 P3, each fixed), Final verdict: findings 1 P1, 4 P3.
-*   Head: the commit "fix: triage diff review round 1 of TEST-2377" on task/test-2377.
-*   Next: diff review round 2 on the diff against the merge base.
-*   Read: this checklist, docs/tasks/test-2377/diff-review.md.
+*   Step done: triage of diff review round 2 (5 P3, all to followups.md), Final verdict: LGTM.
+*   Last reviewed head: 8158eb66a72c7bde8345c58957c1791f3133246b. Head: the commit "docs: triage diff review round 2 of TEST-2377".
+*   Next: the step after a passed diff review (check.sh and the pull request).
+*   Read: this checklist, docs/tasks/test-2377/diff-review.md, docs/tasks/test-2377/followups.md.
 
 ## Known risks
 
