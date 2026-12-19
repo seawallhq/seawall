@@ -20,7 +20,7 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 *   **Trigger.** `on: push: tags: ['v[0-9]+.[0-9]+.[0-9]+']`, GitHub's filter pattern for the design's tag form. No `workflow_dispatch`, no branch trigger.
 *   **Permissions.** Top-level `permissions: {}`. Two jobs (code review finding 1): `build` has `permissions: contents: read` and runs the cargo build, `publish` (`needs: build`) has `permissions: contents: write`, runs no cargo, and checks the downloaded helpers with `sha256sum --strict -c helper/SHA256SUMS` before it publishes. Nothing else has write. `actions/checkout` runs with `persist-credentials: false` and `fetch-depth: 0`. `gh` gets the token as `GH_TOKEN: ${{ github.token }}` in the release step only, with `GH_REPO: ${{ github.repository }}`.
 *   **Runner.** `ubuntu-26.04`, not the `ubuntu-24.04` of the task entry. `ci.yml`, `integration.yml` and `records.yml` run on `ubuntu-26.04`, A6 was measured there (check-library-answers.md, run 50446440022), [models_local_operation.md](../../designs/models_local_operation.md) gives `release.yml` on `ubuntu-26.04`, and rule 20 asks for the newest image. The helper is static and reproducible, so the host image does not change its bytes. The task entry of check_library.md task 12 is changed to `ubuntu-26.04` in this task.
-*   **Rust.** The "Install Rust" step of `integration.yml`, copied with its `RUSTUP_VERSION: 1.29.4` and `RUSTUP_SHA256`: rustup-init checked with `sha256sum -c`, then `rustup toolchain install`, which installs the channel and both musl targets of `rust-toolchain.toml`. A comment says the pin follows `integration.yml`. The job has `timeout-minutes: 60`, as `integration.yml` has.
+*   **Rust.** The "Install Rust" step of `integration.yml`, copied with its `RUSTUP_VERSION: 1.29.4` and `RUSTUP_SHA256`: rustup-init checked with `sha256sum -c`, then `rustup toolchain install`, which installs the channel and both musl targets of `rust-toolchain.toml`. A comment says the pin follows `integration.yml`. The job `build` has `timeout-minutes: 60`, as `integration.yml` has, and the job `publish` has 15.
 *   **Tagged commit on `main`.** Before the build, the job fetches `main` and fails with `::error::` when `$GITHUB_SHA` is not an ancestor of `origin/main` (`git merge-base --is-ancestor`). A release then only ships reviewed and merged code.
 *   **Build and check.** `cargo run --locked -p xtask -- helper-build --check`. A failure fails the job before `gh release create`, so no release exists. The job then checks that `target/helper/seawall-helper-x86_64` and `target/helper/seawall-helper-aarch64` exist.
 *   **Release.** `gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME"` with the two binaries, `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` as assets, named as in the repository. No notes generation beyond a fixed line that points to `helper/install.md` "Rebuild and compare" (`--notes`).
@@ -97,10 +97,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes (finding 1: release.yml split into `build` and `publish`, finding 6: design task 12), committed as "fix: code review of TEST-2366".
-*   Head: that commit. Last reviewed head: bc4695e1968ffba788ef6f7d6c3257e85649f6dc.
-*   Next: fix-diff review round (rule 16) of `git diff bc4695e1968ffba788ef6f7d6c3257e85649f6dc`.
-*   Read: this checklist "## Code-review fixes", code-review.md "## Triage".
+*   Step done: triage of diff review "## Round 3 (fix-diff)", LGTM with 2 P3: one fixed in the checklist, one in followups.md.
+*   Head: the commit "docs: triage diff review round 3 of TEST-2366". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
+*   Next: the code-review tail step.
+*   Read: diff-review.md "## Round 3 (fix-diff)", code-review.md "## Triage".
 
 ---
 

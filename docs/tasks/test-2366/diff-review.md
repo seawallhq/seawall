@@ -36,3 +36,27 @@ Checked and found sound: the tag filter, `permissions: {}` with `contents: write
 2.  [P3] PROPOSE FIX. "## Deferred empirical tests" of the checklist now has a line for the first run of the release workflow, the first real release or the fork rehearsal of `followups.md`, so the third [⏳ ACK] of "Unverified blind-spot risks" points to a scheduled check. Fixed in this round, inside the records folder, so no follow-up.
 
 Final verdict: LGTM
+
+## Round 3 (fix-diff)
+
+Reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d
+
+[✅ LGTM]
+
+[P3] .github/workflows/release.yml lines 11 to 16: the header comment line 13 runs to about 150 characters while the rest of the header wraps near 105, and its "It runs on a GitHub-hosted runner" now follows "the job "publish" runs no cargo", so "It" reads as the job "publish" rather than the workflow. Fix: rewrap the paragraph and start that sentence with "The workflow runs on GitHub-hosted runners, never on self-hosted ones, and uses no secret other than each job's own token."
+
+[P3] docs/tasks/test-2366/egm_lite_checklist.md "Decisions", "Rust": "The job has `timeout-minutes: 60`" still speaks of one job. After the split, only the job `build` has 60, and `publish` has 15. Fix: "The job `build` has `timeout-minutes: 60`, as `integration.yml` has, and the job `publish` has 15."
+
+Notes on what was checked (no finding):
+- The split matches code review finding 1: `build` has `contents: read` and runs the cargo build; `publish` (`needs: build`, `contents: write`, `timeout-minutes: 15`) runs no cargo and checks out with `persist-credentials: false`. The token reaches `gh` only in the publish step.
+- Artifact layout: both upload paths share the directory `target/helper`, so the artifact holds the two files at its root, and the download to `target/helper` restores the paths that the publish step names. `sha256sum --strict -c "$GITHUB_WORKSPACE/helper/SHA256SUMS"`, run in `target/helper`, matches the two-space lines `<sha>  seawall-helper-x86_64` and `<sha>  seawall-helper-aarch64` that crates/xtask writes. A missing or changed file fails the step. The sums come from the publish job's own checkout of the tagged commit, never from the artifact, so the build job cannot swap the reference. download-artifact v8 has the path-traversal fix of the 4.1.3 advisory.
+- Rule 20: on 2026-12-19, the date of the head commit, `actions/upload-artifact` v7.0.2 (`cf430e030ddbb5b0abf93d22962f4752f3646cd9`), `actions/download-artifact` v8.0.2 (`9000827ccba6bdab643e8b6fd33ac0654aef8333`, a commit object) and `actions/checkout` v7.0.1 are each the newest release, and each is pinned by its tag's commit sha.
+- Documentation: AGENTS.md "Build and test", CONTRIBUTING.md "Releases" step 3, docs/designs/seawall.md, docs/designs/check_library.md task 12 and the checklist's "Gate changes" all describe the two jobs as the workflow has them. No other document still says the workflow has one job `release`. The writing audit has an entry for the CONTRIBUTING.md edit for each of the three skills.
+- followups.md holds code review findings 2 to 5, and "Deferred empirical tests" now schedules the [⏳ ACK] item.
+
+### Triage
+
+1.  [P3] PROPOSE FIX. The header comment of `.github/workflows/release.yml` has one overlong line, and its sentence "It runs on a GitHub-hosted runner" now reads as if "It" were the job `publish`. The round passed, and release.yml is outside the records folder, so the fix goes to `followups.md`: rewrap the paragraph and start the sentence with "The workflow runs on GitHub-hosted runners".
+2.  [P3] PROPOSE FIX. "Decisions", "Rust" of the checklist now says the job `build` has `timeout-minutes: 60`, as `integration.yml` has, and the job `publish` has 15. Fixed in this round, inside the records folder, so no follow-up.
+
+Final verdict: findings 2 (2 P3)
