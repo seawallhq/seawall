@@ -20,9 +20,10 @@ Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 
 The owner makes a release. A release is a version tag `vX.Y.Z` and the GitHub release that [.github/workflows/release.yml](.github/workflows/release.yml) publishes for it.
 
-1.  When `helper/SHA256SUMS` changed since the last release, a release task comes first. It runs as every other task and merges through the process.
-    *   It replaces the content of `helper/SHA256SUMS.previous` with the lines of the last release. Read them with `git show <last tag>:helper/SHA256SUMS`, because `helper/SHA256SUMS` on `main` already holds the new lines.
+1.  A release task comes first. It runs as every other task and merges through the process.
     *   It adds or updates the version line of [docs/install.md](docs/install.md): one line that names the release tag to check out. The first release task adds this line.
+    *   When `helper/SHA256SUMS` differs from the output of `git show <last tag>:helper/SHA256SUMS`, it replaces the content of `helper/SHA256SUMS.previous` with that output. These are the lines of the last release. `helper/SHA256SUMS` on `main` already holds the new lines.
+    *   At the first release, no earlier tag exists. `helper/SHA256SUMS.previous` stays empty.
 2.  Create a lightweight tag `vX.Y.Z` on a commit of `main`. Push it from a clean checkout of that commit. The pre-push hook refuses any ref other than the checked-out `HEAD`, and it runs `scripts/check.sh`.
 3.  The workflow checks that the tagged commit is on `main`. It rebuilds both helpers and compares them with `helper/SHA256SUMS`. It publishes the release only when they match, with both helpers, `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`. GitHub refuses an empty file. While `helper/SHA256SUMS.previous` is empty, the release leaves it out, and its notes say so. A failed check publishes nothing.
 4.  When an upload fails, the workflow can leave a draft release behind. A rerun then fails, because the release exists. Delete the draft with `gh release delete <tag>`, keep the tag, and rerun the job.

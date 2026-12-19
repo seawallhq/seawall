@@ -46,4 +46,4 @@ The links are relative to the repository root. M2, the last milestone of the fir
 ## Project
 
 - [SECURITY.md](SECURITY.md): how to report a flaw
-- [CONTRIBUTING.md](CONTRIBUTING.md): the contribution terms
+- [CONTRIBUTING.md](CONTRIBUTING.md): the contribution terms and how a release is made

@@ -26,7 +26,7 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 *   **Release.** `gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME"` with the two binaries, `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` as assets, named as in the repository. No notes generation beyond a fixed line that points to `helper/install.md` "Rebuild and compare" (`--notes`).
 *   **Actions.** Only `actions/checkout`, pinned by the commit sha of its newest release on the day of the change (rule 20), with the version in a comment.
 *   **Not a gate file of `scripts/merge.sh`.** The gate list (`integration.yml`, `scripts/check-integration.sh`, `scripts/lib/git-env.sh`) stays as it is. The design marks the task **gate** because it adds a token with `contents: write`, so the checklist has `## Gate changes` naming `.github/workflows/release.yml`, and the task waits for the owner's acceptance line.
-*   **`CONTRIBUTING.md`.** A new section "Releases": the owner makes a release. (1) When `helper/SHA256SUMS` changed since the last release, a release task (HS2) first moves the lines of the last release, read with `git show <last tag>:helper/SHA256SUMS`, into `helper/SHA256SUMS.previous`, and adds or updates the version line of `docs/install.md`: one line that names the release tag to check out, which the first release task adds. It merges through the normal process. (2) The tag is a lightweight tag `vX.Y.Z` on a commit of `main`, pushed from a clean checkout of that commit, because the pre-push hook refuses any ref other than the checked-out `HEAD` and runs `scripts/check.sh`. (3) The workflow rebuilds, checks and publishes, and a failed check publishes nothing. When an upload fails and leaves a draft release, the owner deletes the draft with `gh release delete <tag>`, keeps the tag, and reruns the job. (4) Operators check a release with `helper/install.md` "Rebuild and compare".
+*   **`CONTRIBUTING.md`.** A new section "Releases": the owner makes a release. (1) Every release has a release task (HS2) first, which merges through the normal process. It always adds or updates the version line of `docs/install.md`: one line that names the release tag to check out, which the first release task adds. Only when `helper/SHA256SUMS` differs from `git show <last tag>:helper/SHA256SUMS` does it replace `helper/SHA256SUMS.previous` with the last release's lines. At the first release no earlier tag exists, and `.previous` stays empty. (2) The tag is a lightweight tag `vX.Y.Z` on a commit of `main`, pushed from a clean checkout of that commit, because the pre-push hook refuses any ref other than the checked-out `HEAD` and runs `scripts/check.sh`. (3) The workflow rebuilds, checks and publishes, and a failed check publishes nothing. When an upload fails and leaves a draft release, the owner deletes the draft with `gh release delete <tag>`, keeps the tag, and reruns the job. (4) Operators check a release with `helper/install.md` "Rebuild and compare".
 *   **HS1, AN1, MS1.** No file of `crates/`, `Cargo.lock` or `rust-toolchain.toml` changes, so `helper/SHA256SUMS` stays. No assumption is settled. `MILESTONE` stays 0.
 
 ## Targets
@@ -35,6 +35,7 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 - [x] [CONTRIBUTING.md](../../../CONTRIBUTING.md) (Modify): the section "Releases" of "Decisions".
 - [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): task 12 says `ubuntu-26.04`.
 - [x] [AGENTS.md](../../../AGENTS.md) (Modify): one paragraph on `release.yml` in "Build and test": the trigger, the one job with `contents: write`, not a gate file of `scripts/merge.sh`, accepted by the owner.
+- [x] [llms.txt](../../../llms.txt) (Modify): the line of `CONTRIBUTING.md` names how a release is made (diff review round 1).
 - [x] [docs/designs/seawall.md](../../designs/seawall.md) (Modify): one bullet for `.github/workflows/release.yml` in the workflow list of "1. Repository root (M0)".
 - [x] The newest release of `actions/checkout` and its commit sha checked at the project's release page on the day of the change, and the rustup pin compared with `integration.yml`.
 - [x] Writing audit (rule 18) of `CONTRIBUTING.md`: better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next, recorded under "## Writing audit".
@@ -71,6 +72,7 @@ M3-H (TEST-2362, CL0 task 8, "Needs: 8") merged as cfe74a9, the review baseline.
 *   `CONTRIBUTING.md`, better-writing: class task (20 words). Three sentences over the limit or joined by a colon were split (the push from a clean checkout, the empty `.previous`, the leftover draft). No jargon change: every name is one the owner types.
 *   `CONTRIBUTING.md`, no-ai-slop: detect first. One finding: the inverted "Only when they match does it publish the release" stages the point. Edited to "It publishes the release only when they match". No banned word, contrast or closer.
 *   `CONTRIBUTING.md`, humanizer: no finding. The section is plain reference prose with numbered steps, and its repeated "It" openings carry the steps.
+*   `CONTRIBUTING.md`, diff review round 1 (step 1 made unconditional, with the `.previous` move as a conditional bullet and a bullet for the first release): better-writing, the longest new sentence has 17 words, no change. no-ai-slop, detect: no finding. humanizer: no finding.
 
 ## Gate changes
 
@@ -86,10 +88,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (exec of every target), committed as "feat: release workflow (TEST-2366)".
-*   Head: that commit. `scripts/check.sh` runs once after it.
-*   Next: diff review round 1, with the diff against the merge base of HEAD and origin/main.
-*   Read: this checklist ("Decisions", "Exec notes", "Gate changes"), `.github/workflows/release.yml`, `CONTRIBUTING.md` "Releases".
+*   Step done: triage of diff review round 1 (1 P1, 2 P3, all fixed), committed as "fix: diff review round 1 of TEST-2366".
+*   Head: that commit. `scripts/check.sh` ran once after it.
+*   Next: diff review round 2, with the diff against the merge base of HEAD and origin/main.
+*   Read: diff-review.md "## Round 1", `CONTRIBUTING.md` "Releases", this checklist ("Decisions", "Writing audit").
 
 ---
 

@@ -4,7 +4,8 @@
 # Only the owner pushes a version tag, on a commit of main. The job checks that the tagged commit is on
 # main, rebuilds both static helpers with the reproducible build of crates/xtask and fails when a SHA-256
 # differs from helper/SHA256SUMS. Only then does it publish the release, with both helpers,
-# helper/SHA256SUMS and helper/SHA256SUMS.previous as assets. A failed check publishes nothing.
+# helper/SHA256SUMS and, when it is not empty, helper/SHA256SUMS.previous as assets. A failed check
+# publishes nothing.
 #
 # This is the one workflow with a write token: the job "release" has contents: write, and the workflow
 # grants nothing else. It runs on a GitHub-hosted runner, never on a self-hosted one, and uses no secret
