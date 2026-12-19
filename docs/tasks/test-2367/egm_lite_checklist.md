@@ -57,6 +57,12 @@ None. The runner's agent results and the records are under this repository's con
 *   Finding 6 (nit), `scripts/tests/task-runner/stub.mjs`: the assertion uses the literal `'Return the head sha and final_verdict'`. The matching entry left followups.md.
 *   Findings 3 and 4 stay in followups.md.
 
+## Coordinator decisions
+
+*   Diff review round 2 (fix-diff), finding 1 (P1): an earlier step truncated this checklist, and the triage of round 2 restored it from 8ed7b8f, a records-only repair. That repair closes the finding. One decision round reviews it.
+
+Accepted by: coordinator
+
 > **BLUF:** The change touches two production code files, the runner workflow and the docs checker, and changes the control flow of the runner's asynchronous agent steps, so a spec review comes before the build.
 
 ---
@@ -65,10 +71,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff): the P1 (checklist splice) repaired records-only from 8ed7b8f, the P3 in followups.md.
-*   Reviewed head: 14e0eb400bedc57ab59f2baa64f40ec557ea883b. Head: the commit "docs: triage diff review round 2 of TEST-2367".
-*   Next: the coordinator decides on round 2 (Final verdict: findings 1 P1, 1 P3).
-*   Read: this checklist, diff-review.md, followups.md.
+*   Step done: diff review round 3 (decision) on the records-only repair of the round 2 P1, which the coordinator accepted: LGTM. code-review.md ends with "Blocking issues: none".
+*   Reviewed head: 75116f8eda45d0ccf1d6ff6a20e2a4e71158db5f. Head: the commit "docs: record decision round 3 of TEST-2367".
+*   Next: the coordinator merges with scripts/merge.sh.
+*   Read: this checklist, diff-review.md, code-review.md, followups.md.
 
 ## Writing audit
 

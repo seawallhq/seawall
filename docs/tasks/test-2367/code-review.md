@@ -61,3 +61,5 @@ Reviewed head: 8ed7b8fda25a47ae089c90e51d9451680b0bf0ec
 6.  [nit] `scripts/tests/task-runner/stub.mjs` line 293, a literal built with `.replace('return', 'Return')`: FIX. Confirmed: the same finding is diff review round 1, finding 1, in followups.md. Trivial: assert the literal `'Return the head sha and final_verdict'`, and remove the entry from followups.md.
 
 Findings to fix: 4 (1, 2, 5, 6), 2 of them important. Contested: none. Follow-ups: 2 (3, 4).
+
+Blocking issues: none

@@ -35,3 +35,23 @@ Notes (no finding): the other fixes match the code-review triage. Triage item 3 
 2.  [P3] In `check_verdicts`, a `### Triage` line closes an open fence without lookahead, so a properly closed fence that quotes "### Triage" ends early: PROPOSE FIX. Confirmed: `scripts/check_docs.py` line 253 closes on `line == TRIAGE_HEADING` without condition, while line 254 applies `closes_before_triage` only to a `## Round ` heading. Rare in practice. Recorded in followups.md.
 
 Final verdict: findings 1 P1, 1 P3
+
+## Round 3 (decision)
+
+Reviewed head: 75116f8eda45d0ccf1d6ff6a20e2a4e71158db5f
+
+[✅ LGTM]
+
+Notes (no finding): the records-only repair of the round 2 P1 holds at the reviewed head 75116f8. docs/tasks/test-2367/egm_lite_checklist.md was read in full (82 lines) and compared line by line with `git show 8ed7b8f:docs/tasks/test-2367/egm_lite_checklist.md` (74 lines).
+
+*   Every section of 8ed7b8f is back, in its order: Goal, Dependency, Decisions (lines 18-24, with the full "Runner guard" bullet, "`scripts/check_docs.py` rule `verdict`" and "Scope of rounds"), Targets (line 26, all nine Target lines with their full text, scripts/README.md included), Deferred empirical tests, Unverified blind-spot risks, Pre-review exclusions, the BLUF and "Spec review: required" lines, Handoff, Writing audit and the legend. Lines 1-51 match 8ed7b8f exactly.
+*   Every line of 8ed7b8f is in the file except the three Handoff bullets "Step done", "Reviewed head" and "Next", which the triage updated in place. The file has one "## Targets" (line 26), one "## Handoff" (line 66) and one "## Writing audit" (line 73). The broken heading "## Writing audit` heading in the checklist." is gone.
+*   "## Code-review fixes" (lines 52-58) is a separate section after "## Pre-review exclusions". Its five bullets (findings 1, 2, 5, 6, and "Findings 3 and 4 stay in followups.md.") match the ones that 14e0eb4 added, word for word.
+*   The only lines new against 8ed7b8f are that section and the updated Handoff bullets. The diff touches records files only (diff-review.md, egm_lite_checklist.md, followups.md), so rule 5 needs no code round.
+*   `python3 scripts/check_docs.py` on the checklist and diff-review.md: 2 files, 0 problems.
+
+### Triage
+
+No P2 or P3 findings, so nothing goes to followups.md. No change outside the records folder.
+
+Final verdict: LGTM
