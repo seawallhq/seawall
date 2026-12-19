@@ -26,7 +26,7 @@ Seawall calls no model and runs no attack agent today. [models_local_operation.m
 *   **Finding:** the result of running a check against a target.
 *   **Plan:** the steps proposed to fix one finding on one target.
 *   **Fix card:** the description of a plan shown to the approver.
-*   **Plan block:** the nine lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce. The approver signs the block, and the helper checks the signature.
+*   **Plan block:** nine lines, the version line `seawall-plan 1` and the eight lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce. The approver signs the block, and the helper checks the signature.
 *   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks. Each target lists the approver keys it accepts.
 *   **Saved state:** what the helper stores on the target before a step, so the step can be reversed.
 *   **Lock-out guard:** the helper's scheduled automatic reverse for a step that can cut the tool's access.
@@ -307,12 +307,12 @@ A failed read is `check_failed` with the reason `read_failed`, a value that the 
 | The operator's account | View findings and create plans | Approve, unless the account is also an approver |
 | The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
-| The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan | Sign a plan when approvers sign off the machine, or with a hardware key that needs a touch. Run arbitrary commands on a target, unless the helper has a flaw |
+| The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | A check file in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 
-The remaining harm from a compromised machine is denial of service on targets. An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts. The operator undoes the changes with their own access. When an approver signs on the machine with a key file, the attacker can also sign plans.
+The remaining harm from a compromised machine is denial of service on targets. An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts. The operator undoes the changes with their own access. When an approver signs on the machine, the attacker can also get its own plans signed. A hardware key there stops only the theft of the key.
 
 [docs/threat-model.md](../threat-model.md) gives the operator this model with the trust boundaries and the limits that the range runs found.
 
@@ -430,7 +430,7 @@ Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebu
 | --- | --- | --- | --- |
 | A flaw in the helper | Commands run as root on a target | Rust with no unsafe code of its own, closed parameter rules, tests for refused input, outside review before first release | Not removed. |
 | The tool's machine is compromised | Signed changes reversed or held back, facts misreported | The helper limits what can be done, and applies only a plan whose block an enrolled approver key signed | Denial of service on targets. Signed plans, when an approver signs on the machine with a key file. |
-| An approver key is stolen | Plans signed for every target where the key is enrolled | Enrollment by a person with root on each target, revocation on the tool's machine and removal on the targets, the plan's expiry | Plans that the key signed reach a target until its line is removed there. |
+| An approver key is stolen | Plans signed for every target where the key is enrolled | Enrollment by a person with root on each target, revocation on the tool's machine and removal on the targets, the plan's expiry | When an attacker also holds the executor, plans that the key signed reach a target until its line is removed there. |
 | A fix cuts SSH access | The tool cannot reverse it | Lock-out guard on the target | A fault in the target's timer service. Named on the fix card. |
 | A fix breaks something the health check does not test | Outage | Approval required. Fix card states what is not tested | Depends on the approver. |
 | The operator never stores a fingerprint off the machine | Record edits go undetected | Printed after every command | Not removed. |
