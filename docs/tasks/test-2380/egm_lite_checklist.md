@@ -49,14 +49,22 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 *   The reviewer prompts under `.claude/skills/task/references/` do not change (see "Decisions").
 *   The owner's global agent settings outside the repository are not part of this task.
 
+## Coordinator decisions
+
+*   Code review finding [1] (contested): the coordinator accepts the contest. rtk is uninstalled on the machine that runs the runner: no rtk binary, no hook that calls rtk and no RTK.md, so nothing shortens the output of `git diff` or `git range-diff`. Accepted by: coordinator
+
+## Contested findings
+
+*   Code review finding [1], important, `.claude/workflows/task-runner.js` line 283 and rebase step 4 (line 550): an rtk rewrite hook shortens a diff file written with plain `git`. Evidence: `command -v rtk` finds nothing, no user, project or worktree `settings.json` has a hook that calls rtk, the user's global `CLAUDE.md` names no `RTK.md`, and without an rtk binary a leftover hook would make `git diff` fail and leave an empty file, never a condensed one (code-review.md, "Triage", [1]). A standing completeness check of each diff file is in followups.md. Accepted by: coordinator
+
 Spec review: not required
 
 ## Handoff
 
-*   Step done: code review of PR #59 (`code-review medium 59`), saved and triaged in code-review.md. Three findings went to followups.md.
-*   Head: the code-review commit, on top of a4144fc.
-*   Next: fix finding [2] in .claude/workflows/task-runner.js (the `BUILDER` read line) and SKILL.md step 1, then one fix-diff round. The coordinator decides the contested finding [1].
-*   Read: this checklist, code-review.md and followups.md.
+*   Step done: the code-review fix of finding [2] (the whole-file read line in the runner's `BUILDER` brief and SKILL.md manual-flow step 1, also covering [5] and the round-1 P3). The coordinator accepted the contest of [1].
+*   Head: the fix commit, on top of e1d5f79. Last reviewed head: ed45923.
+*   Next: the one fix-diff round (rule 16), `git diff ed45923fd8de1348c612a0852def79be92ff92d2`.
+*   Read: this checklist, code-review.md and diff-review.md.
 
 ---
 
