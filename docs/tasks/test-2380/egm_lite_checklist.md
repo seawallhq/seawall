@@ -53,10 +53,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: diff review round 1 triage. Verdict LGTM, one P3 written to followups.md.
-*   Head: the triage commit, on top of ed45923.
-*   Next: open the pull request and run the code review.
-*   Read: this checklist, diff-review.md and followups.md.
+*   Step done: code review of PR #59 (`code-review medium 59`), saved and triaged in code-review.md. Three findings went to followups.md.
+*   Head: the code-review commit, on top of a4144fc.
+*   Next: fix finding [2] in .claude/workflows/task-runner.js (the `BUILDER` read line) and SKILL.md step 1, then one fix-diff round. The coordinator decides the contested finding [1].
+*   Read: this checklist, code-review.md and followups.md.
 
 ---
 
