@@ -5,16 +5,7 @@ Task id: test-2363
 Branch: task/test-2363
 Review baseline: cfe74a978d5144acfc1f8eeffecc33b7393c49cb
 Design sections for the reviewers: [check_library.md](../../designs/check_library.md) "How the tasks are cut" (the gate mark, HS1, DOC1, AN1), "Order and dependencies", "Shared interfaces and where they are first defined", "CL0 Rust helper" ("Pass when": the aarch64 tests under `qemu-aarch64` in the `integration` job, "Start check", "Interfaces": "The aarch64 test", "Tasks." task 9, and tasks 10 and 11 for what this task leaves to them), "The Rust helper" ("Reproducible builds"), "Testing" ("In the `integration` job, before the range"), "Open Questions" (O3, A7), [check-library-answers.md](../../check-library-answers.md) "A7"
-AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`), "The integration check" (the job's packages and step 2 of the script, which this task changes), rule 3 (Records), rule 8 (Merging: the gate files and `## Writing audit
-
-*   `scripts/README.md`, better-writing: the new text of the `check-integration.sh` row was one sentence of 33 words, over the 22-word limit of a concept. Split into three sentences: the aarch64 tests first, the `FAIL aarch64` last line, then the range tests.
-*   `scripts/README.md`, no-ai-slop: detect mode found no pattern in the changed row. No edit.
-*   `scripts/README.md`, humanizer: no pattern found. No edit.
-*   `crates/xtask/README.md`, better-writing: the new paragraph on the callers keeps each sentence under 22 words, in the simple present. No edit.
-*   `crates/xtask/README.md`, no-ai-slop: detect mode found no pattern in the changed paragraph. No edit.
-*   `crates/xtask/README.md`, humanizer: no pattern found. No edit.
-
-## Gate changes`, whose acceptance line only the owner writes), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit of `scripts/README.md` and `crates/xtask/README.md`), rule 20 (Newest versions: the task adds no pinned dependency, `qemu-user` and `qemu-user-binfmt` are packages of the runner's distribution, as the other packages of the job), "Lessons from earlier repositories" (the test clears `GIT_*` and starts no virtual machine)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`), "The integration check" (the job's packages and step 2 of the script, which this task changes), rule 3 (Records), rule 8 (Merging: the gate files and `## Gate changes`, whose acceptance line only the owner writes), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit of `scripts/README.md` and `crates/xtask/README.md`), rule 20 (Newest versions: the task adds no pinned dependency, `qemu-user` and `qemu-user-binfmt` are packages of the runner's distribution, as the other packages of the job), "Lessons from earlier repositories" (the test clears `GIT_*` and starts no virtual machine)
 
 ## Goal
 
@@ -60,6 +51,15 @@ M3-H (TEST-2362, CL0 task 8) merged as cfe74a9, the review baseline. `xtask help
 *   The A7 text of `docs/check-library-answers.md` that names CL0 task 11 for the test of the real helper in the job: task 11 records that evidence.
 *   The TEST-2361 follow-ups on the workflow comments other than those this task touches. The toolchain comment of `.github/workflows/ci.yml` stays a follow-up ([followups.md](followups.md)), because this task does not change `ci.yml`.
 
+## Writing audit
+
+*   `scripts/README.md`, better-writing: the new text of the `check-integration.sh` row was one sentence of 33 words, over the 22-word limit of a concept. Split into three sentences: the aarch64 tests first, the `FAIL aarch64` last line, then the range tests.
+*   `scripts/README.md`, no-ai-slop: detect mode found no pattern in the changed row. No edit.
+*   `scripts/README.md`, humanizer: no pattern found. No edit.
+*   `crates/xtask/README.md`, better-writing: the new paragraph on the callers keeps each sentence under 22 words, in the simple present. No edit.
+*   `crates/xtask/README.md`, no-ai-slop: detect mode found no pattern in the changed paragraph. No edit.
+*   `crates/xtask/README.md`, humanizer: no pattern found. No edit.
+
 ## Gate changes
 
 The pull request changes these gate files. The owner's acceptance line goes here.
@@ -71,10 +71,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build (egm-lite section 3), every Target done, the targeted checks pass.
-*   Head: the commit "feat: aarch64 helper tests in the integration job (TEST-2363)".
-*   Next: the diff review of round 1, then the `integration` run of the pull request for the deferred empirical tests.
-*   Read: this checklist, the diff of round 1.
+*   Step done: triage of diff review round 1, the P1 fixed (the "## Writing audit" section restored), scripts/check.sh run.
+*   Head: the commit "docs: triage diff review round 1 of TEST-2363".
+*   Next: diff review round 2 of the diff against the merge base with origin/main.
+*   Read: this checklist, diff-review.md.
 
 ---
 
