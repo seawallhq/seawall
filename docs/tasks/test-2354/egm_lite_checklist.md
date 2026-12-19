@@ -108,7 +108,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review tail: code-review.md ends with `Blocking issues: none`.
-*   Head: the commit `docs: code review closes with no blocking issues (TEST-2354)`; last reviewed head c10f049592902bf3be1e9c0ee51640c18fdbc887.
+*   Step done: triage of diff review Round 3 (rebase): LGTM, no findings.
+*   Head: the commit `docs: triage of diff review round 3 rebase (TEST-2354)`; last reviewed head cc71aaca7b10ad958eeaec7702c29e0a3880c326.
 *   Next step: verify, then ready to merge.
-*   Files to read: code-review.md, diff-review.md.
+*   Files to read: diff-review.md, code-review.md.
