@@ -42,12 +42,12 @@ The tool does not address the gap "nobody is on watch when an attacker arrives".
 *   The verifiable record: `seawall evidence verify` checks the chain of the record. `seawall evidence export` copies the record and checks the copy. `seawall evidence anchor` writes the last fingerprint to a file that you keep off the machine.
 *   The helper on a target: a static Rust binary with four modes, `inspect`, `apply`, `confirm` and `reverse`.
 
-The range tests run these parts on a test range of four virtual machines, in CI on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`.
+The range tests run these parts on a test range of four virtual machines. CI runs them on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`.
 
 *   The check range test, `range/test-m1.sh`, runs the checks and expects a finding on each planted machine and none on each clean one.
 *   The fix range test, `range/test-m2.sh`, runs each fix, its reverse and the refused inputs. The record of one CI run is in [docs/runs/m2/](docs/runs/m2/README.md).
 
-The specs in `docs/designs/` also describe parts that are not built yet: more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)). Each spec marks what is not built yet.
+The specs in `docs/designs/` also describe parts that are not built yet. They cover more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)). Each spec marks what is not built yet.
 
 [docs/install.md](docs/install.md) installs the command line and the gateway on the tool's machine. [helper/install.md](helper/install.md) installs the helper on each target.
 

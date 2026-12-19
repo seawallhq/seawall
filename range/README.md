@@ -153,7 +153,7 @@ The `integration` workflow runs the test on a GitHub-hosted runner through `scri
 
 ## The fix range test
 
-`test-m2.sh` runs the fixes of the tool on a running range: each fix closes its finding, its reverse restores the fact, a failed health check reverses the fix, and the helper refuses every bad input that SSH carries. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
+`test-m2.sh` runs the fixes of the tool on a running range. Each fix closes its finding, and its reverse restores the fact. A failed health check reverses the fix, and the helper refuses every bad input that SSH carries. It needs Linux, `cargo`, `python3` and `ssh`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key` and `known_hosts`. Its optional second argument is an export folder that must not exist yet:
 
 ```sh
 range/up.sh

@@ -4,7 +4,7 @@ This crate is the helper `seawall-helper`, the static binary that runs on each t
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes: 0, 1, 2 and 64.
 
-[docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules. [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`, [helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each, and [helper/install.md](../../helper/install.md) installs it on a target.
+[docs/designs/check_library.md](../../docs/designs/check_library.md), "The Rust helper", gives its interfaces and code rules. [crates/xtask](../xtask/README.md) builds the binary for `x86_64` and `aarch64`. [helper/SHA256SUMS](../../helper/SHA256SUMS) holds the SHA-256 of each. [helper/install.md](../../helper/install.md) installs it on a target.
 
 ## How it reads a fact
 
