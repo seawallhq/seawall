@@ -94,6 +94,28 @@ fi
 step docs
 python3 scripts/check_docs.py || fail docs
 
+# The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
+# must check clean and each seeded config must find its violation, as specs/suite.json lists.
+# Without everystate the step is a tool skip, and SEAWALL_SPECS_SKIPPED tells
+# scripts/tests/test_record_conform.sh to skip too.
+everystate_version="everystate 0.4.13"
+if command -v everystate >/dev/null 2>&1; then
+  step specs
+  found="$(everystate --version 2>/dev/null)"
+  if [ "$found" != "$everystate_version" ]; then
+    echo "specs: $everystate_version is required, found: ${found:-no version}" >&2
+    fail specs
+  fi
+  specs_logs="$(mktemp -d "${TMPDIR:-/tmp}/check-specs.XXXXXX")" || fail specs
+  everystate test --no-history --format human --out "$specs_logs" specs/suite.json
+  specs_rc=$?
+  rm -rf "$specs_logs"
+  [ "$specs_rc" -eq 0 ] || fail specs
+else
+  tool_skip specs "everystate is not installed"
+  export SEAWALL_SPECS_SKIPPED=1
+fi
+
 step shell-tests
 for test in scripts/tests/*.sh; do
   [ -e "$test" ] || continue

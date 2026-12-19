@@ -1,0 +1,550 @@
+------------------------------- MODULE FixFlow -------------------------------
+(***************************************************************************)
+(* The fix flow on one target: the gateway's run of each plan, the helper  *)
+(* processes of the write modes with their lock, the saved state, the      *)
+(* guard timer, the person's reverse, a lost connection, a crash or a      *)
+(* reboot, and the uninstall commands.                                     *)
+(*                                                                         *)
+(* It follows docs/designs/seawall.md, "The helper", "Processes on the     *)
+(* tool's machine" (fix_approve, fix_reverse) and "Non-Functional          *)
+(* Requirements" (Uninstall), and the code of crates/helper/src/write.rs   *)
+(* and crates/gateway/src/fix_flow.rs. specs/README.md says what each part *)
+(* stands for and where the model is coarser than the code.                *)
+(***************************************************************************)
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+    Plans,          \* the plan ids, all of them on the one target
+    Replayed,       \* the plans whose apply can reach the helper a second time
+    MaxFaults,      \* the number of helper crashes and reboots in a behavior
+    \* Each guard below is TRUE in FixFlow.cfg. A seeded config sets one of
+    \* them to FALSE and expects the violation of the invariant it protects.
+    SaveBeforeStep, \* NoHalfApplied: apply renames the saved state into place before the step
+    MapUnknown,     \* AppliedConfirmedOrReversed: no_result and mode_failed_changed map to unknown
+    RefuseUsed,     \* ReverseRestoresFact: apply refuses a plan id with a saved state, a loaded timer or a used nonce
+    Exclusive,      \* OneApplyAtATime: the lock of the write modes, and target_busy in the gateway
+    StopTimersFirst \* NoActAfterUninstall: uninstall stops the guard timers before it removes the saved states
+
+\* The helper processes of one plan id, one of each role at a time. "replay"
+\* is a second apply of the same plan id that the gateway did not send.
+Roles == {"apply", "replay", "confirm", "reverse", "timer"}
+\* The results that reach the gateway through the executor.
+Results == {"r0", "r1", "r2", "lost"}
+\* The plan states of the gateway that hold the target.
+Busy == {"pending", "approved", "applying", "health", "confirming", "rev_wait",
+         "reversing", "reverse_failed", "unknown"}
+\* The plan states of a run, between the approval and its outcome.
+Running == {"approved", "applying", "health", "confirming", "rev_wait", "reversing"}
+
+VARIABLES
+    fact,        \* fact[p]: the fact that the step of p changes, "orig" or "changed"
+    saved,       \* saved[p]: the saved state of p, "none" or the fact value it recorded
+    marker,      \* marker[p]: the file reverse-failed in the saved state of p
+    timer,       \* timer[p]: the guard timer seawall-reverse-<p>.timer, "none" or "armed"
+    pc,          \* pc[p][r]: where the helper process of role r of plan p is
+    lock,        \* the processes that hold /var/lib/seawall-target/.lock, as <<plan, role>>
+    gw,          \* gw[p]: the gateway's plan state
+    guard,       \* guard[p]: the plan has a guard delay (a reachability-affecting step)
+    revFrom,     \* revFrom[p]: why the gateway reverses p: "health", "unknown" or "person"
+    toolUp,      \* the tool's machine still reaches the target
+    uninstalled, \* the uninstall commands have run: "no", "stopped" (the timers) or "removed"
+    revOk,       \* revOk[p]: the last write mode of p was a reverse that exited 0
+    nonce,       \* nonce[p]: the nonce file of the signed block of p exists
+    faults,      \* the crashes and reboots so far
+    replays,     \* the replayed applies so far
+    lines        \* the record lines that the gateway wrote for the plans
+
+vars == <<fact, saved, marker, timer, pc, lock, gw, guard, revFrom, toolUp,
+          uninstalled, revOk, nonce, faults, replays, lines>>
+
+Init ==
+    /\ fact = [p \in Plans |-> "orig"]
+    /\ saved = [p \in Plans |-> "none"]
+    /\ marker = [p \in Plans |-> FALSE]
+    /\ timer = [p \in Plans |-> "none"]
+    /\ pc = [p \in Plans |-> [r \in Roles |-> "idle"]]
+    /\ lock = {}
+    /\ gw = [p \in Plans |-> "none"]
+    /\ guard = [p \in Plans |-> FALSE]
+    /\ revFrom = [p \in Plans |-> "person"]
+    /\ toolUp = TRUE
+    /\ uninstalled = "no"
+    /\ revOk = [p \in Plans |-> FALSE]
+    /\ nonce = [p \in Plans |-> FALSE]
+    /\ faults = 0
+    /\ replays = 0
+    /\ lines = 0
+
+-----------------------------------------------------------------------------
+(* Helpers *)
+
+SetPc(p, r, v) == pc' = [pc EXCEPT ![p][r] = v]
+Me(p, r) == <<p, r>>
+\* A process ends: it gives its result and lets go of the lock.
+Exit(p, r, v) == /\ SetPc(p, r, v)
+                 /\ lock' = lock \ {Me(p, r)}
+\* What the gateway receives of a role, and what the others drop.
+ResultOf(r, code) == IF r \in {"apply", "confirm", "reverse"} THEN code ELSE "idle"
+NoProcess == \A p \in Plans : \A r \in Roles : pc[p][r] \in {"idle"} \cup Results
+
+-----------------------------------------------------------------------------
+(* The helper on the target *)
+
+\* A write mode waits for the lock. A run that the timer did not start
+\* waits at most 60 seconds and then exits 1.
+TakeLock(p, r) ==
+    /\ pc[p][r] = "wait"
+    /\ \/ /\ Exclusive => lock = {}
+          /\ lock' = IF Exclusive THEN lock \cup {Me(p, r)} ELSE lock
+          /\ SetPc(p, r, IF r \in {"apply", "replay"} THEN "check" ELSE "run")
+       \/ /\ r # "timer"
+          /\ lock # {}
+          /\ Exit(p, r, ResultOf(r, "r1"))
+    /\ UNCHANGED <<fact, saved, marker, timer, gw, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays, lines>>
+
+\* apply refuses a plan id that has a saved state or a loaded timer, then
+\* claims the nonce of the signed block (O_EXCL): a used nonce is refused
+\* (plan_replayed, exit 64; the gateway takes it as failed, as exit 1).
+ApplyCheck(p, r) ==
+    /\ pc[p][r] = "check"
+    /\ IF RefuseUsed /\ (saved[p] # "none" \/ timer[p] = "armed" \/ nonce[p])
+          THEN /\ Exit(p, r, ResultOf(r, "r1"))
+               /\ UNCHANGED nonce
+          ELSE /\ SetPc(p, r, IF SaveBeforeStep THEN "save" ELSE "step")
+               /\ nonce' = [nonce EXCEPT ![p] = TRUE]
+               /\ UNCHANGED lock
+    /\ UNCHANGED <<fact, saved, marker, timer, gw, guard, revFrom, toolUp,
+                   uninstalled, revOk, faults, replays, lines>>
+
+\* The prior state goes into a temporary folder, renamed to the plan id when
+\* complete, so the saved state appears whole or not at all.
+ApplySave(p, r) ==
+    /\ pc[p][r] \in {"save", "save_late"}
+    /\ saved' = [saved EXCEPT ![p] = fact[p]]
+    /\ marker' = [marker EXCEPT ![p] = FALSE]
+    /\ IF pc[p][r] = "save_late"
+          THEN Exit(p, r, ResultOf(r, "r0"))
+          ELSE /\ SetPc(p, r, IF guard[p] THEN "arm" ELSE "step")
+               /\ UNCHANGED lock
+    /\ UNCHANGED <<fact, timer, gw, guard, revFrom, toolUp, uninstalled, revOk, nonce,
+                   faults, replays, lines>>
+
+\* systemd-run schedules the reverse before the step. When it fails, apply
+\* stops the units, removes the saved state and exits 1.
+ApplyArm(p, r) ==
+    /\ pc[p][r] = "arm"
+    /\ \/ /\ timer' = [timer EXCEPT ![p] = "armed"]
+          /\ SetPc(p, r, "step")
+          /\ UNCHANGED <<saved, lock>>
+       \/ /\ timer' = [timer EXCEPT ![p] = "none"]
+          /\ saved' = [saved EXCEPT ![p] = "none"]
+          /\ Exit(p, r, ResultOf(r, "r1"))
+    /\ UNCHANGED <<fact, marker, gw, guard, revFrom, toolUp, uninstalled, revOk, nonce,
+                   faults, replays, lines>>
+
+\* The step and its take-effect check. A step that did not take effect can
+\* have changed the fact or not; the restore then puts back the saved value,
+\* or fails and leaves the marker (exit 2). After a restore with a guard,
+\* apply stops the timer; when that fails, the saved state stays for it.
+ApplyStep(p, r) ==
+    /\ pc[p][r] = "step"
+    /\ revOk' = [revOk EXCEPT ![p] = FALSE]
+    /\ \/ /\ fact' = [fact EXCEPT ![p] = "changed"]
+          /\ IF SaveBeforeStep
+                THEN /\ Exit(p, r, ResultOf(r, "r0"))
+                     /\ UNCHANGED <<saved, marker, timer>>
+                ELSE /\ SetPc(p, r, "save_late")
+                     /\ UNCHANGED <<saved, marker, timer, lock>>
+       \/ /\ SaveBeforeStep
+          /\ \/ /\ fact' = [fact EXCEPT ![p] = saved[p]]
+                /\ \/ /\ timer' = [timer EXCEPT ![p] = "none"]
+                      /\ saved' = [saved EXCEPT ![p] = "none"]
+                   \/ /\ timer[p] = "armed"
+                      /\ UNCHANGED <<saved, timer>>
+                /\ UNCHANGED marker
+                /\ Exit(p, r, ResultOf(r, "r1"))
+             \/ /\ fact' \in {[fact EXCEPT ![p] = v] : v \in {"orig", "changed"}}
+                /\ marker' = [marker EXCEPT ![p] = TRUE]
+                /\ UNCHANGED <<saved, timer>>
+                /\ Exit(p, r, ResultOf(r, "r2"))
+    /\ UNCHANGED <<gw, guard, revFrom, toolUp, uninstalled, nonce, faults, replays, lines>>
+
+\* confirm: no saved state exits 1, the marker exits 2, else it stops the
+\* timer and its service, which ends a reverse of the timer that waits.
+ConfirmRun(p) ==
+    /\ pc[p]["confirm"] = "run"
+    /\ IF saved[p] = "none" THEN
+          /\ Exit(p, "confirm", "r1")
+          /\ UNCHANGED timer
+       ELSE IF marker[p] THEN
+          /\ Exit(p, "confirm", "r2")
+          /\ UNCHANGED timer
+       ELSE
+          /\ timer' = [timer EXCEPT ![p] = "none"]
+          /\ pc' = [pc EXCEPT ![p]["confirm"] = "r0",
+                              ![p]["timer"] = IF @ = "wait" THEN "idle" ELSE @]
+          /\ lock' = lock \ {Me(p, "confirm")}
+    /\ UNCHANGED <<fact, saved, marker, gw, guard, revFrom, toolUp, uninstalled,
+                   revOk, nonce, faults, replays, lines>>
+
+\* The guard timer fires and starts seawall-helper reverse as its service.
+\* RemainAfterElapse=no unloads the timer.
+TimerFires(p) ==
+    /\ timer[p] = "armed"
+    /\ pc[p]["timer"] = "idle"
+    /\ timer' = [timer EXCEPT ![p] = "none"]
+    /\ SetPc(p, "timer", "wait")
+    /\ UNCHANGED <<fact, saved, marker, lock, gw, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays, lines>>
+
+\* reverse, from the timer or over SSH: no saved state exits 1. It stops the
+\* timer, and a reverse over SSH also stops the service, which ends a
+\* reverse of the timer that waits. Then it restores the saved value and
+\* removes the saved state, or leaves the marker and exits 2.
+ReverseRun(p, r) ==
+    /\ r \in {"reverse", "timer"}
+    /\ pc[p][r] = "run"
+    /\ IF saved[p] = "none" THEN
+          /\ Exit(p, r, ResultOf(r, "r1"))
+          /\ UNCHANGED <<fact, saved, marker, timer, revOk, nonce>>
+       ELSE
+          /\ timer' = [timer EXCEPT ![p] = "none"]
+          /\ \/ /\ fact' = [fact EXCEPT ![p] = saved[p]]
+                /\ saved' = [saved EXCEPT ![p] = "none"]
+                /\ marker' = [marker EXCEPT ![p] = FALSE]
+                /\ revOk' = [revOk EXCEPT ![p] = TRUE]
+                /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r0"),
+                                    ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
+                                                       THEN "idle" ELSE @]
+             \/ /\ marker' = [marker EXCEPT ![p] = TRUE]
+                /\ revOk' = [revOk EXCEPT ![p] = FALSE]
+                /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r2"),
+                                    ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
+                                                       THEN "idle" ELSE @]
+                /\ UNCHANGED <<fact, saved>>
+          /\ lock' = lock \ {Me(p, r)}
+    /\ UNCHANGED <<gw, guard, revFrom, toolUp, uninstalled, nonce, faults, replays, lines>>
+
+\* A helper process dies at any point: its connection reports no result.
+Crash(p, r) ==
+    /\ faults < MaxFaults
+    /\ pc[p][r] \notin {"idle"} \cup Results
+    /\ faults' = faults + 1
+    /\ Exit(p, r, ResultOf(r, "lost"))
+    /\ UNCHANGED <<fact, saved, marker, timer, gw, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, replays, lines>>
+
+\* A reboot ends every process and unloads every transient timer. The saved
+\* states stay, so pending still lists them.
+Reboot ==
+    /\ faults < MaxFaults
+    /\ faults' = faults + 1
+    /\ timer' = [p \in Plans |-> "none"]
+    /\ pc' = [p \in Plans |-> [r \in Roles |->
+                 IF pc[p][r] \in {"idle"} \cup Results THEN pc[p][r]
+                 ELSE ResultOf(r, "lost")]]
+    /\ lock' = {}
+    /\ UNCHANGED <<fact, saved, marker, gw, guard, revFrom, toolUp, uninstalled,
+                   revOk, nonce, replays, lines>>
+
+\* A compromised executor, or a request sent again, runs apply of the same
+\* plan id with the same signed block a second time, at any time after the
+\* gateway sent it.
+Replay(p) ==
+    /\ p \in Replayed
+    /\ replays = 0
+    /\ uninstalled = "no"
+    /\ gw[p] \notin {"none", "pending", "approved", "dropped", "expired", "unreached"}
+    /\ pc[p]["replay"] = "idle"
+    /\ replays' = 1
+    /\ SetPc(p, "replay", "wait")
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, gw, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, lines>>
+
+\* The uninstall commands, on a target where no write mode runs: first a
+\* command that stops the guard timers, then the removal of the saved
+\* states. They reverse nothing: a step that stays applied stays.
+UninstallStopTimers ==
+    /\ uninstalled = "no"
+    /\ NoProcess
+    /\ uninstalled' = "stopped"
+    /\ toolUp' = FALSE
+    /\ timer' = IF StopTimersFirst THEN [p \in Plans |-> "none"] ELSE timer
+    /\ UNCHANGED <<fact, saved, marker, pc, lock, gw, guard, revFrom, revOk, nonce,
+                   faults, replays, lines>>
+
+UninstallRemove ==
+    /\ uninstalled = "stopped"
+    /\ uninstalled' = "removed"
+    /\ saved' = [p \in Plans |-> "none"]
+    /\ marker' = [p \in Plans |-> FALSE]
+    /\ UNCHANGED <<fact, timer, pc, lock, gw, guard, revFrom, toolUp, revOk, nonce,
+                   faults, replays, lines>>
+
+-----------------------------------------------------------------------------
+(* The gateway. Each action that writes a record line of the plan has the  *)
+(* name that the record converter gives that line (specs/README.md).       *)
+
+\* The line of a gateway action is written. A failed write of a plan,
+\* approval or apply intent line ends the request with no step, so these
+\* actions always write. An outcome or reverse line can fail to write, and
+\* the run goes on.
+Wrote == lines' = lines + 1
+MayWrite == lines' \in {lines, lines + 1}
+
+OthersFree(p) == \A q \in Plans \ {p} : gw[q] \notin Busy
+
+\* fix_plan: a finding becomes a pending plan, unless the target is busy.
+GwPlan(p) ==
+    /\ gw[p] = "none"
+    /\ toolUp
+    /\ Exclusive => OthersFree(p)
+    /\ gw' = [gw EXCEPT ![p] = "pending"]
+    /\ guard' \in {[guard EXCEPT ![p] = g] : g \in BOOLEAN}
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ Wrote
+
+\* A stop during the check of fix_plan keeps no plan.
+GwDrop(p) ==
+    /\ gw[p] = "pending"
+    /\ gw' = [gw EXCEPT ![p] = "dropped"]
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ Wrote
+
+\* A refused fix_approve or fix_reverse changes no plan state.
+GwRefuse(p) ==
+    /\ gw[p] # "none"
+    /\ Wrote
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, gw, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+
+\* fix_approve of an expired plan removes it and frees the target.
+GwExpire(p) ==
+    /\ gw[p] = "pending"
+    /\ gw' = [gw EXCEPT ![p] = "expired"]
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ Wrote
+
+GwApprove(p) ==
+    /\ gw[p] = "pending"
+    /\ gw' = [gw EXCEPT ![p] = "approved"]
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ Wrote
+
+\* The apply intent is written, and apply goes to the executor. Without a
+\* connection, the executor refuses before the mode: the outcome is failed.
+GwSendApply(p) ==
+    /\ gw[p] = "approved"
+    /\ IF toolUp /\ pc[p]["apply"] = "idle"
+          THEN /\ gw' = [gw EXCEPT ![p] = "applying"]
+               /\ SetPc(p, "apply", "wait")
+          ELSE /\ gw' = [gw EXCEPT ![p] = "unreached"]
+               /\ UNCHANGED pc
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ Wrote
+
+\* The executor's response to apply. Once the connection is lost, the
+\* gateway gets no result, whatever the helper still does.
+Got(p, r, code) == toolUp /\ pc[p][r] = code
+Lost(p, r) == pc[p][r] = "lost" \/ (~toolUp /\ pc[p][r] \notin {"idle", "r1"})
+Clear(p, r) == pc' = [pc EXCEPT ![p][r] = IF @ \in Results THEN "idle" ELSE @]
+
+GwApplyOk(p) ==
+    /\ gw[p] = "applying"
+    /\ Got(p, "apply", "r0")
+    /\ gw' = [gw EXCEPT ![p] = "health"]
+    /\ Clear(p, "apply")
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays, lines>>
+
+\* outcome apply failed: the helper exited 1 or the request never reached
+\* it. With MapUnknown off, no_result and exit 2 are taken as failed too.
+GwApplyFailed(p) ==
+    /\ \/ /\ gw[p] = "applying"
+          /\ \/ Got(p, "apply", "r1")
+             \/ (~toolUp /\ pc[p]["apply"] = "r1")
+             \/ ~MapUnknown /\ (Got(p, "apply", "r2") \/ Lost(p, "apply"))
+       \/ gw[p] = "unreached"
+    /\ gw' = [gw EXCEPT ![p] = "failed"]
+    /\ Clear(p, "apply")
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ MayWrite
+
+\* outcome apply unknown: exit 2, no result, a failed confirm, or a lost
+\* connection after an ok apply.
+GwApplyUnknown(p) ==
+    /\ \/ /\ gw[p] = "applying"
+          /\ MapUnknown
+          /\ Got(p, "apply", "r2") \/ Lost(p, "apply")
+          /\ Clear(p, "apply")
+       \/ /\ gw[p] = "confirming"
+          /\ Got(p, "confirm", "r1") \/ Got(p, "confirm", "r2") \/ Lost(p, "confirm")
+          /\ Clear(p, "confirm")
+    /\ gw' = [gw EXCEPT ![p] = "unknown"]
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ MayWrite
+
+\* The health checks pass: confirm goes out for a plan with a guard delay.
+GwSendConfirm(p) ==
+    /\ gw[p] = "health"
+    /\ toolUp
+    /\ guard[p]
+    /\ pc[p]["confirm"] = "idle"
+    /\ gw' = [gw EXCEPT ![p] = "confirming"]
+    /\ SetPc(p, "confirm", "wait")
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays, lines>>
+
+\* outcome apply applied.
+GwApplied(p) ==
+    /\ \/ /\ gw[p] = "health"
+          /\ toolUp
+          /\ ~guard[p]
+          /\ UNCHANGED pc
+       \/ /\ gw[p] = "confirming"
+          /\ Got(p, "confirm", "r0")
+          /\ Clear(p, "confirm")
+    /\ gw' = [gw EXCEPT ![p] = "applied"]
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ MayWrite
+
+\* outcome apply failed after an ok apply: a health check failed (always,
+\* once the connection is lost), and the reverse follows.
+GwHealthFailed(p) ==
+    /\ gw[p] = "health"
+    /\ gw' = [gw EXCEPT ![p] = "rev_wait"]
+    /\ revFrom' = [revFrom EXCEPT ![p] = "health"]
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, guard, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ MayWrite
+
+\* fix_reverse of an applied, reverse_failed or unknown plan, when no other
+\* plan of the target is pending or running.
+GwStartReverse(p) ==
+    /\ gw[p] \in {"applied", "reverse_failed", "unknown"}
+    /\ Exclusive => \A q \in Plans \ {p} : gw[q] \notin {"pending"} \cup Running
+    /\ gw' = [gw EXCEPT ![p] = "rev_wait"]
+    /\ revFrom' = [revFrom EXCEPT ![p] = IF gw[p] = "unknown" THEN "unknown" ELSE "person"]
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, guard, toolUp,
+                   uninstalled, revOk, nonce, faults, replays, lines>>
+
+\* intent reverse, and reverse to the executor (also when the intent write
+\* failed: the apply intent authorises the reverse).
+GwSendReverse(p) ==
+    /\ gw[p] = "rev_wait"
+    /\ gw' = [gw EXCEPT ![p] = "reversing"]
+    /\ IF toolUp /\ pc[p]["reverse"] = "idle"
+          THEN SetPc(p, "reverse", "wait")
+          ELSE SetPc(p, "reverse", "r1")
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ MayWrite
+
+\* outcome reverse, with the state of the state map. A reverse that the map
+\* gives failed is written unknown when a guard timer can still be armed
+\* (a failed health check of a plan with a guard delay) or when the plan
+\* was unknown.
+RevState(p) ==
+    IF pc[p]["reverse"] = "r0" /\ toolUp THEN "reversed"
+    ELSE IF pc[p]["reverse"] = "r1"
+         THEN IF (revFrom[p] = "health" /\ guard[p]) \/ revFrom[p] = "unknown"
+              THEN "unknown" ELSE "reverse_failed"
+    ELSE "unknown"
+
+GwReverseDone(p, s) ==
+    /\ gw[p] = "reversing"
+    /\ pc[p]["reverse"] \in Results \/ ~toolUp
+    /\ s = RevState(p)
+    /\ gw' = [gw EXCEPT ![p] = s]
+    /\ Clear(p, "reverse")
+    /\ UNCHANGED <<fact, saved, marker, timer, lock, guard, revFrom, toolUp,
+                   uninstalled, revOk, nonce, faults, replays>>
+    /\ MayWrite
+
+\* The tool's machine loses the target for good: no further request
+\* reaches it, and the guard timer is what reverses an unconfirmed step.
+Drop ==
+    /\ toolUp
+    /\ toolUp' = FALSE
+    /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, gw, guard, revFrom,
+                   uninstalled, revOk, nonce, faults, replays, lines>>
+
+-----------------------------------------------------------------------------
+
+Next ==
+    \/ \E p \in Plans :
+          \/ GwPlan(p) \/ GwDrop(p) \/ GwRefuse(p) \/ GwExpire(p) \/ GwApprove(p)
+          \/ GwSendApply(p) \/ GwApplyOk(p) \/ GwApplyFailed(p) \/ GwApplyUnknown(p)
+          \/ GwSendConfirm(p) \/ GwApplied(p) \/ GwHealthFailed(p)
+          \/ GwStartReverse(p) \/ GwSendReverse(p)
+          \/ \E s \in {"reversed", "reverse_failed", "unknown"} : GwReverseDone(p, s)
+          \/ ConfirmRun(p) \/ TimerFires(p) \/ Replay(p)
+          \/ \E r \in Roles :
+                \/ TakeLock(p, r) \/ ApplyCheck(p, r) \/ ApplySave(p, r)
+                \/ ApplyArm(p, r) \/ ApplyStep(p, r) \/ ReverseRun(p, r)
+                \/ Crash(p, r)
+    \/ Reboot \/ Drop \/ UninstallStopTimers \/ UninstallRemove
+
+Spec == Init /\ [][Next]_vars
+
+\* No action depends on the count of record lines, so the model checker
+\* leaves it out of the state it compares (VIEW in the configs). The
+\* conformance check reads it.
+View == <<fact, saved, marker, timer, pc, lock, gw, guard, revFrom, toolUp,
+          uninstalled, revOk, nonce, faults, replays>>
+
+-----------------------------------------------------------------------------
+(* Invariants *)
+
+TypeOK ==
+    /\ fact \in [Plans -> {"orig", "changed"}]
+    /\ saved \in [Plans -> {"none", "orig", "changed"}]
+    /\ timer \in [Plans -> {"none", "armed"}]
+    /\ uninstalled \in {"no", "stopped", "removed"}
+    /\ lines \in Nat
+
+\* No step stays applied without its saved state while no write mode runs.
+\* A saved state with the step not applied is allowed: a crash between the
+\* rename and the step leaves one, pending lists it, and a reverse restores
+\* the same value.
+NoHalfApplied ==
+    (uninstalled = "no" /\ NoProcess) =>
+        \A p \in Plans : fact[p] = "changed" => saved[p] # "none"
+
+\* Once nothing moves (no process, no armed timer, no run in the gateway),
+\* an applied step belongs to a plan that is applied (confirmed, or with no
+\* guard delay), reverse_failed or unknown: never to a plan that the gateway
+\* counts as failed, reversed or not applied, which frees the target. A
+\* replayed apply comes only from a compromised executor, which the threat
+\* model lets apply a signed plan once whatever the gateway records, so the
+\* invariant holds for the behaviors without one.
+Settled == /\ NoProcess
+           /\ \A p \in Plans : timer[p] = "none" /\ gw[p] \notin Running \cup {"unreached"}
+AppliedConfirmedOrReversed ==
+    (uninstalled = "no" /\ replays = 0 /\ Settled) =>
+        \A p \in Plans : fact[p] = "changed" => gw[p] \in {"applied", "reverse_failed", "unknown"}
+
+\* A reverse that exits 0 leaves the fact as it was before the apply.
+ReverseRestoresFact == \A p \in Plans : revOk[p] => fact[p] = "orig"
+
+\* Two applies of one plan id never both pass the check, and the gateway
+\* never runs two plans of the target at once.
+PastCheck == {"save", "arm", "step", "save_late"}
+OneApplyAtATime ==
+    /\ \A p \in Plans : ~(pc[p]["apply"] \in PastCheck /\ pc[p]["replay"] \in PastCheck)
+    /\ \A p, q \in Plans : (p # q /\ gw[p] \in Running) => gw[q] \notin Running
+
+\* Once the saved states are removed, no guard timer is left to fire.
+NoActAfterUninstall ==
+    uninstalled = "removed" => \A p \in Plans : timer[p] = "none"
+
+=============================================================================

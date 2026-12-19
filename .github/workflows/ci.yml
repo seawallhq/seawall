@@ -57,6 +57,8 @@ jobs:
       SHELLCHECK_SHA256: 11b3672390576d2dc9d7172d52d51a90f917100b07e0f840a1a96bcc6bc9294e
       JQ_VERSION: 1.8.2
       JQ_SHA256: b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f
+      EVERYSTATE_VERSION: 0.4.13
+      EVERYSTATE_SHA256: 5eed54097e679e41b8e669b2b701eaf6c9b56167fd51589d611f8330968f9691
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,6 +144,22 @@ jobs:
           chmod +x "$dir/jq"
           echo "$dir" >> "$GITHUB_PATH"
           "$dir/jq" --version
+
+      # The model checker of the TLA+ specs in specs/ (docs/dependencies.md): a build-time tool that never
+      # ships with Seawall. The release has no checksum file; this is the asset digest that GitHub
+      # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.13
+      #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
+      - name: Install everystate
+        run: |
+          dir="${RUNNER_TEMP}/everystate"
+          archive="everystate-linux-x64.tar.gz"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/$archive" \
+            "https://github.com/mattzcarey/everystate/releases/download/v${EVERYSTATE_VERSION}/$archive"
+          echo "${EVERYSTATE_SHA256}  $dir/$archive" | sha256sum -c -
+          tar -xzf "$dir/$archive" -C "$dir" everystate
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/everystate" --version
 
       # Puts sccache on PATH and exports ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN, which the GHA
       # backend of sccache needs and which a run: step does not get by itself.

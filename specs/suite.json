@@ -1,0 +1,108 @@
+{
+  "checks": [
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "ok"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.SaveBeforeStep.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.MapUnknown.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.RefuseUsed.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.Exclusive.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "FixFlow.tla",
+      "cfg": "FixFlow.StopTimersFirst.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "ok"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.ClaimNonce.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.RecheckExpiry.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "SignedPlans.tla",
+      "cfg": "SignedPlans.ReadRevokedEachApprove.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "Record.tla",
+      "cfg": "Record.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "ok"
+    },
+    {
+      "spec": "Record.tla",
+      "cfg": "Record.WriteApprovalFirst.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    },
+    {
+      "spec": "Record.tla",
+      "cfg": "Record.WriteIntentFirst.cfg",
+      "args": [
+        "-deadlock"
+      ],
+      "expect": "safety"
+    }
+  ]
+}

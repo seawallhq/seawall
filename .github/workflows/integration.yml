@@ -16,6 +16,10 @@
 # A change of Markdown files, docs/ or .claude/ only is light: scripts/check-integration.sh then passes
 # without starting the range.
 #
+# After the range tests, scripts/check-integration.sh converts the record of the fix range test with
+# seawall-record-trace and checks it against the TLA+ specs of specs/ with everystate conform (step label
+# conform), so the job installs the pinned everystate.
+#
 # After a passing range run, the job uploads the checked export of the fix range test's record as the artifact
 # fixes-record (range/README.md, "The fix range test"). A light run has no record, and uploads nothing.
 name: integration
@@ -47,6 +51,8 @@ jobs:
     env:
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+      EVERYSTATE_VERSION: 0.4.13
+      EVERYSTATE_SHA256: 5eed54097e679e41b8e669b2b701eaf6c9b56167fd51589d611f8330968f9691
       # The UEFI firmware of Ubuntu's ovmf package. range/up.sh defaults to the paths of RHEL.
       SEAWALL_RANGE_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
       SEAWALL_RANGE_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
@@ -104,6 +110,22 @@ jobs:
           # Installs the channel, components and targets of rust-toolchain.toml.
           "${HOME}/.cargo/bin/rustup" toolchain install
           "${HOME}/.cargo/bin/rustc" --version
+
+      # The model checker of the TLA+ specs in specs/ (docs/dependencies.md): a build-time tool that never
+      # ships with Seawall. The release has no checksum file; this is the asset digest that GitHub
+      # publishes: gh api repos/mattzcarey/everystate/releases/tags/v0.4.13
+      #   --jq '.assets[] | select(.name=="everystate-linux-x64.tar.gz") | .digest'
+      - name: Install everystate
+        run: |
+          dir="${RUNNER_TEMP}/everystate"
+          archive="everystate-linux-x64.tar.gz"
+          mkdir -p "$dir"
+          curl -fsSL -o "$dir/$archive" \
+            "https://github.com/mattzcarey/everystate/releases/download/v${EVERYSTATE_VERSION}/$archive"
+          echo "${EVERYSTATE_SHA256}  $dir/$archive" | sha256sum -c -
+          tar -xzf "$dir/$archive" -C "$dir" everystate
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/everystate" --version
 
       # The base of the event: the base of the pull request, the base of the merge queue entry, or the
       # previous head of main. An all-zero or missing base counts as heavy.

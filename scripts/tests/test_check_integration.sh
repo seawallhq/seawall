@@ -5,12 +5,14 @@
 # files, docs/ or .claude/ only is light and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base, an unknown
 # base and a missing base are heavy. Step 2: every heavy case first calls cargo run --locked -p xtask -- helper-test
 # --target aarch64-unknown-linux-musl from the repository root, then the range stubs run in order,
-# with the cargo run of the range-test case refused-forced after test-fixes.sh and the case signed-plans after it;
+# with the cargo run of the range-test case refused-forced after test-fixes.sh, the case signed-plans
+# after it, then the conform step: the cargo run of record-trace and a stub everystate conform for each trace;
 # a failing helper-test prints "FAIL aarch64", calls no range stub and keeps <dir>/logs/ and
 # <dir>/fixes-record/; a failed test-inspect.sh calls
 # down.sh and not test-fixes.sh, a failed test-fixes.sh calls down.sh and no range-test, a failed
 # refused-forced call fails as range-test, calls down.sh and no signed-plans, a failed signed-plans
-# call calls down.sh, a failed up.sh calls no other
+# call calls down.sh and no conform, a conform that does not conform fails as conform and calls down.sh,
+# a missing or other everystate fails setup and calls nothing, a failed up.sh calls no other
 # stub, and an existing <dir>/run/ calls neither cargo nor a stub. An <dir>/fixes-record/ of an earlier run is removed
 # before up.sh. The light and heavy cases run once more with GIT_DIR set to another repository,
 # as inside a git hook.
@@ -50,9 +52,37 @@ echo "cargo $* in $PWD" >>"$STUB_CALLS"
 case "${STUB_FAIL:-}:$*" in
   cargo:*helper-test* | range-test:*range-test*"--case refused-forced"* | signed-plans:*range-test*"--case signed-plans"*) exit 1 ;;
 esac
+# The record-trace run of the conform step writes the traces of one plan into its last argument.
+case "$*" in
+  *record-trace*)
+    out="${*: -1}"
+    mkdir -p "$out" && : >"$out/pa.record.jsonl" && : >"$out/pa.fixflow.jsonl"
+    ;;
+esac
 exit 0
 EOF
 chmod +x "$tmp/bin/cargo"
+# The everystate of the setup check and the conform step. STUB_FAIL=conform makes the trace of
+# FixFlow not conform (exit 20) and STUB_FAIL=version gives another version.
+cat >"$tmp/bin/everystate" <<'EOF'
+#!/usr/bin/env bash
+if [ "$1" = --version ]; then
+  if [ "${STUB_FAIL:-}" = version ]; then echo "everystate 0.4.12"; else echo "everystate 0.4.13"; fi
+  exit 0
+fi
+echo "everystate $* in $PWD" >>"$STUB_CALLS"
+case "${STUB_FAIL:-}:$*" in
+  conform:*FixFlow*) exit 20 ;;
+esac
+exit 0
+EOF
+chmod +x "$tmp/bin/everystate"
+# A PATH with the commands that the script runs before its setup check, and no everystate.
+mkdir -p "$tmp/no-everystate"
+for tool in bash dirname env git; do
+  ln -s "$(command -v "$tool")" "$tmp/no-everystate/$tool" || exit 1
+done
+ln -s "$tmp/bin/cargo" "$tmp/no-everystate/cargo" || exit 1
 echo "readme" >"$work/README.md"
 # A file large enough that git's rename detection pairs its old and new paths.
 seq 1 50 >"$work/src/keep.rs"
@@ -99,7 +129,12 @@ cargo_call="cargo run --locked -p xtask -- helper-test --target aarch64-unknown-
 range_test_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case refused-forced in $work_root"
 signed_plans_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case signed-plans in $work_root"
 range_prefix="${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;$range_test_call;"
-range_calls="${range_prefix}$signed_plans_call;down ;"
+before_conform="${range_prefix}$signed_plans_call;"
+traces="$tmp/range-dir/traces"
+conform_calls="cargo run --locked --release -p record-trace -- $tmp/range-dir/fixes-record $traces in $work_root;\
+everystate conform -config specs/Record.conform.cfg -hidden 3 -trace $traces/pa.record.jsonl specs/Record.tla in $work_root;\
+everystate conform -config specs/FixFlow.conform.cfg -hidden 12 -trace $traces/pa.fixflow.jsonl specs/FixFlow.tla in $work_root;"
+range_calls="${before_conform}${conform_calls}down ;"
 
 change README.md docs/guide.md
 expect "a Markdown-only change is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
@@ -138,7 +173,14 @@ expect "a failing test-fixes.sh calls down.sh and no range-test" "$base_sha" 1 "
   "${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;down ;" STUB_FAIL=test-fixes
 expect "a failing refused-forced call fails as range-test, calls down.sh and no signed-plans" "$base_sha" 1 \
   "check-integration.sh: FAIL range-test" "${range_prefix}down ;" STUB_FAIL=range-test
-expect "a failing signed-plans call calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL signed-plans" "$range_calls" STUB_FAIL=signed-plans
+expect "a failing signed-plans call calls down.sh and no conform" "$base_sha" 1 "check-integration.sh: FAIL signed-plans" \
+  "${before_conform}down ;" STUB_FAIL=signed-plans
+expect "a trace that does not conform fails as conform and calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL conform" \
+  "$range_calls" STUB_FAIL=conform
+expect "another everystate version fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+  STUB_FAIL=version
+expect "a missing everystate fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+  PATH="$tmp/no-everystate"
 expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "${cargo_call}up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
 mkdir -p "$tmp/range-dir/fixes-record" "$tmp/range-dir/logs" &&

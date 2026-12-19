@@ -19,12 +19,14 @@
 # test. Then step 2 runs the range: range/up.sh, range/test-inspect.sh <dir>/run, range/test-fixes.sh
 # <dir>/run <dir>/fixes-record, the case refused-forced of seawall-range-test (crates/range-test,
 # step label range-test) on <dir>/run, its case signed-plans (step label signed-plans) on <dir>/run,
-# and range/down.sh from a trap on every exit after up.sh succeeded or was
+# the conformance check of <dir>/fixes-record against the TLA+ specs of specs/ (step label
+# conform, below), and range/down.sh from a trap on every exit after up.sh succeeded or was
 # interrupted. test-fixes.sh copies the checked export of its record to <dir>/fixes-record, which the
 # workflow uploads; the script removes that folder of an earlier run before up.sh. A failed up.sh runs down.sh itself once
 # it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
 # before the run, another range may be live there: the script then stops at once with
-# "FAIL setup" and touches nothing in <dir>. On a failure it prints the last
+# "FAIL setup" and touches nothing in <dir>. An everystate that is missing or not the pinned
+# version (docs/dependencies.md) also fails setup, before the range starts. On a failure it prints the last
 # 50 lines of each console log of the run: from <dir>/logs/ after down.sh, which empties that
 # folder and copies in the logs of this run, or from <dir>/run/ when down.sh failed.
 #
@@ -94,6 +96,15 @@ if [ -e "$dir/run" ]; then
   exit 1
 fi
 
+# The conform step needs the pinned everystate. Checked before the range starts, so that no
+# range runs for nothing.
+everystate_version="everystate 0.4.13"
+if [ "$(everystate --version 2>/dev/null)" != "$everystate_version" ]; then
+  echo "check-integration.sh: $everystate_version is required (docs/dependencies.md)" >&2
+  echo "check-integration.sh: FAIL setup"
+  exit 1
+fi
+
 # The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
 cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl || {
   echo "check-integration.sh: FAIL aarch64"
@@ -139,4 +150,34 @@ rm -rf "$dir/logs" "$dir/fixes-record"
 "$root/range/test-fixes.sh" "$dir/run" "$dir/fixes-record" || { failed=test-fixes; exit 1; }
 cargo run --locked --release -p range-test -- --run "$dir/run" --case refused-forced || { failed=range-test; exit 1; }
 cargo run --locked --release -p range-test -- --run "$dir/run" --case signed-plans || { failed=signed-plans; exit 1; }
+
+# The conformance check of the record (step label conform): seawall-record-trace
+# (crates/record-trace) writes two traces for each plan of <dir>/fixes-record, and everystate
+# conform checks one against specs/Record.tla and the other against specs/FixFlow.tla, with
+# the bounds of unlogged steps that specs/README.md gives. It reads only <dir>/fixes-record, so
+# it runs last, while the range is still up and down.sh still runs from the trap: a failure here
+# does not hide the results of refused-forced and signed-plans. The signed-plans case writes
+# no record export, so its record does not join yet. The proof that an altered record fails is
+# scripts/tests/test_record_conform.sh in scripts/check.sh; scripts/tests/test_check_integration.sh
+# tests this step with a stub everystate.
+conform_hidden_record=3
+conform_hidden_fixflow=12
+conform() {
+  local traces=$dir/traces trace plans=0
+  rm -rf "$traces"
+  cargo run --locked --release -p record-trace -- "$dir/fixes-record" "$traces" || return 1
+  for trace in "$traces"/*.record.jsonl; do
+    [ -f "$trace" ] || continue
+    everystate conform -config specs/Record.conform.cfg -hidden "$conform_hidden_record" \
+      -trace "$trace" specs/Record.tla || return 1
+    everystate conform -config specs/FixFlow.conform.cfg -hidden "$conform_hidden_fixflow" \
+      -trace "${trace%.record.jsonl}.fixflow.jsonl" specs/FixFlow.tla || return 1
+    plans=$((plans + 1))
+  done
+  if [ "$plans" = 0 ]; then
+    echo "check-integration.sh: no plan in $dir/fixes-record" >&2
+    return 1
+  fi
+}
+conform || { failed=conform; exit 1; }
 exit 0
