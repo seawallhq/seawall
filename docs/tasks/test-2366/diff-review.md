@@ -60,3 +60,39 @@ Notes on what was checked (no finding):
 2.  [P3] PROPOSE FIX. "Decisions", "Rust" of the checklist now says the job `build` has `timeout-minutes: 60`, as `integration.yml` has, and the job `publish` has 15. Fixed in this round, inside the records folder, so no follow-up.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: c71c436813eff98cd6b50b661877912db17ca437
+
+[✅ LGTM]
+
+scripts/rebase-clean.sh checked the clean claim of AGENTS.md rule 6: the rebase stopped on no conflict, the last reviewed head is an ancestor of the old head with only the records folder changed after it, and the range-diff pairs all 11 task commits with no changed added or removed line and no changed file header line.
+
+*   Old base: cfe74a978d5144acfc1f8eeffecc33b7393c49cb
+*   Old head: 27381d2284dc2a07213ae95b26914d493bb33495
+*   New base: 7835d0ebf1ae78d6e810b4d5f6ca19a6e1cb1437
+*   New head: c71c436813eff98cd6b50b661877912db17ca437
+*   Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d
+*   Range-diff file: rebase-clean-test-2366-round-4.range-diff (git range-diff --creation-factor=100 old base..old head new base..new head)
+*   Commit pairs:
+
+    ```text
+     1:  b1e7e37 =  1:  7535c58 docs: checklist of TEST-2366
+     2:  13d2fd1 =  2:  11b65b0 docs: triage spec review round 1 of TEST-2366
+     3:  13c9a21 =  3:  1ca4d7c feat: release workflow (TEST-2366)
+     4:  bc4695e =  4:  d951063 fix: diff review round 1 of TEST-2366
+     5:  2d99faa =  5:  77134c5 docs: triage diff review round 2 of TEST-2366
+     6:  b377899 =  6:  4d74dee docs: record the code review of TEST-2366
+     7:  99130e3 =  7:  7995560 fix: code review of TEST-2366
+     8:  3d2af3a =  8:  98913f6 docs: triage diff review round 3 of TEST-2366
+     9:  581ebcb =  9:  6242361 docs: record no blocking issues for TEST-2366
+    10:  f013fac = 10:  5d2cd6d docs: diff review verdict line (TEST-2366)
+    11:  27381d2 = 11:  c71c436 docs: owner accepts the gate changes (TEST-2366)
+    ```
+
+### Triage
+
+None: a scripted clean rebase.
+
+Final verdict: LGTM

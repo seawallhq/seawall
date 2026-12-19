@@ -101,14 +101,8 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: the owner's line "Accepted by: owner" is under "## Gate changes". This commit records it with this section (records only).
-*   Head: the commit "docs: owner accepts the gate changes (TEST-2366)". Last reviewed head: 99130e3c37f7419021f16839613642cfa1a4572d.
-*   Next: the merge through scripts/merge.sh.
-*   Read: "## Gate changes", diff-review.md last line, code-review.md last line.
+*   Step done: clean rebase onto 7835d0e, checked and recorded by scripts/rebase-clean.sh as round 4 (rebase) of diff-review.md, committed.
+*   Head: the commit "docs: clean rebase of TEST-2366 onto 7835d0e" on task/test-2366, after the reviewed head c71c436813eff98cd6b50b661877912db17ca437.
+*   Next: merge with scripts/merge.sh.
+*   Read: diff-review.md round 4 (rebase).
 
----
-
-### 🔍 Assumption Lifecycle Legend:
-
-*   `[⚠️ UNVERIFIED]`: Siloed external contract. Requires indisputable evidence to verify.
-*   `[⏳ ACK]`: Acknowledged assumption. Factual evidence unavailable; risk accepted and opaque-box empirical test strictly scheduled.
