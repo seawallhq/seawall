@@ -18,8 +18,8 @@ M3-H (TEST-2362, CL0 task 8) merged as cfe74a9, the review baseline. `xtask help
 ## Decisions
 
 *   **Where the step runs.** In `scripts/check-integration.sh`, step 2 starts with the two setup checks as today (`SEAWALL_RANGE_DIR` set, `<dir>/run/` absent). Then, before the `finish` trap, the removal of `<dir>/logs` and `<dir>/m2-record`, and `range/up.sh`, it runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` from the repository root. A setup failure so costs no build, and a failed test starts no range and touches nothing in `<dir>`. On a non-zero exit, the script prints `check-integration.sh: FAIL aarch64` and exits 1, with no call of `range/down.sh`, because no range was started. A light change runs no test. The last line on success stays `check-integration.sh: PASS range`, so the workflow's check of the last line does not change.
-*   **The workflow.** The step "Install system packages" adds `qemu-user` and `qemu-user-binfmt` to `apt-get install` and to the `dpkg-query -W` list. It then checks that `/proc/sys/fs/binfmt_misc/qemu-aarch64` exists, and fails with an `::error::` line when it does not, because `crates/helper/tests/binary.rs` starts the aarch64 binary as a child process, and only the binfmt entry runs it through `qemu-aarch64` (A7). The toolchain step already installs both musl targets from `rust-toolchain.toml`. The header comment and the comment of `timeout-minutes` name the aarch64 tests. `timeout-minutes` stays 60 unless the pull request's run shows otherwise.
-*   **The test.** `scripts/tests/test_check_integration.sh` writes a stub `cargo` into `$tmp/bin`, which records `cargo $*` in the calls file and fails when `STUB_FAIL=cargo`, and `expect` puts `$tmp/bin` first on `PATH`. Every heavy case expects the `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` call before `up`. A new case: a failing `helper-test` gives `check-integration.sh: FAIL aarch64`, exit 1, and no range stub call. The light cases and the existing `<dir>/run/` case expect no `cargo` call. The header comment says so.
+*   **The workflow.** The step "Install system packages" adds `qemu-user` and `qemu-user-binfmt` to `apt-get install` and to the `dpkg-query -W` list. It then checks that `/proc/sys/fs/binfmt_misc/qemu-aarch64` exists and that its first line is `enabled`, prints the entry with `cat` next to the `dpkg-query` lines, and fails with an `::error::` line when the entry is missing or disabled, because `crates/helper/tests/binary.rs` starts the aarch64 binary as a child process, and only the binfmt entry runs it through `qemu-aarch64` (A7). The toolchain step already installs both musl targets from `rust-toolchain.toml`. The header comment and the comment of `timeout-minutes` name the aarch64 tests. The comment above `rustup toolchain install` says "Installs the channel, components and targets of rust-toolchain.toml.", which closes the TEST-2361 follow-up for this file. `timeout-minutes` stays 60 unless the pull request's run shows otherwise.
+*   **The test.** `scripts/tests/test_check_integration.sh` writes a stub `cargo` into `$tmp/bin`, which records `cargo $*` in the calls file and fails when `STUB_FAIL=cargo`, and `expect` puts `$tmp/bin` first on `PATH`. Every heavy case expects the `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` call before `up`. The stub also records `$PWD`, and the heavy cases check that the call runs from the repository root. A new case: a failing `helper-test` gives `check-integration.sh: FAIL aarch64`, exit 1, and no range stub call, and `$tmp/range-dir/m2-record` and `$tmp/range-dir/logs`, created before the run, still exist after it. The light cases and the existing `<dir>/run/` case expect no `cargo` call. The header comment says so.
 *   **Documents (DOC1).** AGENTS.md "The integration check": the job installs `qemu-user` and `qemu-user-binfmt`, and step 2 first runs the aarch64 helper tests and fails as `aarch64`. `scripts/README.md`: the `check-integration.sh` row names the aarch64 tests. `crates/xtask/README.md`: the stale opening "Nothing calls `xtask` yet" says who calls it now (`scripts/check.sh` and `range/up.sh` call `helper-build`, `scripts/check-integration.sh` calls `helper-test`). `docs/designs/check_library.md` "Interfaces", "The aarch64 test": the failure line is `check-integration.sh: FAIL aarch64`, the script's own form, not `check-integration: FAIL aarch64`. The header comment of `scripts/check-integration.sh` describes the new step and label.
 *   **HS1.** The task changes no file of `crates/protocol`, `crates/helper`, `crates/xtask`, `Cargo.lock` or `rust-toolchain.toml`, so `helper/SHA256SUMS` does not change. **AN1.** A7 is answered in [check-library-answers.md](../../check-library-answers.md) since task 1. The evidence of the real helper's tests in the `integration` job is CL0 task 11's, so the answers document does not change here. **MS1.** `MILESTONE` stays 0.
 *   **Out of scope.** `seawall-range-test` and its step in `scripts/check-integration.sh` (task 10). The milestone's evidence (task 11). The release workflow (task 12). An x86_64 `helper-test` in the job, which the design does not ask for.
@@ -27,8 +27,8 @@ M3-H (TEST-2362, CL0 task 8) merged as cfe74a9, the review baseline. `xtask help
 ## Targets
 
 - [ ] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (Modify, gate file): the `helper-test` step and the label `aarch64`, as the decision says, and the header comment.
-- [ ] [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) (Modify, gate file): `qemu-user` and `qemu-user-binfmt`, the binfmt check, the comments.
-- [ ] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (Modify): the stub `cargo`, the call in every heavy case, the `FAIL aarch64` case, the header comment.
+- [ ] [.github/workflows/integration.yml](../../../.github/workflows/integration.yml) (Modify, gate file): `qemu-user` and `qemu-user-binfmt`, the binfmt check (`enabled`, the entry in the log), the comments, among them the toolchain comment ("channel, components and targets").
+- [ ] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (Modify): the stub `cargo`, the call and its `$PWD` in every heavy case, the `FAIL aarch64` case with its check that `m2-record` and `logs` survive, the header comment.
 - [ ] [AGENTS.md](../../../AGENTS.md) (Modify): "The integration check", as "Documents" says.
 - [ ] [scripts/README.md](../../../scripts/README.md) (Modify): the `check-integration.sh` row.
 - [ ] [crates/xtask/README.md](../../../crates/xtask/README.md) (Modify): the opening paragraph names its callers.
@@ -49,23 +49,23 @@ M3-H (TEST-2362, CL0 task 8) merged as cfe74a9, the review baseline. `xtask help
 ## Pre-review exclusions
 
 *   The A7 text of `docs/check-library-answers.md` that names CL0 task 11 for the test of the real helper in the job: task 11 records that evidence.
-*   The TEST-2361 follow-ups on the workflow comments other than those this task touches.
+*   The TEST-2361 follow-ups on the workflow comments other than those this task touches. The toolchain comment of `.github/workflows/ci.yml` stays a follow-up ([followups.md](followups.md)), because this task does not change `ci.yml`.
 
 ## Gate changes
 
 The pull request changes these gate files. The owner's acceptance line goes here.
 
 *   `scripts/check-integration.sh`: step 2 runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` after the setup checks and before `range/up.sh`, and fails as `aarch64`.
-*   `.github/workflows/integration.yml`: installs `qemu-user` and `qemu-user-binfmt` and checks the `qemu-aarch64` binfmt entry.
+*   `.github/workflows/integration.yml`: installs `qemu-user` and `qemu-user-binfmt` and checks that the `qemu-aarch64` binfmt entry exists and is `enabled`.
 
 Spec review: required
 
 ## Handoff
 
-*   Step done: checklist.
-*   Head: the commit "docs: checklist of TEST-2363".
-*   Next: the spec review (rule 3: two production files, `scripts/check-integration.sh` and `integration.yml`, and two `[⚠️ UNVERIFIED]` tags).
-*   Read: this checklist.
+*   Step done: triage of spec review round 1 (LGTM, three findings applied to the checklist).
+*   Head: the commit "docs: triage spec review round 1 of TEST-2363".
+*   Next: implement the Targets.
+*   Read: this checklist, [spec-review.md](spec-review.md).
 
 ---
 
