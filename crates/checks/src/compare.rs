@@ -120,7 +120,7 @@ fn field_number(name: &str, value: &str) -> Result<usize, FormatError> {
     value
         .parse::<usize>()
         .ok()
-        .filter(|&n| n >= 1 && value.bytes().all(|b| b.is_ascii_digit()))
+        .filter(|&n| n >= 1 && !value.starts_with('0') && value.bytes().all(|b| b.is_ascii_digit()))
         .ok_or_else(|| refused(format!("{name}: {value:?} is not a field number from 1")))
 }
 
@@ -222,6 +222,17 @@ impl Comparison {
             "version_below" => Self::VersionBelow(text(name, argument)?),
             _ => return Err(refused(format!("unknown comparison {name:?}"))),
         })
+    }
+
+    /// Whether a finding on the complete lines of a partial value proves a finding of the whole
+    /// value: true for the comparisons whose finding is a line that arrived (`has_line`,
+    /// `any_line`, `duplicate_field`, `not_empty`). An absence or a whole-value comparison can
+    /// find on a cut value, so a partial value never proves its finding.
+    pub fn proves_on_partial(&self) -> bool {
+        matches!(
+            self,
+            Self::HasLine(_) | Self::AnyLine(_) | Self::DuplicateField(_) | Self::NotEmpty
+        )
     }
 
     /// The name of the comparison, as an area file writes it.

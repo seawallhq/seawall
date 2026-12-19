@@ -163,8 +163,8 @@ pub struct Context<'a> {
 pub enum ReadOutcome {
     /// The helper printed the whole value.
     Complete(String),
-    /// The helper printed part of the value, for the reason given. It can prove a finding,
-    /// never `clean`.
+    /// The helper printed part of the value, for the reason given. Its complete lines can prove
+    /// a finding of a line comparison ([`Comparison::proves_on_partial`]), never `clean`.
     Partial {
         /// The part that the helper printed.
         value: String,
@@ -526,10 +526,20 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
                 Err(_) => ReadResult::Failed("unexpected_value".to_string()),
             }
         }
-        Some(ReadOutcome::Partial { value, reason }) => match comparison.evaluate(&key, value) {
-            Ok(items) if !items.is_empty() => ReadResult::Finding(items),
-            _ => ReadResult::Failed(reason.clone()),
-        },
+        Some(ReadOutcome::Partial { value, reason }) => {
+            // A partial value proves only a finding on a line that arrived whole: the last line
+            // may be cut, and a comparison that is not a line comparison may find on the cut.
+            let complete_lines = value.rsplit_once('\n').map(|(lines, _)| lines);
+            match complete_lines {
+                Some(lines) if comparison.proves_on_partial() => {
+                    match comparison.evaluate(&key, lines) {
+                        Ok(items) if !items.is_empty() => ReadResult::Finding(items),
+                        _ => ReadResult::Failed(reason.clone()),
+                    }
+                }
+                _ => ReadResult::Failed(reason.clone()),
+            }
+        }
     }
 }
 

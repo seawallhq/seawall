@@ -398,6 +398,8 @@ fn comparison_refusals() {
         "{ any_line = {} }",
         "{ any_line = { 0 = { equals = \"a\" } } }",
         "{ any_line = { x = { equals = \"a\" } } }",
+        "{ any_line = { 01 = { equals = \"a\" } } }",
+        "{ any_line = { 1 = { equals = \"a\" }, 01 = { equals = \"b\" } } }",
         "{ any_line = { 1 = { any_line = { 1 = { equals = \"a\" } } } } }",
         "{ no_line = { 1 = { no_line = { 1 = { equals = \"a\" } } } } }",
         "{ any_line = { 1 = { duplicate_field = 1 } } }",
@@ -626,12 +628,13 @@ fn evaluate_reads() {
     assert_eq!(e.state, library::State::CheckFailed);
     assert_eq!(e.reason.as_deref(), Some("read_failed"));
     assert_eq!(e.reads, std::slice::from_ref(&guest));
-    // Partial proves a finding, never clean.
-    let e = run(Some(partial("unlocked")));
-    assert_eq!(e.state, library::State::Finding);
-    let e = run(Some(partial("locked")));
-    assert_eq!(e.state, library::State::CheckFailed);
-    assert_eq!(e.reason.as_deref(), Some("output_limit"));
+    // A partial value never proves a whole-value comparison, finding or clean.
+    for value in ["unlocked", "locked"] {
+        let e = run(Some(partial(value)));
+        assert_eq!(e.state, library::State::CheckFailed);
+        assert_eq!(e.reason.as_deref(), Some("output_limit"));
+        assert!(e.items.is_empty());
+    }
 
     // unset_is = "clean", and a comparison that the value cannot satisfy.
     let check = one_check(&ssh_check("c", "", &[PENDING]), "c");
@@ -657,6 +660,75 @@ fn evaluate_reads() {
         &[],
     );
     assert_eq!(e.reason.as_deref(), Some("unexpected_value"));
+}
+
+#[test]
+fn evaluate_partial_values() {
+    // has_line: a complete line of a partial value proves the finding. The last line may be
+    // cut, so it proves nothing.
+    let check = one_check(&ssh_check("c", "", &[PENDING]), "c");
+    let pending = key(Fact::Pending, &[]);
+    let run = |check: &Check, value: &str| {
+        evaluate(
+            check,
+            Some("debian 13"),
+            &[(pending.clone(), partial(value))],
+            &[],
+        )
+    };
+    let e = run(&check, "p0\np1\np2");
+    assert_eq!(e.state, library::State::Finding);
+    assert_eq!(e.items, [item("p1", &[])]);
+    for value in ["p0\np1", "p1", "p0\np2"] {
+        let e = run(&check, value);
+        assert_eq!(e.state, library::State::CheckFailed, "{value:?}");
+        assert_eq!(e.reason.as_deref(), Some("output_limit"));
+    }
+    // lacks_line: the line may sit in the part that was cut, so a partial value never proves
+    // its absence.
+    let lacks =
+        "{ fact = \"pending\", finding_when = { lacks_line = \"p1\" }, unset_is = \"clean\" }";
+    let check = one_check(&ssh_check("c", "", &[lacks]), "c");
+    for value in ["p0\np2\np3", "p0\np1\np2"] {
+        let e = run(&check, value);
+        assert_eq!(e.state, library::State::CheckFailed, "{value:?}");
+        assert_eq!(e.reason.as_deref(), Some("output_limit"));
+        assert!(e.items.is_empty());
+    }
+}
+
+#[test]
+fn only_line_comparisons_prove_on_partial() {
+    let proves = [
+        "{ has_line = \"a\" }",
+        "{ any_line = { 1 = { equals = \"a\" } } }",
+        "{ duplicate_field = 1 }",
+        "{ not_empty = true }",
+    ];
+    let never = [
+        "{ equals = \"a\" }",
+        "{ not_equals = \"a\" }",
+        "{ in = [\"a\"] }",
+        "{ not_in = [\"a\"] }",
+        "{ int_below = 1 }",
+        "{ int_above = 1 }",
+        "{ mode_exceeds = \"0644\" }",
+        "{ owner_not = \"root\" }",
+        "{ group_not_in = [\"root\"] }",
+        "{ word_missing = \"a\" }",
+        "{ word_present = \"a\" }",
+        "{ list_has_any = [\"a\"] }",
+        "{ lacks_line = \"a\" }",
+        "{ no_line = { 1 = { equals = \"a\" } } }",
+        "{ version_below = \"1.0-1\" }",
+    ];
+    assert_eq!(proves.len() + never.len(), 19);
+    for text in proves {
+        assert!(comparison(text).proves_on_partial(), "{text}");
+    }
+    for text in never {
+        assert!(!comparison(text).proves_on_partial(), "{text}");
+    }
 }
 
 #[test]
