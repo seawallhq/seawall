@@ -137,7 +137,7 @@ seawall key show
 
 `seawall key create` writes `~/.config/seawall/approver_ed25519` and its `.pub` file, and asks twice for the passphrase. `seawall key show` prints the approver's line `<key id> <key type> <base64 public key> <user>`. The approver sends you that line. It is a valid line of the target's file, with the user name as its comment.
 
-An approver who signs on another machine makes the key there with `ssh-keygen`. A FIDO hardware key works too, made with `ssh-keygen -t ed25519-sk`. The line is then the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
+An approver who signs on another machine makes the key there with `ssh-keygen`. A FIDO hardware key works too, made with `ssh-keygen -t ed25519-sk -C <key id>`. The line is then the key id, then the first two fields of the `.pub` file, the key type and the base64 public key:
 
 ```sh
 mkdir -p ~/.config/seawall
