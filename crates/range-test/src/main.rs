@@ -463,7 +463,7 @@ fn refused_plans(
 
 /// Checks the result of a write call that must succeed: exit 0 and no standard output.
 fn check_done(exit: Option<u32>, stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
-    if exit == Some(0) && stdout.is_empty() {
+    if exit == Some(0) && stdout.is_empty() && stderr.is_empty() {
         return Ok(());
     }
     Err(format!(
@@ -1059,6 +1059,8 @@ mod linux {
     /// reads the same before and after. With `out`, each call writes its line to
     /// `<out>/signed-plans.jsonl` as soon as the case has what the line needs.
     pub async fn signed_plans(run: &Path, out: Option<&Path>) -> Result<(), String> {
+        // Emptied first, so that a run that fails before its first call leaves no earlier lines.
+        let mut record = CallRecord::open(out)?;
         let targets = read_scope(run)?;
         let machine = find(&targets, SIGNED_MACHINE)?;
         let other = find(&targets, OTHER_MACHINE)?;
@@ -1093,7 +1095,6 @@ mod linux {
             machine.name
         );
 
-        let mut record = CallRecord::open(out)?;
         let mut agent = Agent::connect(&socket, &machine.name).await?;
         probe(&mut agent).await?;
         let before = pending(machine, Arc::clone(&read_key)).await?;
@@ -1642,6 +1643,7 @@ mod tests {
         assert!(check_refusal(Refuser::Helper, "refused: plan_expired", Some(1), b"", ok).is_err());
         assert!(check_done(Some(0), b"", b"").is_ok());
         assert!(check_done(Some(0), b"x", b"").is_err());
+        assert!(check_done(Some(0), b"", b"warning\n").is_err());
         assert!(check_done(Some(1), b"", b"seawall-helper: x\n").is_err());
         assert!(check_done(None, b"", b"").is_err());
     }

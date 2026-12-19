@@ -21,8 +21,9 @@
 # with everystate conform (step label conform), so the job installs the pinned everystate.
 #
 # After a passing range run, the job uploads the checked export of the fix range test's record as the artifact
-# fixes-record (range/README.md, "The fix range test"), and the helper calls of the signed-plans case as the
-# artifact signed-plans-record (crates/range-test/README.md). A light run has neither, and uploads nothing.
+# fixes-record (range/README.md, "The fix range test"). After any range run, passing or failing, it uploads the
+# helper calls of the signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so
+# that a failed run's lines up to the failure can be read. A light run has neither, and uploads nothing.
 name: integration
 
 on:
@@ -167,9 +168,9 @@ jobs:
           retention-days: 30
 
       # The helper calls of the signed-plans case, which scripts/check-integration.sh writes to
-      # <dir>/signed-plans-record.
+      # <dir>/signed-plans-record. Also after a failure: the file keeps the lines up to it.
       - name: Upload the signed-plans case record
-        if: success()
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signed-plans-record

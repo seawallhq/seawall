@@ -369,6 +369,9 @@ const SIGNED_PLANS_TRACE: &str = "signed-plans.signedplans.jsonl";
 /// The most blocks of the trace: `Blocks = {1, ..., 6}` of `specs/SignedPlans.conform.cfg`.
 const MAX_BLOCKS: u64 = 6;
 
+/// The last clock of the trace: `MaxClock` of `specs/SignedPlans.conform.cfg`.
+const MAX_CLOCK: u64 = 6;
+
 /// The one helper process of the trace: `Slots = {1}`.
 const SLOT: u64 = 1;
 
@@ -624,16 +627,22 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
     for (n, call) in calls.iter().enumerate() {
         let at = |e: String| format!("line {}: {e}", n + 1);
         if call.call == "reverse" {
-            if call.exit != Some(0) || !call.stdout_empty {
+            if call.exit != Some(0)
+                || !call.stdout_empty
+                || !call.stderr.is_empty()
+                || call.changed != Some(true)
+            {
                 return Err(at(format!(
-                    "the reverse of {} exited {:?} with standard output {}, not exit 0 and none",
+                    "the reverse of {} exited {:?} with standard output {}, standard error {:?} and changed {:?}, not exit 0, no output and the object restored",
                     call.plan,
                     call.exit,
                     if call.stdout_empty {
                         "empty"
                     } else {
                         "not empty"
-                    }
+                    },
+                    call.stderr,
+                    call.changed
                 )));
             }
             notes.push(format!(
@@ -649,6 +658,13 @@ fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
         let (signer, altered, _) = message(&call.role).map_err(at)?;
         let msg = json!({ "block": block, "signer": signer, "altered": altered });
         if call.role == "plan_expired" {
+            if not_after(block) + 1 > MAX_CLOCK {
+                return Err(at(format!(
+                    "the expired plan {} is block {block}, and its clock {} passes {MAX_CLOCK}, the MaxClock of specs/SignedPlans.conform.cfg",
+                    call.plan,
+                    not_after(block) + 1
+                )));
+            }
             while state.clock < not_after(block) + 1 {
                 state.clock += 1;
                 out.push(signed_line("Tick", None, state.observed(None, None, false)));
@@ -1036,6 +1052,18 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_bound_is_the_conform_config_s() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/SignedPlans.conform.cfg");
+        let cfg = fs::read_to_string(path).unwrap();
+        let bound: Vec<&str> = cfg
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("MaxClock = "))
+            .collect();
+        assert_eq!(bound, [MAX_CLOCK.to_string()]);
+    }
+
+    #[test]
     fn record_files_of_any_number_sort_by_number() {
         let dir = std::env::temp_dir().join(format!("record-trace-files-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -1251,6 +1279,29 @@ mod tests {
                 .unwrap_err()
                 .starts_with("line 7: the reverse of signed-0000000000000006 exited Some(2)")
         );
+        for (key, value) in [
+            ("changed", json!(false)),
+            ("changed", json!(null)),
+            ("stderr", json!("warning")),
+        ] {
+            let mut calls = base.clone();
+            calls[6][key] = value.clone();
+            let e = convert_signed_plans(&calls).unwrap_err();
+            assert!(
+                e.starts_with("line 7: the reverse of"),
+                "{key} {value}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_expired_plan_past_the_clock_bound_fails() {
+        // The expired plan as the fourth plan: block 4 needs the clock 8.
+        let mut calls = signed_fixture();
+        let expired = calls.remove(2);
+        calls.insert(3, expired);
+        let e = convert_signed_plans(&calls).unwrap_err();
+        assert!(e.starts_with("line 4: the expired plan signed-0000000000000003 is block 4, and its clock 8 passes 6"), "{e}");
     }
 
     #[test]

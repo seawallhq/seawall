@@ -170,7 +170,7 @@ The case signs its blocks itself, outside the gateway. The trace starts with a `
 ## Known gaps
 
 *   Revocation: a compromised executor can still send a block that the approver signed before the revocation. The block works on a target until its `not-after`, unless a person removes the key's line on the target (check_library.md, "Approver-signed plans", "Revocation"). `RevokedKeyStops` covers the gateway's path only.
-*   The signed-plans trace leaves out the reverse call, which SignedPlans.tla does not model. The converter checks that the reverse exits 0 with no standard output, skips it and prints a line for it. The trace also leaves out the real clock. The converter numbers the blocks and ticks a small clock, so that only the expired block is expired at its call.
+*   The signed-plans trace leaves out the reverse call, which SignedPlans.tla does not model. The converter checks that the reverse exits 0 with no output and restores the object, skips it and prints a line for it. The trace also leaves out the real clock. The converter numbers the blocks and ticks a small clock, so that only the expired block is expired at its call.
 *   FixFlow does not model a restart of the gateway. So a FixFlow trace ends before the first recovery line of its plan, and the converter prints a line for it. Record.tla models the restart and its recovery lines.
 *   Record.tla models the stop flag, not the `control` lines of `stop` and `resume`, which have no `corr`.
 *   FixFlow keeps the fact of a step over a reboot. The table of the firewall step lives in the running ruleset only, so a reboot reverses it (seawall.md, "The helper"). The model leaves that out.

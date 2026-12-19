@@ -66,7 +66,7 @@ The plans, in order:
 | A signed block whose `not-after` time is one day in the past | Refused with `plan_expired` |
 | A block signed by an Ed25519 key from a fixed seed, which no approvers file enrolls | Refused with `key_unknown` |
 | A signed block with the host key of `debian-clean` | Refused with `host_key_mismatch` |
-| A signed block | Exit 0 and no standard output. `inspect account_state guest` as `seawall-read` reads `locked`. Then `reverse <plan id>` exits 0 with no standard output |
+| A signed block | Exit 0 with no standard output and no standard error. `inspect account_state guest` as `seawall-read` reads `locked`. Then `reverse <plan id>` exits 0 with no output |
 | The same signed block again, after its reverse | Refused with `plan_replayed` |
 
 A refusal passes on exit 64, no standard output, and a standard error of exactly `seawall-helper: refused: <reason>`. After each refusal, the object's SHA-256, mode, owner and inode equal what the case read before the first plan. After the reverse, its SHA-256, mode and owner equal them too. The reverse can give the file a new inode.
@@ -77,7 +77,7 @@ The case reads `inspect pending` before and after, as `refused-forced` does, and
 
 ### The call lines
 
-With `--out`, the case writes one JSON object per helper call to `signed-plans.jsonl`, in the order sent. It writes each line as soon as it has the fields of the call, before it checks the call. So a failed run keeps the lines up to the failure.
+With `--out`, the case writes one JSON object per helper call to `signed-plans.jsonl`, in the order sent. It writes each line as soon as it has the fields of the call, before it checks the call. So a failed run keeps the lines up to the failure. The case empties the file before its first check, so a run that fails early leaves no lines of an earlier run.
 
 A call that returns no result, such as a timeout, writes no line. `seawall-record-trace --signed-plans` converts the file into a trace of `specs/SignedPlans.tla` ([specs/README.md](../../specs/README.md), "The signed-plans trace").
 
