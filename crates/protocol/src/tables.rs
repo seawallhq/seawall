@@ -16,8 +16,8 @@ pub const LISTENING_VALUES: [&str; 5] = [
 ];
 
 /// A program that the helper runs, by its absolute path. docs/designs/check_library.md, "The
-/// Rust helper", "Code rules", lists them. These are the ones that the read side runs. The paths
-/// are those of the packages of Debian 13 and Ubuntu 24.04, both merged-`/usr`.
+/// Rust helper", "Code rules", lists them. The table holds the programs of both sides, read and
+/// write. The paths are those of the packages of Debian 13 and Ubuntu 24.04, both merged-`/usr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     /// `/usr/sbin/sshd`, package `openssh-server`.
@@ -34,11 +34,17 @@ pub enum Program {
     DpkgQuery,
     /// `/usr/bin/getent`, package `libc-bin`.
     Getent,
+    /// `/usr/bin/systemd-run`, package `systemd`.
+    SystemdRun,
+    /// `/usr/sbin/usermod`, package `passwd`.
+    Usermod,
+    /// `/usr/bin/chage`, package `passwd`.
+    Chage,
 }
 
 impl Program {
     /// Every program, in the order of the enum.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 10] = [
         Self::Sshd,
         Self::Systemctl,
         Self::Ss,
@@ -46,6 +52,9 @@ impl Program {
         Self::Passwd,
         Self::DpkgQuery,
         Self::Getent,
+        Self::SystemdRun,
+        Self::Usermod,
+        Self::Chage,
     ];
 
     /// The name of the program, as a reason line names it.
@@ -58,6 +67,9 @@ impl Program {
             Self::Passwd => "passwd",
             Self::DpkgQuery => "dpkg-query",
             Self::Getent => "getent",
+            Self::SystemdRun => "systemd-run",
+            Self::Usermod => "usermod",
+            Self::Chage => "chage",
         }
     }
 
@@ -71,6 +83,9 @@ impl Program {
             Self::Passwd => "/usr/bin/passwd",
             Self::DpkgQuery => "/usr/bin/dpkg-query",
             Self::Getent => "/usr/bin/getent",
+            Self::SystemdRun => "/usr/bin/systemd-run",
+            Self::Usermod => "/usr/sbin/usermod",
+            Self::Chage => "/usr/bin/chage",
         }
     }
 }

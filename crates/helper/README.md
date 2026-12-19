@@ -1,10 +1,10 @@
 # crates/helper
 
-This crate is the Rust port of the helper's read side. The binary `seawall-helper` answers `inspect <fact> [<argument>]` for the first slice's 7 facts. It takes the same argument words as the shell helper [helper/seawall-helper](../../helper/seawall-helper). It refuses with the same reasons, prints the same values and uses the same exit codes: 0, 1 and 64.
+This crate is the Rust port of both sides of the helper, read and write. The binary `seawall-helper` answers `inspect <fact> [<argument>]` for the first slice's 7 facts. It also answers `apply`, `confirm` and `reverse` for the first slice's 3 step types. It takes the same argument words as the shell helper [helper/seawall-helper](../../helper/seawall-helper). It refuses with the same reasons, prints the same values and uses the same exit codes: 0, 1, 2 and 64.
 
-It implements CL0 task 5 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "The Rust helper" gives its code rules.
+It implements CL0 tasks 5 and 6 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". "The Rust helper" gives its code rules.
 
-Nothing installs or runs this binary yet. Targets still run the shell helper, until CL0 task 8 switches them. CL0 task 6 adds the write modes. Until then, `apply`, `confirm` and `reverse` are refused with exit 64 and the reason `this build has no write modes`.
+Nothing installs or runs this binary yet. Targets still run the shell helper, until CL0 task 8 switches them.
 
 ## How it reads a fact
 
@@ -16,17 +16,31 @@ The facts, the forms of their arguments and values, and the parsers come from [c
 
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
 
+## How it changes a target
+
+`apply`, `confirm` and `reverse` do what the shell helper does, in the same order. They keep the same saved state in `/var/lib/seawall-target/<plan id>/`, with the same files and forms. So the Rust helper can reverse or confirm a plan that the shell helper applied, and the other way round. They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
+
+*   The programs run as for `inspect`. Their standard output goes to `/dev/null`, except where the helper reads it.
+*   Every file change goes through `rustix`. Each file and folder is opened with `openat2` and `RESOLVE_NO_SYMLINKS`, so a link on its path is refused. A name changes only relative to its folder (`mkdirat`, `renameat`, `unlinkat`).
+*   The drop-in `/etc/ssh/sshd_config.d/00-seawall.conf` is written to `.00-seawall.conf.new` with `O_CREAT | O_EXCL`. It gets owner root:root and mode 0644, and is then renamed. A restore writes the saved copy the same way, with the owner, mode and times of the copy. It compares the bytes before the rename.
+*   A run that the reverse timer did not start waits at most 60 seconds for the lock. The timer's own reverse waits with no limit.
+
+A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise it prints `seawall-helper: <reason>` on stderr. It exits 1 when the target is as before. It exits 2 when the target can be changed, and then the saved state stays for a later reverse.
+
 ## Files
 
-*   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, with `Command` and `Refusal`. It builds on every host.
+*   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, with `Command` and `Refusal`. `check_step` holds the input rules of a step. It builds on every host.
 *   [src/main.rs](src/main.rs): the thin binary. Off Linux, it prints `seawall-helper: Linux only` and exits 64.
 *   [src/inspect.rs](src/inspect.rs): the 7 facts, behind the `Host` trait, so that the unit tests can use a fake machine.
-*   [src/run.rs](src/run.rs): runs a program and captures its standard output.
-*   [src/fsops.rs](src/fsops.rs): all file access of the read side. It reads a configuration file, expands an `Include` pattern of `sshd_config`, opens a file with no link on its path and lists the plan folders.
-*   [tests/refused_input.rs](tests/refused_input.rs): the refused `inspect` cases of [helper/tests/refused_input.sh](../../helper/tests/refused_input.sh) and its mode cases, with the shell's reasons.
+*   [src/write.rs](src/write.rs): `apply`, `confirm` and `reverse`, behind the `Target` trait. The unit tests use it with a temporary folder and fake programs.
+*   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
+*   [src/fsops.rs](src/fsops.rs): all file access of both sides. It reads a configuration file, expands an `Include` pattern of `sshd_config`, opens a file with no link on its path and lists the plan folders. It also creates, renames, copies and removes the files of the write side, and takes the lock.
+*   [tests/common/mod.rs](tests/common/mod.rs): every case of [helper/tests/refused_input.sh](../../helper/tests/refused_input.sh), with the shell's reason for each refused case. Both test files below use it.
+*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`.
+*   [tests/binary.rs](tests/binary.rs): runs the built binary on every case. A refused case must exit 64 with no stdout and one stderr line, and an accepted case must not exit 64. It refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`.
 
-`inspect.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests and `tests/dependencies.rs`. `tests/refused_input.rs` and the tests of `lib.rs` run on every host.
+`inspect.rs`, `write.rs`, `run.rs` and `fsops.rs` are Linux only (`#[cfg(target_os = "linux")]`), and so are their unit tests, `tests/binary.rs` and `tests/dependencies.rs`. `tests/refused_input.rs` and the tests of `lib.rs` run on every host.
 
 ## Test
 

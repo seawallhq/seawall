@@ -39,23 +39,42 @@ M3-E (TEST-2359, CL0 task 5, the read side) is on `main` at fbf551b, the review 
 
 ## Targets
 
-- [ ] `crates/helper/src/write.rs` (Create): `apply`, `confirm`, `reverse`, `Target`, `RealTarget`, `Failure`, their unit tests.
-- [ ] [crates/helper/src/lib.rs](../../../crates/helper/src/lib.rs) (Modify): the three write `Command` variants, `check_step`, the write arm of `parse_args`, `pub mod write` under the Linux `cfg`, the module comment.
-- [ ] [crates/helper/src/main.rs](../../../crates/helper/src/main.rs) (Modify): the write modes and their exit codes.
-- [ ] [crates/helper/src/run.rs](../../../crates/helper/src/run.rs) (Modify): `run_with_input`, and output to `/dev/null` for the write modes.
-- [ ] [crates/helper/src/fsops.rs](../../../crates/helper/src/fsops.rs) (Modify): the no-follow folder open, `mkdirat`, `renameat`, `unlinkat`, the drop-in write, the copy with owner, mode and times, the recursive remove of a saved state and the read of `/proc/self/cgroup`. The module comment says it is the file access of both sides, the only place where the helper opens, reads, lists or changes a file.
-- [ ] [crates/protocol/src/tables.rs](../../../crates/protocol/src/tables.rs) (Modify): `Program::SystemdRun`, `Usermod` and `Chage` with their paths, after they are checked. The `Program` comment "These are the ones that the read side runs" says that the table holds the programs of both sides. `[⚠️ UNVERIFIED]` `/usr/bin/systemd-run` (`systemd`), `/usr/sbin/usermod` (`passwd`) and `/usr/bin/chage` (`passwd`) on Debian 13 and Ubuntu 24.04: check them in the file lists of packages.debian.org and packages.ubuntu.com and record them under "Program paths" before the code uses them.
-- [ ] `crates/helper/tests/common/mod.rs` (Create): the shared case list.
-- [ ] [crates/helper/tests/refused_input.rs](../../../crates/helper/tests/refused_input.rs) (Modify): the refused write cases with the shell's reasons, the accepted write cases.
-- [ ] `crates/helper/tests/binary.rs` (Create): the built binary on every case.
-- [ ] [docs/dependencies.md](../../dependencies.md) (Modify): the `rustix` row names the system calls of the write side (`flock`, `mkdirat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `futimens`, `umask`). No feature changes.
-- [ ] [crates/helper/README.md](../../../crates/helper/README.md) (Modify): the write modes, their output and exit codes, `write.rs`, `tests/binary.rs` and `tests/common/mod.rs` in the file list, the first paragraph says the crate is the port of both sides, the `src/fsops.rs` line says all file access of both sides, and the sentence on the refused write modes goes (DOC1).
-- [ ] [crates/README.md](../../../crates/README.md) (Modify): the `helper/` row says "The Rust port of the helper, read and write sides, not yet installed".
-- [ ] [llms.txt](../../../llms.txt) (Modify): the `crates/helper/README.md` line says "the Rust port of the helper, read and write sides, seawall-helper, not yet installed".
-- [ ] [crates/protocol/README.md](../../../crates/protocol/README.md) (Modify, if its `tables.rs` line needs it): the program table holds the programs of both sides.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): the list of programs in "Code rules" adds `chage`, the `rustix` call list adds the calls the write side uses, and "Testing" says that `binary.rs` also runs each accepted write case and checks that its exit is not 64.
-- [ ] Writing audit (rule 18) of `crates/helper/README.md`, `crates/README.md`, `docs/dependencies.md` and `crates/protocol/README.md` if it changes, recorded under "## Writing audit": better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, one record per document and skill.
-- [ ] Targeted checks while iterating, then `scripts/check.sh` once before the diff review.
+- [x] `crates/helper/src/write.rs` (Create): `apply`, `confirm`, `reverse`, `Target`, `RealTarget`, `Failure`, their unit tests.
+- [x] [crates/helper/src/lib.rs](../../../crates/helper/src/lib.rs) (Modify): the three write `Command` variants, `check_step`, the write arm of `parse_args`, `pub mod write` under the Linux `cfg`, the module comment.
+- [x] [crates/helper/src/main.rs](../../../crates/helper/src/main.rs) (Modify): the write modes and their exit codes.
+- [x] [crates/helper/src/run.rs](../../../crates/helper/src/run.rs) (Modify): `run_with_input`, and output to `/dev/null` for the write modes.
+- [x] [crates/helper/src/fsops.rs](../../../crates/helper/src/fsops.rs) (Modify): the no-follow folder open, `mkdirat`, `renameat`, `unlinkat`, the drop-in write, the copy with owner, mode and times, the recursive remove of a saved state and the read of `/proc/self/cgroup`. The module comment says it is the file access of both sides, the only place where the helper opens, reads, lists or changes a file.
+- [x] [crates/protocol/src/tables.rs](../../../crates/protocol/src/tables.rs) (Modify): `Program::SystemdRun`, `Usermod` and `Chage` with their paths, after they are checked. The `Program` comment "These are the ones that the read side runs" says that the table holds the programs of both sides. `/usr/bin/systemd-run` (`systemd`), `/usr/sbin/usermod` (`passwd`) and `/usr/bin/chage` (`passwd`) on Debian 13 and Ubuntu 24.04: checked in the file lists of packages.debian.org and packages.ubuntu.com, recorded under "Program paths".
+- [x] `crates/helper/tests/common/mod.rs` (Create): the shared case list.
+- [x] [crates/helper/tests/refused_input.rs](../../../crates/helper/tests/refused_input.rs) (Modify): the refused write cases with the shell's reasons, the accepted write cases.
+- [x] `crates/helper/tests/binary.rs` (Create): the built binary on every case.
+- [x] [docs/dependencies.md](../../dependencies.md) (Modify): the `rustix` row names the system calls of the write side (`flock`, `mkdirat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `futimens`, `umask`). No feature changes.
+- [x] [crates/helper/README.md](../../../crates/helper/README.md) (Modify): the write modes, their output and exit codes, `write.rs`, `tests/binary.rs` and `tests/common/mod.rs` in the file list, the first paragraph says the crate is the port of both sides, the `src/fsops.rs` line says all file access of both sides, and the sentence on the refused write modes goes (DOC1).
+- [x] [crates/README.md](../../../crates/README.md) (Modify): the `helper/` row says "The Rust port of the helper, read and write sides, not yet installed".
+- [x] [llms.txt](../../../llms.txt) (Modify): the `crates/helper/README.md` line says "the Rust port of the helper, read and write sides, seawall-helper, not yet installed".
+- [x] [crates/protocol/README.md](../../../crates/protocol/README.md) (Modify, if its `tables.rs` line needs it): the program table holds the programs of both sides.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): the list of programs in "Code rules" adds `chage`, the `rustix` call list adds the calls the write side uses, and "Testing" says that `binary.rs` also runs each accepted write case and checks that its exit is not 64.
+- [x] Writing audit (rule 18) of `crates/helper/README.md`, `crates/README.md`, `docs/dependencies.md` and `crates/protocol/README.md` if it changes, recorded under "## Writing audit": better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, one record per document and skill.
+- [x] Targeted checks while iterating, then `scripts/check.sh` once before the diff review.
+
+## Program paths
+
+*   `/usr/bin/systemd-run`: in the file list of `systemd` on packages.debian.org (trixie, amd64) and packages.ubuntu.com (noble, amd64), checked 2026-12-19.
+*   `/usr/sbin/usermod` and `/usr/bin/chage`: in the file list of `passwd` on packages.debian.org (trixie, amd64) and packages.ubuntu.com (noble, amd64), checked 2026-12-19. `dpkg -S` in the `debian:13` and `ubuntu:24.04` images gives the same paths.
+
+## Test runs
+
+*   macOS: `cargo test -p helper`, `cargo clippy -p helper -p protocol --all-targets -- -D warnings` and the same clippy with `--target x86_64-unknown-linux-musl` pass.
+*   Linux container (`rust:1.100.1`, aarch64): `cargo test -p helper -p protocol --locked` passes as root with `SEAWALL_HELPER_TEST_AS_ROOT=1`, and `cargo test -p helper --locked` passes as uid 1000, with the accepted write cases of `binary.rs`.
+
+## Writing audit
+
+*   `crates/helper/README.md`, better-writing: four sentences over the 22-word limit of a concept page (the restore of the drop-in, the exit codes of a write mode, the `src/lib.rs` and `src/write.rs` lines), each split in two or three. The `src/fsops.rs` sentence of task 5 is over by three words and stays, as a list of four actions.
+*   `crates/helper/README.md`, no-ai-slop: detect mode found no pattern of the skill. No edit.
+*   `crates/helper/README.md`, humanizer: no finding. No edit.
+*   `crates/README.md` (the `helper/` row), better-writing, no-ai-slop and humanizer: no finding.
+*   `docs/dependencies.md` (the `rustix` row), better-writing, no-ai-slop and humanizer: no finding. The row is a list of system calls.
+*   `crates/protocol/README.md` did not change: its `tables.rs` line already says "the programs that the helper runs".
 
 ## Deferred empirical tests
 
@@ -77,10 +96,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (1 P1, 1 P2, 1 P3, all fixed in this checklist). Spec review closed, no known risks.
-*   Head: the commit that adds round 2 and its triage.
-*   Next: implementation (egm-lite 3) of the Targets.
-*   Read: this checklist, `helper/seawall-helper` lines 98 to 309 and 1038 to 1609, `helper/tests/refused_input.sh`, `crates/helper/src/`.
+*   Step done: implementation (egm-lite 3) of every Target, targeted checks and Linux container tests pass.
+*   Head: the commit that adds the write side.
+*   Next: diff review round 1 (egm-lite 4) of `git diff fbf551b`.
+*   Read: this checklist, `crates/helper/src/write.rs`, `fsops.rs`, `lib.rs`, `tests/`.
 
 ## Known risks
 

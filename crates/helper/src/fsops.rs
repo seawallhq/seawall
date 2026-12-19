@@ -1,17 +1,27 @@
-//! The file access of the read side: the only place where the helper opens, reads or lists a
-//! file. Files are opened and `stat`ed through `rustix` (docs/designs/check_library.md, "The
-//! Rust helper", "Code rules"). Reads of an open descriptor go through `std::fs::File`, and
-//! folders are listed with `std::fs::read_dir`.
+//! The file access of both sides, read and write: the only place where the helper opens, reads,
+//! lists or changes a file. Files are opened, `stat`ed and changed through `rustix`
+//! (docs/designs/check_library.md, "The Rust helper", "Code rules"). Reads and writes of an open
+//! descriptor go through `std::fs::File`, and the read side lists folders with
+//! `std::fs::read_dir`.
+//!
+//! The write side opens every file and folder that it changes with `openat2` and
+//! `RESOLVE_NO_SYMLINKS`, so a link anywhere on the path is refused, and changes a name only
+//! relative to its folder's descriptor (`mkdirat`, `renameat`, `unlinkat`). One read follows a
+//! link: `/proc/self/cgroup`, because `/proc/self` is one.
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use rustix::fs::{CWD, FileType, Mode, OFlags, ResolveFlags};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, FlockOperation, Gid, Mode, OFlags, ResolveFlags, Timespec,
+    Timestamps, Uid,
+};
 
 /// Why a file cannot be read.
 #[derive(Debug)]
@@ -126,6 +136,342 @@ pub fn plan_dirs(dir: &Path) -> Result<Vec<String>, FsError> {
         names.push(name.to_string());
     }
     Ok(names)
+}
+
+// --- The write side ---------------------------------------------------------------------------
+
+/// Sets the file mode mask to 0077, as the shell's `umask 077` of `enter_write_mode`: every file
+/// and folder that the write modes create is the owner's only, unless a mode sets its own.
+pub fn private_umask() {
+    rustix::process::umask(Mode::from_raw_mode(0o077));
+}
+
+/// Whether the path exists after links: the shell's `[ -e ]`.
+pub fn exists(path: &Path) -> bool {
+    rustix::fs::stat(path).is_ok()
+}
+
+/// Whether the path is a directory after links: the shell's `[ -d ]`.
+pub fn is_directory(path: &Path) -> bool {
+    is_dir(path)
+}
+
+/// Whether the path is a regular file after links: the shell's `[ -f ]`.
+pub fn is_file(path: &Path) -> bool {
+    rustix::fs::stat(path)
+        .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile)
+}
+
+/// Whether the path itself is a symbolic link: the shell's `[ -L ]`.
+pub fn is_link(path: &Path) -> bool {
+    rustix::fs::lstat(path).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Symlink)
+}
+
+/// The folder of a path and the last name in it. A path that ends in `/`, `.` or `..`, or has no
+/// folder, is refused.
+fn split(path: &Path) -> Result<(&Path, &OsStr), FsError> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => Ok((parent, name)),
+        _ => Err(FsError::Io(io::Error::from(io::ErrorKind::InvalidInput))),
+    }
+}
+
+/// Opens a folder with no link anywhere on its path.
+fn open_dir(path: &Path) -> Result<OwnedFd, FsError> {
+    Ok(rustix::fs::openat2(
+        CWD,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS,
+    )?)
+}
+
+/// Opens `name` in the open folder `dir` with `flags`, refusing a link.
+fn open_in(dir: &OwnedFd, name: &OsStr, flags: OFlags, mode: u32) -> Result<OwnedFd, FsError> {
+    Ok(rustix::fs::openat2(
+        dir,
+        name,
+        flags | OFlags::CLOEXEC | OFlags::NOCTTY,
+        Mode::from_raw_mode(mode),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
+    )?)
+}
+
+/// Creates the folder `path` with mode 0700, as `mkdir -m 0700` does under `umask 077`. A path
+/// that exists is an error.
+pub fn make_private_dir(path: &Path) -> Result<(), FsError> {
+    let (parent, name) = split(path)?;
+    let dir = open_dir(parent)?;
+    rustix::fs::mkdirat(&dir, name, Mode::from_raw_mode(0o700))?;
+    Ok(())
+}
+
+/// Renames `from` to `to`, two names in the same folder: the shell's `mv` of a saved state.
+pub fn rename(from: &Path, to: &Path) -> Result<(), FsError> {
+    let (parent, from_name) = split(from)?;
+    let (to_parent, to_name) = split(to)?;
+    if parent != to_parent {
+        return Err(FsError::Io(io::Error::from(io::ErrorKind::InvalidInput)));
+    }
+    let dir = open_dir(parent)?;
+    rustix::fs::renameat(&dir, from_name, &dir, to_name)?;
+    Ok(())
+}
+
+/// Removes `name` from the open folder `dir`. An absent name counts as removed, as for `rm -f`.
+fn unlink_in(dir: &OwnedFd, name: &OsStr) -> Result<(), FsError> {
+    match rustix::fs::unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Removes a file or a link: the shell's `rm -f`. An absent path counts as removed.
+pub fn remove_file(path: &Path) -> Result<(), FsError> {
+    let (parent, name) = split(path)?;
+    let dir = open_dir(parent)?;
+    unlink_in(&dir, name)
+}
+
+/// Removes a path and, for a folder, everything in it: the shell's `rm -rf`. An absent path
+/// counts as removed. A link is removed, never followed.
+pub fn remove_tree(path: &Path) -> Result<(), FsError> {
+    let (parent, name) = split(path)?;
+    let dir = open_dir(parent)?;
+    remove_in(&dir, name)
+}
+
+/// Removes `name` from the open folder `dir`, a folder with what it holds.
+fn remove_in(dir: &OwnedFd, name: &OsStr) -> Result<(), FsError> {
+    let stat = match rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return unlink_in(dir, name);
+    }
+    let inner = open_in(dir, name, OFlags::RDONLY | OFlags::DIRECTORY, 0)?;
+    let mut names = Vec::new();
+    for entry in Dir::read_from(&inner)? {
+        let entry = entry?;
+        let entry_name = entry.file_name().to_bytes();
+        if entry_name != b"." && entry_name != b".." {
+            names.push(OsStr::from_bytes(entry_name).to_os_string());
+        }
+    }
+    for entry_name in names {
+        remove_in(&inner, &entry_name)?;
+    }
+    rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
+    Ok(())
+}
+
+/// Writes `bytes` to the new file `path`, with mode 0600 under `umask 077`, as the shell's
+/// `printf ... >"$tmp/<file>"` in a folder that it has just created. A path that exists is an
+/// error.
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    let (parent, name) = split(path)?;
+    let dir = open_dir(parent)?;
+    let fd = open_in(
+        &dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+        0o666,
+    )?;
+    File::from(fd).write_all(bytes)?;
+    Ok(())
+}
+
+/// Creates the file `path` empty, or empties it: the shell's `true >"$saved/reverse-failed"`.
+/// A link on the path is refused.
+pub fn touch(path: &Path) -> Result<(), FsError> {
+    let (parent, name) = split(path)?;
+    let dir = open_dir(parent)?;
+    open_in(
+        &dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC,
+        0o666,
+    )?;
+    Ok(())
+}
+
+/// The text of a small file of a saved state, opened with no link on its path and read to the
+/// end: the shell's `$(cat <file>)`, which also cuts every trailing newline. Anything but a regular
+/// file is refused. Each invalid UTF-8 byte becomes U+FFFD.
+pub fn read_text(path: &Path) -> Result<String, FsError> {
+    let mut bytes = Vec::new();
+    File::from(open_no_follow(path)?).read_to_end(&mut bytes)?;
+    let mut text = String::from_utf8_lossy(&bytes).into_owned();
+    text.truncate(text.trim_end_matches('\n').len());
+    Ok(text)
+}
+
+/// The text of `/proc/self/cgroup`, read through the link `/proc/self` as the shell's `cat` reads
+/// it.
+pub fn read_self_cgroup() -> Result<String, FsError> {
+    let bytes = std::fs::read("/proc/self/cgroup")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The temporary name of the drop-in, in the drop-in's folder.
+pub const DROP_IN_NEW: &str = ".00-seawall.conf.new";
+
+/// Writes the file `name` in the folder `dir` as rule 4 of the helper's rules says: the
+/// temporary file [`DROP_IN_NEW`] is removed when it is left over, created with `O_CREAT |
+/// O_EXCL` in the folder opened with no link on its path, filled with `bytes`, given the owner
+/// `uid`:`gid` and `mode`, and renamed to `name`. On a failure, the temporary file is removed.
+pub fn write_replace(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    owner: (u32, u32),
+    mode: u32,
+) -> Result<(), FsError> {
+    let folder = open_dir(dir)?;
+    let new = OsStr::new(DROP_IN_NEW);
+    unlink_in(&folder, new)?;
+    let result = (|| {
+        let fd = open_in(
+            &folder,
+            new,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+            0o600,
+        )?;
+        let mut file = File::from(fd);
+        file.write_all(bytes)?;
+        rustix::fs::fchown(
+            &file,
+            Some(Uid::from_raw(owner.0)),
+            Some(Gid::from_raw(owner.1)),
+        )?;
+        rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))?;
+        rustix::fs::renameat(&folder, new, &folder, name)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unlink_in(&folder, new);
+    }
+    result
+}
+
+/// The owner, mode and times that `cp -p` keeps, set on `to` from `from`.
+fn keep_attributes(from: &impl AsFd, to: &impl AsFd) -> Result<(), FsError> {
+    let stat = rustix::fs::fstat(from)?;
+    rustix::fs::fchown(
+        to,
+        Some(Uid::from_raw(stat.st_uid)),
+        Some(Gid::from_raw(stat.st_gid)),
+    )?;
+    rustix::fs::fchmod(to, Mode::from_raw_mode(stat.st_mode & 0o7777))?;
+    // The field types differ between targets, so each is converted.
+    #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+    let times = Timestamps {
+        last_access: Timespec {
+            tv_sec: stat.st_atime as i64,
+            tv_nsec: (stat.st_atime_nsec as i64).try_into().unwrap_or(0),
+        },
+        last_modification: Timespec {
+            tv_sec: stat.st_mtime as i64,
+            tv_nsec: (stat.st_mtime_nsec as i64).try_into().unwrap_or(0),
+        },
+    };
+    rustix::fs::futimens(to, &times)?;
+    Ok(())
+}
+
+/// Copies the regular file `from` to the new file `to` with its owner, mode and times: the
+/// shell's `cp -p` into a folder that it has just created. Neither path may hold a link.
+pub fn copy_new(from: &Path, to: &Path) -> Result<(), FsError> {
+    let source = open_no_follow(from)?;
+    let (parent, name) = split(to)?;
+    let dir = open_dir(parent)?;
+    let fd = open_in(
+        &dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL,
+        0o600,
+    )?;
+    let mut bytes = Vec::new();
+    File::from(source.try_clone()?).read_to_end(&mut bytes)?;
+    let mut file = File::from(fd);
+    file.write_all(&bytes)?;
+    keep_attributes(&source, &file)?;
+    Ok(())
+}
+
+/// Puts the saved copy `from` back as the file `name` of the folder `dir`: the shell's `cp -p`
+/// and `cmp -s` of `restore_ssh`. The bytes go to [`DROP_IN_NEW`], created as in
+/// [`write_replace`], which gets the owner, mode and times of the copy. The bytes of that file are
+/// read back and compared with the copy before the rename to `name`. On a failure, the temporary
+/// file is removed.
+pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> {
+    let source = open_no_follow(from)?;
+    let mut bytes = Vec::new();
+    File::from(source.try_clone()?).read_to_end(&mut bytes)?;
+    let folder = open_dir(dir)?;
+    let new = OsStr::new(DROP_IN_NEW);
+    unlink_in(&folder, new)?;
+    let result = (|| {
+        let fd = open_in(
+            &folder,
+            new,
+            OFlags::RDWR | OFlags::CREATE | OFlags::EXCL,
+            0o600,
+        )?;
+        let mut file = File::from(fd);
+        file.write_all(&bytes)?;
+        keep_attributes(&source, &file)?;
+        file.rewind()?;
+        let mut back = Vec::new();
+        file.read_to_end(&mut back)?;
+        if back != bytes {
+            return Err(FsError::Io(io::Error::other("the copy differs")));
+        }
+        rustix::fs::renameat(&folder, new, &folder, name)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unlink_in(&folder, new);
+    }
+    result
+}
+
+/// Opens the lock file `path` for appending, created with mode 0600 when absent, with no link on
+/// its path: the shell's `exec 9>>"$lock_file"`.
+pub fn open_lock(path: &Path) -> Result<OwnedFd, FsError> {
+    let (parent, name) = split(path)?;
+    let dir = open_dir(parent)?;
+    open_in(
+        &dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::APPEND,
+        0o666,
+    )
+}
+
+/// Takes the exclusive lock on `fd`, waiting with no limit: the shell's `flock 9`.
+pub fn lock(fd: &OwnedFd) -> Result<(), FsError> {
+    Ok(rustix::fs::flock(fd, FlockOperation::LockExclusive)?)
+}
+
+/// Tries the exclusive lock on `fd` every 100 ms for `wait`: the shell's `flock -w 60 9`.
+/// `Ok(false)` when another descriptor held it the whole time.
+pub fn lock_within(fd: &OwnedFd, wait: Duration) -> Result<bool, FsError> {
+    let start = Instant::now();
+    loop {
+        match rustix::fs::flock(fd, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(true),
+            Err(rustix::io::Errno::WOULDBLOCK | rustix::io::Errno::INTR) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if start.elapsed() >= wait {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The pathname expansion of `for ssh_file in $ssh_pattern` under `LC_ALL=C`. Per path

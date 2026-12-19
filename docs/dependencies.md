@@ -17,7 +17,7 @@ Checked on 2026-12-19. The version is the one in `Cargo.lock`. The newest releas
 | Command line | `clap` | 4.6.10 | `derive` | `cli` | MIT OR Apache-2.0 | 4.6.10 |
 | SSH keys of `init` | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519` | `cli`, `russh` | Apache-2.0 OR MIT | 0.7.0 |
 | Random keys and the installation identifier | `rand` | 0.10.5 | Default | `cli`, and `gateway` and `executor` for their tests | MIT OR Apache-2.0 | 0.10.5 |
-| System calls of the helper: `open`, `openat2`, `fstat`, `lstat` and `stat` | `rustix` | 1.1.6 | `default-features = false`, `fs`, `process`, `system`, `std`, on Linux only | `helper` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.1.6 |
+| System calls of the helper: `open`, `openat2`, `fstat`, `lstat` and `stat` on the read side, and `flock`, `mkdirat`, `renameat`, `unlinkat`, `fchown`, `fchmod`, `futimens` and `umask` on the write side | `rustix` | 1.1.6 | `default-features = false`, `fs`, `process`, `system`, `std`, on Linux only | `helper` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 1.1.6 |
 | Caller's user and groups, record lock, owners and modes of `init` | `nix` | 0.32.0 | `fs`, `socket` and `user` in `gateway`, `socket` and `user` in `executor`, `fs` and `user` in `cli` | `gateway`, `executor`, `cli` | MIT | 0.32.0 |
 
 Every locked version is the newest stable release on the check date, so no update is open.
