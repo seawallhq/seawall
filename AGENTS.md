@@ -316,7 +316,7 @@ The builder checks the newest release on the day of the change, at the package r
 
 Other repositories of the owner use this process. These rules come from problems found there:
 
-*   Pass diffs to reviewers as files: `rtk bypass git diff <base> > FILE`. The command-output filter shortens diffs, and a review of a shortened diff misses code.
+*   Pass diffs to reviewers as files: `git diff <base> > FILE`. A reviewer reads the whole diff from the file.
 *   In a test that runs `git`, clear every `GIT_*` environment variable first. Inside a pre-push hook, those variables point at the real repository.
 *   Create worktrees with `--no-track`, so task branches do not track `main`.
 *   Keep tests away from real user data, real servers, SSH keys of the user and virtual machines outside their own names. Use temporary folders.
