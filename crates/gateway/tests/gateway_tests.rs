@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+// The accounts of `default-account-unlocked`, in file order: the helper's account list.
+use protocol::tables::ACCOUNTS;
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::LineEnding;
 use serde_json::{Value, json};
@@ -717,9 +719,6 @@ fn scope_check_with_a_missing_read_key() {
 }
 
 // --- check -------------------------------------------------------------------------------
-
-/// The accounts of `default-account-unlocked`, in file order.
-const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
 
 /// The built-in check files in file-name order, with their facts.
 const CHECKS: [(&str, &str); 4] = [

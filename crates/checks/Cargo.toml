@@ -7,5 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+protocol = { path = "../protocol" }
 serde = { version = "1.0.230", features = ["derive"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

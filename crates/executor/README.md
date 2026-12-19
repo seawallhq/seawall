@@ -23,7 +23,7 @@ Before each mode, the executor runs the gateway's gate on the same SSH session. 
 
 ## Files
 
-*   [Cargo.toml](Cargo.toml): the crate and its binary `seawall-executord`. It uses the `scope` and `read` modules of the [gateway](../gateway/README.md) crate.
+*   [Cargo.toml](Cargo.toml): the crate and its binary `seawall-executord`. It uses the `scope` and `read` modules of the [gateway](../gateway/README.md) crate. It takes the forms of the step types and of the plan id, and the guard delay range, from the [protocol](../protocol/README.md) crate.
 *   [src/main.rs](src/main.rs): the arguments, the socket, the caller check, the framing, the request checks, the gate, the mode call and its exit mapping, and the responses.
 *   [tests/executor_tests.rs](tests/executor_tests.rs): the caller check, the refusals and `apply`, `confirm` and `reverse` against a test SSH server.
 

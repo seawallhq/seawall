@@ -185,21 +185,21 @@ fn planted_and_clean_values() {
 fn reversible_files_plan_the_apply_words() {
     let files = library();
     let plan = get(&files, "ssh-password-login").plan(None).unwrap();
-    assert_eq!(plan.step.as_str(), "ssh_disable_password_login");
+    assert_eq!(plan.step.name(), "ssh_disable_password_login");
     assert!(plan.parameters.is_empty());
     assert_eq!(plan.health, [HealthCheck::SshReconnect]);
 
     let plan = get(&files, "default-account-unlocked")
         .plan(Some("guest"))
         .unwrap();
-    assert_eq!(plan.step.as_str(), "account_lock");
+    assert_eq!(plan.step.name(), "account_lock");
     assert_eq!(plan.parameters, ["guest"]);
     assert_eq!(plan.health, [HealthCheck::SshReconnect]);
 
     let plan = get(&files, "management-port-public")
         .plan(Some("8080"))
         .unwrap();
-    assert_eq!(plan.step.as_str(), "firewall_restrict_port");
+    assert_eq!(plan.step.name(), "firewall_restrict_port");
     assert_eq!(
         plan.parameters,
         ["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"]

@@ -142,7 +142,7 @@ where
     /// Runs one check file: one read for each argument in file order, or one read with no
     /// argument for a fact that takes none.
     pub fn check(&mut self, file: &CheckFile) -> Line {
-        let arguments: Vec<Option<&str>> = if file.detect.fact.takes_argument() {
+        let arguments: Vec<Option<&str>> = if !file.detect.fact.arguments().is_empty() {
             file.detect
                 .arguments
                 .iter()
@@ -156,7 +156,7 @@ where
         let mut states = Vec::with_capacity(arguments.len());
         let mut results = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let value = self.read(file.detect.fact.as_str(), argument);
+            let value = self.read(file.detect.fact.name(), argument);
             let distribution = if package_version {
                 Some(match &os_release {
                     Some(Ok(d)) => Ok(d.as_str()),
@@ -194,7 +194,7 @@ where
         let mut outputs = json!({
             "check": file.id,
             "class": class_name(file.class),
-            "fact": file.detect.fact.as_str(),
+            "fact": file.detect.fact.name(),
             "reason": reason,
             "results": results,
         });
@@ -222,9 +222,9 @@ where
 /// so this is the check of its argument that `CheckFile::plan` makes for a reversible file.
 pub fn fits(file: &CheckFile, argument: Option<&str>) -> bool {
     match argument {
-        None => !file.detect.fact.takes_argument(),
+        None => file.detect.fact.arguments().is_empty(),
         Some(a) => {
-            file.detect.fact.takes_argument() && file.detect.arguments.iter().any(|x| x == a)
+            !file.detect.fact.arguments().is_empty() && file.detect.arguments.iter().any(|x| x == a)
         }
     }
 }
@@ -246,7 +246,7 @@ pub fn finding_result<'a>(outputs: &'a Value, argument: Option<&str>) -> Option<
 /// *   Any other fact: `<fact> [<argument>] is <value>`.
 pub fn advice(file: &CheckFile, outputs: &Value, argument: Option<&str>) -> Option<String> {
     let value = finding_result(outputs, argument)?["value"].as_str()?;
-    let fact = file.detect.fact.as_str();
+    let fact = file.detect.fact.name();
     if let (Finding::Below(below), Some(package), Some(distribution)) = (
         &file.detect.finding,
         argument,

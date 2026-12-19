@@ -4,9 +4,12 @@
 //! A check file is TOML. [`parse`] checks the text, and [`load`] reads a file, checks it and also
 //! checks that the file name is `<id>.toml`. The format is in "Check files" of
 //! docs/designs/seawall.md. The closed lists of facts, step types, health types and accounts are
-//! [`FACTS`], [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`], the one copy of each in the tool.
-//! tests/format_tests.rs checks that they match helper/seawall-helper and "Closed lists" of the
-//! design.
+//! [`FACTS`], [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`]. They live in crates/protocol,
+//! the one copy of each in the tool, and this crate re-exports them with the types [`Fact`],
+//! [`StepType`] and [`Health`]. The argument forms and Debian version order also come from
+//! crates/protocol. tests/format_tests.rs checks the lists against "Closed lists" of
+//! docs/designs/seawall.md and against the rows of docs/designs/check_library.md that the
+//! milestone [`protocol::MILESTONE`] has reached.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -14,47 +17,17 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use protocol::args::{valid_addresses, valid_distribution, valid_package_name, valid_plan_id};
+use protocol::debver::{compare_debian_versions, valid_debian_version};
+pub use protocol::facts::{FACTS, Fact};
+pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};
+pub use protocol::tables::ACCOUNTS;
+use protocol::tables::NEVER_LOCKED;
 use serde::Deserialize;
-
-/// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 7] = [
-    "ssh_password_login",
-    "account_state",
-    "listening",
-    "package_version",
-    "helper_checksum",
-    "pending",
-    "os_release",
-];
-
-/// The step types of the helper's `apply`, in the order of "Closed lists".
-pub const STEP_TYPES: [&str; 3] = [
-    "ssh_disable_password_login",
-    "account_lock",
-    "firewall_restrict_port",
-];
-
-/// The health types that the tool runs from its own machine, in the order of "Closed lists".
-pub const HEALTH_TYPES: [&str; 2] = ["ssh_reconnect", "tcp_connect"];
-
-/// The accounts that `account_lock` may lock: the helper's closed account list.
-pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
-
-/// The accounts that `account_lock` never locks, whatever a list says.
-const NEVER_LOCKED: [&str; 3] = ["root", "seawall-read", "seawall-write"];
 
 /// The most arguments of one check file, the most packages of `detect.below`, and the most
 /// distributions of one package.
 const MAX_ARGUMENTS: usize = 64;
-
-/// The values that `listening` prints.
-const LISTENING_VALUES: [&str; 5] = [
-    "not-listening",
-    "local-only",
-    "non-local firewall=allowed",
-    "non-local firewall=restricted",
-    "non-local firewall=blocked",
-];
 
 /// Why a check file was refused. The message names the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,179 +102,6 @@ pub enum Class {
     Reversible,
     /// The tool gives advice only.
     HumanOnly,
-}
-
-/// A fact of the helper's `inspect`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fact {
-    /// `ssh_password_login`
-    SshPasswordLogin,
-    /// `account_state <name>`
-    AccountState,
-    /// `listening <port>`
-    Listening,
-    /// `package_version <name>`
-    PackageVersion,
-    /// `helper_checksum`
-    HelperChecksum,
-    /// `pending`
-    Pending,
-    /// `os_release`
-    OsRelease,
-}
-
-impl Fact {
-    const ALL: [Self; 7] = [
-        Self::SshPasswordLogin,
-        Self::AccountState,
-        Self::Listening,
-        Self::PackageVersion,
-        Self::HelperChecksum,
-        Self::Pending,
-        Self::OsRelease,
-    ];
-
-    /// The name of the fact, as in [`FACTS`].
-    pub fn as_str(self) -> &'static str {
-        FACTS[self as usize]
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|f| f.as_str() == name)
-    }
-
-    /// Whether the fact takes an argument: an account name, a port or a package name.
-    pub fn takes_argument(self) -> bool {
-        matches!(
-            self,
-            Self::AccountState | Self::Listening | Self::PackageVersion
-        )
-    }
-
-    /// The helper's form of the argument of the fact.
-    fn valid_argument(self, argument: &str) -> bool {
-        match self {
-            Self::AccountState => valid_account_name(argument),
-            Self::Listening => valid_port(argument),
-            Self::PackageVersion => valid_package_name(argument),
-            Self::SshPasswordLogin | Self::HelperChecksum | Self::Pending | Self::OsRelease => {
-                false
-            }
-        }
-    }
-
-    /// Whether the helper can print the value for this fact. For `package_version` that is a
-    /// Debian version or `not-installed`.
-    fn can_print(self, value: &str) -> bool {
-        match self {
-            Self::SshPasswordLogin => matches!(value, "enabled" | "disabled"),
-            Self::AccountState => matches!(value, "absent" | "locked" | "unlocked"),
-            Self::Listening => LISTENING_VALUES.contains(&value),
-            Self::PackageVersion => value == "not-installed" || valid_debian_version(value),
-            Self::HelperChecksum => {
-                value.len() == 64
-                    && value
-                        .bytes()
-                        .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-            }
-            Self::Pending => {
-                value == "none" || {
-                    let lines: Vec<&str> = value.split('\n').collect();
-                    lines.iter().all(|l| valid_plan_id(l)) && lines.windows(2).all(|w| w[0] < w[1])
-                }
-            }
-            Self::OsRelease => valid_distribution(value),
-        }
-    }
-
-    /// Whether the value can be the `detect.finding` of the fact: one value it can print, and
-    /// for `pending` `none` or one plan id.
-    fn valid_finding(self, value: &str) -> bool {
-        match self {
-            Self::Pending => value == "none" || valid_plan_id(value),
-            Self::PackageVersion => false,
-            _ => self.can_print(value),
-        }
-    }
-}
-
-/// A step type of the helper's `apply`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepType {
-    /// `ssh_disable_password_login`
-    SshDisablePasswordLogin,
-    /// `account_lock <name>`
-    AccountLock,
-    /// `firewall_restrict_port <port> <allowed addresses>`
-    FirewallRestrictPort,
-}
-
-impl StepType {
-    const ALL: [Self; 3] = [
-        Self::SshDisablePasswordLogin,
-        Self::AccountLock,
-        Self::FirewallRestrictPort,
-    ];
-
-    /// The name of the step type, as in [`STEP_TYPES`].
-    pub fn as_str(self) -> &'static str {
-        STEP_TYPES[self as usize]
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|s| s.as_str() == name)
-    }
-
-    /// Whether the step can cut the tool's access, so that it needs a guard delay.
-    pub fn reachability_affecting(self) -> bool {
-        matches!(
-            self,
-            Self::SshDisablePasswordLogin | Self::FirewallRestrictPort
-        )
-    }
-
-    /// The findings of its fact that the step repairs.
-    fn repairs(self) -> &'static [&'static str] {
-        match self {
-            Self::SshDisablePasswordLogin => &["enabled"],
-            Self::AccountLock => &["unlocked"],
-            Self::FirewallRestrictPort => &[
-                "non-local firewall=allowed",
-                "non-local firewall=restricted",
-            ],
-        }
-    }
-
-    /// The one fact that the step fixes.
-    fn fact(self) -> Fact {
-        match self {
-            Self::SshDisablePasswordLogin => Fact::SshPasswordLogin,
-            Self::AccountLock => Fact::AccountState,
-            Self::FirewallRestrictPort => Fact::Listening,
-        }
-    }
-}
-
-/// A health type of a check file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Health {
-    /// `ssh_reconnect`: a new SSH connection to the target.
-    SshReconnect,
-    /// `tcp_connect`: a TCP connection to the port of the finding.
-    TcpConnect,
-}
-
-impl Health {
-    const ALL: [Self; 2] = [Self::SshReconnect, Self::TcpConnect];
-
-    /// The name of the health type, as in [`HEALTH_TYPES`].
-    pub fn as_str(self) -> &'static str {
-        HEALTH_TYPES[self as usize]
-    }
-
-    fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|h| h.as_str() == name)
-    }
 }
 
 /// What counts as a finding.
@@ -461,6 +261,37 @@ pub struct Plan {
     pub health: Vec<HealthCheck>,
 }
 
+/// Whether the value can be the `detect.finding` of the fact: one value it can print, and for
+/// `pending` `none` or one plan id.
+fn valid_finding(fact: Fact, value: &str) -> bool {
+    match fact {
+        Fact::Pending => value == "none" || valid_plan_id(value),
+        Fact::PackageVersion => false,
+        _ => fact.can_print(value),
+    }
+}
+
+/// The findings of its fact that the step repairs.
+fn repairs(step: StepType) -> &'static [&'static str] {
+    match step {
+        StepType::SshDisablePasswordLogin => &["enabled"],
+        StepType::AccountLock => &["unlocked"],
+        StepType::FirewallRestrictPort => &[
+            "non-local firewall=allowed",
+            "non-local firewall=restricted",
+        ],
+    }
+}
+
+/// The one fact that the step fixes.
+fn fact_of(step: StepType) -> Fact {
+    match step {
+        StepType::SshDisablePasswordLogin => Fact::SshPasswordLogin,
+        StepType::AccountLock => Fact::AccountState,
+        StepType::FirewallRestrictPort => Fact::Listening,
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawFile {
@@ -586,35 +417,35 @@ fn check_detect(raw: RawDetect) -> Result<Detect, FormatError> {
     if raw.below.is_some() {
         return Err(FormatError::BadFixedVersion(format!(
             "detect.below: only for package_version, not {}",
-            fact.as_str()
+            fact.name()
         )));
     }
-    let arguments = match (fact.takes_argument(), raw.arguments) {
+    let arguments = match (!fact.arguments().is_empty(), raw.arguments) {
         (false, None) => Vec::new(),
         (false, Some(_)) => {
             return Err(FormatError::BadArgument(format!(
                 "detect.arguments: {} takes no argument",
-                fact.as_str()
+                fact.name()
             )));
         }
         (true, None) => {
             return Err(FormatError::BadArgument(format!(
                 "detect.arguments: {} needs 1 to {MAX_ARGUMENTS} arguments",
-                fact.as_str()
+                fact.name()
             )));
         }
         (true, Some(arguments)) => {
             if arguments.is_empty() || arguments.len() > MAX_ARGUMENTS {
                 return Err(FormatError::BadArgument(format!(
                     "detect.arguments: {} needs 1 to {MAX_ARGUMENTS} arguments",
-                    fact.as_str()
+                    fact.name()
                 )));
             }
             for (i, argument) in arguments.iter().enumerate() {
-                if !fact.valid_argument(argument) {
+                if fact.check_arguments(&[argument.as_str()]).is_err() {
                     return Err(FormatError::BadArgument(format!(
                         "detect.arguments: {argument:?} is not a valid argument of {}",
-                        fact.as_str()
+                        fact.name()
                     )));
                 }
                 if arguments[..i].contains(argument) {
@@ -629,13 +460,13 @@ fn check_detect(raw: RawDetect) -> Result<Detect, FormatError> {
     let finding = raw.finding.ok_or_else(|| {
         FormatError::BadFinding(format!(
             "detect.finding: {} needs the value that counts as a finding",
-            fact.as_str()
+            fact.name()
         ))
     })?;
-    if !fact.valid_finding(&finding) {
+    if !valid_finding(fact, &finding) {
         return Err(FormatError::BadFinding(format!(
             "detect.finding: {} cannot print {finding:?}",
-            fact.as_str()
+            fact.name()
         )));
     }
     Ok(Detect {
@@ -686,20 +517,20 @@ fn check_fix(raw: RawFix, detect: &Detect) -> Result<Fix, FormatError> {
     let step = StepType::from_name(&raw.step).ok_or_else(|| {
         FormatError::UnknownStep(format!("fix.step: unknown step type {:?}", raw.step))
     })?;
-    if step.fact() != detect.fact {
+    if fact_of(step) != detect.fact {
         return Err(FormatError::StepMismatch(format!(
             "fix.step: {} needs detect.fact = {:?}, not {:?}",
-            step.as_str(),
-            step.fact().as_str(),
-            detect.fact.as_str()
+            step.name(),
+            fact_of(step).name(),
+            detect.fact.name()
         )));
     }
     if let Finding::Value(finding) = &detect.finding
-        && !step.repairs().contains(&finding.as_str())
+        && !repairs(step).contains(&finding.as_str())
     {
         return Err(FormatError::BadFinding(format!(
             "detect.finding: {} does not repair {finding:?}",
-            step.as_str()
+            step.name()
         )));
     }
     match step {
@@ -707,7 +538,7 @@ fn check_fix(raw: RawFix, detect: &Detect) -> Result<Fix, FormatError> {
             if raw.allowed.is_some() {
                 return Err(FormatError::BadParameter(format!(
                     "fix.allowed: {} takes no allowed addresses",
-                    step.as_str()
+                    step.name()
                 )));
             }
         }
@@ -775,9 +606,10 @@ impl CheckFile {
     /// none for a fact that takes none.
     fn fits(&self, argument: Option<&str>) -> bool {
         match argument {
-            None => !self.detect.fact.takes_argument(),
+            None => self.detect.fact.arguments().is_empty(),
             Some(a) => {
-                self.detect.fact.takes_argument() && self.detect.arguments.iter().any(|x| x == a)
+                !self.detect.fact.arguments().is_empty()
+                    && self.detect.arguments.iter().any(|x| x == a)
             }
         }
     }
@@ -874,439 +706,9 @@ fn valid_id(s: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
-/// An account name: `^[a-z_][a-z0-9_-]{0,31}$`.
-fn valid_account_name(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 32
-        && (b[0].is_ascii_lowercase() || b[0] == b'_')
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-}
-
-/// A port: a decimal from 1 to 65535 with no leading zero.
-fn valid_port(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 5
-        && !s.starts_with('0')
-        && s.bytes().all(|c| c.is_ascii_digit())
-        && s.parse::<u32>().is_ok_and(|p| p <= 65_535)
-}
-
-/// A package name: `^[a-z0-9][a-z0-9+.-]+$`.
-fn valid_package_name(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() >= 2
-        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
-        && b.iter().all(|&c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'+' || c == b'.' || c == b'-'
-        })
-}
-
-/// A value of `os_release`, also a distribution key of `detect.below`: `<id> <version>`, two
-/// parts of `^[a-z0-9._-]+$` separated by one space.
-fn valid_distribution(s: &str) -> bool {
-    let part = |p: &str| {
-        !p.is_empty()
-            && p.bytes().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
-            })
-    };
-    s.split_once(' ')
-        .is_some_and(|(id, version)| part(id) && part(version))
-}
-
-/// A plan id: `^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$`.
-fn valid_plan_id(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
-        && b.iter()
-            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-}
-
-/// A decimal from `min` to `max` with no leading zero.
-fn decimal_in(s: &str, min: u32, max: u32) -> Option<u32> {
-    if s.is_empty() || s.len() > 3 || (s.len() > 1 && s.starts_with('0')) {
-        return None;
-    }
-    if !s.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    s.parse().ok().filter(|n| (min..=max).contains(n))
-}
-
-/// Splits an entry at its first `/` into the address and the prefix length, which must be
-/// from 1 to `max`.
-fn split_prefix(entry: &str, max: u32) -> Option<(&str, u32)> {
-    match entry.split_once('/') {
-        None => Some((entry, max)),
-        Some((address, prefix)) => Some((address, decimal_in(prefix, 1, max)?)),
-    }
-}
-
-/// An IPv4 entry: four decimal octets with no leading zero, an optional prefix length from 1
-/// to 32, and no host bit set past the prefix.
-fn valid_ipv4_entry(entry: &str) -> bool {
-    let Some((address, prefix)) = split_prefix(entry, 32) else {
-        return false;
-    };
-    let octets: Vec<&str> = address.split('.').collect();
-    if octets.len() != 4 {
-        return false;
-    }
-    let mut value: u32 = 0;
-    for octet in octets {
-        let Some(n) = decimal_in(octet, 0, 255) else {
-            return false;
-        };
-        value = value << 8 | n;
-    }
-    value.checked_shl(prefix).unwrap_or(0) == 0
-}
-
-/// The groups of one side of an IPv6 address, separated by single colons: 1 to 4 lower-case
-/// hexadecimal digits each with no leading zero. An empty side has no group.
-fn hextets(side: &str) -> Option<Vec<u16>> {
-    if side.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut groups = Vec::new();
-    for group in side.split(':') {
-        let b = group.as_bytes();
-        let form = !b.is_empty()
-            && b.len() <= 4
-            && (group == "0" || b[0] != b'0')
-            && b.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'));
-        if !form || groups.len() == 8 {
-            return None;
-        }
-        groups.push(u16::from_str_radix(group, 16).ok()?);
-    }
-    Some(groups)
-}
-
-/// An IPv6 entry: lower-case groups with at most one `::`, eight groups without it and at most
-/// seven with it, no IPv4 tail, an optional prefix length from 1 to 128, and no host bit set
-/// past the prefix.
-fn valid_ipv6_entry(entry: &str) -> bool {
-    let Some((address, prefix)) = split_prefix(entry, 128) else {
-        return false;
-    };
-    if address.is_empty()
-        || !address
-            .bytes()
-            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f' | b':'))
-    {
-        return false;
-    }
-    let groups = match address.split_once("::") {
-        Some((left, right)) => {
-            let (Some(left), Some(right)) = (hextets(left), hextets(right)) else {
-                return false;
-            };
-            if left.len() + right.len() > 7 {
-                return false;
-            }
-            let mut groups = left;
-            groups.resize(8 - right.len(), 0);
-            groups.extend(right);
-            groups
-        }
-        None => match hextets(address) {
-            Some(groups) if groups.len() == 8 => groups,
-            _ => return false,
-        },
-    };
-    let value = groups.iter().fold(0u128, |v, &g| v << 16 | u128::from(g));
-    value.checked_shl(prefix).unwrap_or(0) == 0
-}
-
-/// A list of allowed addresses: 1 to 16 IPv4 or IPv6 entries separated by commas, with no
-/// empty entry and no blank.
-fn valid_addresses(list: &str) -> bool {
-    let entries: Vec<&str> = list.split(',').collect();
-    !list.is_empty()
-        && entries.len() <= 16
-        && entries.iter().all(|e| {
-            if e.contains(':') {
-                valid_ipv6_entry(e)
-            } else {
-                valid_ipv4_entry(e)
-            }
-        })
-}
-
-/// A Debian version: `[epoch:]upstream[-revision]`. The epoch is a decimal, the upstream
-/// version starts with a digit and holds letters, digits and `.+~-`, and the revision holds
-/// letters, digits and `.+~`.
-fn valid_debian_version(s: &str) -> bool {
-    let (epoch, upstream, revision) = split_debian_version(s);
-    let epoch_ok = epoch.is_none_or(|e| !e.is_empty() && e.parse::<u32>().is_ok());
-    let upstream_ok = upstream.as_bytes().first().is_some_and(u8::is_ascii_digit)
-        && upstream
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'~' | b'-'));
-    let revision_ok = revision.is_none_or(|r| {
-        !r.is_empty()
-            && r.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'+' | b'~'))
-    });
-    epoch_ok && upstream_ok && revision_ok
-}
-
-/// Splits a Debian version into the epoch (before the first `:`), the upstream version and the
-/// revision (after the last `-`).
-fn split_debian_version(s: &str) -> (Option<&str>, &str, Option<&str>) {
-    let (epoch, rest) = match s.split_once(':') {
-        Some((e, r)) => (Some(e), r),
-        None => (None, s),
-    };
-    let (upstream, revision) = match rest.rsplit_once('-') {
-        Some((u, r)) => (u, Some(r)),
-        None => (rest, None),
-    };
-    (epoch, upstream, revision)
-}
-
-/// Compares two valid Debian versions as `deb-version(7)` says: the epoch as a number, then the
-/// upstream version, then the revision.
-fn compare_debian_versions(a: &str, b: &str) -> Ordering {
-    let (ea, ua, ra) = split_debian_version(a);
-    let (eb, ub, rb) = split_debian_version(b);
-    let epoch = |e: Option<&str>| e.and_then(|e| e.parse::<u32>().ok()).unwrap_or(0);
-    epoch(ea)
-        .cmp(&epoch(eb))
-        .then_with(|| compare_part(ua, ub))
-        .then_with(|| compare_part(ra.unwrap_or(""), rb.unwrap_or("")))
-}
-
-/// The weight of a character outside a digit run: `~` before the end of the part, the end
-/// before letters, and letters before every other character.
-fn weight(c: Option<u8>) -> i32 {
-    match c {
-        None => 0,
-        Some(b'~') => -1,
-        Some(c) if c.is_ascii_digit() => 0,
-        Some(c) if c.is_ascii_alphabetic() => i32::from(c),
-        Some(c) => i32::from(c) + 256,
-    }
-}
-
-/// Compares an upstream version or a revision with the dpkg ordering: in turn, a run of
-/// non-digits by [`weight`], then a run of digits as a number.
-fn compare_part(a: &str, b: &str) -> Ordering {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    let (mut i, mut j) = (0, 0);
-    let digit = |s: &[u8], k: usize| s.get(k).is_some_and(u8::is_ascii_digit);
-    while i < a.len() || j < b.len() {
-        while (i < a.len() && !digit(a, i)) || (j < b.len() && !digit(b, j)) {
-            let (wa, wb) = (weight(a.get(i).copied()), weight(b.get(j).copied()));
-            if wa != wb {
-                return wa.cmp(&wb);
-            }
-            i += 1;
-            j += 1;
-        }
-        while a.get(i) == Some(&b'0') {
-            i += 1;
-        }
-        while b.get(j) == Some(&b'0') {
-            j += 1;
-        }
-        let mut first_difference = Ordering::Equal;
-        while digit(a, i) && digit(b, j) {
-            if first_difference == Ordering::Equal {
-                first_difference = a[i].cmp(&b[j]);
-            }
-            i += 1;
-            j += 1;
-        }
-        if digit(a, i) {
-            return Ordering::Greater;
-        }
-        if digit(b, j) {
-            return Ordering::Less;
-        }
-        if first_difference != Ordering::Equal {
-            return first_difference;
-        }
-    }
-    Ordering::Equal
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn enums_follow_the_lists() {
-        assert_eq!(Fact::ALL.map(Fact::as_str), FACTS);
-        assert_eq!(StepType::ALL.map(StepType::as_str), STEP_TYPES);
-        assert_eq!(Health::ALL.map(Health::as_str), HEALTH_TYPES);
-    }
-
-    #[test]
-    fn debian_versions_compare_as_dpkg_does() {
-        let cmp = compare_debian_versions;
-        assert_eq!(cmp("1.0~rc1", "1.0"), Ordering::Less);
-        assert_eq!(cmp("1:0.9", "2.0"), Ordering::Greater);
-        assert_eq!(cmp("1.0-1", "1.0-2"), Ordering::Less);
-        assert_eq!(cmp("2.30", "2.4"), Ordering::Greater);
-        assert_eq!(cmp("1.0", "1.0"), Ordering::Equal);
-        assert_eq!(cmp("1.0a", "1.0+"), Ordering::Less);
-        assert_eq!(cmp("1.0", "1.0a"), Ordering::Less);
-        assert_eq!(cmp("2.36-9+deb12u7", "2.36-9+deb12u10"), Ordering::Less);
-        assert_eq!(cmp("1.01", "1.1"), Ordering::Equal);
-    }
-
-    #[test]
-    fn debian_version_forms() {
-        for ok in [
-            "1.0",
-            "1:2.3-4",
-            "2.36-9+deb12u7",
-            "1.0~rc1",
-            "0",
-            "1.2-3-4",
-            "10:1a.b+c~d",
-        ] {
-            assert!(valid_debian_version(ok), "{ok}");
-        }
-        for bad in [
-            "", "a1.0", "1.0-", ":1.0", "x:1.0", "1.0 ", "1.0-a_b", "-1", "1:", "1.0/2",
-        ] {
-            assert!(!valid_debian_version(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn refused_ports() {
-        for port in ["0", "65536", "022", "1a", "-1", "", "99999", " 22", "22 "] {
-            assert!(!valid_port(port), "{port:?}");
-        }
-        for port in ["1", "22", "65535"] {
-            assert!(valid_port(port), "{port:?}");
-        }
-    }
-
-    #[test]
-    fn refused_address_lists() {
-        let seventeen = (1..=17)
-            .map(|i| format!("10.0.0.{i}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        let sixteen = (1..=16)
-            .map(|i| format!("10.0.0.{i}"))
-            .collect::<Vec<_>>()
-            .join(",");
-        for list in [
-            "10.0.0.256",
-            "10.0.0",
-            "010.0.0.1",
-            "10.0.0.1/33",
-            "10.0.0.0/0",
-            "10.0.0.1/8",
-            "10.0.0.0/08",
-            "10.0.0.1/",
-            "10.0.0.0.1",
-            "::/0",
-            "2001:DB8::1",
-            "2001:db8:::1",
-            "2001:db8::1::2",
-            "1:2:3:4:5:6:7:8:9",
-            "1:2:3:4:5:6:7",
-            "1:2:3:4:5:6:7:8::",
-            "::ffff:10.0.0.1",
-            "2001:db8::/129",
-            "2001:db8::1/64",
-            "2001:0db8::1",
-            "2001:db8::12345",
-            ":1::",
-            "10.0.0.1,",
-            ",10.0.0.1",
-            "10.0.0.1,,10.0.0.2",
-            seventeen.as_str(),
-            "any",
-            "",
-            "10.0.0.1/32/1",
-            "10.0.0.1, 10.0.0.2",
-            " 10.0.0.1",
-        ] {
-            assert!(!valid_addresses(list), "{list:?}");
-        }
-        for list in [
-            "10.0.0.1",
-            "10.0.0.0/8,fd00::/8",
-            "0.0.0.0/1",
-            "::1",
-            "::/1",
-            "2001:db8::/32",
-            "1:2:3:4:5:6:7::",
-            "1:2:3:4:5:6:7:8",
-            "fe80::1:0/112",
-            sixteen.as_str(),
-        ] {
-            assert!(valid_addresses(list), "{list:?}");
-        }
-    }
-
-    #[test]
-    fn refused_account_names() {
-        for name in [
-            "Admin",
-            "1admin",
-            "admin;",
-            "abcdefghijabcdefghijabcdefghijabc",
-            "",
-        ] {
-            assert!(!valid_account_name(name), "{name:?}");
-        }
-        for name in ["admin", "_x", "seawall-read", "a1_-"] {
-            assert!(valid_account_name(name), "{name:?}");
-        }
-    }
-
-    #[test]
-    fn package_names_and_plan_ids() {
-        for name in ["libc6", "g++", "a.b-c"] {
-            assert!(valid_package_name(name), "{name:?}");
-        }
-        for name in ["a", "", "Libc6", "-x", "lib c", "x_y"] {
-            assert!(!valid_package_name(name), "{name:?}");
-        }
-        let long = "a".repeat(65);
-        for id in ["", "-p", long.as_str(), "a/b", "..", ".", ".p1", "p 1"] {
-            assert!(!valid_plan_id(id), "{id:?}");
-        }
-        for id in ["p1", "A_1-b", "_", "none"] {
-            assert!(valid_plan_id(id), "{id:?}");
-        }
-    }
-
-    #[test]
-    fn distribution_forms() {
-        for ok in ["debian 13", "ubuntu 24.04", "opensuse-leap 15.6", "a_b 1"] {
-            assert!(valid_distribution(ok), "{ok:?}");
-        }
-        for bad in [
-            "",
-            "debian",
-            "debian13",
-            " debian 13",
-            "debian 13 ",
-            "debian  13",
-            "Debian 13",
-            "debian 13 trixie",
-            "debian\t13",
-            "debian 1/3",
-            "debian ",
-            " 13",
-        ] {
-            assert!(!valid_distribution(bad), "{bad:?}");
-        }
-    }
 
     #[test]
     fn ids() {

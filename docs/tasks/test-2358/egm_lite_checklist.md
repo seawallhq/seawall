@@ -34,23 +34,23 @@ M3-B (TEST-2356, CL0 task 2) is on `main` at 4360159, the review baseline: `crat
 
 ## Change targets
 
-- [ ] `crates/checks/Cargo.toml` (modify): `protocol` path dependency.
-- [ ] `crates/checks/src/lib.rs` (modify): re-exports, deleted enums and functions, the three private free functions, the deleted unit tests, crate docs.
-- [ ] `crates/checks/tests/format_tests.rs` (modify): the two cross-copy tests and their helpers deleted, `one_list_matches_the_design` under MS1, `as_str` callers renamed.
-- [ ] `crates/checks/tests/library_tests.rs` (modify only if the rename needs it): `plan.step.as_str()` becomes `name()`.
-- [ ] `crates/gateway/Cargo.toml` (modify): `protocol` path dependency.
-- [ ] `crates/gateway/src/read.rs` (modify): `FACTS`, `MAX_OUTPUT`, `Fact::from_name` and `Fact::check_arguments` from `crates/protocol`, the per-fact checks deleted.
-- [ ] `crates/gateway/src/check_flow.rs`, `crates/gateway/src/fix_flow.rs` (modify): the renames, `StepType::from_name` and `protocol::GUARD_DELAY_SECONDS`.
-- [ ] `crates/gateway/tests/gateway_tests.rs` (modify): `protocol::tables::ACCOUNTS`.
-- [ ] `crates/executor/Cargo.toml` (modify): `protocol` path dependency.
-- [ ] `crates/executor/src/main.rs` (modify): the `valid_*` functions, `Form` and `STEPS` deleted, the step forms and the guard delay range from `crates/protocol`, unit tests as the decisions say.
-- [ ] `crates/executor/tests/executor_tests.rs` (modify): `olduser` becomes `guest`.
-- [ ] `Cargo.lock` (modify): by `cargo build`.
-- [ ] `crates/protocol/tests/` (modify only for a case of a deleted `crates/checks` unit test that is missing there).
-- [ ] `crates/checks/README.md`, `crates/protocol/README.md`, `crates/executor/README.md` (modify): as DOC1 above.
-- [ ] `docs/designs/seawall.md` (modify): the executor's checks in the "Requests:" item of the executor bullet, as DOC1 above.
-- [ ] Writing audit (rule 18) of `crates/checks/README.md`, `crates/protocol/README.md` and `crates/executor/README.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
-- [ ] Checks while iterating: `cargo fmt --all --check`, `cargo clippy -p checks -p gateway -p executor -p protocol --all-targets --locked -- -D warnings`, `cargo test -p checks -p gateway -p executor -p protocol --locked`, `cargo deny check`, `scripts/check_docs.py`. Before the diff review: `scripts/check.sh`.
+- [x] `crates/checks/Cargo.toml` (modify): `protocol` path dependency.
+- [x] `crates/checks/src/lib.rs` (modify): re-exports, deleted enums and functions, the three private free functions, the deleted unit tests, crate docs.
+- [x] `crates/checks/tests/format_tests.rs` (modify): the two cross-copy tests and their helpers deleted, `one_list_matches_the_design` under MS1, `as_str` callers renamed.
+- [x] `crates/checks/tests/library_tests.rs` (modify only if the rename needs it): `plan.step.as_str()` becomes `name()`.
+- [x] `crates/gateway/Cargo.toml` (modify): `protocol` path dependency.
+- [x] `crates/gateway/src/read.rs` (modify): `FACTS`, `MAX_OUTPUT`, `Fact::from_name` and `Fact::check_arguments` from `crates/protocol`, the per-fact checks deleted.
+- [x] `crates/gateway/src/check_flow.rs`, `crates/gateway/src/fix_flow.rs` (modify): the renames, `StepType::from_name` and `protocol::GUARD_DELAY_SECONDS`.
+- [x] `crates/gateway/tests/gateway_tests.rs` (modify): `protocol::tables::ACCOUNTS`.
+- [x] `crates/executor/Cargo.toml` (modify): `protocol` path dependency.
+- [x] `crates/executor/src/main.rs` (modify): the `valid_*` functions, `Form` and `STEPS` deleted, the step forms and the guard delay range from `crates/protocol`, unit tests as the decisions say.
+- [x] `crates/executor/tests/executor_tests.rs` (modify): `olduser` becomes `guest`.
+- [x] `Cargo.lock` (modify): by `cargo build`.
+- [x] `crates/protocol/tests/` (modify only for a case of a deleted `crates/checks` unit test that is missing there).
+- [x] `crates/checks/README.md`, `crates/protocol/README.md`, `crates/executor/README.md` (modify): as DOC1 above.
+- [x] `docs/designs/seawall.md` (modify): the executor's checks in the "Requests:" item of the executor bullet, as DOC1 above.
+- [x] Writing audit (rule 18) of `crates/checks/README.md`, `crates/protocol/README.md` and `crates/executor/README.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
+- [x] Checks while iterating: `cargo fmt --all --check`, `cargo clippy -p checks -p gateway -p executor -p protocol --all-targets --locked -- -D warnings`, `cargo test -p checks -p gateway -p executor -p protocol --locked`, `cargo deny check`, `scripts/check_docs.py`. Before the diff review: `scripts/check.sh`.
 
 ## Test plan
 
@@ -73,12 +73,18 @@ M3-B (TEST-2356, CL0 task 2) is on `main` at 4360159, the review baseline: `crat
 
 Spec review: required
 
+## Writing audit
+
+*   `crates/checks/README.md`. better-writing: the new tests bullet had a sentence of about 30 words, over the concept limit of 22; split in two. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
+*   `crates/protocol/README.md`. better-writing: the new users sentence is within the limits, no change. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
+*   `crates/executor/README.md`. better-writing: the link label "protocol" changed to "the [protocol] crate", the same noun as "the [gateway] crate" in the bullet. no-ai-slop (detect, then edit): no pattern found, no change. humanizer: no pattern found, no change.
+
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 3 P2 fixed in the checklist).
-*   Head: the commit "docs: triage spec review round 2 (TEST-2358)" on task/test-2358.
-*   Next: implementation (exec) of this checklist.
-*   Read: this checklist, spec-review.md.
+*   Step done: build (exec), every change target done, targeted checks pass.
+*   Head: the commit "M3-D crates/checks, gateway and executor use crates/protocol (TEST-2358)" on task/test-2358.
+*   Next: diff review round 1 of /private/tmp/claude-501/s/785841251112/scratchpad/task-runner/test-2358/diff-round-1.diff.
+*   Read: this checklist, the diff.
 
 ---
 

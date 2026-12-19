@@ -4,7 +4,7 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 
 It implements CL0 task 2 of [docs/designs/check_library.md](../../docs/designs/check_library.md), with the interfaces of "CL0 Rust helper". The values come from "The helper" and "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
 
-No crate uses this one yet. In CL0 task 4, `crates/checks`, the gateway and the executor switch to it and delete their own copies. In CL0 task 5, the Rust helper uses it.
+`crates/checks`, the gateway and the executor use this crate and keep no copy of their own. From CL0 task 5, the Rust helper uses it too.
 
 ## Files
 

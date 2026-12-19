@@ -24,6 +24,8 @@ use std::time::{Duration, Instant};
 use gateway::read::{self, Output, ReadError, RunError};
 use gateway::scope::{self, Target};
 use nix::unistd::User;
+use protocol::args::valid_plan_id;
+use protocol::steps::StepType;
 use russh::client;
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
@@ -168,55 +170,6 @@ impl Read for LineReader<'_> {
     }
 }
 
-/// A plan id: `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`.
-fn valid_plan_id(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 64
-        && (b[0].is_ascii_alphabetic() || b[0] == b'_')
-        && b.iter()
-            .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-}
-
-/// An account name: `^[a-z_][a-z0-9_-]{0,31}$`.
-fn valid_account_name(s: &str) -> bool {
-    let b = s.as_bytes();
-    !b.is_empty()
-        && b.len() <= 32
-        && (b[0].is_ascii_lowercase() || b[0] == b'_')
-        && b.iter()
-            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
-}
-
-/// A port: a decimal from 1 to 65535 with no leading zero.
-fn valid_port(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 5
-        && !s.starts_with('0')
-        && s.bytes().all(|c| c.is_ascii_digit())
-        && s.parse::<u32>().is_ok_and(|p| p <= 65_535)
-}
-
-/// The allowed addresses: `^[0-9a-f.:/,]{1,800}$`. The helper checks the address forms.
-fn valid_addresses(s: &str) -> bool {
-    (1..=800).contains(&s.len())
-        && s.bytes().all(|c| {
-            c.is_ascii_digit()
-                || (b'a'..=b'f').contains(&c)
-                || matches!(c, b'.' | b':' | b'/' | b',')
-        })
-}
-
-/// A check of the form of one word.
-type Form = fn(&str) -> bool;
-
-/// The step types of the helper, each with the forms of its words in `params`.
-const STEPS: [(&str, &[Form]); 3] = [
-    ("ssh_disable_password_login", &[]),
-    ("account_lock", &[valid_account_name]),
-    ("firewall_restrict_port", &[valid_port, valid_addresses]),
-];
-
 /// A request whose fields are all of the right form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Request {
@@ -224,7 +177,7 @@ struct Request {
     target: String,
     plan_id: String,
     /// For `apply`: the step type and its words.
-    step: Option<(&'static str, Vec<String>)>,
+    step: Option<(StepType, Vec<String>)>,
     /// For `apply`: the guard delay in seconds.
     guard_delay: Option<u64>,
 }
@@ -234,7 +187,7 @@ impl Request {
     fn command(&self) -> String {
         let mut words = vec![self.op.to_string()];
         if let Some((step, params)) = &self.step {
-            words.push((*step).to_string());
+            words.push(step.name().to_string());
             words.extend(params.iter().cloned());
         }
         words.push(self.plan_id.clone());
@@ -286,29 +239,23 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
         return Ok(request);
     }
     let step = string(object, "step")?;
-    let (step, forms) = STEPS
-        .iter()
-        .find(|(name, _)| *name == step)
-        .ok_or("malformed_request")?;
+    let step = StepType::from_name(step).ok_or("malformed_request")?;
     let params = object
         .get("params")
         .and_then(Value::as_array)
         .ok_or("malformed_request")?;
-    if params.len() != forms.len() {
-        return Err("malformed_request");
-    }
-    let mut words = Vec::with_capacity(params.len());
-    for (param, valid) in params.iter().zip(forms.iter()) {
-        match param.as_str() {
-            Some(word) if valid(word) => words.push(word.to_string()),
-            _ => return Err("malformed_request"),
-        }
-    }
+    let words = params
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<&str>>>()
+        .ok_or("malformed_request")?;
+    step.check_words(&words).map_err(|_| "malformed_request")?;
+    let words = words.into_iter().map(str::to_string).collect();
     request.guard_delay = match object.get("guard_delay") {
         Some(Value::Null) => None,
         // A float such as 30.0 and a negative number have no u64 value.
         Some(delay) => match delay.as_u64() {
-            Some(seconds) if (30..=3600).contains(&seconds) => Some(seconds),
+            Some(seconds) if protocol::GUARD_DELAY_SECONDS.contains(&seconds) => Some(seconds),
             _ => return Err("malformed_request"),
         },
         None => return Err("malformed_request"),
@@ -764,15 +711,15 @@ mod tests {
             ),
             (
                 "account_lock",
-                r#"["olduser"]"#,
+                r#"["guest"]"#,
                 "null",
-                "apply account_lock olduser p1",
+                "apply account_lock guest p1",
             ),
             (
                 "account_lock",
-                r#"["olduser"]"#,
+                r#"["guest"]"#,
                 "30",
-                "apply account_lock olduser p1 30",
+                "apply account_lock guest p1 30",
             ),
             (
                 "firewall_restrict_port",
@@ -826,7 +773,10 @@ mod tests {
             ("firewall_restrict_port", r#"["22"]"#),
             ("firewall_restrict_port", r#"["22","10.0.0.1","x"]"#),
             ("account_lock", "[1]"),
-            ("account_lock", r#""olduser""#),
+            ("account_lock", r#""guest""#),
+            ("account_lock", r#"["olduser"]"#),
+            ("account_lock", r#"["root"]"#),
+            ("firewall_restrict_port", r#"["5432","10.0.0.1/8"]"#),
         ];
         for (step, params) in bad {
             assert_eq!(
@@ -885,9 +835,16 @@ mod tests {
         assert!(!plan("a;b"));
 
         let account = |a: &str| apply("account_lock", &format!(r#"["{a}"]"#), "null").is_ok();
-        assert!(account(&format!("a{}", "b".repeat(31))));
+        for listed in ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"] {
+            assert!(account(listed), "{listed}");
+        }
+        assert!(!account(&format!("a{}", "b".repeat(31))));
         assert!(!account(&format!("a{}", "b".repeat(32))));
-        assert!(account("_svc-1"));
+        assert!(!account("_svc-1"));
+        assert!(!account("olduser"));
+        assert!(!account("root"));
+        assert!(!account("seawall-read"));
+        assert!(!account("seawall-write"));
         assert!(!account("1abc"));
         assert!(!account("Root"));
         assert!(!account("a b"));
@@ -918,8 +875,11 @@ mod tests {
             .is_ok()
         };
         assert!(allowed("10.0.0.0/8,fd00::/8"));
-        assert!(allowed(&"1".repeat(800)));
+        assert!(allowed("10.0.0.1"));
+        assert!(!allowed(&"1".repeat(800)));
         assert!(!allowed(&"1".repeat(801)));
+        assert!(!allowed("10.0.0.1/8"));
+        assert!(!allowed("10.0.0.0/8,fd00::1/8"));
         assert!(!allowed(""));
         assert!(!allowed("10.0.0.1 10.0.0.2"));
         assert!(!allowed("FD00::1"));
