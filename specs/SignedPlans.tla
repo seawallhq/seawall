@@ -26,6 +26,7 @@ CONSTANTS
     \* Each guard below is TRUE in SignedPlans.cfg. A seeded config sets
     \* one of them to FALSE and expects the violation of the invariant it
     \* protects.
+    CheckSignature,         \* OnlyValidPlansApply: the signature is checked before the lock
     ClaimNonce,             \* OnlyValidPlansApply: the nonce file is created with O_EXCL
     RecheckExpiry,          \* OnlyValidPlansApply: the clock is read again under the lock
     ReadRevokedEachApprove  \* RevokedKeyStops: the gateway reads the revoked keys at each fix_approve
@@ -119,7 +120,7 @@ Start(s, m) ==
     /\ pc[s] = "idle"
     /\ m \in Adversary
     /\ msg' = [msg EXCEPT ![s] = m]
-    /\ pc' = [pc EXCEPT ![s] = IF Valid(m) /\ clock <= NotAfter(m.block)
+    /\ pc' = [pc EXCEPT ![s] = IF (CheckSignature => Valid(m)) /\ clock <= NotAfter(m.block)
                                   THEN "checked" ELSE "idle"]
     /\ UNCHANGED <<clock, revoked, gwRevoked, signedBy, seen, gwBad, lock, nonces,
                    used, applied>>

@@ -6,7 +6,9 @@
 # steps that scripts/check-integration.sh uses: every plan must conform (exit 0). Then three
 # altered copies of one plan must not conform (exit 20): its approval line moved after its apply
 # intent (Record.tla), its apply outcome moved before its apply intent (Record.tla), and a
-# reverse with no apply before it (both specs).
+# reverse with no apply before it (both specs). Two records with a refusal of fix_approve must
+# conform to both specs: one written between the apply intent and the apply outcome, and one for
+# a plan id that the gateway does not hold. The gateway writes such a refusal in any plan state.
 # Without everystate, the test skips only when the specs step of scripts/check.sh skipped
 # (SEAWALL_SPECS_SKIPPED=1), so that check.sh reports the tool skip; otherwise it fails.
 set -uo pipefail
@@ -77,7 +79,7 @@ done
 [ "$plans" = 12 ] || fail "the record gave $plans plans, not 12"
 
 # altered <name> <seq>...: a record of the lines of docs/runs/fixes with these seq numbers, in
-# this order. Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
+# this order. refusal:<reason> stands for a refusal of fix_approve of the plan with that reason. Lines 17 to 20 are the plan, approval, apply intent and applied outcome of plan
 # pce91868a6b071a52, and lines 65 and 66 its reverse intent and outcome.
 plan=pce91868a6b071a52
 altered() {
@@ -85,7 +87,16 @@ altered() {
   shift
   mkdir -p "$tmp/$name"
   for seq in "$@"; do
-    jq -c --argjson s "$seq" 'select(.seq == $s)' docs/runs/fixes/evidence-000001.jsonl
+    case $seq in
+      refusal:*)
+        jq -c --arg r "${seq#refusal:}" \
+          'select(.seq == 18) | .kind = "refusal" | .outputs = {reason: $r}' \
+          docs/runs/fixes/evidence-000001.jsonl
+        ;;
+      *)
+        jq -c --argjson s "$seq" 'select(.seq == $s)' docs/runs/fixes/evidence-000001.jsonl
+        ;;
+    esac
   done >"$tmp/$name/evidence-000001.jsonl"
   convert "$tmp/$name" "$tmp/$name-traces" || exit 1
 }
@@ -97,6 +108,12 @@ conform Record "$tmp/outcome-before-intent-traces/$plan.record.jsonl" 20
 altered reverse-without-apply 17 65 66
 conform Record "$tmp/reverse-without-apply-traces/$plan.record.jsonl" 20
 conform FixFlow "$tmp/reverse-without-apply-traces/$plan.fixflow.jsonl" 20
+altered refusal-while-applying 17 18 19 refusal:plan_not_pending 20 65 66
+conform Record "$tmp/refusal-while-applying-traces/$plan.record.jsonl" 0
+conform FixFlow "$tmp/refusal-while-applying-traces/$plan.fixflow.jsonl" 0
+altered refusal-of-unknown-plan refusal:unknown_plan
+conform Record "$tmp/refusal-of-unknown-plan-traces/$plan.record.jsonl" 0
+conform FixFlow "$tmp/refusal-of-unknown-plan-traces/$plan.fixflow.jsonl" 0
 
 if [ "$failures" -ne 0 ]; then
   echo "test_record_conform.sh: $failures case(s) failed"

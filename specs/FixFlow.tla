@@ -201,7 +201,9 @@ TimerFires(p) ==
 \* reverse, from the timer or over SSH: no saved state exits 1. It stops the
 \* timer, and a reverse over SSH also stops the service, which ends a
 \* reverse of the timer that waits. Then it restores the saved value and
-\* removes the saved state, or leaves the marker and exits 2.
+\* removes the saved state, or leaves the marker and exits 2. A reverse that
+\* fails before it stops the timer (a broken step file or saved state, or a
+\* failed stop) leaves the timer loaded.
 ReverseRun(p, r) ==
     /\ r \in {"reverse", "timer"}
     /\ pc[p][r] = "run"
@@ -209,15 +211,16 @@ ReverseRun(p, r) ==
           /\ Exit(p, r, ResultOf(r, "r1"))
           /\ UNCHANGED <<fact, saved, marker, timer, revOk, nonce>>
        ELSE
-          /\ timer' = [timer EXCEPT ![p] = "none"]
-          /\ \/ /\ fact' = [fact EXCEPT ![p] = saved[p]]
+          /\ \/ /\ timer' = [timer EXCEPT ![p] = "none"]
+                /\ fact' = [fact EXCEPT ![p] = saved[p]]
                 /\ saved' = [saved EXCEPT ![p] = "none"]
                 /\ marker' = [marker EXCEPT ![p] = FALSE]
                 /\ revOk' = [revOk EXCEPT ![p] = TRUE]
                 /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r0"),
                                     ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
                                                        THEN "idle" ELSE @]
-             \/ /\ marker' = [marker EXCEPT ![p] = TRUE]
+             \/ /\ timer' \in {timer, [timer EXCEPT ![p] = "none"]}
+                /\ marker' = [marker EXCEPT ![p] = TRUE]
                 /\ revOk' = [revOk EXCEPT ![p] = FALSE]
                 /\ pc' = [pc EXCEPT ![p][r] = ResultOf(r, "r2"),
                                     ![p]["timer"] = IF r = "reverse" /\ @ = "wait"
@@ -314,9 +317,11 @@ GwDrop(p) ==
                    uninstalled, revOk, nonce, faults, replays>>
     /\ Wrote
 
-\* A refused fix_approve or fix_reverse changes no plan state.
+\* A refused fix_approve or fix_reverse changes no plan state. The gateway
+\* writes it in any plan state: for an id that it never planned or no longer
+\* holds (unknown_plan), and while the plan runs, since each connection runs
+\* on its own thread.
 GwRefuse(p) ==
-    /\ gw[p] # "none"
     /\ Wrote
     /\ UNCHANGED <<fact, saved, marker, timer, pc, lock, gw, guard, revFrom, toolUp,
                    uninstalled, revOk, nonce, faults, replays>>

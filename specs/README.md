@@ -23,7 +23,7 @@ Each spec has one constant for each guard of the code that an invariant depends 
 | FixFlow | `ReverseRestoresFact` | A reverse that exits 0 leaves the fact as it was before the apply | `FixFlow.RefuseUsed.cfg`: `apply` does not refuse a plan id with a saved state, a loaded timer or a used nonce |
 | FixFlow | `OneApplyAtATime` | Two applies of one plan id never both pass the check. The gateway never runs two plans of one target at once | `FixFlow.Exclusive.cfg`: no lock of the write modes and no `target_busy` |
 | FixFlow | `NoActAfterUninstall` | Once the uninstall commands removed the saved states, no guard timer is left to fire | `FixFlow.StopTimersFirst.cfg`: uninstall removes the saved states without stopping the guard timers |
-| SignedPlans | `OnlyValidPlansApply` | A step changes the target only for an unaltered block that an enrolled key signed. The block is inside its `not-after` at the second clock read, and its nonce never applied before. This holds with two applies at once, with a helper restart between the check and the apply, and with the removal of old nonce files | `SignedPlans.ClaimNonce.cfg`: no nonce file. `SignedPlans.RecheckExpiry.cfg`: no second clock read under the lock |
+| SignedPlans | `OnlyValidPlansApply` | A step changes the target only for an unaltered block that an enrolled key signed. The block is inside its `not-after` at the second clock read, and its nonce never applied before. This holds with two applies at once, with a helper restart between the check and the apply, and with the removal of old nonce files | `SignedPlans.CheckSignature.cfg`: no signature check, so an altered, unsigned or rogue-signed block reaches the lock. `SignedPlans.ClaimNonce.cfg`: no nonce file. `SignedPlans.RecheckExpiry.cfg`: no second clock read under the lock |
 | SignedPlans | `RevokedKeyStops` | From the first `fix_approve` after a key is revoked, the gateway sends no block that the key signed | `SignedPlans.ReadRevokedEachApprove.cfg`: the gateway reads the revoked keys once |
 | Record | `ApprovalBeforeApply` | Every `outcome` line, action `apply`, state `applied`, has the plan's `approval` line and its `intent` line, action `apply`, earlier in the record. Every apply that goes to the executor has an approval line of its own | `Record.WriteApprovalFirst.cfg`: `fix_approve` goes on when the approval line fails to write |
 | Record | `IntentBeforeAction` | No apply reaches the executor before its intent line. A reverse needs no intent of its own, because the apply intent authorises it | `Record.WriteIntentFirst.cfg`: the apply goes out when its intent line fails to write |
@@ -44,11 +44,11 @@ The invariant does not say that every applied step is confirmed or reversed. It 
 
 The constants stay small, so that the whole suite finishes well inside a minute:
 
-*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 617,000 distinct states.
+*   FixFlow: two plans on one target, the first of which can be replayed, one crash or reboot. About 645,000 distinct states.
 *   SignedPlans: two blocks, two enrolled keys and a rogue key, and two helper processes at once. The clock runs from 0 to 4, with a day of 1. About 270,000 distinct states.
-*   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 116,000 distinct states.
+*   Record: one plan, one restart of the gateway, and plan logs of at most 7 lines. Every record write can fail. About 404,000 distinct states.
 
-On a laptop with 10 cores, `everystate test specs/suite.json` checks the 13 configs in about 8 seconds. The slowest config, `SignedPlans.cfg`, takes about 7 seconds alone.
+On a laptop with 10 cores, `everystate test specs/suite.json` checks the 14 configs in about 8 seconds. The slowest configs, `FixFlow.cfg` and `SignedPlans.cfg`, take about 8 seconds each and run side by side.
 
 ## Run the checks
 
@@ -59,6 +59,8 @@ everystate test specs/suite.json
 ```
 
 [suite.json](suite.json) lists each config with the outcome it expects: `ok` for a main config and `safety` for a seeded config. The directory form, `everystate test specs/`, checks `SPEC.cfg` and every `SPEC.*.cfg` beside a spec. It expects one outcome for all of them, `ok` by default. It cannot expect a violation from the seeded configs only, and it also checks the conform configs. So the step runs the manifest.
+
+The manifest leaves out the conform configs, `Record.conform.cfg` and `FixFlow.conform.cfg`. They have no `CONSTRAINT`, so that a long record is not cut short, and the plan log grows without bound. A full check of them does not end. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) checks them against real and altered records instead.
 
 Check one config:
 
@@ -85,7 +87,7 @@ everystate conform -config specs/Record.conform.cfg -hidden 3 -trace <plan>.reco
 everystate conform -config specs/FixFlow.conform.cfg -hidden 12 -trace <plan>.fixflow.jsonl specs/FixFlow.tla
 ```
 
-Exit 0 means that the record is a behavior of the spec. Exit 20 means that it is not, and exit 12 that it breaks an invariant of the config. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) runs the same commands on [docs/runs/fixes/](../docs/runs/fixes/README.md) in `scripts/check.sh`, and checks that three altered copies of the record do not conform.
+Exit 0 means that the record is a behavior of the spec. Exit 20 means that it is not, and exit 12 that it breaks an invariant of the config. [scripts/tests/test_record_conform.sh](../scripts/tests/test_record_conform.sh) runs the same commands on [docs/runs/fixes/](../docs/runs/fixes/README.md) in `scripts/check.sh`, It checks that three altered copies of the record do not conform. It also checks two records with a refusal of `fix_approve`, which must conform. One refusal comes while the plan's apply runs. The other is for a plan id that the gateway does not hold. The gateway writes such a refusal, with the plan id as its `corr`, in any plan state.
 
 The conform configs, [Record.conform.cfg](Record.conform.cfg) and [FixFlow.conform.cfg](FixFlow.conform.cfg), have one plan, `p1`, and no `CONSTRAINT`, so a long record is not cut short. The converter maps the `corr` of every plan to `p1`, for example `pce91868a6b071a52` to `p1`. The lines with no `corr`, such as gate lines and plain `check` lines, belong to no plan. The converter counts and skips them, so conformance covers the plan lines only. Record.tla still models where a `fix_plan` with no finding writes its one line, in its variable `run`.
 

@@ -456,6 +456,42 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_maps_in_any_plan_state() {
+        // A refusal of a plan id that the gateway does not hold, then one while the plan runs.
+        let id = Some("p0f");
+        let mut unknown = line(id, "refusal", "fix_approve", None);
+        unknown["outputs"] = json!({ "reason": "unknown_plan" });
+        let mut busy = line(id, "refusal", "fix_approve", None);
+        busy["outputs"] = json!({ "reason": "plan_not_pending" });
+        let mut lines = vec![unknown];
+        lines.extend(applied_plan("p0f"));
+        lines.insert(4, busy);
+        let p = &convert(&lines).unwrap().plans[0];
+        assert_eq!(
+            actions(&p.record),
+            [
+                "Refuse",
+                "PlanLine",
+                "WriteApproval",
+                "WriteIntent",
+                "Refuse",
+                "OutcomeApply"
+            ]
+        );
+        assert_eq!(
+            actions(&p.fixflow),
+            [
+                "GwRefuse",
+                "GwPlan",
+                "GwApprove",
+                "GwSendApply",
+                "GwRefuse",
+                "GwApplied"
+            ]
+        );
+    }
+
+    #[test]
     fn a_person_s_reverse_maps_to_the_reverse_lines() {
         let mut lines = applied_plan("p0e");
         lines.push(line(Some("p0e"), "intent", "reverse", None));

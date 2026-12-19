@@ -111,11 +111,14 @@ PlanDropped(p) ==
 -----------------------------------------------------------------------------
 (* fix_approve and fix_reverse *)
 
-\* A refused fix_approve or fix_reverse: one refusal line. plan_expired
-\* removes a pending plan; every other refusal leaves the plan as it was.
+\* A refused fix_approve or fix_reverse: one refusal line with the plan id as
+\* its corr, in any plan state. The gateway writes it for an id that it never
+\* planned or no longer holds (unknown_plan), and, since each connection runs
+\* on its own thread, also while the plan runs (plan_not_pending,
+\* plan_not_applied). plan_expired removes a pending plan; every other
+\* refusal leaves the plan as it was.
 Refuse(p) ==
     /\ Serving
-    /\ gw[p] \in {"pending", "applied", "reverse_failed", "unknown", "failed", "reversed"}
     /\ \E a \in {"fix_approve", "fix_reverse"} : WriteOrFail(p, Line("refusal", a, "none"))
     /\ \/ UNCHANGED gw
        \/ gw[p] = "pending" /\ SetGw(p, "gone")
