@@ -33,3 +33,27 @@
 *   [9] [P3] PROPOSE FIX. Trivial: `account_state` says that a non-zero exit of `getent shadow` gives "cannot read the expiry date", and `pending` says that an unreadable folder gives no names and that an entry that cannot be checked or has a name that is not UTF-8 is skipped, as the shell's `fact_pending` does.
 
 Final verdict: findings 9
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Decisions, "inspect.rs", `os_release`: the errors of `parse::os_release::parse` already hold the prefix (`ParseError("/etc/os-release: no ID line")` and the other three in `crates/protocol/src/parse/os_release.rs`). The line "whose error gives \"/etc/os-release: <reason>\"" can be read as adding the prefix a second time. Fix: say that the parser's reason is passed through unchanged, as for the other parsers. Add an `inspect.rs` unit test that checks the whole `cannot read os_release: /etc/os-release: no ID line` reason, so a doubled prefix fails.
+
+[P2] Decisions, "inspect.rs", `ssh_password_login`: the checklist names the reason for an unreadable included file but not for `/etc/ssh/sshd_config` itself. The shell's `ssh_scan "$sshd_config" 0` runs the same `[ -f ] && [ -r ]` check on it and gives "an sshd configuration file cannot be read". Fix: state that a `read_config` failure on the main file gives that same reason, and add the case to the fake-host unit tests next to the missing and dangling include.
+
+[P2] Targets, "Writing audit (rule 18)": the plan names the four documents and the "## Writing audit" heading but not the three skills or their order. Fix: name better-writing, no-ai-slop (detect mode first, then edit) and humanizer, run in that order, with each skill's fixes applied before the next skill runs, and one record per document and skill.
+
+[P3] Decisions, `main.rs`: `println!` and `eprintln!` panic when the write fails (Rust ignores SIGPIPE, so a closed stdout gives EPIPE). With `panic = "abort"`, the helper then ends on SIGABRT. When the shell's `printf` fails, `set -e` exits 1. Fix: write with `writeln!` on a locked handle and exit 1 when the write fails.
+
+[P3] Decisions, `fsops.rs`, `glob`: the checklist does not say what an unterminated bracket expression such as `[abc` does. dash matches it literally. Fix: say that it matches literally and add it to the `glob` unit tests.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX. Confirmed: every `ParseError` of `crates/protocol/src/parse/os_release.rs` starts with "/etc/os-release: ". The `os_release` bullet now passes the parser's reason through unchanged, and "Tests" adds an `inspect.rs` case that checks the reason is exactly `/etc/os-release: no ID line`, so a doubled prefix fails.
+*   [2] [P2] PROPOSE FIX. Confirmed: `ssh_scan "$sshd_config" 0` in `helper/seawall-helper` runs the same `[ -f ] && [ -r ]` check (line 320) on the main file. The `ssh_password_login` bullet gives "an sshd configuration file cannot be read" for a `read_config` failure on `/etc/ssh/sshd_config`, and "Tests" adds that fake-host case.
+*   [3] [P2] PROPOSE FIX. Trivial: the "Writing audit (rule 18)" target names better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one, one record per document and skill.
+*   [4] [P3] PROPOSE FIX. Trivial: the `main.rs` bullet writes with `writeln!` on a locked handle and exits 1 on a failed write, so a closed stdout does not end on SIGABRT under `panic = "abort"`.
+*   [5] [P3] PROPOSE FIX. Trivial: the `glob` bullet says an unterminated bracket expression such as `[abc` matches literally, as in dash, and the `glob` unit tests add it.
+
+Final verdict: LGTM
