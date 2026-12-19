@@ -110,7 +110,7 @@ for test in scripts/tests/*.sh; do
 done
 
 # The static helper of crates/helper for both musl targets, compared with helper/SHA256SUMS.
-# The build is reproducible on macOS and on Linux (docs/check-library-answers.md, A6), so the
+# The build is reproducible on macOS and on Linux (AGENTS.md, "Before you begin"), so the
 # step runs the same on both.
 if [ -f Cargo.toml ]; then
   step helper-build
