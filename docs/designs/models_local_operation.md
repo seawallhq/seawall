@@ -207,7 +207,7 @@ The journeys of this design are numbered L1 to L10.
 | Model output | JSON that a schema built into Seawall constrains: a list of package, distribution and fixed version. The gateway renders the TOML | This design |
 | Approval of check files | Approver role, by digest, written to the record as an `approval` line | The base design's approval rule |
 | Stored content | One content store named by digest. The record is the index and the only source of the approved set | This design |
-| Record format | Version 4. Versions are numbered in build order: version 2 comes from the check library and version 3 from domain assessment | Owner, 2026-12-18 |
+| Record format | Version 4. The check library writes version 2 and domain assessment version 3 | Owner, 2026-12-18 |
 | Release builds | Reproducible release builds of `seawall` for Linux amd64, Linux arm64, macOS arm64 and, when its two builds match, macOS amd64, with published checksums, so an auditor on any of them runs `seawall evidence verify`  | Owner, 2026-12-18 |
 | Language | Every new component, test program and tool of this design is Rust. The one Python file it touches, `scripts/verify_chain.py`, exists already and stays for compatibility | Owner, 2026-12-18 |
 | Egress limit | Systemd's per-unit address settings on `seawall-modeld.service` in strict local mode. No firewall table | Owner, 2026-12-18 |
@@ -581,7 +581,7 @@ It prints:
 
 ### Record
 
-The base design's line format, chain and write order hold ([Record](seawall.md#record)). Record versions are numbered in build order: the check library brings version 2 and the rule that a reader accepts every version up to its own, and domain assessment brings version 3. This design adds version 4.
+The base design's line format, chain and write order hold ([Record](seawall.md#record)). The check library writes version 2 and brings the rule that a reader accepts every version up to its own. Domain assessment writes version 3. This design writes version 4.
 
 #### Versions
 
@@ -590,8 +590,6 @@ The base design's line format, chain and write order hold ([Record](seawall.md#r
 *   A line's `v` is never lower than the `v` of the line before it, so every line after the upgrade carries the new version.
 *   An older reader refuses a line with `v` 4 by its version, with the reason "v is 4", not with a chain error. That is the signal to upgrade it.
 *   **Downgrade is not supported.** An older gateway refuses to start once the last line has `v` 4, because `Writer::open` parses the last line. To turn this design off, set `mode = "off"` and withdraw the approved files.
-
-This design needs versions 2 and 3, with the version rules, on `main`. If the owner orders this design before either of them, this design takes the next free version number in build order and is revised first.
 
 #### New and changed kinds
 

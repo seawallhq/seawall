@@ -206,7 +206,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 
 ### What the check library changes
 
-Built today: the Rust helper with the 7 facts and 3 step types, which replaced the shell helper with the same interface, and the helper checksum files. The other rows are not built yet.
+Built today: the Rust helper with the 7 facts and 3 step types, which replaced the shell helper with the same interface, and the helper checksum files, current and previous. Record version 2 is built too. The per-line version, the reader, the writer and `scripts/verify_chain.py` accept every kind and state of version 2, and the gateway writes its gate lines with `helper_arch`, `helper_version` and the object form of `expected`. No part writes the new kinds `run`, `read`, `exception` and `data_import` or the new outcome states yet. Of the "Approval" row, only the plan block and the signature check exist, in `crates/protocol` ("Approver-signed plans"). The other rows are not built yet.
 
 | Part | Base design | Check library |
 | --- | --- | --- |
