@@ -62,3 +62,21 @@ Checked: the allowlist keeps its shape. It still has one rule (`targetRules = ["
 1.  [P3] Checklist, "Coordinator decisions", says that round 2 "quotes them", meaning both made-up values: PROPOSE FIX. Confirmed: line 118 of the checklist is right, and only `admin:seawall-fixture-secret-1` is in the `curl -u` form that `curl-auth-user` flags. The entry is the coordinator's record, so the builder leaves its text as it is. Written to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 4 (rebase)
+
+Reviewed head: 2e01794539b840a49048cb01310085e6cbe03185
+
+[✅ LGTM]
+
+Whole-diff (rebase) round at 2e01794539b840a49048cb01310085e6cbe03185 against the new origin/main 4b9e8e936f1e9a04fd87a6a0c8b6a433e6887ef2 (M3-D, TEST-2358). The diff file equals `git diff $(git merge-base HEAD origin/main) HEAD` byte for byte. The rebase merges cleanly with M3-D's edit of `crates/protocol/README.md`: the paragraph on users keeps main's text, and the sentence on `parse` follows it. `crates/protocol/src/lib.rs` registers `pub mod parse;`. No crate of M3-D uses `parse`, so nothing else interacts. On this head `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `bash scripts/tests/test_check_gitleaks.sh` and `scripts/check.sh` all pass ("check.sh: PASS 2e01794…").
+
+I checked the parsers again against the checklist's decisions: `parse/mod.rs` (the input model, the fixed-text `ParseError`, the saturating `decimal`), `os_release.rs`, `passwd_shadow.rs`, `dpkg_status.rs`, `ss.rs`, `sshd.rs` and `nft.rs`. I found no new defect. `.gitleaks.toml` (the fixture allowlist with no `regexTarget`, and the narrow allowlist of the review records under the coordinator decision), AGENTS.md step 5, `crates/README.md`, `llms.txt` and the writing audit match the checklist.
+
+[P3] `docs/tasks/test-2357/egm_lite_checklist.md`, "Change targets" (the `scripts/tests/test_check_gitleaks.sh` line) and "Test plan" (the gitleaks bullet) still say "cases 3, 4 and 5". Case 6, the code-review fix, is not listed. Fix: write "cases 3 to 6" in both places.
+
+### Triage
+
+1.  [P3] Checklist, "Change targets" and "Test plan", say "cases 3, 4 and 5" for `scripts/tests/test_check_gitleaks.sh`: PROPOSE FIX. Confirmed: the script has cases 3 to 6 (case 6 at line 141). Applied in this round, in the records folder: both places say "cases 3 to 6".
+
+Final verdict: LGTM

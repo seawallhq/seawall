@@ -54,7 +54,7 @@ M3-B (TEST-2356, CL0 task 2) is on `main` at 4360159, the review baseline: `crat
 - [x] `crates/protocol/tests/fixtures/<module>/` (create): the captured outputs, secrets replaced, as "Fixtures" says.
 - [x] `crates/protocol/tests/parse_tests.rs` (create): the tests of the test plan.
 - [x] `.gitleaks.toml` (modify): the fixture allowlist.
-- [x] `scripts/tests/test_check_gitleaks.sh` (modify): cases 3, 4 and 5.
+- [x] `scripts/tests/test_check_gitleaks.sh` (modify): cases 3 to 6.
 - [x] `AGENTS.md` (modify): step 5, "these cases".
 - [x] `crates/protocol/README.md`, `crates/README.md`, `llms.txt` (modify): as DOC1 above.
 - [x] Writing audit (rule 18) of `crates/protocol/README.md` and `crates/README.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
@@ -78,7 +78,7 @@ M3-B (TEST-2356, CL0 task 2) is on `main` at 4360159, the review baseline: `crat
 *   `dpkg_status`: each counted state, `not-installed` and `config-files` skipped, two architectures with one version, two different versions refused, `half-installed` refused, a bad character refused, empty output `NotInstalled`.
 *   `ss`: every rule above, one case each, including `[::ffff:127.0.0.1]`, `[fe80::1]%eth0`, `[fe80::1%eth0]`, `127.0.0.53%lo`, a port `0022` equal to 22, a 30-digit `000…022` equal to 22, a value above 65535 not the port, an empty output refused, a 4-field line refused.
 *   `nft`: one ruleset per rule of `nft_awk` with its expected value, each refused structure (an unbalanced brace, text outside a table, a bad chain line), `v4` and `v6` both false refused, and the mixed-family results (one family blocked and one restricted gives `restricted`).
-*   `bash scripts/tests/test_check_gitleaks.sh` passes with cases 3, 4 and 5, and `scripts/check.sh` passes on the branch with the fixtures in the tree, so the allowlist covers them.
+*   `bash scripts/tests/test_check_gitleaks.sh` passes with cases 3 to 6, and `scripts/check.sh` passes on the branch with the fixtures in the tree, so the allowlist covers them.
 *   `cargo test --workspace --locked` passes: no other crate changes.
 *   The change is heavy for `scripts/check-integration.sh`. The range runs unchanged, because no shipped binary changes.
 
@@ -125,10 +125,10 @@ Accepted by: coordinator
 
 ## Handoff
 
-*   Step done: diff review round 3 (decision), LGTM at reviewed head aeaab6824b18f8fcddb078bf085e7b3cc2bf0378, triaged. Its P3 is in followups.md.
-*   Head: the commit "docs: diff review round 3 (decision) (TEST-2357)" on task/test-2357.
+*   Step done: diff review round 4 (rebase), LGTM at reviewed head 2e01794539b840a49048cb01310085e6cbe03185, triaged. Its P3 is fixed in this checklist.
+*   Head: the commit "docs: diff review round 4 (rebase) (TEST-2357)" on task/test-2357.
 *   Next: the coordinator's merge with scripts/merge.sh.
-*   Read: diff-review.md "Round 3 (decision)", code-review.md, followups.md.
+*   Read: diff-review.md "Round 4 (rebase)", code-review.md, followups.md.
 
 ---
 
