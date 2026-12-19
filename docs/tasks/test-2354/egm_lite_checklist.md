@@ -108,7 +108,7 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: code-review fixes of findings 1 and 2, committed; scripts/check.sh run after the commit.
-*   Head: the commit `fix: code-review findings of TEST-2354`; last reviewed head 965f314a2705a9426a975e84831bbfd241c20336.
-*   Next step: fix-diff review round (rule 16) of `git diff 965f314a2705a9426a975e84831bbfd241c20336`, in diff-round-2.diff of the runner's round folder.
-*   Files to read: code-review.md, the "## Code-review fixes" section of this checklist.
+*   Step done: triage of diff review round 2 (fix-diff): LGTM, no findings.
+*   Head: the commit `docs: triage of diff review round 2 (TEST-2354)`; last reviewed head c10f049592902bf3be1e9c0ee51640c18fdbc887.
+*   Next step: code-review tail step (code-review.md), then ready to merge.
+*   Files to read: diff-review.md "## Round 2 (fix-diff)", code-review.md.

@@ -22,3 +22,25 @@ Checked against the code:
 *   [1] [P3] PROPOSE FIX: range/up.sh writes the guest password to `<dir>/run/guest_password` (line 250) and to `<dir>/run/<name>.provision.env` (lines 278 to 293), and `<dir>/run/<name>.user-data` carries the provision files (lines 310 to 322). The paragraph on secrets in range/README.md (line 93) names neither file. The fix goes to followups.md: this round passed, and a change outside the records folder would need a new round (rule 5).
 
 Final verdict: LGTM
+
+## Round 2 (fix-diff)
+
+Reviewed head: c10f049592902bf3be1e9c0ee51640c18fdbc887
+
+[✅ LGTM]
+
+Reviewed the fixes since 965f314a2705a9426a975e84831bbfd241c20336, at head c10f049592902bf3be1e9c0ee51640c18fdbc887 (AGENTS.md, range/README.md and the records in docs/tasks/test-2354/).
+
+Checked against the code:
+- Code-review finding 1: AGENTS.md line 3 now reads "The check library comes first:", which matches README.md and llms.txt. No other live document in the worktree still says "after M2 closes". The phrase is left only in docs/tasks/test-2352/egm_lite_checklist.md, a past task record.
+- Code-review finding 2: the new list in range/README.md matches range/up.sh. `read_key` and `write_key` come from lines 246 to 247, and `<name>.host_key` from line 271. `guest_password` comes from line 250. `<name>.provision.env` (lines 285 to 293) holds the password only for a planted machine, because line 283 writes an empty value for a clean one, and the README says "of a planted machine". `<name>.user-data` holds the private host key (line 305) and embeds `provision.env` (line 310). `<name>.seed.img` holds a copy of `user-data` (line 326). The sentences on `down.sh`, committing and `.gitignore` are kept unchanged, and only the paragraph breaks moved.
+- Writing audit: range/README.md has a new entry for the edit after code-review finding 2, which covers all three skills. AGENTS.md is outside rule 18. The audit changed no fact, path or link.
+- followups.md says that the P3 item of round 1 was fixed as code-review finding 2, and the checklist section "## Code-review fixes" records both fixes.
+
+No dependency changed. No [⚠️ UNVERIFIED] or [⏳ ACK] tag is left open.
+
+### Triage
+
+No findings. The reviewer reported none, so there is nothing to fix and no follow-up.
+
+Final verdict: LGTM
