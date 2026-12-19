@@ -125,10 +125,10 @@ Accepted by: coordinator
 
 ## Handoff
 
-*   Step done: the coordinator approved the change of `.gitleaks.toml` in 6ab9f3b, recorded under "Coordinator decisions".
-*   Head: the commit "docs: coordinator decision on the gitleaks allowlist change (TEST-2357)" on task/test-2357.
-*   Next: the decision round of the diff review, over the fixes since 8940e295c9171f0dfd7a8ee068e37db0c3d2d573.
-*   Read: .gitleaks.toml, diff-review.md, the checklist "Code-review fixes" and "Coordinator decisions".
+*   Step done: diff review round 3 (decision), LGTM at reviewed head aeaab6824b18f8fcddb078bf085e7b3cc2bf0378, triaged. Its P3 is in followups.md.
+*   Head: the commit "docs: diff review round 3 (decision) (TEST-2357)" on task/test-2357.
+*   Next: the coordinator's merge with scripts/merge.sh.
+*   Read: diff-review.md "Round 3 (decision)", code-review.md, followups.md.
 
 ---
 

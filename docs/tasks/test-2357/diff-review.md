@@ -44,3 +44,21 @@ Checked: `scripts/tests/test_check_gitleaks.sh` passes at the head. `gitleaks gi
 2.  [P3] `scripts/tests/test_check_gitleaks.sh`: case 6 comes before case 5: PROPOSE FIX. Confirmed: case 6 is at lines 141-150 and case 5 follows it. The fix changes a file outside the records folder, so it needs a new round (rule 5). Written to `followups.md`.
 
 Final verdict: LGTM
+
+## Round 3 (decision)
+
+Reviewed head: aeaab6824b18f8fcddb078bf085e7b3cc2bf0378
+
+[✅ LGTM]
+
+Scope: the fixes since 8940e295c9171f0dfd7a8ee068e37db0c3d2d573, reviewed at head aeaab6824b18f8fcddb078bf085e7b3cc2bf0378: the `.gitleaks.toml` change of 6ab9f3b and the "Coordinator decisions" entry in the checklist (records-folder changes read for context only).
+
+Checked: the allowlist keeps its shape. It still has one rule (`targetRules = ["curl-auth-user"]`), `condition = "AND"`, the same anchored regex on the captured secret for the two made-up values, and no `regexTarget`. The path regex grows only from `code-review\.md$` to `(code|diff)-review\.md$` under `docs/tasks/test-2357/`, still anchored at the end. At the head, `scripts/tests/test_check_gitleaks.sh` passes, and `gitleaks git --log-opts=HEAD` and `gitleaks dir` (8.30.1) report no leak. I copied the head's `.gitleaks.toml` into a temporary repository and committed `curl-auth-user` lines. Gitleaks hid the two allowed values in `docs/tasks/test-2357/diff-review.md` and `code-review.md`. It reported a different password in `diff-review.md`, the allowed password with one extra character in `diff-review.md` (so the regex is anchored), and an allowed value in `docs/tasks/test-2357/spec-review.md`, `diff-review2.md`, `x-diff-review.md`, `egm_lite_checklist.md` and `docs/tasks/test-9999/diff-review.md`. So the allowlist is as narrow as before, and gitleaks still reports a real secret elsewhere. The decision entry names the commit, the reviewed head of round 2, the values and the path. It has an "Accepted by: coordinator" line and asks for this decision round.
+
+[P3] docs/tasks/test-2357/egm_lite_checklist.md line 122 (Coordinator decisions): it says that round 2 "quotes them", meaning both values. Line 118 of the same checklist is right: in `diff-review.md`, only `admin:seawall-fixture-secret-1` is in a `curl -u` form that `curl-auth-user` flags, and `admin:RealPassw0rdQ7` appears only as a quoted secret. Fix: write "because round 2 quotes `admin:seawall-fixture-secret-1`". The allowlist can keep both values for both files, because the regex still names exactly two values.
+
+### Triage
+
+1.  [P3] Checklist, "Coordinator decisions", says that round 2 "quotes them", meaning both made-up values: PROPOSE FIX. Confirmed: line 118 of the checklist is right, and only `admin:seawall-fixture-secret-1` is in the `curl -u` form that `curl-auth-user` flags. The entry is the coordinator's record, so the builder leaves its text as it is. Written to `followups.md`.
+
+Final verdict: LGTM
