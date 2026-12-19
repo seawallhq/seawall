@@ -76,14 +76,22 @@ Spec review: required
 *   `crates/protocol/README.md`, no-ai-slop: detect mode found no pattern. Edit: no change.
 *   `crates/protocol/README.md`, humanizer: no finding.
 *   `crates/README.md` (the `protocol/` row, "six crates"), better-writing: no finding. no-ai-slop: detect mode found no pattern, no change. humanizer: no finding.
+*   `crates/README.md`, code-review fix 4 (the paragraph under the table now reads "The design sections are in docs/designs/seawall.md, except where a row links another design."), better-writing: concept class, 14 words, no mechanical or judgment finding. no-ai-slop: detect mode found no pattern, no change. humanizer: no finding, no change.
 *   `docs/dependencies.md` (the "Checked on" date, the `sha2` "Used by" cell), better-writing: no finding. no-ai-slop: detect mode found no pattern, no change. humanizer: no finding.
+
+## Code-review fixes
+
+*   Finding 2, `crates/protocol/src/debver.rs`: the epoch of `valid_debian_version` must be all ASCII digits, so `+1:2.0-1` is refused. `tests/debver_tests.rs` adds `+1:2.0-1` to the refused cases.
+*   Finding 3, `crates/protocol/src/args.rs`: `ArgError::Count` prints "argument" when one word is expected. `errors_name_the_position_only` expects "takes 1 argument, got 2". The entry is out of `followups.md`.
+*   Finding 4, `crates/README.md`: the paragraph under the table reads "The design sections are in docs/designs/seawall.md, except where a row links another design." Writing audit entry updated. The entry is out of `followups.md`.
+*   Finding 1 stays in `followups.md` (follow-up by the triage).
 
 ## Handoff
 
-*   Step done: triage of diff review round 1. The round passed (LGTM), and both P3 findings are in `followups.md`.
-*   Reviewed head: a705f7af2553cb8c70cd851f9c5d948bb32cd222. Head: the commit "docs: triage of diff review round 1 (TEST-2356)" on task/test-2356.
-*   Next: the step after the diff review (pull request and code review).
-*   Read: this checklist, `diff-review.md`, `followups.md`.
+*   Step done: code-review fixes (findings 2, 3 and 4 of `code-review.md`).
+*   Last reviewed head: a705f7af2553cb8c70cd851f9c5d948bb32cd222. Head: the commit "fix: code-review fixes (TEST-2356)" on task/test-2356.
+*   Next: diff review round 2 of the fixes since a705f7af2553cb8c70cd851f9c5d948bb32cd222.
+*   Read: this checklist ("## Code-review fixes"), `code-review.md`, `followups.md`.
 
 ## Known risks
 

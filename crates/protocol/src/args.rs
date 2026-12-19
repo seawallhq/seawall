@@ -27,7 +27,12 @@ impl fmt::Display for ArgError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Count { expected, got } => {
-                write!(f, "takes {expected} arguments, got {got}")
+                let word = if *expected == 1 {
+                    "argument"
+                } else {
+                    "arguments"
+                };
+                write!(f, "takes {expected} {word}, got {got}")
             }
             Self::Form { index } => write!(f, "argument {index} does not have its form"),
         }

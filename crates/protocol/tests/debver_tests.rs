@@ -20,7 +20,7 @@ fn forms() {
         assert!(valid_debian_version(ok), "{ok}");
     }
     for bad in [
-        "", "a1.0", "1.0-", ":1.0", "x:1.0", "1.0 ", "1.0-a_b", "-1", "1:", "1.0/2",
+        "", "a1.0", "1.0-", ":1.0", "x:1.0", "1.0 ", "1.0-a_b", "-1", "1:", "1.0/2", "+1:2.0-1",
     ] {
         assert!(!valid_debian_version(bad), "{bad}");
     }

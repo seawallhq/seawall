@@ -247,7 +247,7 @@ fn errors_name_the_position_only() {
             got: 2
         }
         .to_string(),
-        "takes 1 arguments, got 2"
+        "takes 1 argument, got 2"
     );
     assert_eq!(
         ArgError::Form { index: 2 }.to_string(),

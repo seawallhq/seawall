@@ -7,7 +7,9 @@ use std::cmp::Ordering;
 /// letters, digits and `.+~`.
 pub fn valid_debian_version(s: &str) -> bool {
     let (epoch, upstream, revision) = split_debian_version(s);
-    let epoch_ok = epoch.is_none_or(|e| !e.is_empty() && e.parse::<u32>().is_ok());
+    let epoch_ok = epoch.is_none_or(|e| {
+        !e.is_empty() && e.bytes().all(|c| c.is_ascii_digit()) && e.parse::<u32>().is_ok()
+    });
     let upstream_ok = upstream.as_bytes().first().is_some_and(u8::is_ascii_digit)
         && upstream
             .bytes()
