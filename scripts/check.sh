@@ -97,9 +97,12 @@ python3 scripts/check_docs.py || fail docs
 # The TLA+ specs of specs/, with the pinned everystate (docs/dependencies.md): each main config
 # must check clean and each seeded config must find its violation, as specs/suite.json lists.
 # Without everystate the step is a tool skip, and SEAWALL_SPECS_SKIPPED tells
-# scripts/tests/test_record_conform.sh to skip too.
+# scripts/tests/test_record_conform.sh to skip too. A tree without specs/suite.json, such as
+# the temporary repositories of the shell tests, has no specs to check.
 everystate_version="everystate 0.4.13"
-if command -v everystate >/dev/null 2>&1; then
+if [ ! -f specs/suite.json ]; then
+  export SEAWALL_SPECS_SKIPPED=1
+elif command -v everystate >/dev/null 2>&1; then
   step specs
   found="$(everystate --version 2>/dev/null)"
   if [ "$found" != "$everystate_version" ]; then

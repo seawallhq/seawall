@@ -5,7 +5,7 @@
 # fixture allowlist hides a fake secret seawall-fixture-secret-<n> under crates/protocol/tests/fixtures/
 # only, and never a real key on the same line, nor a real value whose rule match takes in the fake secret. The real gitleaks runs. The stand-in
 # commands shellcheck and uv, and the stand-in script for the docs step, return at once. The
-# temporary repository has no pyproject.toml, ui/package.json or scripts/tests/*.sh, so the other steps
+# temporary repository has no pyproject.toml, ui/package.json, specs/suite.json or scripts/tests/*.sh, so the other steps
 # skip or run nothing.
 set -uo pipefail
 
