@@ -79,3 +79,5 @@ To fix: [3], [4], [5], [6], [7]. Contested: [1], [2], both `nit`, recorded here 
 ## Fixes
 
 Fixed: [3], [4], [5], [6], [7], in the commit "fix: code-review findings of TEST-2362". See "## Code-review fixes" in `egm_lite_checklist.md`.
+
+Blocking issues: none

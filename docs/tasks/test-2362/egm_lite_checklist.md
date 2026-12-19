@@ -112,11 +112,11 @@ The three P3 findings of `followups.md` are the same as [3], [4] and [5], so the
 
 ## Handoff
 
-*   Step done: triage of diff review round 2 (fix-diff), LGTM, one P3 to `followups.md`.
+*   Step done: code-review tail, `code-review.md` ends with "Blocking issues: none".
 *   Reviewed head: 19376200fbee78c9d04f1c2dda168ebf3f789e07.
-*   Head: the commit "docs: triage of diff review round 2 of TEST-2362".
-*   Next: the code-review tail step.
-*   Read: this checklist, `diff-review.md`, `code-review.md`.
+*   Head: the commit "docs: code-review tail of TEST-2362".
+*   Next: the runner's next step after the code-review tail.
+*   Read: this checklist, `code-review.md`.
 
 ---
 
