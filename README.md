@@ -1,6 +1,6 @@
 # Seawall
 
-Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use. It applies a reversible fix after a person approves it, and reverses the fix if a health check fails. It re-tests on a timer, and it writes every action to a record that anyone can verify without the tool. The tool contains no AI: it calls no model and runs no attack agent.
+Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use. It applies a reversible fix after a person approves it, and reverses the fix if a health check fails. It re-tests on a timer, and it writes every action to a record that anyone can verify without the tool. Today the tool calls no model and runs no attack agent.
 
 ## What the tool claims
 
@@ -20,7 +20,7 @@ A closed finding means: a check that failed on this target now passes, at this t
 
 ## What the tool does not claim
 
-*   No AI, model call or attack agent.
+*   No model call or attack agent today. Model drafting of check files is in [docs/designs/models_local_operation.md](docs/designs/models_local_operation.md) and is not built yet.
 *   No testing from outside the organisation's network.
 *   No login attempts with guessed or default passwords against a target.
 *   No fix applied without approval.

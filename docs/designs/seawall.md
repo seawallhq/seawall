@@ -12,7 +12,7 @@ This document designs Seawall as a whole. The other documents in `docs/designs/`
 
 Seawall is a self-hosted tool for an organisation that has no security team but has a person who administers its Linux servers. It checks those servers from the inside for a small set of weaknesses that automated attackers use, applies a reversible fix after a person approves it, reverses the fix if a health check fails, re-tests on a timer, and writes every action to a record that can be verified without the tool.
 
-Seawall contains no AI. It calls no model and runs no attack agent.
+Seawall calls no model and runs no attack agent today. [models_local_operation.md](models_local_operation.md) specs model drafting of check files, which is not built yet.
 
 ## Vocabulary
 
@@ -57,7 +57,7 @@ Seawall addresses gaps 1 and 3 for four kinds of weakness. It does not address g
 
 ## Non-Goals
 
-*   No AI, model call or attack agent.
+*   No model call or attack agent today. Model drafting of check files is in [models_local_operation.md](models_local_operation.md) and is not built yet.
 *   No testing from outside the organisation's network.
 *   No login attempts with guessed or default passwords against a target.
 *   No fix applied without approval.

@@ -79,7 +79,7 @@ A wildcard needs a word after the mode, so each mode also has a rule for the mod
 *   An unknown mode.
 *   A mode of the other account, such as `apply` for `seawall-read`.
 
-These attempts were made on Debian 13 and Ubuntu 24.04 with the rule and the `authorized_keys` line of step 5, and each was refused:
+We made these attempts with the rule and the `authorized_keys` line of step 5. Each was refused, or reached the helper as literal words:
 
 | Attempt | Result |
 | --- | --- |
