@@ -32,3 +32,24 @@ Notes (no finding): the round 1 P1 is fixed: the "AGENTS.md rules for the review
 *   [2] [P3] PROPOSE FIX (deferred to followups.md): confirmed. Lines 5 and 6 of the header comment in scripts/tests/test_check_integration.sh run to 148 and 116 columns, the others to about 95, and line 10 breaks after 45. The round passed, so the rewrap waits for a later edit of that file (rule 5).
 
 Final verdict: LGTM
+
+## Round 3 (decision)
+
+Reviewed head: db654cc273a0f2b8bead2e6c7047f25e42459fdc
+
+[✅ LGTM]
+
+[P3] docs/tasks/test-2363/code-review.md, the paragraph after the two triage entries ("Neither finding is marked to fix. Both are important findings contested without an `Accepted by:` line (rule 17), ... and this file has no `Blocking issues: none` line."): it is left over from before the coordinator decision and now contradicts the file. Both entries carry `Accepted by: coordinator`, and the file ends with `Blocking issues: none`. scripts/merge.sh reads only the last `Blocking issues:` line, so the merge is not affected. Fix: replace the paragraph with "The coordinator accepts both contests (see "Coordinator decisions" in the checklist). Neither finding gets a fix."
+
+Notes (no finding): neither finding should be fixed instead. The evidence holds:
+
+*   Run 50454114045 is the `integration` run of pull request #51 on head b01446791e3d69727e6344162d84f8220844db98 (event `pull_request`, conclusion `success`). It printed `check-integration.sh: heavy: .github/workflows/integration.yml` and ended with `check-integration.sh: PASS range`.
+*   Finding [1], the time limit: the job ran from 06:24:34 to 06:31:02 (6.5 minutes against `timeout-minutes: 60`). The aarch64 step ran from 06:25:02 (`xtask helper-test --target aarch64-unknown-linux-musl`) to 06:25:30. Its `helper` profile build took 20.90s. Its test results under qemu-aarch64 were 58, 2, 1 and 4 passed, and 0 failed. The finding's "cold runner" scenario is the case the run already measured: the workflow has no cache step, so every run builds cold. The earlier heavy runs of the TEST-2362 pull request and the merge queue took about 5.5 to 6 minutes. So the step adds about half a minute to a job that uses about a tenth of its limit. A higher limit would only delay the failure of a hung range. The contest is sound.
+*   Finding [2], the binfmt check before the light/heavy decision: .github/workflows/integration.yml lines 64-83 confirm the triage's claim. The same "Install system packages" step already installs the range packages and fails with `::error::` on a missing OVMF file (lines 69-75) before scripts/check-integration.sh decides light or heavy. The binfmt check (lines 77-82) follows that design. On `ubuntu-26.04` the run installed `qemu-user-binfmt 1:10.2.1+ds-1ubuntu3.4`, printed `interpreter /usr/bin/qemu-aarch64` from the entry, and passed the step. A runner without the entry would fail every heavy run, and with it the merge queue and main. Keeping docs-only runs green would not keep the gate working. Moving the check means a new design for a gate file, and that change belongs to the owner. AGENTS.md line 66 describes the check as it is. The contest is sound.
+*   The records follow rules 15 and 17. Both contests sit under "Contested findings" in the checklist with `Accepted by: coordinator`. "Coordinator decisions" has the matching entry. code-review.md ends with `Blocking issues: none`, the line that scripts/merge.sh line 152 reads. "## Gate changes" still names both gate files and has no `Accepted by:` line, as rule 8 requires until the owner writes one. The two P3 follow-ups from diff round 2 are in followups.md.
+
+### Triage
+
+*   [1] [P3] PROPOSE FIX (deferred to followups.md): confirmed. The paragraph after the two triage entries of code-review.md says neither contest has an `Accepted by:` line and the file has no `Blocking issues: none` line, while both entries carry `Accepted by: coordinator` and the file ends with `Blocking issues: none`. scripts/merge.sh reads only the last `Blocking issues:` line, so the merge is not affected. The round passed, so the fix waits for a later edit of code-review.md (rule 5).
+
+Final verdict: LGTM

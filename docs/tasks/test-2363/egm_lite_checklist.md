@@ -85,10 +85,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: coordinator decision on the code review: both contests accepted, code-review.md ends with `Blocking issues: none`.
-*   Head: the commit "docs: coordinator decision on the code review of TEST-2363".
+*   Step done: diff review round 3 (decision): LGTM, one P3 deferred to followups.md.
+*   Head: the commit "docs: diff review round 3 of TEST-2363".
 *   Next: the owner's acceptance line under "## Gate changes", then the merge.
-*   Read: this checklist, code-review.md.
+*   Read: this checklist, diff-review.md, code-review.md.
 
 ---
 
