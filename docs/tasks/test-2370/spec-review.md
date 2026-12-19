@@ -21,3 +21,24 @@
 *   [5] [P3] PROPOSE FIX (trivial, applied): the change target `crates/protocol/src/lib.rs` also updates the crate doc comment to name the plan block, the `SSHSIG` signature check and the approvers file parser.
 
 Final verdict: findings 1 P1, 2 P2, 2 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Change target `crates/protocol/tests/sshsig_tests.rs`: the decision on `verify` refuses a signature blob "whose type differs from the matched key's type" with `signature_invalid`, but no planned test covers that branch. The planned `sk`-as-`ssh-ed25519` case only reaches `key_unknown`, because the public key blobs differ. Fix: add two cases. First, an `SSHSIG` blob whose public key is the enrolled `ssh-ed25519` key and whose signature blob has type `sk-ssh-ed25519@openssh.com`, with flags and counter. Second, the reverse: an enrolled `sk` key with an `ssh-ed25519` signature blob. Both must give `signature_invalid`. Also add an `sk` signature blob with a trailing byte after the counter, which the decision also refuses.
+
+[P2] Change target `crates/protocol/README.md`: the plan updates the opening paragraph and "Files". The second paragraph still says the crate "implements CL0 tasks 2 and 3 ... with the interfaces of 'CL0 Rust helper'", and the third names its users. After this task, the crate also implements CL1 task 2 with the interfaces of "CL1 Approver-signed plans and record version 2". The fixtures sentence ("the outputs of the four range machines, one folder per parser") will also be wrong for `tests/fixtures/sshsig/`, which holds `ssh-keygen` vectors and serves no parser. Fix: add CL1 task 2 and its interfaces to the second paragraph, and reword the fixtures line so that it covers the two new folders (DOC1, rule 18).
+
+[P3] Decision "The value of `approver_keys`": the form check is specified only as "accepts exactly these" for the `invalid` reasons. It does not say whether a key-line value with a repeated key id or fingerprint passes `ValueForm::ApproverKeys`. The parser can never produce one. Fix: state that the form check also refuses a repeated id or fingerprint, so that the check and the parser agree, and add a test case for it in `facts.rs`.
+
+[P3] Decision "**`sk` vectors**": the fixed 32-byte seed in `sshsig_tests.rs` is a private key in the source. Fix: write it as a repeated byte, such as `[7u8; 32]`, rather than a hexadecimal literal, so that gitleaks' generic rules cannot match it and no allowlist entry is needed.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX (trivial, applied): confirmed. The planned `sk` case against the same key enrolled as `ssh-ed25519` reaches `key_unknown`, so no case reached the type check of the signature blob. The `sshsig_tests.rs` target now adds the `ssh-ed25519` key with an `sk-ssh-ed25519@openssh.com` signature blob, the reverse, and an `sk` signature blob with a trailing byte after the counter, each refused with `signature_invalid`.
+*   [2] [P2] PROPOSE FIX (trivial, applied): confirmed. The README's second paragraph names only CL0 tasks 2 and 3, and its fixtures line says "one folder per parser". The README target now adds CL1 task 2 with the interfaces of "CL1 Approver-signed plans and record version 2" to the second paragraph and rewords the fixtures line to cover `tests/fixtures/sshsig/`, which serves no parser.
+*   [3] [P3] PROPOSE FIX (trivial, applied): the decision "The value of `approver_keys`" now says that the form check refuses a repeated key id or fingerprint, and the `facts.rs` target tests both.
+*   [4] [P3] PROPOSE FIX (trivial, applied): the decision "`sk` vectors" now writes the seed as `[7u8; 32]`, not a hexadecimal literal.
+
+Final verdict: LGTM
