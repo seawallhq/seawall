@@ -8,13 +8,13 @@
 
 ## Overview
 
-This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of three documents of the second slice of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version, the range, the milestone order and the shared files. This document defines milestone CL6.
+This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. Nothing in this document is built yet.
 
 ## Vocabulary
 
 *   **Custom profile:** a named profile built from `baseline` or `strict` by adding and removing check ids.
 *   **Exception:** an approver's record that given items of a finding of one check on one target are accepted, with a reason and an expiry date.
-*   **Item key:** the `key` of a `FindingItem` (core document, CL2 API): the account, path, port, package or unit of one result. A check with one value and no items has the item key `""`.
+*   **Item key:** the `key` of a `FindingItem` (core document, "Check format"): the account, path, port, package or unit of one result. A check with one value and no items has the item key `""`.
 *   **Benchmark:** one published version of one CIS Benchmark or DISA STIG for one distribution release.
 *   **Recommendation:** one numbered item of a benchmark: a CIS recommendation or a STIG rule.
 *   **Mapping file:** the file that lists every recommendation of one benchmark by identifier, with Seawall's status for it and the checks that cover it.
@@ -37,7 +37,7 @@ Two constraints shape the answer. CIS Benchmark text is copyrighted, and its lic
 
 ### Coverage targets
 
-At the end of CL8: at least 75% of the applicable rules of the DISA Ubuntu 24.04 STIG covered. Once CIS has agreed: at least 90% of the automated recommendations of the CIS Ubuntu 24.04 LTS Benchmark at Level 1 Server covered, and at least 80% at Level 2 Server, with the same targets for the CIS Debian benchmark that CL2 names. At least half of what is covered is `detected-and-fixable`. These are owner decisions (A1 in the core document): fixes are added until the targets are met, and a target is lowered only where a fix cannot be made safe, with the reason recorded in this section by the owner.
+At least 75% of the applicable rules of the DISA Ubuntu 24.04 STIG covered. Once CIS has agreed: at least 90% of the automated recommendations of the CIS Ubuntu 24.04 LTS Benchmark at Level 1 Server covered, and at least 80% at Level 2 Server, with the same targets for the CIS Debian benchmark that Assumption PA3 names. At least half of what is covered is `detected-and-fixable`. These are owner decisions (A1 in the core document): fixes are added until the targets are met, and a target is lowered only where a fix cannot be made safe, with the reason recorded in this section by the owner.
 
 ## Non-Goals
 
@@ -59,8 +59,8 @@ The decision record is in [check_library.md](check_library.md), "Open Questions"
 ### Assumptions
 
 *   **PA1.** CIS publishes its Benchmark documents under a Creative Commons Attribution-NonCommercial-ShareAlike 4.0 license and its own terms of use. Not checked against the current terms. The letter of Q4 settles what applies.
-*   **PA2.** DISA publishes a STIG for Ubuntu 24.04 LTS and none for Debian. STIGs are works of the US government and can be quoted. CL2 checks both on DISA's public list.
-*   **PA3.** CIS publishes a benchmark for Ubuntu 24.04 LTS and one for Debian. If none exists for Debian 13, the Debian mapping uses the newest Debian benchmark and `docs/coverage.md` says so. CL2.
+*   **PA2.** DISA publishes a STIG for Ubuntu 24.04 LTS and none for Debian. STIGs are works of the US government and can be quoted.
+*   **PA3.** CIS publishes a benchmark for Ubuntu 24.04 LTS and one for Debian. If none exists for Debian 13, the Debian mapping uses the newest Debian benchmark and `docs/coverage.md` says so.
 
 ## Critical User Journeys (CUJs)
 
@@ -117,7 +117,7 @@ New gateway operations:
 | `exception_remove` | Approver | `target`, `check`, `reason` | One `exception` line, `action` `remove`, naming the active exception's `seq`. The answer: `{"ok":true,"seq":<n>}` |
 | `exception_list` | Operator or approver | Optional `target`, optional `all` (`true` adds expired and removed ones) | `{"ok":true,"exceptions":[{"seq":<n>,"target":..,"check":..,"items":[..],"reason":..,"expires":..,"by":..,"state":<"active", "expired", "removed" or "check_removed">,"dependents":[..]}]}` |
 
-**Refusals**, each written as a `refusal` line like the first slice's approver refusals:
+**Refusals**, each written as a `refusal` line like the base design's approver refusals:
 
 | Case | Reason |
 | --- | --- |
@@ -147,13 +147,13 @@ impl Exceptions {
 
 The gateway rebuilds the exceptions from the record at start and applies each new `exception` line. `Date` and the conversion from Unix days are in `crates/gateway/src/clock.rs`, without a new crate. An exception for a check id that the library no longer has stays in the record, is listed as `check_removed` and covers nothing. `dependents` are the checks of the target's current state that are `not_checked` with `requirement_not_met` on this check, computed when the answer is made.
 
-**Effect.** `status`, `report` and `fix_plan` call `counts_as_accepted` with `Exceptions::covers` for the day of the answer (core document, "Exit codes"). So an exception counts from the moment it is added, and stops counting when it is removed or expires, without a new run. A `check` line written while an exception was active carries `exceptions` and `uncovered_items` as they were then. The state does not change (Q8). A check that counts as accepted through `requires` is shown in `report` as `accepted_through` and the check id. The plan selectors of CL7 leave covered items out. A plan for a covered item still works when asked for by its check and item, so an approver can change their mind.
+**Effect.** `status`, `report` and `fix_plan` call `counts_as_accepted` with `Exceptions::covers` for the day of the answer (core document, "Exit codes"). So an exception counts from the moment it is added, and stops counting when it is removed or expires, without a new run. A `check` line written while an exception was active carries `exceptions` and `uncovered_items` as they were then. The state does not change (Q8). A check that counts as accepted through `requires` is shown in `report` as `accepted_through` and the check id. The plan selectors of the core document leave covered items out. A plan for a covered item still works when asked for by its check and item, so an approver can change their mind.
 
 **Operation lists.** `crates/gateway/src/main.rs` adds the three operations to `OPERATIONS`, the two that change the record to `APPROVER_ONLY`, and the cases to `roles_allow_their_operations`. `docs/designs/seawall.md` gets them in its closed role and operation lists.
 
 ### The test clock and the test-only switches
 
-`crates/gateway/src/clock.rs`, created in CL5 with `now()`, holds `pub fn now() -> SystemTime`, `pub fn today_utc() -> Date` and `Date`. Every time that the gateway reads goes through `now()`: record times, plan expiry, exception dates, advisory staleness and the watch period. In a gateway built with the Cargo feature `test-faults` (off by default, never passed by packaging), `now()` returns the value of `SEAWALL_TEST_NOW` when it is set, in the form `YYYY-MM-DDTHH:MM:SSZ`, and refuses to start on another form. Without the feature, the code that reads the variable is not compiled. `cargo run --locked -p xtask -- release-check` builds the gateway as packaging builds it and fails when the binary holds any name that starts with `SEAWALL_TEST_`. `release.yml` runs it from this milestone. CL7 adds `SEAWALL_TEST_FAULT` and CL8 `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` under the same feature.
+`crates/gateway/src/clock.rs` holds `pub fn now() -> SystemTime`, `pub fn today_utc() -> Date` and `Date`. Every time that the gateway reads goes through `now()`: record times, plan expiry, exception dates, advisory staleness and the watch period. In a gateway built with the Cargo feature `test-faults` (off by default, never passed by packaging), `now()` returns the value of `SEAWALL_TEST_NOW` when it is set, in the form `YYYY-MM-DDTHH:MM:SSZ`, and refuses to start on another form. Without the feature, the code that reads the variable is not compiled. `cargo run --locked -p xtask -- release-check` builds the gateway as packaging builds it and fails when the binary holds any name that starts with `SEAWALL_TEST_`. `release.yml` runs it. `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the core document are under the same feature.
 
 ### Mapping files
 
@@ -188,7 +188,7 @@ note = "<Seawall's own words>"
 
 **Status test.** `crates/checks/tests/mapping_tests.rs` computes each item's status from its checks' classes and `IMPLEMENTED_STEPS`, and requires it to equal the file's `detected-and-fixable` or `detected`, so a change of a check or a step type that changes a status updates the file in the same task (rule MC1 of the core document).
 
-**Every check is traced.** A check appears in at least one mapping item, or carries `refs = "none"` and `refs_reason` (1 to 200 characters) when no benchmark has it, or `refs = "cis-pending"` while `checks-library/mapping/` holds no CIS file. `refs` and mapping items exclude each other: the test refuses `refs` on a check that a mapping item lists. `cis-pending` is allowed only on a check whose row in [check_library_catalogue.md](check_library_catalogue.md) names CIS numbers, which the test reads. The trace rule and the refusal of `unreviewed` apply once `protocol::MILESTONE` reaches 6, so the CL6 tasks can map the areas one at a time with green merges.
+**Every check is traced.** A check appears in at least one mapping item, or carries `refs = "none"` and `refs_reason` (1 to 200 characters) when no benchmark has it, or `refs = "cis-pending"` while `checks-library/mapping/` holds no CIS file. `refs` and mapping items exclude each other: the test refuses `refs` on a check that a mapping item lists. `cis-pending` is allowed only on a check whose row in [check_library_catalogue.md](check_library_catalogue.md) names CIS numbers, which the test reads. The trace rule and the refusal of `unreviewed` apply once every area is mapped.
 
 **What a mapping file can hold:**
 
@@ -219,11 +219,9 @@ A new benchmark version is a new mapping file. The old one stays while a support
 
 The page says that the numbers are Seawall's reading of each recommendation. Until CIS's answer is recorded, there is no CIS mapping file, so the page has no CIS column.
 
-### The CIS task
+### The CIS mapping
 
-This task runs once CL6 has met its pass condition and the owner has recorded CIS's written answer in `docs/check-library-answers.md` (O5). It is outside the CL sequence and can run before, between or after CL7 to CL9.
-
-**Pass when:** the CIS mapping files of the benchmarks that CIS's answer allows hold every recommendation, none `unreviewed`, every `not-covered` and `not-applicable` item with a note, and no `cis-pending` is left in `checks-library/`. `docs/coverage.md` has the CIS sections. The CIS coverage targets of "Coverage targets" count from this task on, and CL8's coverage condition covers them when this task has run.
+Not built yet. The CIS mapping exists only once the owner has recorded CIS's written answer (O5). Then the CIS mapping files of the benchmarks that CIS's answer allows hold every recommendation, none `unreviewed`, every `not-covered` and `not-applicable` item with a note, and no `cis-pending` is left in `checks-library/`. `docs/coverage.md` has the CIS sections. The CIS coverage targets of "Coverage targets" count from then on.
 
 **Files:** `checks-library/mapping/cis-ubuntu-24.04-1.0.0.toml` and `checks-library/mapping/cis-debian-<version>.toml` (Create, the Debian benchmark that Assumption A13 of the core document names), the area files of `checks-library/` (Modify: `cis-pending` removed), `crates/checks/tests/mapping_tests.rs` (Modify: `level` and `assessment` required in CIS files), `crates/library-tool/src/coverage.rs` (Modify: the CIS shares per level), `docs/coverage.md` (Modify), `README.md` (Modify: the CIS coverage link). If CIS's answer refuses, the owner records it, `cis-pending` becomes `refs = "none"` with the reason "CIS declined", and the CIS targets are withdrawn by the owner.
 
@@ -233,7 +231,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Testing
 
-*   `crates/checks/tests/mapping_tests.rs`: every listed check exists, lists the benchmark's distribution and is in a profile. The status equality. Every check is traced, `refs` and mapping items exclude each other, `cis-pending` only where the catalogue names CIS numbers and never once a CIS file exists, no `unreviewed` item from `MILESTONE` 6. No mapping file holds a key outside the format, a guard against pasted text. Fixtures in `crates/checks/tests/fixtures/mapping/`.
+*   `crates/checks/tests/mapping_tests.rs`: every listed check exists, lists the benchmark's distribution and is in a profile. The status equality. Every check is traced, `refs` and mapping items exclude each other, `cis-pending` only where the catalogue names CIS numbers and never once a CIS file exists, no `unreviewed` item once every area is mapped. No mapping file holds a key outside the format, a guard against pasted text. Fixtures in `crates/checks/tests/fixtures/mapping/`.
 *   `crates/checks/tests/profile_tests.rs`: custom files with `add` and `remove`, every row of the profile refusal table.
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
 *   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults`.
@@ -300,35 +298,18 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ## Detailed Implementation Plan
 
-The milestone order, the task rules HS1, MC1, MS1, AN1, DOC1 and RT1, and the shared files are in [check_library.md](check_library.md), "Detailed Implementation Plan". `Cover`, `Covers`, `CheckLine` and `counts_as_accepted` exist from CL2, with every caller passing `Covers::default()`. Every path below belongs to one task of this plan.
+### Target Files
 
-### CL6 Custom profiles, exceptions, mappings and coverage
+Not built yet. Paths are relative to the repository root.
 
-**Pass when:** in `scripts/check.sh`, the tests of "Testing" pass, `release-check` passes, and `docs/coverage.md` is current with the STIG mapping, with no `unreviewed` item. On the range, the `profile` and `exception` cases pass. The owner has sent CIS the written request of Q4, recorded in the answers document. The CIS mapping files are not part of this pass condition: "The CIS task" adds them after CIS's answer.
-
-**Tasks.**
-
-1.  **The test clock and `test-faults`.** Needs: CL5. Files: `crates/gateway/src/clock.rs` (Modify: CL5 created it with `now`. This task adds `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the feature), `crates/gateway/Cargo.toml` (Modify: the feature `test-faults`), `crates/gateway/src/lib.rs`, `crates/gateway/src/main.rs`, `crates/gateway/src/advisories.rs`, `crates/gateway/src/check_flow.rs` (Modify: every time read goes through `clock::now`), `crates/gateway/tests/clock_tests.rs` (Create: the form of `SEAWALL_TEST_NOW`, built with the feature), `crates/gateway/README.md` (Modify).
-2.  **`release-check`.** Needs: 1. Files: `xtask/src/main.rs` (Modify: `release-check` builds `seawall-gatewayd` with `--release --locked` and no feature, and searches the binary's bytes for `SEAWALL_TEST_`), `xtask/tests/release_check_tests.rs` (Create: a binary with the name fails, one without passes), `scripts/check.sh` (Modify: the step `release-check`), `.github/workflows/release.yml` (Modify: runs it before the build), `CONTRIBUTING.md` (Modify: test-only switches).
-3.  **Custom profiles in `crates/checks`.** Needs: CL5. Files: `crates/checks/src/profile.rs` (Create), `crates/checks/src/lib.rs` (Modify: `Library::resolve`), `crates/checks/tests/profile_tests.rs` (Create), `crates/checks/README.md` (Modify).
-4.  **Custom profiles in the gateway.** Needs: 3. Files: `crates/gateway/src/profiles.rs` (Create: `load_profiles`), `crates/gateway/src/scope.rs` (Modify: a custom name in `profile`), `crates/gateway/src/config.rs` (Modify: `profiles_dir`), `crates/gateway/src/check_flow.rs` (Modify: `profile_invalid` and `profile_unknown` per target), `crates/gateway/tests/gateway_tests.rs` (Modify), `packaging/config.toml` (Modify: `profiles_dir`), `scripts/tests/test_packaging.sh` (Modify: the key), `docs/install.md` (Modify: `install -d -m 0755 /etc/seawall/profiles`), `docs/agents.md` (Modify: custom profiles).
-5.  **Exceptions in the gateway.** Needs: 1. Files: `crates/gateway/src/exceptions.rs` (Create), `crates/gateway/src/main.rs` (Modify: the three operations, `OPERATIONS`, `APPROVER_ONLY`, `roles_allow_their_operations`, the rebuild at start), `crates/gateway/src/check_flow.rs` (Modify: `exceptions` and `uncovered_items` on check lines, `Covers` from `Exceptions::covers` in `status`, `report` and `fix_plan`), `crates/gateway/tests/exceptions_tests.rs` (Create), `crates/gateway/tests/gateway_tests.rs` (Modify: every refusal row and the roles), `docs/designs/seawall.md` (Modify: the role and operation lists), `docs/evidence-schema.md` (Modify: the behavior of the CL1 `exception` fields).
-6.  **The exception commands.** Needs: 5. Files: `crates/cli/src/main.rs`, `crates/cli/tests/cli_tests.rs` (Modify: `exception add|remove|list`), `crates/cli/README.md`, `docs/agents.md` (Modify: the commands and their exit codes).
-7.  **The mapping format.** Needs: CL5. Files: `crates/checks/src/mapping.rs` (Create), `crates/checks/build.rs` (Modify: embeds `checks-library/mapping/*.toml`), `crates/checks/src/format.rs` (Modify: `refs` and `refs_reason`), `crates/checks/src/lib.rs` (Modify), `crates/checks/tests/mapping_tests.rs` (Create, with the trace rule gated on `MILESTONE` 6), `crates/checks/tests/fixtures/mapping/` (Create), `checks-library/README.md` (Modify: mapping files and `refs`), `CONTRIBUTING.md` (Modify: no CIS text, how to map a check).
-8.  **`import-stig`.** Needs: 7. Files: `crates/library-tool/Cargo.toml` (Modify: `quick-xml` at its newest release, rule 20), `Cargo.lock`, `crates/library-tool/src/import_stig.rs` (Create), `crates/library-tool/src/main.rs` (Modify), `crates/library-tool/tests/import_stig_tests.rs`, `crates/library-tool/tests/fixtures/xccdf-small.xml` (Create), `docs/dependencies.md` (Modify: `quick-xml`), `deny.toml` (Modify only for what `cargo deny` reports).
-9.  **The STIG skeleton.** Needs: 8. Files: `checks-library/mapping/stig-ubuntu-24.04-v1r6.toml` (Create, by `import-stig` from DISA's archive, every item `unreviewed`, with the archive's URL and checksum). The file name follows the release the task finds.
-10. **STIG mapping, network and access areas.** Needs: 9. Files: `checks-library/mapping/stig-ubuntu-24.04-v1r6.toml` (Modify: the items of the `ssh`, `firewall`, `accounts`, `sudo` and `pam` areas, from the STIG column of [check_library_catalogue.md](check_library_catalogue.md)), the five area files (Modify: `refs` where a check has no STIG and no CIS row).
-11. **STIG mapping, system areas.** Needs: 10. Files: the mapping file (Modify: `services`, `sysctl`, `kmod`, `files`, `boot`, `time`), the six area files (Modify: `refs`).
-12. **STIG mapping, the rest.** Needs: 11. Files: the mapping file (Modify: `logging`, `audit`, `cron`, `mounts`, `scans`, `packages`, and every remaining item as `manual`, `not-covered` or `not-applicable` with its note, as the catalogue's "Coverage before the mapping review" lists them), the six area files (Modify: `refs`). No `unreviewed` item is left.
-13. **The coverage page.** Needs: 12. Files: `crates/library-tool/src/coverage.rs` (Create), `crates/library-tool/src/main.rs` (Modify: `coverage`), `crates/library-tool/tests/coverage_tests.rs` (Create), `docs/coverage.md` (Create, rewritten by `SEAWALL_BLESS=1`), `README.md` (Modify: a link and the wording rule), `llms.txt` (Modify: `docs/coverage.md`).
-14. **`report --benchmark`.** Needs: 5, 12. Files: `crates/gateway/src/check_flow.rs` (Modify: `report` with `benchmark`), `crates/gateway/tests/gateway_tests.rs` (Modify), `crates/cli/src/main.rs`, `crates/cli/tests/cli_tests.rs` (Modify: `report --benchmark`), `docs/agents.md` (Modify).
-15. **Range cases.** Needs: 4, 6. Files: `crates/range-test/src/main.rs` (Modify: `profile` and `exception`, the `test-faults` gateway build and the scratch `profiles_dir`), `range/plants.toml` (Modify: `second-account`), `range/README.md` (Modify).
-16. **The milestone's evidence.** Needs: 2, 13, 14, 15, and the owner's letter to CIS. Files: `crates/protocol/src/lib.rs` (Modify: `MILESTONE = 6`, which turns on the trace rule), the area files (Modify: `refs = "cis-pending"` on the checks with CIS numbers and no STIG item), `docs/check-library-answers.md` (Modify: the letter's date, the coverage numbers, the range time).
-
-### CL9 parts of this document
-
-1.  **Ubuntu 26.04 STIG mapping.** Needs: the core document's CL9 task 3 and a DISA STIG for Ubuntu 26.04. Files: `checks-library/mapping/stig-ubuntu-26.04-<release>.toml` (Create, by `import-stig`, then mapped in the same area order, split into tasks of about 100 items as tasks 10 to 12 are), `docs/coverage.md` (Modify). Without a published STIG when CL9 starts, the answers document records it and the task waits for DISA's release.
-2.  **Ubuntu 26.04 CIS mapping.** Needs: "The CIS task" and a CIS Benchmark for Ubuntu 26.04. Files: `checks-library/mapping/cis-ubuntu-26.04-<version>.toml` (Create), `docs/coverage.md` (Modify).
+*   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
+*   `crates/xtask/src/main.rs`: `release-check`.
+*   `crates/checks/src/profile.rs`, `crates/gateway/src/profiles.rs`: custom profiles.
+*   `crates/gateway/src/exceptions.rs`, and `exception add|remove|list` in `crates/cli/`: exceptions.
+*   `crates/checks/src/mapping.rs`, `checks-library/mapping/`: the mapping files and their format.
+*   `crates/library-tool/src/import_stig.rs` and `crates/library-tool/src/coverage.rs`: `import-stig` and `coverage`, which writes `docs/coverage.md`.
+*   `crates/gateway/src/check_flow.rs` and `crates/cli/`: `report --benchmark`.
+*   `crates/range-test/src/main.rs`: the range cases `profile` and `exception`.
 
 ### Verification Plan
 
