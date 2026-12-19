@@ -11,7 +11,7 @@ The design sets five goals. Each goal makes one claim and has one limit.
 | G1 Check | The tool reports four kinds of weakness on each target. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
 | G2 Fix and verify | A reversible fix is applied after approval, health-checked, reversed on failure, and re-tested on a timer. | Package upgrades are reported, not applied. A health check sees only what it tests. |
 | G3 Record | Every intended action is written before it starts, and every result is one of a fixed set of states. | Edits are detectable only against a fingerprint the operator stored off the machine. |
-| G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The attacker can still apply any step type to any target, which can deny service. A flaw in the helper removes this limit. |
+| G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The attacker applies only plans that an approver signed. The attacker can still deny service by reversing signed changes or holding them back. An approver who signs on the tool's machine lets the attacker get its own plans signed. With a key file, the attacker also gets the key. A flaw in the helper removes this limit. |
 | G5 Tested on the real path | Every range test runs through the same components a real target uses. | The range is built by the author. |
 
 The design size is one operator and up to 20 targets per installation.

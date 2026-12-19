@@ -20,12 +20,14 @@ Seawall calls no model and runs no attack agent today. [models_local_operation.m
 *   **Approver:** a person allowed to approve a fix. The operator can also be an approver.
 *   **Target:** a server named in the scope file.
 *   **Scope file:** the list of targets the tool is allowed to touch.
-*   **Helper:** a short script the operator installs on each target. It is the only thing the tool's accounts are allowed to run there.
+*   **Helper:** a static binary the operator installs on each target. It is the only thing the tool's accounts are allowed to run there.
 *   **Check file:** one file that pairs a way to detect a weakness with its fix, the reverse of that fix, and a health check.
 *   **Step type:** one of the closed list of actions the helper can perform.
 *   **Finding:** the result of running a check against a target.
 *   **Plan:** the steps proposed to fix one finding on one target.
 *   **Fix card:** the description of a plan shown to the approver.
+*   **Plan block:** nine lines, the version line `seawall-plan 1` and the eight lines that name one plan's target, its host key, the plan id, the step, its words, the guard delay, an expiry and a one-time nonce. The approver signs the block, and the helper checks the signature.
+*   **Approver key:** an approver's own Ed25519 key, a file with a passphrase or a hardware key, that signs plan blocks. Each target lists the approver keys it accepts.
 *   **Saved state:** what the helper stores on the target before a step, so the step can be reversed.
 *   **Lock-out guard:** the helper's scheduled automatic reverse for a step that can cut the tool's access.
 *   **Record:** the append-only log of everything the tool intended and did.
@@ -50,7 +52,7 @@ Seawall addresses gaps 1 and 3 for four kinds of weakness. It does not address g
 | G1 Check | The tool reports four kinds of weakness on each target. | Check files run through the helper's read-only mode. | Checks are made from inside the target. The tool does not test what is reachable from the internet. |
 | G2 Fix and verify | A reversible fix is applied after approval, health-checked, reversed on failure, and re-tested on a timer. | Plans built from step types. The helper saves state and applies. | Package upgrades are reported, not applied. A health check sees only what it tests. |
 | G3 Record | Every intended action is written before it starts, and every result is one of a fixed set of states. | Append-only record with chained fingerprints. | Edits are detectable only against a fingerprint the operator stored off the machine. |
-| G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The tool's accounts on a target are allowed to run only the helper, which checks every parameter. | The attacker can still apply any step type to any target, which can deny service. A flaw in the helper removes this limit. |
+| G4 Containment of the tool | A compromise of the tool's machine cannot run arbitrary commands on targets. | The tool's accounts on a target are allowed to run only the helper, which checks every parameter. | The attacker applies only plans that an approver signed, and can still deny service by reversing signed changes or holding them back. An approver who signs on the tool's machine lets the attacker get its own plans signed. With a key file, the attacker also gets the key. A flaw in the helper removes this limit. |
 | G5 Tested on the real path | Every range test runs through the same components a real target uses. | Range machines are targets of a test installation. | The range is built by the author. |
 
 **Design size:** one operator, up to 20 targets per installation.
@@ -130,6 +132,7 @@ A closed finding means: a check that failed on this target now passes, at this t
 | Lock-out guard | Scheduled reverse on the target, inside the helper | Review |
 | License | Apache-2.0 | Author |
 | Test range | Virtual machines, used for testing only | Author (virtual machines). Review (testing only) |
+| Approval | An approver signs each plan's block with their own key, and the helper on the target applies only a plan that a key enrolled there signed ([check_library.md](check_library.md), "Approver-signed plans") | Owner |
 
 ### What the tool places on a target
 
@@ -302,12 +305,14 @@ A failed read is `check_failed` with the reason `read_failed`, a value that the 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
 | The operator's account | View findings and create plans | Approve, unless the account is also an approver |
-| The gateway service | Read facts from targets. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
+| The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
-| The whole machine | All of the above | Run arbitrary commands on a target, unless the helper has a flaw |
+| The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
+| An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
+| A check file in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
 | The helper has a flaw | Possibly run commands as root on that target | |
 
-The remaining harm from a compromised machine is denial of service on targets, undone by the operator with their own access.
+The remaining harm from a compromised machine is denial of service on targets. An attacker with the executor can undo signed changes or hold them back, and the gateway can lie about facts. The operator undoes the changes with their own access. When an approver signs on the machine, the attacker can also get its own plans signed. A hardware key there stops only the theft of the key.
 
 [docs/threat-model.md](../threat-model.md) gives the operator this model with the trust boundaries and the limits that the range runs found.
 
@@ -374,7 +379,7 @@ In CI, range tests run on GitHub-hosted Linux runners, which expose `/dev/kvm` (
 
 *   **Pros**: Another local process cannot forge a plan.
 *   **Cons**: Both services run on one machine. The socket already admits only the gateway's user. A signature adds key handling without closing a path.
-*   **Reason for Rejection**: Removed in review. The helper is the check that matters.
+*   **Reason for Rejection**: Removed in review. A signature between two services on one machine stays rejected, because the helper is the check that matters. What is adopted is the approver's signature over the plan block, which the helper checks on the target ([check_library.md](check_library.md), "Approver-signed plans").
 
 #### Checks from outside the network with a probe
 
@@ -424,7 +429,8 @@ Hidden instructions in decoy pages to identify AI agents ([NebuSec](https://nebu
 | Risk | Effect | Mitigation | What remains |
 | --- | --- | --- | --- |
 | A flaw in the helper | Commands run as root on a target | Rust with no unsafe code of its own, closed parameter rules, tests for refused input, outside review before first release | Not removed. |
-| The tool's machine is compromised | Step types applied to any target | The helper limits what can be done | Denial of service on targets. |
+| The tool's machine is compromised | Signed changes reversed or held back, facts misreported | The helper limits what can be done, and applies only a plan whose block an enrolled approver key signed | Denial of service on targets. Signed plans, when an approver signs on the machine. |
+| An approver key is stolen | Plans signed for every target where the key is enrolled | Enrollment by a person with root on each target, revocation on the tool's machine and removal on the targets, the plan's expiry | When an attacker also holds the executor, plans that the key signed reach a target until its line is removed there. |
 | A fix cuts SSH access | The tool cannot reverse it | Lock-out guard on the target | A fault in the target's timer service. Named on the fix card. |
 | A fix breaks something the health check does not test | Outage | Approval required. Fix card states what is not tested | Depends on the approver. |
 | The operator never stores a fingerprint off the machine | Record edits go undetected | Printed after every command | Not removed. |
@@ -455,7 +461,9 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 | JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file and the check files. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |
 | TOML | `toml` | Yes | 1.2.3 with `default-features = false` and the features `std`, `parse` and `serde` |
 | Command line | `clap` | Yes | 4.6.10 with its feature `derive` |
-| SSH keys of `init` | `ssh-key` | Yes, already used through `russh` | 0.7.0 with `default-features = false` and the features `std` and `ed25519` |
+| SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | Yes, already used through `russh` | 0.7.0 with `default-features = false` and the features `std` and `ed25519`, and in the command line `encryption` for the passphrase of the approver's key |
+| Plan signature check | `ed25519-dalek` | Yes | 3.0.0 with `default-features = false`, in `protocol`, and in the tests of the helper and the gateway |
+| Passphrase prompt without echo | `rpassword` | Yes | 7.5.5, in the command line |
 | Random keys and the installation identifier | `rand` | Yes | 0.10.5. `rand::rng()` is a cryptographic generator seeded from the operating system |
 | Caller's user and groups, record lock, owners and modes of `init` | `nix` | Yes | 0.32.0 with the features `fs`, `socket` and `user` in the gateway, `socket` and `user` in the executor, and `fs` and `user` in the command line |
 
@@ -520,7 +528,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 #### 5. `crates/gateway/`
 
 *   `crates/gateway/Cargo.toml` (Create): crate definition, with the binary `seawall-gatewayd` and a library target.
-*   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way.
+*   `crates/gateway/src/lib.rs` (Create): the library target with the public modules `scope` and `read`, which the gateway's binary and the executor share, so both check a target the same way, and `approvers`, which only the gateway uses.
 *   `crates/gateway/README.md` (Create): the arguments of `seawall-gatewayd`, the files of the crate, its test command and its design sections.
 *   `crates/gateway/src/main.rs` (Create): the service, its socket, caller identity, the record writer and the refusals.
 *   `crates/gateway/src/scope.rs` (Create): the scope file and its checks, the lookup by name, the host-key pin and its SHA-256 fingerprint, and the expected helper checksums: `expected_helper_checksums()` gives the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous`, built into the gateway.
@@ -529,6 +537,8 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `crates/gateway/src/fix_flow.rs` (Create): plan, approval, intent, call to the executor, health check, outcome, reverse. It holds the configuration file, the plan table with its reservation, expiry and busy targets, the plan id, the executor client, the state map and the run of `fix_approve` and `fix_reverse` against a trait for the executor, a trait for the health checks and a record write, so its unit tests fake each one.
 *   `crates/gateway/src/retest.rs` (Create): the pairs of target and check id that `retest` runs ("Re-test"), as a pure scan of the record lines, and the closed pairs whose check id names no built-in check file.
 *   `crates/gateway/src/recover.rs` (Create): unfinished actions at start. The scan of the record into the unsettled plans, the plans to keep and the stop state, and the map from a read of `pending` to an outcome state, against a trait for the read, so its unit tests fake it.
+*   `crates/gateway/src/approvers.rs` (Create): reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and checks the signature, the key's user and its revocation before any target call ([check_library.md](check_library.md), "Approver-signed plans", "The gateway").
+*   `crates/gateway/tests/support/signing.rs` (Create): signs plan blocks for the tests of the gateway.
 *   `crates/gateway/src/health.rs` (Create): the two health types, `ssh_reconnect` and `tcp_connect`, each with its time limit and its outcome. Its unit tests cover a pass, a fail and a timeout of each against the test SSH server and a local listener. The test SSH server is in `crates/gateway/tests/support/ssh_server.rs`, shared with `gateway_tests.rs`.
 *   `crates/gateway/tests/gateway_tests.rs` (Create): cases: target not in scope. Non-approver approves. Second plan for a busy target. Record write fails before apply. Stop then resume. The cases are target not in scope, the host-key and helper-checksum cases of `scope_check` against a test SSH server, non-approver approves, the framing, no role, malformed requests and a failed record write. The cases of `check` against the test SSH server: a finding, a clean target, a failed read (`check_failed`), a refused host key, a refused helper checksum, a target not in scope, an empty scope file and a `target` that is not a string. The fix cases against the test SSH server and a fake executor on a Unix socket: non-approver approves, second plan for a busy target, record write fails before apply, a failed health check that reverses, passed health checks and a reverse, a plan that expires, a `fix_plan` with no finding and the `fix_plan` refusals. The `fix_plan` of a human-only file: `not_reversible` with the advice, `not_a_finding` at or above the fixed version, and `argument_not_in_file` with no connection. Stop then resume comes with `stop` and `resume`: a stop by an operator, the `stopped` refusals, a restart on the same record that is still stopped and a resume by an approver. A resume by an operator is refused and recorded. An unfinished action found at start: an apply intent with no outcome, settled `unknown` or `failed` from `pending`, and `unknown` for a target that is not reachable. `retest`: a weakness that returns after a fix (CUJ 5), with the exact helper commands, no closed finding, a package finding that `retest` reports until the version changes (CUJ 4), a check id with no built-in check file (`skipped_checks`), a target that left the scope file (`skipped`), a target that fails the gate, `scope_file_invalid`, `retest` while stopped and `record_unreadable`.
 
@@ -568,6 +578,7 @@ Crate order, each depending only on those before it: `evidence`. `checks`. `gate
 *   `packaging/seawall-executord.service` (Create): runs the executor as user and group `seawall-exec`, with `UMask=0077`. Two units cannot share one `RuntimeDirectory=`, so its socket is `/run/seawall-executor/executor.sock`, in `RuntimeDirectory=seawall-executor` (0755). Its arguments are `--socket /run/seawall-executor/executor.sock`, `--write-key /var/lib/seawall/keys/exec/write`, `--scope /etc/seawall/scope.toml` and `--gateway-user seawall-gw`. docs/install.md installs and enables it, since the fix flow calls the executor.
 *   `packaging/seawall-retest.service` and `packaging/seawall-retest.timer` (Create): the service is `Type=oneshot`, `User=seawall-retest`, `ExecStart=/usr/local/bin/seawall retest`, `TimeoutStartSec=7320` (the read timeout of `seawall retest` plus a minute), `After=seawall-gatewayd.service`, with the hardening of the gateway unit that applies to a client of a Unix socket. The timer is `OnCalendar=daily`, `RandomizedDelaySec=1h` and `Persistent=true`. "Re-test" gives what the run does.
 *   `packaging/sysusers.conf` (Create): installed as `/etc/sysusers.d/seawall.conf` for `systemd-sysusers`. The three service users `seawall-gw`, `seawall-exec` and `seawall-retest`, each with a group of its own name, home `/var/lib/seawall`, shell `/usr/sbin/nologin` and no password, the two role groups `seawall-operators` and `seawall-approvers`, and `m seawall-retest seawall-operators`, so the gateway gives the re-test the operator role. The gateway reads roles from the user database, not from the groups of the process.
+*   `packaging/approvers` and `packaging/approvers-revoked` (Create): installed as `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` (root, 0644), with comments only. The approver keys of the tool's machine and the revoked keys, which the gateway reads at each `fix_approve` (`--approvers`, `--approvers-revoked`).
 *   `packaging/config.toml` (Create): installed as `/etc/seawall/config.toml` (root, 0644): `guard_delay_seconds = 300`, `plan_expiry_seconds = 86400` (24 hours), `record_dir = "/var/lib/seawall/record"` and `record_file_bytes = 16777216` (16 MiB, the gateway's `RECORD_FILE_BYTES`). The gateway reads the guard delay and the plan expiry at each `fix_plan` (`--config`), and allows and ignores the two record keys: it takes its record folder from `--record` and its file size from its constant.
 *   `scripts/tests/test_packaging.sh` (Create): checks that the values of `config.toml`, the units, `sysusers.conf`, the gateway's `RECORD_FILE_BYTES` and the command line's default socket agree. It also checks that the retest service runs `/usr/local/bin/seawall retest` as `seawall-retest`, that `sysusers.conf` has the user and its `m` line for `seawall-operators`, that `TimeoutStartSec` is above the read timeout of `retest`, and that the timer names the service.
 *   `docs/install.md` (Create): the install steps on the tool's machine and the layout: programs, `/etc/seawall/` for configuration, the installation identifier and the scope file `scope.toml` (root, 0644), `/var/lib/seawall/record/`, `/var/lib/seawall/keys/gw/` and `/var/lib/seawall/keys/exec/`, and the runtime folders `/run/seawall/` and `/run/seawall-executor/`.
