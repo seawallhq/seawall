@@ -79,10 +79,11 @@ const CR_COMMENT = A.round_dir + '/code-review.comment.md'
 const CR_CONTINUED = A.round_dir + '/code-review-continued.comment.md'
 const PR_RECORDS = 'the pull request records (the "## Records" block of its body and its record comments)'
 // The "Task process:" line of the "## Records" block (AGENTS.md rule 3): the
-// repository name of .claude/task-config.json and the last commit of the merge
-// base with origin/main that changed the task skill or this runner. A step runs
+// repository name of the pull request URL from gh, as scripts/merge.sh and
+// scripts/rebase-clean.sh read it, and the last commit of the merge base with
+// origin/main that changed the task skill or this runner. A step runs
 // the command in the worktree and copies the line it prints.
-const TASK_PROCESS_CMD = 'git fetch -q origin main && echo "Task process: $(jq -r \'.github_repository | split("/") | last\' .claude/task-config.json)@$(git log -1 --format=%H "$(git merge-base HEAD origin/main)" -- .claude/skills/task .claude/workflows/task-runner.js)"'
+const TASK_PROCESS_CMD = 'git fetch -q origin main && echo "Task process: $(gh pr view --json url --jq \'.url | split("/") | .[-3]\')@$(git log -1 --format=%H "$(git merge-base HEAD origin/main)" -- .claude/skills/task .claude/workflows/task-runner.js)"'
 // The form that scripts/merge.sh requires of that line.
 const TASK_PROCESS_LINE = /^Task process: [a-z0-9._-]+@[0-9a-f]{40}$/
 // The review prompts come from the main checkout, as the runner does, so a task

@@ -12,9 +12,9 @@
 # "## Records" block of the pull request body: "Diff verdict: Final verdict: LGTM", "Last reviewed head:" and
 # "check.sh: PASS" name the rebased head, and "Task process: <repository>@<sha>" names the last commit of the
 # new base that changed .claude/skills/task or .claude/workflows/task-runner.js (AGENTS.md rule 3). A
-# "Task process:" line of another source, such as skills@<sha>, stays as it is, and a body with no such line
-# gets the repository form before its "check.sh: PASS" line. The push comes before the comment, so the round
-# never names a head that is not on GitHub. It makes no commit of its own. --onto <commit> rebases with
+# "Task process:" line of another source, such as skills@<sha>, stays as it is, wherever it is in the body, and
+# only a body with no such line anywhere gets the repository form before its "check.sh: PASS" line. The push
+# comes before the comment, so the round never names a head that is not on GitHub. It makes no commit of its own. --onto <commit> rebases with
 # git rebase --onto origin/main <commit>, for a branch that carries squash-merged commits of another task, and
 # the commit is then the old base of the range-diff. --round <n> refuses unless n is the number of "## Diff review round "
 # comments of a user account plus one.
@@ -264,7 +264,13 @@ if ! gh pr view "$branch" --json body --jq .body >"$body.old"; then
   rm -f "$body" "$body.old"
   result 1 "ERROR pr-body"
 fi
-tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$process_sha" -v source="$process_source" '
+# A "Task process:" line anywhere in the body, also after its "check.sh: PASS" line, means that none is added.
+has_process=0
+if tr -d '\r' <"$body.old" | grep '^Task process: ' >/dev/null; then
+  has_process=1
+fi
+tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$process_sha" -v source="$process_source" \
+  -v has_process="$has_process" '
   function put(label, value) {
     if (!(label in seen)) { print label ": " value; seen[label] = 1 }
   }
@@ -275,12 +281,16 @@ tr -d '\r' <"$body.old" | awk -v head="$new_head" -v process="$process_source@$p
     else { print; seen["Task process"] = 1 }
     next
   }
-  /^check\.sh: PASS / { put("Task process", process); put("check.sh", "PASS " head); next }
+  /^check\.sh: PASS / {
+    if (!has_process) put("Task process", process)
+    put("check.sh", "PASS " head)
+    next
+  }
   { print }
   END {
     if (!("Diff verdict" in seen)) print "Diff verdict: Final verdict: LGTM"
     if (!("Last reviewed head" in seen)) print "Last reviewed head: " head
-    if (!("Task process" in seen)) print "Task process: " process
+    if (!has_process && !("Task process" in seen)) print "Task process: " process
     if (!("check.sh" in seen)) print "check.sh: PASS " head
   }
 ' >"$body"

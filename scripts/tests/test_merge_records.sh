@@ -167,6 +167,19 @@ records_pass "$head"
 body "$head" "not required" none "Final verdict: LGTM" "$head" none "skills@$head"
 expect "the skills form needs no commit on main" PASS
 
+# Only the name of the repository of the pull request and skills are sources: a typo or another name refuses,
+# also when its sha is a commit on main.
+for source in rea foo cyber; do
+  records_pass "$head"
+  body "$head" "not required" none "Final verdict: LGTM" "$head" none "$source@$main_head"
+  expect "an unknown source '$source' in the 'Task process:' line" \
+    "the PR body says 'Task process: $source@$main_head', but its source is neither real, the repository of the pull request, nor skills"
+done
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "foo@$main_head"
+MODE=--check-only expect "an unknown source in the 'Task process:' line (--check-only)" \
+  "the PR body says 'Task process: foo@$main_head', but its source is neither real"
+
 records_pass "$head"
 printf 'Spec review: required\n' >>"$GH_RECORDS/body"
 ANY_COUNT=1 expect "two 'Spec review:' lines" "needs exactly one 'Spec review:' line, found 2"

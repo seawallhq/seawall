@@ -270,6 +270,19 @@ expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
 [ "$(grep -A 1 '^Task process: ' "$GH_RECORDS/body")" = "Task process: real@$process_commit
 check.sh: PASS $(git -C "$work" rev-parse HEAD)" ] || fail "the task process line is not right before the check.sh line"
 
+# Case: a "Task process:" line of another source after the "check.sh: PASS" line stays the only one.
+new_case "a skills task process after the check.sh line"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+set_process
+printf 'Task process: skills@%s\n' "$(printf 'c%.0s' {1..40})" >>"$GH_RECORDS/body"
+cp "$GH_RECORDS/body" "$GH_STATE/body.start"
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+run_script t-1
+expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
+[ "$(grep -c '^Task process: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Task process:' line after a late skills line"
+expect_true "the late skills line is kept" grep -qx "Task process: skills@$(printf 'c%.0s' {1..40})" "$GH_RECORDS/body"
+
 # Case: main has no commit that changed the task skill or the runner, so there is no task process.
 new_case "no task process commit" no-process
 task_commit "feat: task change" '{ print } NR == 9 { print "B" }'

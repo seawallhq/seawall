@@ -1,8 +1,10 @@
 // The runner stub test: it runs .claude/workflows/task-runner.js with a fake
 // agent() and checks each flow's result. No npm dependency.
 // Usage: node scripts/tests/task-runner/stub.mjs [runner path]
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
@@ -82,7 +84,7 @@ const OLD_HEAD = 'b'.repeat(40)
 const EARLIER_HEAD = 'Reviewed head: ' + OLD_HEAD
 // The "Task process:" line that the task process command prints.
 const PROCESS_LINE = 'Task process: seawall@' + 'c'.repeat(40)
-const PROCESS_CMD = 'git fetch -q origin main && echo "Task process: $(jq -r \'.github_repository | split("/") | last\' .claude/task-config.json)@$(git log -1 --format=%H "$(git merge-base HEAD origin/main)" -- .claude/skills/task .claude/workflows/task-runner.js)"'
+const PROCESS_CMD = 'git fetch -q origin main && echo "Task process: $(gh pr view --json url --jq \'.url | split("/") | .[-3]\')@$(git log -1 --format=%H "$(git merge-base HEAD origin/main)" -- .claude/skills/task .claude/workflows/task-runner.js)"'
 function verifyAnswer(extra) {
   return (prompt, calls, a) => {
     const heads = []
@@ -837,6 +839,45 @@ flow('publish: the first publish writes the Task process line, a later publish r
   assert.ok(pubs[0].includes('"Blocking issues: pending", then the line that this command prints in the worktree: ' + PROCESS_CMD + ', and last the "check.sh: PASS <full head sha>" line'), 'the first publish does not place the Task process line')
   assert.ok(pubs[1].includes('and the "Task process:" line with the line that this command prints in the worktree: ' + PROCESS_CMD + '.'), 'a later publish does not replace the Task process line')
   assert.ok(pubs[1].includes('When the body has no "Task process:" line, add it right after the "Blocking issues:" line.'), 'a later publish does not add a missing Task process line')
+})
+// The task process command, the one that the publish prompts above hold, run in
+// a temporary repository: the source is the repository name of the pull
+// request URL that gh gives, as in scripts/merge.sh and scripts/rebase-clean.sh,
+// and not the github_repository of a stale .claude/task-config.json.
+flow('task process: the command takes the source from the pull request URL of gh', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'task-process-'))
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+    env.GIT_CONFIG_GLOBAL = '/dev/null'
+    env.GIT_CONFIG_NOSYSTEM = '1'
+    const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'init.defaultBranch=main', ...a], { cwd, env, encoding: 'utf8' }).trim()
+    const commit = (wt, path, text, msg) => {
+      mkdirSync(dirname(join(wt, path)), { recursive: true })
+      writeFileSync(join(wt, path), text)
+      git(wt, 'add', '-A')
+      git(wt, 'commit', '-qm', msg)
+      return git(wt, 'rev-parse', 'HEAD')
+    }
+    const origin = join(dir, 'origin.git')
+    const wt = join(dir, 'wt')
+    const bin = join(dir, 'bin')
+    git(dir, 'init', '-q', '--bare', origin)
+    git(dir, 'init', '-q', wt)
+    commit(wt, '.claude/task-config.json', '{"github_repository": "o/stale"}\n', 'config')
+    const skill = commit(wt, '.claude/skills/task/SKILL.md', '# The task skill\n', 'skill')
+    commit(wt, 'other.txt', 'other\n', 'other')
+    git(wt, 'remote', 'add', 'origin', origin)
+    git(wt, 'push', '-q', 'origin', 'main')
+    git(wt, 'checkout', '-q', '-b', 'task/t-1')
+    commit(wt, '.claude/skills/task/SKILL.md', '# A task change of the skill\n', 'task')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\n[ "$*" = "pr view --json url --jq $6" ] || { echo "unexpected gh $*" >&2; exit 1; }\njq -r "$6" <<<\'{"url":"https://github.com/o/real/pull/7"}\'\n')
+    chmodSync(join(bin, 'gh'), 0o755)
+    const out = execFileSync('bash', ['-c', PROCESS_CMD], { cwd: wt, env: { ...env, PATH: bin + ':' + env.PATH }, encoding: 'utf8' })
+    assert.equal(out, 'Task process: real@' + skill + '\n')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 flow('publish: the second publish reads the body with gh stderr dropped', async () => {
   const o = await run(baseArgs(), cleanScript())
