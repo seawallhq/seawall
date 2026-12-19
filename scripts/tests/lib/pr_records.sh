@@ -93,11 +93,13 @@ records_comment() {
     mv "$GH_RECORDS/comments.json.new" "$GH_RECORDS/comments.json"
 }
 
-# records_block <head> [spec review] [spec verdict] [diff verdict] [last reviewed head] [blocking]: a pull
-# request body with the "## Records" block.
+# records_block <head> [spec review] [spec verdict] [diff verdict] [last reviewed head] [blocking]
+# [task process]: a pull request body with the "## Records" block. The task process defaults to the form of the
+# global skills repository, skills@<40 a>, which needs no commit in the fixture.
 records_block() {
-  printf 'Summary\n\n## Records\n\nSpec review: %s\nSpec verdict: %s\nDiff verdict: %s\nLast reviewed head: %s\nBlocking issues: %s\ncheck.sh: PASS %s\n' \
-    "${2:-not required}" "${3:-none}" "${4:-Final verdict: LGTM}" "${5:-$1}" "${6:-none}" "$1"
+  printf 'Summary\n\n## Records\n\nSpec review: %s\nSpec verdict: %s\nDiff verdict: %s\nLast reviewed head: %s\nBlocking issues: %s\nTask process: %s\ncheck.sh: PASS %s\n' \
+    "${2:-not required}" "${3:-none}" "${4:-Final verdict: LGTM}" "${5:-$1}" "${6:-none}" \
+    "${7:-skills@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}" "$1"
 }
 
 # diff_round <n> <reviewed head> [first line] [verdict] [kind]: the body of a diff round comment.

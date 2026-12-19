@@ -27,6 +27,7 @@ mkdir -p "$work/scripts"
 cp "$root/scripts/merge.sh" "$work/scripts/merge.sh"
 echo "other" >"$work/other.txt"
 git -C "$work" add -A && git -C "$work" commit -qm "main" || exit 1
+main_head="$(git -C "$work" rev-parse HEAD)"
 git -C "$work" remote add origin "$tmp/origin.git"
 git -C "$work" push -q origin main || exit 1
 git -C "$work" checkout -q -b task/t-1 || exit 1
@@ -66,14 +67,16 @@ chmod +x "$bin/gh"
 failures=0
 
 # expect <name> <want> [more]...: runs merge.sh --dry-run on the records of the case. want is PASS, or a text
-# that a refusal must hold, and so must each further argument. With ANY_COUNT=1 more refusals may come.
+# that a refusal must hold, and so must each further argument. With ANY_COUNT=1 more refusals may come. With
+# MODE=--check-only it runs merge.sh --check-only instead.
 expect() {
-  local name="$1" want="$2" output status part
+  local name="$1" want="$2" mode="${MODE:---dry-run}" passed="dry run, all checks passed" output status part
   shift 2
-  output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" bash scripts/merge.sh --dry-run 1 2>&1)"
+  [ "$mode" = --dry-run ] || passed="records hold for PR #1"
+  output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" bash scripts/merge.sh "$mode" 1 2>&1)"
   status=$?
   if [ "$want" = PASS ]; then
-    if [ "$status" -ne 0 ] || ! grep -q "dry run, all checks passed" <<<"$output"; then
+    if [ "$status" -ne 0 ] || ! grep -q "$passed" <<<"$output"; then
       echo "FAIL merge records ($name): exit $status, want a pass: $output"
       failures=$((failures + 1))
     fi
@@ -112,7 +115,57 @@ records_pass "$head"
 printf 'Summary\n\ncheck.sh: PASS %s\n' "$head" >"$GH_RECORDS/body"
 ANY_COUNT=1 expect "no block in the body" "needs exactly one 'Spec review:' line, found 0" \
   "needs exactly one 'Spec verdict:' line, found 0" "needs exactly one 'Diff verdict:' line, found 0" \
-  "needs exactly one 'Last reviewed head:' line, found 0" "needs exactly one 'Blocking issues:' line, found 0"
+  "needs exactly one 'Last reviewed head:' line, found 0" "needs exactly one 'Blocking issues:' line, found 0" \
+  "needs exactly one 'Task process:' line, found 0"
+
+# The "Task process:" line (AGENTS.md rule 3). The fixture's pull request URL names the repository o/real.
+# Cases with no line, two lines and a malformed line also run with --check-only, the mode of the records
+# workflow.
+no_process() {
+  records_pass "$head"
+  grep -v '^Task process: ' "$GH_RECORDS/body" >"$GH_RECORDS/body.new" && mv "$GH_RECORDS/body.new" "$GH_RECORDS/body"
+}
+two_processes() {
+  records_pass "$head"
+  printf 'Task process: skills@%s\n' "$main_head" >>"$GH_RECORDS/body"
+}
+for mode in --dry-run --check-only; do
+  no_process
+  MODE="$mode" expect "no 'Task process:' line ($mode)" "needs exactly one 'Task process:' line, found 0"
+  two_processes
+  MODE="$mode" expect "two 'Task process:' lines ($mode)" "needs exactly one 'Task process:' line, found 2"
+  records_pass "$head"
+  body "$head" "not required" none "Final verdict: LGTM" "$head" none "real@${main_head:0:12}"
+  MODE="$mode" expect "a short sha in the 'Task process:' line ($mode)" \
+    "the PR body says 'Task process: real@${main_head:0:12}', not '<source>@<full sha>'"
+done
+
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "Real@$main_head"
+expect "an upper-case source in the 'Task process:' line" "the PR body says 'Task process: Real@$main_head', not"
+
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "real@$main_head "
+expect "a trailing space in the 'Task process:' line" "the PR body says 'Task process: real@$main_head ', not"
+
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "real@$main_head"
+expect "a 'Task process:' line that names a commit on main" PASS
+MODE=--check-only expect "a 'Task process:' line that names a commit on main (--check-only)" PASS
+
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "real@$head"
+expect "a 'Task process:' line that names a commit of the task branch" \
+  "but $head is not a commit on main of o/real"
+
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "real@0123456789abcdef0123456789abcdef01234567"
+expect "a 'Task process:' line that names no commit" \
+  "but 0123456789abcdef0123456789abcdef01234567 is not a commit on main of o/real"
+
+records_pass "$head"
+body "$head" "not required" none "Final verdict: LGTM" "$head" none "skills@$head"
+expect "the skills form needs no commit on main" PASS
 
 records_pass "$head"
 printf 'Spec review: required\n' >>"$GH_RECORDS/body"

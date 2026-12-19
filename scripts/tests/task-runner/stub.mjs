@@ -80,6 +80,9 @@ const COUNT_CLEAN = { to_fix: 0, contested_important: 0, to_fix_ids: [], contest
 // spec_final unless extra sets it.
 const OLD_HEAD = 'b'.repeat(40)
 const EARLIER_HEAD = 'Reviewed head: ' + OLD_HEAD
+// The "Task process:" line that the task process command prints.
+const PROCESS_LINE = 'Task process: seawall@' + 'c'.repeat(40)
+const PROCESS_CMD = 'git fetch -q origin main && echo "Task process: $(jq -r \'.github_repository | split("/") | last\' .claude/task-config.json)@$(git log -1 --format=%H "$(git merge-base HEAD origin/main)" -- .claude/skills/task .claude/workflows/task-runner.js)"'
 function verifyAnswer(extra) {
   return (prompt, calls, a) => {
     const heads = []
@@ -98,7 +101,8 @@ function verifyAnswer(extra) {
       spec_lines: ['Spec review: required'], spec_final: 'Final verdict: LGTM', known_risks: false,
       diff_verdict_lines: ['Diff verdict: Final verdict: LGTM'], diff_final: 'Final verdict: LGTM', diff_rounds: heads.length, round_heads: heads,
       last_reviewed_lines: heads.length ? ['Last reviewed head: ' + heads[heads.length - 1].slice(15)] : [],
-      cr_blocking: 'Blocking issues: none', body_blocking_lines: ['Blocking issues: none'], pr_head: head, head,
+      cr_blocking: 'Blocking issues: none', body_blocking_lines: ['Blocking issues: none'],
+      task_process_lines: [PROCESS_LINE], task_process_expected: PROCESS_LINE, pr_head: head, head,
     }
     const over = typeof extra === 'function' ? extra(heads, head) : extra || {}
     const out = { ...base, ...over }
@@ -752,6 +756,11 @@ for (const [name, extra, part] of [
   ['a head other than the head of the last step', { head: 'e'.repeat(40) }, 'HEAD is ' + 'e'.repeat(40)],
   ['a pull request head other than the head of the last step', { pr_head: 'e'.repeat(40) }, 'the pull request head is ' + 'e'.repeat(40)],
   ['round headings without a first line each', (h) => ({ diff_rounds: h.length + 1 }), 'diff round comments and'],
+  ['no Task process line', { task_process_lines: [] }, 'exactly one line ' + JSON.stringify(PROCESS_LINE) + ' (the task process of the merge base), found []'],
+  ['two Task process lines', { task_process_lines: [PROCESS_LINE, PROCESS_LINE] }, 'exactly one line ' + JSON.stringify(PROCESS_LINE)],
+  ['a malformed Task process line', { task_process_lines: [PROCESS_LINE + ' '] }, 'exactly one line ' + JSON.stringify(PROCESS_LINE)],
+  ['a Task process line of another commit', { task_process_lines: ['Task process: seawall@' + 'd'.repeat(40)] }, 'exactly one line ' + JSON.stringify(PROCESS_LINE)],
+  ['a malformed expected Task process line', { task_process_expected: 'Task process: seawall@', task_process_lines: ['Task process: seawall@'] }, 'the task process command printed "Task process: seawall@"'],
 ]) {
   flow('verify: ' + name + ' escalates verify', async () => {
     const o = await run(baseArgs(), withVerify(extra))
@@ -776,6 +785,8 @@ flow('verify: the checker reads the pull request, changes nothing and copies the
   assert.ok(p.includes('gh pr view 7 --json body --jq .body'))
   assert.ok(p.includes('read each file whole with cat or the Read tool'))
   assert.ok(p.includes('Copy each line exactly as the body or the comment holds it, trailing spaces included'))
+  assert.ok(p.includes('The task process command: ' + PROCESS_CMD))
+  assert.ok(p.includes('task_process_lines, task_process_expected'))
   assert.equal(o.calls.find((c) => c.label === 'verify').phase, 'Verify')
 })
 flow('verify: Spec review: not required with no spec round is ready', async () => {
@@ -818,6 +829,14 @@ flow('brief: every builder step holds the safe-read rule', async () => {
   const builders = o.calls.filter((c) => !c.label.startsWith('review:') && !['verify', 'code-review', 'code-review-count'].includes(c.label))
   assert.ok(builders.length > 5)
   for (const c of builders) assert.ok(c.prompt.includes(SAFE_READ) && c.prompt.includes('never write back a file that was read only in part'), 'no safe-read rule in ' + c.label)
+})
+flow('publish: the first publish writes the Task process line, a later publish replaces or adds it', async () => {
+  const o = await run(baseArgs(), cleanScript())
+  ready(o)
+  const pubs = o.calls.filter((c) => c.label === 'publish').map((c) => c.prompt)
+  assert.ok(pubs[0].includes('"Blocking issues: pending", then the line that this command prints in the worktree: ' + PROCESS_CMD + ', and last the "check.sh: PASS <full head sha>" line'), 'the first publish does not place the Task process line')
+  assert.ok(pubs[1].includes('and the "Task process:" line with the line that this command prints in the worktree: ' + PROCESS_CMD + '.'), 'a later publish does not replace the Task process line')
+  assert.ok(pubs[1].includes('When the body has no "Task process:" line, add it right after the "Blocking issues:" line.'), 'a later publish does not add a missing Task process line')
 })
 flow('publish: the second publish reads the body with gh stderr dropped', async () => {
   const o = await run(baseArgs(), cleanScript())

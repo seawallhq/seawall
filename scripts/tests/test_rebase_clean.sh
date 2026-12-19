@@ -67,8 +67,9 @@ edit_file() {
   awk "$2" "$1" >"$1.new" && mv "$1.new" "$1"
 }
 
-# new_case <name>: a fresh bare origin and a clone whose main holds a.txt (the lines 1 to 12) and the stub
-# scripts/check.sh, then the branch task/t-1.
+# new_case <name> [no-process]: a fresh bare origin and a clone whose main holds a.txt (the lines 1 to 12),
+# the stub scripts/check.sh and, unless no-process, .claude/skills/task/SKILL.md, then the branch task/t-1.
+# process_commit is the main commit that holds the skill file, or nothing.
 new_case() {
   name="$1"
   case_no=$((case_no + 1))
@@ -108,7 +109,13 @@ if [ "${COMMENT_MODE:-ok}" = refuse ]; then
 fi
 echo "check-comment: OK"
 EOF
+  if [ "${2:-}" != no-process ]; then
+    mkdir -p "$work/.claude/skills/task"
+    echo "# The task skill" >"$work/.claude/skills/task/SKILL.md"
+  fi
   git -C "$work" add -A && git -C "$work" commit -qm "main"
+  process_commit=""
+  [ "${2:-}" = no-process ] || process_commit="$(git -C "$work" rev-parse HEAD)"
   git -C "$work" remote add origin "$origin"
   git -C "$work" push -q origin main
   git -C "$work" fetch -q origin
@@ -122,13 +129,23 @@ task_commit() {
 }
 
 # records: the push and the pull request: its head, the records of diff round 1 on that head and a body with
-# the block between other lines.
+# the block between other lines. Its "Task process:" line names the repository o/real and an old sha.
+OLD_PROCESS="real@0000000000000000000000000000000000000000"
 records() {
   local head
   git -C "$work" push -q origin task/t-1
   head="$(git -C "$work" rev-parse HEAD)"
   echo "$head" >"$GH_STATE/head"
   records_pass "$head"
+  set_process "Task process: $OLD_PROCESS"
+}
+
+# set_process [line]: replaces the "Task process:" line of the body with the line, or removes it when there is
+# none, and keeps the body as the start body.
+set_process() {
+  records_block "$(cat "$GH_STATE/head")" >"$GH_RECORDS/body"
+  awk -v line="${1:-}" '/^Task process: / { if (line != "") print line; next } { print }' "$GH_RECORDS/body" \
+    >"$GH_RECORDS/body.new" && mv "$GH_RECORDS/body.new" "$GH_RECORDS/body"
   printf '\nMore text.\n' >>"$GH_RECORDS/body"
   cp "$GH_RECORDS/body" "$GH_STATE/body.start"
 }
@@ -207,6 +224,8 @@ expect_true "the new last reviewed head" grep -qx "Last reviewed head: $new_head
 expect_true "the diff verdict" grep -qx "Diff verdict: Final verdict: LGTM" "$GH_RECORDS/body"
 grep -q "$old_head" "$GH_RECORDS/body" && fail "the body still names the old head"
 [ "$(grep -c '^Last reviewed head: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Last reviewed head:' line"
+[ "$(grep -c '^Task process: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Task process:' line"
+expect_true "the task process is the skill commit of main" grep -qx "Task process: real@$process_commit" "$GH_RECORDS/body"
 expect_true "the body keeps its other lines" grep -qx 'More text.' "$GH_RECORDS/body"
 expect_true "the body keeps its summary" grep -qx 'Summary' "$GH_RECORDS/body"
 expect_true "the Handoff" grep -q '^\*   Step done: clean rebase onto' "$TASK_ROUND_DIR/checklist.md"
@@ -214,6 +233,52 @@ expect_true "the rest of the checklist" grep -qx 'Keep me.' "$TASK_ROUND_DIR/che
 grep -q 'Step done: old' "$TASK_ROUND_DIR/checklist.md" && fail "the old Handoff is still there"
 [ -z "$(git -C "$work" status --porcelain)" ] || fail "the tree is dirty"
 ls "$TASK_ROUND_DIR"/rebase-clean-t-1-round-2.range-diff >/dev/null 2>&1 || fail "no range-diff file in the round folder"
+
+# Case: main changes the task skill, so the "Task process:" line moves to that commit.
+new_case "a skill change on main"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+main_commit "feat: new task skill" sh -c 'echo "# The new task skill" >.claude/skills/task/SKILL.md'
+skill_commit="$(git -C "$origin" rev-parse main)"
+main_commit "feat: another file" sh -c 'echo c >c.txt'
+run_script t-1
+expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
+[ "$(grep -c '^Task process: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Task process:' line"
+expect_true "the task process is the new skill commit" grep -qx "Task process: real@$skill_commit" "$GH_RECORDS/body"
+
+# Case: a "Task process:" line of the global skills repository stays as it is.
+new_case "a skills task process"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+set_process "Task process: skills@$(printf 'c%.0s' {1..40})"
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+run_script t-1
+expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
+[ "$(grep -c '^Task process: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Task process:' line"
+expect_true "the skills line is kept" grep -qx "Task process: skills@$(printf 'c%.0s' {1..40})" "$GH_RECORDS/body"
+
+# Case: a body with no "Task process:" line gets one, before its "check.sh: PASS" line.
+new_case "no task process line"
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+set_process
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+run_script t-1
+expect_result 0 "rebase-clean: PASS $(git -C "$work" rev-parse HEAD)"
+[ "$(grep -c '^Task process: ' "$GH_RECORDS/body")" = 1 ] || fail "not one 'Task process:' line"
+[ "$(grep -A 1 '^Task process: ' "$GH_RECORDS/body")" = "Task process: real@$process_commit
+check.sh: PASS $(git -C "$work" rev-parse HEAD)" ] || fail "the task process line is not right before the check.sh line"
+
+# Case: main has no commit that changed the task skill or the runner, so there is no task process.
+new_case "no task process commit" no-process
+task_commit "feat: task change" '{ print } NR == 9 { print "B" }'
+records
+main_commit "feat: other file" sh -c 'echo b >b.txt'
+save_old
+run_script t-1
+expect_result 1 "rebase-clean: ERROR task-process"
+expect_unchanged
 
 # Case: the round number comes from the comments when --round is not given, and no round folder means no
 # Handoff.
