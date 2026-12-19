@@ -30,3 +30,5 @@ The findings are numbered [1] and [2] in the order of the output. Each was check
 *   [2] nit, `crates/protocol/src/sshsig.rs` line 136: fix. Confirmed: `from_blob` keeps any 32 bytes, and only `check` calls `VerifyingKey::from_bytes`, so a key line with a non-point key is enrolled and listed, and every signature by it is `signature_invalid`. Trivial: one `VerifyingKey::from_bytes(&key).ok()?` in `from_blob`, and one refused key line in the approvers tests.
 
 To fix: [1], [2]. Follow-ups: none. Contested: none. No `important` finding is contested.
+
+Blocking issues: none

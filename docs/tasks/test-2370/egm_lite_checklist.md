@@ -105,10 +105,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 3 (fix-diff), findings 2 (P3 2), the round passed.
-*   Head: the records commit on top of 9612a86.
-*   Next: the code-review tail step.
-*   Read: diff-review.md "## Round 3 (fix-diff)", code-review.md "## Triage".
+*   Step done: code-review tail, code-review.md ends with "Blocking issues: none".
+*   Head: the records commit on top of c38efca.
+*   Next: the step after the code-review tail (push, PASS line, PR ready).
+*   Read: code-review.md "## Triage", the pull request body.
 
 ---
 
