@@ -105,10 +105,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: diff review round 4 (rebase) triage, Final verdict: LGTM.
-*   Head: the records commit on top of d2e167f (base a9d859c, origin/main).
+*   Step done: diff review round 5 (rebase) triage, Final verdict: LGTM.
+*   Head: the records commit on top of 09337a9 (base dd9b94e, origin/main).
 *   Next: the step after the rebase round (push, PASS line, PR ready).
-*   Read: diff-review.md "## Round 4 (rebase)".
+*   Read: diff-review.md "## Round 5 (rebase)".
 
 ---
 

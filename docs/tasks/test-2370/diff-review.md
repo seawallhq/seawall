@@ -79,3 +79,25 @@ No findings.
 No findings to triage: the reviewer confirmed the rebase is clean and every task commit pairs with "=".
 
 Final verdict: LGTM
+
+## Round 5 (rebase)
+
+Reviewed head: 09337a99762f618de6a14a8b1c984e833137feb7
+
+[✅ LGTM]
+
+Rebase round, whole task diff against the new origin/main (dd9b94e) at head 09337a99762f618de6a14a8b1c984e833137feb7.
+
+- The diff file matches `git diff $(git merge-base HEAD origin/main) HEAD` byte for byte. The merge base is origin/main (dd9b94e).
+- The new main commit (TEST-2367) touches only runner, skill, AGENTS.md and scripts/check_docs.py files. None of them overlaps the task's files. `scripts/check_docs.py` from the new main passes on the branch: 316 files, 0 problems.
+- Code read in full: crates/protocol/src/sshsig.rs, plan_block.rs, parse/approvers.rs, and the facts.rs, lib.rs, Cargo.toml and Cargo.lock changes. Each matches the checklist decisions. `verify` checks in this order: framing (signature_invalid), public key blob against enrolled blobs (key_unknown), then the signature blob, namespace, hash, `verify_strict` and the sk user-presence flag (signature_invalid). The sk message layout follows PROTOCOL.u2f. The base64 decoder is strict. The plan block round trip is enforced by `to_bytes` re-parsing. Guard `-` is `None`. The UTC range is 0 to 253402300799.
+- Checks at this head: `cargo fmt --all --check` and `cargo clippy -p protocol --all-targets --locked -- -D warnings` are clean, and `cargo test -p protocol --locked` passes. `helper-build --check` reproduces both lines of helper/SHA256SUMS (HS1).
+- Rule 20: `ed25519-dalek` 3.0.0 is the newest stable release on crates.io (max_stable_version 3.0.0). `Cargo.lock` resolves it, and docs/dependencies.md records it.
+- DOC1: crates/protocol/README.md, docs/dependencies.md and the docs/designs/check_library.md corrections (`std` feature, guard `-`) agree with the code. The writing audit has entries for both user-facing documents and all three skills.
+- The one `[⏳ ACK]` (no real sk-ssh-ed25519 vector) has an empirical test scheduled with an owner (CL1 task 6), recorded in followups.md. That is accepted under the legend.
+
+### Triage
+
+No findings to triage: the reviewer read the whole task diff against the new origin/main (dd9b94e), found no overlap with the TEST-2367 changes, and listed no P0 to P3 finding.
+
+Final verdict: LGTM
