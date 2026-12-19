@@ -80,10 +80,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. Every change target is done. Targeted checks pass (fmt, clippy and tests of `protocol`, `cargo deny check`, `check_docs.py`).
-*   Head: the commit "feat: crates/protocol with the first slice's lists (TEST-2356)" on task/test-2356.
-*   Next: diff review round 1 of `diff-round-1.diff` in the runner's scratch folder.
-*   Read: this checklist, the diff, docs/designs/check_library.md "CL0 Rust helper".
+*   Step done: triage of diff review round 1. The round passed (LGTM), and both P3 findings are in `followups.md`.
+*   Reviewed head: a705f7af2553cb8c70cd851f9c5d948bb32cd222. Head: the commit "docs: triage of diff review round 1 (TEST-2356)" on task/test-2356.
+*   Next: the step after the diff review (pull request and code review).
+*   Read: this checklist, `diff-review.md`, `followups.md`.
 
 ## Known risks
 
