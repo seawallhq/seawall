@@ -19,7 +19,7 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 
 *   **Item 1, the code.** In [health.rs](../../../crates/gateway/src/health.rs) (lines 79 to 103), `ssh_reconnect` passes only on `SumMatch::Current(_)`. `SumMatch::Previous(_)` and `SumMatch::Unknown` both fail with `helper_checksum_mismatch`, the only checksum reason that seawall.md "Closed lists" names. The fail detail stays `expected helper checksum <both current lines>, installed <hex>`, and for a previous helper it adds that the installed checksum is the previous release's helper.
 *   **The seam for the test.** `helper/SHA256SUMS.previous` is empty until the first release (HS2), so the embedded sums cannot give a previous line. `ssh_reconnect` keeps its signature and calls a private `async fn reconnect_with(target, key, limit, sums: &HelperSums)` with `scope::expected_helper_checksums()`. Only the unit tests call `reconnect_with` with other sums. No public API changes: `health` is a private module of the gateway binary (`mod health;` in `main.rs`), and `fix_approve` in [main.rs](../../../crates/gateway/src/main.rs) (about line 1531) keeps its call unchanged.
-*   **The test.** A unit test in `health.rs` builds `HelperSums::parse` with the embedded current file and a previous file whose x86_64 line is a fixed checksum that differs from every current line. The test SSH server answers `inspect helper_checksum` with that previous checksum. `reconnect_with` fails with `helper_checksum_mismatch`, and the detail names the installed checksum. A second test with the same sums and the current checksum passes, so the test proves the previous line is the cause. Because `fix_approve` runs exactly this function after an apply, the test covers the health check after an apply. The gateway test `failed_health_check_reverses` already covers the reverse after a failed `ssh_reconnect`.
+*   **The test.** A unit test in `health.rs` builds `HelperSums::parse` with the embedded current file and a previous text of two fixed lines, `<hex>  seawall-helper-x86_64` and `<hex>  seawall-helper-aarch64`, in that order and different from both current lines, as `test_sums()` in [main.rs](../../../crates/gateway/src/main.rs) does (`parse` refuses a file with a missing line). The test SSH server answers `inspect helper_checksum` with the previous x86_64 checksum. `reconnect_with` fails with `helper_checksum_mismatch`, and the detail names the installed checksum and says it is the previous release's helper. The existing test `ssh_reconnect_fails_on_another_helper_checksum` (`SumMatch::Unknown`) asserts that its detail does not carry that text, so the two fail details stay distinct. A second test with the same sums and the current checksum passes, so the test proves the previous line is the cause. Because `fix_approve` runs exactly this function after an apply, the test covers the health check after an apply. The gateway test `failed_health_check_reverses` already covers the reverse after a failed `ssh_reconnect`.
 *   **The doc comment** of `ssh_reconnect` says it passes only on a current line of `helper/SHA256SUMS`, and that a previous helper fails, because the executor refuses it and a fix flow needs a target the executor accepts.
 *   **Item 2.** check_library.md "The Rust helper", "The gate": `expected_helper_checksums() -> HelperSums` becomes `expected_helper_checksums() -> &'static HelperSums`, as in [scope.rs](../../../crates/gateway/src/scope.rs) (line 180) and "CL0 Rust helper", "Interfaces".
 *   **Item 3.** check_library.md "Testing": "As root, it skips the accepted write cases." becomes a sentence that says it refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then skips the accepted write cases, as [crates/helper/README.md](../../../crates/helper/README.md) (line 40) and [binary.rs](../../../crates/helper/tests/binary.rs) (lines 6 and 30) say.
@@ -53,10 +53,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: checklist. Spec review: required (rule 3: the change edits the async function `ssh_reconnect`).
-*   Head: the commit that adds this checklist on top of 1678ada.
-*   Next: the spec review of this checklist.
-*   Read: this checklist.
+*   Step done: triage of spec review round 1 (LGTM, with two P2 fixes applied to the decision "The test").
+*   Head: the commit that adds spec-review.md round 1 on top of 574bbc1.
+*   Next: implement the change targets.
+*   Read: this checklist, spec-review.md.
 
 ---
 
