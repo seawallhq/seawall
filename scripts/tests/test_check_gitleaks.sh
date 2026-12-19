@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tests that the gitleaks step of scripts/check.sh scans only the history of HEAD, in a temporary
-# repository: a finding on another local branch does not fail check.sh, and a finding in the history of
-# HEAD, removed from the working tree by a later commit, still does. The real gitleaks runs. The stand-in
+# Tests the gitleaks step of scripts/check.sh in temporary repositories. It scans only the history of
+# HEAD: a finding on another local branch does not fail check.sh, and a finding in the history of HEAD,
+# removed from the working tree by a later commit, still does. With the repository's .gitleaks.toml, the
+# fixture allowlist hides a fake secret seawall-fixture-secret-<n> under crates/protocol/tests/fixtures/
+# only, and never a real key on the same line. The real gitleaks runs. The stand-in
 # commands shellcheck, uv and node, and stand-in scripts for the docs and runner steps, return at once. The
 # temporary repository has no pyproject.toml, ui/package.json or scripts/tests/*.sh, so the other steps
 # skip or run nothing.
@@ -38,6 +40,9 @@ done
 # The secret is put together at run time, so this file holds no string that gitleaks flags.
 key_id="AKIA""QXZ7WRT2VKP5MB3N"
 secret="aws_access_key_id = $key_id"
+# A line that the default rule curl-auth-user flags, whose matched text holds a fake fixture secret.
+fake_user="admin:""seawall-fixture-secret-1"
+fake_line="curl -u $fake_user https://example.invalid/"
 
 failures=0
 
@@ -90,6 +95,53 @@ git -C "$repo" commit -q -m "chore: remove the secret"
 run_check "$repo"
 if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
   echo "FAIL check gitleaks (this branch): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
+  failures=$((failures + 1))
+fi
+
+# new_config_repo <dir>: new_repo with the repository's .gitleaks.toml.
+new_config_repo() {
+  new_repo "$1"
+  cp "$root/.gitleaks.toml" "$1/.gitleaks.toml"
+  git -C "$1" add .gitleaks.toml
+  git -C "$1" commit -q -m "chore: the gitleaks configuration"
+}
+
+# commit_file <repo> <path> <line>: commits a file of one line on main.
+commit_file() {
+  mkdir -p "$(dirname "$1/$2")"
+  printf '%s\n' "$3" >"$1/$2"
+  git -C "$1" add "$2"
+  git -C "$1" commit -q -m "test: add $2"
+}
+
+# Case 3: a real key on the same line as a fake fixture secret, in a fixture. check.sh fails.
+repo="$work/fixture-key"
+new_config_repo "$repo"
+commit_file "$repo" crates/protocol/tests/fixtures/sshd/x "$secret seawall-fixture-secret-1"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (real key in a fixture): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
+  failures=$((failures + 1))
+fi
+
+# Case 4: a flagged line whose match is a fake fixture secret, in a fixture. The allowlist hides it.
+repo="$work/fixture-fake"
+new_config_repo "$repo"
+commit_file "$repo" crates/protocol/tests/fixtures/sshd/x "$fake_line"
+want="check.sh: PASS $(git -C "$repo" rev-parse HEAD)"
+run_check "$repo"
+if [ "$status" -ne 0 ] || [ "$last" != "$want" ]; then
+  echo "FAIL check gitleaks (fake secret in a fixture): exit $status, last line '$last', want '$want'"
+  failures=$((failures + 1))
+fi
+
+# Case 5: the same line outside the fixtures. check.sh fails, so the allowlist is what hides case 4.
+repo="$work/fake-elsewhere"
+new_config_repo "$repo"
+commit_file "$repo" crates/protocol/tests/x "$fake_line"
+run_check "$repo"
+if [ "$status" -eq 0 ] || [ "$last" != "check.sh: FAIL gitleaks" ]; then
+  echo "FAIL check gitleaks (fake secret outside the fixtures): exit $status, last line '$last', want non-zero and 'check.sh: FAIL gitleaks'"
   failures=$((failures + 1))
 fi
 

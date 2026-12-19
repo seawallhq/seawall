@@ -42,23 +42,23 @@ M3-B (TEST-2356, CL0 task 2) is on `main` at 4360159, the review baseline: `crat
 
 ## Change targets
 
-- [ ] `crates/protocol/src/lib.rs` (modify): `pub mod parse;` and the crate-docs clause.
-- [ ] `crates/protocol/src/parse/mod.rs` (create): the six modules and `ParseError`.
-- [ ] `crates/protocol/src/parse/os_release.rs` (create).
-- [ ] `crates/protocol/src/parse/sshd.rs` (create).
-- [ ] `crates/protocol/src/parse/passwd_shadow.rs` (create).
-- [ ] `crates/protocol/src/parse/dpkg_status.rs` (create).
-- [ ] `crates/protocol/src/parse/ss.rs` (create).
-- [ ] `crates/protocol/src/parse/nft.rs` (create).
-- [ ] Temporary capture workflow (create, run once, delete before the diff review), and "## Fixture capture" in this checklist with the run URL and date.
-- [ ] `crates/protocol/tests/fixtures/<module>/` (create): the captured outputs, secrets replaced, as "Fixtures" says.
-- [ ] `crates/protocol/tests/parse_tests.rs` (create): the tests of the test plan.
-- [ ] `.gitleaks.toml` (modify): the fixture allowlist.
-- [ ] `scripts/tests/test_check_gitleaks.sh` (modify): cases 3, 4 and 5.
-- [ ] `AGENTS.md` (modify): step 5, "these cases".
-- [ ] `crates/protocol/README.md`, `crates/README.md`, `llms.txt` (modify): as DOC1 above.
-- [ ] Writing audit (rule 18) of `crates/protocol/README.md` and `crates/README.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
-- [ ] Checks while iterating: `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test -p protocol --locked`, `shellcheck scripts/tests/test_check_gitleaks.sh`, `bash scripts/tests/test_check_gitleaks.sh`, `gitleaks dir --no-banner --redact .`, `scripts/check_docs.py`. Before the diff review: `scripts/check.sh`.
+- [x] `crates/protocol/src/lib.rs` (modify): `pub mod parse;` and the crate-docs clause.
+- [x] `crates/protocol/src/parse/mod.rs` (create): the six modules and `ParseError`.
+- [x] `crates/protocol/src/parse/os_release.rs` (create).
+- [x] `crates/protocol/src/parse/sshd.rs` (create).
+- [x] `crates/protocol/src/parse/passwd_shadow.rs` (create).
+- [x] `crates/protocol/src/parse/dpkg_status.rs` (create).
+- [x] `crates/protocol/src/parse/ss.rs` (create).
+- [x] `crates/protocol/src/parse/nft.rs` (create).
+- [x] Temporary capture workflow (create, run once, delete before the diff review), and "## Fixture capture" in this checklist with the run URL and date.
+- [x] `crates/protocol/tests/fixtures/<module>/` (create): the captured outputs, secrets replaced, as "Fixtures" says.
+- [x] `crates/protocol/tests/parse_tests.rs` (create): the tests of the test plan.
+- [x] `.gitleaks.toml` (modify): the fixture allowlist.
+- [x] `scripts/tests/test_check_gitleaks.sh` (modify): cases 3, 4 and 5.
+- [x] `AGENTS.md` (modify): step 5, "these cases".
+- [x] `crates/protocol/README.md`, `crates/README.md`, `llms.txt` (modify): as DOC1 above.
+- [x] Writing audit (rule 18) of `crates/protocol/README.md` and `crates/README.md`: better-writing, then no-ai-slop (detect mode first, then edit), then humanizer, each in full, each skill's fixes in before the next. Findings per document and skill under "## Writing audit".
+- [x] Checks while iterating: `cargo fmt --all --check`, `cargo clippy -p protocol --all-targets --locked -- -D warnings`, `cargo test -p protocol --locked`, `shellcheck scripts/tests/test_check_gitleaks.sh`, `bash scripts/tests/test_check_gitleaks.sh`, `gitleaks dir --no-banner --redact .`, `scripts/check_docs.py`. Before the diff review: `scripts/check.sh`.
 
 ## Test plan
 
@@ -88,14 +88,34 @@ M3-B (TEST-2356, CL0 task 2) is on `main` at 4360159, the review baseline: `crat
 *   The parsers of the new facts (`sysctl.d` globs, `@include`, line continuations, PAM, sudoers): CL2 and CL3.
 *   Any change of a fact's value or of the shell helper: none in CL0 ("Same interface").
 
+## Fixture capture
+
+*   Run: https://github.com/seawallhq/seawall/actions/runs/50423091940, on 2026-12-19, workflow `fixture-capture` at commit "chore: temporary fixture capture workflow for TEST-2357", passed. Artifact `fixture-logs`: the four console logs.
+*   Every block arrived intact: for each of the 56 blocks, the raw text between the `seawall-fixture-begin` and `seawall-fixture-end` lines equals the base64 copy that the block printed after it, so the `sshd -T` line counts (104 on Debian, 96 on Ubuntu) and the `os-release` texts match. The fixtures come from the raw blocks, with `\r` removed.
+*   The images have no account of `ACCOUNTS` other than `guest` (planted machines only), so `passwd_shadow` holds `guest` and `root`. The range has no firewall rules: every `nft list ruleset` output is empty.
+*   `dpkg-query` of `seawall-fixture-absent` printed only its stderr line and exited 1. The helper reads that exit as `not-installed` before any parsing, so the fixture holds the empty stdout.
+*   Tokens: field 2 of each shadow line (replaced on the VM), an added `SEAWALL_FIXTURE` key in os-release, `banner none` replaced in `sshd -T`, an added comment in `sshd_config`, each drop-in and each ruleset, and an added trailing field in `passwd -S`.
+*   `gitleaks dir` confirmed that the default rule `curl-auth-user` flags a `curl -u` line whose user and password part is `admin:` followed by a fake fixture secret, and that no default rule flags `key = seawall-fixture-secret-1` or any other assignment form tried. Cases 4 and 5 of `test_check_gitleaks.sh` use the curl line.
+*   A differential run on the build machine compared each Rust parser with the shell helper's awk program on random inputs: 600 rulesets for `nft`, 800 `ss` runs, and 300 inputs each for `os_release`, `dpkg_status` and the `sshd_config` line rules. No output differed.
+*   The workflow was deleted in the commit after the implementation, before the diff review.
+
+## Writing audit
+
+*   `crates/protocol/README.md`, better-writing: two sentences over the concept limit of 22 words (the opening's new parser sentence, and the task 5 sentence with an unclear "it"). Each was split in two, and "it" became "the helper". The rebase onto M3-D (TEST-2358) took main's text for the paragraph on users and kept the audited sentence on `parse` after it.
+*   `crates/protocol/README.md`, no-ai-slop: detect mode found no pattern in the changed text. No edit.
+*   `crates/protocol/README.md`, humanizer: no finding.
+*   `crates/README.md`, better-writing: no finding (the `protocol/` row's purpose only).
+*   `crates/README.md`, no-ai-slop: detect mode found no pattern. No edit.
+*   `crates/README.md`, humanizer: no finding.
+
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 1 (LGTM, 6 findings fixed in this checklist).
-*   Head: the commit "docs: triage spec review round 1 of TEST-2357" on task/test-2357.
-*   Next: implementation, starting with the temporary fixture capture workflow.
-*   Read: this checklist, spec-review.md "## Round 1" "### Triage".
+*   Step done: build (all change targets done, capture workflow deleted).
+*   Head: the commit "chore: delete the temporary fixture capture workflow" on task/test-2357.
+*   Next: diff review round 1, input `diff-round-1.diff` against the merge base with origin/main.
+*   Read: this checklist ("Fixture capture", "Writing audit").
 
 ---
 

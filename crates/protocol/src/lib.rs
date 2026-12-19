@@ -1,6 +1,7 @@
 //! What the helper and the tool must agree on: the closed lists of facts, step types and health
 //! types, the forms of their arguments, the tables of accounts and of `listening` values, the exit
-//! codes, Debian version order and the form of `helper/SHA256SUMS`.
+//! codes, Debian version order and the form of `helper/SHA256SUMS`. [`parse`] holds the parsers that
+//! turn the raw outputs behind the first slice's facts into their values.
 //!
 //! The values are the first slice's, from "Closed lists" and "The helper" of
 //! docs/designs/seawall.md. docs/designs/check_library.md, "The Rust helper", says why one crate
@@ -13,6 +14,7 @@ use std::ops::RangeInclusive;
 pub mod args;
 pub mod debver;
 pub mod facts;
+pub mod parse;
 pub mod steps;
 pub mod sums;
 pub mod tables;
