@@ -27,12 +27,12 @@ None. Every file the task changes is on `main` at the review baseline, and the b
 
 ## Change targets
 
-- [ ] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (Modify, line 282 in `diffInstruction`): the diff file written with plain `git diff <base> > FILE`, no rtk.
-- [ ] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (Modify, line 549 in the rebase step): `git range-diff ... > FILE`, no rtk.
-- [ ] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (Modify, the `BUILDER` constant, after line 102): the whole-file read and no-partial-write-back line.
-- [ ] [AGENTS.md](../../../AGENTS.md) (Modify, line 319, "Lessons from earlier repositories"): plain `git diff <base> > FILE`, and the reviewer reads the whole diff from the file.
-- [ ] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) (Modify, line 195, "The manual flow" step 1): the brief list names the whole-file read rule.
-- [ ] Targeted checks: `node --check .claude/workflows/task-runner.js`, `scripts/tests/task-runner/test_task_runner.sh`, `scripts/check_docs.py`, and `git grep -n -i rtk -- . ':!docs/tasks'` finds nothing. Then `scripts/check.sh` once before the diff review.
+- [x] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (Modify, line 282 in `diffInstruction`): the diff file written with plain `git diff <base> > FILE`, no rtk.
+- [x] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (Modify, line 549 in the rebase step): `git range-diff ... > FILE`, no rtk.
+- [x] [.claude/workflows/task-runner.js](../../../.claude/workflows/task-runner.js) (Modify, the `BUILDER` constant, after line 102): the whole-file read and no-partial-write-back line.
+- [x] [AGENTS.md](../../../AGENTS.md) (Modify, line 319, "Lessons from earlier repositories"): plain `git diff <base> > FILE`, and the reviewer reads the whole diff from the file.
+- [x] [.claude/skills/task/SKILL.md](../../../.claude/skills/task/SKILL.md) (Modify, line 195, "The manual flow" step 1): the brief list names the whole-file read rule.
+- [x] Targeted checks: the parse check of the runner (`node --check` rejects the workflow's top-level `return`, so the parse check is the one in `test_task_runner.sh`), `scripts/tests/task-runner/test_task_runner.sh`, `scripts/check_docs.py`, and `git grep -n -i rtk -- . ':!docs/tasks'` finds nothing. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
@@ -53,10 +53,10 @@ Spec review: not required
 
 ## Handoff
 
-*   Step done: checklist. Spec review: not required.
-*   Head: the checklist commit on top of a9d859c.
-*   Next: exec (egm-lite section 3), then the diff review.
-*   Read: this checklist and the output of `git grep -n -i rtk -- . ':!docs/tasks'`.
+*   Step done: build. All change targets done; stub test 77 of 77, check_docs clean, rtk grep empty.
+*   Head: the build commit on top of 122a2e9.
+*   Next: diff review round 1 (diff-round-1.diff in the round folder).
+*   Read: this checklist and the diff file.
 
 ---
 

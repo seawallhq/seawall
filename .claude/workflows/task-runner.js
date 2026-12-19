@@ -100,6 +100,7 @@ const BUILDER = [
   'Read the "## Handoff" section of the checklist first, then only the records and git output that this step needs.',
   'Before each commit, update "## Handoff": at most six lines of facts (the step done, the head, the next step, the files to read), no reasoning.',
   'Read sections of large files by grep. While you iterate, run only targeted checks: the cargo tests and linters of the crates you changed, shellcheck for shell files, scripts/check_docs.py for Markdown, a node parse check for the runner. Run the full scripts/check.sh only where this step says.',
+  'Read a whole file with cat or the Read tool. Never write back a file that you read only in part, such as a section found by grep.',
   'Wait for scripts/check.sh, an integration run or CI in one command that blocks until the result, such as scripts/check.sh > <log> 2>&1; tail -1 <log>, or gh run watch <run id> --exit-status for the integration run, with a timeout longer than the run; when the command moves to the background, end your turn. Never poll repeatedly.',
   'Return outcome "escalate" with a reason only for a P0 or P1 that needs a design or scope change, or a blocker you cannot fix within the checklist, such as a task that this one depends on and that has not merged.',
   'When the task needs code from another task that has not merged to main, change nothing and return outcome "escalate" with the reason "dependency not merged: <task or branch>". Never base the branch on another task\'s branch, and never merge or cherry-pick from it.',
@@ -295,7 +296,7 @@ function diffInstruction(n, fixOnly, once) {
       ? 'When it fails, make no fix: return outcome escalate with reason "check failed before a review: <step>". '
       : 'When it fails, fix the cause within the checklist, commit, and run it once more; when it fails again, return outcome escalate with reason "check failed before a review: <step>". ') +
     'Then write the diff for the next review to ' + diffFile(n) +
-    ' with rtk bypass, using ' + diffBaseText(fixOnly) + '. For example: rtk bypass git diff <base> > ' + diffFile(n) + '.'
+    ' with plain git, using ' + diffBaseText(fixOnly) + '. For example: git diff <base> > ' + diffFile(n) + '.'
 }
 
 // One review round. The reviewer writes its output to its own round file and
@@ -599,7 +600,7 @@ async function rebasePhase() {
       '2. If unreviewed is true, change nothing, whatever the fetch shows: do not rebase, write the range-diff or run scripts/check.sh. Return rebased false and unreviewed true at once.',
       '   If git merge-base --is-ancestor origin/main HEAD succeeds, change nothing and return rebased false, with unreviewed false.',
       '3. Otherwise git rebase origin/main (never merge main). Note whether it stopped on a conflict. Resolve conflicts within the checklist, run the targeted checks, and save the new base (git rev-parse origin/main) and the new head (git rev-parse HEAD).',
-      '4. rtk bypass git range-diff --creation-factor=100 <old base>..<old head> <new base>..<new head> > ' + rangeDiffFile(n) + '.',
+      '4. git range-diff --creation-factor=100 <old base>..<old head> <new base>..<new head> > ' + rangeDiffFile(n) + '.',
       '   The rebase is clean when it stopped on no conflict, the file has no ' + PAIR_LINE + ', and no ' + CHANGED_LINE + '.',
       '   Changed hunk headers (@@) and changed context lines (an outer - or + followed by a space) are allowed.',
       '   A commit after <new head>, such as a fix for a failed scripts/check.sh, makes the rebase not clean: the range-diff does not show it.',
