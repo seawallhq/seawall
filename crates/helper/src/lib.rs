@@ -1,10 +1,12 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. On Linux, [`inspect`] reads
-//! the helper's 7 facts, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step types.
+//! the helper's 8 facts, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step types.
+//! [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
+//! the nonces of the blocks that it used.
 //!
-//! The argument checks are portable, so `cargo test --workspace` runs them on every host. The
-//! modules that run programs and read files are Linux only.
+//! The argument checks and the checks of a signed plan are portable, so `cargo test --workspace`
+//! runs them on every host. The modules that run programs and read files are Linux only.
 
 #![forbid(unsafe_code)]
 
@@ -23,6 +25,7 @@ pub mod fsops;
 pub mod inspect;
 #[cfg(target_os = "linux")]
 pub mod run;
+pub mod signature;
 #[cfg(target_os = "linux")]
 pub mod write;
 
@@ -230,7 +233,11 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         Fact::AccountState => ("one account name", "the account name"),
         Fact::Listening => ("one port", "the port"),
         Fact::PackageVersion => ("one package name", "the package name"),
-        Fact::SshPasswordLogin | Fact::HelperChecksum | Fact::Pending | Fact::OsRelease => {
+        Fact::SshPasswordLogin
+        | Fact::HelperChecksum
+        | Fact::Pending
+        | Fact::OsRelease
+        | Fact::ApproverKeys => {
             return format!("{} takes no argument", fact.name());
         }
     };
@@ -285,6 +292,7 @@ mod tests {
             ),
             (Fact::Pending, count, "pending takes no argument"),
             (Fact::OsRelease, count, "os_release takes no argument"),
+            (Fact::ApproverKeys, count, "approver_keys takes no argument"),
         ];
         for (fact, error, want) in cases {
             assert_eq!(argument_reason(fact, error), want, "{fact:?} {error:?}");

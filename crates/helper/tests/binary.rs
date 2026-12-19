@@ -6,12 +6,20 @@
 //! refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the
 //! accepted write cases, as the shell test does with `--on-target`. As a normal user, an accepted
 //! write case fails at the state folder (exit 1) and changes nothing.
+//!
+//! `apply` also reads its standard input: a long input, a malformed block and a block with no
+//! signature are refused with exit 64 and one line `seawall-helper: refused: <reason>`, before
+//! anything else, as any user.
 
 #![cfg(target_os = "linux")]
 
 mod common;
 
+use std::io::Write;
 use std::process::{Command, Output, Stdio};
+
+use protocol::plan_block::PlanBlock;
+use protocol::steps::StepType;
 
 fn run(words: &[String]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_seawall-helper"))
@@ -73,4 +81,66 @@ fn the_binary_accepts_every_accepted_case() {
         }
     }
     assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Runs `apply` with these bytes on its standard input.
+fn apply_with(words: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_seawall-helper"))
+        .arg("apply")
+        .args(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the helper starts");
+    let mut stdin = child.stdin.take().unwrap();
+    // The helper stops reading after 8193 bytes, and a refused input can end it first.
+    let _ = stdin.write_all(input);
+    drop(stdin);
+    child.wait_with_output().expect("the helper ends")
+}
+
+#[test]
+fn the_binary_refuses_a_bad_signed_plan() {
+    write_cases_run();
+    let block = PlanBlock {
+        target: "web-1".to_string(),
+        host_key: format!("SHA256:{}", "A".repeat(43)),
+        plan_id: "p1".to_string(),
+        step: StepType::SshDisablePasswordLogin,
+        args: Vec::new(),
+        guard: Some(300),
+        not_after: 1_766_136_600,
+        nonce: "0123456789abcdef0123456789abcdef".to_string(),
+    }
+    .to_bytes()
+    .unwrap();
+    let words = ["ssh_disable_password_login", "p1", "300"];
+    let cases: [(&str, Vec<u8>); 3] = [
+        ("plan_malformed", vec![b'x'; 8193]),
+        ("plan_malformed", b"seawall-plan 1\ntarget web-1\n".to_vec()),
+        ("signature_missing", block),
+    ];
+    for (reason, input) in cases {
+        let out = apply_with(&words, &input);
+        assert_eq!(out.status.code(), Some(64), "{reason}");
+        assert!(out.stdout.is_empty(), "{reason}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            format!("seawall-helper: refused: {reason}\n")
+        );
+    }
+}
+
+/// An `apply` with empty standard input runs unsigned, as before: as a normal user it fails at
+/// the state folder.
+#[test]
+fn an_apply_with_empty_input_runs_unsigned() {
+    if !write_cases_run() {
+        return;
+    }
+    let out = apply_with(&["ssh_disable_password_login", "p1"], b"");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("refused"), "{stderr}");
 }

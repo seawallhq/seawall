@@ -1,9 +1,9 @@
 #!/bin/sh
 # range/provision.sh: provisions one range machine. It runs once, as root, inside the
 # machine, from the cloud-init runcmd that range/up.sh writes. up.sh puts this script, the
-# file provision.env and a staging copy of the permission rule in /var/lib/seawall-range/, and
-# the amd64 helper binary on the cloud-init seed, the vfat disk with the label CIDATA. The
-# steps follow helper/install.md.
+# file provision.env and staging copies of the permission rule and of the approvers file in
+# /var/lib/seawall-range/, and the amd64 helper binary on the cloud-init seed, the vfat disk with
+# the label CIDATA. The steps follow helper/install.md.
 #
 # The script stops at the first error. Then it writes "seawall-range: provision failed" to the
 # serial console, where up.sh looks for it. It installs the helper as its last command, so a
@@ -132,6 +132,10 @@ Architecture: all
 Version: 1.0
 Description: Seawall range fixture: a package that dpkg left half-installed' >>/var/lib/dpkg/status
 fi
+
+# Step 6: the approvers file, with the range's test approver key.
+install -d -o root -g root -m 0755 /etc/seawall-target
+install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
 
 # Step 3, last: the helper binary, from the seed that range/up.sh wrote. The seed is mounted
 # read-only and only for the install. Nothing writes the helper's path before.

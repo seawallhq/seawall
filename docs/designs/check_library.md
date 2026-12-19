@@ -19,7 +19,7 @@ The check library has four design documents:
 
 Seawall ships 4 checks today. The check library brings it to 342 checks in 17 areas, each tied to the benchmark identifiers it covers, with a reversible fix wherever a safe reverse exists. It makes the base design's containment claim stronger: a target applies a change only when an approver's own key signed that exact change, so a compromised tool machine without an approver's key cannot change any target.
 
-Built today: the Rust helper with the base design's 7 facts and 3 step types, its reproducible build and release, the helper checksum files, the plan block and signature check of `crates/protocol`, record version 2, and the range case `refused-forced`. Every other part of this document is not built yet, and its section or table row says so.
+Built today: the Rust helper with the base design's 7 facts, the fact `approver_keys` and 3 step types, its check of a signed plan on the standard input of `apply` with its nonce store, its reproducible build and release, the helper checksum files, the plan block and signature check of `crates/protocol`, record version 2, and the range case `refused-forced`. The helper still runs a plan that comes with no signature, because the gateway, the executor and the command line do not sign and send plans yet. Every other part of this document is not built yet, and its section or table row says so.
 
 ## Vocabulary
 
@@ -206,7 +206,7 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 
 ### What the check library changes
 
-Built today: the Rust helper with the 7 facts and 3 step types, which replaced the shell helper with the same interface, and the helper checksum files, current and previous. Record version 2 is built too. The per-line version, the reader, the writer and `scripts/verify_chain.py` accept every kind and state of version 2, and the gateway writes its gate lines with `helper_arch`, `helper_version` and the object form of `expected`. No part writes the new kinds `run`, `read`, `exception` and `data_import` or the new outcome states yet. Of the "Approval" row, only the plan block and the signature check exist, in `crates/protocol` ("Approver-signed plans"). The other rows are not built yet.
+Built today: the Rust helper with the 7 facts and 3 step types, which replaced the shell helper with the same interface, and the helper checksum files, current and previous. The helper also reads the fact `approver_keys`, and its `apply` checks a signed plan block on standard input ("Approver-signed plans"). Record version 2 is built too. The per-line version, the reader, the writer and `scripts/verify_chain.py` accept every kind and state of version 2, and the gateway writes its gate lines with `helper_arch`, `helper_version` and the object form of `expected`. No part writes the new kinds `run`, `read`, `exception` and `data_import` or the new outcome states yet. Of the "`apply`" and "Approval" rows, the plan block and the signature check of `crates/protocol` exist, and the helper's checks of a signed plan, which still accept an unsigned one while `SIGNED_PLANS_REQUIRED` is `false` ("Approver-signed plans"). The other rows are not built yet.
 
 | Part | Base design | Check library |
 | --- | --- | --- |
@@ -227,7 +227,7 @@ Built today: the Rust helper with the 7 facts and 3 step types, which replaced t
 
 **Crates.** `crates/helper` (package `helper`, binary `seawall-helper`, following the workspace's short package names) has `src/lib.rs` with every mode as a function and a thin `src/main.rs`. `crates/protocol` holds everything that the helper and the tool must agree on. The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian version order. This replaced the earlier tests that held four copies of the lists equal.
 
-**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/`, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them. The check library adds three things to that interface, all not built yet, and changes nothing else: `apply` reads the signed plan block from standard input, `inspect batch` reads its list from standard input, and `reverse --boot` reverses every unconfirmed saved state. The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_keys` lines and `helper/sudoers.d/seawall` do not change: its rules already allow `inspect *` and `reverse *`.
+**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/`, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them. The check library adds three things to that interface and changes nothing else: `apply` reads an optional signed plan block from standard input, which is built ("Approver-signed plans"), `inspect batch` reads its list from standard input, and `reverse --boot` reverses every unconfirmed saved state. The last two are not built yet. The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_keys` lines and `helper/sudoers.d/seawall` do not change: its rules already allow `inspect *` and `reverse *`.
 
 **Code rules.**
 
@@ -261,7 +261,7 @@ Built today: the Rust helper with the 7 facts and 3 step types, which replaced t
 
 ### Approver-signed plans
 
-Not built yet, except the plan block, the signature check and the approvers parser in `crates/protocol` (`plan_block.rs`, `sshsig.rs` and `parse/approvers.rs`), which the gateway, the executor and the helper do not use yet. A target applies a change only when an approver's key signed the exact change. The base design's approval stays: the approver's group membership on the tool's machine, the `approval` line, the executor. The signature is added on top, and the helper checks it, so a compromised gateway or executor cannot apply anything that no approver signed.
+Built: the plan block, the signature check and the approvers parser in `crates/protocol` (`plan_block.rs`, `sshsig.rs` and `parse/approvers.rs`), and the helper's part below ("The helper"): the checks of a signed plan, the nonce store and the fact `approver_keys`. The constant `SIGNED_PLANS_REQUIRED` of `crates/protocol` is `false`, so the helper still runs a plan that comes with no signature. Not built yet: the approver's key commands, the gateway's and the executor's parts, `seawall fix export` and `plan_show`, and `SIGNED_PLANS_REQUIRED = true`, which makes every `apply` need a signature. A target applies a change only when an approver's key signed the exact change. The base design's approval stays: the approver's group membership on the tool's machine, the `approval` line, the executor. The signature is added on top, and the helper checks it, so a compromised gateway or executor cannot apply anything that no approver signed.
 
 **The approver's key.**
 
@@ -296,21 +296,21 @@ nonce <32 lowercase hex digits from the gateway's random source>
 
 **The gateway.** `fix_approve` takes `{"plan": <id>, "key_id": <id>, "signature": <armored SSHSIG>}` and a list of these in `plans` ("Approving several plans"). The base design's form without a signature is refused with `signature_missing`. The gateway refuses, as a `refusal` line and before any target call: `signature_missing`, `key_unknown` (not in `/etc/seawall/approvers`), `key_not_yours` (the key belongs to another user), `key_revoked`, `signature_invalid`. The `approval` line's `outputs` hold `key_id`, `key_fingerprint`, `block_sha256` and `signature`. The executor's `apply` request gains `block` and `signature`, which the executor writes to the helper's standard input.
 
-**The helper.** `apply` reads at most 8 KiB from standard input [Assumption A12]: the block, a line `signature <key id>`, and the armored signature. After the base design's argument checks, and before any other check or change, it refuses with exit 64, the target unchanged, and one stderr line `seawall-helper: refused: <reason>`:
+**The helper.** `apply` reads its standard input [Assumption A12], until the end or 8193 bytes: the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed, at most 8192 bytes in all. `sshsig::verify` finds the key by its public key bytes, so no key id line comes with it. Empty input is an unsigned plan: the helper runs it while `SIGNED_PLANS_REQUIRED` is `false`, and refuses it with `signature_missing` once it is `true`. After the base design's argument checks, and before any other check or change, also before the state folder exists, the helper checks any other input in the order of the table. It refuses with exit 64, the target unchanged, and one stderr line `seawall-helper: refused: <reason>`:
 
 | Reason | When |
 | --- | --- |
-| `signature_missing` | Standard input is empty or has no `signature` line |
-| `plan_malformed` | The block is not exactly the form above |
+| `signature_missing` | A valid block with nothing after it, or empty input once signed plans are required |
+| `plan_malformed` | More than 8192 bytes, first nine lines that are not exactly the block's form, or bytes after the block that are not one armored signature (the `BEGIN` line first, the `END` line and one line feed last, neither line between) |
 | `plan_mismatch` | The block's plan id, step, arguments or guard differ from the command line |
 | `host_key_mismatch` | The block's `host-key` is the fingerprint of none of the target's `/etc/ssh/ssh_host_*_key.pub` files |
 | `approvers_file_invalid` | As above |
-| `key_unknown` | The key id is not in the approvers file, or the signature's public key differs from the enrolled one |
+| `key_unknown` | The signature's public key is none of the keys of the approvers file |
 | `signature_invalid` | The namespace, the hash or the Ed25519 signature is wrong, or a hardware-key signature lacks the user-presence flag |
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
-| `plan_replayed` | `/var/lib/seawall-target/signed/<nonce>` exists |
+| `plan_replayed` | `/var/lib/seawall-target/signed/<nonce>` exists. Checked last, under the lock |
 
-The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`. For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it. After every check passes, the helper creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL` under the lock, holding `not-after`, and removes the files whose `not-after` passed more than a day ago. The saved state records the nonce, the key id and the block's SHA-256.
+The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`. For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it. The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each. Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it. The nonce comes after the checks that change nothing. Under the lock, after the base design's refusal of a plan id with a saved state or a loaded timer and after the precondition of the step type, right before the first change, the helper reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`, since the wait for the lock can outlast it. It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`. An existing file gives `plan_replayed`. It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read. A refusal before the nonce file leaves none, so the same signed plan can come again. After it, the plan is used, also when its step fails. The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read. The plan id `signed` names the nonce folder: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
 
 **Confirm and reverse** need no signature. `confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding. The base design's threat model already gives the executor that power through the guard.
 
@@ -324,10 +324,10 @@ The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sh
 *   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>"}`, or `{"ok":false,"error":"unknown_plan"}`.
 *   **`fix_approve`** keeps the base design's `plan_id`: `{"op":"fix_approve","plan_id":"<id>","signature":"<armored SSHSIG>"}`. A request without `signature` is refused with `signature_missing`. "Approving several plans" adds the list form.
 *   **Gateway to executor**: the `apply` request gets `"block"` and `"signature"`, strings.
-*   **Executor to helper**: `apply` writes to the helper's standard input the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a newline, at most 8192 bytes in all. The helper reads until end of input or 8193 bytes, and refuses more or a missing part with `plan_malformed`. `crates/gateway/src/read.rs` gets `run_command(session, command, stdin: Option<&[u8]>, timeout)`, used by the executor.
+*   **Executor to helper**: `apply` writes to the helper's standard input the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a newline, at most 8192 bytes in all. The helper reads until end of input or 8193 bytes. It refuses more, or bytes after the block that are not one armored signature, with `plan_malformed`, and a block with nothing after it with `signature_missing`. `crates/gateway/src/read.rs` gets `run_command(session, command, stdin: Option<&[u8]>, timeout)`, used by the executor, which is not built yet. Today `run_command` sends the end of input right after the command, so an unsigned `apply` reads empty input and goes on.
 *   **Approver files**: the gateway gets the arguments `--approvers <file>` and `--approvers-revoked <file>`, both required. `packaging/seawall-gatewayd.service` passes `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked`. The range test passes the run folder's files.
 
-**Changes to the base design's contract.** `fix_approve` needs a signature. The executor's `apply` request carries `block` and `signature`. The helper's `apply` reads them from standard input and refuses without them. `helper/install.md` adds the approvers file to the install. The base design, `docs/agents.md`, `docs/threat-model.md` and `helper/install.md` describe these changes once they are built.
+**Changes to the base design's contract.** Built today: the helper's `apply` reads an optional signed plan from standard input and refuses a bad one, the helper reads the fact `approver_keys`, and `helper/install.md` adds the approvers file to the install. The helper still runs an unsigned plan while `SIGNED_PLANS_REQUIRED` is `false`. Not built yet: `fix_approve` needs a signature, the executor's `apply` request carries `block` and `signature`, and the helper refuses an `apply` without them. The base design, `docs/agents.md` and `docs/threat-model.md` describe these changes once they are built.
 
 ### Rules of the helper
 
@@ -336,7 +336,7 @@ The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sh
 3.  **No fact prints a secret, and no fact takes a free key into a file that can hold one.** A password hash, a key or a credential never leaves the target. `accounts` prints whether a password field is empty, locked or set. `grub_password` prints `set` or `unset`. `config_value` and `apt_setting` read only the keys their tables list, and no listed key holds a secret. `sudo_rules` prints command paths without arguments. `kernel_cmdline` reads only the parameters of its table. URLs that a fact prints, such as the sources of [check_library_advisories.md](check_library_advisories.md), have their user and password part blanked (`http://<blanked>@proxy`). Fixture tests hold secrets in every parsed file and check that none is printed.
 4.  **Files are changed through a no-follow descriptor.** A step opens its object with `openat2` and `RESOLVE_NO_SYMLINKS`, refuses anything but the expected file type, changes mode and owner with `fchmod` and `fchown` on that descriptor, and writes a new file with `O_CREAT | O_EXCL` into a folder it opened the same way, then renames it. The saved state records the device and inode. A reverse opens the same way and exits 2, leaving the `reverse-failed` marker, when the device or inode differs.
 5.  **One saved state per object.** `apply` exits 1 with `busy` when another plan's saved state holds the same object. The object of a line edit is the whole file, so a second key of the same file waits until the first plan is reversed or confirmed and its saved state is gone. Reverses never meet stale state, whatever their order.
-6.  **Every `apply` is signed and guarded.** It needs a valid signed plan block ("Approver-signed plans"), and a guard delay for every step type ("The lock-out guard on every step").
+6.  **Every `apply` is signed and guarded.** It needs a valid signed plan block ("Approver-signed plans"), and a guard delay for every step type ("The lock-out guard on every step"). Built today: a signed plan block that comes is checked in full, and an `apply` without one still runs while `SIGNED_PLANS_REQUIRED` is `false`. The guard on every step type is not built yet.
 7.  **The target can narrow.** When `/etc/seawall-target/allow` exists, `apply` refuses with exit 64 and `not_allowed_here` any step that the file does not allow. The file is owned by root, mode 0644 or narrower, a regular file. Each line is `step <step type>`, which allows every use of the step type, or `setting <step type> <table key>`, which allows one entry. Blank lines and lines starting with `#` are ignored. A gated step with a free argument is matched by its step type only. Any other line makes the file invalid, and `apply` then refuses every step with `allow_file_invalid`. `confirm` and `reverse` are never narrowed. Example:
 
     ```text
@@ -358,7 +358,7 @@ The gateway sends one batch per target and run: `helper_checksum` first, then ev
 
 ### Facts
 
-The base design's 7 facts are built and keep their forms. The new facts below are not built yet. The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md). "Free" names the form of a free argument. "Table" names a table of `crates/protocol`.
+The base design's 7 facts are built and keep their forms. `approver_keys` is built. The other new facts below are not built yet. The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md). "Free" names the form of a free argument. "Table" names a table of `crates/protocol`.
 
 | Fact | Argument | Prints |
 | --- | --- | --- |
@@ -407,7 +407,7 @@ That is 36 new facts here and 2 in the advisories document: 45 with the base des
 
 | Facts | Source on the target | Module | Status |
 | --- | --- | --- | --- |
-| `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | not built yet |
+| `approver_keys` | `/etc/seawall-target/approvers` | `approvers` | built |
 | `sshd_option`, `sshd_match_keywords` | `sshd -T`, `sshd_config` and its `Include` files | `sshd` | not built yet |
 | `sysctl`, `sysctl_persisted` | `/proc/sys`, `/etc/sysctl.conf`, `/etc/sysctl.d`, `/run/sysctl.d`, `/usr/lib/sysctl.d` | `sysctl_d` | not built yet |
 | `config_value`, `limits` | The files of `config_files` | `config`, `limits` | not built yet |
@@ -934,7 +934,7 @@ The Rust test `seawall-range-test --run <run folder> [--case <name>]` (crate `cr
 
 ### Target Files
 
-Paths are relative to the repository root. The built parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, `crates/range-test`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous` and `.github/workflows/release.yml`. The README of each crate lists its files. The parts that are not built yet name their files in the sections above.
+Paths are relative to the repository root. The built parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, `crates/range-test`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files of `range/up.sh` and `range/provision.sh`. The README of each crate lists its files. The parts that are not built yet name their files in the sections above.
 
 ### Verification Plan
 

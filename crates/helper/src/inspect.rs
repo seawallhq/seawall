@@ -1,5 +1,6 @@
-//! `inspect`: reads one of the helper's 7 facts, as `run_fact` and the `fact_*` functions of
-//! `helper/seawall-helper` read it. The programs run through [`crate::run`] and the files are read
+//! `inspect`: reads one of the helper's 8 facts. The first 7 read as `run_fact` and the `fact_*`
+//! functions of `helper/seawall-helper` read them, and `approver_keys` reads the approvers file
+//! with the file checks of a signed `apply` ([`crate::signature`]). The programs run through [`crate::run`] and the files are read
 //! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
 //! a fake host. The parsers of `protocol::parse` turn the outputs into the values.
 
@@ -10,12 +11,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use protocol::args::valid_plan_id;
 use protocol::facts::Fact;
+use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::{ParseError, dpkg_status, nft, os_release, passwd_shadow, ss, sshd};
 use protocol::tables::Program;
 use sha2::{Digest, Sha256};
 
 use crate::fsops::{self, FsError};
 use crate::run::{self, Output, RunError};
+use crate::signature::{self, APPROVERS_FILE, SIGNED_DIR};
 
 /// The path of the installed helper, which `helper_checksum` hashes.
 pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
@@ -59,6 +62,8 @@ pub trait Host {
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// The clock.
     fn now(&self) -> SystemTime;
+    /// The approvers file after its file checks: [`signature::read_approvers`].
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
 }
 
 /// The machine the helper runs on.
@@ -101,6 +106,10 @@ impl Host for RealHost {
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
+
+    fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+        signature::read_approvers(Path::new(APPROVERS_FILE), 0)
+    }
 }
 
 /// Reads the fact on this machine. The argument is the one that [`crate::parse_args`] checked.
@@ -120,6 +129,7 @@ pub fn run_on(host: &dyn Host, fact: Fact, argument: Option<&str>) -> Result<Str
         Fact::HelperChecksum => helper_checksum(host)?,
         Fact::Pending => pending(host)?,
         Fact::OsRelease => os_release(host)?,
+        Fact::ApproverKeys => approver_keys(host),
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -243,7 +253,12 @@ fn helper_checksum(host: &dyn Host) -> Result<String, Cannot> {
 fn pending(host: &dyn Host) -> Result<String, Cannot> {
     let mut ids = BTreeSet::new();
     match host.plan_dirs(Path::new(STATE_DIR)) {
-        Ok(names) => ids.extend(names.into_iter().filter(|n| valid_plan_id(n))),
+        // The folder of the nonce files has the form of a plan id, and is none.
+        Ok(names) => ids.extend(
+            names
+                .into_iter()
+                .filter(|n| valid_plan_id(n) && n != SIGNED_DIR),
+        ),
         Err(_) => return Err(Cannot(format!("{STATE_DIR} is not a directory"))),
     }
     let units = run_ok(
@@ -281,6 +296,17 @@ fn pending(host: &dyn Host) -> Result<String, Cannot> {
     Ok(ids.into_iter().collect::<Vec<_>>().join("\n"))
 }
 
+/// The enrolled keys, `none`, or `invalid <reason>`: every outcome is a value.
+fn approver_keys(host: &dyn Host) -> String {
+    match host
+        .approvers_file()
+        .and_then(|bytes| approvers::parse(&bytes))
+    {
+        Ok(list) => approvers::approver_keys_value(&list),
+        Err(e) => format!("invalid {}", e.reason()),
+    }
+}
+
 fn os_release(host: &dyn Host) -> Result<String, Cannot> {
     let text = host
         .read_config(Path::new(OS_RELEASE))
@@ -295,6 +321,8 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::io;
     use std::time::Duration;
+
+    use crate::signature::testing;
 
     const MACHINES: [&str; 4] = [
         "debian-clean",
@@ -344,6 +372,7 @@ mod tests {
         plans: Option<Vec<String>>,
         now: SystemTime,
         read: RefCell<Vec<PathBuf>>,
+        approvers: Result<Vec<u8>, ApproversError>,
     }
 
     impl Fake {
@@ -357,6 +386,7 @@ mod tests {
                 plans: Some(Vec::new()),
                 now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
                 read: RefCell::new(Vec::new()),
+                approvers: Err(ApproversError::Missing),
             }
         }
 
@@ -448,6 +478,10 @@ mod tests {
 
         fn now(&self) -> SystemTime {
             self.now
+        }
+
+        fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
+            self.approvers.clone()
         }
     }
 
@@ -930,7 +964,14 @@ mod tests {
              x y seawall-reverse-third.timer\n\
              seawall-reverse-Z9.timer\n",
         );
-        fake.plans = Some(vec!["p1".into(), "b2".into(), "0bad".into(), "_c".into()]);
+        // The folder of the nonce files is no plan.
+        fake.plans = Some(vec![
+            "p1".into(),
+            "b2".into(),
+            "0bad".into(),
+            "_c".into(),
+            "signed".into(),
+        ]);
         assert_eq!(
             fake.read(Fact::Pending, None).unwrap(),
             "Z9\n_c\na1\nb2\np1"
@@ -955,6 +996,73 @@ mod tests {
             assert_eq!(
                 fake.read(Fact::Pending, None).unwrap_err(),
                 "systemctl list-units failed"
+            );
+        }
+    }
+
+    // --- approver_keys ---------------------------------------------------------------------
+
+    fn approvers(text: Result<&str, ApproversError>) -> Fake {
+        let mut fake = Fake::new();
+        fake.approvers = text.map(|t| t.as_bytes().to_vec());
+        fake
+    }
+
+    #[test]
+    fn approver_keys_prints_the_enrolled_keys() {
+        let alice = fixture("sshsig", "approver.pub");
+        let bob = fixture("sshsig", "second.pub");
+        let fingerprint = |name: &str| {
+            fixture("sshsig", &format!("{name}.fingerprint"))
+                .split(' ')
+                .nth(1)
+                .unwrap()
+                .to_string()
+        };
+        let two = format!("# approvers\nalice {alice}bob-2 {bob}");
+        assert_eq!(
+            approvers(Ok(&two)).read(Fact::ApproverKeys, None).unwrap(),
+            format!(
+                "alice {}\nbob-2 {}",
+                fingerprint("approver"),
+                fingerprint("second")
+            )
+        );
+        for text in ["", "# no key yet\n"] {
+            assert_eq!(
+                approvers(Ok(text)).read(Fact::ApproverKeys, None).unwrap(),
+                "none",
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn approver_keys_prints_each_invalid_reason() {
+        let alice = fixture("sshsig", "approver.pub");
+        let many: String = (0..65u8)
+            .map(|i| format!("k{i} {}\n", testing::public_line(i)))
+            .collect();
+        let cases = [
+            (Ok("alice\n".to_string()), "bad_line"),
+            (
+                Ok(format!("alice {alice}").trim_end().to_string()),
+                "bad_line",
+            ),
+            (Ok(many), "too_many"),
+            (Ok(format!("alice {alice}alice {alice}")), "duplicate_id"),
+            (Ok(format!("alice {alice}bob {alice}")), "duplicate_key"),
+            (Ok("#".repeat(70 * 1024)), "too_big"),
+            (Err(ApproversError::Missing), "missing"),
+            (Err(ApproversError::NotRegular), "not_regular"),
+            (Err(ApproversError::BadOwner), "bad_owner"),
+            (Err(ApproversError::BadMode), "bad_mode"),
+        ];
+        for (text, reason) in cases {
+            let fake = approvers(text.as_deref().map_err(|e| *e));
+            assert_eq!(
+                fake.read(Fact::ApproverKeys, None).unwrap(),
+                format!("invalid {reason}")
             );
         }
     }

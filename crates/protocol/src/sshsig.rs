@@ -36,10 +36,14 @@ pub const SK_SSH_ED25519: &str = "sk-ssh-ed25519@openssh.com";
 /// The most bytes of a key id.
 pub const KEY_ID_MAX_LEN: usize = 32;
 
+/// The first line of an armored signature.
+pub const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
+
+/// The last line of an armored signature.
+pub const END: &str = "-----END SSH SIGNATURE-----";
+
 const MAGIC: &[u8] = b"SSHSIG";
 const VERSION: u32 = 1;
-const BEGIN: &str = "-----BEGIN SSH SIGNATURE-----";
-const END: &str = "-----END SSH SIGNATURE-----";
 const FINGERPRINT_PREFIX: &str = "SHA256:";
 
 /// The flag of a hardware-key signature that says the user touched the key.
@@ -174,10 +178,7 @@ impl PublicKey {
     /// The SHA-256 fingerprint, as `ssh-keygen -l` prints it: `SHA256:` and the unpadded base64
     /// of the SHA-256 of the blob.
     pub fn fingerprint(&self) -> String {
-        format!(
-            "{FINGERPRINT_PREFIX}{}",
-            base64_encode_unpadded(&Sha256::digest(self.to_blob()))
-        )
+        fingerprint_of_blob(&self.to_blob())
     }
 
     /// The 32-byte Ed25519 key.
@@ -186,6 +187,28 @@ impl PublicKey {
             Self::Ed25519(key) | Self::SkEd25519 { key, .. } => key,
         }
     }
+}
+
+/// The SHA-256 fingerprint of an OpenSSH public key blob of any key type, as `ssh-keygen -l` prints
+/// it: `SHA256:` and the unpadded base64 of the SHA-256 of the blob.
+pub fn fingerprint_of_blob(blob: &[u8]) -> String {
+    format!(
+        "{FINGERPRINT_PREFIX}{}",
+        base64_encode_unpadded(&Sha256::digest(blob))
+    )
+}
+
+/// The fingerprint of the first line of an OpenSSH public key file, such as
+/// `/etc/ssh/ssh_host_ed25519_key.pub`: `<key type> <base64 blob>` and an optional ` <comment>`.
+/// Any key type counts, as for a host key. `None` when the line does not have that form, or when
+/// the blob does not start with the key type of the line.
+pub fn fingerprint_of_public_key_line(text: &str) -> Option<String> {
+    let line = text.split('\n').next()?;
+    let mut fields = line.splitn(3, ' ');
+    let (key_type, b64) = (fields.next()?, fields.next()?);
+    let blob = base64_decode(b64.as_bytes())?;
+    let mut r = Reader(&blob);
+    (r.string()? == key_type.as_bytes()).then(|| fingerprint_of_blob(&blob))
 }
 
 /// A SHA-256 fingerprint as `ssh-keygen -l` prints it: `SHA256:` and the 43 base64 characters of

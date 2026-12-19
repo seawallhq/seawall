@@ -272,7 +272,9 @@ pub async fn connect(
 }
 
 /// Runs one command on a connected session and returns its exit status and output, for the
-/// caller to map. The command has `timeout` from the moment it is sent.
+/// caller to map. The command has `timeout` from the moment it is sent. The channel's end of
+/// input follows the command at once, so a helper mode that reads its standard input, such as
+/// `apply`, reads nothing and goes on.
 pub async fn run_command(
     connection: &mut Connection,
     command: &str,
@@ -287,6 +289,9 @@ pub async fn run_command(
         .exec(true, command)
         .await
         .map_err(|e| RunError::NotStarted(format!("starting the command: {e}")))?;
+    // A command that ended at once can have closed the channel already, and then the end of input
+    // has no reader: the result below tells what happened.
+    let _ = channel.eof().await;
     let read = async {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
@@ -386,6 +391,7 @@ mod tests {
             "helper_checksum",
             "pending",
             "os_release",
+            "approver_keys",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -402,7 +408,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 7);
+        assert_eq!(FACTS.len(), 8);
         for fact in FACTS {
             let ok = ["root", "22", "libc6"]
                 .iter()

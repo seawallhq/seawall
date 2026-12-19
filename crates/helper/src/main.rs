@@ -1,5 +1,6 @@
 //! `seawall-helper`: the thin binary. [`helper::parse_args`] checks the words. On Linux,
 //! [`helper::inspect`] reads a fact and [`helper::write`] runs `apply`, `confirm` and `reverse`.
+//! `apply` reads its standard input, an optional signed plan block, after the words passed.
 //! A write mode prints nothing on stdout: it exits 0, or prints one stderr line and exits 1 or 2.
 //! Off Linux, it prints one line and exits 64.
 
@@ -9,8 +10,9 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "linux")]
 fn main() -> ExitCode {
-    use std::io::Write;
+    use std::io::{Read, Write};
 
+    use helper::signature::{MAX_INPUT, Reason};
     use helper::write::{self, Failure, RealTarget};
     use helper::{Command, PREFIX, Refusal, inspect, parse_args, words_from_os};
     use protocol::{EXIT_CANNOT, EXIT_OK, EXIT_REFUSED};
@@ -64,7 +66,32 @@ fn main() -> ExitCode {
             words,
             plan_id,
             delay,
-        }) => finish(write::apply(&RealTarget, step, &words, &plan_id, delay)),
+        }) => {
+            // At most one byte more than a signed plan can have, so that a longer input is
+            // refused and never read to its end.
+            let mut input = Vec::new();
+            let limit = u64::try_from(MAX_INPUT)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            if std::io::stdin()
+                .lock()
+                .take(limit)
+                .read_to_end(&mut input)
+                .is_err()
+            {
+                let reason = Reason::PlanMalformed.name();
+                line(false, &format!("{PREFIX}refused: {reason}"));
+                return code(EXIT_REFUSED);
+            }
+            finish(write::apply(
+                &RealTarget,
+                step,
+                &words,
+                &plan_id,
+                delay,
+                &input,
+            ))
+        }
         Ok(Command::Confirm { plan_id }) => finish(write::confirm(&RealTarget, &plan_id)),
         Ok(Command::Reverse { plan_id }) => finish(write::reverse(&RealTarget, &plan_id)),
     }

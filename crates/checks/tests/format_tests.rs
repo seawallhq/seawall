@@ -882,7 +882,7 @@ fn one_list_matches_the_design() {
             .find(|r| r.names.iter().any(|n| n == name))
             .and_then(|r| r.status.as_deref().and_then(built))
     };
-    assert_eq!(status("approver_keys"), Some(false));
+    assert_eq!(status("approver_keys"), Some(true));
     assert_eq!(status("scan"), Some(false));
     // A rename of a built name in the design fails the comparison.
     let renamed = library.replace(
@@ -898,9 +898,13 @@ fn one_list_matches_the_design() {
     assert_ne!(renamed, library);
     assert!(rows_match(&renamed).is_err());
     // A not built yet row that names a fact of FACTS fails the comparison.
-    let early = library.replace("| `approver_keys` |", "| `os_release` |");
+    let early = library.replace("| `grub_password` |", "| `os_release` |");
     assert_ne!(early, library);
     assert!(rows_match(&early).unwrap_err().contains("os_release"));
+    // A built fact marked not built yet fails too.
+    let late = library.replace("| `approvers` | built |", "| `approvers` | not built yet |");
+    assert_ne!(late, library);
+    assert!(rows_match(&late).unwrap_err().contains("approver_keys"));
     // A built health type marked not built yet fails too.
     let early = library.replace(
         "| `ssh_reconnect`, `tcp_connect` | built |",

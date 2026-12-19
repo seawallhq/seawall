@@ -18,8 +18,8 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 
 /// The number of refused cases of the shell script: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
-/// delays, 13 extra and missing arguments, 11 x 19 metacharacter cases and 14 inspect refusals.
-pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 19 + 14;
+/// delays, 13 extra and missing arguments, 11 x 19 metacharacter cases and 15 inspect refusals.
+pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 19 + 15;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -249,6 +249,10 @@ pub fn refused() -> Vec<Refused> {
         "os_release takes no argument",
     );
     add(
+        &["inspect", "approver_keys", "extra"],
+        "approver_keys takes no argument",
+    );
+    add(
         &["inspect", "account_state"],
         "account_state takes one account name",
     );
@@ -284,6 +288,7 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
         "ssh_password_login",
         "helper_checksum",
         "pending",
+        "approver_keys",
     ] {
         calls.push(owned(&["inspect", fact]));
     }

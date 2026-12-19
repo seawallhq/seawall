@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -78,6 +78,27 @@ pub struct TestHandler {
     read_key: PublicKey,
     replies: Arc<Mutex<Replies>>,
     commands: Arc<Mutex<Vec<String>>>,
+    /// The channels whose end of input came.
+    eofs: Arc<AtomicUsize>,
+    /// When set, a command gets its reply only after the end of its input, as a helper mode that
+    /// reads its standard input to the end does.
+    after_eof: Arc<AtomicBool>,
+    /// The replies that wait for the end of input, by channel.
+    waiting: Arc<Mutex<HashMap<ChannelId, Reply>>>,
+}
+
+/// Sends the reply on the channel and closes it.
+fn send_reply(channel: ChannelId, reply: Reply, session: &mut Session) -> Result<(), russh::Error> {
+    if !reply.stdout.is_empty() {
+        session.data(channel, reply.stdout.into_bytes())?;
+    }
+    if !reply.stderr.is_empty() {
+        session.extended_data(channel, 1, reply.stderr.into_bytes())?;
+    }
+    session.exit_status_request(channel, reply.exit)?;
+    session.eof(channel)?;
+    session.close(channel)?;
+    Ok(())
 }
 
 impl server::Handler for TestHandler {
@@ -122,16 +143,24 @@ impl server::Handler for TestHandler {
         };
         self.commands.lock().unwrap().push(command);
         session.channel_success(channel)?;
-        if !reply.stdout.is_empty() {
-            session.data(channel, reply.stdout.into_bytes())?;
+        if self.after_eof.load(Ordering::SeqCst) {
+            self.waiting.lock().unwrap().insert(channel, reply);
+            return Ok(());
         }
-        if !reply.stderr.is_empty() {
-            session.extended_data(channel, 1, reply.stderr.into_bytes())?;
+        send_reply(channel, reply, session)
+    }
+
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.eofs.fetch_add(1, Ordering::SeqCst);
+        let waiting = self.waiting.lock().unwrap().remove(&channel);
+        match waiting {
+            Some(reply) => send_reply(channel, reply, session),
+            None => Ok(()),
         }
-        session.exit_status_request(channel, reply.exit)?;
-        session.eof(channel)?;
-        session.close(channel)?;
-        Ok(())
     }
 }
 
@@ -144,6 +173,8 @@ pub struct SshServer {
     connections: Arc<AtomicUsize>,
     commands: Arc<Mutex<Vec<String>>>,
     replies: Arc<Mutex<Replies>>,
+    eofs: Arc<AtomicUsize>,
+    after_eof: Arc<AtomicBool>,
 }
 
 impl SshServer {
@@ -171,10 +202,15 @@ impl SshServer {
         let connections = Arc::new(AtomicUsize::new(0));
         let commands = Arc::new(Mutex::new(Vec::new()));
         let replies = Arc::new(Mutex::new(replies));
+        let eofs = Arc::new(AtomicUsize::new(0));
+        let after_eof = Arc::new(AtomicBool::new(false));
         let handler = TestHandler {
             read_key: read_key.public_key().clone(),
             replies: Arc::clone(&replies),
             commands: Arc::clone(&commands),
+            eofs: Arc::clone(&eofs),
+            after_eof: Arc::clone(&after_eof),
+            waiting: Arc::new(Mutex::new(HashMap::new())),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -209,7 +245,19 @@ impl SshServer {
             connections,
             commands,
             replies,
+            eofs,
+            after_eof,
         }
+    }
+
+    /// From now on, each command gets its reply only after the end of its input.
+    pub fn answer_after_eof(&self) {
+        self.after_eof.store(true, Ordering::SeqCst);
+    }
+
+    /// The number of channels whose end of input came.
+    pub fn eofs(&self) -> usize {
+        self.eofs.load(Ordering::SeqCst)
     }
 
     /// Sets the reply to `command` for every later run of it.
