@@ -26,3 +26,30 @@ Note: the reviewer output is verbatim, apart from local absolute paths, which `s
 *   [6] [P3] PROPOSE FIX: the comment above `rustup toolchain install` in `ci.yml` (line 100) and `integration.yml` (line 91) leaves out the targets. This task changes no workflow, so the fix goes to [followups.md](followups.md) for task 9's workflow edit, and "Out of scope" names it.
 
 Final verdict: findings 1 P1, 3 P2, 2 P3
+
+## Round 2
+
+[✅ LGTM]
+
+[P2] Decision "The build" (and Targets, `crates/xtask/src/main.rs`): the outputs are pinned to `<workspace>/target` only by removing `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` from the child's environment. A `build.target-dir` in a `.cargo/config.toml` of a parent folder or of the cargo home still moves the outputs, so the copy from `target/<triple>/helper/seawall-helper` fails with "output is missing" (exit 1), and the README list of config settings that still matter leaves `build.target-dir` out. Fix: pass `--target-dir <workspace>/target` on the child's `cargo build` and `cargo test` command lines (an explicit flag beats the environment and every config file), add a unit test on the built argument list, and keep or drop the variable removal as belt and braces.
+
+[P2] Decision "The flags": the list of removed variables is meant to keep any outside variable from changing the bytes, but it misses two groups. (1) `[profile.helper]` has `inherits = "release"` and sets only `opt-level`, `lto`, `codegen-units`, `panic`, `strip` and `debug`. Cargo merges `CARGO_PROFILE_RELEASE_*` variables (and a config `[profile.release]`) into the release profile before the inheritance, so `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS`, `_DEBUG_ASSERTIONS`, `_RPATH` or `_SPLIT_DEBUGINFO` can reach the helper build. Verify this with one trial run. (2) `RUSTC` and `RUSTC_WORKSPACE_WRAPPER` are removed, but their config-variable forms `CARGO_BUILD_RUSTC` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER` are not. Fix: also remove every `CARGO_PROFILE_RELEASE_*`, `CARGO_BUILD_RUSTC` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`, cover them in the unit test of the removed groups, list them in the README, and add `[profile.release]` to the README's config settings that still change the bytes. Leave `CARGO_BUILD_RUSTC_WRAPPER` in place, as `RUSTC_WRAPPER` is.
+
+[P2] Decision "`helper/SHA256SUMS` at this commit" and "Deferred empirical tests": the Linux check runs in an aarch64-host `rust:1.100.1` container, while `ci.yml` and the `integration` job, which check the file from task 8 on, run on x86_64 hosts. If macOS and Linux differ, the fallback "the file holds the Linux build" assumes that aarch64 Linux and x86_64 Linux hosts give the same bytes, which is the same unverified host question. Fix: also run `helper-build --check` in the same image with `--platform linux/amd64` (emulated, slow but possible on Docker Desktop), or say that the fallback file is written on an x86_64 Linux host. Either way, record the host architecture of each run under "## Test runs".
+
+[P3] Out of scope / follow-ups: after this task, `helper/` holds `SHA256SUMS` and `SHA256SUMS.previous`, but the "Files" list of `helper/README.md` does not name them until task 8 rewrites that README. The design's task 8 entry for `helper/README.md` does not say to list them either. Fix: add a line to `followups.md` so that task 8 lists both files.
+
+[P3] Targets, writing audit: if the cross-host fallback adds a record under A6 to `docs/check-library-answers.md` (a user-facing document under rule 18), that document needs a writing audit too. Fix: add "and `docs/check-library-answers.md` when it changes" to the writing-audit item.
+
+[P3] Decision "Exit codes" says each failure prints one `xtask: <reason>` line, while "`--check`" prints one line for each differing architecture (up to two). Fix: say "one line per failure, and one per differing architecture for `--check`" so that the README and the tests agree.
+
+### Triage
+
+*   [1] [P2] PROPOSE FIX (trivial, applied): the decision "The build" passes `--target-dir <workspace>/target` on the child's `cargo build` and `cargo test` command lines, which beats the environment and every config file, so a `build.target-dir` no longer moves the outputs. A unit test checks both argument lists. The removal of `CARGO_TARGET_DIR` and `CARGO_BUILD_TARGET_DIR` stays.
+*   [2] [P2] PROPOSE FIX (trivial, applied): the decision "The flags" also removes every `CARGO_PROFILE_RELEASE_*`, `CARGO_BUILD_RUSTC` and `CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER`, with unit tests, and keeps `CARGO_BUILD_RUSTC_WRAPPER` as `RUSTC_WRAPPER`. The README lists them and names `[profile.release]` among the config settings that still change the bytes. "Deferred empirical tests" adds one trial run with `CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true`.
+*   [3] [P2] PROPOSE FIX (trivial, applied): "Deferred empirical tests" and the decision "`helper/SHA256SUMS` at this commit" add `helper-build --check` in the same image with `--platform linux/amd64`. If the hosts differ, the file holds the x86_64 Linux build, the host of `ci.yml` and `integration`. Each run records its host architecture.
+*   [4] [P3] PROPOSE FIX: `helper/README.md` is outside this task's files, and task 8 rewrites it. The fix goes to [followups.md](followups.md) for task 8, and "Out of scope" names it.
+*   [5] [P3] PROPOSE FIX (trivial, applied): the writing-audit item adds "and `docs/check-library-answers.md` when it changes".
+*   [6] [P3] PROPOSE FIX (trivial, applied): the decision "Exit codes" says that `--check` prints one line per differing architecture.
+
+Final verdict: LGTM
