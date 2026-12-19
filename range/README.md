@@ -17,6 +17,7 @@ The files:
 *   `up.sh` and `down.sh`: start and stop the range.
 *   `test-m1.sh`: the M1 range test, which "The M1 range test" describes.
 *   `test-m2.sh`: the M2 range test, which "The M2 range test" describes.
+*   The Rust range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The Rust range test" describes it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
 
@@ -183,6 +184,16 @@ The forced command of the key files splits the command on blanks. A case with an
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-m2: PASS` (exit 0) or `test-m2: FAIL <case>` (exit 1). A usage error exits 2.
 
 The `integration` workflow runs the test after the M1 range test, with the export folder `<dir>/m2-record`. It uploads that folder as the artifact `m2-record`. The record of one such run is in [docs/runs/m2/](../docs/runs/m2/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
+
+## The Rust range test
+
+`seawall-range-test` runs range cases written in Rust. For now it has one case, `refused-forced`. The case sends every refused case of the helper's tests to each machine of the run's `scope.toml`. It sends them through the forced commands of `seawall-read` and `seawall-write`. Each call must be refused, by the helper with exit 64 or by `sudo` with exit 1. It needs Linux and the run folder of `up.sh`, with `scope.toml`, `read_key` and `write_key`. Run it after the shell tests:
+
+```sh
+cargo run --locked --release -p range-test -- --run <dir>/run --case refused-forced
+```
+
+The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs the case after the M2 range test. [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
 
 ## How a machine is provisioned
 

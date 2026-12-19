@@ -4,10 +4,12 @@
 # their calls, so it builds nothing and starts no virtual machine. Step 1: a change of Markdown
 # files, docs/ or .claude/ only is light and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base, an unknown
 # base and a missing base are heavy. Step 2: every heavy case first calls cargo run --locked -p xtask -- helper-test
-# --target aarch64-unknown-linux-musl from the repository root, then the range stubs run in order;
+# --target aarch64-unknown-linux-musl from the repository root, then the range stubs run in order,
+# with the cargo run of the range-test case refused-forced after test-m2.sh;
 # a failing helper-test prints "FAIL aarch64", calls no range stub and keeps <dir>/logs/ and
 # <dir>/m2-record/; a failed test-m1.sh calls
-# down.sh and not test-m2.sh, a failed test-m2.sh calls down.sh, a failed up.sh calls no other
+# down.sh and not test-m2.sh, a failed test-m2.sh calls down.sh and no range-test, a failed
+# range-test calls down.sh, a failed up.sh calls no other
 # stub, and an existing <dir>/run/ calls neither cargo nor a stub. An <dir>/m2-record/ of an earlier run is removed
 # before up.sh. The light and heavy cases run once more with GIT_DIR set to another repository,
 # as inside a git hook.
@@ -37,11 +39,16 @@ echo "$stub \$*" >>"\$STUB_CALLS"
 EOF
   chmod +x "$work/range/$stub.sh"
 done
+# The cargo of the helper-test and the range-test steps, first on PATH. STUB_FAIL=cargo fails the
+# helper-test and STUB_FAIL=range-test fails the range-test.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "cargo $* in $PWD" >>"$STUB_CALLS"
-[ "${STUB_FAIL:-}" != cargo ]
+case "${STUB_FAIL:-}:$*" in
+  cargo:*helper-test* | range-test:*range-test*) exit 1 ;;
+esac
+exit 0
 EOF
 chmod +x "$tmp/bin/cargo"
 echo "readme" >"$work/README.md"
@@ -87,7 +94,8 @@ expect() {
 # The repository root as the script's cd gives it, without the doubled / of a TMPDIR that ends in /.
 work_root="$(cd "$work" && pwd)" || exit 1
 cargo_call="cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl in $work_root;"
-range_calls="${cargo_call}up ;test-m1 $tmp/range-dir/run;test-m2 $tmp/range-dir/run $tmp/range-dir/m2-record;down ;"
+range_test_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case refused-forced in $work_root"
+range_calls="${cargo_call}up ;test-m1 $tmp/range-dir/run;test-m2 $tmp/range-dir/run $tmp/range-dir/m2-record;$range_test_call;down ;"
 
 change README.md docs/guide.md
 expect "a Markdown-only change is light" "$base_sha" 0 "check-integration.sh: PASS light" ""
@@ -122,7 +130,9 @@ expect "a rename of a heavy file to *.md is heavy" "$base_sha" 0 "check-integrat
 change src/lib.rs
 expect "a failing test-m1.sh calls down.sh and not test-m2.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m1" \
   "${cargo_call}up ;test-m1 $tmp/range-dir/run;down ;" STUB_FAIL=test-m1
-expect "a failing test-m2.sh still calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL test-m2" "$range_calls" STUB_FAIL=test-m2
+expect "a failing test-m2.sh calls down.sh and no range-test" "$base_sha" 1 "check-integration.sh: FAIL test-m2" \
+  "${cargo_call}up ;test-m1 $tmp/range-dir/run;test-m2 $tmp/range-dir/run $tmp/range-dir/m2-record;down ;" STUB_FAIL=test-m2
+expect "a failing range-test calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL range-test" "$range_calls" STUB_FAIL=range-test
 expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "${cargo_call}up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
 mkdir -p "$tmp/range-dir/m2-record" "$tmp/range-dir/logs" &&

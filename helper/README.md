@@ -10,7 +10,7 @@ The helper is a static Rust binary, one for each architecture: `seawall-helper-x
 *   [SHA256SUMS.previous](SHA256SUMS.previous): the lines of the helper of the previous release, in the same form. It is empty until the first release. The gateway reads a target on that helper, but makes no plan for it, and the executor runs no mode on it.
 *   [sudoers.d/seawall](sudoers.d/seawall): the permission rule. `seawall-read` runs only `inspect`. `seawall-write` runs `apply`, `confirm` and `reverse`, and also `inspect helper_checksum` for the executor's gate.
 *   [install.md](install.md): the install steps on a target, the facts and the step types.
-*   [tests/refused_input.sh](tests/refused_input.sh): the list of inputs that the helper must refuse with exit 64. `bash helper/tests/refused_input.sh --list` prints each case on one line, as the `printf %q` form of its words. The M2 range test, [range/test-m2.sh](../range/test-m2.sh), sends these cases to the range machines over SSH.
+*   [tests/refused_input.sh](tests/refused_input.sh): the list of inputs that the helper must refuse with exit 64. `bash helper/tests/refused_input.sh --list` prints each case on one line, as the `printf %q` form of its words. The M2 range test, [range/test-m2.sh](../range/test-m2.sh), sends these cases to the range machines over SSH. The case `refused-forced` of [crates/range-test](../crates/range-test/README.md) sends the same cases through the forced commands of both accounts. It reads them from `crates/helper/tests/common/mod.rs`.
 
 ## Build
 

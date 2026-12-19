@@ -5,7 +5,16 @@ Task id: test-2364
 Branch: task/test-2364
 Review baseline: cfe74a978d5144acfc1f8eeffecc33b7393c49cb
 Design sections for the reviewers: [check_library.md](../../designs/check_library.md) "How the tasks are cut" (HS1, DOC1, AN1), "Order and dependencies", "Shared interfaces and where they are first defined", "CL0 Rust helper" ("Pass when", "Interfaces": "Linux-only code", "Tasks." task 10, and task 9, which changes `scripts/check-integration.sh` too), "Testing" ("On the range": the `seawall-range-test` paragraph and the `refused-forced` row), "The Rust helper", "Threat model"
-AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`, and "The integration check", step 2, which this task extends), rule 3 (Records), rule 8 (gate file `scripts/check-integration.sh`: "## Gate changes" and the owner's `Accepted by: owner`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the direct dependencies of `crates/range-test`)
+AGENTS.md rules for the reviewers: [AGENTS.md](../../../AGENTS.md) "Build and test" (step 9 runs `scripts/tests/test_check_integration.sh`, and "The integration check", step 2, which this task extends), rule 3 (Records), rule 8 (gate file `scripts/check-integration.sh`: "## Writing audit
+
+*   `crates/range-test/README.md` (new). better-writing: split five sentences over 22 words (the opening, the case's first sentence, the usage-error row, the SSH client, the files line), replaced the modals "may" and "would", split the opening and the files paragraphs to four sentences at most. no-ai-slop (detect, then edit): bold labels on four long bullets of "The case refused-forced" became `###` sections, the 6-sentence "What passes" became two paragraphs. humanizer: no stock phrases, staged reveals or closers found. No change.
+*   `crates/README.md` (the `range-test/` row, "nine crates"). better-writing: row under the limit, no change. no-ai-slop: no finding. humanizer: no finding.
+*   `scripts/README.md` (the `check-integration.sh` row). better-writing: the added clause stays within the row's sentence. No change. no-ai-slop: no finding. humanizer: no finding.
+*   `range/README.md` (file list line, section "The Rust range test"). better-writing: split the 25-word sentence on what the case sends. no-ai-slop: no finding. humanizer: no finding.
+*   `helper/README.md` (the `refused_input.sh` line). better-writing: split the added 24-word sentence in two. no-ai-slop: no finding. humanizer: no finding.
+*   `crates/helper/README.md` (the `tests/common/mod.rs` line). better-writing: replaced "may", split the added sentence. no-ai-slop: no finding. humanizer: no finding.
+
+## Gate changes" and the owner's `Accepted by: owner`), rule 10 (No AI attribution), rule 11 (Commits), rule 12 (Small tasks: M3-H, TEST-2362, CL0 task 8, is on `main` at cfe74a9), rule 13 (Only P0 and P1 block), rule 17 (Contested findings), rule 18 (Documentation is part of the change, with the writing audit), rule 20 (Newest versions: the direct dependencies of `crates/range-test`)
 
 ## Goal
 
@@ -32,29 +41,29 @@ M3-H (TEST-2362, CL0 task 8, "Switch to the Rust helper") merged as cfe74a9, the
 
 ## Change targets
 
-- [ ] [Cargo.toml](../../../Cargo.toml) (Modify): `members` adds `crates/range-test`.
-- [ ] [Cargo.lock](../../../Cargo.lock) (Modify): the `range-test` package, written by `cargo build`, no new crate.
-- [ ] `crates/range-test/Cargo.toml` (Create): as "Dependencies" says.
-- [ ] `crates/range-test/src/main.rs` (Create): as "The program" to "SSH" say, with the unit tests.
-- [ ] `crates/range-test/README.md` (Create): what the program is, its usage, the `refused-forced` case, the exit codes and last lines, Linux only, that CL1 and CL2 add the other cases of "Testing", and that `main.rs` includes `crates/helper/tests/common/mod.rs` with `#[path]`.
-- [ ] [helper/SHA256SUMS](../../../helper/SHA256SUMS) (Modify only if `helper-build` changes it, HS1).
-- [ ] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (Modify, gate file): the step and the header.
-- [ ] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (Modify): the `cargo` stub and the cases.
-- [ ] [AGENTS.md](../../../AGENTS.md) (Modify): "The integration check", step 2, names the `range-test` step after `range/test-m2.sh`.
-- [ ] [scripts/README.md](../../../scripts/README.md) (Modify): the `check-integration.sh` row names the `refused-forced` case.
-- [ ] [range/README.md](../../../range/README.md) (Modify): the file list and a short section on `seawall-range-test --case refused-forced`, linking `crates/range-test/README.md`.
-- [ ] [helper/README.md](../../../helper/README.md) (Modify): the `refused_input.sh` line says that `crates/range-test` sends the cases of `refused_input.rs` through the forced commands too.
-- [ ] [crates/README.md](../../../crates/README.md) (Modify): the `range-test/` row and "nine crates".
-- [ ] [llms.txt](../../../llms.txt) (Modify): "nine crates" and a line for `crates/range-test/README.md`.
-- [ ] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): the task 10 entry names `protocol` and `tokio`, and says that `ssh-key` and `serde_json` come with the case that first uses them. "Testing", "On the range", the paragraph that opens with "The Rust test", gives `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>]` and says "CL0 task 10 creates it with `refused-forced`. CL1 adds the signed-plan cases". The Range row of the comparison table (line 232) and the `integration` job bullet (line 1192) say that `seawall-range-test --case refused-forced` runs from CL0.
-- [ ] [docs/designs/domain_assessment.md](../../designs/domain_assessment.md) (Modify): "The range test" gives `seawall-range-test --suite domain --run <run folder>`, and the "CL2 has merged" item gives `seawall-range-test --run <run folder>`. The crate-order line (about line 1497) says "`range-test` (CL0)", and the "CL1 has merged" item no longer names `crates/range-test` exists as a CL1 result.
-- [ ] Other mentions found with `git grep -n 'check-integration\|test-m2.sh\|crates/\*\|eight crates'` outside `docs/tasks/`, updated where they describe the integration steps or the crate count.
-- [ ] Writing audit (rule 18) of each changed user-facing document: `crates/range-test/README.md`, `crates/README.md`, `scripts/README.md`, `range/README.md`, `helper/README.md`. better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, recorded under "## Writing audit", one record per document and skill.
-- [ ] Targeted checks while iterating: `cargo fmt --all --check`, `cargo clippy -p range-test --all-targets --locked -- -D warnings` (on macOS, so the non-Linux build is checked), `cargo test -p range-test --locked`, `shellcheck scripts/check-integration.sh scripts/tests/test_check_integration.sh`, `bash scripts/tests/test_check_integration.sh`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
+- [x] [Cargo.toml](../../../Cargo.toml) (Modify): `members` adds `crates/range-test`.
+- [x] [Cargo.lock](../../../Cargo.lock) (Modify): the `range-test` package, written by `cargo build`, no new crate.
+- [x] `crates/range-test/Cargo.toml` (Create): as "Dependencies" says.
+- [x] `crates/range-test/src/main.rs` (Create): as "The program" to "SSH" say, with the unit tests.
+- [x] `crates/range-test/README.md` (Create): what the program is, its usage, the `refused-forced` case, the exit codes and last lines, Linux only, that CL1 and CL2 add the other cases of "Testing", and that `main.rs` includes `crates/helper/tests/common/mod.rs` with `#[path]`.
+- [x] [helper/SHA256SUMS](../../../helper/SHA256SUMS) (Modify only if `helper-build` changes it, HS1). Not changed: `helper-build --check` of `scripts/check.sh` gives the same bytes.
+- [x] [scripts/check-integration.sh](../../../scripts/check-integration.sh) (Modify, gate file): the step and the header.
+- [x] [scripts/tests/test_check_integration.sh](../../../scripts/tests/test_check_integration.sh) (Modify): the `cargo` stub and the cases.
+- [x] [AGENTS.md](../../../AGENTS.md) (Modify): "The integration check", step 2, names the `range-test` step after `range/test-m2.sh`.
+- [x] [scripts/README.md](../../../scripts/README.md) (Modify): the `check-integration.sh` row names the `refused-forced` case.
+- [x] [range/README.md](../../../range/README.md) (Modify): the file list and a short section on `seawall-range-test --case refused-forced`, linking `crates/range-test/README.md`.
+- [x] [helper/README.md](../../../helper/README.md) (Modify): the `refused_input.sh` line says that `crates/range-test` sends the cases of `refused_input.rs` through the forced commands too. [crates/helper/README.md](../../../crates/helper/README.md) (Modify): the `tests/common/mod.rs` line names `crates/range-test` as a third reader.
+- [x] [crates/README.md](../../../crates/README.md) (Modify): the `range-test/` row and "nine crates".
+- [x] [llms.txt](../../../llms.txt) (Modify): "nine crates" and a line for `crates/range-test/README.md`.
+- [x] [docs/designs/check_library.md](../../designs/check_library.md) (Modify): the task 10 entry names `protocol` and `tokio`, and says that `ssh-key` and `serde_json` come with the case that first uses them. "Testing", "On the range", the paragraph that opens with "The Rust test", gives `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>]` and says "CL0 task 10 creates it with `refused-forced`. CL1 adds the signed-plan cases". The Range row of the comparison table (line 232) and the `integration` job bullet (line 1192) say that `seawall-range-test --case refused-forced` runs from CL0.
+- [x] [docs/designs/domain_assessment.md](../../designs/domain_assessment.md) (Modify): "The range test" gives `seawall-range-test --suite domain --run <run folder>`, and the "CL2 has merged" item gives `seawall-range-test --run <run folder>`. The crate-order line (about line 1497) says "`range-test` (CL0)", and the "CL1 has merged" item no longer names `crates/range-test` exists as a CL1 result.
+- [x] Other mentions found with `git grep -n 'check-integration\|test-m2.sh\|crates/\*\|eight crates'` outside `docs/tasks/`, updated where they describe the integration steps or the crate count.
+- [x] Writing audit (rule 18) of each changed user-facing document: `crates/range-test/README.md`, `crates/README.md`, `scripts/README.md`, `range/README.md`, `helper/README.md`. better-writing, no-ai-slop (detect mode first, then edit) and humanizer, in that order, each skill's fixes applied before the next one runs, recorded under "## Writing audit", one record per document and skill.
+- [x] Targeted checks while iterating: `cargo fmt --all --check`, `cargo clippy -p range-test --all-targets --locked -- -D warnings` (on macOS, so the non-Linux build is checked), `cargo test -p range-test --locked`, `shellcheck scripts/check-integration.sh scripts/tests/test_check_integration.sh`, `bash scripts/tests/test_check_integration.sh`, `scripts/check_docs.py`. Then `scripts/check.sh` once before the diff review.
 
 ## Deferred empirical tests
 
-*   On macOS: `cargo run -p range-test -- --run /nonexistent` prints `seawall-range-test: Linux only` and exits 64.
+*   On macOS: `cargo run -p range-test -- --run /nonexistent` prints `seawall-range-test: Linux only` and exits 64. Done in the build step: it does.
 *   The range: `range/up.sh`, `range/test-m1.sh`, `range/test-m2.sh`, then `seawall-range-test --run <range dir>/run --case refused-forced` on <range host>, with <range user> and <range dir> from the range settings file, when the host can run the range. It ends with `range-test: PASS`, and the time of the case is noted in the diff-review round.
 *   A negative run on the same range: the case with a scratch copy of the run folder whose `scope.toml` holds another machine's `host_key` fails at the connection, not as a pass.
 *   The `integration` run of the pull request: `check-integration.sh: PASS range`, with `ok refused-forced` and `range-test: PASS` in its log.
@@ -80,10 +89,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: triage of spec review round 2 (LGTM, 3 P2, 3 P3), fixes applied to this checklist.
-*   Head: the commit "docs: triage of spec review round 2 of TEST-2364".
-*   Next: implementation (egm-lite exec).
-*   Read: this checklist, spec-review.md "## Round 2", followups.md.
+*   Step done: build (egm-lite exec), every change target done, targeted checks pass.
+*   Head: the commit "feat: seawall-range-test with refused-forced (TEST-2364)".
+*   Next: diff review round 1 of the diff against the merge base with origin/main.
+*   Read: this checklist, crates/range-test/, scripts/check-integration.sh, scripts/tests/test_check_integration.sh.
 
 ---
 
