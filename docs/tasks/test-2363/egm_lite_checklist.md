@@ -60,21 +60,35 @@ M3-H (TEST-2362, CL0 task 8) merged as cfe74a9, the review baseline. `xtask help
 *   `crates/xtask/README.md`, no-ai-slop: detect mode found no pattern in the changed paragraph. No edit.
 *   `crates/xtask/README.md`, humanizer: no pattern found. No edit.
 
+## Contested findings
+
+*   Code review [1] [important]: the extra aarch64 step risks pushing the `integration` job past `timeout-minutes: 60`. Contested: on run 50454114045 (head b014467, heavy, `check-integration.sh: PASS range`) the aarch64 step took 28 seconds in a job of 6.5 minutes, so the job uses about a tenth of its limit. A higher limit only hides a hung range for longer.
+    Accepted by: coordinator
+*   Code review [2] [important]: the binfmt check in "Install system packages" runs before the light/heavy decision, so a broken runner fails docs-only runs too. Contested: on `ubuntu-26.04` the entry is `enabled` and the check passes (run 50454114045). The check follows the existing fail-early design of that step, which already fails light runs on a missing OVMF firmware file, and a runner without the entry fails every heavy run anyway.
+    Accepted by: coordinator
+
+## Coordinator decisions
+
+*   Code review of pull request #51: the coordinator accepts both contests, [1] and [2], on the evidence of their triage in [code-review.md](code-review.md) (run 50454114045: the aarch64 step took 28 seconds in a 6.5-minute job, and the binfmt check follows the fail-early design of "Install system packages"). Neither finding gets a fix, and `code-review.md` ends with `Blocking issues: none`.
+    Accepted by: coordinator
+
 ## Gate changes
 
-The pull request changes these gate files. The owner's acceptance line goes here.
+The pull request changes these gate files.
 
 *   `scripts/check-integration.sh`: step 2 runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` after the setup checks and before `range/up.sh`, and fails as `aarch64`.
 *   `.github/workflows/integration.yml`: installs `qemu-user` and `qemu-user-binfmt` and checks that the `qemu-aarch64` binfmt entry exists and is `enabled`.
+
+The owner's acceptance line goes here.
 
 Spec review: required
 
 ## Handoff
 
-*   Step done: triage of diff review round 2, Final verdict: LGTM, two P3 findings in followups.md.
-*   Head: the commit "docs: triage diff review round 2 of TEST-2363".
-*   Next: open the pull request and run the code review.
-*   Read: this checklist, diff-review.md, followups.md.
+*   Step done: coordinator decision on the code review: both contests accepted, code-review.md ends with `Blocking issues: none`.
+*   Head: the commit "docs: coordinator decision on the code review of TEST-2363".
+*   Next: the owner's acceptance line under "## Gate changes", then the merge.
+*   Read: this checklist, code-review.md.
 
 ---
 
