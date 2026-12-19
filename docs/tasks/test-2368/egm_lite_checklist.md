@@ -60,10 +60,10 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: build. All change targets done, targeted checks pass, scripts/check.sh run once.
-*   Head: the build commit on top of ccb5da6.
-*   Next: diff review round 1 (the runner's diff-round-1.diff).
-*   Read: this checklist, the diff.
+*   Step done: diff review round 1 triage. Round 1 LGTM at 55ee7da, no finding, no follow-up.
+*   Head: the triage commit on top of 55ee7da.
+*   Next: open the pull request and run the code review.
+*   Read: this checklist, diff-review.md.
 
 ---
 
