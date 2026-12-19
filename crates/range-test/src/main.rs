@@ -10,12 +10,14 @@
 //!     approver key applies and reverses, and an unsigned plan, a plan with changed words, an
 //!     expired plan, a plan signed by a key that is not enrolled, a plan for another target's host
 //!     key and the signed plan sent again are each refused with their reason, with `/etc/shadow`
-//!     unchanged.
+//!     unchanged. With `--out <folder>`, it writes one line per helper call to
+//!     `<folder>/signed-plans.jsonl`, which `seawall-record-trace --signed-plans` converts into a
+//!     trace of `specs/SignedPlans.tla`.
 //!
 //! The README gives the usage, the exit codes and the last lines.
 //!
 //! The argument parsing, the sendable filter, the expected outcome, the scope loader, the signed
-//! plans and the object checks are portable and have unit tests on every host. The SSH and agent
+//! plans, the call lines and the object checks are portable and have unit tests on every host. The SSH and agent
 //! parts are Linux only, as the range is.
 
 // Off Linux, `main` stops before the portable parts, so the compiler sees them as unused.
@@ -44,7 +46,10 @@ mod cases;
 const CASES: [&str; 2] = ["refused-forced", "signed-plans"];
 
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-range-test --run <run folder> [--case <name>]";
+const USAGE: &str = "usage: seawall-range-test --run <run folder> [--case <name>] [--out <folder>]";
+
+/// The file of the case `signed-plans` in the `--out` folder: one line per helper call.
+const CALLS_FILE: &str = "signed-plans.jsonl";
 
 /// The files of the run folder that a run needs. The case `signed-plans` also needs the socket of
 /// the admin channel, `<machine>.qga`, which it checks itself.
@@ -56,17 +61,21 @@ struct Args {
     run: PathBuf,
     /// The cases to run, in order.
     cases: Vec<&'static str>,
+    /// The folder of the call lines of `signed-plans`, when given.
+    out: Option<PathBuf>,
 }
 
 /// Parses the arguments after the program name. An error is the one line of a usage error.
 fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut run = None;
     let mut case = None;
+    let mut out = None;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let slot = match flag.as_str() {
             "--run" => &mut run,
             "--case" => &mut case,
+            "--out" => &mut out,
             _ => return Err(format!("unknown argument {flag:?}")),
         };
         if slot.is_some() {
@@ -90,6 +99,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     Ok(Args {
         run: PathBuf::from(run),
         cases,
+        out: out.map(PathBuf::from),
     })
 }
 
@@ -390,6 +400,7 @@ fn apply_command(account: &str, plan_id: &str) -> String {
 /// A plan that the helper must refuse: the reason, the command and the standard input.
 struct RefusedPlan {
     reason: &'static str,
+    plan_id: String,
     command: String,
     input: Option<Vec<u8>>,
 }
@@ -405,9 +416,11 @@ fn refused_plans(
     let own_key = host_key_fingerprint(&machine.host_key);
     let other_key = host_key_fingerprint(&other.host_key);
     let unknown = unknown_key();
+    let plan_id = new_plan_id();
     let mut plans = vec![RefusedPlan {
         reason: "signature_missing",
-        command: apply_command(LOCKED, &new_plan_id()),
+        command: apply_command(LOCKED, &plan_id),
+        plan_id,
         input: None,
     }];
     let signed: [(&'static str, &str, &String, u64, &PrivateKey); 4] = [
@@ -441,6 +454,7 @@ fn refused_plans(
         plans.push(RefusedPlan {
             reason,
             command: apply_command(words, &plan_id),
+            plan_id,
             input: Some(signed_input(&block, key)?),
         });
     }
@@ -449,7 +463,7 @@ fn refused_plans(
 
 /// Checks the result of a write call that must succeed: exit 0 and no standard output.
 fn check_done(exit: Option<u32>, stdout: &[u8], stderr: &[u8]) -> Result<(), String> {
-    if exit == Some(0) && stdout.is_empty() {
+    if exit == Some(0) && stdout.is_empty() && stderr.is_empty() {
         return Ok(());
     }
     Err(format!(
@@ -457,6 +471,67 @@ fn check_done(exit: Option<u32>, stdout: &[u8], stderr: &[u8]) -> Result<(), Str
         String::from_utf8_lossy(&stdout[..stdout.len().min(300)]),
         String::from_utf8_lossy(&stderr[..stderr.len().min(300)]),
     ))
+}
+
+/// One line of `signed-plans.jsonl`: one helper call of the case `signed-plans`. `role` is the
+/// reason of a refused plan, `signed` or `replayed`; `call` is `apply` or `reverse`. The
+/// standard error goes in without its last line feed, and the standard output only as whether it
+/// was empty. `changed` says whether the object differs from its state before the call, and is
+/// null when the case did not read it. The keys are in name order, with or without the
+/// `preserve_order` feature of `serde_json`.
+fn call_line(
+    plan: &str,
+    role: &str,
+    call: &str,
+    exit: Option<u32>,
+    stdout: &[u8],
+    stderr: &[u8],
+    changed: Option<bool>,
+) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    let stderr = stderr.strip_suffix('\n').unwrap_or(&stderr);
+    let mut line = serde_json::Map::new();
+    line.insert("call".into(), call.into());
+    line.insert("changed".into(), changed.into());
+    line.insert("exit".into(), exit.into());
+    line.insert("plan".into(), plan.into());
+    line.insert("role".into(), role.into());
+    line.insert("stderr".into(), stderr.into());
+    line.insert("stdout_empty".into(), stdout.is_empty().into());
+    serde_json::Value::Object(line).to_string()
+}
+
+/// The file of the call lines, or nothing without `--out`.
+struct CallRecord {
+    file: Option<(PathBuf, std::fs::File)>,
+}
+
+impl CallRecord {
+    /// Creates the folder when it is missing and the file [`CALLS_FILE`] in it, empty.
+    fn open(out: Option<&Path>) -> Result<CallRecord, String> {
+        let Some(out) = out else {
+            return Ok(CallRecord { file: None });
+        };
+        std::fs::create_dir_all(out)
+            .map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+        let path = out.join(CALLS_FILE);
+        let file = std::fs::File::create(&path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        Ok(CallRecord {
+            file: Some((path, file)),
+        })
+    }
+
+    /// Appends one line at once, so that a failed run keeps the lines before the failure.
+    fn write(&mut self, line: &str) -> Result<(), String> {
+        use std::io::Write;
+        let Some((path, file)) = &mut self.file else {
+            return Ok(());
+        };
+        file.write_all(format!("{line}\n").as_bytes())
+            .and_then(|()| file.flush())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
 }
 
 /// The state of the step's object that a refused plan must leave as it is.
@@ -617,7 +692,7 @@ fn main() {
     for case in &args.cases {
         let result = match *case {
             "refused-forced" => runtime.block_on(linux::refused_forced(&args.run)),
-            "signed-plans" => runtime.block_on(linux::signed_plans(&args.run)),
+            "signed-plans" => runtime.block_on(linux::signed_plans(&args.run, args.out.as_deref())),
             other => Err(format!("no code for the case {other}")),
         };
         if let Err(e) = result {
@@ -647,10 +722,10 @@ mod linux {
 
     use super::agent::Agent;
     use super::{
-        Account, LOCKED, OBJECT, OTHER_MACHINE, ObjectState, Refuser, SIGNED_MACHINE, Snapshot,
-        Target, VALID_FOR, account_lock_block, apply_command, check_done, check_refusal, compare,
-        expected, host_key_fingerprint, load_scope, new_plan_id, refused_plans, sent_cases,
-        signed_input,
+        Account, CallRecord, LOCKED, OBJECT, OTHER_MACHINE, ObjectState, Refuser, SIGNED_MACHINE,
+        Snapshot, Target, VALID_FOR, account_lock_block, apply_command, call_line, check_done,
+        check_refusal, compare, expected, host_key_fingerprint, load_scope, new_plan_id,
+        refused_plans, sent_cases, signed_input,
     };
 
     /// How long the TCP connect, the SSH handshake and the sign-in may take.
@@ -981,8 +1056,11 @@ mod linux {
     /// The case `signed-plans` on [`SIGNED_MACHINE`]: each refused plan is refused with its
     /// reason and leaves the object as it was, the signed plan applies and its reverse restores
     /// the object, the same signed plan sent again is refused as replayed, and `inspect pending`
-    /// reads the same before and after.
-    pub async fn signed_plans(run: &Path) -> Result<(), String> {
+    /// reads the same before and after. With `out`, each call writes its line to
+    /// `<out>/signed-plans.jsonl` as soon as the case has what the line needs.
+    pub async fn signed_plans(run: &Path, out: Option<&Path>) -> Result<(), String> {
+        // Emptied first, so that a run that fails before its first call leaves no earlier lines.
+        let mut record = CallRecord::open(out)?;
         let targets = read_scope(run)?;
         let machine = find(&targets, SIGNED_MACHINE)?;
         let other = find(&targets, OTHER_MACHINE)?;
@@ -1025,6 +1103,7 @@ mod linux {
         let result = signed_steps(
             &mut session,
             &mut agent,
+            &mut record,
             machine,
             &read_key,
             &refused,
@@ -1047,11 +1126,13 @@ mod linux {
         Ok(())
     }
 
-    /// The calls of `signed-plans` as `seawall-write`, with the object read after each.
+    /// The calls of `signed-plans` as `seawall-write`, with the object read after each. The line
+    /// of each call goes to `record` before the checks of the call, so a failed check keeps it.
     #[allow(clippy::too_many_arguments)]
     async fn signed_steps(
         session: &mut Session,
         agent: &mut Agent,
+        record: &mut CallRecord,
         machine: &Target,
         read_key: &Arc<PrivateKey>,
         refused: &[super::RefusedPlan],
@@ -1061,6 +1142,20 @@ mod linux {
     ) -> Result<(), String> {
         for plan in refused {
             let out = session.call(&plan.command, plan.input.as_deref()).await?;
+            let now = snapshot(agent).await;
+            let changed = now
+                .as_ref()
+                .ok()
+                .map(|now| !first.state.differences(&now.state, true).is_empty());
+            record.write(&call_line(
+                &plan.plan_id,
+                plan.reason,
+                "apply",
+                out.exit,
+                &out.stdout,
+                &out.stderr,
+                changed,
+            ))?;
             check_refusal(
                 Refuser::Helper,
                 &format!("refused: {}", plan.reason),
@@ -1069,7 +1164,7 @@ mod linux {
                 &out.stderr,
             )
             .map_err(|e| format!("{}: {:?}: {e}", session.what, plan.command))?;
-            let now = snapshot(agent).await?;
+            let now = now?;
             compare(&format!("the {} refusal", plan.reason), first, &now, true)?;
             println!("range-test: signed-plans: {} refused", plan.reason);
         }
@@ -1078,7 +1173,8 @@ mod linux {
         // the reverse always runs, also when the apply or the read of the account fails, so that
         // the account is not left locked. The errors are reported after it, in that order.
         let apply = apply_command(LOCKED, plan_id);
-        let applied = session.call(&apply, Some(signed)).await.and_then(|out| {
+        let sent = session.call(&apply, Some(signed)).await;
+        let applied = sent.as_ref().map_err(String::clone).and_then(|out| {
             check_done(out.exit, &out.stdout, &out.stderr)
                 .map_err(|e| format!("{}: {apply:?}: {e}", session.what))
         });
@@ -1093,13 +1189,56 @@ mod linux {
             ),
             Err(_) => None,
         };
+        // The line of the apply: `locked` read after it gives changed true, another state false.
+        let mut written = match &sent {
+            Ok(out) => {
+                let changed = match &state {
+                    Some(Ok(state)) => Some(state == b"locked\n"),
+                    _ => None,
+                };
+                record.write(&call_line(
+                    plan_id,
+                    "signed",
+                    "apply",
+                    out.exit,
+                    &out.stdout,
+                    &out.stderr,
+                    changed,
+                ))
+            }
+            Err(_) => Ok(()),
+        };
         let reverse = format!("reverse {plan_id}");
-        let reversed = session.call(&reverse, None).await.and_then(|out| {
+        let sent = session.call(&reverse, None).await;
+        let after_reverse = match &sent {
+            Ok(_) => Some(snapshot(agent).await),
+            Err(_) => None,
+        };
+        // The line of the reverse: an object equal to the one before the apply gives changed
+        // true, since it left the locked state.
+        if let Ok(out) = &sent {
+            let changed = match &after_reverse {
+                Some(Ok(now)) => Some(first.state.differences(&now.state, false).is_empty()),
+                _ => None,
+            };
+            let line = call_line(
+                plan_id,
+                "signed",
+                "reverse",
+                out.exit,
+                &out.stdout,
+                &out.stderr,
+                changed,
+            );
+            written = written.and_then(|()| record.write(&line));
+        }
+        let reversed = sent.and_then(|out| {
             check_done(out.exit, &out.stdout, &out.stderr)
                 .map_err(|e| format!("{}: {reverse:?}: {e}", session.what))
         });
         applied?;
         reversed?;
+        written?;
         let state = state.expect("the account is read after a successful apply")?;
         if state != b"locked\n" {
             return Err(format!(
@@ -1108,12 +1247,26 @@ mod linux {
                 String::from_utf8_lossy(&state)
             ));
         }
-        let reversed = snapshot(agent).await?;
+        let reversed = after_reverse.expect("the object is read after a reverse that returned")?;
         compare("the reverse of the signed plan", first, &reversed, false)?;
         println!("range-test: signed-plans: the signed plan applied and reversed");
 
         // The same signed plan again, after its reverse.
         let out = session.call(&apply, Some(signed)).await?;
+        let again = snapshot(agent).await;
+        let changed = again
+            .as_ref()
+            .ok()
+            .map(|again| !reversed.state.differences(&again.state, true).is_empty());
+        record.write(&call_line(
+            plan_id,
+            "replayed",
+            "apply",
+            out.exit,
+            &out.stdout,
+            &out.stderr,
+            changed,
+        ))?;
         check_refusal(
             Refuser::Helper,
             "refused: plan_replayed",
@@ -1122,7 +1275,7 @@ mod linux {
             &out.stderr,
         )
         .map_err(|e| format!("{}: {apply:?} again: {e}", session.what))?;
-        let again = snapshot(agent).await?;
+        let again = again?;
         compare("the plan_replayed refusal", &reversed, &again, true)?;
         println!("range-test: signed-plans: plan_replayed refused");
         Ok(())
@@ -1154,6 +1307,9 @@ mod tests {
         assert_eq!(ok.cases, vec!["refused-forced"]);
         let ok = parse_args(&strings(&["--run", "/r", "--case", "signed-plans"])).unwrap();
         assert_eq!(ok.cases, vec!["signed-plans"]);
+        assert_eq!(ok.out, None);
+        let ok = parse_args(&strings(&["--out", "/o", "--run", "/r"])).unwrap();
+        assert_eq!(ok.out, Some(PathBuf::from("/o")));
         for bad in [
             &[][..],
             &["--case", "refused-forced"][..],
@@ -1169,6 +1325,8 @@ mod tests {
                 "refused-forced",
             ][..],
             &["--run", "/r", "--verbose"][..],
+            &["--run", "/r", "--out"][..],
+            &["--run", "/r", "--out", "/o", "--out", "/p"][..],
             &["/r"][..],
         ] {
             assert!(parse_args(&strings(bad)).is_err(), "{bad:?}");
@@ -1485,8 +1643,100 @@ mod tests {
         assert!(check_refusal(Refuser::Helper, "refused: plan_expired", Some(1), b"", ok).is_err());
         assert!(check_done(Some(0), b"", b"").is_ok());
         assert!(check_done(Some(0), b"x", b"").is_err());
+        assert!(check_done(Some(0), b"", b"warning\n").is_err());
         assert!(check_done(Some(1), b"", b"seawall-helper: x\n").is_err());
         assert!(check_done(None, b"", b"").is_err());
+    }
+
+    /// The calls of the case in the order of a CI run: five refused plans, the signed apply, its
+    /// reverse and the replayed apply, with the plan ids of the fixture.
+    fn fixture_lines() -> Vec<String> {
+        let id = |n: u32| format!("signed-{n:016}");
+        let refused = |reason: &str| format!("seawall-helper: refused: {reason}\n");
+        let mut lines = Vec::new();
+        for (n, reason) in [
+            "signature_missing",
+            "plan_mismatch",
+            "plan_expired",
+            "key_unknown",
+            "host_key_mismatch",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let stderr = refused(reason);
+            lines.push(call_line(
+                &id(n as u32 + 1),
+                reason,
+                "apply",
+                Some(64),
+                b"",
+                stderr.as_bytes(),
+                Some(false),
+            ));
+        }
+        lines.push(call_line(
+            &id(6),
+            "signed",
+            "apply",
+            Some(0),
+            b"",
+            b"",
+            Some(true),
+        ));
+        lines.push(call_line(
+            &id(6),
+            "signed",
+            "reverse",
+            Some(0),
+            b"",
+            b"",
+            Some(true),
+        ));
+        let stderr = refused("plan_replayed");
+        lines.push(call_line(
+            &id(6),
+            "replayed",
+            "apply",
+            Some(64),
+            b"",
+            stderr.as_bytes(),
+            Some(false),
+        ));
+        lines
+    }
+
+    #[test]
+    fn the_call_lines_are_the_fixture_of_record_trace() {
+        let fixture = include_str!("../../record-trace/tests/fixtures/signed-plans.jsonl");
+        assert_eq!(fixture_lines().join("\n") + "\n", fixture);
+    }
+
+    #[test]
+    fn a_call_line_holds_no_output_but_its_standard_error() {
+        assert_eq!(
+            call_line("signed-1", "signed", "apply", None, b"x", b"a\nb\n", None),
+            r#"{"call":"apply","changed":null,"exit":null,"plan":"signed-1","role":"signed","stderr":"a\nb","stdout_empty":false}"#
+        );
+    }
+
+    #[test]
+    fn the_call_record_creates_its_folder_and_writes_each_line() {
+        let dir = std::env::temp_dir().join(format!("range-test-out-{}", std::process::id()));
+        let out = dir.join("a").join("signed-plans-record");
+        let mut record = CallRecord::open(Some(&out)).unwrap();
+        record.write("{}").unwrap();
+        let path = out.join(CALLS_FILE);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n");
+        record.write("[]").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}\n[]\n");
+        // A second open starts the file again.
+        CallRecord::open(Some(&out)).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut none = CallRecord::open(None).unwrap();
+        none.write("{}").unwrap();
+        assert!(none.file.is_none());
     }
 
     #[test]

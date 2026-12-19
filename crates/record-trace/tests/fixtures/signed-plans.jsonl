@@ -1,0 +1,8 @@
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000001","role":"signature_missing","stderr":"seawall-helper: refused: signature_missing","stdout_empty":true}
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000002","role":"plan_mismatch","stderr":"seawall-helper: refused: plan_mismatch","stdout_empty":true}
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000003","role":"plan_expired","stderr":"seawall-helper: refused: plan_expired","stdout_empty":true}
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000004","role":"key_unknown","stderr":"seawall-helper: refused: key_unknown","stdout_empty":true}
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000005","role":"host_key_mismatch","stderr":"seawall-helper: refused: host_key_mismatch","stdout_empty":true}
+{"call":"apply","changed":true,"exit":0,"plan":"signed-0000000000000006","role":"signed","stderr":"","stdout_empty":true}
+{"call":"reverse","changed":true,"exit":0,"plan":"signed-0000000000000006","role":"signed","stderr":"","stdout_empty":true}
+{"call":"apply","changed":false,"exit":64,"plan":"signed-0000000000000006","role":"replayed","stderr":"seawall-helper: refused: plan_replayed","stdout_empty":true}

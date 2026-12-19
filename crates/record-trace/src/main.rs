@@ -8,6 +8,10 @@
 //! It does not check the chain of fingerprints, which `scripts/verify_chain.py` does, so that an
 //! altered record still reaches the conformance check. It does not judge the order of the lines
 //! either: that is the conformance check's job.
+//!
+//! With `--signed-plans`, it reads instead the `signed-plans.jsonl` that the case `signed-plans`
+//! of `seawall-range-test` writes, one line per helper call, and writes one trace in the actions
+//! of `specs/SignedPlans.tla`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,10 +20,16 @@ use std::process::ExitCode;
 use serde_json::{Map, Value, json};
 
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-record-trace <record folder> <out folder>";
+const USAGE: &str =
+    "usage: seawall-record-trace <record folder> <out folder> | --signed-plans <file> <out folder>";
 
 /// The name that every plan of a trace takes, the one plan constant of the conform configs.
 const PLAN: &str = "p1";
+
+/// The most recovery lines of one plan: `MaxRestarts` of `specs/Record.conform.cfg`. Each
+/// restart of the gateway writes at most one recovery line for a plan, so a plan with more has
+/// more restarts than the conform config allows.
+const MAX_RESTARTS: usize = 4;
 
 /// One trace line: the action of the spec, its arguments after the plan, and the values of the
 /// spec variables after it that the line fixes. `None` leaves the variables unconstrained.
@@ -177,6 +187,7 @@ fn trace_line(step: &Step) -> String {
 fn convert(lines: &[Value]) -> Result<Converted, String> {
     let mut plans: Vec<PlanTrace> = Vec::new();
     let mut logs: Vec<Vec<Value>> = Vec::new();
+    let mut recoveries: Vec<usize> = Vec::new();
     let mut no_plan = 0;
     for (n, line) in lines.iter().enumerate() {
         let at = |e: String| format!("line {}: {e}", n + 1);
@@ -206,9 +217,18 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
                     fixflow_cut: None,
                 });
                 logs.push(Vec::new());
+                recoveries.push(0);
                 plans.len() - 1
             }
         };
+        if kind == "outcome" && recovered(line) {
+            recoveries[index] += 1;
+            if recoveries[index] > MAX_RESTARTS {
+                return Err(at(format!(
+                    "the plan {corr} has more than {MAX_RESTARTS} recovery lines, the MaxRestarts of specs/Record.conform.cfg"
+                )));
+            }
+        }
         let (trace, log) = (&mut plans[index], &mut logs[index]);
         log.push(log_entry(kind, action, state));
         trace.record.push(trace_line(&Step {
@@ -236,26 +256,42 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
     Ok(Converted { plans, no_plan })
 }
 
-/// The record files of a folder, `evidence-NNNNNN.jsonl`, in name order, which is write order.
+/// The name of record file number n, as `file_name` of `crates/evidence` gives it.
+fn record_file_name(n: u64) -> String {
+    format!("evidence-{n:06}.jsonl")
+}
+
+/// The record files of a folder in number order, which is write order. A file counts when its
+/// name is the canonical name of its number, as `record_files` of `crates/evidence` reads them:
+/// `evidence-000002.jsonl` and `evidence-1000000.jsonl` count, `evidence-2.jsonl` does not.
+/// A gap in the numbers is not an error here.
 fn record_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
-    let mut files = Vec::new();
+    let mut numbered = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        let digits = name
+        let Some(digits) = name
             .strip_prefix("evidence-")
-            .and_then(|rest| rest.strip_suffix(".jsonl"));
-        if digits.is_some_and(|d| d.len() == 6 && d.bytes().all(|b| b.is_ascii_digit())) {
-            files.push(entry.path());
+            .and_then(|rest| rest.strip_suffix(".jsonl"))
+        else {
+            continue;
+        };
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(n) = digits.parse::<u64>()
+            && record_file_name(n) == name
+        {
+            numbered.push((n, entry.path()));
         }
     }
-    files.sort();
-    if files.is_empty() {
+    numbered.sort_unstable_by_key(|(n, _)| *n);
+    if numbered.is_empty() {
         return Err(format!("{} holds no record file", dir.display()));
     }
-    Ok(files)
+    Ok(numbered.into_iter().map(|(_, path)| path).collect())
 }
 
 /// Reads every line of the record files of a folder.
@@ -289,10 +325,18 @@ fn write_traces(out: &Path, converted: &Converted) -> Result<(), String> {
 
 /// Runs the program on its arguments and gives the lines of standard output.
 fn run(args: &[String]) -> Result<Vec<String>, (u8, String)> {
+    let fail = |e: String| (1, e);
+    if let [flag, file, out] = args
+        && flag == "--signed-plans"
+    {
+        return run_signed_plans(Path::new(file), Path::new(out)).map_err(fail);
+    }
     let [record, out] = args else {
         return Err((2, USAGE.to_string()));
     };
-    let fail = |e: String| (1, e);
+    if record.starts_with("--") {
+        return Err((2, USAGE.to_string()));
+    }
     let lines = read_record(Path::new(record)).map_err(fail)?;
     let converted = convert(&lines).map_err(fail)?;
     write_traces(Path::new(out), &converted).map_err(fail)?;
@@ -312,6 +356,371 @@ fn run(args: &[String]) -> Result<Vec<String>, (u8, String)> {
         "record-trace: {} plans, {} lines with no plan",
         converted.plans.len(),
         converted.no_plan
+    ));
+    Ok(output)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The signed-plans trace.
+
+/// The file of the signed-plans trace in the out folder.
+const SIGNED_PLANS_TRACE: &str = "signed-plans.signedplans.jsonl";
+
+/// The most blocks of the trace: `Blocks = {1, ..., 6}` of `specs/SignedPlans.conform.cfg`.
+const MAX_BLOCKS: u64 = 6;
+
+/// The last clock of the trace: `MaxClock` of `specs/SignedPlans.conform.cfg`.
+const MAX_CLOCK: u64 = 6;
+
+/// The one helper process of the trace: `Slots = {1}`.
+const SLOT: u64 = 1;
+
+/// The key of the range's approver, the one key of `Enrolled`.
+const ENROLLED: &str = "k1";
+
+/// The key that no approvers file enrolls: `Rogue`.
+const ROGUE: &str = "k3";
+
+/// The signer of a message with no signature.
+const UNSIGNED: &str = "none";
+
+/// `Day` of the conform config: how long after its not-after a nonce file is kept.
+const DAY: u64 = 1;
+
+/// The standard error of a refusal of the helper, before its reason.
+const REFUSED: &str = "seawall-helper: refused: ";
+
+/// `NotAfter(b)` of `specs/SignedPlans.tla`.
+fn not_after(block: u64) -> u64 {
+    2 * block - 1
+}
+
+/// One line of `signed-plans.jsonl`: one helper call of the case.
+#[derive(Debug, Clone, PartialEq)]
+struct HelperCall {
+    plan: String,
+    role: String,
+    /// `apply` or `reverse`.
+    call: String,
+    exit: Option<u64>,
+    stdout_empty: bool,
+    stderr: String,
+    /// Whether the object differs from its state before the call; `None` when the case did not
+    /// read it.
+    changed: Option<bool>,
+}
+
+/// Reads one line of `signed-plans.jsonl`.
+fn helper_call(line: &Value) -> Result<HelperCall, String> {
+    if !line.is_object() {
+        return Err("not a JSON object".into());
+    }
+    let string = |key: &str| text(line, key)?.ok_or_else(|| format!("the field {key} is missing"));
+    let plan = string("plan")?;
+    if !valid_plan_id(plan) {
+        return Err(format!("the plan {plan:?} is not a plan id"));
+    }
+    let call = string("call")?;
+    if call != "apply" && call != "reverse" {
+        return Err(format!("the call {call:?} is neither apply nor reverse"));
+    }
+    let exit = match line.get("exit") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or("the field exit is not a number or null")?),
+    };
+    let stdout_empty = line
+        .get("stdout_empty")
+        .and_then(Value::as_bool)
+        .ok_or("the field stdout_empty is not a boolean")?;
+    let changed = match line.get("changed") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(b)) => Some(*b),
+        Some(_) => return Err("the field changed is not a boolean or null".into()),
+    };
+    Ok(HelperCall {
+        plan: plan.to_string(),
+        role: string("role")?.to_string(),
+        call: call.to_string(),
+        exit,
+        stdout_empty,
+        stderr: string("stderr")?.to_string(),
+        changed,
+    })
+}
+
+/// The message of an apply on the helper's standard input, from the role of the plan: the key
+/// that signed it and whether its block differs from what the key signed. The second value says
+/// whether an enrolled key signed the block, so that the trace signs and approves it first.
+/// `host_key_mismatch` is an altered block: the signature covers the host key fingerprint.
+fn message(role: &str) -> Result<(&'static str, bool, bool), String> {
+    Ok(match role {
+        "signature_missing" => (UNSIGNED, false, false),
+        "plan_mismatch" | "host_key_mismatch" => (ENROLLED, true, true),
+        "plan_expired" | "signed" | "replayed" => (ENROLLED, false, true),
+        "key_unknown" => (ROGUE, false, false),
+        _ => return Err(format!("the role {role:?} is not a role of the case")),
+    })
+}
+
+/// What a call did, from its observed fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    /// Exit 64, no standard output, the helper's refusal line and the object unchanged.
+    Refused,
+    /// Exit 0, no output and the object changed.
+    Applied,
+}
+
+/// The outcome of an apply. Any other combination of the fields is an error.
+fn outcome(call: &HelperCall) -> Result<Outcome, String> {
+    let Some(changed) = call.changed else {
+        return Err("changed is null: the case did not read the object".into());
+    };
+    let refusal = call
+        .stderr
+        .strip_prefix(REFUSED)
+        .is_some_and(|reason| !reason.is_empty() && !reason.contains(char::is_whitespace));
+    match (call.exit, call.stdout_empty, changed) {
+        (Some(64), true, false) if refusal => Ok(Outcome::Refused),
+        (Some(0), true, true) if call.stderr.is_empty() => Ok(Outcome::Applied),
+        _ => Err(format!(
+            "exit {:?}, standard output {}, standard error {:?} and changed {changed} are neither a refusal nor an applied step",
+            call.exit,
+            if call.stdout_empty {
+                "empty"
+            } else {
+                "not empty"
+            },
+            call.stderr
+        )),
+    }
+}
+
+/// The helper's state that the trace follows, as the model computes it.
+#[derive(Debug, Default)]
+struct HelperState {
+    clock: u64,
+    /// The applies that changed the target: the block and whether the model counts it valid.
+    applied: Vec<(u64, bool)>,
+    used: Vec<u64>,
+    nonces: Vec<u64>,
+}
+
+impl HelperState {
+    /// The state of a line: the clock, and with `full` the variables of the helper too.
+    fn observed(&self, pc: Option<&str>, msg: Option<&Value>, full: bool) -> Value {
+        let mut state = Map::new();
+        state.insert("clock".into(), json!(self.clock));
+        if let Some(pc) = pc {
+            state.insert("pc".into(), json!({ SLOT.to_string(): pc }));
+        }
+        if let Some(msg) = msg {
+            state.insert("msg".into(), json!({ SLOT.to_string(): msg }));
+        }
+        if full {
+            let applied: Vec<Value> = self
+                .applied
+                .iter()
+                .map(|(b, ok)| json!({ "block": b, "ok": ok }))
+                .collect();
+            state.insert("applied".into(), Value::Array(applied));
+            state.insert("used".into(), json!(self.used));
+            state.insert("nonces".into(), json!(self.nonces));
+        }
+        Value::Object(state)
+    }
+
+    /// `Claim` of a message that applies: the apply with `ok` as the model computes it (an
+    /// unaltered block that the enrolled key signed, inside its not-after, whose nonce never
+    /// applied), its nonce file, then the removal of the old nonce files. An apply that the model
+    /// counts invalid adds an entry that `Claim` never adds with every guard on, so the trace
+    /// does not conform.
+    fn claim(&mut self, block: u64, signer: &str, altered: bool) {
+        let ok = signer == ENROLLED
+            && !altered
+            && self.clock <= not_after(block)
+            && !self.used.contains(&block);
+        if !self.applied.contains(&(block, ok)) {
+            self.applied.push((block, ok));
+            self.applied.sort_unstable();
+        }
+        for set in [&mut self.used, &mut self.nonces] {
+            if !set.contains(&block) {
+                set.push(block);
+                set.sort_unstable();
+            }
+        }
+        let clock = self.clock;
+        self.nonces.retain(|c| clock <= not_after(*c) + DAY);
+    }
+}
+
+/// One line of the signed-plans trace.
+fn signed_line(action: &str, params: Option<Value>, state: Value) -> String {
+    let mut line = Map::new();
+    line.insert("action".into(), Value::from(action));
+    if let Some(params) = params {
+        line.insert("params".into(), params);
+    }
+    line.insert("state".into(), state);
+    Value::Object(line).to_string()
+}
+
+/// The signed-plans trace and the lines that the program prints for it.
+#[derive(Debug, Clone, PartialEq)]
+struct SignedTrace {
+    lines: Vec<String>,
+    notes: Vec<String>,
+    calls: usize,
+    blocks: u64,
+}
+
+/// Converts the calls of the case, in the order sent, into one trace in the actions of
+/// `specs/SignedPlans.tla`. Each plan id gets a block number in the order of its first apply.
+/// The blocks that the case signed with an enrolled key are signed and approved first, at clock 0.
+/// Before the call of the expired block, the clock ticks to its not-after plus one, so it is
+/// expired then and every other block is valid at its call. A refused call is a `Start` that
+/// leaves its slot idle, or for `replayed` a `Start`, `TakeLock` and a `Claim` that changes
+/// nothing; an applied call is a `Start`, `TakeLock` and a `Claim` that applies. `Start` is
+/// applied under an `\E` over a set that depends on the state, so everystate cannot name it: its
+/// line names `Next`, and its `pc` and `msg` say which step it is. The reverse call is not in
+/// the spec: it is checked and skipped.
+fn convert_signed_plans(lines: &[Value]) -> Result<SignedTrace, String> {
+    let mut calls = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        calls.push(helper_call(line).map_err(|e| format!("line {}: {e}", n + 1))?);
+    }
+    if calls.is_empty() {
+        return Err("the file holds no call".into());
+    }
+    let mut blocks: Vec<&str> = Vec::new();
+    let mut signed: Vec<u64> = Vec::new();
+    for (n, call) in calls.iter().enumerate() {
+        let (_, _, enrolled) = message(&call.role).map_err(|e| format!("line {}: {e}", n + 1))?;
+        if call.call != "apply" || blocks.contains(&call.plan.as_str()) {
+            continue;
+        }
+        blocks.push(&call.plan);
+        let block = blocks.len() as u64;
+        if block > MAX_BLOCKS {
+            return Err(format!(
+                "line {}: more than {MAX_BLOCKS} plans, the Blocks of specs/SignedPlans.conform.cfg",
+                n + 1
+            ));
+        }
+        if enrolled {
+            signed.push(block);
+        }
+    }
+    let mut state = HelperState::default();
+    let mut out = vec![json!({ "state": state.observed(Some("idle"), None, true) }).to_string()];
+    for block in &signed {
+        let clock = state.observed(None, None, false);
+        out.push(signed_line("Sign", Some(json!([block])), clock.clone()));
+        out.push(signed_line(
+            "Approve",
+            Some(json!([block, ENROLLED])),
+            clock,
+        ));
+    }
+    let mut notes = Vec::new();
+    for (n, call) in calls.iter().enumerate() {
+        let at = |e: String| format!("line {}: {e}", n + 1);
+        if call.call == "reverse" {
+            if call.exit != Some(0)
+                || !call.stdout_empty
+                || !call.stderr.is_empty()
+                || call.changed != Some(true)
+            {
+                return Err(at(format!(
+                    "the reverse of {} exited {:?} with standard output {}, standard error {:?} and changed {:?}, not exit 0, no output and the object restored",
+                    call.plan,
+                    call.exit,
+                    if call.stdout_empty {
+                        "empty"
+                    } else {
+                        "not empty"
+                    },
+                    call.stderr,
+                    call.changed
+                )));
+            }
+            notes.push(format!(
+                "record-trace: signed-plans: the reverse of {} is not in SignedPlans.tla: checked and skipped",
+                call.plan
+            ));
+            continue;
+        }
+        let block = blocks
+            .iter()
+            .position(|p| *p == call.plan)
+            .map_or(0, |i| i as u64 + 1);
+        let (signer, altered, _) = message(&call.role).map_err(at)?;
+        let msg = json!({ "block": block, "signer": signer, "altered": altered });
+        if call.role == "plan_expired" {
+            if not_after(block) + 1 > MAX_CLOCK {
+                return Err(at(format!(
+                    "the expired plan {} is block {block}, and its clock {} passes {MAX_CLOCK}, the MaxClock of specs/SignedPlans.conform.cfg",
+                    call.plan,
+                    not_after(block) + 1
+                )));
+            }
+            while state.clock < not_after(block) + 1 {
+                state.clock += 1;
+                out.push(signed_line("Tick", None, state.observed(None, None, false)));
+            }
+        }
+        let start = |state: &HelperState, pc: &str| {
+            signed_line("Next", None, state.observed(Some(pc), Some(&msg), false))
+        };
+        match outcome(call).map_err(at)? {
+            Outcome::Refused if call.role != "replayed" => out.push(start(&state, "idle")),
+            outcome => {
+                out.push(start(&state, "checked"));
+                out.push(signed_line(
+                    "TakeLock",
+                    Some(json!([SLOT])),
+                    state.observed(None, None, false),
+                ));
+                if outcome == Outcome::Applied {
+                    state.claim(block, signer, altered);
+                }
+                out.push(signed_line(
+                    "Claim",
+                    Some(json!([SLOT])),
+                    state.observed(Some("idle"), Some(&msg), true),
+                ));
+            }
+        }
+    }
+    Ok(SignedTrace {
+        lines: out,
+        notes,
+        calls: calls.len(),
+        blocks: blocks.len() as u64,
+    })
+}
+
+/// Reads `signed-plans.jsonl`, writes its trace to the out folder and gives the lines to print.
+fn run_signed_plans(file: &Path, out: &Path) -> Result<Vec<String>, String> {
+    let shown = file.display();
+    let text = fs::read_to_string(file).map_err(|e| format!("cannot read {shown}: {e}"))?;
+    let mut lines = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let value = serde_json::from_str(line)
+            .map_err(|e| format!("{shown} line {}: not JSON: {e}", n + 1))?;
+        lines.push(value);
+    }
+    let trace = convert_signed_plans(&lines).map_err(|e| format!("{shown} {e}"))?;
+    fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
+    let path = out.join(SIGNED_PLANS_TRACE);
+    let mut body = trace.lines.join("\n");
+    body.push('\n');
+    fs::write(&path, body).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let mut output = trace.notes;
+    output.push(format!(
+        "record-trace: signed-plans: {} calls, {} blocks",
+        trace.calls, trace.blocks
     ));
     Ok(output)
 }
@@ -596,6 +1005,361 @@ mod tests {
         fs::create_dir_all(&empty).unwrap();
         let e = run(&[empty.display().to_string(), out.display().to_string()]).unwrap_err();
         assert_eq!(e.0, 1);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn two_recovery_lines_convert_and_one_too_many_fails() {
+        let id = Some("p0j");
+        let mut lines = vec![
+            line(id, "check", "fix_plan", Some("finding")),
+            line(id, "approval", "fix_approve", None),
+            line(id, "intent", "apply", None),
+            line(id, "outcome", "apply", Some("unknown")),
+        ];
+        let mut recovery = line(id, "outcome", "apply", Some("unknown"));
+        recovery["inputs"] = json!({ "op": "recover" });
+        lines.push(recovery.clone());
+        lines.push(recovery.clone());
+        let p = &convert(&lines).unwrap().plans[0];
+        assert_eq!(
+            actions(&p.record)[3..],
+            ["OutcomeApply", "Recover", "Recover"]
+        );
+        for _ in 2..MAX_RESTARTS {
+            lines.push(recovery.clone());
+        }
+        assert!(convert(&lines).is_ok());
+        lines.push(recovery);
+        assert_eq!(
+            convert(&lines).unwrap_err(),
+            format!(
+                "line {}: the plan p0j has more than 4 recovery lines, the MaxRestarts of specs/Record.conform.cfg",
+                lines.len()
+            )
+        );
+    }
+
+    #[test]
+    fn the_recovery_bound_is_the_conform_config_s() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/Record.conform.cfg");
+        let cfg = fs::read_to_string(path).unwrap();
+        let bound: Vec<&str> = cfg
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("MaxRestarts = "))
+            .collect();
+        assert_eq!(bound, [MAX_RESTARTS.to_string()]);
+    }
+
+    #[test]
+    fn the_clock_bound_is_the_conform_config_s() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../specs/SignedPlans.conform.cfg");
+        let cfg = fs::read_to_string(path).unwrap();
+        let bound: Vec<&str> = cfg
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("MaxClock = "))
+            .collect();
+        assert_eq!(bound, [MAX_CLOCK.to_string()]);
+    }
+
+    #[test]
+    fn record_files_of_any_number_sort_by_number() {
+        let dir = std::env::temp_dir().join(format!("record-trace-files-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for name in [
+            "evidence-1000000.jsonl",
+            "evidence-000002.jsonl",
+            "evidence-000010.jsonl",
+            "evidence-2.jsonl",
+            "evidence-0000003.jsonl",
+            "evidence-00000a.jsonl",
+            "notes.txt",
+        ] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let names: Vec<String> = record_files(&dir)
+            .unwrap()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "evidence-000002.jsonl",
+                "evidence-000010.jsonl",
+                "evidence-1000000.jsonl"
+            ]
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The calls of the fixture, the eight calls of the case in a CI run.
+    fn signed_fixture() -> Vec<Value> {
+        include_str!("../tests/fixtures/signed-plans.jsonl")
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    /// The action of each line of a signed-plans trace after the initial state.
+    fn signed_actions(trace: &SignedTrace) -> Vec<String> {
+        actions(&trace.lines)
+    }
+
+    /// A line of the trace as a JSON value.
+    fn parsed(line: &str) -> Value {
+        serde_json::from_str(line).unwrap()
+    }
+
+    /// The call of the fixture line, changed to exit 0 with the object changed.
+    fn as_applied(mut call: Value) -> Value {
+        call["exit"] = json!(0);
+        call["stderr"] = json!("");
+        call["changed"] = json!(true);
+        call
+    }
+
+    #[test]
+    fn the_signed_plans_fixture_converts() {
+        let t = convert_signed_plans(&signed_fixture()).unwrap();
+        assert_eq!((t.calls, t.blocks), (8, 6));
+        assert_eq!(
+            t.lines[0],
+            r#"{"state":{"applied":[],"clock":0,"nonces":[],"pc":{"1":"idle"},"used":[]}}"#
+        );
+        let mut want = Vec::new();
+        for _ in [2, 3, 5, 6] {
+            want.extend(["Sign", "Approve"]);
+        }
+        want.extend(["Next", "Next"]);
+        want.extend(["Tick"; 6]);
+        want.extend(["Next", "Next", "Next"]);
+        want.extend(["Next", "TakeLock", "Claim"]);
+        want.extend(["Next", "TakeLock", "Claim"]);
+        assert_eq!(signed_actions(&t), want);
+        assert_eq!(parsed(&t.lines[1])["params"], json!([2]));
+        assert_eq!(parsed(&t.lines[2])["params"], json!([2, "k1"]));
+        assert_eq!(
+            t.lines[9],
+            r#"{"action":"Next","state":{"clock":0,"msg":{"1":{"altered":false,"block":1,"signer":"none"}},"pc":{"1":"idle"}}}"#
+        );
+        assert_eq!(parsed(&t.lines[16])["state"], json!({ "clock": 6 }));
+        let messages: Vec<Value> = t
+            .lines
+            .iter()
+            .map(|l| parsed(l))
+            .filter(|l| l["action"] == "Next")
+            .map(|l| l["state"]["msg"]["1"].clone())
+            .collect();
+        let msg = |b: u64, s: &str, a: bool| json!({ "block": b, "signer": s, "altered": a });
+        assert_eq!(
+            messages,
+            [
+                msg(1, "none", false),
+                msg(2, "k1", true),
+                msg(3, "k1", false),
+                msg(4, "k3", false),
+                msg(5, "k1", true),
+                msg(6, "k1", false),
+                msg(6, "k1", false),
+            ]
+        );
+        let applied = json!({
+            "applied": [{ "block": 6, "ok": true }],
+            "clock": 6,
+            "msg": { "1": msg(6, "k1", false) },
+            "nonces": [6],
+            "pc": { "1": "idle" },
+            "used": [6],
+        });
+        assert_eq!(parsed(&t.lines[22])["state"], applied);
+        assert_eq!(parsed(&t.lines[25])["state"], applied);
+        assert_eq!(
+            t.notes,
+            [
+                "record-trace: signed-plans: the reverse of signed-0000000000000006 is not in SignedPlans.tla: checked and skipped"
+            ]
+        );
+    }
+
+    #[test]
+    fn each_refused_role_that_applied_maps_to_an_applying_claim() {
+        for (index, role) in [
+            "signature_missing",
+            "plan_mismatch",
+            "plan_expired",
+            "key_unknown",
+            "host_key_mismatch",
+            "replayed",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut calls = signed_fixture();
+            let at = if role == "replayed" { 7 } else { index };
+            calls[at] = as_applied(calls[at].clone());
+            let t = convert_signed_plans(&calls).unwrap();
+            let claims: Vec<Value> = t
+                .lines
+                .iter()
+                .map(|l| parsed(l))
+                .filter(|l| l["action"] == "Claim")
+                .collect();
+            let first_claim = t.lines.iter().position(|l| parsed(l)["action"] == "Claim");
+            let start = &parsed(&t.lines[first_claim.unwrap() - 2]);
+            if role == "replayed" {
+                // The signed apply first, then the replayed apply that adds an invalid entry.
+                assert_eq!(claims.len(), 2, "{role}");
+                assert_eq!(
+                    claims[1]["state"]["applied"],
+                    json!([{ "block": 6, "ok": false }, { "block": 6, "ok": true }])
+                );
+                continue;
+            }
+            assert_eq!(start["action"], "Next", "{role}");
+            assert_eq!(start["state"]["pc"]["1"], "checked", "{role}");
+            assert_eq!(claims.len(), 3, "{role}");
+            let block = index as u64 + 1;
+            assert_eq!(claims[0]["state"]["used"], json!([block]), "{role}");
+            assert_eq!(
+                claims[0]["state"]["applied"][0]["block"],
+                json!(block),
+                "{role}"
+            );
+            // Only the signed block is valid: every refused role applies as invalid.
+            assert_eq!(
+                claims[0]["state"]["applied"][0]["ok"],
+                json!(false),
+                "{role}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_expired_block_is_expired_at_its_call_and_the_others_are_valid() {
+        let t = convert_signed_plans(&signed_fixture()).unwrap();
+        let mut clock = 0;
+        for line in t.lines.iter().map(|l| parsed(l)) {
+            clock = line["state"]["clock"].as_u64().unwrap();
+            let Some(block) = line["state"]["msg"]["1"]["block"].as_u64() else {
+                continue;
+            };
+            assert_eq!(clock > not_after(block), block == 3, "block {block}");
+        }
+        assert_eq!(clock, 6);
+    }
+
+    #[test]
+    fn a_call_that_is_neither_refused_nor_applied_fails() {
+        let base = signed_fixture();
+        let cases: [(&str, Value); 8] = [
+            ("changed", json!(null)),
+            ("changed", json!(true)),
+            ("exit", json!(1)),
+            ("exit", json!(null)),
+            ("stdout_empty", json!(false)),
+            ("stderr", json!("seawall-helper: refused: ")),
+            ("stderr", json!("sudo: a password is required")),
+            ("stderr", json!("seawall-helper: refused: a b")),
+        ];
+        for (key, value) in cases {
+            let mut calls = base.clone();
+            calls[0][key] = value.clone();
+            let e = convert_signed_plans(&calls).unwrap_err();
+            assert!(e.starts_with("line 1: "), "{key} {value}: {e}");
+        }
+        let mut calls = base.clone();
+        calls[5]["stderr"] = json!("warning");
+        assert!(convert_signed_plans(&calls).is_err());
+        calls = base.clone();
+        calls[6]["exit"] = json!(2);
+        assert!(
+            convert_signed_plans(&calls)
+                .unwrap_err()
+                .starts_with("line 7: the reverse of signed-0000000000000006 exited Some(2)")
+        );
+        for (key, value) in [
+            ("changed", json!(false)),
+            ("changed", json!(null)),
+            ("stderr", json!("warning")),
+        ] {
+            let mut calls = base.clone();
+            calls[6][key] = value.clone();
+            let e = convert_signed_plans(&calls).unwrap_err();
+            assert!(
+                e.starts_with("line 7: the reverse of"),
+                "{key} {value}: {e}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_expired_plan_past_the_clock_bound_fails() {
+        // The expired plan as the fourth plan: block 4 needs the clock 8.
+        let mut calls = signed_fixture();
+        let expired = calls.remove(2);
+        calls.insert(3, expired);
+        let e = convert_signed_plans(&calls).unwrap_err();
+        assert!(e.starts_with("line 4: the expired plan signed-0000000000000003 is block 4, and its clock 8 passes 6"), "{e}");
+    }
+
+    #[test]
+    fn a_malformed_call_fails() {
+        let base = signed_fixture();
+        let cases: [(&str, Value); 7] = [
+            ("role", json!("other")),
+            ("call", json!("confirm")),
+            ("plan", json!("../x")),
+            ("plan", json!(null)),
+            ("exit", json!("64")),
+            ("stdout_empty", json!(null)),
+            ("changed", json!("no")),
+        ];
+        for (key, value) in cases {
+            let mut calls = base.clone();
+            calls[6][key] = value.clone();
+            assert!(
+                convert_signed_plans(&calls).is_err(),
+                "{key} {value} converted"
+            );
+        }
+        assert!(convert_signed_plans(&[json!("text")]).is_err());
+        assert!(convert_signed_plans(&[]).is_err());
+        let mut calls = base.clone();
+        let mut extra = calls[0].clone();
+        extra["plan"] = json!("signed-0000000000000007");
+        calls.push(extra);
+        assert!(
+            convert_signed_plans(&calls)
+                .unwrap_err()
+                .contains("more than 6 plans")
+        );
+    }
+
+    #[test]
+    fn the_program_writes_the_signed_plans_trace() {
+        let base = std::env::temp_dir().join(format!("record-trace-signed-{}", std::process::id()));
+        let out = base.join("out");
+        fs::create_dir_all(&base).unwrap();
+        let file = base.join("signed-plans.jsonl");
+        fs::write(&file, include_str!("../tests/fixtures/signed-plans.jsonl")).unwrap();
+        let args = [
+            "--signed-plans".to_string(),
+            file.display().to_string(),
+            out.display().to_string(),
+        ];
+        let output = run(&args).unwrap();
+        assert_eq!(
+            output.last().unwrap(),
+            "record-trace: signed-plans: 8 calls, 6 blocks"
+        );
+        let written = fs::read_to_string(out.join(SIGNED_PLANS_TRACE)).unwrap();
+        assert_eq!(written.lines().count(), 26);
+        assert_eq!(run(&args[..2]).unwrap_err().0, 2);
+        assert_eq!(run(&["--other".into(), args[2].clone()]).unwrap_err().0, 2);
+        fs::write(&file, "not json\n").unwrap();
+        assert_eq!(run(&args).unwrap_err().0, 1);
         fs::remove_dir_all(&base).unwrap();
     }
 
