@@ -1,8 +1,9 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
-//! call as the shell helper does, in its order and with its reasons. On Linux, [`inspect`] reads
-//! the helper's 8 facts, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step types.
-//! [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
+//! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 8
+//! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
+//! types. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
 //!
 //! The argument checks and the checks of a signed plan are portable, so `cargo test --workspace`
@@ -11,10 +12,12 @@
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;
+use std::io::Read;
 
 use protocol::args::{
     ArgError, valid_account_name, valid_addresses, valid_guard_delay, valid_plan_id, valid_port,
 };
+use protocol::batch::{self, BATCH, BatchError, MAX_BYTES, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
@@ -63,6 +66,9 @@ pub enum Command {
         /// The guard delay in seconds, from 30 to 3600.
         delay: Option<u32>,
     },
+    /// `inspect batch`: the facts come on standard input, read by [`read_batch`] and checked by
+    /// [`parse_batch`].
+    InspectBatch,
     /// `confirm <plan id>`
     Confirm {
         /// The plan id.
@@ -103,13 +109,20 @@ pub fn parse_args(words: &[&str]) -> Result<Command, Refusal> {
     }
 }
 
-/// The checks of `inspect`: a fact, a known fact, then its argument words.
+/// The checks of `inspect`: a fact, `batch` with no further word, a known fact, then its
+/// argument words.
 fn parse_inspect(words: &[&str]) -> Result<Command, Refusal> {
     let Some((&name, arguments)) = words.split_first() else {
         return Err(Refusal::new("inspect needs a fact"));
     };
+    if name == BATCH {
+        if !arguments.is_empty() {
+            return Err(Refusal(format!("{BATCH} takes no argument")));
+        }
+        return Ok(Command::InspectBatch);
+    }
     let Some(fact) = Fact::from_name(name) else {
-        return Err(Refusal::new("unknown fact"));
+        return Err(Refusal::new(UNKNOWN_FACT));
     };
     fact.check_arguments(arguments)
         .map_err(|e| Refusal(argument_reason(fact, e)))?;
@@ -117,6 +130,67 @@ fn parse_inspect(words: &[&str]) -> Result<Command, Refusal> {
         fact,
         argument: arguments.first().map(|a| a.to_string()),
     })
+}
+
+/// One entry of `inspect batch`: a line that passed its checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchEntry {
+    /// A known fact and its argument word, checked as for a single `inspect`.
+    Fact {
+        /// The fact to read.
+        fact: Fact,
+        /// The argument word of the fact, for a fact that takes one.
+        argument: Option<String>,
+    },
+    /// A line whose first word is no fact the helper knows. Its entry gets status 64, and the
+    /// batch goes on.
+    Unknown,
+}
+
+/// Reads the standard input of `inspect batch`: at most one byte more than a batch can have, so
+/// that a longer input is refused and never read to its end.
+pub fn read_batch(reader: impl Read) -> Result<Vec<u8>, Refusal> {
+    let limit = u64::try_from(MAX_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut input = Vec::new();
+    reader
+        .take(limit)
+        .read_to_end(&mut input)
+        .map_err(|_| Refusal(BatchError::Unreadable.reason()))?;
+    Ok(input)
+}
+
+/// Checks the input of `inspect batch`: first the whole input (its size, UTF-8, at least one
+/// line, at most 512 lines), then each line in input order, its spacing before its fact and
+/// argument checks. The first line that fails refuses the whole batch with
+/// `batch line <n>: <reason>`. A line whose first word is no known fact is an
+/// [`BatchEntry::Unknown`] entry, not a refusal.
+pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
+    let refused = |e: BatchError| Refusal(e.reason());
+    let lines = batch::check_input(input).map_err(refused)?;
+    let mut entries = Vec::with_capacity(lines.len());
+    for (i, line) in lines.into_iter().enumerate() {
+        let number = i + 1;
+        let words = batch::words(line, number).map_err(refused)?;
+        let Some((&name, arguments)) = words.split_first() else {
+            return Err(refused(BatchError::Spacing { line: number }));
+        };
+        if name == BATCH {
+            return Err(Refusal(batch::line_reason(number, "batch cannot nest")));
+        }
+        let Some(fact) = Fact::from_name(name) else {
+            entries.push(BatchEntry::Unknown);
+            continue;
+        };
+        fact.check_arguments(arguments)
+            .map_err(|e| Refusal(batch::line_reason(number, &argument_reason(fact, e))))?;
+        entries.push(BatchEntry::Fact {
+            fact,
+            argument: arguments.first().map(|a| a.to_string()),
+        });
+    }
+    Ok(entries)
 }
 
 /// The checks of `apply`, in the shell's order: a step type, a known step type, the number of

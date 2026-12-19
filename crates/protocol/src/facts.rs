@@ -24,8 +24,8 @@ pub const FACTS: [&str; 8] = [
 /// keys of the target's approvers file.
 pub const APPROVER_KEYS: &str = "approver_keys";
 
-/// The most bytes that one `inspect` prints. The tool treats a longer output as
-/// `helper_failed`.
+/// The most bytes that one `inspect` prints: [`Fact::max_output`] of every fact of [`FACTS`].
+/// The tool treats a longer output as `helper_failed`.
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
 /// The form of the argument word of a fact.
@@ -205,9 +205,19 @@ impl Fact {
         self.value_form().check(value)
     }
 
-    /// The most bytes of the fact's output, [`MAX_OUTPUT`] for every fact.
+    /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
+    /// batch. A longer value cannot be read. Every fact of [`FACTS`] has [`MAX_OUTPUT`].
     pub fn max_output(self) -> usize {
-        MAX_OUTPUT
+        match self {
+            Self::SshPasswordLogin
+            | Self::AccountState
+            | Self::Listening
+            | Self::PackageVersion
+            | Self::HelperChecksum
+            | Self::Pending
+            | Self::OsRelease
+            | Self::ApproverKeys => MAX_OUTPUT,
+        }
     }
 
     /// Checks the argument words of the fact: first their number, then the form of each.

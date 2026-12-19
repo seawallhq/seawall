@@ -4,7 +4,8 @@
 //! turn the raw outputs behind the helper's facts into their values, and the parser of the
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it. [`SIGNED_PLANS_REQUIRED`] says
-//! that the helper's `apply` refuses a plan that comes with no signature.
+//! that the helper's `apply` refuses a plan that comes with no signature. [`batch`] holds the input
+//! rules and the output framing of the helper's `inspect batch`.
 //!
 //! The values are the helper's, from "Closed lists" and "The helper" of docs/designs/seawall.md.
 //! docs/designs/check_library.md, "The Rust helper", says why one crate holds them: the tool and
@@ -15,6 +16,7 @@
 use std::ops::RangeInclusive;
 
 pub mod args;
+pub mod batch;
 pub mod debver;
 pub mod facts;
 pub mod parse;
