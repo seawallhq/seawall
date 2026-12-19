@@ -105,11 +105,11 @@ Spec review: required
 
 ## Handoff
 
-*   Step done: the final writing audit of every changed document (rule 18), and the CI decision verified by run 50443383115 (no `[⚠️ UNVERIFIED]` left).
-*   Head: the commit "docs: writing audit and CI evidence of TEST-2361".
+*   Step done: diff review round 1 of head 069437b, LGTM. Its P2 and three P3 are in followups.md.
+*   Head: the commit "docs: diff review of TEST-2361".
 *   Same bytes on macOS, aarch64 Linux and x86_64 Linux, and in two folders.
-*   Next: the diff review.
-*   Read: this checklist ("## Decisions", "## Test runs"), docs/check-library-answers.md A6, crates/xtask/README.md.
+*   Next: the draft pull request, then the code review.
+*   Read: diff-review.md, followups.md, this checklist ("## Decisions", "## Test runs").
 
 ---
 
