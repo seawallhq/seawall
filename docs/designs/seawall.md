@@ -214,6 +214,8 @@ A check file is TOML with: `id`, `class`, `detect` (a fact and the value that co
 *   `health` lists 1 or more distinct health types. `tcp_connect` takes the port of the finding, so it needs `detect.fact = "listening"`.
 *   A `human-only` file with `fix` or `health` is refused, and so is a `reversible` file without `fix` or without `health`.
 
+`crates/checks` also has the area-file format of the check library, which the gateway does not use yet: "Check format" of [check_library.md](check_library.md).
+
 A failed read is `check_failed` with the reason `read_failed`, a value that the fact cannot print with `unexpected_value`, and a read whose argument the file does not list with `argument_not_in_file`. For `package_version`, the state also needs the read of `os_release` on the same target: when that read is missing, failed or of another form, the state is `check_failed` with the reason `no_distribution`, and when the file has no fixed version of the package for that distribution, it is `check_failed` with the reason `unknown_distribution`. It is never `clean`. The plan of a finding holds the words of the `apply` command form after the step type: none, the account name, or the port and the allowed addresses.
 
 | Check file | Finding when | Class | Fix | Health |

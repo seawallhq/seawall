@@ -1,0 +1,627 @@
+//! The check library: the checks of the area files, what each reads, its state on a target, the
+//! plan of a finding, and whether a stored line counts as accepted.
+//!
+//! "Check format", "Profiles" and "Exit codes" of docs/designs/check_library.md describe it. The
+//! gateway does not use it yet: it reads the check files of the base design through the API at
+//! the root of the crate.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
+
+use protocol::facts::Fact;
+use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
+use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
+
+use crate::Class;
+use crate::compare::Comparison;
+use crate::format::{self, FormatError};
+
+/// The area files that build.rs embeds: the name of the area and the text of its file.
+const AREAS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/areas.rs"));
+
+/// The words that a fact prints when the thing it reads is not set. A read of a fact that can
+/// print one of them has `unset_is`.
+pub(crate) const UNSET_WORDS: [&str; 4] = ["unset", "absent", "none", "not-found"];
+
+/// The checks of the library, by id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Library {
+    checks: BTreeMap<String, Check>,
+}
+
+impl Library {
+    /// The library of the area files in checks-library/, embedded at build time.
+    pub fn built_in() -> Result<Library, FormatError> {
+        Self::from_areas(AREAS)
+    }
+
+    /// A library of one area file: `name` is the area, `text` the TOML of its file.
+    pub fn parse_area(name: &str, text: &str) -> Result<Library, FormatError> {
+        Self::from_areas(&[(name, text)])
+    }
+
+    fn from_areas(areas: &[(&str, &str)]) -> Result<Library, FormatError> {
+        let mut checks = BTreeMap::new();
+        for (name, text) in areas {
+            for check in format::parse_area(name, text)? {
+                if checks.contains_key(&check.id) {
+                    return Err(FormatError::RepeatedId(format!(
+                        "{name}: {}: id: repeated in the library",
+                        check.id
+                    )));
+                }
+                checks.insert(check.id.clone(), check);
+            }
+        }
+        format::check_requires(&checks)?;
+        Ok(Library { checks })
+    }
+
+    /// The checks of a built-in profile, `baseline` or `strict`, in id order. `None` for any
+    /// other name.
+    pub fn profile(&self, name: &str) -> Option<Vec<&Check>> {
+        if !format::PROFILES.contains(&name) {
+            return None;
+        }
+        Some(
+            self.checks
+                .values()
+                .filter(|c| c.profiles.iter().any(|p| p == name))
+                .collect(),
+        )
+    }
+
+    /// The check of this id.
+    pub fn check(&self, id: &str) -> Option<&Check> {
+        self.checks.get(id)
+    }
+}
+
+/// A read: a fact and its argument words. Ordered by the fact's name, then by the words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadKey {
+    /// The fact.
+    pub fact: Fact,
+    /// The argument words, empty for a fact that takes none.
+    pub words: Vec<String>,
+}
+
+impl ReadKey {
+    /// The key of an item of this read: the words joined by one space, or the fact's name for a
+    /// fact without an argument.
+    fn item_key(&self) -> String {
+        if self.words.is_empty() {
+            self.fact.name().to_string()
+        } else {
+            self.words.join(" ")
+        }
+    }
+}
+
+impl Ord for ReadKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.fact.name(), &self.words).cmp(&(other.fact.name(), &other.words))
+    }
+}
+
+impl PartialOrd for ReadKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// One read of a check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub(crate) key: ReadKey,
+    pub(crate) finding_when: Comparison,
+    pub(crate) by_distribution: BTreeMap<String, Comparison>,
+    /// For a fact that can print an unset word: whether that word is a finding.
+    pub(crate) unset_is_finding: Option<bool>,
+}
+
+/// The fix of a reversible check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fix {
+    pub(crate) step: StepType,
+    /// The allowed addresses of `firewall_restrict_port`.
+    pub(crate) allowed: Option<String>,
+}
+
+/// A check of an area file, with the keys it inherits from `[defaults]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) area: String,
+    pub(crate) class: Class,
+    pub(crate) exposure: String,
+    pub(crate) distributions: Vec<String>,
+    pub(crate) profiles: Vec<String>,
+    pub(crate) reads: Vec<Read>,
+    /// `combine = "all"`: a finding only when every read is one.
+    pub(crate) combine_all: bool,
+    pub(crate) retest: String,
+    pub(crate) requires: Vec<String>,
+    pub(crate) fix: Option<Fix>,
+    pub(crate) advice: String,
+}
+
+/// What the gateway knows of a target when it evaluates a check.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a> {
+    /// The value of `os_release` on the target, or `None` when it is not known.
+    pub distribution: Option<&'a str>,
+    /// The outcome of each read on the target.
+    pub reads: &'a BTreeMap<ReadKey, ReadOutcome>,
+    /// The state of each check that another check requires, by id.
+    pub requirements: &'a BTreeMap<String, RequirementState>,
+}
+
+/// The outcome of one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOutcome {
+    /// The helper printed the whole value.
+    Complete(String),
+    /// The helper printed part of the value, for the reason given. Its complete lines can prove
+    /// a finding of a line comparison ([`Comparison::proves_on_partial`]), never `clean`.
+    Partial {
+        /// The part that the helper printed.
+        value: String,
+        /// Why the value is partial.
+        reason: String,
+    },
+    /// The read failed.
+    Failed {
+        /// The reason of the `check_failed` state.
+        reason: String,
+        /// What failed.
+        detail: String,
+    },
+}
+
+/// The state of a required check on the target. Only `clean` lets the checks that require it
+/// run: a finding under an exception counts as accepted for the exit code, but it is not
+/// `clean`, so it is `NotClean` here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequirementState {
+    /// The required check is `clean` on the target.
+    Clean,
+    /// The required check is in another state.
+    NotClean {
+        /// Its state.
+        state: State,
+        /// Its reason.
+        reason: Option<String>,
+    },
+}
+
+/// The state of a check on a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// Every read is complete and no read is a finding (`combine = "any"`), or not every read
+    /// is a finding (`combine = "all"`).
+    Clean,
+    /// The reads are a finding.
+    Finding,
+    /// The state cannot be known, for the reason of the evaluation.
+    CheckFailed,
+    /// A required check does not count as accepted.
+    NotChecked,
+    /// The check does not list the target's distribution. It writes no line.
+    Skipped,
+}
+
+impl State {
+    /// The name of the state in the record: `clean`, `finding`, `check_failed`,
+    /// `not_checked` or `skipped`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clean => "clean",
+            Self::Finding => "finding",
+            Self::CheckFailed => "check_failed",
+            Self::NotChecked => "not_checked",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+/// The state of a check on a target, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evaluation {
+    /// The state.
+    pub state: State,
+    /// The reason of `check_failed` and `not_checked`, such as `read_failed` or
+    /// `requirement_not_met`.
+    pub reason: Option<String>,
+    /// For `requirement_not_met`: the id of the required check.
+    pub requirement: Option<String>,
+    /// The reads of the check, in read order. Empty for `skipped` and `no_distribution`.
+    pub reads: Vec<ReadKey>,
+    /// The items of a finding, with no key twice.
+    pub items: Vec<FindingItem>,
+}
+
+/// One item of a finding: the account, path, port, package or unit, and its fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindingItem {
+    /// The account, path, port, package or unit.
+    pub key: String,
+    /// The fields that make it a finding.
+    pub fields: Vec<String>,
+}
+
+/// What the plan of a finding can need from the target at plan time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanInputs {
+    /// The value of `listening_ports`. No step type of today reads it.
+    pub listening_ports: Option<String>,
+}
+
+/// The plan of one finding item. The gateway adds the plan id and the guard delay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanSpec {
+    /// The step type.
+    pub step: StepType,
+    /// The words after the step type in the `apply` command form, before the plan id.
+    pub words: Vec<String>,
+    /// The health checks of the step.
+    pub health: Vec<HealthSpec>,
+    /// The ports that the step closes.
+    pub expected_closed_ports: Vec<u16>,
+    /// The units that the step stops.
+    pub expected_stopped_units: Vec<String>,
+}
+
+/// Why a finding has no plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoPlan {
+    /// The check is human-only.
+    HumanOnly,
+    /// The helper does not perform the step type yet.
+    NotYetAvailable,
+    /// The item gives words that the step type refuses.
+    ArgumentRefused,
+}
+
+/// A health check of a plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HealthSpec {
+    /// A new SSH connection to the target.
+    SshReconnect,
+    /// A TCP connection to this port of the target.
+    TcpConnect {
+        /// The port.
+        port: u16,
+    },
+}
+
+/// The result of one read of a check.
+enum ReadResult {
+    Finding(Vec<FindingItem>),
+    Clean,
+    Failed(String),
+}
+
+impl Check {
+    /// The id.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The title.
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// The area.
+    pub fn area(&self) -> &str {
+        &self.area
+    }
+
+    /// The class.
+    pub fn class(&self) -> Class {
+        self.class
+    }
+
+    /// The exposure: `initial-access`, `privilege-escalation`, `detection` or `hardening`.
+    pub fn exposure(&self) -> &str {
+        &self.exposure
+    }
+
+    /// The values of `os_release` that the check lists.
+    pub fn distributions(&self) -> &[String] {
+        &self.distributions
+    }
+
+    /// The built-in profiles of the check: `strict`, and `baseline` when it is in it.
+    pub fn profiles(&self) -> &[String] {
+        &self.profiles
+    }
+
+    /// The ids of the checks that this check requires.
+    pub fn requires(&self) -> &[String] {
+        &self.requires
+    }
+
+    /// `findings` or `always`.
+    pub fn retest(&self) -> &str {
+        &self.retest
+    }
+
+    /// The advice.
+    pub fn advice(&self) -> &str {
+        &self.advice
+    }
+
+    /// The reads of the check, in read order, with no read twice.
+    pub fn needed_reads(&self) -> Vec<ReadKey> {
+        let mut keys: Vec<ReadKey> = Vec::new();
+        for read in &self.reads {
+            if !keys.contains(&read.key) {
+                keys.push(read.key.clone());
+            }
+        }
+        keys
+    }
+
+    /// The state of the check on a target. A distribution that is not known is `check_failed`
+    /// with `no_distribution`, and one that the check does not list is `skipped`. A required
+    /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each read gives a finding, `clean` or a failure, and
+    /// `combine` joins them. `clean` needs every read complete.
+    pub fn evaluate(&self, context: &Context<'_>) -> Evaluation {
+        let ended = |state, reason: &str, reads| Evaluation {
+            state,
+            reason: Some(reason.to_string()),
+            requirement: None,
+            reads,
+            items: Vec::new(),
+        };
+        let Some(distribution) = context.distribution else {
+            return ended(State::CheckFailed, "no_distribution", Vec::new());
+        };
+        if !self.distributions.iter().any(|d| d == distribution) {
+            return Evaluation {
+                state: State::Skipped,
+                reason: None,
+                requirement: None,
+                reads: Vec::new(),
+                items: Vec::new(),
+            };
+        }
+        let reads = self.needed_reads();
+        for id in &self.requires {
+            if context.requirements.get(id) != Some(&RequirementState::Clean) {
+                return Evaluation {
+                    requirement: Some(id.clone()),
+                    ..ended(State::NotChecked, "requirement_not_met", reads)
+                };
+            }
+        }
+        let results: Vec<ReadResult> = self
+            .reads
+            .iter()
+            .map(|read| read_result(read, distribution, context.reads.get(&read.key)))
+            .collect();
+        let findings = results
+            .iter()
+            .filter(|r| matches!(r, ReadResult::Finding(_)))
+            .count();
+        let finding = if self.combine_all {
+            findings == results.len()
+        } else {
+            findings > 0
+        };
+        if finding {
+            let mut items: Vec<FindingItem> = Vec::new();
+            for result in results {
+                if let ReadResult::Finding(found) = result {
+                    for item in found {
+                        if !items.contains(&item) {
+                            items.push(item);
+                        }
+                    }
+                }
+            }
+            return Evaluation {
+                state: State::Finding,
+                reason: None,
+                requirement: None,
+                reads,
+                items,
+            };
+        }
+        let failed = results.iter().find_map(|r| match r {
+            ReadResult::Failed(reason) => Some(reason.clone()),
+            _ => None,
+        });
+        match failed {
+            Some(reason) => ended(State::CheckFailed, &reason, reads),
+            None => Evaluation {
+                state: State::Clean,
+                reason: None,
+                requirement: None,
+                reads,
+                items: Vec::new(),
+            },
+        }
+    }
+
+    /// The plan of a finding item: the step of the fix, its words from the item, and the health
+    /// checks of the step type.
+    pub fn plan(&self, item: &FindingItem, _inputs: &PlanInputs) -> Result<PlanSpec, NoPlan> {
+        let fix = self.fix.as_ref().ok_or(NoPlan::HumanOnly)?;
+        let step = fix.step;
+        if !IMPLEMENTED_STEPS.contains(&step) {
+            return Err(NoPlan::NotYetAvailable);
+        }
+        let words = match step {
+            StepType::SshDisablePasswordLogin => Vec::new(),
+            StepType::AccountLock => vec![item.key.clone()],
+            StepType::FirewallRestrictPort => vec![
+                item.key.clone(),
+                fix.allowed.clone().ok_or(NoPlan::ArgumentRefused)?,
+            ],
+        };
+        let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+        step.check_words(&refs)
+            .map_err(|_| NoPlan::ArgumentRefused)?;
+        // A second guard: the loader refuses these accounts too.
+        if step == StepType::AccountLock
+            && (NEVER_LOCKED.contains(&item.key.as_str()) || !ACCOUNTS.contains(&item.key.as_str()))
+        {
+            return Err(NoPlan::ArgumentRefused);
+        }
+        let port = || item.key.parse::<u16>().map_err(|_| NoPlan::ArgumentRefused);
+        let mut health = Vec::new();
+        for h in step.health() {
+            health.push(match h {
+                HealthType::SshReconnect => HealthSpec::SshReconnect,
+                HealthType::TcpConnect => HealthSpec::TcpConnect { port: port()? },
+            });
+        }
+        let expected_closed_ports = match step {
+            StepType::FirewallRestrictPort => vec![port()?],
+            StepType::SshDisablePasswordLogin | StepType::AccountLock => Vec::new(),
+        };
+        Ok(PlanSpec {
+            step,
+            words,
+            health,
+            expected_closed_ports,
+            expected_stopped_units: Vec::new(),
+        })
+    }
+}
+
+/// The result of one read: its outcome against the comparison of the target's distribution.
+fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -> ReadResult {
+    let key = read.key.item_key();
+    let comparison = read
+        .by_distribution
+        .get(distribution)
+        .unwrap_or(&read.finding_when);
+    match outcome {
+        None => ReadResult::Failed("read_failed".to_string()),
+        Some(ReadOutcome::Failed { reason, .. }) => ReadResult::Failed(reason.clone()),
+        Some(ReadOutcome::Complete(value)) => {
+            // The helper never guesses: a value that the fact cannot print is a failed read.
+            if !read.key.fact.can_print(value) {
+                return ReadResult::Failed("unexpected_value".to_string());
+            }
+            if let Some(finding) = read.unset_is_finding
+                && UNSET_WORDS.contains(&value.as_str())
+            {
+                return if finding {
+                    ReadResult::Finding(vec![FindingItem {
+                        key,
+                        fields: vec![value.clone()],
+                    }])
+                } else {
+                    ReadResult::Clean
+                };
+            }
+            match comparison.evaluate(&key, value) {
+                Ok(items) if items.is_empty() => ReadResult::Clean,
+                Ok(items) => ReadResult::Finding(items),
+                Err(_) => ReadResult::Failed("unexpected_value".to_string()),
+            }
+        }
+        Some(ReadOutcome::Partial { value, reason }) => {
+            // A partial value proves only a finding on a line that arrived whole: the last line
+            // may be cut, and a comparison that is not a line comparison may find on the cut.
+            let complete_lines = value.rsplit_once('\n').map(|(lines, _)| lines);
+            match complete_lines {
+                // Lines that the fact cannot print are a failed read, as for a complete value.
+                Some(lines) if !read.key.fact.can_print(lines) => {
+                    ReadResult::Failed("unexpected_value".to_string())
+                }
+                Some(lines) if comparison.proves_on_partial() => {
+                    match comparison.evaluate(&key, lines) {
+                        Ok(items) if !items.is_empty() => ReadResult::Finding(items),
+                        _ => ReadResult::Failed(reason.clone()),
+                    }
+                }
+                _ => ReadResult::Failed(reason.clone()),
+            }
+        }
+    }
+}
+
+/// The view of a stored `check` line that [`counts_as_accepted`] reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckLine {
+    /// The id of the check.
+    pub check: String,
+    /// The state.
+    pub state: State,
+    /// The reason of `check_failed` and `not_checked`.
+    pub reason: Option<String>,
+    /// The keys of the items of a finding.
+    pub items: Vec<String>,
+    /// For `requirement_not_met`: the id of the required check.
+    pub requirement: Option<String>,
+}
+
+/// What an exception covers of one check's finding: every item, or the items listed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cover {
+    /// Every item, also items that come later.
+    pub all: bool,
+    /// The keys of the items covered.
+    pub items: BTreeSet<String>,
+}
+
+/// The covers of the exceptions active at answer time, by check id. The default covers
+/// nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Covers(BTreeMap<String, Cover>);
+
+impl Covers {
+    /// Sets the cover of a check, and returns the cover it replaces.
+    pub fn insert(&mut self, check: impl Into<String>, cover: Cover) -> Option<Cover> {
+        self.0.insert(check.into(), cover)
+    }
+
+    /// The cover of a check.
+    pub fn get(&self, check: &str) -> Option<&Cover> {
+        self.0.get(check)
+    }
+}
+
+/// Whether a stored line counts as accepted, the rule of "Exit codes": `clean`; `finding`
+/// under a cover of every item; `not_checked` with `requirement_not_met` when the line of the
+/// required check in `target_state` counts as accepted. Every other line does not. The chain
+/// of requirements is followed at most `target_state.len()` steps, so a cycle of stored lines
+/// ends `false`.
+pub fn counts_as_accepted(
+    line: &CheckLine,
+    target_state: &BTreeMap<String, CheckLine>,
+    covers: &Covers,
+) -> bool {
+    let mut line = line;
+    for _ in 0..=target_state.len() {
+        match line.state {
+            State::Clean => return true,
+            State::Finding => {
+                return covers.get(&line.check).is_some_and(|cover| {
+                    cover.all
+                        || (!line.items.is_empty()
+                            && line.items.iter().all(|i| cover.items.contains(i)))
+                });
+            }
+            State::NotChecked if line.reason.as_deref() == Some("requirement_not_met") => {
+                let next = line
+                    .requirement
+                    .as_ref()
+                    .and_then(|id| target_state.get(id));
+                match next {
+                    Some(next) => line = next,
+                    None => return false,
+                }
+            }
+            State::CheckFailed | State::NotChecked | State::Skipped => return false,
+        }
+    }
+    false
+}
