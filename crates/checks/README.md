@@ -20,6 +20,7 @@ The API also gives the checks of the built-in profiles `baseline` and `strict`. 
 *   [build.rs](build.rs): embeds `checks-library/<area>.toml` for each area of `src/areas.txt` whose file exists. It skips the other files of the folder.
 *   [tests/format_tests.rs](tests/format_tests.rs): each refused form of both formats, and the states of the first API. It loads one valid file for each row of the table in "Check files", and an area file with `[defaults]` and an override. A test checks the lists against "Closed lists" of the design. It also reads the "Status" cells of the fact, health type and step type tables of [docs/designs/check_library.md](../../docs/designs/check_library.md). Each name of a `built` row must be in `crates/protocol`, and no name of a `not built yet` row is there.
 *   [tests/library_tests.rs](tests/library_tests.rs): loads every check file of [checks-library/](../../checks-library/). Each file must match its row of the table in "Check files", and its lists must match what `range/README.md` and `range/machines.toml` plant. It tests every comparison, `Check::evaluate`, `Check::plan`, the profiles, the built-in library and `counts_as_accepted`. It also checks that each `.toml` file of `checks-library/` is an area file or a check file of the base design.
+*   [tests/fixtures/range/](tests/fixtures/range/README.md): raw command outputs from the clean range machine of each distribution. The parsers of the facts copy their fixtures from them. No test reads them.
 
 ## Package checks
 

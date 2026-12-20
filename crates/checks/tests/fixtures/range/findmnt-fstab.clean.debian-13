@@ -1,0 +1,3 @@
+TARGET    SOURCE                                        FSTYPE OPTIONS
+/         PARTUUID=f9065ed7-f78e-422b-8648-8cfb8fe6377f ext4   rw,discard,errors=remount-ro,x-systemd.growfs
+/boot/efi PARTUUID=083b0276-e603-4f0b-a94e-727e30dcf611 vfat   defaults,umask=077

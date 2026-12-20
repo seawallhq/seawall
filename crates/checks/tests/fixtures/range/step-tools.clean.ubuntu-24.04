@@ -1,0 +1,12 @@
+visudo /usr/sbin/visudo
+augenrules missing
+modprobe /usr/sbin/modprobe
+passwd /usr/bin/passwd
+usermod /usr/sbin/usermod
+systemctl /usr/bin/systemctl
+nft /usr/sbin/nft
+mount /usr/bin/mount
+sysctl /usr/sbin/sysctl
+systemd-analyze /usr/bin/systemd-analyze
+findmnt /usr/bin/findmnt
+cvtsudoers /usr/bin/cvtsudoers

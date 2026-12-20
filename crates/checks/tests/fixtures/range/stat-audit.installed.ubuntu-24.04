@@ -1,0 +1,11 @@
+directory 750 root root /etc/audit
+regular file 640 root root /etc/audit/auditd.conf
+regular file 640 root root /etc/audit/rules.d/audit.rules
+directory 750 root adm /var/log/audit
+regular file 640 root adm /var/log/audit/audit.log
+regular file 755 root root /sbin/auditctl
+regular file 755 root root /sbin/aureport
+regular file 755 root root /sbin/ausearch
+regular file 755 root root /sbin/autrace
+regular file 755 root root /sbin/auditd
+regular file 755 root root /sbin/augenrules

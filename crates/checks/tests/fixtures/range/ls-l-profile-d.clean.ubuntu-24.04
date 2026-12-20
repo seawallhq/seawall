@@ -1,0 +1,9 @@
+total 32
+-rw-r--r-- 1 root root   96 Apr 22  2024 01-locale-fix.sh
+-rw-r--r-- 1 root root 1557 Jun 22 18:59 Z97-byobu.sh
+-rwxr-xr-x 1 root root 3415 Nov 16 21:42 Z99-cloud-locale-test.sh
+-rwxr-xr-x 1 root root  844 Nov 16 21:42 Z99-cloudinit-warnings.sh
+-rw-r--r-- 1 root root  840 Sep  4 09:49 apps-bin-path.sh
+-rw-r--r-- 1 root root  726 Sep 18  2023 bash_completion.sh
+-rw-r--r-- 1 root root 1107 Jul 20 22:38 gawk.csh
+-rw-r--r-- 1 root root  757 Jul 20 22:38 gawk.sh

@@ -1,0 +1,3 @@
+Options=rw,relatime,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+FragmentPath=/run/systemd/generator/boot-efi.mount
+DropInPaths=/etc/systemd/system/boot-efi.mount.d/50-seawall.conf

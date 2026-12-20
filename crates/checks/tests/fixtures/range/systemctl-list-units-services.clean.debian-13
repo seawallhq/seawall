@@ -1,0 +1,40 @@
+apparmor.service                                                                              loaded active exited  Load AppArmor profiles
+cloud-config.service                                                                          loaded active exited  Cloud-init: Config Stage
+cloud-final.service                                                                           loaded active exited  Cloud-init: Final Stage
+cloud-init-local.service                                                                      loaded active exited  Cloud-init: Local Stage (pre-network)
+cloud-init-network.service                                                                    loaded active exited  Cloud-init: Network Stage
+dbus.service                                                                                  loaded active running D-Bus System Message Bus
+getty@tty1.service                                                                            loaded active running Getty on tty1
+kmod-static-nodes.service                                                                     loaded active exited  Create List of Static Device Nodes
+ldconfig.service                                                                              loaded active exited  Rebuild Dynamic Linker Cache
+qemu-guest-agent.service                                                                      loaded active running QEMU Guest Agent
+serial-getty@ttyS0.service                                                                    loaded active running Serial Getty on ttyS0
+ssh.service                                                                                   loaded active running OpenBSD Secure Shell server
+systemd-binfmt.service                                                                        loaded active exited  Set Up Additional Binary Formats
+systemd-fsck-root.service                                                                     loaded active exited  File System Check on Root Device
+systemd-fsck@dev-disk-by\x2dpartuuid-083b0276\x2de603\x2d4f0b\x2da94e\x2d727e30dcf611.service loaded active exited  File System Check on /dev/disk/by-partuuid/083b0276-e603-4f0b-a94e-727e30dcf611
+systemd-growfs-root.service                                                                   loaded active exited  Grow Root File System
+systemd-journal-catalog-update.service                                                        loaded active exited  Rebuild Journal Catalog
+systemd-journal-flush.service                                                                 loaded active exited  Flush Journal to Persistent Storage
+systemd-journald.service                                                                      loaded active running Journal Service
+systemd-logind.service                                                                        loaded active running User Login Management
+systemd-machine-id-commit.service                                                             loaded active exited  Save Transient machine-id to Disk
+systemd-modules-load.service                                                                  loaded active exited  Load Kernel Modules
+systemd-network-generator.service                                                             loaded active exited  Generate Network Units from Kernel Command Line
+systemd-networkd-persistent-storage.service                                                   loaded active exited  Enable Persistent Storage in systemd-networkd
+systemd-networkd-wait-online.service                                                          loaded active exited  Wait for Network to be Configured
+systemd-networkd.service                                                                      loaded active running Network Configuration
+systemd-random-seed.service                                                                   loaded active exited  Load/Save OS Random Seed
+systemd-remount-fs.service                                                                    loaded active exited  Remount Root and Kernel File Systems
+systemd-resolved.service                                                                      loaded active running Network Name Resolution
+systemd-sysctl.service                                                                        loaded active exited  Apply Kernel Variables
+systemd-sysusers.service                                                                      loaded active exited  Create System Users
+systemd-timesyncd.service                                                                     loaded active running Network Time Synchronization
+systemd-tmpfiles-setup-dev-early.service                                                      loaded active exited  Create Static Device Nodes in /dev gracefully
+systemd-tmpfiles-setup-dev.service                                                            loaded active exited  Create Static Device Nodes in /dev
+systemd-tmpfiles-setup.service                                                                loaded active exited  Create System Files and Directories
+systemd-udev-load-credentials.service                                                         loaded active exited  Load udev Rules from Credentials
+systemd-udev-trigger.service                                                                  loaded active exited  Coldplug All udev Devices
+systemd-udevd.service                                                                         loaded active running Rule-based Manager for Device Events and Files
+systemd-update-done.service                                                                   loaded active exited  Update is Completed
+systemd-user-sessions.service                                                                 loaded active exited  Permit User Sessions

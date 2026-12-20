@@ -124,7 +124,7 @@ The owner decided these questions. This table is the decision record that the "R
 Each is marked where the document relies on it. A part that relies on an assumption is built only after a run on the range checks it.
 
 *   **A1.** `seawall-guard.service`, with `DefaultDependencies=no`, `After=local-fs.target` and `Before=sysinit.target systemd-sysctl.service systemd-modules-load.service ssh.service seawall-firewall.service`, runs before those units at boot on both distributions without an ordering cycle.
-*   **A2.** A systemd drop-in with `Options=` applies to a mount unit that `systemd-fstab-generator` creates from `/etc/fstab`, and `mount -o remount` applies it at runtime. If not, `mount_option_add` does not ship and the mount-option checks stay human-only.
+*   **A2.** A systemd drop-in with `Options=` applies to a mount unit that `systemd-fstab-generator` creates from `/etc/fstab`. A range run on both images confirmed it: the drop-in's options hold after a reboot, and at runtime `mount -o remount,<option>` or `systemctl reload <unit>` applies them. A plain `mount -o remount` keeps the options of `/etc/fstab`. `Options=` in a drop-in replaces the fstab options, so the drop-in carries all of them. If a target differs, `mount_option_add` does not ship and the mount-option checks stay human-only.
 *   **A3.** Debian 13 mounts `/tmp` as tmpfs with `nosuid` and `nodev`. Ubuntu 24.04 keeps `/tmp` on the root file system. The default-machine expectations record what the images do.
 *   **A4.** A GitHub-hosted `ubuntu-26.04` runner for a public repository has 4 vCPUs and 16 GB of memory, enough for 6 range machines of 1 GiB.
 *   **A5.** OpenSSH 9.6 and 10.0 accept a `-` prefix in `Ciphers`, `MACs` and `KexAlgorithms`.
@@ -133,7 +133,7 @@ Each is marked where the document relies on it. A part that relies on an assumpt
 *   **A10.** `rustix` exposes `ioprio_set`. If not, the scan runs at the normal I/O class with the lowest CPU priority.
 *   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
 *   **A12.** `sudo -n` under the forced command passes standard input to the helper, with `use_pty` set or not, also with Ubuntu 26.04's `sudo-rs`.
-*   **A13.** No CIS benchmark for Debian 13 is public yet, so the catalogue's Debian numbers are those of the CIS Debian Linux 12 Benchmark v1.1.0. "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
+*   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026. The catalogue's Debian numbers are still those of the CIS Debian Linux 12 Benchmark v1.1.0. The mapping to the Debian 13 benchmark is not built yet. "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
 *   **A15.** The pinned apt snapshots of both distributions hold `qemu-guest-agent`, and its `guest-exec` and `guest-file-*` commands work on the range machines.
 
 ## Critical User Journeys (CUJs)
@@ -375,7 +375,7 @@ The base design's 7 facts are built and keep their forms. `approver_keys` is bui
 | `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, or `unset` |
 | `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, one per line, sorted, or `none` |
 | `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$` | The running value, blanks collapsed, or `absent` |
-| `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, or `unset` |
+| `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, where an exact key wins over a glob in either file order, or `unset` |
 | `config_value` | Table `config_keys`: a file id and one of that file's keys, two argument words | The effective value of the key in that file and its drop-ins, or `unset` |
 | `pam_stack` | Table `pam_services` | The effective stack after `@include` and `include` and `substack` are expanded: one rule per line, `<type> <control> <module> <arguments>` |
 | `sudo_defaults` | None | The effective `Defaults` settings, one `<name> <value>` per line, sorted, with `-` as the value of a flag |
@@ -389,7 +389,7 @@ The base design's 7 facts are built and keep their forms. `approver_keys` is bui
 | `glob_meta` | Table `globs` | The same for each match of a fixed pattern, one line per file with its path |
 | `scan` | 0 to 16 excluded paths, each `^/[A-Za-z0-9._/-]{1,200}$` without `..` | Per class: the lines, the count and the SHA-256, then `complete` or `incomplete <reason>` ("The scan") |
 | `mount` | Table `mounts` | `not-separate`, or `<fstype> <options>` of the mount at that exact point |
-| `mount_persisted` | Table `mounts` | The options of the next boot, from `findmnt --fstab` and the mount unit with its drop-ins (`systemctl show`), or `none` |
+| `mount_persisted` | Table `mounts` | The options of the next boot, from `findmnt --fstab` and the mount unit with its drop-ins (`systemctl cat`, because `systemctl show -p Options` prints the running options), or `none` |
 | `unit` | Free: `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path)$` | `not-found`, or `<unit file state> <active state>` |
 | `active_units` | None | One line per loaded service unit that is active, activating or failed: name, service type, active state, sub-state, `NRestarts`, sorted |
 | `listening_ports` | None | One line per listening TCP or UDP socket: protocol, port, `local` or `non-local`, the owning unit or `-`, and `ruled` (`yes` when an accept rule of the running ruleset names the port) |
@@ -426,7 +426,7 @@ That is 36 new facts here and 2 in the advisories document: 45 with the base des
 | `accounts`, `groups` | `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs` | `passwd_shadow` | not built yet |
 | `shells`, `root_path`, `shell_settings` | `/etc/shells`, `/etc/login.defs`, `/etc/environment`, the login shell's files | `shell_settings` | not built yet |
 | `file_meta`, `glob_meta` | `lstat` | none | not built yet |
-| `mount`, `mount_persisted` | `findmnt`, `findmnt --fstab`, `systemctl show` of the mount unit | `findmnt`, `systemd_show` | not built yet |
+| `mount`, `mount_persisted` | `findmnt`, `findmnt --fstab`, `systemctl cat` of the mount unit | `findmnt`, `systemd_cat` (unit files with their drop-ins, the last `Options=` wins) | not built yet |
 | `unit`, `active_units` | `systemctl show` | `systemd_show` | not built yet |
 | `listening_ports` | `ss -Hlntup` | `ss` | not built yet |
 | `firewall_input`, `seawall_tables` | `nft -j list ruleset`, `/etc/seawall-target/nftables/` | `nft` | not built yet |
@@ -442,6 +442,8 @@ That is 36 new facts here and 2 in the advisories document: 45 with the base des
 | `scan` | The walk, `/var/lib/dpkg/info/*.list`, `dpkg --verify`, `getent` | `dpkg_info` | not built yet |
 
 The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`, `passwd_shadow`, `dpkg_status`, `ss` and `nft`.
+
+The raw outputs of these sources on a freshly provisioned clean machine of each range image are in `crates/checks/tests/fixtures/range/`, and each parser copies its fixtures from them.
 
 ### The scan
 
@@ -469,7 +471,7 @@ Each new step type follows the base design's `apply` order, with the signature f
 | --- | --- | --- | --- | --- | --- |
 | `sshd_set` | Table `sshd_settings` | Writes `/etc/ssh/sshd_config.d/00-seawall-<keyword>.conf` with one line, runs `sshd -t`, checks `sshd_option`, reloads `ssh` as the base design does | The file's bytes, device and inode, when it existed | Puts the bytes back or removes the file, `sshd -t`, reload | not built yet |
 | `sysctl_set` | Table `sysctl_settings` | Writes `/etc/sysctl.d/zz-seawall-<key>.conf`, sets the running value, checks `sysctl` and `sysctl_persisted` | The running value, and the file when it existed | Restores the file and the running value | not built yet |
-| `config_set` | Table `config_settings` | Drop-in files (`pwquality`, `journald`, `coredump`, `timesyncd`, `limits`): writes `<folder>/zz-seawall-<setting id>.conf`. Files without a drop-in folder (`login_defs`, `useradd_defaults`, `faillock`, `auditd`): replaces the key's active lines with one line in place of the first, or appends it. Then the table's after-action: `systemctl restart systemd-journald.service`, `systemctl restart systemd-timesyncd.service`, for `auditd` a reload signal, with `systemctl kill --signal=SIGHUP auditd.service` as the candidate, because `auditd.service` refuses a manual stop, or nothing | Drop-in: the file when it existed. Line: the whole file's bytes, device and inode | Drop-in: restore or remove. Line: when the file's bytes are those the step wrote, puts the saved bytes back, otherwise exit 2 | not built yet |
+| `config_set` | Table `config_settings` | Drop-in files (`pwquality`, `journald`, `coredump`, `timesyncd`, `limits`): writes `<folder>/zz-seawall-<setting id>.conf`. Files without a drop-in folder (`login_defs`, `useradd_defaults`, `faillock`, `auditd`): replaces the key's active lines with one line in place of the first, or appends it. Then the table's after-action: `systemctl restart systemd-journald.service`, `systemctl restart systemd-timesyncd.service`, for `auditd` `systemctl kill --signal=SIGHUP auditd.service`, which makes `auditd` reread its file (the range logged `DAEMON_CONFIG ... state=changed` on both images, in `auditd-sighup.max-log-file-changed`, while `systemctl reload auditd.service` fails there with "Job type reload is not applicable", and `auditd.service` refuses a manual stop), or nothing | Drop-in: the file when it existed. Line: the whole file's bytes, device and inode | Drop-in: restore or remove. Line: when the file's bytes are those the step wrote, puts the saved bytes back, otherwise exit 2 | not built yet |
 | `sudo_default_set` | Table `sudo_settings` | Writes `/etc/sudoers.d/zz_seawall_<setting>` (0440) with one `Defaults` line, `visudo -cf` on it, then `visudo -c` | The file when it existed | Restores or removes, `visudo -c` | not built yet |
 | `file_restrict` | Table `paths` | Clears the mode bits outside the entry's maximum mode and sets the entry's owner and group | Mode, owner, group, device, inode | Restores them when device and inode match | not built yet |
 | `glob_restrict` | Table `globs` | The same for each match | The same for each file | The same for each file that still matches | not built yet |

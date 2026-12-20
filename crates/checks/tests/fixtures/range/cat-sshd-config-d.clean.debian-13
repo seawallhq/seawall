@@ -1,0 +1,6 @@
+==> /etc/ssh/sshd_config.d/10-seawall-range.conf <==
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+
+==> /etc/ssh/sshd_config.d/50-cloud-init.conf <==
+PasswordAuthentication no

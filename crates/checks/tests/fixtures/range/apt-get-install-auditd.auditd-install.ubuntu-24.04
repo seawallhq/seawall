@@ -1,0 +1,6 @@
+No containers need to be restarted.
+
+No user sessions are running outdated binaries.
+
+No VM guests are running outdated hypervisor (qemu) binaries on this host.
+auditd 1:3.1.2-2.1ubuntu0.1

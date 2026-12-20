@@ -1,0 +1,9 @@
+stat: cannot statx '/etc/hosts.equiv': No such file or directory
+stat: cannot statx '/var/log/auth.log': No such file or directory
+stat: cannot statx '/var/log/syslog': No such file or directory
+stat: cannot statx '/var/log/audit': No such file or directory
+stat: cannot statx '/etc/at.allow': No such file or directory
+stat: cannot statx '/etc/cron.allow': No such file or directory
+stat: cannot statx '/etc/crontab': No such file or directory
+stat: cannot statx '/etc/cron.hourly': No such file or directory
+stat: cannot statx '/etc/cron.monthly': No such file or directory
