@@ -421,8 +421,9 @@ async fn run_limited(
 }
 
 /// Runs one command on a connected session and returns its exit status and output, for the
-/// caller to map. The command has `timeout` from the moment it is sent, which covers the write
-/// of `stdin` too, and at most `MAX_OUTPUT` bytes of stdout and of stderr. The bytes of `stdin`
+/// caller to map. The command has `timeout` from the call, which covers opening the channel,
+/// starting the command and writing `stdin`, and at most `MAX_OUTPUT` bytes of stdout and of
+/// stderr. A channel open that gets no answer within `timeout` ends as `RunError::TimedOut`. The bytes of `stdin`
 /// go to the command's standard input, and the end of input follows them. With `None`, the end
 /// of input follows the command at once, so a helper mode that reads its standard input reads
 /// nothing. The executor's `apply` sends the plan block and its signature this way, and every
@@ -612,7 +613,10 @@ fn whole_entries(stdout: &[u8]) -> usize {
         let Some(length) = length else {
             return stdout.len();
         };
-        match (line_end + 2).checked_add(length).map(|n| end + n) {
+        match end
+            .checked_add(line_end + 2)
+            .and_then(|n| n.checked_add(length))
+        {
             Some(next) if next <= stdout.len() => end = next,
             _ => return end,
         }
@@ -1088,6 +1092,11 @@ mod tests {
         // A whole header line with no length is left to the framing check.
         let bad = format!("{one}#seawall 2 0 x\n");
         assert_eq!(whole_entries(bad.as_bytes()), bad.len());
+        // A length that would wrap the offset ends the walk after the last whole entry.
+        let wraps = format!("{one}#seawall 2 0 {}\n", usize::MAX - 40);
+        assert_eq!(whole_entries(wraps.as_bytes()), one.len());
+        let huge = format!("{one}#seawall 2 0 {}\n", usize::MAX);
+        assert_eq!(whole_entries(huge.as_bytes()), one.len());
         let reads = [read(Fact::SshPasswordLogin), read(Fact::Pending)];
         let missing = missing_read(true, BATCH_TIMEOUT);
         assert_eq!(
