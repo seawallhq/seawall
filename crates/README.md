@@ -4,7 +4,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 
 | Crate | Kind | Holds | Design section |
 | --- | --- | --- | --- |
-| [checks/](checks/README.md) | Library | Check files: load, validate, state and plan. The area-file format and the library API of the check library, which the gateway does not use yet | "Check files" and "4. `crates/checks/`", and "Check format" of [check_library.md](../docs/designs/check_library.md) |
+| [checks/](checks/README.md) | Library | The check library: the area-file format, the state of a check on a target, the plan of a finding and the built-in profiles | "Check files" and "4. `crates/checks/`", and "Check format" of [check_library.md](../docs/designs/check_library.md) |
 | [cli/](cli/README.md) | Program `seawall` | The command line | "7. `crates/cli/`" |
 | [evidence/](evidence/README.md) | Library | The record: write, read and verify | "Record" and "3. `crates/evidence/`" |
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |

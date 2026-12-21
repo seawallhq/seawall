@@ -30,8 +30,8 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 ## Code
 
 - [crates/README.md](crates/README.md): the Rust workspace and its ten crates
-- [crates/checks/README.md](crates/checks/README.md): the library of the check files
-- [checks-library/README.md](checks-library/README.md): the four check files that ship with Seawall
+- [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format and the library API
+- [checks-library/README.md](checks-library/README.md): the four area files and their checks that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
 - [crates/evidence/README.md](crates/evidence/README.md): the library of the record
 - [crates/executor/README.md](crates/executor/README.md): the executor service seawall-executord
