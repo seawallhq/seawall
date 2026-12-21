@@ -98,6 +98,10 @@ pub struct TestHandler {
     stall_after: Arc<Mutex<Option<usize>>>,
     /// The commands that get no reply: their channel stays open with no exit status.
     stalled: Arc<Mutex<HashSet<String>>>,
+    /// When set, the server neither accepts nor refuses a channel open.
+    hold_opens: Arc<AtomicBool>,
+    /// The channel opens that the server holds, kept so that none is refused on drop.
+    held: Arc<Mutex<Vec<ChannelOpenHandle>>>,
 }
 
 /// The command of a batch, which the server answers from its single replies.
@@ -161,7 +165,11 @@ impl server::Handler for TestHandler {
         reply: ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        reply.accept().await;
+        if self.hold_opens.load(Ordering::SeqCst) {
+            self.held.lock().unwrap().push(reply);
+        } else {
+            reply.accept().await;
+        }
         Ok(())
     }
 
@@ -291,6 +299,7 @@ pub struct SshServer {
     inputs: Arc<Mutex<Vec<Vec<u8>>>>,
     stall_after: Arc<Mutex<Option<usize>>>,
     stalled: Arc<Mutex<HashSet<String>>>,
+    hold_opens: Arc<AtomicBool>,
 }
 
 impl SshServer {
@@ -323,6 +332,7 @@ impl SshServer {
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let stall_after = Arc::new(Mutex::new(None));
         let stalled = Arc::new(Mutex::new(HashSet::new()));
+        let hold_opens = Arc::new(AtomicBool::new(false));
         let handler = TestHandler {
             read_key: read_key.public_key().clone(),
             replies: Arc::clone(&replies),
@@ -335,6 +345,8 @@ impl SshServer {
             batches: Arc::new(Mutex::new(HashSet::new())),
             stall_after: Arc::clone(&stall_after),
             stalled: Arc::clone(&stalled),
+            hold_opens: Arc::clone(&hold_opens),
+            held: Arc::new(Mutex::new(Vec::new())),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -374,6 +386,7 @@ impl SshServer {
             inputs,
             stall_after,
             stalled,
+            hold_opens,
         }
     }
 
@@ -396,6 +409,11 @@ impl SshServer {
     /// From now on, `command` gets no reply: its channel stays open with no exit status.
     pub fn stall_command(&self, command: &str) {
         self.stalled.lock().unwrap().insert(command.to_string());
+    }
+
+    /// From now on, the server neither accepts nor refuses a channel open, so no command runs.
+    pub fn hold_channel_opens(&self) {
+        self.hold_opens.store(true, Ordering::SeqCst);
     }
 
     /// From now on, each command gets its reply only after the end of its input.

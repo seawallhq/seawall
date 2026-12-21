@@ -52,6 +52,8 @@ const BATCH_HEADER_BYTES: usize = 32;
 /// The time that the session of a batch waits beyond the channel timeout before it ends, so the
 /// channel always ends first.
 const BATCH_SESSION_MARGIN: Duration = Duration::from_secs(10);
+/// The time after the deadline that a batch has to close its channel before it fails whole.
+const BATCH_CLOSE_GRACE: Duration = Duration::from_secs(2);
 
 /// Why a call gave no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -331,9 +333,11 @@ enum RunFail {
 
 /// Runs one command on a connected session, with a limit on the bytes of stdout and of stderr,
 /// until `end`. The bytes of `stdin` go to the command's standard input, and the end of input
-/// follows them. With `None`, the end of input follows the command at once. On the end instant,
-/// the run closes the channel and returns the output received so far, marked as timed out. A
-/// channel that closes with no exit status after the end instant has passed is timed out too.
+/// follows them. With `None`, the end of input follows the command at once. The end instant
+/// bounds the whole run, the opening of the channel and the start of the command included. On
+/// the end instant, the run closes the channel and returns the output received so far, marked as
+/// timed out, unless the exit status has arrived already. A channel that closes with no exit
+/// status after the end instant has passed is timed out too.
 async fn run_limited(
     connection: &mut Connection,
     command: &str,
@@ -342,20 +346,33 @@ async fn run_limited(
     stderr_limit: usize,
     end: Instant,
 ) -> Result<Ran, RunFail> {
-    let mut channel = connection
-        .handle
-        .channel_open_session()
-        .await
-        .map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
-    channel
-        .exec(true, command)
-        .await
-        .map_err(|e| RunFail::NotStarted(format!("starting the command: {e}")))?;
     let mut output = Output {
         exit: None,
         stdout: Vec::new(),
         stderr: Vec::new(),
     };
+    // A target that never confirms the channel or the command would hold the run until the
+    // session ends, so the end instant bounds both.
+    let opening = tokio::time::timeout_at(end, connection.handle.channel_open_session()).await;
+    let Ok(opened) = opening else {
+        return Ok(Ran {
+            output,
+            timed_out: true,
+        });
+    };
+    let mut channel = opened.map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
+    match tokio::time::timeout_at(end, channel.exec(true, command)).await {
+        Ok(started) => {
+            started.map_err(|e| RunFail::NotStarted(format!("starting the command: {e}")))?
+        }
+        Err(_) => {
+            let _ = channel.close().await;
+            return Ok(Ran {
+                output,
+                timed_out: true,
+            });
+        }
+    }
     // A command that ended at once can have closed the channel already, and then the input and
     // the end of input have no reader: the result below tells what happened.
     let sent = async {
@@ -377,10 +394,9 @@ async fn run_limited(
             Ok(None) => break,
             Err(_) => {
                 let _ = channel.close().await;
-                return Ok(Ran {
-                    output,
-                    timed_out: true,
-                });
+                // An exit status that arrived before the end instant is the command's result.
+                let timed_out = output.exit.is_none();
+                return Ok(Ran { output, timed_out });
             }
         };
         let (buf, data, limit) = match msg {
@@ -774,7 +790,15 @@ pub async fn inspect_batch_within(
         ));
     };
     let mut connection = connected?;
-    let result = batch_on(&mut connection, reads, &input, deadline, channel_timeout).await;
+    // Each step of the batch ends at `deadline` at the latest. This bound is a backstop for
+    // the closing of a channel after that.
+    let running = batch_on(&mut connection, reads, &input, deadline, channel_timeout);
+    let result = match tokio::time::timeout_at(deadline + BATCH_CLOSE_GRACE, running).await {
+        Ok(result) => result,
+        Err(_) => Err(ReadError::Deadline(
+            "the check deadline passed before the batch ended".into(),
+        )),
+    };
     connection.disconnect().await;
     result
 }

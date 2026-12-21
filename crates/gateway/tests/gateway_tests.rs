@@ -2817,6 +2817,24 @@ fn a_batch_keeps_the_entries_that_arrived_before_the_deadline() {
 }
 
 #[test]
+fn a_channel_that_never_opens_ends_at_the_deadline() {
+    let key = random_key();
+    let server = batch_server(&key);
+    server.hold_channel_opens();
+    let deadline = later(2);
+    let results = batch(&server, &key, &batch_reads(), deadline).unwrap();
+    assert!(
+        Instant::now() < deadline + Duration::from_secs(2),
+        "the batch ran past its deadline"
+    );
+    assert_eq!(
+        reasons(&results),
+        ["deadline", "deadline", "deadline", "deadline", "deadline"]
+    );
+    assert!(server.commands().is_empty(), "{:?}", server.commands());
+}
+
+#[test]
 fn a_batch_keeps_the_entries_that_arrived_before_the_channel_timeout() {
     let key = random_key();
     let server = batch_server(&key);
