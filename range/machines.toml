@@ -9,6 +9,9 @@
 # port 8080, and range/test-fixes.sh names the machine by that address in its scope file, so that
 # the health check tcp_connect reaches port 8080. Two machines cannot share an address, because
 # both forward port 8080.
+#
+# distribution is the value of os_release on the machine. seawall-library plants
+# (crates/library-tool) reads it to pick the machine's plants of range/plants.toml.
 
 [defaults]
 memory_mib = 1024
@@ -38,6 +41,7 @@ apt_snapshot = "20261216T000000Z"
 [[machine]]
 name = "debian-planted"
 image = "debian"
+distribution = "debian 13"
 planted = true
 ssh_port = 2201
 address = "127.0.0.2"
@@ -45,12 +49,14 @@ address = "127.0.0.2"
 [[machine]]
 name = "debian-clean"
 image = "debian"
+distribution = "debian 13"
 planted = false
 ssh_port = 2202
 
 [[machine]]
 name = "ubuntu-planted"
 image = "ubuntu"
+distribution = "ubuntu 24.04"
 planted = true
 ssh_port = 2203
 address = "127.0.0.3"
@@ -58,5 +64,6 @@ address = "127.0.0.3"
 [[machine]]
 name = "ubuntu-clean"
 image = "ubuntu"
+distribution = "ubuntu 24.04"
 planted = false
 ssh_port = 2204

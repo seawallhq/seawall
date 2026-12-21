@@ -23,6 +23,7 @@ pub use protocol::tables::ACCOUNTS;
 mod compare;
 mod format;
 pub mod library;
+pub mod plants;
 
 pub use compare::{Comparison, Unexpected};
 pub use format::FormatError;

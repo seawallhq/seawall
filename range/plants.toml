@@ -1,0 +1,98 @@
+# The plants of the test range: for each check of checks-library/, what makes a range machine
+# show its finding (planted) or stay clean (clean), and the value of each read on each. The
+# format is "Range formats" in docs/designs/check_library.md, and crates/checks/src/plants.rs
+# loads it. crates/checks/tests/plant_tests.rs evaluates every check on these values, and
+# `seawall-library plants <machine> [<variant>]` (crates/library-tool) writes the actions of one
+# machine as a shell script.
+#
+# A machine runs the actions of every plant that lists its distribution, in the order of this
+# file. A variant's plant replaces the base plant of its check on the planted machine, and its
+# actions run after those of every other plant, so no later action runs after the variant
+# breaks something.
+
+[[plant]]
+check = "ssh-password-login"
+# The file sorts after the helper's 00-seawall.conf and before 50-cloud-init.conf and
+# 60-cloudimg-settings.conf, and sshd keeps the first value it reads.
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/10-seawall-range.conf", content = "PasswordAuthentication yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/10-seawall-range.conf", content = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "ssh_password_login", planted_value = "enabled", clean_value = "disabled" }]
+
+[[plant]]
+check = "default-account-unlocked"
+# An empty password reads unlocked: passwd -S prints NP.
+planted = [{ action = "useradd", name = "guest", uid = 2000, shell = "/bin/bash", password = "empty" }]
+values = [
+  { fact = "account_state", argument = "admin", planted_value = "absent", clean_value = "absent" },
+  { fact = "account_state", argument = "debian", planted_value = "absent", clean_value = "absent" },
+  { fact = "account_state", argument = "guest", planted_value = "unlocked", clean_value = "absent" },
+  { fact = "account_state", argument = "pi", planted_value = "absent", clean_value = "absent" },
+  { fact = "account_state", argument = "test", planted_value = "absent", clean_value = "absent" },
+  { fact = "account_state", argument = "ubuntu", planted_value = "absent", clean_value = "absent" },
+  { fact = "account_state", argument = "user", planted_value = "absent", clean_value = "absent" },
+]
+
+[[plant]]
+check = "management-port-public"
+# A web server on port 8080 of every address, which the firewall does not filter.
+planted = [
+  { action = "write_file", path = "/var/lib/seawall-range/www/index.html", content = "Seawall range\n", mode = "0644", owner = "root", group = "root" },
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-www.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 8080
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8080 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-www.service" },
+]
+values = [{ fact = "listening", argument = "8080", planted_value = "non-local firewall=allowed", clean_value = "not-listening" }]
+
+# The versions are planted_version and fixed_version of the image of range/machines.toml.
+[[plant]]
+check = "package-below-fixed"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "libde265-0", version = "1.0.15-1+deb13u2" }]
+clean = [{ action = "install_package", name = "libde265-0", version = "1.1.3-0+deb13u1" }]
+values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.15-1+deb13u2", clean_value = "1.1.3-0+deb13u1" }]
+
+[[plant]]
+check = "package-below-fixed"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "libde265-0", version = "1.0.15-1build3" }]
+clean = [{ action = "install_package", name = "libde265-0", version = "1.0.15-1ubuntu0.2" }]
+values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.15-1build3", clean_value = "1.0.15-1ubuntu0.2" }]
+
+# The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
+# a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
+# with the reason read_failed. The read has no planted value: it fails.
+[[plant]]
+check = "package-below-fixed"
+variant = "dpkg-unreadable"
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "libde265-0", version = "1.0.15-1+deb13u2" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
+]
+values = [{ fact = "package_version", argument = "libde265-0" }]
+
+[[plant]]
+check = "package-below-fixed"
+variant = "dpkg-unreadable"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "install_package", name = "libde265-0", version = "1.0.15-1build3" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
+]
+values = [{ fact = "package_version", argument = "libde265-0" }]
