@@ -110,7 +110,7 @@ The case runs `seawall check --target` on the default machine of each chosen dis
 
 ### The case one-sudo
 
-One check run of a target makes one helper call, with one `sudo`. On the default machine of each chosen distribution, the case counts the lines of `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`, read through the admin channel, that hold `COMMAND=/usr/local/sbin/seawall-helper`. It runs `seawall check --target` of the machine, then counts again. It reads the journal again, once a second for up to 10 seconds, while the count has not changed. Then the count must have grown by exactly 1. A failure gives the `COMMAND=` part of the new lines only.
+One check run of a target makes one helper call, with one `sudo`. On the default machine of each chosen distribution, the case counts the lines of `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`, read through the admin channel, that hold `COMMAND=/usr/local/sbin/seawall-helper`. It runs `seawall check --target` of the machine, then counts again. It reads the journal again, once a second for up to 10 seconds, while the count has not changed. Once the count changes, it reads on until the count stays the same for 3 seconds. A second entry that lands late still counts. Then the count must have grown by exactly 1. A failure gives the `COMMAND=` part of the new lines only.
 
 ## The fix cases
 

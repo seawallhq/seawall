@@ -5,6 +5,7 @@
 //! count are portable, with unit tests. The cases are Linux only, as the range is.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -135,6 +136,23 @@ pub const HELPER_COMMAND: &str = "COMMAND=/usr/local/sbin/seawall-helper";
 
 /// The `sudo` entries of the helper in the output of
 /// `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`: the lines that hold [`HELPER_COMMAND`].
+/// How long `one-sudo` reads the journal again while it shows no new entry.
+const JOURNAL_WAIT: Duration = Duration::from_secs(10);
+
+/// How long the count must stay the same after it changed before `one-sudo` compares it.
+const JOURNAL_SETTLE: Duration = Duration::from_secs(3);
+
+/// Whether `one-sudo` stops reading the journal. `changed` is the time since the count last
+/// changed, `None` while it equals the count before the run. With no change, the reads stop
+/// after `JOURNAL_WAIT`. After a change, they stop once the count has stayed the same for
+/// `JOURNAL_SETTLE`, or at twice `JOURNAL_WAIT` when it keeps changing.
+pub fn journal_read_done(elapsed: Duration, changed: Option<Duration>) -> bool {
+    match changed {
+        None => elapsed >= JOURNAL_WAIT,
+        Some(since) => since >= JOURNAL_SETTLE || elapsed >= 2 * JOURNAL_WAIT,
+    }
+}
+
 pub fn sudo_count(journal: &[u8]) -> usize {
     journal
         .split(|&c| c == b'\n')
@@ -164,7 +182,9 @@ pub mod linux {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use super::{compare, file_of, parse, states_of, sudo_commands, sudo_count, write};
+    use super::{
+        compare, file_of, journal_read_done, parse, states_of, sudo_commands, sudo_count, write,
+    };
     use crate::agent::Agent;
     use crate::tools::{Ctx, Distribution, GatewaySpec, Outcome, Record, Role};
 
@@ -245,9 +265,6 @@ pub mod linux {
         Ok(paths)
     }
 
-    /// How long `one-sudo` reads the journal again while it shows no new entry.
-    const JOURNAL_WAIT: Duration = Duration::from_secs(10);
-
     /// The `sudo` entries of the journal, through the admin channel.
     async fn journal(agent: &mut Agent, machine: &str) -> Result<Vec<u8>, String> {
         let out = agent
@@ -282,10 +299,16 @@ pub mod linux {
             let before = sudo_count(&journal(&mut agent, &machine).await?);
             check_states(ctx, &machine)?;
             let start = Instant::now();
+            let mut last = before;
+            let mut changed_at: Option<Instant> = None;
             let (after, text) = loop {
                 let text = journal(&mut agent, &machine).await?;
                 let after = sudo_count(&text);
-                if after != before || start.elapsed() >= JOURNAL_WAIT {
+                if after != last {
+                    last = after;
+                    changed_at = Some(Instant::now());
+                }
+                if journal_read_done(start.elapsed(), changed_at.map(|t| t.elapsed())) {
                     break (after, text);
                 }
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -306,6 +329,23 @@ pub mod linux {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_journal_reads_wait_for_a_settled_count() {
+        let s = Duration::from_secs;
+        // No new entry: the reads go on until the wait ends.
+        assert!(!journal_read_done(s(9), None));
+        assert!(journal_read_done(s(10), None));
+        // A new entry: the reads go on until the count has stayed the same for the settle time,
+        // so a second entry that lands a second later is still counted.
+        assert!(!journal_read_done(s(1), Some(s(0))));
+        assert!(!journal_read_done(s(3), Some(s(2))));
+        assert!(journal_read_done(s(4), Some(s(3))));
+        // A change near the end of the wait still settles, past the wait.
+        assert!(!journal_read_done(s(11), Some(s(1))));
+        // A count that keeps changing stops at twice the wait.
+        assert!(journal_read_done(s(20), Some(s(0))));
+    }
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
