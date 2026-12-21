@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-// The accounts of `default-account-unlocked`, in file order: the helper's account list.
+// The accounts of `default-account-unlocked`, in read order: the helper's account list.
 use checks::ReadKey;
 use gateway::read::{self, ReadError};
 use protocol::facts::Fact;
@@ -956,7 +956,7 @@ fn scope_check_when_the_approver_keys_read_fails() {
 
 // --- check -------------------------------------------------------------------------------
 
-/// The built-in check files in file-name order, with their facts.
+/// The built-in checks in id order, with the facts they read.
 const CHECKS: [(&str, &str); 4] = [
     ("default-account-unlocked", "account_state"),
     ("management-port-public", "listening"),
@@ -964,7 +964,7 @@ const CHECKS: [(&str, &str); 4] = [
     ("ssh-password-login", "ssh_password_login"),
 ];
 
-/// A server whose helper matches and that answers each read of the four built-in files. The
+/// A server whose helper matches and that answers each read of the four built-in checks. The
 /// account `guest` answers the value `guest`, and every other account `absent`. Any other command
 /// exits 1.
 fn check_server(
@@ -1035,11 +1035,15 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
         if line["kind"] == "refusal" {
             assert_eq!(entry["state"], "refused");
             assert_eq!(entry["check"], Value::Null);
+            assert_eq!(entry["items"], serde_json::json!([]));
             assert_eq!(entry["results"], serde_json::json!([]));
         } else {
             assert_eq!(entry["state"], line["state"], "{response}");
             assert_eq!(entry["check"], line["outputs"]["check"]);
-            assert_eq!(entry["results"], line["outputs"]["results"]);
+            let items = line["outputs"].get("items").cloned().unwrap_or(json!([]));
+            assert_eq!(entry["items"], items);
+            let results = line["outputs"].get("results").cloned().unwrap_or(json!([]));
+            assert_eq!(entry["results"], results);
         }
         assert_eq!(entry["reason"], line["outputs"]["reason"]);
         assert!(entry["fingerprint"].is_string());
@@ -1050,8 +1054,8 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
     lines
 }
 
-/// Asserts one `check` line of each built-in file on `web-1`, in file-name order, with
-/// these states.
+/// Asserts one `check` line of each built-in check on `web-1`, in id order, with these
+/// states.
 fn assert_check_lines(lines: &[Value], states: [&str; 4]) {
     assert_eq!(lines.len(), 4);
     for ((line, (id, fact)), state) in lines.iter().zip(CHECKS).zip(states) {
@@ -1059,7 +1063,10 @@ fn assert_check_lines(lines: &[Value], states: [&str; 4]) {
         assert_eq!(line["target"], "web-1");
         assert_eq!(line["state"], state, "{line}");
         assert_eq!(line["outputs"]["check"], id);
-        assert_eq!(line["outputs"]["fact"], fact);
+        for result in line["outputs"]["results"].as_array().unwrap() {
+            assert_eq!(result["fact"], fact, "{line}");
+        }
+        assert_eq!(line["outputs"]["os_release"], "debian 13");
     }
 }
 
@@ -1081,14 +1088,17 @@ fn check_of_a_target_with_findings() {
     assert_eq!(accounts.len(), 7);
     for (result, account) in accounts.iter().zip(ACCOUNTS) {
         assert_eq!(result["argument"], account);
-        let (value, state) = if account == "guest" {
-            ("unlocked", "finding")
+        let value = if account == "guest" {
+            "unlocked"
         } else {
-            ("absent", "clean")
+            "absent"
         };
         assert_eq!(result["value"], value);
-        assert_eq!(result["state"], state);
+        assert!(result.get("state").is_none(), "{result}");
     }
+    let guest = json!([{"key": "guest", "fields": ["unlocked"]}]);
+    assert_eq!(lines[0]["outputs"]["items"], guest);
+    assert_eq!(response["lines"][0]["items"], guest);
     let port = &lines[1]["outputs"]["results"][0];
     assert_eq!(port["argument"], "8080");
     assert_eq!(port["value"], "non-local firewall=allowed");
@@ -1097,10 +1107,18 @@ fn check_of_a_target_with_findings() {
     assert_eq!(package["class"], "human-only");
     assert_eq!(package["results"][0]["argument"], "libde265-0");
     assert_eq!(package["results"][0]["value"], "1.0.15-1+deb13u2");
+    assert_eq!(
+        package["items"],
+        json!([{"key": "libde265-0", "fields": ["1.0.15-1+deb13u2"]}])
+    );
     let login = &lines[3]["outputs"]["results"][0];
     assert_eq!(login["argument"], Value::Null);
     assert_eq!(login["value"], "enabled");
     assert_eq!(lines[3]["outputs"]["class"], "reversible");
+    assert_eq!(
+        lines[3]["outputs"]["items"],
+        json!([{"key": "ssh_password_login", "fields": ["enabled"]}])
+    );
     for line in &lines {
         assert_eq!(line["outputs"]["reason"], Value::Null);
         assert_eq!(line["inputs"]["request"]["target"], "web-1");
@@ -1125,9 +1143,9 @@ fn check_of_a_clean_target() {
     let lines = check_lines(&gw, &response);
     assert_check_lines(&lines, ["clean"; 4]);
     for line in &lines {
+        assert_eq!(line["outputs"]["items"], json!([]), "{line}");
         for result in line["outputs"]["results"].as_array().unwrap() {
-            assert_eq!(result["state"], "clean", "{line}");
-            assert_eq!(result["reason"], Value::Null);
+            assert!(result.get("read_reason").is_none(), "{line}");
         }
         assert!(line["outputs"].get("approver_keys").is_none(), "{line}");
     }
@@ -1155,12 +1173,130 @@ fn check_when_the_helper_cannot_read_a_fact() {
     let outputs = &lines[3]["outputs"];
     assert_eq!(outputs["reason"], "read_failed");
     let result = &outputs["results"][0];
-    assert_eq!(result["state"], "check_failed");
-    assert_eq!(result["reason"], "read_failed");
+    assert!(result.get("state").is_none(), "{result}");
     assert_eq!(result["value"], Value::Null);
     assert_eq!(result["read_reason"], "cannot_read");
     assert_eq!(result["detail"], "sshd -T failed");
     assert_eq!(response["lines"][3]["reason"], "read_failed");
+    assert_eq!(server.commands(), check_commands());
+}
+
+/// Asserts a fingerprint of 64 lowercase hex characters.
+fn assert_fingerprint(value: &Value) {
+    let text = value.as_str().unwrap_or_else(|| panic!("{value}"));
+    assert_eq!(text.len(), 64, "{text}");
+    assert!(
+        text.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+        "{text}"
+    );
+}
+
+/// The one target line of a target whose distribution no check lists, and its response entry.
+fn assert_target_line(response: &Value, line: &Value) {
+    assert_eq!(line["kind"], "check");
+    assert_eq!(line["target"], "web-1");
+    assert_eq!(line["state"], "clean");
+    assert_eq!(
+        line["outputs"],
+        json!({"check": null, "checks": 0, "os_release": "debian 12"})
+    );
+    let entries = response["lines"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{response}");
+    let entry = &entries[0];
+    assert_eq!(entry["target"], "web-1");
+    assert_eq!(entry["check"], Value::Null);
+    assert_eq!(entry["state"], "clean");
+    assert_eq!(entry["reason"], Value::Null);
+    assert_eq!(entry["items"], json!([]));
+    assert_eq!(entry["results"], json!([]));
+    assert_fingerprint(&entry["fingerprint"]);
+    assert_eq!(response["fingerprint"], entry["fingerprint"]);
+}
+
+#[test]
+fn a_target_of_another_distribution_gets_the_target_line() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("enabled"),
+        "unlocked",
+        "non-local firewall=allowed",
+        "1.0.15-1+deb13u2",
+    );
+    server.set_reply("inspect os_release", Reply::value("debian 12"));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let response = client.send(r#"{"op":"check","target":"web-1"}"#);
+    assert_eq!(response["ok"], true, "{response}");
+    let lines = check_lines(&gw, &response);
+    assert_eq!(lines.len(), 1);
+    assert_target_line(&response, &lines[0]);
+    // No check lists the distribution, so nothing past os_release is read.
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect os_release"]
+    );
+
+    // fix_plan of a check that the distribution does not have: not_a_finding with the line.
+    let from = gw.records().len();
+    let response = client.send(PLAN);
+    refused(&response, "not_a_finding");
+    let lines = gw.records()[from..].to_vec();
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0]["action"], "fix_plan");
+    assert_target_line(&response, &lines[0]);
+}
+
+#[test]
+fn retest_of_a_target_of_another_distribution_gets_the_target_line() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    server.set_reply("inspect os_release", Reply::value("debian 12"));
+    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    checked_record(&dir, &closed("web-1", "ssh-password-login"));
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let response = gw.connect().send(RETEST);
+    let lines = retest_lines(&gw, &response, 2);
+    assert_eq!(lines.len(), 1);
+    assert_target_line(&response, &lines[0]);
+}
+
+#[test]
+fn a_failed_os_release_read_gives_no_distribution() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("enabled"),
+        "unlocked",
+        "non-local firewall=allowed",
+        "1.0.15-1+deb13u2",
+    );
+    let cannot = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "no os-release\n".into(),
+    };
+    server.set_reply("inspect os_release", cannot);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_eq!(lines.len(), 4);
+    for (line, (id, _)) in lines.iter().zip(CHECKS) {
+        assert_eq!(line["outputs"]["check"], id);
+        assert_eq!(line["state"], "check_failed", "{line}");
+        assert_eq!(line["outputs"]["reason"], "no_distribution");
+        assert_eq!(line["outputs"]["items"], json!([]));
+        assert_eq!(line["outputs"]["os_release"], Value::Null);
+        assert_eq!(line["outputs"]["os_release_reason"], "cannot_read");
+        assert_eq!(line["outputs"]["os_release_detail"], "no os-release");
+    }
     assert_eq!(server.commands(), check_commands());
 }
 
@@ -1393,6 +1529,10 @@ fn plan_id(client: &mut Client) -> String {
     assert!(plan["expires"].as_str().unwrap().ends_with('Z'));
     assert_eq!(response["lines"][0]["check"], "ssh-password-login");
     assert_eq!(response["lines"][0]["state"], "finding");
+    assert_eq!(
+        response["lines"][0]["items"],
+        json!([{"key": "ssh_password_login", "fields": ["enabled"]}])
+    );
     let id = plan["plan_id"].as_str().unwrap();
     // The block names the same change, for the target's pinned host key.
     let text = plan["block"].as_str().unwrap();
@@ -1482,15 +1622,105 @@ fn second_plan_for_a_busy_target() {
     plan_id(&mut client);
     assert_eq!(
         server.commands(),
-        ["inspect helper_checksum", "inspect ssh_password_login"]
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect ssh_password_login"
+        ]
     );
     refused(&client.send(PLAN), "target_busy");
-    assert_eq!(server.commands().len(), 2, "the second plan ran a command");
+    assert_eq!(server.commands().len(), 3, "the second plan ran a command");
     let lines = gw.records();
     assert_eq!(lines.len(), 2);
     assert_eq!(lines[1]["kind"], "refusal");
     assert_eq!(lines[1]["target"], "web-1");
     assert_eq!(lines[1]["outputs"]["reason"], "target_busy");
+}
+
+#[test]
+fn fix_plans_of_an_account_and_a_port() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "unlocked",
+        "non-local firewall=allowed",
+        "1.1.3-0+deb13u1",
+    );
+    let scope = server.target("web-1", &server.host_key);
+    let gw = Gateway::start_with(NO_GROUP, &primary_group(), Some(&scope), Some(&key));
+    let mut client = gw.connect();
+    let response = client.send(
+        r#"{"op":"fix_plan","target":"web-1","check":"management-port-public","argument":"8080"}"#,
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["plan"];
+    assert_eq!(plan["check"], "management-port-public");
+    assert_eq!(plan["argument"], "8080");
+    assert_eq!(plan["step"], "firewall_restrict_port");
+    assert_eq!(
+        plan["params"],
+        json!(["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"])
+    );
+    assert_eq!(plan["guard_delay"], 30);
+    assert_eq!(
+        plan["health"],
+        json!([
+            { "health": "ssh_reconnect", "argument": null },
+            { "health": "tcp_connect", "argument": "8080" },
+        ])
+    );
+    let block = PlanBlock::parse(plan["block"].as_str().unwrap().as_bytes()).unwrap();
+    assert_eq!(block.step, StepType::FirewallRestrictPort);
+    assert_eq!(
+        block.args,
+        ["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"]
+    );
+    assert_eq!(block.guard, Some(30));
+    assert_eq!(
+        response["lines"][0]["items"],
+        json!([{"key": "8080", "fields": ["non-local firewall=allowed"]}])
+    );
+    let lines = gw.records();
+    assert_eq!(lines[0]["outputs"]["plan"], *plan);
+    assert_eq!(lines[0]["corr"], plan["plan_id"]);
+    assert_eq!(
+        server.commands(),
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect listening 8080"
+        ]
+    );
+    // The plan shows its health checks on the card.
+    let id = plan["plan_id"].as_str().unwrap();
+    let shown = client.send(&json!({ "op": "plan_show", "plan_id": id }).to_string());
+    assert_eq!(
+        shown["card"]["health"],
+        json!(["ssh_reconnect", "tcp_connect 8080"])
+    );
+
+    // The account plan, on a second gateway: one plan per target at a time.
+    let gw = Gateway::start_with(NO_GROUP, &primary_group(), Some(&scope), Some(&key));
+    let response = gw.connect().send(
+        r#"{"op":"fix_plan","target":"web-1","check":"default-account-unlocked","argument":"guest"}"#,
+    );
+    assert_eq!(response["ok"], true, "{response}");
+    let plan = &response["plan"];
+    assert_eq!(plan["step"], "account_lock");
+    assert_eq!(plan["params"], json!(["guest"]));
+    assert_eq!(plan["guard_delay"], Value::Null);
+    assert_eq!(
+        plan["health"],
+        json!([{ "health": "ssh_reconnect", "argument": null }])
+    );
+    // An account that the check reads but that is not a finding has no plan.
+    let gw = Gateway::start_with(NO_GROUP, &primary_group(), Some(&scope), Some(&key));
+    let response = gw.connect().send(
+        r#"{"op":"fix_plan","target":"web-1","check":"default-account-unlocked","argument":"pi"}"#,
+    );
+    refused(&response, "not_a_finding");
+    assert_eq!(response["lines"][0]["state"], "finding");
 }
 
 #[test]
@@ -1706,14 +1936,20 @@ fn fix_plan_of_a_human_only_finding() {
     let mut client = gw.connect();
     let response = client.send(ADVICE);
     let fingerprint = refused(&response, "not_reversible");
-    let detail = "libde265-0 1.0.11-1 is installed, and 1.1.3-0+deb13u1 fixes it on debian 13";
-    assert_eq!(response["detail"], detail, "{response}");
+    let library = checks::Library::built_in().unwrap();
+    let advice = library.check("package-below-fixed").unwrap().advice();
+    let detail = format!("libde265-0 1.0.11-1: {advice}");
+    assert_eq!(response["detail"], detail.as_str(), "{response}");
     let entries = response["lines"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{response}");
     assert_eq!(entries[0]["target"], "web-1");
     assert_eq!(entries[0]["check"], "package-below-fixed");
     assert_eq!(entries[0]["state"], "finding");
     assert_eq!(entries[0]["results"][0]["value"], "1.0.11-1");
+    assert_eq!(
+        entries[0]["items"],
+        json!([{"key": "libde265-0", "fields": ["1.0.11-1"]}])
+    );
     assert_ne!(entries[0]["fingerprint"], fingerprint.as_str());
     assert_eq!(
         server.commands(),
@@ -1796,8 +2032,12 @@ fn a_signed_approval_sends_the_block_and_the_signature() {
         response["fingerprint"]
     );
     assert_eq!(
-        server.commands()[..2],
-        ["inspect helper_checksum", "inspect ssh_password_login"]
+        server.commands()[..3],
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect ssh_password_login"
+        ]
     );
 }
 
@@ -2250,7 +2490,10 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
         } else {
             assert_eq!(entry["state"], line["state"], "{response}");
             assert_eq!(entry["check"], line["outputs"]["check"]);
-            assert_eq!(entry["results"], line["outputs"]["results"]);
+            let items = line["outputs"].get("items").cloned().unwrap_or(json!([]));
+            assert_eq!(entry["items"], items);
+            let results = line["outputs"].get("results").cloned().unwrap_or(json!([]));
+            assert_eq!(entry["results"], results);
         }
         assert_eq!(entry["reason"], line["outputs"]["reason"]);
     }
@@ -2259,7 +2502,7 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
     lines
 }
 
-/// CUJ 5: a weakness that returns after a fix is reported again, and only its check file runs.
+/// CUJ 5: a weakness that returns after a fix is reported again, and only its check runs.
 #[test]
 fn retest_reports_a_weakness_that_returns() {
     let (gw, server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
@@ -2273,7 +2516,7 @@ fn retest_reports_a_weakness_that_returns() {
     let response = client.send(r#"{"op":"check"}"#);
     assert_eq!(response["lines"][3]["state"], "clean", "{response}");
 
-    // The weakness is back: retest runs the one check file and reports the finding.
+    // The weakness is back: retest runs the one check and reports the finding.
     server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
     let from = gw.records().len();
     let seen = server.commands().len();
@@ -2289,7 +2532,11 @@ fn retest_reports_a_weakness_that_returns() {
     assert_eq!(response["skipped_checks"], json!([]));
     assert_eq!(
         server.commands()[seen..],
-        ["inspect helper_checksum", "inspect ssh_password_login"]
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect ssh_password_login"
+        ]
     );
 
     // The pair stays closed, so the next retest runs it again.
@@ -2304,7 +2551,7 @@ fn retest_reports_a_weakness_that_returns() {
 fn retest_with_no_closed_finding_writes_one_line() {
     let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let mut client = gw.connect();
-    // An open finding of a reversible check file is not closed.
+    // An open finding of a reversible check is not closed.
     check_lines(&gw, &client.send(r#"{"op":"check"}"#));
     let from = gw.records().len();
     let connections = server.connections();
@@ -2407,7 +2654,11 @@ fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
     );
     assert_eq!(
         server.commands(),
-        ["inspect helper_checksum", "inspect ssh_password_login"]
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect ssh_password_login"
+        ]
     );
 
     // With nothing left to run, the one line of no target names what was skipped.

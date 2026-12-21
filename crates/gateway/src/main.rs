@@ -10,16 +10,16 @@
 //! compares the checksum of the installed helper with the helper that ships with the tool. On
 //! each target that passes, it then reads `approver_keys` and compares it with the approvers
 //! files (`scope::approver_report`).
-//! `check` runs the same gate on each target, then runs the built-in check files on each target
-//! that passed it (`check_flow.rs`) and writes one record line for each check file and target.
-//! `fix_plan` runs the gate and one check file on one target and keeps a plan of the finding,
+//! `check` runs the same gate on each target, then runs the checks of the built-in library on each
+//! target that passed it (`check_flow.rs`) and writes one record line for each check and target.
+//! `fix_plan` runs the gate and one check on one target and keeps a plan of the finding,
 //! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
 //! line. `fix_approve` checks the approver's signature of the block against the approvers files
 //! (`gateway::approvers`), sends the plan with the block and the signature to the executor and
 //! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
 //! plans and finish no further steps of running ones, and `resume`, by an approver, clears it.
-//! Each writes one `control` line. `retest` reads the record and runs the gate and the check
-//! files behind closed findings and open human-only findings again, with action `retest`
+//! Each writes one `control` line. `retest` reads the record and runs the gate and the checks
+//! behind closed findings and open human-only findings again, with action `retest`
 //! (`retest.rs`). The gateway refuses every other operation with a reason,
 //! records the refusal and answers with the fingerprint of the new record line.
 //!
@@ -45,7 +45,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use checks::{CheckFile, HealthCheck};
+use checks::{Check, HealthSpec, Library, PlanInputs};
 use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::approvers::Approvers;
 use gateway::read::{self, ReadError};
@@ -748,8 +748,8 @@ fn gate_outcome(
 /// The state that all connections share.
 struct Gateway {
     config: Config,
-    /// The built-in check files, parsed once at start.
-    checks: Vec<CheckFile>,
+    /// The built-in check library, loaded once at start.
+    library: Library,
     /// The record writer. `None` after a failed append or a poisoned lock: the next request
     /// opens the record again, which removes a torn tail and reads the chain state from disk.
     record: Mutex<Option<Writer>>,
@@ -836,8 +836,8 @@ impl Gateway {
             .health
             .iter()
             .map(|check| match check {
-                HealthCheck::SshReconnect => "ssh_reconnect".to_string(),
-                HealthCheck::TcpConnect(port) => format!("tcp_connect {port}"),
+                HealthSpec::SshReconnect => "ssh_reconnect".to_string(),
+                HealthSpec::TcpConnect { port } => format!("tcp_connect {port}"),
             })
             .collect();
         json!({
@@ -1063,9 +1063,11 @@ impl Gateway {
         if targets.is_empty() {
             return self.no_target(caller, action, request, "lines");
         }
-        let runs: Vec<(scope::Target, Vec<&CheckFile>)> = targets
+        // Every check is in the profile `strict`.
+        let checks = self.library.profile("strict").unwrap_or_default();
+        let runs: Vec<(scope::Target, Vec<&Check>)> = targets
             .into_iter()
-            .map(|target| (target, self.checks.iter().collect()))
+            .map(|target| (target, checks.clone()))
             .collect();
         with_ssh(&self.config.read_key, |ssh| {
             self.check_files(caller, "check", request, &runs, ssh)
@@ -1074,9 +1076,9 @@ impl Gateway {
 
     /// Runs `retest`: it reads the record with the writer lock held, picks the closed pairs and
     /// the open human-only pairs (`retest.rs`), loads the scope file, and runs the gate and the
-    /// picked check files of each target in scope-file order, as `check` does, with action
+    /// picked checks of each target in scope-file order, as `check` does, with action
     /// `retest`. A target that the scope file does not hold goes to `skipped`, and a pair
-    /// whose check id names no built-in check file goes to `skipped_checks`.
+    /// whose check id names no built-in check goes to `skipped_checks`.
     fn retest(&self, caller: &Caller, request: &Value) -> Value {
         let action = Some("retest");
         let mut scanner = retest::Scanner::default();
@@ -1085,7 +1087,7 @@ impl Gateway {
             let outputs = json!({ "reason": reason, "detail": e.to_string() });
             return self.refuse(caller, action, request, None, reason, outputs);
         }
-        let mut selection = scanner.finish(&self.checks);
+        let mut selection = scanner.finish(&self.library);
         let targets = match self.targets(caller, action, request, None) {
             Ok(targets) => targets,
             Err(response) => return response,
@@ -1093,8 +1095,9 @@ impl Gateway {
         let mut runs = Vec::new();
         for target in targets {
             if let Some(ids) = selection.run.remove(&target.name) {
-                let files = self.checks.iter().filter(|f| ids.contains(&f.id)).collect();
-                runs.push((target, files));
+                let checks: Vec<&Check> =
+                    ids.iter().filter_map(|id| self.library.check(id)).collect();
+                runs.push((target, checks));
             }
         }
         // What is left names targets that the scope file does not hold.
@@ -1151,22 +1154,22 @@ impl Gateway {
         })
     }
 
-    /// Runs the gate of each target, one after the other, and its check files on each target
-    /// that passed it. It writes a line for a target stopped at the gate, and one line for each
-    /// check file on a target that passed, with this action. A failed record write ends the
-    /// request before any further read.
+    /// Runs the gate of each target, one after the other, and its checks on each target that
+    /// passed it. It writes a line for a target stopped at the gate, and the lines of
+    /// `check_flow::run` for a target that passed, with this action. A failed record write ends
+    /// the request before any further read.
     fn check_files(
         &self,
         caller: &Caller,
         action: &str,
         request: &Value,
-        runs: &[(scope::Target, Vec<&CheckFile>)],
+        runs: &[(scope::Target, Vec<&Check>)],
         ssh: &Ssh,
     ) -> Value {
         let action = Some(action);
         let mut lines = Vec::new();
         let mut last = None;
-        for (target, files) in runs {
+        for (target, checks) in runs {
             if let Gate::Stopped {
                 entry,
                 state,
@@ -1181,6 +1184,7 @@ impl Gateway {
                     "check": null,
                     "state": state,
                     "reason": reason,
+                    "items": [],
                     "results": [],
                     "fingerprint": fingerprint,
                 }));
@@ -1194,32 +1198,17 @@ impl Gateway {
             let read = |fact: &str, argument: Option<&str>| {
                 runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
             };
-            let mut run = check_flow::Run::new(files.iter().copied(), read);
-            for file in files {
-                let line = run.check(file);
-                let state = match line.state {
-                    "finding" => State::Finding,
-                    "check_failed" => State::CheckFailed,
-                    _ => State::Clean,
-                };
-                let results = line.outputs["results"].clone();
+            for line in check_flow::run(&self.library, checks, read) {
                 let entry = Entry {
                     kind: Kind::Check,
                     target: Some(target.name.clone()),
-                    outputs: line.outputs,
-                    state: Some(state),
+                    outputs: line.outputs.clone(),
+                    state: Some(record_state(line.state)),
                 };
                 let Some(fingerprint) = self.write(caller, action, request, entry) else {
                     return record_failed();
                 };
-                lines.push(json!({
-                    "target": target.name,
-                    "check": file.id,
-                    "state": line.state,
-                    "reason": line.reason,
-                    "results": results,
-                    "fingerprint": fingerprint,
-                }));
+                lines.push(line.entry(&target.name, &fingerprint));
                 last = Some(fingerprint);
             }
         }
@@ -1355,8 +1344,8 @@ impl<'a> Fix<'a> {
     }
 
     /// Runs `fix_plan`: the refusals before any connection, the reservation of the target, then
-    /// the gate and the one check file on the target, as `check` runs them. A finding for the
-    /// argument becomes a pending plan. A human-only file takes the path of `advise` after the
+    /// the gate and the one check on the target, as `check` runs them. A finding item for the
+    /// argument becomes a pending plan. A human-only check takes the path of `advise` after the
     /// refusals before any connection.
     fn plan(&self, name: &str, check: &str, argument: Option<&str>) -> Value {
         let gateway = self.gateway;
@@ -1374,18 +1363,15 @@ impl<'a> Fix<'a> {
         let Some(target) = scope.get(name) else {
             return self.refuse(Some(name), None, "not_in_scope", None);
         };
-        let Some(file) = gateway.checks.iter().find(|f| f.id == check) else {
+        let Some(found) = gateway.library.check(check) else {
             return self.refuse(Some(name), None, "unknown_check", None);
         };
-        if file.fix.is_none() {
-            if !check_flow::fits(file, argument) {
-                return self.refuse(Some(name), None, "argument_not_in_file", None);
-            }
-            return self.advise(name, target, file, argument);
-        }
-        let Some(planned) = file.plan(argument) else {
+        if !check_flow::fits(found, argument) {
             return self.refuse(Some(name), None, "argument_not_in_file", None);
-        };
+        }
+        if found.class() == checks::Class::HumanOnly {
+            return self.advise(name, target, found, argument);
+        }
         let reservation = match gateway.plans.reserve(name, unix_secs()) {
             Ok(reservation) => reservation,
             Err(reason) => return self.refuse(Some(name), None, reason, None),
@@ -1403,25 +1389,39 @@ impl<'a> Fix<'a> {
             nonce,
         };
         with_ssh(&gateway.config.read_key, |ssh| {
-            let line = match self.gate_and_check(name, target, file, ssh) {
-                Ok(line) => line,
+            let lines = match self.gate_and_check(name, target, found, ssh) {
+                Ok(lines) => lines,
                 Err(response) => return response,
             };
-            let finding = check_flow::finding_result(&line.outputs, argument).is_some();
-            let plan = if finding {
-                let made =
-                    fix_flow::Plan::new(id, name, planned, argument, settings, unix_secs(), &seal);
-                match made {
-                    Ok(plan) => Some(plan),
-                    Err(e) => {
-                        let detail = format!("the plan block: {e}");
-                        return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
+            let item = finding_item(found, &lines, argument).cloned();
+            let plan = match item {
+                Some(item) => {
+                    // The loader and fits rule out a refused argument and a step type that the
+                    // helper does not perform for the built-in checks.
+                    let Ok(spec) = found.plan(&item, &PlanInputs::default()) else {
+                        return self.refuse(Some(name), None, "argument_not_in_file", None);
+                    };
+                    let made = fix_flow::Plan::new(
+                        id,
+                        name,
+                        check,
+                        spec,
+                        argument,
+                        settings,
+                        unix_secs(),
+                        &seal,
+                    );
+                    match made {
+                        Ok(plan) => Some(plan),
+                        Err(e) => {
+                            let detail = format!("the plan block: {e}");
+                            return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
+                        }
                     }
                 }
-            } else {
-                None
+                None => None,
             };
-            let Some((entry, fingerprint)) = self.write_check(name, file, line, plan.as_ref())
+            let Some((entries, fingerprint)) = self.write_lines(name, check, lines, plan.as_ref())
             else {
                 return record_failed();
             };
@@ -1436,58 +1436,59 @@ impl<'a> Fix<'a> {
                     json!({
                         "ok": true,
                         "plan": shown,
-                        "lines": [entry],
+                        "lines": entries,
                         "fingerprint": fingerprint,
                     })
                 }
-                None => not_a_finding(entry),
+                None => not_a_finding(entries),
             }
         })
     }
 
-    /// The `fix_plan` of a human-only file: the gate and the one check file on the target, as
-    /// `check` runs them, with no reservation and no plan id, because a human-only finding never
-    /// becomes a plan. A finding for the argument is refused as `not_reversible`, with the
-    /// advice of the finding as `detail` and the check line in `lines`.
+    /// The `fix_plan` of a human-only check: the gate and the one check on the target, as `check`
+    /// runs them, with no reservation and no plan id, because a human-only finding never becomes
+    /// a plan. A finding item for the argument is refused as `not_reversible`, with the advice of
+    /// the item as `detail` and the check line in `lines`.
     fn advise(
         &self,
         name: &str,
         target: &scope::Target,
-        file: &CheckFile,
+        check: &Check,
         argument: Option<&str>,
     ) -> Value {
         with_ssh(&self.gateway.config.read_key, |ssh| {
-            let line = match self.gate_and_check(name, target, file, ssh) {
-                Ok(line) => line,
+            let lines = match self.gate_and_check(name, target, check, ssh) {
+                Ok(lines) => lines,
                 Err(response) => return response,
             };
-            let advice = check_flow::advice(file, &line.outputs, argument);
-            let Some((entry, _)) = self.write_check(name, file, line, None) else {
+            let advice =
+                finding_item(check, &lines, argument).map(|item| check_flow::advice(check, item));
+            let Some((entries, _)) = self.write_lines(name, check.id(), lines, None) else {
                 return record_failed();
             };
             let Some(detail) = advice else {
-                return not_a_finding(entry);
+                return not_a_finding(entries);
             };
             let mut response =
                 self.refuse(Some(name), None, "not_reversible", Some(detail.clone()));
             if response["error"] == "not_reversible" {
                 response["detail"] = json!(detail);
-                response["lines"] = json!([entry]);
+                response["lines"] = json!(entries);
             }
             response
         })
     }
 
-    /// The gate and one check file on the target, as `check` runs them. `Err` is the response
-    /// when the gate stopped the target: `not_a_finding` with the gate's line, which is written
-    /// here.
+    /// The gate and one check on the target, as `check` runs them: the lines of
+    /// `check_flow::run`. `Err` is the response when the gate stopped the target: `not_a_finding`
+    /// with the gate's line, which is written here.
     fn gate_and_check(
         &self,
         name: &str,
         target: &scope::Target,
-        file: &CheckFile,
+        check: &Check,
         ssh: &Ssh,
-    ) -> Result<check_flow::Line, Value> {
+    ) -> Result<Vec<check_flow::Line>, Value> {
         let (key, runtime) = match (gate(target, ssh, GateUse::FixPlan), ssh) {
             (Gate::Passed { .. }, Ok((key, runtime))) => (key, runtime),
             (Gate::Passed { .. }, Err(_)) => unreachable!("a gate that passed read the target"),
@@ -1508,45 +1509,40 @@ impl<'a> Fix<'a> {
         let read = |fact: &str, argument: Option<&str>| {
             runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
         };
-        Ok(check_flow::Run::new(std::slice::from_ref(file), read).check(file))
+        Ok(check_flow::run(&self.gateway.library, &[check], read))
     }
 
-    /// Writes the check line of a `fix_plan`, with the plan in its `outputs` and its id as
-    /// `corr` when there is one. Gives the entry of the response's `lines` and the fingerprint,
-    /// or `None` when the record write failed.
-    fn write_check(
+    /// Writes the lines of a `fix_plan`, with the plan in the `outputs` of the line of the check
+    /// `check` and its id as that line's `corr` when there is one. Gives the entries of the
+    /// response's `lines` and the fingerprint of the last line, or `None` when a record write
+    /// failed.
+    fn write_lines(
         &self,
         name: &str,
-        file: &CheckFile,
-        line: check_flow::Line,
+        check: &str,
+        lines: Vec<check_flow::Line>,
         plan: Option<&fix_flow::Plan>,
-    ) -> Option<(Value, String)> {
-        let results = line.outputs["results"].clone();
-        let mut outputs = line.outputs;
-        if let Some(plan) = plan {
-            outputs["plan"] = plan.json();
+    ) -> Option<(Vec<Value>, String)> {
+        let mut entries = Vec::new();
+        let mut last = String::new();
+        for line in lines {
+            let mut outputs = line.outputs.clone();
+            let own = line.check.as_deref() == Some(check);
+            let plan = plan.filter(|_| own);
+            if let Some(plan) = plan {
+                outputs["plan"] = plan.json();
+            }
+            let entry = Entry {
+                kind: Kind::Check,
+                target: Some(name.to_string()),
+                outputs,
+                state: Some(record_state(line.state)),
+            };
+            let corr = plan.map(|p| p.id.as_str());
+            last = self.write(self.action, corr, entry)?;
+            entries.push(line.entry(name, &last));
         }
-        let entry = Entry {
-            kind: Kind::Check,
-            target: Some(name.to_string()),
-            outputs,
-            state: Some(match line.state {
-                "finding" => State::Finding,
-                "check_failed" => State::CheckFailed,
-                _ => State::Clean,
-            }),
-        };
-        let corr = plan.map(|p| p.id.as_str());
-        let fingerprint = self.write(self.action, corr, entry)?;
-        let entry = json!({
-            "target": name,
-            "check": file.id,
-            "state": line.state,
-            "reason": line.reason,
-            "results": results,
-            "fingerprint": fingerprint,
-        });
-        Some((entry, fingerprint))
+        Some((entries, last))
     }
 
     /// Runs `fix_approve`: the refusals, the check of the approver's signature over the plan
@@ -1667,27 +1663,54 @@ impl<'a> Fix<'a> {
 }
 
 /// The response of `fix_plan` for a target that the gate stopped: `not_a_finding` with one
-/// response line that has no check and no results.
+/// response line that has no check, no items and no results.
 fn gate_stopped_response(name: &str, state: &str, reason: &str, fingerprint: &str) -> Value {
-    not_a_finding(json!({
+    not_a_finding(vec![json!({
         "target": name,
         "check": null,
         "state": state,
         "reason": reason,
+        "items": [],
         "results": [],
         "fingerprint": fingerprint,
-    }))
+    })])
 }
 
-/// The response of a `fix_plan` that found no finding for the argument.
-fn not_a_finding(line: Value) -> Value {
-    let fingerprint = line["fingerprint"].clone();
+/// The response of a `fix_plan` that found no finding for the argument, with the fingerprint of
+/// the last line.
+fn not_a_finding(lines: Vec<Value>) -> Value {
+    let fingerprint = lines
+        .last()
+        .map_or(Value::Null, |line| line["fingerprint"].clone());
     json!({
         "ok": false,
         "error": "not_a_finding",
-        "lines": [line],
+        "lines": lines,
         "fingerprint": fingerprint,
     })
+}
+
+/// The finding item for the argument of a `fix_plan` in the line of the check, or `None`. A
+/// check of another distribution has no line: the run gives the target line instead.
+fn finding_item<'a>(
+    check: &Check,
+    lines: &'a [check_flow::Line],
+    argument: Option<&str>,
+) -> Option<&'a checks::FindingItem> {
+    let line = lines
+        .iter()
+        .find(|l| l.check.as_deref() == Some(check.id()))?;
+    check_flow::finding_item(check, line, argument)
+}
+
+/// The record state of a line state of `check_flow`.
+fn record_state(state: &str) -> State {
+    match state {
+        "finding" => State::Finding,
+        "check_failed" => State::CheckFailed,
+        "not_checked" => State::NotChecked,
+        _ => State::Clean,
+    }
 }
 
 /// The health checks of a plan against the target of the scope file, with the read key. The
@@ -1699,7 +1722,7 @@ struct LiveHealth {
 }
 
 impl fix_flow::HealthChecks for LiveHealth {
-    fn run(&mut self, check: HealthCheck) -> health::Outcome {
+    fn run(&mut self, check: &HealthSpec) -> health::Outcome {
         let runtime = match &self.runtime {
             Some(runtime) => runtime,
             None => match tokio::runtime::Builder::new_current_thread()
@@ -1718,14 +1741,14 @@ impl fix_flow::HealthChecks for LiveHealth {
             },
         };
         match check {
-            HealthCheck::SshReconnect => runtime.block_on(health::ssh_reconnect(
+            HealthSpec::SshReconnect => runtime.block_on(health::ssh_reconnect(
                 &self.target,
                 Arc::clone(&self.key),
                 health::SSH_RECONNECT_TIMEOUT,
             )),
-            HealthCheck::TcpConnect(port) => runtime.block_on(health::tcp_connect(
+            HealthSpec::TcpConnect { port } => runtime.block_on(health::tcp_connect(
                 &self.target,
-                port,
+                *port,
                 health::TCP_CONNECT_TIMEOUT,
             )),
         }
@@ -1972,14 +1995,15 @@ fn main() {
     let _lock = lock_record(&config.record);
     let mut writer = Writer::open(&config.record, RECORD_FILE_BYTES)
         .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
-    let checks = check_flow::built_in().unwrap_or_else(|e| fail(e));
+    let library = Library::built_in()
+        .unwrap_or_else(|e| fail(format_args!("the built-in check library: {e}")));
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
     recover(&config, &mut writer, &plans);
     let listener = bind(&config.socket);
     let gateway = Arc::new(Gateway {
         config,
-        checks,
+        library,
         record: Mutex::new(Some(writer)),
         plans,
         control: Mutex::new(()),
@@ -2183,6 +2207,7 @@ mod tests {
                     "check": null,
                     "state": "refused",
                     "reason": "helper_too_old",
+                    "items": [],
                     "results": [],
                     "fingerprint": "fp",
                 }],
@@ -2673,7 +2698,7 @@ mod tests {
                 config_file: dir.join("config.toml"),
                 executor_socket: dir.join("x.sock"),
             },
-            checks: check_flow::built_in().unwrap(),
+            library: Library::built_in().unwrap(),
             record: Mutex::new(Some(writer)),
             plans: fix_flow::Table::default(),
             control: Mutex::new(()),

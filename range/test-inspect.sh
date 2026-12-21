@@ -11,16 +11,16 @@
 # The cases, in order, each with one "ok <case>" line:
 #   build            the gateway and the command line of this tree, and two gateways built from
 #                    changed scratch copies of the tree, for the failure cases below
-#   full-check       seawall check on the four targets: each check file gives finding on
+#   full-check       seawall check on the four targets: each check gives finding on
 #                    debian-planted and ubuntu-planted and clean on debian-clean and ubuntu-clean
 #   clean-target     seawall check --target debian-clean exits 0
 #   host-key         the scope file pins the host key of debian-clean for debian-planted:
 #                    refused, host_key_mismatch
 #   helper-checksum  a gateway whose helper/SHA256SUMS has 64 zeros as its x86_64 line:
 #                    refused, helper_checksum_mismatch on debian-clean
-#   helper-fails     a gateway whose package-below-fixed.toml names seawall-range-broken, which
+#   helper-fails     a gateway whose packages.toml names seawall-range-broken, which
 #                    range/provision.sh leaves half-installed on debian-clean: check_failed,
-#                    read_failed, read_reason cannot_read, and the other three files clean
+#                    read_failed, read_reason cannot_read, and the other three checks clean
 #   verify-chain     seawall evidence export of the record of all three gateways, then
 #                    scripts/verify_chain.py on the copy
 # The first failure prints "FAIL <case>: <what differed>" and stops the run. The last line is
@@ -153,11 +153,11 @@ grep -qx "$zeros  seawall-helper-x86_64" "$sums_file" ||
 build "$scratch/tree-helper" gateway-helper
 
 copy_tree "$scratch/tree-broken"
-checks_file=$scratch/tree-broken/checks-library/package-below-fixed.toml
-sed 's/^\[detect\.below\.libde265-0\]$/[detect.below.seawall-range-broken]/' "$checks_file" >"$checks_file.new"
+checks_file=$scratch/tree-broken/checks-library/packages.toml
+sed 's/argument = "libde265-0"/argument = "seawall-range-broken"/' "$checks_file" >"$checks_file.new"
 mv "$checks_file.new" "$checks_file"
-grep -qx '\[detect\.below\.seawall-range-broken\]' "$checks_file" ||
-  fail "the changed copy of package-below-fixed.toml does not name seawall-range-broken"
+grep -qF 'argument = "seawall-range-broken"' "$checks_file" ||
+  fail "the changed copy of packages.toml does not name seawall-range-broken"
 build "$scratch/tree-broken" gateway-broken
 for changed in gateway-helper gateway-broken; do
   if cmp -s "$scratch/bin/gateway-main" "$scratch/bin/$changed"; then
@@ -224,7 +224,7 @@ def need(cond, what):
 
 
 def check_lines(out, targets, want):
-    """One line for each check file on each target, with the state and reason of want(target, check)."""
+    """One line for each check on each target, with the state and reason of want(target, check)."""
     lines = out.get("lines")
     need(isinstance(lines, list), "the response has no lines array")
     need(len(lines) == 4 * len(targets), f"{len(lines)} lines, not {4 * len(targets)}")

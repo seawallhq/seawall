@@ -1,0 +1,16 @@
+# The ssh area. The format is in "Check format" of docs/designs/check_library.md. The range
+# plants PasswordAuthentication yes on the planted machines.
+
+[defaults]
+area = "ssh"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "ssh-password-login"
+title = "SSH does not accept password logins"
+class = "reversible"
+read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
+fix = { step = "ssh_disable_password_login" }
+advice = "SSH accepts password logins, so anyone who can reach the port can guess passwords. The fix turns password login off. Accounts that sign in with a password only can no longer sign in over SSH: give them a key first."

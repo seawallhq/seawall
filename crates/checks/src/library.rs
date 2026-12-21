@@ -2,8 +2,7 @@
 //! plan of a finding, and whether a stored line counts as accepted.
 //!
 //! "Check format", "Profiles" and "Exit codes" of docs/designs/check_library.md describe it. The
-//! gateway does not use it yet: it reads the check files of the base design through the API at
-//! the root of the crate.
+//! gateway loads [`Library::built_in`] once at start and runs its checks on each target.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};

@@ -6,10 +6,10 @@
 //! line of the pair. A check line of a pair is kind `check`, component `gateway`, action
 //! `check`, `fix_plan` or `retest`, with a string `target` and a string `outputs.check`. A
 //! closed pair stays closed, so every later `retest` runs it, also after a later finding or a
-//! reversed plan. An open human-only pair is a pair whose check id names a built-in check file of
-//! class `human-only`, that has a check line with state `finding`, and whose latest check line
+//! reversed plan. An open human-only pair is a pair whose check id names a built-in check of class
+//! `human-only`, that has a check line with state `finding`, and whose latest check line
 //! is not `clean`. `retest` runs it too, so the timer writes the `clean` line once a person
-//! has fixed it. A closed pair whose check id names no built-in check file is not run.
+//! has fixed it. A closed pair whose check id names no built-in check is not run.
 //!
 //! `Scanner` takes the record lines one at a time, as `evidence::read_chain` gives them, and
 //! `finish` gives the selection. The module reads no file and runs no command.
@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use checks::{CheckFile, Class};
+use checks::{Class, Library};
 use serde_json::Value;
 
 /// A pair of target and check id.
@@ -50,7 +50,7 @@ pub struct Scanner {
 pub struct Selection {
     /// The check ids to run on each target, both sorted.
     pub run: BTreeMap<String, BTreeSet<String>>,
-    /// The closed pairs whose check id names no built-in check file, sorted.
+    /// The closed pairs whose check id names no built-in check, sorted.
     pub skipped_checks: Vec<(String, String)>,
 }
 
@@ -100,12 +100,12 @@ impl Scanner {
         track.latest = state.to_string();
     }
 
-    /// The selection, against the built-in check files.
-    pub fn finish(self, checks: &[CheckFile]) -> Selection {
+    /// The selection, against the built-in library.
+    pub fn finish(self, library: &Library) -> Selection {
         let mut selection = Selection::default();
         for ((target, check), track) in self.pairs {
-            let file = checks.iter().find(|f| f.id == check);
-            let open_human_only = file.is_some_and(|f| f.class == Class::HumanOnly)
+            let file = library.check(&check);
+            let open_human_only = file.is_some_and(|c| c.class() == Class::HumanOnly)
                 && track.finding
                 && track.latest != "clean";
             if !(track.closed || open_human_only) {
@@ -126,8 +126,6 @@ mod tests {
     use super::*;
 
     use serde_json::json;
-
-    use crate::check_flow;
 
     fn line(kind: &str, action: &str, target: &str, state: Option<&str>, outputs: Value) -> Value {
         json!({
@@ -182,7 +180,7 @@ mod tests {
         for l in lines {
             scanner.line(l);
         }
-        scanner.finish(&check_flow::built_in().unwrap())
+        scanner.finish(&Library::built_in().unwrap())
     }
 
     fn runs(pairs: &[(&str, &str)]) -> Selection {
@@ -266,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_pair_with_no_built_in_check_file_is_skipped() {
+    fn a_closed_pair_with_no_built_in_check_is_skipped() {
         let lines = [
             checked("web-1", "renamed-check", "finding"),
             checked("web-1", "renamed-check", "clean"),

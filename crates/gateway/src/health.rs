@@ -1,11 +1,12 @@
-//! The health checks that a check file names in its `health` key: `ssh_reconnect` and
-//! `tcp_connect`. The fix flow runs them from the tool's machine after it applies a step, and
-//! writes the `Outcome` to the `outputs` of the step's record line.
+//! The health checks of a plan: `ssh_reconnect` and `tcp_connect`. The step type of the fix
+//! gives them (`StepType::health` in crates/protocol). The fix flow runs them from the tool's
+//! machine after it applies a step, and writes the `Outcome` to the `outputs` of the step's
+//! record line.
 //!
 //! Each check runs under a time limit that the caller gives and ends in a pass or a fail with a
 //! reason. Neither holds a lock or writes the record. See docs/designs/seawall.md, "Closed lists"
-//! (the Health types), "Check files" (the `health` key), "Processes on the tool's machine" (the
-//! gateway service) and "Detailed Implementation Plan", "5. `crates/gateway/`".
+//! (the Health types), "Check files" (the health checks of each step), "Processes on the tool's
+//! machine" (the gateway service) and "Detailed Implementation Plan", "5. `crates/gateway/`".
 
 use std::io;
 use std::net::SocketAddr;

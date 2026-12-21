@@ -15,14 +15,14 @@
 # one "ok <case>" line:
 #   build          the gateway, the executor and the command line of this tree, and a gateway
 #                  built from a changed scratch copy whose ssh_reconnect limit is 1 millisecond
-#   check          seawall check: each of the three reversible check files gives finding on
+#   check          seawall check: each of the three reversible checks gives finding on
 #                  each planted machine
-#   fix-closes     for each reversible file and planted machine: fix plan and fix approve, signed
+#   fix-closes     for each reversible check and planted machine: fix plan and fix approve, signed
 #                  with the range's approver key, end applied, and seawall check --target gives
-#                  clean for that file
+#                  clean for that check
 #   reverse        fix reverse of each of those plans ends reversed, the fact read over SSH
 #                  equals its value before the plan, and pending does not list the plan id
-#   health-fails   with the changed gateway, for each reversible file and planted machine: fix
+#   health-fails   with the changed gateway, for each reversible check and planted machine: fix
 #                  approve ends reversed after ssh_reconnect fails with timeout, the fact equals
 #                  its prior value, and pending does not list the plan id
 #   guard-reverse  the two reachability-affecting steps, applied directly as seawall-write with a
@@ -306,7 +306,7 @@ signed_plan() {
   cat "$scratch/plan.block" "$scratch/plan.block.sig" >"$scratch/signed.in"
 }
 
-# The fact that each reversible check file reads, and the argument of its finding.
+# The fact that each reversible check reads, and the argument of its finding.
 declare -A fact_words=(
   [ssh-password-login]="ssh_password_login"
   [default-account-unlocked]="account_state guest"
@@ -322,7 +322,7 @@ value=""
 now=""
 before=""
 
-# fact <machine> <check>: prints the fact of the check file, read as seawall-read. It runs in a
+# fact <machine> <check>: prints the fact of the check, read as seawall-read. It runs in a
 # command substitution, where fail cannot end the test, so the caller checks its exit.
 fact() {
   target_ssh seawall-read "$1" "inspect ${fact_words[$2]}"
@@ -435,7 +435,7 @@ start_executor
 start_gateway gateway-main
 
 # ---------------------------------------------------------------------------------------
-# Every reversible check file gives a finding on each planted machine.
+# Every reversible check gives a finding on each planted machine.
 
 case_name=check
 sw 1 check
@@ -459,7 +459,7 @@ for machine in $planted; do
     sw 0 fix approve "$plan_id" --key "$scratch/approver_ed25519"
     expect ended "$plan_id" applied
     applied_plan[$machine/$check]=$plan_id
-    # The other check files can still give findings, so the check exits 0 or 1.
+    # The other checks can still give findings, so the check exits 0 or 1.
     rc=0
     "$seawall" --json check --target "$machine" --socket "$socket" >"$scratch/out.json" 2>"$scratch/out.err" || rc=$?
     [ "$rc" -le 1 ] || fail "seawall check --target $machine exited $rc"

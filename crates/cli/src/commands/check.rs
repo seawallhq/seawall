@@ -1,4 +1,4 @@
-//! `check`: asks the gateway to run the check files and prints one line for each result.
+//! `check`: asks the gateway to run its checks and prints one line for each result.
 
 use std::path::Path;
 use std::time::Duration;

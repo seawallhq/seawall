@@ -23,7 +23,7 @@ struct CheckState {
 struct Latest(BTreeMap<(String, String), CheckState>);
 
 impl Latest {
-    /// Keeps the line when it is the result of one check file on one target: kind `check`,
+    /// Keeps the line when it is the result of one check on one target: kind `check`,
     /// component `gateway`, action `check` or `retest`, a string `target` and a string
     /// `outputs.check`. Lines with action `fix_plan` do not count. A
     /// later line of the same pair replaces the earlier one. A reason that is not a string counts

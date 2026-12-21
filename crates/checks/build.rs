@@ -2,8 +2,8 @@
 //!
 //! An area file is `checks-library/<area>.toml`, for an area name of src/areas.txt. The script
 //! writes `$OUT_DIR/areas.rs`: one `(name, include_str!(<absolute path>))` entry for each area
-//! file that exists, sorted by name. The other files of the folder, such as the check files of
-//! the base design and README.md, are not embedded.
+//! file that exists, sorted by name. The other files of the folder, such as README.md, are not
+//! embedded.
 
 use std::env;
 use std::fs;
