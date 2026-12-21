@@ -18,8 +18,8 @@
 # Each machine is one qemu-kvm process of this user, with user-mode networking and one
 # forward from 127.0.0.1:<ssh_port> to the machine's port 22. A machine with the key address
 # (127.0.0.<n>, n from 2 to 254) also gets the forwards <address>:<ssh_port> to its port 22 and
-# <address>:8080 to its port 8080, so that the health check tcp_connect of range/test-fixes.sh has
-# a port 8080 to reach. Each machine also gets the admin channel: a virtio-serial port
+# <address>:8080 to its port 8080, so that the health check tcp_connect of the fix cases of
+# seawall-range-test has a port 8080 to reach. Each machine also gets the admin channel: a virtio-serial port
 # org.qemu.guest_agent.0 on the Unix socket <dir>/run/<machine>.qga of this host, where the
 # guest agent that provision.sh installs answers. Only this host reaches the socket, as only
 # this host reaches the forwards on 127.0.0.1. A socket path is at most 107 bytes, so up.sh

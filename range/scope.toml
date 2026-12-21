@@ -4,7 +4,8 @@
 # range/up.sh writes the copy of each run to <dir>/run/scope.toml, with the targets of the
 # machines it started and the host_key of each filled in, so that the tool pins the host keys of
 # that run. The machines listen on the loopback of the range host only (range/README.md).
-# range/test-fixes.sh puts the planted machines' own addresses in a scratch copy.
+# seawall-range-test (crates/range-test) writes a scratch copy for each case, with the targets
+# that the case uses, and the planted machines' own addresses for the fix cases.
 
 [[target]]
 name = "debian-planted"

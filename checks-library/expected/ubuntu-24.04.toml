@@ -1,0 +1,15 @@
+# The expected state of each check on ubuntu-default, the default machine of ubuntu 24.04.
+# seawall-range-test --bless-expected writes this file from a range run, and the case
+# default-expected compares each check of a run with it. A change of a state shows in the diff
+# of the pull request that makes it.
+#
+# A default machine is the pinned cloud image with only these changes (range/README.md, "The
+# default role"): the accounts seawall-read and seawall-write, the helper, its sudoers file, the
+# forced-command keys, the approvers file, the guest agent of the admin channel and the packages
+# openssh-server iproute2 nftables sudo, from apt folders of its own.
+
+[expected]
+"default-account-unlocked" = "finding"
+"management-port-public" = "clean"
+"package-below-fixed" = "clean"
+"ssh-password-login" = "clean"

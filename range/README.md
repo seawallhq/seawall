@@ -17,16 +17,14 @@ Each distribution has one machine of each role. The design is in [docs/designs/s
 | `debian-default` | Debian 13 | `default` | `127.0.0.1:2205` |
 | `ubuntu-default` | Ubuntu 24.04 | `default` | `127.0.0.1:2206` |
 
-Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`. That address has two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the fix range test connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
+Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine also has a loopback address of its own on the range host, the key `address` in `machines.toml`. That address has two more forwards: the SSH port to port 22, and port 8080 to the planted listener on port 8080. The health check `tcp_connect` of the fix cases connects to port 8080 of the target's host, so it needs those forwards. The two machines need two addresses, because both forward port 8080.
 
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the six machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`.
 *   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variant `dpkg-unreadable`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
-*   `test-inspect.sh`: the check range test, which "The check range test" describes.
-*   `test-fixes.sh`: the fix range test, which "The fix range test" describes.
-*   The Rust range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The Rust range test" describes it.
+*   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
 
@@ -72,7 +70,7 @@ range/down.sh
 | Form | What it does |
 | --- | --- |
 | `up.sh` | Starts every machine of `machines.toml`. |
-| `up.sh --distribution <d>` | Starts the machines of one distribution: `debian-13` or `ubuntu-24.04`, the value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so the shell tests need a run of the whole range. |
+| `up.sh --distribution <d>` | Starts the machines of one distribution: `debian-13` or `ubuntu-24.04`, the value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so run `seawall-range-test --distribution <d>` on it. |
 | `up.sh --variant <name> <dir>/run` | Restarts each planted machine of the running range whose distribution has a plant of the variant in `plants.toml`, with the variant's plant script. |
 | `up.sh --variant-end <dir>/run` | Restarts each machine that runs a variant with its base plant script. With no variant running, it prints a line and exits 0. |
 
@@ -156,7 +154,7 @@ The `integration` job sets `SEAWALL_RANGE_DIR` to `$RUNNER_TEMP/seawall-range`. 
 
 ## Reach the machines
 
-Each machine listens on the loopback of the range host only, because a planted machine takes password logins. The tunnel below carries the forwards on `127.0.0.1`, which the check range test uses. The forwards on the addresses of the planted machines are for the fix range test, which runs on the range host itself. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
+Each machine listens on the loopback of the range host only, because a planted machine takes password logins. The tunnel below carries the forwards on `127.0.0.1`, which the check cases of the range test use. The forwards on the addresses of the planted machines are for the fix cases, which run on the range host itself. The tool's machine reaches the forwards on the range host itself, or through an SSH tunnel. The tunnel uses the same port numbers and goes to `<range user>@<range host>` from the local settings:
 
 ```sh
 ssh -N -L 2201:127.0.0.1:2201 -L 2202:127.0.0.1:2202 -L 2203:127.0.0.1:2203 -L 2204:127.0.0.1:2204 -L 2205:127.0.0.1:2205 -L 2206:127.0.0.1:2206 "$SEAWALL_RANGE_USER@$SEAWALL_RANGE_HOST"
@@ -174,97 +172,65 @@ The QEMU guest agent gives each machine a second way in, which SSH and sudo do n
 
 `seawall-range-test` reads machine state through this channel, so a fix to SSH or sudo cannot cut it off. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
 
-## The check range test
+## The range test
 
-`test-inspect.sh` runs the checks of the tool against the planted and clean machines of a running range and changes nothing on a machine. It needs Linux, `cargo` and `python3`, and no root. It takes the run folder of `up.sh` as its one argument, or a copy of the run's `scope.toml` and `read_key`:
+`seawall-range-test`, the crate [crates/range-test](../crates/range-test/README.md), is the range test. One run checks a running range from end to end:
+
+*   It runs the checks of the tool on the planted and clean machines. Each check must be `finding` on a planted machine and `clean` on a clean one.
+*   It compares every check on each `default` machine with the expected file of its distribution.
+*   It runs each fix of the tool on the planted machines, and its reverse.
+*   It sends refused inputs and signed plans to the helper of each machine.
+
+It needs Linux, `cargo` and `python3`, and no root. It runs on the range host or on the CI runner, because the fix cases reach the planted machines on their own addresses. Run it as the user that ran `up.sh`, whom the run's `approvers` file names, from the repository root:
 
 ```sh
 range/up.sh
-range/test-inspect.sh <dir>/run
+cargo run --locked --release -p range-test -- --run <dir>/run
 range/down.sh
 ```
 
-The test runs on the range host, or on a Linux machine that reaches the forwards through the tunnel of "Reach the machines". A gateway in a container reaches the tunnel of its host as `host.docker.internal`. In that case, set `SEAWALL_RANGE_TARGET_HOST=host.docker.internal`. The test puts that host in a scratch copy of the scope file, which holds only the four targets `debian-planted`, `debian-clean`, `ubuntu-planted` and `ubuntu-clean`. It builds with `CARGO_TARGET_DIR`, or else with `target/` of the tree.
+The run folder must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`. The test never writes to it. It reads the role, the distribution and the address of each machine from `machines.toml`. With `SEAWALL_RANGE_MACHINES`, it reads the file that the variable names, the one that `up.sh` read. A planted machine without an address stops the run with `FAIL setup`.
 
-The test runs from a scratch folder and never changes a machine or the shipped code. It builds the gateway and the command line of the tree. Then it builds two more gateways from changed scratch copies of the tree, for the failure cases. Each gateway gives both roles to the primary group of the user that runs the test.
+The test runs from a scratch folder and never changes the shipped code. It builds the gateway, the executor and the command line of the tree. It also builds three gateways from changed scratch copies of the tree, for the failure cases. Each gateway gives both roles to the primary group of the user that runs the test.
 
-The three gateways take no `--config`, so `check` reads the default `/etc/seawall/config.toml`. When that file is missing, `check` uses the default check deadline of 900 seconds. All three gateways write to one record. The cases, in order:
+The cases, in order:
 
-| Case | What it does | What passes |
-| --- | --- | --- |
-| `build` | The three builds | Each build works, and the two changed gateways differ from the first |
-| `full-check` | `seawall check` on the four targets | Exit 1 and 16 entries in `lines`. Each check is `finding` on `debian-planted` and `ubuntu-planted`, and `clean` on `debian-clean` and `ubuntu-clean`. Each line has a fingerprint |
-| `clean-target` | `seawall check --target debian-clean` | Exit 0, and each check is `clean` |
-| `host-key` | The scope file pins the host key of `debian-clean` for `debian-planted`, with no restart of the gateway | Exit 1, and the one line is `refused` with `host_key_mismatch` |
-| `helper-checksum` | A gateway built from a copy of the tree whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line checks `debian-clean` | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
-| `helper-fails` | A gateway whose `packages.toml` names `seawall-range-broken` checks `debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its result has `read_reason` `cannot_read`. The other three checks are `finding` |
-| `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0 |
+| Case | What passes |
+| --- | --- |
+| `build` | Each build works, and the four gateways are four different binaries |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine and `clean` on each clean one |
+| `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
+| `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
+| `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
+| `helper-fails` | A gateway whose `packages.toml` names `seawall-range-broken` gets `check_failed` with `read_failed` for `package-below-fixed` on `debian-planted` |
+| `default-expected` | Every check on `debian-default` and `ubuntu-default` has the state of `checks-library/expected/<distribution>.toml` |
+| `one-sudo` | One check of a default machine adds exactly one `sudo` entry of the helper to the machine's journal |
+| `check` | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
+| `fix-closes` | The fix of each of those checks on each planted machine, approved with the range's approver key, ends `applied`, and the check is then `clean` |
+| `reverse` | The reverse of each of those plans ends `reversed`, and the fact equals its value before the plan |
+| `health-fails` | With a gateway whose `ssh_reconnect` limit is 1 millisecond, each fix ends `reversed`, and the fact equals its value before the plan |
+| `guard-reverse` | Two signed steps with a guard delay of 30 seconds and no `confirm` change their facts, and each planted machine reverses them by itself within 120 seconds |
+| `refused-forced` | Every refused case of the helper's tests, sent through the forced commands of both accounts, is refused. `pending` is unchanged, and `none` on each clean machine |
+| `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason |
+| `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
 
 The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives its four findings. A clean machine has no such entry, so it stays clean for every check that reads packages.
 
-Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-inspect: PASS` (exit 0) or `test-inspect: FAIL <case>` (exit 1). A usage error exits 2.
+The fix cases change the planted machines and reverse each change. A run that fails in `fix-closes` can leave a fix applied, so end every run with `down.sh`. `signed-plans` runs after the fix cases, which leave `guest` unlocked, as it needs.
 
-The `integration` workflow runs the test on a GitHub-hosted runner through `scripts/check-integration.sh`, as [AGENTS.md](../AGENTS.md) "The integration check" says.
+Each case writes a scope file of its own in the scratch folder, with only the targets it uses. The check cases put `SEAWALL_RANGE_TARGET_HOST` (default `127.0.0.1`) as the host of each target. A gateway in a container reaches the tunnel of "Reach the machines" on its host as `host.docker.internal`. In that case, set `SEAWALL_RANGE_TARGET_HOST=host.docker.internal`. The fix cases put each planted machine's own address as its host, so that the health check `tcp_connect` reaches its port 8080.
 
-## The fix range test
+The options:
 
-`test-fixes.sh` runs the fixes of the tool on a running range. Each fix closes its finding, and its reverse restores the fact. A failed health check reverses the fix, and the helper refuses every bad input that SSH carries. It needs Linux, `cargo`, `python3`, `ssh` and `ssh-keygen`, and no root. It runs on the range host or on the CI runner, because it reaches the planted machines on their own addresses. The default machines are not part of it. Its first argument is the run folder of `up.sh`, which must hold `scope.toml`, `read_key`, `write_key`, `known_hosts`, `approvers` and `approver_ed25519`. The gateway reads `approvers` and an empty revoked file, and every `fix approve` signs with `--key approver_ed25519`, the range's test approver key. So the test must run as the user that ran `up.sh`, whom `approvers` names. Its optional second argument is an export folder that must not exist yet:
+*   `--case <name>` runs one case, and first the cases it needs: `build` for a case that uses a gateway, and `check` and `fix-closes` for `reverse`.
+*   `--distribution <debian-13|ubuntu-24.04>` runs every case on the machines of one distribution. It goes with `up.sh --distribution`.
+*   `--export <folder>` copies the checked export of the fix cases' record to a folder that must not exist yet.
+*   `--out <folder>` writes the helper calls of `signed-plans` to `<folder>/signed-plans.jsonl`.
+*   `--bless-expected` writes the expected files of the default machines from the range, for review in a pull request.
 
-```sh
-range/up.sh
-range/test-inspect.sh <dir>/run
-range/test-fixes.sh <dir>/run [<export folder>]
-range/down.sh
-```
+Each case prints `ok <case>`, or `skip <case>: <reason>` when it needs a machine of another distribution. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `range-test: PASS` (exit 0) or `range-test: FAIL <case>` (exit 1). A usage error exits 2. [crates/range-test/README.md](../crates/range-test/README.md) gives each case in full.
 
-The test never writes to the run folder. It reads the role of each machine and the address of each planted machine from `machines.toml`, or from the file that `SEAWALL_RANGE_MACHINES` names, the one that `up.sh` read. It stops with `FAIL setup` when a planted machine has no address. In a scratch copy of the scope file, each planted machine gets its address as its host. The test's own SSH calls go to the forwards on `127.0.0.1`, with the run's keys and `known_hosts`.
-
-The test changes the planted machines and reverses each change. It builds the gateway, the executor and the command line of the tree. Then it builds a second gateway, `gateway-ssh-health`, from a scratch copy of the tree. In that copy, the time limit of `ssh_reconnect` is 1 millisecond, so the health check fails with `timeout`. It starts one executor and one gateway at a time. Each gateway gives both roles to the primary group of the user that runs the test, and has a guard delay of 120 seconds. Both gateways write to one record. The cases, in order:
-
-| Case | What it does | What passes |
-| --- | --- | --- |
-| `build` | The four builds | Each build works, and `gateway-ssh-health` differs from the gateway of the tree |
-| `check` | `seawall check` on every target of the run | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
-| `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve` signed with the range's approver key, then `seawall check --target` | The plan state is `applied`, and the check is `clean` |
-| `reverse` | `fix reverse` of each of those six plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | The plan state is `reversed`, and `ssh_reconnect` failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `guard-reverse` | The two reachability-affecting steps, `ssh_disable_password_login` and `firewall_restrict_port 8080 10.0.0.0/8`, applied over SSH as `seawall-write` with a signed plan block and a guard delay of 30 seconds and no `confirm`, on each planted machine | Each fact changes after the apply. Within 120 seconds, `pending` lists neither plan id, and each fact equals its value before the apply |
-| `refused-input` | Each case of `helper/tests/refused_input.sh --list` that the forced command can carry, sent over SSH to `debian-clean` and `ubuntu-clean` | A case whose first word is `inspect`, `apply`, `confirm` or `reverse` exits 64 with no output and one line on standard error. Any other case gets the refusal of `sudo`: exit 1 and no output. Afterwards, `pending` is `none` on both machines |
-| `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0. With an export folder, the test copies the checked export there |
-
-The `guard-reverse` case stands for a tool that is gone. The test sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it. The helper refuses an `apply` without a signature. So the test builds each plan block in the shell, as the gateway does. The block gets the target's host-key fingerprint from its line in `known_hosts`, a `not-after` time one hour ahead and a random nonce. It signs the block with `ssh-keygen -Y sign -n seawall-plan` and the range's approver key, and sends the block and the signature on the standard input of `apply`.
-
-The forced command of the key files splits the command on blanks. A case with an empty word or a blank inside a word arrives at the helper as a different input. Some of those inputs are valid commands. The test does not send such a case, nor the case with no words. It prints how many cases it sent and how many it did not, and fails when it sent none. The tests of `crates/helper`, which `scripts/check.sh` runs, run every case with its exact words.
-
-Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-fixes: PASS` (exit 0) or `test-fixes: FAIL <case>` (exit 1). A usage error exits 2.
-
-The `integration` workflow runs the test after the check range test, with the export folder `<dir>/fixes-record`. After the cases of the Rust range test, `scripts/check-integration.sh` converts that export with `seawall-record-trace`. Then `everystate conform` checks each plan's lines against `specs/Record.tla` and `specs/FixFlow.tla` (step label `conform`, [specs/README.md](../specs/README.md), "Trace conformance"). The same step checks the helper calls of the `signed-plans` case against `specs/SignedPlans.tla` ("The Rust range test" below). The proof that a record with a line out of order fails is `scripts/tests/test_record_conform.sh` in `scripts/check.sh`. The stub test of `check-integration.sh` covers only how the step is wired. The workflow uploads the export folder as the artifact `fixes-record`. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md). The record of a run with signed approvals is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
-
-## The Rust range test
-
-`seawall-range-test` runs range cases written in Rust. It has two cases:
-
-*   `refused-forced` sends every refused case of the helper's tests to each machine of the run's `scope.toml`. It sends them through the forced commands of `seawall-read` and `seawall-write`. Each call must be refused, by the helper with exit 64 or by `sudo` with exit 1.
-*   `signed-plans` sends plans of `account_lock guest` to `debian-planted` as `seawall-write`, each with its plan block on standard input. A plan signed with the range's approver key must apply and reverse. After each call, the case reads `/etc/shadow` through the admin channel. Each of these plans must be refused with its reason:
-    *   an unsigned plan
-    *   a plan with changed words
-    *   an expired plan
-    *   a plan signed by a key that is not enrolled
-    *   a plan for the host key of `debian-clean`
-    *   the signed plan, sent a second time
-
-It needs Linux and the run folder of `up.sh`, with `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and the socket `debian-planted.qga`. Run it after the shell tests. The fix range test leaves `guest` unlocked, as `signed-plans` needs it:
-
-```sh
-cargo run --locked --release -p range-test -- --run <dir>/run --case refused-forced
-cargo run --locked --release -p range-test -- --run <dir>/run --case signed-plans
-```
-
-The last line is `range-test: PASS` or `range-test: FAIL <case>`. The `integration` workflow runs both cases after the fix range test, in this order.
-
-The `signed-plans` case sends its plans to the helper directly, so it writes no record line. With `--out <folder>`, it writes one line per helper call to `<folder>/signed-plans.jsonl`. The workflow runs it with `--out <dir>/signed-plans-record`.
-
-Its step `conform` checks those lines against `specs/SignedPlans.tla` ([specs/README.md](../specs/README.md), "The signed-plans trace"), and the workflow uploads them as the artifact `signed-plans-record`. The reason that each refused plan returned in a CI run is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). [crates/range-test/README.md](../crates/range-test/README.md) gives the exit codes and what each call must return.
+The `integration` workflow runs the test through `scripts/check-integration.sh` on a GitHub-hosted runner, as [AGENTS.md](../AGENTS.md) "The integration check" says, with `--export <dir>/fixes-record` and `--out <dir>/signed-plans-record`. Then the step `conform` converts the export with `seawall-record-trace`, and `everystate conform` checks each plan's lines against `specs/Record.tla` and `specs/FixFlow.tla` ([specs/README.md](../specs/README.md), "Trace conformance"). The same step checks the helper calls of `signed-plans` against `specs/SignedPlans.tla` ([specs/README.md](../specs/README.md), "The signed-plans trace"). The proof that a record with a line out of order fails is `scripts/tests/test_record_conform.sh` in `scripts/check.sh`. The stub test of `check-integration.sh` covers only how the step is wired. The workflow uploads the export as the artifact `fixes-record` and the helper calls as the artifact `signed-plans-record`. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md), and the reason that each refused plan returned in a CI run is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
 ## How a machine is provisioned
 
@@ -276,7 +242,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   `write_files` puts `provision.sh`, its settings and staging copies of the permission rule and of the approvers file under `/var/lib/seawall-range/`, and `runcmd` runs the script.
 *   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On a `default` machine, it leaves `/etc/apt` as it is. Each of its apt calls reads the snapshot list from `/var/lib/seawall-range/snapshot.list`. Each keeps its package lists and cache under `/var/lib/seawall-range/apt/`. So the packages come from the same snapshot. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listener.
-*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of "The check range test". It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Two keys of a machine in `machines.toml` are optional, and no machine sets them today:
 

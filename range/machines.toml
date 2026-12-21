@@ -18,8 +18,8 @@
 #
 # A planted machine has an address of its own on the range host's loopback, 127.0.0.<n> with n
 # from 2 to 254. up.sh forwards <address>:<ssh_port> to its port 22 and <address>:8080 to its
-# port 8080, and range/test-fixes.sh names the machine by that address in its scope file, so that
-# the health check tcp_connect reaches port 8080. Two machines cannot share an address, because
+# port 8080, and the fix cases of seawall-range-test (crates/range-test) name the machine by that
+# address in their scope file, so that the health check tcp_connect reaches port 8080. Two machines cannot share an address, because
 # both forward port 8080.
 #
 # distribution is the value of os_release on the machine. seawall-library plants

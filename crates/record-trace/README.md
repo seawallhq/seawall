@@ -1,6 +1,6 @@
 # crates/record-trace
 
-This crate is `seawall-record-trace`, a build-time program that turns the record of a run into traces for `everystate conform`. The integration job uses it to check two things against the TLA+ specs of [specs/](../../specs/README.md): the record of the fix range test, and the helper calls of the `signed-plans` range case. It never ships with Seawall.
+This crate is `seawall-record-trace`, a build-time program that turns the record of a run into traces for `everystate conform`. The integration job uses it to check two things against the TLA+ specs of [specs/](../../specs/README.md): the record of the fix cases, and the helper calls of the `signed-plans` range case. It never ships with Seawall.
 
 ## What it converts
 

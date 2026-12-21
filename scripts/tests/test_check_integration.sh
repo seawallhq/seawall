@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# Tests scripts/check-integration.sh in a temporary repository with stub range/up.sh,
-# range/test-inspect.sh, range/test-fixes.sh and range/down.sh and a stub cargo first on PATH, which record
-# their calls, so it builds nothing and starts no virtual machine. Step 1: a change of Markdown
-# files, docs/ or .claude/ only is light and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base, an unknown
-# base and a missing base are heavy. Step 2: every heavy case first calls cargo run --locked -p xtask -- helper-test
-# --target aarch64-unknown-linux-musl from the repository root, then the range stubs run in order,
-# with the cargo run of the range-test case refused-forced after test-fixes.sh, the case signed-plans
-# with --out <dir>/signed-plans-record after it, then the conform step: the cargo run of record-trace and
-# a stub everystate conform for each trace of the record, then the cargo run of record-trace
-# --signed-plans and a stub everystate conform of its trace against SignedPlans.tla;
-# a failing helper-test prints "FAIL aarch64", calls no range stub and keeps <dir>/logs/ and
-# <dir>/fixes-record/; a failed test-inspect.sh calls
-# down.sh and not test-fixes.sh, a failed test-fixes.sh calls down.sh and no range-test, a failed
-# refused-forced call fails as range-test, calls down.sh and no signed-plans, a failed signed-plans
-# call calls down.sh and no conform, a conform that does not conform fails as conform and calls down.sh,
-# and so do a signed-plans trace that does not conform and a missing signed-plans trace,
-# a missing or other everystate fails setup and calls nothing, a failed up.sh calls no other
-# stub, and an existing <dir>/run/ calls neither cargo nor a stub. An <dir>/fixes-record/ and an
-# <dir>/signed-plans-record/ of an earlier run are removed before up.sh. The light and heavy cases run once more with GIT_DIR set to another repository,
-# as inside a git hook.
+# Tests scripts/check-integration.sh in a temporary repository with stub range/up.sh and
+# range/down.sh and a stub cargo first on PATH, which record their calls, so it builds nothing and
+# starts no virtual machine. Step 1: a change of Markdown files, docs/ or .claude/ only is light
+# and calls no stub; any other change, a rename of a heavy file to a light path, an all-zero base,
+# an unknown base and a missing base are heavy. Step 2: every heavy case first calls cargo run
+# --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl from the repository root,
+# then up.sh, then the one cargo run of seawall-range-test with --export <dir>/fixes-record and
+# --out <dir>/signed-plans-record, then the conform step: the cargo run of record-trace and a stub
+# everystate conform for each trace of the record, then the cargo run of record-trace
+# --signed-plans and a stub everystate conform of its trace against SignedPlans.tla, then down.sh.
+# A failing helper-test prints "FAIL aarch64", calls no range stub and keeps <dir>/logs/ and
+# <dir>/fixes-record/. A failed range-test call calls down.sh and no conform, and prints the last
+# lines of the console log of a variant, <machine>.<variant>.console, which the stub down.sh writes
+# to <dir>/logs/ as the real one copies it there. A conform that does not conform fails as conform
+# and calls down.sh, and so do a signed-plans trace that does not conform and a missing
+# signed-plans trace. A missing or other everystate fails setup and calls nothing, a failed up.sh
+# calls no other stub, and an existing <dir>/run/ calls neither cargo nor a stub. An
+# <dir>/fixes-record/ and an <dir>/signed-plans-record/ of an earlier run are removed before
+# up.sh. The light and heavy cases run once more with GIT_DIR set to another repository, as inside
+# a git hook.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
@@ -37,7 +37,7 @@ git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts/lib" "$work/range" "$work/docs" "$work/.claude" "$work/src"
 cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
-for stub in up down test-inspect test-fixes; do
+for stub in up down; do
   cat >"$work/range/$stub.sh" <<EOF
 #!/usr/bin/env bash
 echo "$stub \$*" >>"\$STUB_CALLS"
@@ -45,15 +45,24 @@ echo "$stub \$*" >>"\$STUB_CALLS"
 EOF
   chmod +x "$work/range/$stub.sh"
 done
+# STUB_CONSOLE=<name> makes the stub down.sh write the console log <dir>/logs/<name>, as the real
+# one copies the console logs of the run, those of a variant start among them, to <dir>/logs/.
+cat >"$work/range/down.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "down $*" >>"$STUB_CALLS"
+if [ -n "${STUB_CONSOLE:-}" ]; then
+  mkdir -p "$SEAWALL_RANGE_DIR/logs" && echo "console of $STUB_CONSOLE" >"$SEAWALL_RANGE_DIR/logs/$STUB_CONSOLE"
+fi
+[ "${STUB_FAIL:-}" != down ]
+EOF
 # The cargo of the helper-test and the range-test steps, first on PATH. STUB_FAIL=cargo fails the
-# helper-test, STUB_FAIL=range-test fails the call of the case refused-forced and
-# STUB_FAIL=signed-plans the call of the case signed-plans: the stub tells them apart by --case.
+# helper-test, and STUB_FAIL=range-test the call of seawall-range-test.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 echo "cargo $* in $PWD" >>"$STUB_CALLS"
 case "${STUB_FAIL:-}:$*" in
-  cargo:*helper-test* | range-test:*range-test*"--case refused-forced"* | signed-plans:*range-test*"--case signed-plans"*) exit 1 ;;
+  cargo:*helper-test* | range-test:*"-p range-test"*) exit 1 ;;
 esac
 # The record-trace runs of the conform step write the traces of one plan, or the signed-plans trace,
 # into their last argument. STUB_FAIL=signed-trace writes no signed-plans trace.
@@ -124,6 +133,7 @@ expect() {
   out="$(cd "$work" && env PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls" SEAWALL_RANGE_DIR="$tmp/range-dir" "$@" \
     bash scripts/check-integration.sh "$base" 2>&1)" || rc=$?
   calls="$(tr '\n' ';' <"$tmp/calls")"
+  printf '%s\n' "$out" >"$tmp/out"
   if [ "$rc" = "$want_rc" ] && [ "$(printf '%s\n' "$out" | tail -n 1)" = "$want_last" ] && [ "$calls" = "$want_calls" ]; then
     echo "ok: $name"
   else
@@ -136,10 +146,8 @@ expect() {
 # The repository root as the script's cd gives it, without the doubled / of a TMPDIR that ends in /.
 work_root="$(cd "$work" && pwd)" || exit 1
 cargo_call="cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl in $work_root;"
-range_test_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case refused-forced in $work_root"
-signed_plans_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --case signed-plans --out $tmp/range-dir/signed-plans-record in $work_root"
-range_prefix="${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;$range_test_call;"
-before_conform="${range_prefix}$signed_plans_call;"
+range_test_call="cargo run --locked --release -p range-test -- --run $tmp/range-dir/run --export $tmp/range-dir/fixes-record --out $tmp/range-dir/signed-plans-record in $work_root"
+before_conform="${cargo_call}up ;$range_test_call;"
 traces="$tmp/range-dir/traces"
 conform_calls="cargo run --locked --release -p record-trace -- $tmp/range-dir/fixes-record $traces in $work_root;\
 everystate conform -config specs/Record.conform.cfg -hidden 3 -trace $traces/pa.record.jsonl specs/Record.tla in $work_root;\
@@ -179,14 +187,18 @@ rename src/keep.rs src/keep.md
 expect "a rename of a heavy file to *.md is heavy" "$base_sha" 0 "check-integration.sh: PASS range" "$range_calls"
 
 change src/lib.rs
-expect "a failing test-inspect.sh calls down.sh and not test-fixes.sh" "$base_sha" 1 "check-integration.sh: FAIL test-inspect" \
-  "${cargo_call}up ;test-inspect $tmp/range-dir/run;down ;" STUB_FAIL=test-inspect
-expect "a failing test-fixes.sh calls down.sh and no range-test" "$base_sha" 1 "check-integration.sh: FAIL test-fixes" \
-  "${cargo_call}up ;test-inspect $tmp/range-dir/run;test-fixes $tmp/range-dir/run $tmp/range-dir/fixes-record;down ;" STUB_FAIL=test-fixes
-expect "a failing refused-forced call fails as range-test, calls down.sh and no signed-plans" "$base_sha" 1 \
-  "check-integration.sh: FAIL range-test" "${range_prefix}down ;" STUB_FAIL=range-test
-expect "a failing signed-plans call calls down.sh and no conform" "$base_sha" 1 "check-integration.sh: FAIL signed-plans" \
-  "${before_conform}down ;" STUB_FAIL=signed-plans
+expect "a failing range-test call calls down.sh and no conform" "$base_sha" 1 "check-integration.sh: FAIL range-test" \
+  "${before_conform}down ;" STUB_FAIL=range-test
+expect "a failing range-test call prints the console log of a variant" "$base_sha" 1 \
+  "check-integration.sh: FAIL range-test" "${before_conform}down ;" STUB_FAIL=range-test \
+  STUB_CONSOLE=debian-planted.dpkg-unreadable.console
+variant_log="$tmp/range-dir/logs/debian-planted.dpkg-unreadable.console"
+if ! grep -qxF "==> the last 50 lines of $variant_log" "$tmp/out" ||
+  ! grep -qxF "console of debian-planted.dpkg-unreadable.console" "$tmp/out"; then
+  echo "FAIL: the console log of a variant was not printed:"
+  sed 's/^/  /' "$tmp/out"
+  failures=$((failures + 1))
+fi
 expect "a trace that does not conform fails as conform and calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL conform" \
   "${before_conform}${conform_calls}down ;" STUB_FAIL=conform
 expect "a signed-plans trace that does not conform fails as conform and calls down.sh" "$base_sha" 1 \
