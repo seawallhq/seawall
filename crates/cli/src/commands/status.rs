@@ -18,16 +18,20 @@ struct CheckState {
     time: Value,
 }
 
+/// The check column of the target line, which has no check id. `-` is never a check id.
+const TARGET_LINE: &str = "-";
+
 /// The latest line of each pair of target and check id, sorted by target and then check id.
 #[derive(Debug, Default)]
 struct Latest(BTreeMap<(String, String), CheckState>);
 
 impl Latest {
-    /// Keeps the line when it is the result of one check file on one target: kind `check`,
+    /// Keeps the line when it is the result of one check on one target: kind `check`,
     /// component `gateway`, action `check` or `retest`, a string `target` and a string
-    /// `outputs.check`. Lines with action `fix_plan` do not count. A
-    /// later line of the same pair replaces the earlier one. A reason that is not a string counts
-    /// as null.
+    /// `outputs.check`. The target line of a target on which no check ran (`outputs.check` null
+    /// and `outputs.checks` 0) counts as the pair of the target and `-`, until a check line of
+    /// the target replaces it. Lines with action `fix_plan` do not count. A later line of the same
+    /// pair replaces the earlier one. A reason that is not a string counts as null.
     fn add(&mut self, line: &Value) {
         let is = |key: &str, want: &str| line.get(key).and_then(Value::as_str) == Some(want);
         if !(is("kind", "check")
@@ -36,13 +40,24 @@ impl Latest {
         {
             return;
         }
+        let target_line = line.pointer("/outputs/check") == Some(&Value::Null)
+            && line.pointer("/outputs/checks") == Some(&Value::from(0));
+        let check = if target_line {
+            Some(TARGET_LINE)
+        } else {
+            line.pointer("/outputs/check").and_then(Value::as_str)
+        };
         let (Some(target), Some(check), Some(state)) = (
             line.get("target").and_then(Value::as_str),
-            line.pointer("/outputs/check").and_then(Value::as_str),
+            check,
             line.get("state").and_then(Value::as_str),
         ) else {
             return;
         };
+        if !target_line {
+            self.0
+                .remove(&(target.to_string(), TARGET_LINE.to_string()));
+        }
         self.0.insert(
             (target.to_string(), check.to_string()),
             CheckState {
@@ -249,6 +264,35 @@ mod tests {
         let o = latest.outcome(FP.to_string());
         assert_eq!(o.lines, ["web-1 ssh-password-login finding"]);
         assert_eq!(o.code, 1);
+    }
+
+    #[test]
+    fn status_counts_the_target_line_until_a_check_line_replaces_it() {
+        let mut latest = Latest::default();
+        let target_line = record_line(
+            1,
+            "check",
+            "check",
+            Value::from("web-1"),
+            serde_json::json!({
+                "check": null,
+                "checks": 0,
+                "reason": "no_checks_for_distribution",
+                "os_release": "debian 12",
+                "state": "not_checked",
+            }),
+        );
+        latest.add(&target_line);
+        let o = latest.outcome(FP.to_string());
+        assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
+        assert_eq!(o.code, 1);
+
+        let mut latest = Latest::default();
+        latest.add(&target_line);
+        latest.add(&checked(2, "web-1", "a", "clean", Value::Null));
+        let o = latest.outcome(FP.to_string());
+        assert_eq!(o.lines, ["web-1 a clean"]);
+        assert_eq!(o.code, 0);
     }
 
     #[test]

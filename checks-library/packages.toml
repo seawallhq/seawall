@@ -1,0 +1,18 @@
+# The packages area. The format is in "Check format" of docs/designs/check_library.md. The
+# fixed versions are the fixed_version values of range/machines.toml: Debian 13 and Ubuntu
+# 24.04 each have their own. The range plants an older libde265-0. Advice only.
+
+[defaults]
+area = "packages"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "package-below-fixed"
+title = "Every installed package is at or above its security fix"
+class = "human-only"
+read = [
+  { fact = "package_version", argument = "libde265-0", finding_when = { version_below = "1.1.3-0+deb13u1" }, finding_when_by_distribution = { "ubuntu 24.04" = { version_below = "1.0.15-1ubuntu0.2" } } },
+]
+advice = "The installed version is below the version that fixes known vulnerabilities. Upgrade it to 1.1.3-0+deb13u1 or later on Debian 13, or to 1.0.15-1ubuntu0.2 or later on Ubuntu 24.04. Seawall does not upgrade packages."

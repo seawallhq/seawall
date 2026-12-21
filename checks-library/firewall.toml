@@ -1,0 +1,17 @@
+# The firewall area. The format is in "Check format" of docs/designs/check_library.md. The
+# range plants a web server on port 8080. Port 22 is not read: it listens on every range
+# machine. The fix allows only the private address ranges to reach the port.
+
+[defaults]
+area = "firewall"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "management-port-public"
+title = "No management port is open to every network"
+class = "reversible"
+read = [{ fact = "listening", argument = "8080", finding_when = { equals = "non-local firewall=allowed" } }]
+fix = { step = "firewall_restrict_port", allowed = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8" }
+advice = "A management port listens on a non-local address, and the firewall lets every network reach it. The fix lets only the private address ranges reach the port. Clients on public addresses can no longer reach it."

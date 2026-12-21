@@ -1,0 +1,26 @@
+# The accounts area. The format is in "Check format" of docs/designs/check_library.md. The
+# accounts are the helper's closed account list of "Closed lists" in docs/designs/seawall.md, in
+# its order. account_state prints absent for an account that does not exist, which is clean.
+# The range plants the account guest.
+
+[defaults]
+area = "accounts"
+distributions = ["debian 13", "ubuntu 24.04"]
+profiles = ["baseline", "strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "default-account-unlocked"
+title = "Default cloud accounts are locked"
+class = "reversible"
+read = [
+  { fact = "account_state", argument = "admin", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "debian", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "guest", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "pi", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "test", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "ubuntu", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+  { fact = "account_state", argument = "user", finding_when = { equals = "unlocked" }, unset_is = "clean" },
+]
+fix = { step = "account_lock" }
+advice = "A default account is unlocked, and its well-known name makes it a target for password guessing. The fix locks the account. Whoever signs in as that account can no longer sign in."

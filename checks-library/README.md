@@ -1,19 +1,21 @@
 # checks-library
 
-This folder holds the check files that ship with Seawall. Each file says which fact to read on a target, which value is a finding and, for a reversible file, which fix to apply. The format is in [Check files](../docs/designs/seawall.md#check-files) of the design and in [crates/checks/README.md](../crates/checks/README.md).
+This folder holds the area files of the check library that ship with Seawall. Each area file holds the checks of one area as `[[check]]` entries, with the keys they share in `[defaults]`. A check says which facts to read on a target and which values are a finding. It names the distributions it runs on and, for a reversible check, the fix to apply. The format is in [Check format](../docs/designs/check_library.md#check-format) of the check library design and in [crates/checks/README.md](../crates/checks/README.md). The gateway builds the area files into itself.
 
-## Files
+## Area files
 
-*   [ssh-password-login.toml](ssh-password-login.toml): finds password login over SSH. Reversible: the fix turns password login off. The range plants `PasswordAuthentication yes`.
-*   [default-account-unlocked.toml](default-account-unlocked.toml): finds an unlocked account from the helper's account list. Reversible: the fix locks the account. The range plants the account `guest`.
-*   [management-port-public.toml](management-port-public.toml): finds port 8080 listening on a non-local address while the firewall allows it. Reversible: the fix lets only the private address ranges reach the port. The range plants a web server on port 8080.
-*   [package-below-fixed.toml](package-below-fixed.toml): finds `libde265-0` below its fixed version, with one fixed version for Debian 13 and one for Ubuntu 24.04. Human-only: the tool gives advice and changes nothing. The range plants the release version of `libde265-0`.
+*   [ssh.toml](ssh.toml): `ssh-password-login` finds password login over SSH. Reversible: the fix turns password login off. The range plants `PasswordAuthentication yes`.
+*   [accounts.toml](accounts.toml): `default-account-unlocked` finds an unlocked account from the helper's account list. Reversible: the fix locks the account. The range plants the account `guest`.
+*   [firewall.toml](firewall.toml): `management-port-public` finds port 8080 listening on a non-local address while the firewall allows it. Reversible: the fix lets only the private address ranges reach the port. The range plants a web server on port 8080.
+*   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for Debian 13 and one for Ubuntu 24.04. Human-only: the tool gives advice and changes nothing. The range plants the release version of `libde265-0`.
+
+Each check runs on Debian 13 and Ubuntu 24.04 and is in the profiles `baseline` and `strict`. On a target of another distribution, a check writes no line.
 
 What the range plants on each machine is in [range/README.md](../range/README.md).
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads every file of this folder and checks it against the design and the range. Run it from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and checks each check against the range. Run it from the repository root:
 
 ```sh
 cargo test -p checks --locked

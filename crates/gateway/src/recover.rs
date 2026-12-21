@@ -603,11 +603,19 @@ mod tests {
 
     #[test]
     fn a_plan_restored_from_its_intent_equals_the_plan_of_the_flow() {
-        let file = crate::check_flow::built_in()
-            .unwrap()
-            .into_iter()
-            .find(|f| f.id == "management-port-public")
-            .unwrap();
+        let library = checks::Library::built_in().unwrap();
+        // The plan of a built-in check for the finding item `key`, as `fix_plan` makes it.
+        let spec = |id: &str, key: &str| {
+            let item = checks::FindingItem {
+                key: key.to_string(),
+                fields: Vec::new(),
+            };
+            library
+                .check(id)
+                .unwrap()
+                .plan(&item, &checks::PlanInputs::default())
+                .unwrap()
+        };
         let settings = gateway::config::Settings {
             guard_delay: 45,
             plan_expiry: 60,
@@ -617,11 +625,11 @@ mod tests {
             host_key: format!("SHA256:{}", "A".repeat(43)),
             nonce: "0123456789abcdef0123456789abcdef".into(),
         };
-        let planned = file.plan(Some("8080")).unwrap();
         let plan = Plan::new(
             "p1".into(),
             "web-1",
-            planned,
+            "management-port-public",
+            spec("management-port-public", "8080"),
             Some("8080"),
             settings,
             1_000,
@@ -649,15 +657,11 @@ mod tests {
         let mut outputs = plan.json();
         outputs["block"] = json!(5);
         assert!(Plan::from_json("web-1", &outputs).is_none());
-        let lock = crate::check_flow::built_in()
-            .unwrap()
-            .into_iter()
-            .find(|f| f.id == "default-account-unlocked")
-            .unwrap();
         let plan = Plan::new(
             "p2".into(),
             "web-2",
-            lock.plan(Some("guest")).unwrap(),
+            "default-account-unlocked",
+            spec("default-account-unlocked", "guest"),
             Some("guest"),
             settings,
             1_000,

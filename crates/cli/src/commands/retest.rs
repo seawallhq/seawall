@@ -17,7 +17,7 @@ pub(crate) fn retest(socket: &Path) -> Outcome {
 
 /// The outcome of a `retest` response line: the lines of `check`, then `skipped: <name>` for
 /// each target that the scope file does not hold, and `skipped check: <target> <check id>` for
-/// each pair whose check id names no built-in check file.
+/// each pair whose check id names no built-in check.
 fn retest_outcome(line: &[u8]) -> Outcome {
     let response = match parse_response(line, "lines", check_check_item) {
         Ok(response) => response,

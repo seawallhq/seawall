@@ -24,7 +24,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use checks::{HealthCheck, StepType};
+use checks::{HealthSpec, PlanSpec, StepType};
 use evidence::{Kind, State};
 use gateway::approvers::Signer;
 use gateway::config::Settings;
@@ -128,7 +128,7 @@ pub struct Plan {
     /// The guard delay of a reachability-affecting step, from the configuration read at
     /// `fix_plan`. `None` for `account_lock`.
     pub guard_delay: Option<u64>,
-    pub health: Vec<HealthCheck>,
+    pub health: Vec<HealthSpec>,
     /// Seconds since the epoch at which a pending plan expires.
     pub expires: u64,
     pub state: PlanState,
@@ -139,15 +139,18 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// A pending plan from the plan of a check file, made at `now` seconds since the epoch, with
-    /// its plan block: the target, the fingerprint of the target's pinned host key, the plan id,
-    /// the step, its words, the guard delay, the expiry as `not-after` and the nonce. An error
-    /// when a field does not have the block's form, which the forms of the scope file, the plan
-    /// id, the check files and the configuration rule out.
+    /// A pending plan of the check `check` from the plan of its finding item (`Check::plan`),
+    /// made at `now` seconds since the epoch, with its plan block: the target, the fingerprint
+    /// of the target's pinned host key, the plan id, the step, its words, the guard delay, the
+    /// expiry as `not-after` and the nonce. An error when a field does not have the block's
+    /// form, which the forms of the scope file, the plan id, the area files and the
+    /// configuration rule out.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         id: String,
         target: &str,
-        plan: checks::Plan,
+        check: &str,
+        plan: PlanSpec,
         argument: Option<&str>,
         settings: Settings,
         now: u64,
@@ -156,10 +159,10 @@ impl Plan {
         let mut plan = Plan {
             id,
             target: target.to_string(),
-            check: plan.check_id,
+            check: check.to_string(),
             argument: argument.map(str::to_owned),
             step: plan.step,
-            params: plan.parameters,
+            params: plan.words,
             guard_delay: plan
                 .step
                 .reachability_affecting()
@@ -201,7 +204,7 @@ impl Plan {
         let health: Vec<Value> = self
             .health
             .iter()
-            .map(|&h| {
+            .map(|h| {
                 let (name, argument) = health_name(h);
                 json!({ "health": name, "argument": argument })
             })
@@ -252,10 +255,11 @@ impl Plan {
             .map(|h| {
                 let argument = h.get("argument")?;
                 match (h.get("health")?.as_str()?, argument) {
-                    ("ssh_reconnect", Value::Null) => Some(HealthCheck::SshReconnect),
-                    ("tcp_connect", Value::String(port)) => {
-                        port.parse().ok().map(HealthCheck::TcpConnect)
-                    }
+                    ("ssh_reconnect", Value::Null) => Some(HealthSpec::SshReconnect),
+                    ("tcp_connect", Value::String(port)) => port
+                        .parse()
+                        .ok()
+                        .map(|port| HealthSpec::TcpConnect { port }),
                     _ => None,
                 }
             })
@@ -285,11 +289,11 @@ impl Plan {
     }
 }
 
-/// The name of a health check and its argument, as a check file and the record write them.
-fn health_name(check: HealthCheck) -> (&'static str, Option<String>) {
+/// The name of a health check and its argument, as the record writes them.
+fn health_name(check: &HealthSpec) -> (&'static str, Option<String>) {
     match check {
-        HealthCheck::SshReconnect => ("ssh_reconnect", None),
-        HealthCheck::TcpConnect(port) => ("tcp_connect", Some(port.to_string())),
+        HealthSpec::SshReconnect => ("ssh_reconnect", None),
+        HealthSpec::TcpConnect { port } => ("tcp_connect", Some(port.to_string())),
     }
 }
 
@@ -596,7 +600,7 @@ pub trait Executor {
 
 /// Runs one health check of a plan.
 pub trait HealthChecks {
-    fn run(&mut self, check: HealthCheck) -> Outcome;
+    fn run(&mut self, check: &HealthSpec) -> Outcome;
 }
 
 /// The executor at a Unix socket: one connection per request, one JSON line out and one in.
@@ -850,7 +854,7 @@ pub fn approve(
         table.set_state(&plan.id, PlanState::Unknown);
         health
     };
-    for &check in &plan.health {
+    for check in &plan.health {
         if table.stopped() {
             let health = stopped(health, &mut lines);
             return lines.response(plan, PlanState::Unknown, Some(health));
@@ -976,11 +980,17 @@ mod tests {
         check_deadline: 900,
     };
 
-    fn check_file(id: &str) -> checks::CheckFile {
-        crate::check_flow::built_in()
+    /// The plan of the built-in check `id` for the finding item `key`.
+    fn plan_spec(id: &str, key: &str) -> PlanSpec {
+        let library = checks::Library::built_in().unwrap();
+        let item = checks::FindingItem {
+            key: key.to_string(),
+            fields: Vec::new(),
+        };
+        library
+            .check(id)
             .unwrap()
-            .into_iter()
-            .find(|f| f.id == id)
+            .plan(&item, &checks::PlanInputs::default())
             .unwrap()
     }
 
@@ -992,12 +1002,14 @@ mod tests {
         }
     }
 
-    /// A pending plan of the check file `id` with this argument on `target`.
+    /// A pending plan of the check `id` with this argument on `target`. A check whose read
+    /// takes no argument has the fact's name as its item key.
     fn plan_of(id: &str, argument: Option<&str>, target: &str, plan_id: &str) -> Plan {
-        let planned = check_file(id).plan(argument).unwrap();
+        let planned = plan_spec(id, argument.unwrap_or("ssh_password_login"));
         Plan::new(
             plan_id.into(),
             target,
+            id,
             planned,
             argument,
             SETTINGS,
@@ -1078,14 +1090,14 @@ mod tests {
     /// Health checks that pass, apart from the ones named to fail.
     #[derive(Default)]
     struct FakeHealth {
-        fail: Vec<HealthCheck>,
-        ran: Vec<HealthCheck>,
+        fail: Vec<HealthSpec>,
+        ran: Vec<HealthSpec>,
     }
 
     impl HealthChecks for FakeHealth {
-        fn run(&mut self, check: HealthCheck) -> Outcome {
-            self.ran.push(check);
-            let passed = !self.fail.contains(&check);
+        fn run(&mut self, check: &HealthSpec) -> Outcome {
+            self.ran.push(check.clone());
+            let passed = !self.fail.contains(check);
             Outcome {
                 passed,
                 reason: (!passed).then_some("connect_failed"),
@@ -1402,12 +1414,11 @@ mod tests {
         )
         .unwrap();
         let settings = load_settings(&config).unwrap();
-        let planned = check_file("management-port-public")
-            .plan(Some("8080"))
-            .unwrap();
+        let planned = plan_spec("management-port-public", "8080");
         let plan = Plan::new(
             "p1".into(),
             "web-1",
+            "management-port-public",
             planned,
             Some("8080"),
             settings,
@@ -1467,7 +1478,10 @@ mod tests {
         );
         assert_eq!(
             health.ran,
-            [HealthCheck::SshReconnect, HealthCheck::TcpConnect(8080)]
+            [
+                HealthSpec::SshReconnect,
+                HealthSpec::TcpConnect { port: 8080 }
+            ]
         );
         assert_eq!(
             record.shape(),
@@ -1537,7 +1551,7 @@ mod tests {
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default();
         let mut health = FakeHealth {
-            fail: vec![HealthCheck::SshReconnect],
+            fail: vec![HealthSpec::SshReconnect],
             ran: Vec::new(),
         };
         let mut record = Record::new(None);
@@ -1548,7 +1562,7 @@ mod tests {
             json!({ "op": "reverse", "target": "web-1", "plan_id": "p1" })
         );
         // The first failed check stops the checks after it.
-        assert_eq!(health.ran, [HealthCheck::SshReconnect]);
+        assert_eq!(health.ran, [HealthSpec::SshReconnect]);
         assert_eq!(
             record.shape(),
             [
@@ -1574,7 +1588,7 @@ mod tests {
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default();
         let mut health = FakeHealth {
-            fail: vec![HealthCheck::SshReconnect],
+            fail: vec![HealthSpec::SshReconnect],
             ran: Vec::new(),
         };
         // Writes: approval, intent apply, outcome apply, intent reverse (fails), outcome.
@@ -1670,7 +1684,7 @@ mod tests {
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default().answer("reverse", error("mode_failed"));
         let mut health = FakeHealth {
-            fail: vec![HealthCheck::SshReconnect],
+            fail: vec![HealthSpec::SshReconnect],
             ran: Vec::new(),
         };
         let mut record = Record::new(None);
@@ -1705,7 +1719,7 @@ mod tests {
         let table = table_with(&plan);
         let mut executor = FakeExecutor::default().answer("reverse", error("unreachable"));
         let mut health = FakeHealth {
-            fail: vec![HealthCheck::SshReconnect],
+            fail: vec![HealthSpec::SshReconnect],
             ran: Vec::new(),
         };
         let mut record = Record::new(None);
@@ -1745,7 +1759,7 @@ mod tests {
     }
 
     impl HealthChecks for StopThenFail<'_> {
-        fn run(&mut self, _check: HealthCheck) -> Outcome {
+        fn run(&mut self, _check: &HealthSpec) -> Outcome {
             self.table.stop();
             Outcome {
                 passed: false,
@@ -1828,7 +1842,7 @@ mod tests {
         // The one health check of the plan stops the gateway and passes.
         struct StopThenPass<'a>(&'a Table);
         impl HealthChecks for StopThenPass<'_> {
-            fn run(&mut self, _check: HealthCheck) -> Outcome {
+            fn run(&mut self, _check: &HealthSpec) -> Outcome {
                 self.0.stop();
                 Outcome {
                     passed: true,

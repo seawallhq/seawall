@@ -149,14 +149,14 @@ The test runs from a scratch folder and never changes a machine or the shipped c
 | Case | What it does | What passes |
 | --- | --- | --- |
 | `build` | The three builds | Each build works, and the two changed gateways differ from the first |
-| `full-check` | `seawall check` on the four targets | Exit 1 and 16 lines. Each check file is `finding` on `debian-planted` and `ubuntu-planted`, and `clean` on `debian-clean` and `ubuntu-clean`. Each line has a fingerprint |
-| `clean-target` | `seawall check --target debian-clean` | Exit 0, and each check file is `clean` |
+| `full-check` | `seawall check` on the four targets | Exit 1 and 16 lines. Each check is `finding` on `debian-planted` and `ubuntu-planted`, and `clean` on `debian-clean` and `ubuntu-clean`. Each line has a fingerprint |
+| `clean-target` | `seawall check --target debian-clean` | Exit 0, and each check is `clean` |
 | `host-key` | The scope file pins the host key of `debian-clean` for `debian-planted`, with no restart of the gateway | Exit 1, and the one line is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway built from a copy of the tree whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line checks `debian-clean` | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
-| `helper-fails` | A gateway whose `package-below-fixed.toml` names `seawall-range-broken` checks `debian-clean` | Exit 1. The package file is `check_failed` with `read_failed`, and its result has `read_reason` `cannot_read`. The other three files are `clean` |
+| `helper-fails` | A gateway whose `packages.toml` names `seawall-range-broken` checks `debian-clean` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its result has `read_reason` `cannot_read`. The other three checks are `clean` |
 | `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0 |
 
-The fixture of `helper-fails` is on `debian-clean`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check file names the package, so the full check of `debian-clean` stays `clean`.
+The fixture of `helper-fails` is on `debian-clean`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-clean` stays `clean`.
 
 Each case prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `test-inspect: PASS` (exit 0) or `test-inspect: FAIL <case>` (exit 1). A usage error exits 2.
 
@@ -181,9 +181,9 @@ The test changes the planted machines and reverses each change. It builds the ga
 | --- | --- | --- |
 | `build` | The four builds | Each build works, and `gateway-ssh-health` differs from the gateway of the tree |
 | `check` | `seawall check` on the four targets | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
-| `fix-closes` | For each of those three files on each planted machine: `fix plan`, `fix approve` signed with the range's approver key, then `seawall check --target` | The plan state is `applied`, and the check file is `clean` |
+| `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve` signed with the range's approver key, then `seawall check --target` | The plan state is `applied`, and the check is `clean` |
 | `reverse` | `fix reverse` of each of those six plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
-| `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each file on each planted machine | The plan state is `reversed`, and `ssh_reconnect` failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | The plan state is `reversed`, and `ssh_reconnect` failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | The two reachability-affecting steps, `ssh_disable_password_login` and `firewall_restrict_port 8080 10.0.0.0/8`, applied over SSH as `seawall-write` with a signed plan block and a guard delay of 30 seconds and no `confirm`, on each planted machine | Each fact changes after the apply. Within 120 seconds, `pending` lists neither plan id, and each fact equals its value before the apply |
 | `refused-input` | Each case of `helper/tests/refused_input.sh --list` that the forced command can carry, sent over SSH to `debian-clean` and `ubuntu-clean` | A case whose first word is `inspect`, `apply`, `confirm` or `reverse` exits 64 with no output and one line on standard error. Any other case gets the refusal of `sudo`: exit 1 and no output. Afterwards, `pending` is `none` on both machines |
 | `verify-chain` | `seawall evidence export` copies the record, and `scripts/verify_chain.py` checks the copy | Both exit 0. With an export folder, the test copies the checked export there |
@@ -227,7 +227,7 @@ Its step `conform` checks those lines against `specs/SignedPlans.tla` ([specs/RE
 Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 16 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, not in the user data. It uses `mkfs.vfat` and `mcopy`, which need no root.
 
 *   The machine gets one ed25519 host key from the run and no other.
-*   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the list of `default-account-unlocked.toml`, so with it a clean machine has a finding.
+*   `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is unlocked and is on the account list of `default-account-unlocked`, so with it a clean machine has a finding.
 *   `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of the permission rule and of the approvers file under `/var/lib/seawall-range/`, and `runcmd` runs the script.
 *   The script points apt at the dated snapshot of `machines.toml`, then follows `helper/install.md`: the packages, both accounts, the permission rule and the two public keys. On a planted machine it then plants the weaknesses below. On `debian-clean` it adds the fixture of "The check range test". It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it mounts the seed read-only from `/dev/disk/by-label/CIDATA` and installs the helper binary from it. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
@@ -236,14 +236,14 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check file of the design. A clean machine has none of them.
+Each planted machine has one weakness for each check of `checks-library/`. A clean machine has none of them.
 
-| Check file | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
-| `ssh-password-login.toml` | `PasswordAuthentication yes` in `/etc/ssh/sshd_config.d/10-seawall-range.conf`, which sorts after the helper's `00-seawall.conf` | `ssh_password_login`: `enabled` | `disabled` (the same file with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`) |
-| `default-account-unlocked.toml` | Account `guest` with the run's random password | `account_state guest`: `unlocked` | `absent` |
-| `management-port-public.toml` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
-| `package-below-fixed.toml` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite |
+| `ssh-password-login` | `PasswordAuthentication yes` in `/etc/ssh/sshd_config.d/10-seawall-range.conf`, which sorts after the helper's `00-seawall.conf` | `ssh_password_login`: `enabled` | `disabled` (the same file with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`) |
+| `default-account-unlocked` | Account `guest` with the run's random password | `account_state guest`: `unlocked` | `absent` |
+| `management-port-public` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
+| `package-below-fixed` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite |
 
 The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image. It has a security update after the release on both distributions. It depends only on libraries that the images have.
 

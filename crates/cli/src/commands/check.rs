@@ -1,4 +1,4 @@
-//! `check`: asks the gateway to run the check files and prints one line for each result.
+//! `check`: asks the gateway to run its checks and prints one line for each result.
 
 use std::path::Path;
 use std::time::Duration;
@@ -109,6 +109,15 @@ mod tests {
         assert_eq!(o.fingerprint.as_deref(), Some(FP));
         assert_eq!(o.error_text, None);
         assert_eq!(o.json["lines"][1]["results"][0]["argument"], Value::Null);
+    }
+
+    #[test]
+    fn the_target_line_is_not_clean() {
+        let o = check_line(&format!(
+            r#"{{"target":"web-1","check":null,"state":"not_checked","reason":"no_checks_for_distribution","items":[],"results":[],"fingerprint":"{FP}"}}"#
+        ));
+        assert_eq!(o.code, 1);
+        assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
     }
 
     #[test]

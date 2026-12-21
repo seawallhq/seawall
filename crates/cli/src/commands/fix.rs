@@ -22,7 +22,7 @@ use crate::gateway::{
 };
 use crate::output::Outcome;
 
-/// The longest response line of each fix command. One check file on one target reads at most
+/// The longest response line of each fix command. One check on one target reads at most
 /// 9 facts of 64 KiB of `detail`.
 pub(crate) const MAX_RESPONSE: u64 = 1024 * 1024;
 
@@ -35,7 +35,7 @@ const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome 
                          id in the record gives its end: see seawall evidence verify and the \
                          record files";
 
-/// `fix plan`: the gate and one check file on one target take at most the 360 seconds of a
+/// `fix plan`: the gate and one check on one target take at most the 360 seconds of a
 /// target in `check`, plus a minute.
 const FIX_PLAN_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(420),

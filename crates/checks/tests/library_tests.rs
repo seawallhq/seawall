@@ -1,61 +1,66 @@
-//! Tests of the check files in checks-library/: each loads through the crate, matches its row
-//! of the table in "Check files" of docs/designs/seawall.md, and lists what the test range
-//! plants (range/README.md and range/machines.toml).
+//! Tests of the check library: the built-in area files of checks-library/ (their checks, what
+//! the test range plants, range/README.md and range/machines.toml) and the library API.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use checks::{
-    ACCOUNTS, Check, CheckFile, CheckLine, Class, Comparison, Context, Cover, Covers, Evaluation,
-    Fact, Finding, FindingItem, FormatError, Health, HealthCheck, HealthSpec, Library, NoPlan,
-    PlanInputs, ReadKey, ReadOutcome, RequirementState, State, StepType, Unexpected,
-    counts_as_accepted, library, load,
+    ACCOUNTS, Check, CheckLine, Class, Comparison, Context, Cover, Covers, Evaluation, Fact,
+    FindingItem, FormatError, HealthSpec, Library, NoPlan, PlanInputs, ReadKey, ReadOutcome,
+    RequirementState, State, StepType, Unexpected, counts_as_accepted, library,
 };
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every `*.toml` file of checks-library/, loaded, by id.
-fn library() -> BTreeMap<String, CheckFile> {
-    let mut files = BTreeMap::new();
-    for entry in fs::read_dir(repo().join("checks-library")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().and_then(|e| e.to_str()) != Some("toml") {
-            continue;
-        }
-        let file = load(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        files.insert(file.id.clone(), file);
-    }
-    files
+/// The built-in library.
+fn built_in() -> Library {
+    Library::built_in().unwrap_or_else(|e| panic!("{e}"))
 }
 
-fn get<'a>(files: &'a BTreeMap<String, CheckFile>, id: &str) -> &'a CheckFile {
-    files
-        .get(id)
-        .unwrap_or_else(|| panic!("no check file {id}"))
+/// A check of the built-in library.
+fn get(library: &Library, id: &str) -> Check {
+    library
+        .check(id)
+        .unwrap_or_else(|| panic!("no check {id}"))
+        .clone()
 }
 
-fn finding_value(file: &CheckFile) -> &str {
-    match &file.detect.finding {
-        Finding::Value(v) => v,
-        Finding::Below(_) => panic!("{}: not a value finding", file.id),
-    }
-}
-
-/// The fixed versions of package-below-fixed, by package and distribution.
-fn below(file: &CheckFile) -> &BTreeMap<String, BTreeMap<String, String>> {
-    match &file.detect.finding {
-        Finding::Below(b) => b,
-        Finding::Value(_) => panic!("{}: not a package finding", file.id),
-    }
+/// The state, the reason and the item keys of a check on a target of this distribution, with
+/// one complete value for each read.
+fn state_of(
+    check: &Check,
+    distribution: &str,
+    values: &[(ReadKey, &str)],
+) -> (State, Option<String>, Vec<String>) {
+    let reads: BTreeMap<ReadKey, ReadOutcome> = values
+        .iter()
+        .map(|(k, v)| (k.clone(), ReadOutcome::Complete(v.to_string())))
+        .collect();
+    let requirements = BTreeMap::new();
+    let e = check.evaluate(&Context {
+        distribution: Some(distribution),
+        reads: &reads,
+        requirements: &requirements,
+    });
+    (
+        e.state,
+        e.reason,
+        e.items.into_iter().map(|i| i.key).collect(),
+    )
 }
 
 #[test]
-fn four_files_one_per_row() {
-    let files = library();
-    let ids: Vec<&str> = files.keys().map(String::as_str).collect();
+fn four_checks_in_four_areas() {
+    let library = built_in();
+    let ids: Vec<String> = library
+        .profile("strict")
+        .unwrap()
+        .iter()
+        .map(|c| c.id().to_string())
+        .collect();
     assert_eq!(
         ids,
         [
@@ -65,64 +70,63 @@ fn four_files_one_per_row() {
             "ssh-password-login",
         ]
     );
-
-    let ssh = get(&files, "ssh-password-login");
-    assert_eq!(ssh.class, Class::Reversible);
-    assert_eq!(ssh.detect.fact, Fact::SshPasswordLogin);
-    assert_eq!(finding_value(ssh), "enabled");
-    assert_eq!(
-        ssh.fix.as_ref().unwrap().step,
-        StepType::SshDisablePasswordLogin
-    );
-    assert_eq!(ssh.health, [Health::SshReconnect]);
-
-    let account = get(&files, "default-account-unlocked");
-    assert_eq!(account.class, Class::Reversible);
-    assert_eq!(account.detect.fact, Fact::AccountState);
-    assert_eq!(finding_value(account), "unlocked");
-    assert_eq!(account.fix.as_ref().unwrap().step, StepType::AccountLock);
-    assert_eq!(account.health, [Health::SshReconnect]);
-
-    let port = get(&files, "management-port-public");
-    assert_eq!(port.class, Class::Reversible);
-    assert_eq!(port.detect.fact, Fact::Listening);
-    assert_eq!(finding_value(port), "non-local firewall=allowed");
-    assert_eq!(
-        port.fix.as_ref().unwrap().step,
-        StepType::FirewallRestrictPort
-    );
-    assert_eq!(port.health, [Health::SshReconnect, Health::TcpConnect]);
-
-    let package = get(&files, "package-below-fixed");
-    assert_eq!(package.class, Class::HumanOnly);
-    assert_eq!(package.detect.fact, Fact::PackageVersion);
-    assert!(package.fix.is_none());
-    assert!(package.health.is_empty());
+    let baseline: Vec<String> = library
+        .profile("baseline")
+        .unwrap()
+        .iter()
+        .map(|c| c.id().to_string())
+        .collect();
+    assert_eq!(baseline, ids);
+    for (id, area, class) in [
+        ("ssh-password-login", "ssh", Class::Reversible),
+        ("default-account-unlocked", "accounts", Class::Reversible),
+        ("management-port-public", "firewall", Class::Reversible),
+        ("package-below-fixed", "packages", Class::HumanOnly),
+    ] {
+        let check = get(&library, id);
+        assert_eq!(check.area(), area, "{id}");
+        assert_eq!(check.class(), class, "{id}");
+        assert_eq!(check.profiles(), ["baseline", "strict"], "{id}");
+        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert_eq!(check.exposure(), "initial-access", "{id}");
+        assert!(check.requires().is_empty(), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+    }
 }
 
 #[test]
-fn lists_match_the_range() {
-    let files = library();
-    let account = get(&files, "default-account-unlocked");
-    assert_eq!(account.detect.arguments, ACCOUNTS);
-    assert!(account.detect.arguments.iter().any(|a| a == "guest"));
+fn reads_match_the_range() {
+    let library = built_in();
+    let words = |id: &str| -> Vec<(Fact, Vec<String>)> {
+        get(&library, id)
+            .needed_reads()
+            .into_iter()
+            .map(|k| (k.fact, k.words))
+            .collect()
+    };
     assert_eq!(
-        get(&files, "management-port-public").detect.arguments,
-        ["8080"]
+        words("ssh-password-login"),
+        [(Fact::SshPasswordLogin, vec![])]
     );
-    let package = get(&files, "package-below-fixed");
-    assert_eq!(package.detect.arguments, ["libde265-0"]);
-    let distributions: Vec<&str> = below(package)["libde265-0"]
-        .keys()
-        .map(String::as_str)
-        .collect();
-    assert_eq!(distributions, ["debian 13", "ubuntu 24.04"]);
+    let accounts = words("default-account-unlocked");
+    assert!(accounts.iter().all(|(f, _)| *f == Fact::AccountState));
+    let names: Vec<String> = accounts.into_iter().map(|(_, w)| w.join(" ")).collect();
+    assert_eq!(names, ACCOUNTS);
+    assert!(names.iter().any(|a| a == "guest"));
+    assert_eq!(
+        words("management-port-public"),
+        [(Fact::Listening, vec!["8080".to_string()])]
+    );
+    assert_eq!(
+        words("package-below-fixed"),
+        [(Fact::PackageVersion, vec!["libde265-0".to_string()])]
+    );
 }
 
 #[test]
 fn package_matches_each_image() {
-    let files = library();
-    let package = get(&files, "package-below-fixed");
+    let library = built_in();
+    let package = get(&library, "package-below-fixed");
     let text = fs::read_to_string(repo().join("range/machines.toml")).unwrap();
     let machines: toml::Table = toml::from_str(&text).unwrap();
     // The value of os_release on the machines of each image of range/machines.toml: the
@@ -132,36 +136,65 @@ fn package_matches_each_image() {
     assert_eq!(images.len(), distribution.len());
     for (image, values) in images {
         let value = |key: &str| values[key].as_str().unwrap();
-        let os_release = Some(Ok(distribution[image.as_str()]));
         let name = value("planted_package");
-        assert_eq!(package.detect.arguments, [name], "{image}");
+        let key = ReadKey {
+            fact: Fact::PackageVersion,
+            words: vec![name.to_string()],
+        };
         assert_eq!(
-            below(package)[name][distribution[image.as_str()]],
-            value("fixed_version"),
+            package.needed_reads(),
+            std::slice::from_ref(&key),
             "{image}"
         );
-        let state = |installed| package.state(os_release, Some(name), Ok(installed));
-        assert_eq!(state(value("planted_version")), State::Finding, "{image}");
-        assert_eq!(state(value("fixed_version")), State::Clean, "{image}");
+        let d = distribution[image.as_str()];
+        let state = |installed| state_of(&package, d, &[(key.clone(), installed)]);
+        assert_eq!(
+            state(value("planted_version")),
+            (State::Finding, None, vec![name.to_string()]),
+            "{image}"
+        );
+        assert_eq!(state(value("fixed_version")).0, State::Clean, "{image}");
+        assert_eq!(state("not-installed").0, State::Clean, "{image}");
+        assert!(
+            package.advice().contains(value("fixed_version")),
+            "{image}: the advice names the fixed version"
+        );
     }
+    // Another distribution writes no line.
+    let key = ReadKey {
+        fact: Fact::PackageVersion,
+        words: vec!["libde265-0".to_string()],
+    };
+    assert_eq!(
+        state_of(&package, "debian 12", &[(key, "1.0.0")]).0,
+        State::Skipped
+    );
 }
 
 #[test]
 fn planted_and_clean_values() {
-    let files = library();
+    let library = built_in();
     let readme = fs::read_to_string(repo().join("range/README.md")).unwrap();
     // The values of the table "What is planted where": the argument, the value on a planted
     // machine and the value on a clean machine.
-    for (id, argument, planted, clean) in [
-        ("ssh-password-login", None, "enabled", "disabled"),
+    for (id, fact, argument, planted, clean) in [
+        (
+            "ssh-password-login",
+            Fact::SshPasswordLogin,
+            None,
+            "enabled",
+            "disabled",
+        ),
         (
             "default-account-unlocked",
+            Fact::AccountState,
             Some("guest"),
             "unlocked",
             "absent",
         ),
         (
             "management-port-public",
+            Fact::Listening,
             Some("8080"),
             "non-local firewall=allowed",
             "not-listening",
@@ -169,52 +202,96 @@ fn planted_and_clean_values() {
     ] {
         let row = readme
             .lines()
-            .find(|l| l.starts_with(&format!("| `{id}.toml` |")))
+            .find(|l| l.starts_with(&format!("| `{id}` |")))
             .unwrap_or_else(|| panic!("no row {id} in range/README.md"));
         for value in [planted, clean] {
             assert!(row.contains(&format!("`{value}`")), "{id}: {value}");
         }
-        let file = get(&files, id);
-        assert_eq!(
-            file.state(None, argument, Ok(planted)),
-            State::Finding,
-            "{id}"
-        );
-        assert_eq!(file.state(None, argument, Ok(clean)), State::Clean, "{id}");
+        let check = get(&library, id);
+        // Every read but the planted one gives the clean value.
+        let values = |value: &str| -> Vec<(ReadKey, String)> {
+            check
+                .needed_reads()
+                .into_iter()
+                .map(|k| {
+                    let planted_read =
+                        k.fact == fact && k.words.first().map(String::as_str) == argument;
+                    let v = if planted_read { value } else { clean };
+                    (k, v.to_string())
+                })
+                .collect()
+        };
+        for distribution in ["debian 13", "ubuntu 24.04"] {
+            let planted_values = values(planted);
+            let planted_refs: Vec<(ReadKey, &str)> = planted_values
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str()))
+                .collect();
+            let key = argument.unwrap_or(fact.name()).to_string();
+            assert_eq!(
+                state_of(&check, distribution, &planted_refs),
+                (State::Finding, None, vec![key]),
+                "{id} {distribution}"
+            );
+            let clean_values = values(clean);
+            let clean_refs: Vec<(ReadKey, &str)> = clean_values
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str()))
+                .collect();
+            assert_eq!(
+                state_of(&check, distribution, &clean_refs),
+                (State::Clean, None, vec![]),
+                "{id} {distribution}"
+            );
+        }
+        assert_eq!(state_of(&check, "debian 12", &[]).0, State::Skipped, "{id}");
     }
 }
 
 #[test]
-fn reversible_files_plan_the_apply_words() {
-    let files = library();
-    let plan = get(&files, "ssh-password-login").plan(None).unwrap();
-    assert_eq!(plan.step.name(), "ssh_disable_password_login");
-    assert!(plan.parameters.is_empty());
-    assert_eq!(plan.health, [HealthCheck::SshReconnect]);
-
-    let plan = get(&files, "default-account-unlocked")
-        .plan(Some("guest"))
+fn reversible_checks_plan_the_apply_words() {
+    let library = built_in();
+    let inputs = PlanInputs::default();
+    let item = |key: &str, field: &str| FindingItem {
+        key: key.to_string(),
+        fields: vec![field.to_string()],
+    };
+    let plan = get(&library, "ssh-password-login")
+        .plan(&item("ssh_password_login", "enabled"), &inputs)
         .unwrap();
-    assert_eq!(plan.step.name(), "account_lock");
-    assert_eq!(plan.parameters, ["guest"]);
-    assert_eq!(plan.health, [HealthCheck::SshReconnect]);
+    assert_eq!(plan.step, StepType::SshDisablePasswordLogin);
+    assert!(plan.words.is_empty());
+    assert_eq!(plan.health, [HealthSpec::SshReconnect]);
+    assert!(plan.expected_closed_ports.is_empty());
 
-    let plan = get(&files, "management-port-public")
-        .plan(Some("8080"))
+    let plan = get(&library, "default-account-unlocked")
+        .plan(&item("guest", "unlocked"), &inputs)
         .unwrap();
-    assert_eq!(plan.step.name(), "firewall_restrict_port");
+    assert_eq!(plan.step, StepType::AccountLock);
+    assert_eq!(plan.words, ["guest"]);
+    assert_eq!(plan.health, [HealthSpec::SshReconnect]);
+    assert!(plan.expected_closed_ports.is_empty());
+
+    let plan = get(&library, "management-port-public")
+        .plan(&item("8080", "non-local firewall=allowed"), &inputs)
+        .unwrap();
+    assert_eq!(plan.step, StepType::FirewallRestrictPort);
     assert_eq!(
-        plan.parameters,
+        plan.words,
         ["8080", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8"]
     );
     assert_eq!(
         plan.health,
-        [HealthCheck::SshReconnect, HealthCheck::TcpConnect(8080)]
+        [
+            HealthSpec::SshReconnect,
+            HealthSpec::TcpConnect { port: 8080 }
+        ]
     );
+    assert_eq!(plan.expected_closed_ports, [8080]);
 
     assert_eq!(
-        get(&files, "package-below-fixed").plan(Some("libde265-0")),
-        None
+        get(&library, "package-below-fixed").plan(&item("libde265-0", "1.0.0"), &inputs),
+        Err(NoPlan::HumanOnly)
     );
 }
 
@@ -978,25 +1055,10 @@ fn profiles() {
 }
 
 #[test]
-fn built_in_library_loads() {
-    // checks-library/ holds no area file yet, so the built-in library is empty.
-    let library = Library::built_in().unwrap();
-    assert_eq!(library.profile("strict"), Some(Vec::new()));
-    assert_eq!(library.profile("baseline"), Some(Vec::new()));
-    assert!(library.check("ssh-password-login").is_none());
-}
-
-#[test]
-fn library_files_are_areas_or_base_design_files() {
+fn library_files_are_areas() {
     let areas = fs::read_to_string(repo().join("crates/checks/src/areas.txt")).unwrap();
     let areas: Vec<&str> = areas.lines().collect();
     assert_eq!(areas.len(), 17);
-    let base = [
-        "default-account-unlocked",
-        "management-port-public",
-        "package-below-fixed",
-        "ssh-password-login",
-    ];
     for entry in fs::read_dir(repo().join("checks-library")).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -1004,8 +1066,8 @@ fn library_files_are_areas_or_base_design_files() {
         }
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap();
         assert!(
-            areas.contains(&stem) || base.contains(&stem),
-            "{}: neither an area nor a check file of the base design",
+            areas.contains(&stem),
+            "{}: not an area of areas.txt",
             path.display()
         );
     }

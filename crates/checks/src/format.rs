@@ -33,44 +33,26 @@ const EXPOSURES: [&str; 4] = [
 /// The most reads of one check.
 const MAX_READS: usize = 8;
 
-/// Why a check file or an area file was refused. The message names the key, and for an area
-/// file also the area and the check id.
+/// Why an area file was refused. The message names the area, the check id and the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FormatError {
-    /// The file cannot be read.
-    Read(String),
     /// The text is not TOML, a key is unknown, or a key is missing or has the wrong type.
     Toml(String),
     /// `id` does not match `^[a-z0-9][a-z0-9-]{0,63}$`.
     BadId(String),
-    /// The file name is not `<id>.toml`.
-    FileName(String),
-    /// `detect.fact` is not in [`FACTS`](crate::FACTS).
+    /// The `fact` of a read is not in [`FACTS`](crate::FACTS).
     UnknownFact(String),
-    /// `detect.arguments` or a package name of `detect.below` is missing, extra, repeated or
-    /// breaks the helper's form.
+    /// The `argument` of a read is missing, extra or breaks the helper's form.
     BadArgument(String),
-    /// `detect.finding` is missing, extra, a value that the fact cannot print, or a value that
-    /// `fix.step` does not repair.
-    BadFinding(String),
-    /// `detect.below` is missing, extra, not a table from package to a table from distribution
-    /// to fixed version, has a distribution key that `os_release` cannot print, or holds a fixed
-    /// version that is not a Debian version.
-    BadFixedVersion(String),
     /// `fix.step` is not in [`STEP_TYPES`](crate::STEP_TYPES).
     UnknownStep(String),
-    /// `fix.step` does not fit `detect.fact`.
+    /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
-    /// A parameter of `fix` is missing, extra or breaks the helper's rules.
+    /// A parameter of `fix`, or the argument of a read that the step takes, is missing, extra or
+    /// breaks the helper's rules.
     BadParameter(String),
-    /// A `reversible` file has no `fix`.
-    MissingFix,
-    /// A `reversible` file has no `health`, or an empty one.
-    MissingHealth,
-    /// A `human-only` file has `fix` or `health`.
+    /// A `human-only` check has `fix`.
     HumanOnly(String),
-    /// A health type is not in [`HEALTH_TYPES`](crate::HEALTH_TYPES), is repeated, or does not fit `detect.fact`.
-    BadHealth(String),
     /// The name of an area file, or the `area` of a check, is not one of the 17 areas, or
     /// `area` is not the file's area.
     BadArea(String),
@@ -113,19 +95,14 @@ pub enum FormatError {
 impl fmt::Display for FormatError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Read(m)
-            | Self::Toml(m)
+            Self::Toml(m)
             | Self::BadId(m)
-            | Self::FileName(m)
             | Self::UnknownFact(m)
             | Self::BadArgument(m)
-            | Self::BadFinding(m)
-            | Self::BadFixedVersion(m)
             | Self::UnknownStep(m)
             | Self::StepMismatch(m)
             | Self::BadParameter(m)
             | Self::HumanOnly(m)
-            | Self::BadHealth(m)
             | Self::BadArea(m)
             | Self::RepeatedId(m)
             | Self::BadTitle(m)
@@ -141,10 +118,6 @@ impl fmt::Display for FormatError {
             | Self::BadRetest(m)
             | Self::BadRequires(m)
             | Self::NoFix(m) => f.write_str(m),
-            Self::MissingFix => f.write_str("fix: a reversible check file needs a fix"),
-            Self::MissingHealth => {
-                f.write_str("health: a reversible check file needs one or more health types")
-            }
         }
     }
 }

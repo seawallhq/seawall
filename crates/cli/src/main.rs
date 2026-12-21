@@ -3,7 +3,7 @@
 //! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
 //! <dir>` and `evidence anchor <file>`. The approver's key commands are `key create` and `key
 //! show`. The check commands are `check`, which asks the gateway to
-//! run the check files, and `status`, which reads the latest state of each check from the record.
+//! run the checks of its built-in library, and `status`, which reads the latest state of each check from the record.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run the checks behind closed findings again, and `uninstall`, which
 //! removes the tool's own files. Every command accepts `--json` and ends by printing the latest
@@ -83,7 +83,7 @@ enum Command {
         #[command(subcommand)]
         command: EvidenceCommand,
     },
-    /// Ask the gateway to run the check files against each target, or the one named.
+    /// Ask the gateway to run its checks against each target, or the one named.
     Check {
         /// The name of one target. Without it, every target of the scope file.
         #[arg(long)]
