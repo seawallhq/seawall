@@ -106,13 +106,11 @@ fail() {
 # ---------------------------------------------------------------------------------------
 # The run's files, copied: the read key with mode 0600, and the scope file with the host of
 # each target replaced. The gateway needs its two approvers files, and this test approves no
-# plan, so both hold a comment only. It reads its configuration file at each check, for the
-# check deadline, so the test writes one with the required keys and the default deadline.
+# plan, so both hold a comment only.
 
 install -m 0600 "$run_dir/read_key" "$scratch/read_key"
 printf '# This test approves no plan.\n' >"$scratch/approvers"
 printf '# This test approves no plan.\n' >"$scratch/approvers-revoked"
-printf 'guard_delay_seconds = 120\nplan_expiry_seconds = 3600\n' >"$scratch/config.toml"
 sed "s/^host = \".*\"$/host = \"$target_host\"/" "$run_dir/scope.toml" >"$scratch/scope.base"
 cp "$scratch/scope.base" "$scratch/scope.toml"
 group=$(id -gn)
@@ -180,7 +178,6 @@ start_gateway() {
   "$scratch/bin/$1" --socket "$socket" --record "$record" --installation test-inspect \
     --scope "$scratch/scope.toml" --approvers "$scratch/approvers" \
     --approvers-revoked "$scratch/approvers-revoked" --read-key "$scratch/read_key" \
-    --config "$scratch/config.toml" \
     --operators-group "$group" --approvers-group "$group" >>"$scratch/gateway.log" 2>&1 &
   gw_pid=$!
   local i=0

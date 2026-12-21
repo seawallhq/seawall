@@ -105,7 +105,7 @@ enum Command {
         #[arg(long, default_value = DEFAULT_RECORD)]
         record: PathBuf,
         /// Ask the gateway about this run of check instead: its corr, as check prints it.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "record")]
         run: Option<String>,
         /// With --run, also print the lines of the target named with --target.
         #[arg(long, requires_all = ["run", "target"])]
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 30] = [
+        let commands: [&[&str]; 29] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -416,7 +416,6 @@ mod tests {
                 "--socket",
                 "s",
             ],
-            &["status", "--run", "r1", "--record", "r"],
             &["evidence", "verify"],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
@@ -518,6 +517,7 @@ mod tests {
             &["status", "--results", "--target", "web-1"],
             &["status", "--socket", "s"],
             &["status", "--run"],
+            &["status", "--run", "r1", "--record", "r"],
             &["uninstall", "now"],
             &["uninstall", "--root"],
             &[],

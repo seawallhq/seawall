@@ -830,6 +830,35 @@ struct ActiveRun {
     current: Option<String>,
     /// Set by a `stop` during the run. The run checks it before each target.
     stop: bool,
+    /// The run's `run`, `check` and `refusal` lines written so far, in the form that `status`
+    /// reads (`kind`, `target`, `outputs` and `state`), so `status` of a running run reads no
+    /// record. `read` lines are left out: `status` does not use them.
+    lines: Vec<Value>,
+    /// The fingerprint of each line of `lines`.
+    fingerprints: Vec<String>,
+}
+
+/// The view of a record line of a run that `status` reads.
+fn run_line_view(entry: &Entry) -> Value {
+    json!({
+        "kind": entry.kind.name(),
+        "target": entry.target,
+        "outputs": entry.outputs,
+        "state": entry.state.map(State::name),
+    })
+}
+
+/// Removes a run from the run table when its thread ends, by a return or by a panic, so a
+/// failed run never blocks the next `check`.
+struct RunEnd<'a> {
+    gateway: &'a Gateway,
+    corr: &'a str,
+}
+
+impl Drop for RunEnd<'_> {
+    fn drop(&mut self) {
+        self.gateway.end_run(self.corr);
+    }
 }
 
 /// The largest `value` of a `read` line. A longer value is kept as its first bytes in
@@ -1266,8 +1295,8 @@ impl Gateway {
             Ok(targets) => targets,
             Err(response) => return response,
         };
-        let settings = match gateway::config::load_settings(&self.config.config_file) {
-            Ok(settings) => settings,
+        let deadline = match gateway::config::load_check_deadline(&self.config.config_file) {
+            Ok(seconds) => Duration::from_secs(seconds),
             Err(detail) => {
                 let reason = "config_invalid";
                 let outputs = json!({ "reason": reason, "detail": detail });
@@ -1344,12 +1373,17 @@ impl Gateway {
                 corr: corr.clone(),
                 current: None,
                 stop: false,
+                lines: vec![run_line_view(&run_line("started"))],
+                fingerprints: vec![fingerprint.clone()],
             });
             drop(active);
             let gateway = Arc::clone(self);
             let (caller, request, id) = (caller.clone(), request.clone(), corr.clone());
-            let deadline = Duration::from_secs(settings.check_deadline);
             let spawned = thread::Builder::new().spawn(move || {
+                let _end = RunEnd {
+                    gateway: &gateway,
+                    corr: &id,
+                };
                 gateway.run_targets(&caller, &request, &id, &runs, deadline);
             });
             if let Err(e) = spawned {
@@ -1364,7 +1398,7 @@ impl Gateway {
     /// Checks the targets of a run one after the other, then writes its `run` line `complete`,
     /// or `stopped` when a `stop` came during the run: the run looks for it before each target,
     /// so the target in progress ends first. A failed record write ends the run with no further
-    /// line. The run then leaves the run table.
+    /// line. The thread's `RunEnd` then removes the run from the run table.
     fn run_targets(
         &self,
         caller: &Caller,
@@ -1405,9 +1439,29 @@ impl Gateway {
                 outputs: run_outputs(phase, runs),
                 state: None,
             };
-            self.write_corr(caller, Some("check"), request, Some(corr), entry);
+            self.write_run(caller, request, corr, entry);
         }
-        self.end_run(corr);
+    }
+
+    /// Writes one record line of a run, and keeps its view and fingerprint in the run table for
+    /// `status`, except for a `read` line. It returns the fingerprint and the `seq` of the line,
+    /// or `None` when the write failed.
+    fn write_run(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        corr: &str,
+        entry: Entry,
+    ) -> Option<(String, u64)> {
+        let view = (entry.kind != Kind::Read).then(|| run_line_view(&entry));
+        let written = self.write_seq(caller, Some("check"), request, Some(corr), entry)?;
+        if let Some(view) = view
+            && let Some(run) = self.lock_runs().as_mut().filter(|r| r.corr == corr)
+        {
+            run.lines.push(view);
+            run.fingerprints.push(written.0.clone());
+        }
+        Some(written)
     }
 
     /// Removes the run from the run table.
@@ -1435,8 +1489,7 @@ impl Gateway {
         ssh: &Ssh,
         deadline: Instant,
     ) -> bool {
-        let action = Some("check");
-        let write = |entry: Entry| self.write_seq(caller, action, request, Some(corr), entry);
+        let write = |entry: Entry| self.write_run(caller, request, corr, entry);
         let checks = self.library.profile(profile).unwrap_or_default();
         let reads = check_flow::batch_reads(&self.library, &checks);
         let mut batch = vec![ReadKey {
@@ -1506,39 +1559,32 @@ impl Gateway {
 
     /// Answers `status` of a run: its state, each target's progress and counts, `exit` by the
     /// rule of "Exit codes" over the run's lines so far, and the last fingerprint of the record.
-    /// With `results`, also the entries of one target's lines under `lines`. It reads the
-    /// record and writes no line. A `corr` with no `started` line of a run is `unknown_run`.
+    /// With `results`, also the entries of one target's lines under `lines`. It writes no line.
+    /// A run that goes in this gateway is read from the run table, and its `fingerprint` is that
+    /// of its last line. An ended run, and the results of a target, are read from the record. A
+    /// `corr` with no `started` line of a run is `unknown_run`.
     fn status(&self, corr: &str, results: bool, target: Option<&str>) -> Value {
         // The table before the record: a run that left the table has written its end line by
         // then, so a run in neither is interrupted.
-        let running = self
-            .lock_runs()
-            .as_ref()
-            .filter(|r| r.corr == corr)
-            .map(|r| r.current.clone());
-        let mut lines: Vec<Value> = Vec::new();
-        let mut fingerprints: Vec<String> = Vec::new();
-        let mut waiting: Option<usize> = None;
-        let read = self.read_record(|line| {
-            // The fingerprint of a line is the `prev` of the line after it.
-            if let Some(i) = waiting.take() {
-                fingerprints[i] = line["prev"].as_str().unwrap_or_default().to_string();
-            }
-            if line["corr"] == corr && line["action"] == "check" {
-                lines.push(line);
-                fingerprints.push(String::new());
-                waiting = Some(lines.len() - 1);
-            }
-        });
-        let fingerprint = match read {
-            Ok(fingerprint) => fingerprint,
-            Err(e) => {
-                return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
-            }
+        let (running, kept) = match self.lock_runs().as_ref().filter(|r| r.corr == corr) {
+            Some(run) => (
+                Some(run.current.clone()),
+                (!results).then(|| (run.lines.clone(), run.fingerprints.clone())),
+            ),
+            None => (None, None),
         };
-        if let Some(i) = waiting {
-            fingerprints[i] = fingerprint.clone();
-        }
+        let (lines, fingerprints, fingerprint) = match kept {
+            Some((lines, fingerprints)) => {
+                let last = fingerprints.last().cloned().unwrap_or_default();
+                (lines, fingerprints, last)
+            }
+            None => match self.run_lines(corr) {
+                Ok(read) => read,
+                Err(e) => {
+                    return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
+                }
+            },
+        };
         fn phase(line: &Value) -> Option<&str> {
             (line["kind"] == "run")
                 .then(|| line["outputs"]["phase"].as_str())
@@ -1637,6 +1683,30 @@ impl Gateway {
             answer["lines"] = json!(wanted);
         }
         answer
+    }
+
+    /// Reads the lines of the run with this `corr` from the record, with the fingerprint of each
+    /// line, and the last fingerprint of the record.
+    #[allow(clippy::type_complexity)]
+    fn run_lines(&self, corr: &str) -> Result<(Vec<Value>, Vec<String>, String), evidence::Error> {
+        let mut lines: Vec<Value> = Vec::new();
+        let mut fingerprints: Vec<String> = Vec::new();
+        let mut waiting: Option<usize> = None;
+        let fingerprint = self.read_record(|line| {
+            // The fingerprint of a line is the `prev` of the line after it.
+            if let Some(i) = waiting.take() {
+                fingerprints[i] = line["prev"].as_str().unwrap_or_default().to_string();
+            }
+            if line["corr"] == corr && line["action"] == "check" {
+                lines.push(line);
+                fingerprints.push(String::new());
+                waiting = Some(lines.len() - 1);
+            }
+        })?;
+        if let Some(i) = waiting {
+            fingerprints[i] = fingerprint.clone();
+        }
+        Ok((lines, fingerprints, fingerprint))
     }
 
     /// The run table. A poisoned lock keeps its value: the table holds no state that a panic
@@ -3479,6 +3549,30 @@ mod tests {
             &caller,
             decide(&complete(r#"{"op":"status"}"#), caller.role),
         )
+    }
+
+    #[test]
+    fn a_run_thread_that_panics_leaves_the_run_table() {
+        let (gateway, dir) = test_gateway("run-panic");
+        *gateway.lock_runs() = Some(ActiveRun {
+            corr: "r1".into(),
+            current: None,
+            stop: false,
+            lines: Vec::new(),
+            fingerprints: Vec::new(),
+        });
+        let run = Arc::clone(&gateway);
+        let joined = thread::spawn(move || {
+            let _end = RunEnd {
+                gateway: &run,
+                corr: "r1",
+            };
+            panic!("a run thread that fails, for the test");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(gateway.lock_runs().is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

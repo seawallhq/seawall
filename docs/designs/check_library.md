@@ -688,14 +688,14 @@ Every other line gives 1: `finding` without a full exception, `check_failed` (wi
 
 ### Configuration file
 
-The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid). The loader is in `crates/gateway/src/config.rs`. It reads the keys whose status is built, and each key that is not built yet joins it when it is built. The record folder comes only from the `--record` argument. Tests pass the file's path as the fix flow tests do.
+The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid). `check` reads only `check_deadline_seconds`, with the default when the file is missing, so a gateway that only checks needs no file. The loader is in `crates/gateway/src/config.rs`. It reads the keys whose status is built, and each key that is not built yet joins it when it is built. The record folder comes only from the `--record` argument. Tests pass the file's path as the fix flow tests do.
 
 | Key | Type and range | Default | Required | Status |
 | --- | --- | --- | --- | --- |
 | `guard_delay_seconds` | Integer, 30 to 3600 | None | Yes | built |
 | `plan_expiry_seconds` | Integer, 1 to 604800 | None | Yes | built |
 | `record_dir`, `record_file_bytes` | Allowed and ignored, as in the base design | | No | built |
-| `check_deadline_seconds` | Integer, 60 to 3600 | 900 | No | built: read at each `check` and used as the deadline of each target of a run |
+| `check_deadline_seconds` | Integer, 60 to 3600 | 900 | No | built: read at each `check` and used as the deadline of each target of a run. `check` reads only this key, and a missing file gives the default. |
 | `profiles_dir` | Absolute path | `/etc/seawall/profiles` | No | not built yet |
 | `watch_hours_default` | Integer, 0 to 72 | 0 | No | not built yet |
 | `[advisories]` | Table, [check_library_advisories.md](check_library_advisories.md) | | No | not built yet |

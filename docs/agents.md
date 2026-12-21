@@ -180,7 +180,7 @@ seawall check [--target <name>] [--profile <name>] [--socket <path>]
 | `--profile <name>` | Each target's profile in the scope file | The profile of every target of the run: `baseline` or `strict` |
 | `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
 
-The command sends one `check` request to the gateway, such as `{"op":"check"}` or `{"op":"check","target":"<name>","profile":"<name>"}`. The gateway answers at once with the run's `corr`, and the command prints `run: <corr>`. Then it sends `{"op":"status","corr":"<corr>"}` at once and every 2 seconds, and prints the line of each target when the target is done. When the run has ended, it asks `status` with the results of each target that the run checked, and prints their lines. Each request has its own connection. The `check` and `status` requests have a read timeout of 60 seconds and a response line of at most 1 MiB. The results of one target can be up to 16 MiB.
+The command sends one `check` request to the gateway, such as `{"op":"check"}` or `{"op":"check","target":"<name>","profile":"<name>"}`. The gateway answers at once with the run's `corr`, and the command prints `run: <corr>`. Then it sends `{"op":"status","corr":"<corr>"}` at once and every 2 seconds, and prints the line of each target when the target is done. When the run has ended, it asks `status` with the results of each target that the run checked, and prints their lines. Each request has its own connection. The `check` and `status` requests have a read timeout of 60 seconds and a response line of at most 1 MiB. The results of one target can be up to 16 MiB. The command follows a run for at most one hour per target plus 2 minutes, the longest that the run can take. After that, it ends with `run_timeout`.
 
 The text output has these lines, in this order:
 
@@ -198,6 +198,7 @@ With `--json`, the command prints one object when the run has ended. It has `ok`
 | A refusal reason of the gateway | 1 | The gateway refused the request. Standard error has `seawall: check refused: <reason>`. For `run_in_progress`, it also names the run that is going and how to follow it. A refusal with no fingerprint, such as `record_failed`, prints `fingerprint: unknown`, and null with `--json`. |
 | `gateway_unreachable` | 1 | A connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response` | 1 | A response is not of the gateway's form. |
+| `run_timeout` | 1 | The run was still `running` after one hour per target plus 2 minutes. |
 
 The run goes on in the gateway when the command ends early, such as after a lost connection or an interrupt. Then `seawall status --run <corr>` follows it again. An error after the run started names the run on standard error and in `corr` with `--json`.
 
@@ -232,7 +233,7 @@ With `--json`:
 | None | 1 | At least one pair is `finding`, `check_failed` or `not_checked`. |
 | A reason of the record | 1 | The record does not verify. The command prints no state. |
 
-With `--run <corr>`, the command sends one `status` request to the gateway's socket, by default `/run/seawall/gateway.sock`, and does not read the record. `<corr>` is the run's `corr`, as `seawall check` prints it. The text output is `run <corr> <state>`, then one line for each target in the form of `seawall check`, and the fingerprint. With `--results --target <name>`, the target lines are followed by the lines of that target's results. With `--json`, the output is the gateway's answer, with any missing `error`, `detail` and `fingerprint` set to null. The command exits with the run's `exit`, 0 or 1. A refusal, such as `unknown_run` for a `corr` that names no run, gives `seawall: status refused: <reason>` and exit 1. `gateway_unreachable` and `bad_response` are as for `seawall check`.
+With `--run <corr>`, the command sends one `status` request to the gateway's socket, by default `/run/seawall/gateway.sock`, and does not read the record. `--run` with `--record` is a usage error. `<corr>` is the run's `corr`, as `seawall check` prints it. The text output is `run <corr> <state>`, then one line for each target in the form of `seawall check`, and the fingerprint. With `--results --target <name>`, the target lines are followed by the lines of that target's results. With `--json`, the output is the gateway's answer, with any missing `error`, `detail` and `fingerprint` set to null. The command exits with the run's `exit`, 0 or 1. A refusal, such as `unknown_run` for a `corr` that names no run, gives `seawall: status refused: <reason>` and exit 1. `gateway_unreachable` and `bad_response` are as for `seawall check`.
 
 ### seawall evidence verify
 
@@ -674,7 +675,7 @@ Each target runs the checks of its profile, in id order. The profile is the targ
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
 *   `scope_file_invalid` and `not_in_scope`, as for `scope_check`.
-*   `config_invalid`: the configuration file does not load, as for `fix_plan`. The gateway reads it at each `check` for `check_deadline_seconds`.
+*   `config_invalid`: the configuration file is invalid. The gateway reads it at each `check` for `check_deadline_seconds` and for no other key. A missing file, or a file without the key, gives 900 seconds. `check` does not require the keys of `fix_plan`.
 *   `profile_unknown`: a profile names no profile of the library. The line's `outputs` hold the `profile`, and its `target` is the target whose scope-file key named it. A request's `profile` names no target.
 *   `run_in_progress`: a run is going. One run goes at a time. The response and the refusal line hold the `corr` of that run, so a client can follow it: `{"ok":false,"error":"run_in_progress","corr":"<corr>","fingerprint":"<fp>"}`.
 *   `run_id_failed`: the gateway failed to read `/dev/urandom` for the run's id.
@@ -732,7 +733,7 @@ Each record line of a run has component `gateway`, action `check` and the run's 
 
 ### The status operation
 
-`{"op":"status","corr":"<corr>"}` gives the state of the run of `check` with that `corr`. Add `"results":true,"target":"<name>"` for the entries of one target. The gateway reads the record and writes no line. `status` without `corr` is still `not_available`.
+`{"op":"status","corr":"<corr>"}` gives the state of the run of `check` with that `corr`. Add `"results":true,"target":"<name>"` for the entries of one target. The gateway writes no line. It reads a run that goes in this gateway from memory. It reads an ended run, and the results of a target, from the record. `status` without `corr` is still `not_available`.
 
 ```json
 {"ok":true,"corr":"<corr>","state":"<state>","exit":<0 or 1>,"targets":[{"target":"<name>","profile":"<profile>","progress":"<progress>","counts":{"clean":<n>,"finding":<n>,"check_failed":<n>,"not_checked":<n>,"refused":<n>},"gate":<null or {"state":"<state>","reason":"<reason>"}>}],"fingerprint":"<fp>"}
@@ -745,7 +746,7 @@ Each record line of a run has component `gateway`, action `check` and the run's 
 | `progress` | `checking` for the target of a running run, `done` for a target with lines, `waiting` for a later target of a running run, and `not_run` for a target that a run that has ended did not reach |
 | `counts` | The target's entries by state. A gate entry counts as `refused` or `check_failed`. |
 | `gate` | The state and reason of the target's gate line, or null |
-| `fingerprint` | The last fingerprint of the record |
+| `fingerprint` | The last fingerprint of the record. For a run that goes, it is the fingerprint of the run's last line. |
 
 With `results`, the answer also has `target` and `lines`, the entries of that target in the form of "The check operation". `run` and `read` lines have no entry. These answers write no line:
 

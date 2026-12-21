@@ -1809,9 +1809,17 @@ fn check_reads_the_configuration_at_each_request() {
         ["clean", "clean", "clean", "finding"],
     );
 
+    // check reads only check_deadline_seconds: the keys of fix_plan are not required.
+    fs::write(&file, "check_deadline_seconds = 60\n").unwrap();
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(check_lines(&gw, &response).len(), 4);
+    assert_eq!(server.connections(), 2);
+
+    // With no configuration file, the deadline is 900 seconds and the run goes.
     fs::remove_file(&file).unwrap();
-    refused(&client.send(r#"{"op":"check"}"#), "config_invalid");
-    assert_eq!(server.connections(), 1);
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(check_lines(&gw, &response).len(), 4);
+    assert_eq!(server.connections(), 3);
 }
 
 #[test]

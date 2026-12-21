@@ -12,7 +12,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
@@ -40,6 +40,19 @@ const START_LIMITS: Limits = Limits {
 /// The pause between two `status` requests of a run.
 const POLL: Duration = Duration::from_secs(2);
 
+/// The longest time one target of a run can take: the largest `check_deadline_seconds`.
+const TARGET_BOUND: Duration = Duration::from_secs(3600);
+
+/// The time that the command follows a run beyond the bound of its targets.
+const FOLLOW_MARGIN: Duration = Duration::from_secs(120);
+
+/// How long the command follows a run of `targets` targets before it gives up: each target at
+/// the largest check deadline, plus a margin. The run cannot go on longer unless the gateway is
+/// stuck.
+fn follow_bound(targets: usize) -> Duration {
+    TARGET_BOUND * u32::try_from(targets).unwrap_or(u32::MAX) + FOLLOW_MARGIN
+}
+
 pub(crate) fn check(
     socket: &Path,
     target: Option<&str>,
@@ -54,10 +67,11 @@ pub(crate) fn check(
     if let Some(name) = profile {
         request.insert("profile".into(), Value::from(name));
     }
-    let corr = match ask_map(socket, request, &START_LIMITS).and_then(started) {
-        Ok(corr) => corr,
+    let (corr, targets) = match ask_map(socket, request, &START_LIMITS).and_then(started) {
+        Ok(started) => started,
         Err(outcome) => return outcome,
     };
+    let give_up = Instant::now() + follow_bound(targets);
     if !as_json {
         println!("run: {corr}");
     }
@@ -79,6 +93,13 @@ pub(crate) fn check(
         if !running {
             break status;
         }
+        if Instant::now() >= give_up {
+            let detail = format!(
+                "the run did not end within {} seconds",
+                follow_bound(targets).as_secs()
+            );
+            return lost(Outcome::failure("run_timeout", detail, None), &corr);
+        }
         thread::sleep(POLL);
     };
     let mut results = Vec::new();
@@ -94,11 +115,13 @@ pub(crate) fn check(
     finish(&corr, status, &results)
 }
 
-/// The `corr` of the answer to `check`, or the outcome of a refusal. A refusal
-/// `run_in_progress` names the run that is going, so the text says how to follow it.
-fn started(response: Map<String, Value>) -> Result<String, Outcome> {
+/// The `corr` and the number of targets of the answer to `check`, or the outcome of a refusal.
+/// A refusal `run_in_progress` names the run that is going, so the text says how to follow it.
+fn started(response: Map<String, Value>) -> Result<(String, usize), Outcome> {
     if let Some(mut outcome) = refusal(&response, "check") {
-        if let Some(corr) = response.get("corr").and_then(Value::as_str) {
+        if response.get("error").and_then(Value::as_str) == Some("run_in_progress")
+            && let Some(corr) = response.get("corr").and_then(Value::as_str)
+        {
             outcome.error_text = Some(format!(
                 "check refused: run_in_progress: the run {corr} is going. \
                  seawall status --run {corr} follows it"
@@ -106,10 +129,12 @@ fn started(response: Map<String, Value>) -> Result<String, Outcome> {
         }
         return Err(outcome);
     }
-    match response.get("corr").and_then(Value::as_str) {
-        Some(corr) if !corr.is_empty() && response.get("targets").is_some_and(Value::is_array) => {
-            Ok(corr.to_string())
-        }
+    let targets = response
+        .get("targets")
+        .and_then(Value::as_array)
+        .map(Vec::len);
+    match (response.get("corr").and_then(Value::as_str), targets) {
+        (Some(corr), Some(targets)) if !corr.is_empty() => Ok((corr.to_string(), targets)),
         _ => Err(Outcome::failure(
             "bad_response",
             "the answer to check has no corr or no targets array".into(),
@@ -286,7 +311,16 @@ mod tests {
                 r#"{{"ok":true,"corr":"r1","targets":[],"fingerprint":"{FP}"}}"#
             ))
             .unwrap(),
-            "r1"
+            ("r1".to_string(), 0)
+        );
+        // Only run_in_progress names the running run.
+        let o = answer(&format!(
+            r#"{{"ok":false,"error":"record_failed","corr":"r2","fingerprint":"{FP}"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("check refused: record_failed")
         );
         let o = answer(&format!(
             r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#
@@ -319,6 +353,12 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn the_follow_bound_grows_with_the_targets() {
+        assert_eq!(follow_bound(0), Duration::from_secs(120));
+        assert_eq!(follow_bound(2), Duration::from_secs(7320));
     }
 
     #[test]
