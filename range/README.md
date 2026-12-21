@@ -92,18 +92,19 @@ range/down.sh
 *   `--distribution` names a distribution that no machine has.
 *   `--variant` or `--variant-end` names a folder that is not `<dir>/run` of a running range.
 *   `--variant` while a variant runs, or with a variant that no planted machine of the run can take.
+*   `SEAWALL_RANGE_DIR` is not set.
+*   `SEAWALL_RANGE_PLANTS` is set but is not an absolute path to a folder.
+*   An address in `machines.toml` is not `127.0.0.<n>` with n from 2 to 254, or two machines have the same address.
+*   The socket path of a machine's admin channel, `<dir>/run/<name>.qga`, is longer than the 107 bytes of a Unix socket path. Use a shorter `SEAWALL_RANGE_DIR`.
 
 These refusals follow:
 
-*   `SEAWALL_RANGE_DIR` is not set.
 *   A tool or `/dev/kvm` is missing.
 *   `SEAWALL_RANGE_HELPER` is not an absolute path to a readable regular file, or the helper build fails.
 *   A plant script is missing, empty or does not start with `#!/bin/sh`: `SEAWALL_RANGE_PLANTS` has no `<name>.sh` or `<name>.<variant>.sh` for a machine, or `seawall-library plants` fails.
 *   The SHA-256 of the helper binary is not the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. The line names both: `up.sh: the helper <path> has SHA-256 <hex>, helper/SHA256SUMS says <hex>`.
 *   A forward port is in use. For the forwards of a planted machine's address, that means a listener on that address or on a wildcard address.
-*   An address in `machines.toml` is not `127.0.0.<n>` with n from 2 to 254, or two machines have the same address.
 *   `<dir>/run/` exists from an earlier run.
-*   The socket path of a machine's admin channel, `<dir>/run/<name>.qga`, is longer than the 107 bytes of a Unix socket path. Use a shorter `SEAWALL_RANGE_DIR`.
 
 Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It writes the keys, the plant scripts and the cloud-init data of the run to `<dir>/run/`. Then it starts the machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all of them are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
@@ -317,3 +318,4 @@ The images and the package versions are pins in `machines.toml`.
 *   An image pin is a dated release build, never a daily build. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
 *   On a clean or planted machine, the provision script replaces the apt sources with the snapshot at `apt_snapshot`. A default machine's apt calls read the same snapshot. The snapshot comes from `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
 *   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.
+*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.
