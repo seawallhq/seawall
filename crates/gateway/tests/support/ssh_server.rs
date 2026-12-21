@@ -96,6 +96,9 @@ pub struct TestHandler {
     /// When set, a batch sends this many entries and the start of the next header, then keeps
     /// the channel open with no exit status.
     stall_after: Arc<Mutex<Option<usize>>>,
+    /// When set, a batch sends this many entries and the start of the next header, then ends
+    /// its output and closes the channel with no exit status, as a lost session does.
+    close_after: Arc<Mutex<Option<usize>>>,
     /// The commands that get no reply: their channel stays open with no exit status.
     stalled: Arc<Mutex<HashSet<String>>>,
     /// When set, the server neither accepts nor refuses a channel open.
@@ -268,10 +271,15 @@ impl TestHandler {
                 .collect()
         };
         let stall = *self.stall_after.lock().unwrap();
-        if let Some(n) = stall {
+        let close = *self.close_after.lock().unwrap();
+        if let Some(n) = stall.or(close) {
             let mut sent: Vec<u8> = entries.into_iter().take(n).flatten().collect();
             sent.extend_from_slice(b"#seawall");
             session.data(channel, sent)?;
+            if stall.is_none() {
+                session.eof(channel)?;
+                session.close(channel)?;
+            }
             return Ok(());
         }
         let stdout: Vec<u8> = entries.into_iter().flatten().collect();
@@ -298,6 +306,7 @@ pub struct SshServer {
     after_eof: Arc<AtomicBool>,
     inputs: Arc<Mutex<Vec<Vec<u8>>>>,
     stall_after: Arc<Mutex<Option<usize>>>,
+    close_after: Arc<Mutex<Option<usize>>>,
     stalled: Arc<Mutex<HashSet<String>>>,
     hold_opens: Arc<AtomicBool>,
 }
@@ -331,6 +340,7 @@ impl SshServer {
         let after_eof = Arc::new(AtomicBool::new(false));
         let inputs = Arc::new(Mutex::new(Vec::new()));
         let stall_after = Arc::new(Mutex::new(None));
+        let close_after = Arc::new(Mutex::new(None));
         let stalled = Arc::new(Mutex::new(HashSet::new()));
         let hold_opens = Arc::new(AtomicBool::new(false));
         let handler = TestHandler {
@@ -344,6 +354,7 @@ impl SshServer {
             input_of: Arc::new(Mutex::new(HashMap::new())),
             batches: Arc::new(Mutex::new(HashSet::new())),
             stall_after: Arc::clone(&stall_after),
+            close_after: Arc::clone(&close_after),
             stalled: Arc::clone(&stalled),
             hold_opens: Arc::clone(&hold_opens),
             held: Arc::new(Mutex::new(Vec::new())),
@@ -385,6 +396,7 @@ impl SshServer {
             after_eof,
             inputs,
             stall_after,
+            close_after,
             stalled,
             hold_opens,
         }
@@ -404,6 +416,12 @@ impl SshServer {
     /// start of the next header, then keeps the channel open with no exit status.
     pub fn stall_batch_after(&self, n: usize) {
         *self.stall_after.lock().unwrap() = Some(n);
+    }
+
+    /// From now on, a batch that the server answers itself sends its first `n` entries and the
+    /// start of the next header, then closes the channel with no exit status.
+    pub fn close_batch_after(&self, n: usize) {
+        *self.close_after.lock().unwrap() = Some(n);
     }
 
     /// From now on, `command` gets no reply: its channel stays open with no exit status.

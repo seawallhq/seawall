@@ -10,8 +10,10 @@
 //! holds one framed entry per read, as "Batched reads" of docs/designs/check_library.md says.
 //! The batch has an output limit from the facts' limits, a channel timeout of 60 seconds, or 300
 //! with a `scan`, and the caller's deadline. A read that the deadline cut off is
-//! `ReadError::Deadline`. A helper from before `inspect batch` refuses the call, and the gateway
-//! then reads each fact with its own `inspect` on the same connection.
+//! `ReadError::Deadline`. The entries that arrived whole before the batch ended, or before its
+//! channel closed with no exit status, keep their results. A helper from before `inspect batch`
+//! refuses the call, and the gateway then reads each fact with its own `inspect` on the same
+//! connection, within the same channel timeout and deadline.
 //!
 //! On a target, the `authorized_keys` line of each account forces
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
@@ -52,8 +54,13 @@ const BATCH_HEADER_BYTES: usize = 32;
 /// The time that the session of a batch waits beyond the channel timeout before it ends, so the
 /// channel always ends first.
 const BATCH_SESSION_MARGIN: Duration = Duration::from_secs(10);
-/// The time after the deadline that a batch has to close its channel before it fails whole.
+/// The time after the deadline that a batch has to end before it fails whole. It is longer than
+/// `CLOSE_TIMEOUT`, so a run that closes its channel after its end returns its output first.
 const BATCH_CLOSE_GRACE: Duration = Duration::from_secs(2);
+/// How long the closing of a channel may take after a run ended early, so that a target that
+/// stops reading cannot hold a run whose output has arrived.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
+const _: () = assert!(CLOSE_TIMEOUT.as_millis() < BATCH_CLOSE_GRACE.as_millis());
 
 /// Why a call gave no value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,7 +258,8 @@ pub struct Output {
 /// Why a command gave no `Output`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunError {
-    /// Opening the channel or sending the command failed, so the command did not start.
+    /// Opening the channel or sending the command failed, or the channel open got no answer
+    /// within the timeout, so the command did not start.
     NotStarted(String),
     /// The command started, and its stdout or its stderr went over `MAX_OUTPUT`.
     OutputTooLong,
@@ -315,12 +323,20 @@ pub async fn connect(
     }
 }
 
-/// What the internal run of a command gives: the exit status and the output, and whether the
-/// end instant came before the channel closed. A run that timed out holds the stdout and the
-/// stderr that arrived before its end.
+/// What the internal run of a command gives: the exit status and the output, whether the end
+/// instant came before the channel closed, and whether the channel opened. A run that timed out
+/// holds the stdout and the stderr that arrived before its end. A run whose channel never opened
+/// sent no command.
 struct Ran {
     output: Output,
     timed_out: bool,
+    opened: bool,
+}
+
+/// Closes a channel after its run ended early, within `CLOSE_TIMEOUT`. An error does not matter
+/// here, so it is dropped.
+async fn close_within(channel: &russh::Channel<client::Msg>) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, channel.close()).await;
 }
 
 /// Why the internal run of a command gave no `Ran`.
@@ -337,7 +353,9 @@ enum RunFail {
 /// bounds the whole run, the opening of the channel and the start of the command included. On
 /// the end instant, the run closes the channel and returns the output received so far, marked as
 /// timed out, unless the exit status has arrived already. A channel that closes with no exit
-/// status after the end instant has passed is timed out too.
+/// status after the end instant has passed is timed out too. Each close of the channel after an
+/// early end takes at most `CLOSE_TIMEOUT`. A channel open that gets no answer before `end` is
+/// timed out and not opened.
 async fn run_limited(
     connection: &mut Connection,
     command: &str,
@@ -358,6 +376,7 @@ async fn run_limited(
         return Ok(Ran {
             output,
             timed_out: true,
+            opened: false,
         });
     };
     let mut channel = opened.map_err(|e| RunFail::NotStarted(format!("opening a channel: {e}")))?;
@@ -366,10 +385,11 @@ async fn run_limited(
             started.map_err(|e| RunFail::NotStarted(format!("starting the command: {e}")))?
         }
         Err(_) => {
-            let _ = channel.close().await;
+            close_within(&channel).await;
             return Ok(Ran {
                 output,
                 timed_out: true,
+                opened: true,
             });
         }
     }
@@ -382,10 +402,11 @@ async fn run_limited(
         let _ = channel.eof().await;
     };
     if tokio::time::timeout_at(end, sent).await.is_err() {
-        let _ = channel.close().await;
+        close_within(&channel).await;
         return Ok(Ran {
             output,
             timed_out: true,
+            opened: true,
         });
     }
     loop {
@@ -393,10 +414,14 @@ async fn run_limited(
             Ok(Some(msg)) => msg,
             Ok(None) => break,
             Err(_) => {
-                let _ = channel.close().await;
+                close_within(&channel).await;
                 // An exit status that arrived before the end instant is the command's result.
                 let timed_out = output.exit.is_none();
-                return Ok(Ran { output, timed_out });
+                return Ok(Ran {
+                    output,
+                    timed_out,
+                    opened: true,
+                });
             }
         };
         let (buf, data, limit) = match msg {
@@ -411,19 +436,25 @@ async fn run_limited(
             _ => continue,
         };
         if buf.len() + data.len() > limit {
-            let _ = channel.close().await;
+            close_within(&channel).await;
             return Err(RunFail::TooLong(limit));
         }
         buf.extend_from_slice(data);
     }
     let timed_out = output.exit.is_none() && Instant::now() >= end;
-    Ok(Ran { output, timed_out })
+    Ok(Ran {
+        output,
+        timed_out,
+        opened: true,
+    })
 }
 
 /// Runs one command on a connected session and returns its exit status and output, for the
 /// caller to map. The command has `timeout` from the call, which covers opening the channel,
 /// starting the command and writing `stdin`, and at most `MAX_OUTPUT` bytes of stdout and of
-/// stderr. A channel open that gets no answer within `timeout` ends as `RunError::TimedOut`. The bytes of `stdin`
+/// stderr. A channel open that gets no answer within `timeout` sent no command, so it ends as
+/// `RunError::NotStarted`. A command start that gets no answer within `timeout` ends as
+/// `RunError::TimedOut`, because the target can have started the command. The bytes of `stdin`
 /// go to the command's standard input, and the end of input follows them. With `None`, the end
 /// of input follows the command at once, so a helper mode that reads its standard input reads
 /// nothing. The executor's `apply` sends the plan block and its signature this way, and every
@@ -436,6 +467,10 @@ pub async fn run_command(
 ) -> Result<Output, RunError> {
     let end = Instant::now() + timeout;
     match run_limited(connection, command, stdin, MAX_OUTPUT, MAX_OUTPUT, end).await {
+        Ok(Ran { opened: false, .. }) => Err(RunError::NotStarted(format!(
+            "no answer to the channel open within {} seconds",
+            timeout.as_secs()
+        ))),
         Ok(Ran {
             timed_out: true, ..
         }) => Err(RunError::TimedOut(timeout)),
@@ -653,38 +688,49 @@ fn batch_results(
 }
 
 /// Reads each fact with its own `inspect` on the connection, in order, for a helper from before
-/// `inspect batch`. Each read has `CALL_TIMEOUT` and ends at `deadline` at the latest. After an
-/// unreachable read, the later reads are not tried. When `deadline` passes, the read it cut
-/// and every later read are `Deadline`.
+/// `inspect batch`. Each read has `CALL_TIMEOUT` and ends at the earlier of `deadline` and
+/// `channel_end`, the end of the batch's channel timeout, at the latest. After an unreachable
+/// read, the later reads are not tried. When `deadline` or `channel_end` passes, the read it
+/// cut and every later read get `missing_read`: `Deadline` for the deadline, else
+/// `Unreachable` for the channel timeout.
 async fn read_each(
     connection: &mut Connection,
     reads: &[ReadKey],
     deadline: Instant,
+    channel_end: Instant,
+    channel_timeout: Duration,
 ) -> Vec<Result<String, ReadError>> {
+    // The error of every read once the batch has ended, or `None` before its end.
+    let ended = || {
+        let now = Instant::now();
+        (now >= deadline || now >= channel_end)
+            .then(|| missing_read(now >= deadline, channel_timeout))
+    };
     let mut results = Vec::with_capacity(reads.len());
     let mut cut: Option<ReadError> = None;
     for read in reads {
-        if cut.is_none() && Instant::now() >= deadline {
-            cut = Some(missing_read(true, CALL_TIMEOUT));
+        if cut.is_none() {
+            cut = ended();
         }
         if let Some(cut) = &cut {
             results.push(Err(cut.clone()));
             continue;
         }
-        let end = (Instant::now() + CALL_TIMEOUT).min(deadline);
+        let end = (Instant::now() + CALL_TIMEOUT)
+            .min(deadline)
+            .min(channel_end);
         let command = format!("inspect {}", read_line(read));
         let limit = read.fact.max_output();
         let result = match run_limited(connection, &command, None, limit, MAX_OUTPUT, end).await {
             Ok(Ran {
                 timed_out: true, ..
-            }) if Instant::now() >= deadline => {
-                let error = missing_read(true, CALL_TIMEOUT);
-                cut = Some(error.clone());
-                Err(error)
-            }
-            Ok(Ran {
-                timed_out: true, ..
-            }) => Err(no_result(CALL_TIMEOUT)),
+            }) => match ended() {
+                Some(error) => {
+                    cut = Some(error.clone());
+                    Err(error)
+                }
+                None => Err(no_result(CALL_TIMEOUT)),
+            },
             Ok(Ran { output, .. }) => outcome(
                 read.fact.name(),
                 output.exit,
@@ -693,7 +739,7 @@ async fn read_each(
             ),
             Err(fail) => Err(run_failed(fail)),
         };
-        if matches!(result, Err(ReadError::Unreachable(_))) {
+        if cut.is_none() && matches!(result, Err(ReadError::Unreachable(_))) {
             cut = Some(ReadError::Unreachable(
                 "not tried after an unreachable read".into(),
             ));
@@ -704,7 +750,9 @@ async fn read_each(
 }
 
 /// Runs `inspect batch` with the input on a connected session and maps its output to one
-/// result per read.
+/// result per read. A channel that closes with no exit status before the batch's end, such as
+/// after a lost session, keeps the entries that arrived whole, and each other read is
+/// `Unreachable`.
 async fn batch_on(
     connection: &mut Connection,
     reads: &[ReadKey],
@@ -712,7 +760,8 @@ async fn batch_on(
     deadline: Instant,
     channel_timeout: Duration,
 ) -> Result<Vec<Result<String, ReadError>>, ReadError> {
-    let end = (Instant::now() + channel_timeout).min(deadline);
+    let channel_end = Instant::now() + channel_timeout;
+    let end = channel_end.min(deadline);
     let limit = batch_output_limit(reads);
     let command = format!("inspect {}", batch::BATCH);
     let ran = run_limited(
@@ -739,7 +788,7 @@ async fn batch_on(
         Some(64) => {
             let line = first_line(&stderr);
             if stdout.is_empty() && line == UNKNOWN_FACT_LINE {
-                Ok(read_each(connection, reads, deadline).await)
+                Ok(read_each(connection, reads, deadline, channel_end, channel_timeout).await)
             } else {
                 Err(ReadError::HelperRefused(line))
             }
@@ -748,7 +797,11 @@ async fn batch_on(
             "the helper exited {n}: {}",
             first_line(&stderr)
         ))),
-        None => Err(ReadError::HelperFailed("no exit status".into())),
+        None => {
+            let missing =
+                ReadError::Unreachable("the channel closed before the read arrived".into());
+            batch_results(reads, &stdout[..whole_entries(&stdout)], Some(missing))
+        }
     }
 }
 
@@ -758,10 +811,12 @@ async fn batch_on(
 ///
 /// The reads are checked before any connection: a refused argument, no read or more than the
 /// lines and bytes of a batch is `InvalidFact`. The batch ends at the earlier of its channel
-/// timeout (`channel_timeout`) and `deadline`. Then the entries that arrived whole keep their
-/// results, and each other read is `Deadline` when `deadline` passed, or `Unreachable` for the
-/// channel timeout. A `deadline` that passes before the sign-in fails the whole batch with
-/// `Deadline`.
+/// timeout (`channel_timeout`) and `deadline`, also when the gateway falls back to one `inspect`
+/// per fact for a helper from before `inspect batch`. Then the entries that arrived whole keep
+/// their results, and each other read is `Deadline` when `deadline` passed, or `Unreachable`
+/// for the channel timeout. A channel that closes with no exit status before that end keeps the
+/// entries that arrived whole too, and each other read is `Unreachable`. A `deadline` that
+/// passes before the sign-in fails the whole batch with `Deadline`.
 pub async fn inspect_batch(
     target: &Target,
     key: Arc<PrivateKey>,

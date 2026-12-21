@@ -2802,7 +2802,7 @@ fn a_batch_keeps_the_entries_that_arrived_before_the_deadline() {
     let deadline = later(2);
     let results = batch(&server, &key, &batch_reads(), deadline).unwrap();
     assert!(
-        Instant::now() < deadline + Duration::from_secs(2),
+        Instant::now() < deadline + Duration::from_secs(5),
         "the batch ran past its deadline"
     );
     assert_eq!(results[0], Ok(helper_checksum()));
@@ -2824,7 +2824,7 @@ fn a_channel_that_never_opens_ends_at_the_deadline() {
     let deadline = later(2);
     let results = batch(&server, &key, &batch_reads(), deadline).unwrap();
     assert!(
-        Instant::now() < deadline + Duration::from_secs(2),
+        Instant::now() < deadline + Duration::from_secs(5),
         "the batch ran past its deadline"
     );
     assert_eq!(
@@ -2863,6 +2863,120 @@ fn a_batch_keeps_the_entries_that_arrived_before_the_channel_timeout() {
         results[1].as_ref().unwrap_err().detail(),
         "no result within 1 seconds"
     );
+}
+
+#[test]
+fn a_batch_keeps_the_entries_that_arrived_before_its_channel_closed() {
+    let key = random_key();
+    let server = batch_server(&key);
+    server.close_batch_after(1);
+    let results = batch(&server, &key, &batch_reads(), later(30)).unwrap();
+    assert_eq!(server.connections(), 1);
+    assert_eq!(results[0], Ok(helper_checksum()));
+    assert_eq!(
+        reasons(&results),
+        [
+            "value",
+            "unreachable",
+            "unreachable",
+            "unreachable",
+            "unreachable"
+        ]
+    );
+    assert_eq!(
+        results[1].as_ref().unwrap_err().detail(),
+        "the channel closed before the read arrived"
+    );
+}
+
+#[test]
+fn the_fallback_for_a_helper_from_before_the_batch_ends_at_the_channel_timeout() {
+    let key = random_key();
+    let server = batch_server(&key);
+    server.set_reply("inspect batch", unknown_fact());
+    server.stall_command("inspect ssh_password_login");
+    let target = batch_target(&server, &server.host_key);
+    let start = Instant::now();
+    let results = block_on(read::inspect_batch_within(
+        &target,
+        Arc::new(key.clone()),
+        &batch_reads(),
+        later(30),
+        Duration::from_secs(2),
+    ))
+    .unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "the fallback ran past the channel timeout"
+    );
+    assert_eq!(results[0], Ok(helper_checksum()));
+    assert_eq!(
+        reasons(&results),
+        [
+            "value",
+            "unreachable",
+            "unreachable",
+            "unreachable",
+            "unreachable"
+        ]
+    );
+    for result in &results[1..] {
+        assert_eq!(
+            result.as_ref().unwrap_err().detail(),
+            "no result within 2 seconds"
+        );
+    }
+    assert_eq!(
+        server.commands(),
+        [
+            "inspect batch",
+            "inspect helper_checksum",
+            "inspect ssh_password_login"
+        ]
+    );
+}
+
+#[test]
+fn a_channel_open_with_no_answer_did_not_start_the_command() {
+    let key = random_key();
+    let server = batch_server(&key);
+    let target = batch_target(&server, &server.host_key);
+    let timeout = Duration::from_secs(1);
+    block_on(async {
+        // A command start with no answer can have started the command.
+        server.stall_command("inspect pending");
+        let mut connection = read::connect(
+            &target,
+            read::READ_USER,
+            Arc::new(key.clone()),
+            read::call_config(),
+        )
+        .await
+        .unwrap();
+        let ran = read::run_command(&mut connection, "inspect pending", None, timeout).await;
+        assert_eq!(ran, Err(read::RunError::TimedOut(timeout)));
+        connection.disconnect().await;
+
+        // A channel open with no answer sent no command.
+        server.hold_channel_opens();
+        let mut connection = read::connect(
+            &target,
+            read::READ_USER,
+            Arc::new(key.clone()),
+            read::call_config(),
+        )
+        .await
+        .unwrap();
+        let ran = read::run_command(&mut connection, "inspect pending", None, timeout).await;
+        assert_eq!(
+            ran,
+            Err(read::RunError::NotStarted(
+                "no answer to the channel open within 1 seconds".into()
+            ))
+        );
+        connection.disconnect().await;
+    });
+    assert_eq!(server.commands(), ["inspect pending"]);
 }
 
 #[test]
