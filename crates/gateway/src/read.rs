@@ -6,7 +6,7 @@
 //! `apply` gets bytes on its standard input: the signed plan block.
 //!
 //! The gateway can also read a list of facts with one connection and one `inspect batch` call,
-//! through `inspect_batch`: the input holds one `<fact> [<words>]` line per read, and the output
+//! through `inspect_batch`. The input holds one `<fact> [<words>]` line per read, and the output
 //! holds one framed entry per read, as "Batched reads" of docs/designs/check_library.md says.
 //! The batch has an output limit from the facts' limits, a channel timeout of 60 seconds, or 300
 //! with a `scan`, and the caller's deadline. A read that the deadline cut off is
@@ -394,7 +394,7 @@ async fn run_limited(
         }
     }
     // A command that ended at once can have closed the channel already, and then the input and
-    // the end of input have no reader: the result below tells what happened.
+    // the end of input have no reader. The result below tells what happened.
     let sent = async {
         if let Some(input) = stdin {
             let _ = channel.data(input).await;
@@ -551,7 +551,8 @@ pub async fn inspect(
     }
 }
 
-/// The stderr line of a helper that does not know `inspect batch`: it reads `batch` as a fact.
+/// The stderr line of a helper that does not know `inspect batch`. Such a helper reads `batch` as
+/// a fact.
 const UNKNOWN_FACT_LINE: &str = "seawall-helper: unknown fact";
 
 /// The channel timeout of a batch of these facts: `SCAN_BATCH_TIMEOUT` when one is `scan`, else
@@ -659,7 +660,7 @@ fn whole_entries(stdout: &[u8]) -> usize {
 }
 
 /// The results of a batch whose stdout holds these entries: one per read, in order. An entry
-/// count other than the number of reads is a failed batch, unless `missing` is given: then the
+/// count other than the number of reads is a failed batch, unless `missing` is given. Then the
 /// reads past the last entry get it.
 fn batch_results(
     reads: &[ReadKey],
@@ -809,7 +810,7 @@ async fn batch_on(
 /// `seawall-helper inspect batch` call. The outer `Err` is a failure of the whole batch. `Ok`
 /// holds one result per read, in the order of `reads`.
 ///
-/// The reads are checked before any connection: a refused argument, no read or more than the
+/// The reads are checked before any connection. A refused argument, no read or more than the
 /// lines and bytes of a batch is `InvalidFact`. The batch ends at the earlier of its channel
 /// timeout (`channel_timeout`) and `deadline`, also when the gateway falls back to one `inspect`
 /// per fact for a helper from before `inspect batch`. Then the entries that arrived whole keep

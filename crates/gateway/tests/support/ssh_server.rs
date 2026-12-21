@@ -99,7 +99,7 @@ pub struct TestHandler {
     /// When set, a batch sends this many entries and the start of the next header, then ends
     /// its output and closes the channel with no exit status, as a lost session does.
     close_after: Arc<Mutex<Option<usize>>>,
-    /// The commands that get no reply: their channel stays open with no exit status.
+    /// The commands that get no reply. Their channel stays open with no exit status.
     stalled: Arc<Mutex<HashSet<String>>>,
     /// When set, the server neither accepts nor refuses a channel open.
     hold_opens: Arc<AtomicBool>,
@@ -110,8 +110,8 @@ pub struct TestHandler {
 /// The command of a batch, which the server answers from its single replies.
 pub const BATCH_COMMAND: &str = "inspect batch";
 
-/// The entry of a batch for the single reply of a line: exit 0 gives status 0 and the stdout
-/// without its last line feed, any other exit that status and the stderr's first line.
+/// The entry of a batch for the single reply of a line. Exit 0 gives status 0 and the stdout
+/// without its last line feed, and any other exit gives that status and the stderr's first line.
 fn batch_entry(index: usize, reply: &Reply) -> Vec<u8> {
     let (status, bytes) = match reply.exit {
         0 => (
@@ -424,7 +424,7 @@ impl SshServer {
         *self.close_after.lock().unwrap() = Some(n);
     }
 
-    /// From now on, `command` gets no reply: its channel stays open with no exit status.
+    /// From now on, `command` gets no reply. Its channel stays open with no exit status.
     pub fn stall_command(&self, command: &str) {
         self.stalled.lock().unwrap().insert(command.to_string());
     }

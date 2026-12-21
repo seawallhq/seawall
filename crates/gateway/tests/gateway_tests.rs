@@ -2724,7 +2724,7 @@ fn a_whole_refusal_or_failure_of_the_batch() {
 #[test]
 fn the_output_limits_of_a_batch() {
     let key = random_key();
-    // An entry of 65,536 bytes: with its line feed it is over the 64 KiB of `pending`.
+    // An entry of 65,536 bytes. With its line feed, it is over the 64 KiB of `pending`.
     let server = batch_server(&key);
     server.set_reply("inspect pending", Reply::value(&"a".repeat(65_536)));
     let results = batch(&server, &key, &batch_reads(), later(30)).unwrap();
