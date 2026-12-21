@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # range/test-fixes.sh: the fix range test. It plans, approves and reverses the fixes, and sends the
-# refused inputs, against the four range machines of one run of range/up.sh. range/README.md,
-# "The fix range test", describes it.
+# refused inputs, against the planted and clean machines of one run of range/up.sh.
+# range/README.md, "The fix range test", describes it.
 #
 # Usage: range/test-fixes.sh <run folder> [<export folder>]
 #
@@ -142,21 +142,22 @@ cp "$run_dir/approvers" "$scratch/approvers"
 printf '# No key is revoked in the range test.\n' >"$scratch/approvers-revoked"
 [ -r "$machines_file" ] || fail "the machines file $machines_file is missing"
 
-# One "<name> <planted> <address or ->" line for each [[machine]] of the machines file.
+# One "<name> <role> <address or ->" line for each [[machine]] of the machines file. The
+# default machines are not part of this test.
 machines=$(awk '
   function flush() {
-    if (name != "") print name, planted, (address == "" ? "-" : address)
-    name = ""; planted = ""; address = ""
+    if (name != "") print name, role, (address == "" ? "-" : address)
+    name = ""; role = ""; address = ""
   }
   /^\[\[machine\]\]$/ { flush(); in_machine = 1; next }
   /^\[/ { flush(); in_machine = 0; next }
   in_machine && /^name = "[^"]*"$/ { name = $3; gsub(/"/, "", name) }
-  in_machine && /^planted = (true|false)$/ { planted = $3 }
+  in_machine && /^role = "[a-z]+"$/ { role = $3; gsub(/"/, "", role) }
   in_machine && /^address = "[^"]*"$/ { address = $3; gsub(/"/, "", address) }
   END { flush() }
 ' "$machines_file")
-planted=$(awk '$2 == "true" { print $1 }' <<<"$machines")
-clean=$(awk '$2 == "false" { print $1 }' <<<"$machines")
+planted=$(awk '$2 == "planted" { print $1 }' <<<"$machines")
+clean=$(awk '$2 == "clean" { print $1 }' <<<"$machines")
 [ -n "$planted" ] || fail "$machines_file lists no planted machine"
 [ -n "$clean" ] || fail "$machines_file lists no clean machine"
 address_map=""

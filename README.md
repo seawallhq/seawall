@@ -42,7 +42,7 @@ The tool does not address the gap "nobody is on watch when an attacker arrives".
 *   The verifiable record: `seawall evidence verify` checks the chain of the record. `seawall evidence export` copies the record and checks the copy. `seawall evidence anchor` writes the last fingerprint to a file that you keep off the machine.
 *   The helper on a target: a static Rust binary with four modes, `inspect`, `apply`, `confirm` and `reverse`.
 
-The range tests run these parts on a test range of four virtual machines. CI runs them on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`.
+The range tests run these parts on a test range of six virtual machines. Each distribution has a planted machine with a weakness for each check, a clean machine and a machine with the stock cloud image. CI runs them on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`.
 
 *   The check range test, `range/test-inspect.sh`, runs the checks and expects a finding on each planted machine and none on each clean one.
 *   The fix range test, `range/test-fixes.sh`, runs each fix, its reverse and the refused inputs. The record of one CI run is in [docs/runs/fixes/](docs/runs/fixes/README.md), and the record of a CI run with signed approvals is in [docs/runs/signed-plans/](docs/runs/signed-plans/README.md).

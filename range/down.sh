@@ -10,12 +10,30 @@
 # file whose process is gone, or is another process, is left alone. Then <dir>/logs/ gets the
 # console and QEMU logs of the run, and <dir>/run/ is deleted with the pid files.
 #
+# With --machine <name>, it stops only that machine's two processes, with the same checks, removes
+# its two pid files and keeps <dir>/run/ and every log in it. up.sh uses it to restart a machine
+# with a variant (range/README.md). Any other argument prints the usage and exits 2.
+#
 # SEAWALL_RANGE_DIR is the folder of up.sh, from the environment, or else from its line in
 # range/local.env, an untracked file that .gitignore lists. No tracked file names it.
-# Exit 0 when nothing of the range runs any more, also when there was nothing to stop. Exit 1
-# when a machine still runs after KILL; <dir>/run/ then stays with its pid files, so that a
-# second down.sh can try again.
+# Exit 0 when nothing of the range (or of the named machine) runs any more, also when there was
+# nothing to stop. Exit 1 when a machine still runs after KILL; <dir>/run/ then stays with its pid
+# files, so that a second down.sh can try again.
 set -eu
+
+usage() {
+  echo "usage: down.sh [--machine <name>]" >&2
+  exit 2
+}
+only=""
+case "$#:${1:-}" in
+  0:) ;;
+  2:--machine)
+    only=$2
+    printf '%s\n' "$only" | grep -Eqx '[a-z][a-z0-9-]{0,30}' || usage
+    ;;
+  *) usage ;;
+esac
 
 here=$(cd "$(dirname "$0")" && pwd)
 dir=${SEAWALL_RANGE_DIR:-}
@@ -53,16 +71,16 @@ is_range_process() {
   printf '%s\n' "$args" | grep -qxF "seawall-range-$2"
 }
 
-stopping=""
-for pidfile in "$run"/*.pid; do
-  [ -f "$pidfile" ] || continue
-  base=${pidfile##*/}
+# stop_pidfile <pid file>: send TERM to its process when it is this machine's range process.
+stop_pidfile() {
+  [ -f "$1" ] || return 0
+  base=${1##*/}
   base=${base%.pid}
   case "$base" in
     *.launcher) name=${base%.launcher}; kind=launcher ;;
     *) name=$base; kind=qemu ;;
   esac
-  pid=$(cat "$pidfile" 2>/dev/null || true)
+  pid=$(cat "$1" 2>/dev/null || true)
   case "$pid" in
     '' | *[!0-9]*) ;;
     *)
@@ -72,7 +90,17 @@ for pidfile in "$run"/*.pid; do
       fi
       ;;
   esac
-done
+}
+
+stopping=""
+if [ -n "$only" ]; then
+  stop_pidfile "$run/$only.pid"
+  stop_pidfile "$run/$only.launcher.pid"
+else
+  for pidfile in "$run"/*.pid; do
+    stop_pidfile "$pidfile"
+  done
+fi
 
 # wait_gone <seconds>: wait until every pid of $stopping is gone, at most <seconds>.
 wait_gone() {
@@ -101,6 +129,12 @@ if ! wait_gone 20; then
     echo "down.sh: still running after KILL:$stopping" >&2
     exit 1
   fi
+fi
+
+if [ -n "$only" ]; then
+  rm -f "$run/$only.pid" "$run/$only.launcher.pid"
+  echo "down.sh: $only is stopped"
+  exit 0
 fi
 
 # Keep the logs of this run for reading, then delete the run.

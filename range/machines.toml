@@ -4,6 +4,18 @@
 # header. A value is a quoted string with no quotes or backslashes in it, a whole number,
 # or true or false. up.sh refuses any other line. range/README.md says how to move a pin.
 #
+# A [[machine]] table has these keys:
+#
+# - name, image (a table of [image.<name>]), distribution and ssh_port, all required.
+# - role, required: default, clean or planted. A default machine stays as its cloud image boots,
+#   with the helper installed as helper/install.md says. A clean machine runs the clean actions of
+#   range/plants.toml and a planted machine the planted ones. range/README.md says what each role
+#   changes.
+# - address, optional: the machine's own loopback address, below.
+# - second_disk, optional: true attaches an empty 1 GiB disk after the seed. false or no key: none.
+# - boot_kernel, optional: a kernel release in uname -r form. range/provision.sh installs that
+#   kernel from the snapshot, boots it and checks it before the plants run.
+#
 # A planted machine has an address of its own on the range host's loopback, 127.0.0.<n> with n
 # from 2 to 254. up.sh forwards <address>:<ssh_port> to its port 22 and <address>:8080 to its
 # port 8080, and range/test-fixes.sh names the machine by that address in its scope file, so that
@@ -42,7 +54,7 @@ apt_snapshot = "20261216T000000Z"
 name = "debian-planted"
 image = "debian"
 distribution = "debian 13"
-planted = true
+role = "planted"
 ssh_port = 2201
 address = "127.0.0.2"
 
@@ -50,14 +62,14 @@ address = "127.0.0.2"
 name = "debian-clean"
 image = "debian"
 distribution = "debian 13"
-planted = false
+role = "clean"
 ssh_port = 2202
 
 [[machine]]
 name = "ubuntu-planted"
 image = "ubuntu"
 distribution = "ubuntu 24.04"
-planted = true
+role = "planted"
 ssh_port = 2203
 address = "127.0.0.3"
 
@@ -65,5 +77,19 @@ address = "127.0.0.3"
 name = "ubuntu-clean"
 image = "ubuntu"
 distribution = "ubuntu 24.04"
-planted = false
+role = "clean"
 ssh_port = 2204
+
+[[machine]]
+name = "debian-default"
+image = "debian"
+distribution = "debian 13"
+role = "default"
+ssh_port = 2205
+
+[[machine]]
+name = "ubuntu-default"
+image = "ubuntu"
+distribution = "ubuntu 24.04"
+role = "default"
+ssh_port = 2206

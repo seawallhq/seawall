@@ -2,8 +2,9 @@
 //!
 //! `seawall-library plants <machine> [<variant>]` writes the plant script of one range machine
 //! to standard output: a POSIX `sh` file that runs the actions of range/plants.toml for the
-//! machine's role and distribution in range/machines.toml. "Range formats" of
-//! docs/designs/check_library.md describes both files.
+//! machine's role and distribution in range/machines.toml. A machine without a `role` is
+//! refused. range/up.sh puts the script on the machine's seed and range/provision.sh runs it.
+//! "Range formats" of docs/designs/check_library.md describes both files.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -65,17 +66,12 @@ fn machine_of(text: &str, file: &str, machine: &str) -> Result<(Role, String), S
         .filter_map(toml::Value::as_table)
         .find(|m| m.get("name").and_then(toml::Value::as_str) == Some(machine))
         .ok_or_else(|| format!("{file}: no machine {machine}"))?;
-    // role is the key of the widened grammar; until the range has it, planted gives the role.
-    let role = match (entry.get("role"), entry.get("planted")) {
-        (Some(role), _) => role
-            .as_str()
-            .and_then(Role::from_name)
-            .ok_or_else(|| format!("{file}: {machine}: role is not default, clean or planted"))?,
-        (None, Some(toml::Value::Boolean(true))) => Role::Planted,
-        (None, Some(toml::Value::Boolean(false))) => Role::Clean,
-        (None, Some(_)) => return Err(format!("{file}: {machine}: planted is not true or false")),
-        (None, None) => return Err(format!("{file}: {machine}: neither role nor planted")),
-    };
+    let role = entry
+        .get("role")
+        .ok_or_else(|| format!("{file}: {machine}: no role"))?
+        .as_str()
+        .and_then(Role::from_name)
+        .ok_or_else(|| format!("{file}: {machine}: role is not default, clean or planted"))?;
     let distribution = entry
         .get("distribution")
         .and_then(toml::Value::as_str)
@@ -114,7 +110,7 @@ fn plants(machine: &str, variant: Option<&str>) -> Result<String, String> {
     for (plant, actions) in selected {
         script.push_str(&format!("\n# {}\n", plant.check()));
         for action in actions {
-            script.push_str(&commands(action));
+            script.push_str(&commands(action, role));
         }
     }
     Ok(script)
@@ -125,8 +121,9 @@ fn q(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }
 
-/// The commands of one action, each line ending in a line feed.
-fn commands(action: &Action) -> String {
+/// The commands of one action, each line ending in a line feed. Only a planted machine holds an
+/// installed package, so that a clean machine shows no held package to a later check.
+fn commands(action: &Action, role: Role) -> String {
     match action {
         Action::WriteFile {
             path,
@@ -181,10 +178,12 @@ fn commands(action: &Action) -> String {
             }
             out
         }
-        Action::InstallPackage { name, version } => format!(
-            "{APT_GET} install {}\napt-mark hold {}\n",
-            q(&format!("{name}={version}")),
-            q(name)
-        ),
+        Action::InstallPackage { name, version } => {
+            let mut out = format!("{APT_GET} install {}\n", q(&format!("{name}={version}")));
+            if role == Role::Planted {
+                out.push_str(&format!("apt-mark hold {}\n", q(name)));
+            }
+            out
+        }
     }
 }

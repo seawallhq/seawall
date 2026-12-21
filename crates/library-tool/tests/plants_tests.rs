@@ -32,9 +32,8 @@ fn assert_refused(output: &Output, code: i32, what: &str) {
     assert!(stderr.ends_with('\n'), "{what}: {stderr}");
 }
 
-/// The name, the role (true for planted) and the distribution of each machine of
-/// range/machines.toml.
-fn machines() -> Vec<(String, bool, String)> {
+/// The name, the role and the distribution of each machine of range/machines.toml.
+fn machines() -> Vec<(String, String, String)> {
     let text = fs::read_to_string(root().join("range/machines.toml")).unwrap();
     let table: toml::Table = toml::from_str(&text).unwrap();
     table["machine"]
@@ -44,7 +43,7 @@ fn machines() -> Vec<(String, bool, String)> {
         .map(|m| {
             (
                 m["name"].as_str().unwrap().to_string(),
-                m["planted"].as_bool().unwrap(),
+                m["role"].as_str().unwrap().to_string(),
                 m["distribution"].as_str().unwrap().to_string(),
             )
         })
@@ -59,9 +58,9 @@ fn scripts_match_expected() {
     let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/expected");
     let bless = std::env::var_os("SEAWALL_BLESS").is_some_and(|v| v == "1");
     let mut written = BTreeSet::new();
-    for (name, planted, distribution) in machines() {
+    for (name, role, distribution) in machines() {
         let mut runs: Vec<Option<String>> = vec![None];
-        if planted {
+        if role == "planted" {
             let variants: BTreeSet<&str> = plants
                 .plants()
                 .iter()
@@ -206,14 +205,15 @@ fn default_machine_of_a_distribution_without_plants_runs_nothing() {
 }
 
 #[test]
-fn role_wins_over_planted_and_bad_machines_are_refused() {
+fn machines_without_a_valid_role_are_refused() {
     let file = TempMachines::new(
         "roles",
-        "[[machine]]\nname = \"a\"\ndistribution = \"debian 13\"\nrole = \"clean\"\nplanted = true\n\n\
+        "[[machine]]\nname = \"a\"\ndistribution = \"debian 13\"\nrole = \"clean\"\n\n\
          [[machine]]\nname = \"b\"\ndistribution = \"debian 13\"\n\n\
-         [[machine]]\nname = \"c\"\nplanted = true\n\n\
+         [[machine]]\nname = \"c\"\ndistribution = \"debian 13\"\nplanted = true\n\n\
          [[machine]]\nname = \"d\"\ndistribution = \"debian 13\"\nrole = \"other\"\n\n\
-         [[machine]]\nname = \"e\"\ndistribution = \"debian 12\"\nplanted = true\n",
+         [[machine]]\nname = \"e\"\nrole = \"planted\"\n\n\
+         [[machine]]\nname = \"f\"\ndistribution = \"debian 12\"\nrole = \"planted\"\n",
     );
     let output = run(&["plants", "a"], Some(&file.path()));
     assert_eq!(output.status.code(), Some(0));
@@ -222,7 +222,30 @@ fn role_wins_over_planted_and_bad_machines_are_refused() {
             .unwrap()
             .contains("role clean")
     );
-    for machine in ["b", "c", "d", "e"] {
+    for machine in ["b", "c", "d", "e", "f"] {
         assert_refused(&run(&["plants", machine], Some(&file.path())), 1, machine);
+    }
+}
+
+#[test]
+fn only_a_planted_machine_holds_its_package() {
+    for (machine, held) in [
+        ("debian-planted", true),
+        ("ubuntu-planted", true),
+        ("debian-clean", false),
+        ("ubuntu-clean", false),
+    ] {
+        let output = run(&["plants", machine], None);
+        assert_eq!(output.status.code(), Some(0), "{machine}");
+        let script = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            script.contains(" install 'libde265-0="),
+            "{machine}: {script}"
+        );
+        assert_eq!(
+            script.contains("apt-mark hold 'libde265-0'"),
+            held,
+            "{machine}: {script}"
+        );
     }
 }
