@@ -1,6 +1,7 @@
 //! Starts `seawall-gatewayd` with a socket and a record in a temporary folder, and talks to it.
 //! The `scope_check`, `check` and fix cases use a test SSH server on `127.0.0.1` and keys made for
-//! the test, never a real server or a key of the user. The fix cases answer the gateway from a
+//! the test, never a real server or a key of the user. So do the batch cases, which call the batch
+//! read of `gateway::read` directly. The fix cases answer the gateway from a
 //! fake executor on a Unix socket in the same folder, never the real executor.
 
 #[path = "support/signing.rs"]
@@ -21,6 +22,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 // The accounts of `default-account-unlocked`, in file order: the helper's account list.
+use checks::ReadKey;
+use gateway::read::{self, ReadError};
+use protocol::facts::Fact;
 use protocol::plan_block::{PlanBlock, format_utc};
 use protocol::steps::StepType;
 use protocol::sums::Arch;
@@ -2502,4 +2506,368 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     assert_eq!(last["outputs"]["reason"], "record_unreadable");
     assert!(last["outputs"]["detail"].is_string());
     assert_eq!(server.commands().len(), seen);
+}
+
+// The batch read of `gateway::read` against the test SSH server, called directly.
+
+/// A target for the server that pins `pin`.
+fn batch_target(server: &SshServer, pin: &russh::keys::PublicKey) -> gateway::scope::Target {
+    gateway::scope::Target {
+        name: "web-1".into(),
+        host: "127.0.0.1".into(),
+        port: server.port,
+        host_key: pin.clone(),
+    }
+}
+
+fn read_key(fact: Fact, words: &[&str]) -> ReadKey {
+    ReadKey {
+        fact,
+        words: words.iter().map(|w| w.to_string()).collect(),
+    }
+}
+
+/// Runs the future on a current-thread runtime of the test.
+fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+type BatchResults = Result<Vec<Result<String, ReadError>>, ReadError>;
+
+fn batch(
+    server: &SshServer,
+    key: &PrivateKey,
+    reads: &[ReadKey],
+    deadline: Instant,
+) -> BatchResults {
+    let target = batch_target(server, &server.host_key);
+    block_on(read::inspect_batch(
+        &target,
+        Arc::new(key.clone()),
+        reads,
+        deadline,
+    ))
+}
+
+fn later(seconds: u64) -> Instant {
+    Instant::now() + Duration::from_secs(seconds)
+}
+
+/// The single `inspect` of each read, each on its own connection.
+fn single_reads(
+    server: &SshServer,
+    key: &PrivateKey,
+    reads: &[ReadKey],
+) -> Vec<Result<String, ReadError>> {
+    let target = batch_target(server, &server.host_key);
+    reads
+        .iter()
+        .map(|r| {
+            let argument = r.words.first().map(String::as_str);
+            block_on(read::inspect(
+                &target,
+                Arc::new(key.clone()),
+                r.fact.name(),
+                argument,
+            ))
+        })
+        .collect()
+}
+
+const CANNOT_READ: &str = "seawall-helper: cannot read os_release: /etc/os-release is missing";
+const TWO_PLANS: &str = "plan-1\nplan-2";
+
+/// A server with a reply for each read of `batch_reads`.
+fn batch_server(key: &PrivateKey) -> SshServer {
+    let by_command = HashMap::from([
+        (
+            "inspect helper_checksum".to_string(),
+            Reply::checksum(&helper_checksum()),
+        ),
+        (
+            "inspect ssh_password_login".to_string(),
+            Reply::value("disabled"),
+        ),
+        (
+            "inspect account_state root".to_string(),
+            Reply::value("unlocked"),
+        ),
+        ("inspect pending".to_string(), Reply::value(TWO_PLANS)),
+        (
+            "inspect os_release".to_string(),
+            Reply {
+                exit: 1,
+                stdout: String::new(),
+                stderr: format!("{CANNOT_READ}\n"),
+            },
+        ),
+    ]);
+    SshServer::start_with(
+        key,
+        Replies {
+            by_command,
+            default: Reply::value("unexpected"),
+        },
+    )
+}
+
+fn batch_reads() -> Vec<ReadKey> {
+    vec![
+        read_key(Fact::HelperChecksum, &[]),
+        read_key(Fact::SshPasswordLogin, &[]),
+        read_key(Fact::AccountState, &["root"]),
+        read_key(Fact::Pending, &[]),
+        read_key(Fact::OsRelease, &[]),
+    ]
+}
+
+const BATCH_INPUT: &str =
+    "helper_checksum\nssh_password_login\naccount_state root\npending\nos_release\n";
+
+fn reasons(results: &[Result<String, ReadError>]) -> Vec<&'static str> {
+    results
+        .iter()
+        .map(|r| r.as_ref().map_or_else(ReadError::reason, |_| "value"))
+        .collect()
+}
+
+#[test]
+fn a_batch_reads_every_fact_with_one_call() {
+    let key = random_key();
+    let server = batch_server(&key);
+    let reads = batch_reads();
+    let results = batch(&server, &key, &reads, later(30)).unwrap();
+    assert_eq!(server.connections(), 1);
+    assert_eq!(server.commands(), ["inspect batch"]);
+    assert_eq!(server.inputs(), [BATCH_INPUT]);
+    assert_eq!(results.len(), reads.len());
+    assert_eq!(results[3], Ok(TWO_PLANS.to_string()));
+    assert_eq!(
+        results[4],
+        Err(ReadError::CannotRead(CANNOT_READ.to_string()))
+    );
+    assert_eq!(results[4].as_ref().unwrap_err().reason(), "cannot_read");
+    assert_eq!(results, single_reads(&server, &key, &reads));
+}
+
+/// The reply of a helper from before `inspect batch`.
+fn unknown_fact() -> Reply {
+    Reply {
+        exit: 64,
+        stdout: String::new(),
+        stderr: "seawall-helper: unknown fact\n".into(),
+    }
+}
+
+#[test]
+fn a_helper_from_before_the_batch_gets_one_inspect_per_read() {
+    let key = random_key();
+    let server = batch_server(&key);
+    server.set_reply("inspect batch", unknown_fact());
+    let reads = batch_reads();
+    let results = batch(&server, &key, &reads, later(30)).unwrap();
+    assert_eq!(server.connections(), 1);
+    assert_eq!(
+        server.commands(),
+        [
+            "inspect batch",
+            "inspect helper_checksum",
+            "inspect ssh_password_login",
+            "inspect account_state root",
+            "inspect pending",
+            "inspect os_release",
+        ]
+    );
+    assert_eq!(results, single_reads(&server, &key, &reads));
+
+    // A single read that stalls past the deadline cuts it and every later read.
+    let server = batch_server(&key);
+    server.set_reply("inspect batch", unknown_fact());
+    server.stall_command("inspect ssh_password_login");
+    let results = batch(&server, &key, &reads, later(2)).unwrap();
+    assert_eq!(results[0], Ok(helper_checksum()));
+    assert_eq!(
+        reasons(&results),
+        ["value", "deadline", "deadline", "deadline", "deadline"]
+    );
+}
+
+#[test]
+fn a_whole_refusal_or_failure_of_the_batch() {
+    let key = random_key();
+    let server = batch_server(&key);
+    let refused = Reply {
+        exit: 64,
+        stdout: String::new(),
+        stderr: "seawall-helper: batch line 1: unknown fact\n".into(),
+    };
+    server.set_reply("inspect batch", refused);
+    let error = batch(&server, &key, &batch_reads(), later(30)).unwrap_err();
+    assert_eq!(error.reason(), "helper_refused");
+    assert_eq!(error.detail(), "seawall-helper: batch line 1: unknown fact");
+
+    let failed = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "seawall-helper: cannot write batch\n".into(),
+    };
+    server.set_reply("inspect batch", failed);
+    let error = batch(&server, &key, &batch_reads(), later(30)).unwrap_err();
+    assert_eq!(error.reason(), "helper_failed");
+}
+
+#[test]
+fn the_output_limits_of_a_batch() {
+    let key = random_key();
+    // An entry of 65,536 bytes: with its line feed it is over the 64 KiB of `pending`.
+    let server = batch_server(&key);
+    server.set_reply("inspect pending", Reply::value(&"a".repeat(65_536)));
+    let results = batch(&server, &key, &batch_reads(), later(30)).unwrap();
+    assert_eq!(
+        reasons(&results),
+        ["value", "value", "value", "helper_failed", "cannot_read"]
+    );
+    assert_eq!(results[1], Ok("disabled".to_string()));
+    assert_eq!(
+        results[3].as_ref().unwrap_err().detail(),
+        "the output is over 65536 bytes"
+    );
+
+    // A one-line fact with two lines.
+    let server = batch_server(&key);
+    server.set_reply(
+        "inspect ssh_password_login",
+        Reply::value("disabled\nenabled"),
+    );
+    let results = batch(&server, &key, &batch_reads(), later(30)).unwrap();
+    assert_eq!(
+        reasons(&results),
+        ["value", "helper_failed", "value", "value", "cannot_read"]
+    );
+
+    // A stdout over the limit of the batch: 2 reads of 65,536 + 32 bytes.
+    let reads = [
+        read_key(Fact::HelperChecksum, &[]),
+        read_key(Fact::Pending, &[]),
+    ];
+    let server = batch_server(&key);
+    server.set_reply("inspect batch", Reply::value(&"a".repeat(131_136)));
+    let error = batch(&server, &key, &reads, later(30)).unwrap_err();
+    assert_eq!(error.reason(), "helper_failed");
+    assert_eq!(error.detail(), "the output is over 131136 bytes");
+}
+
+#[test]
+fn the_framing_of_a_batch() {
+    use protocol::batch::{EntryStatus, header};
+    let key = random_key();
+    let reads = [
+        read_key(Fact::SshPasswordLogin, &[]),
+        read_key(Fact::Pending, &[]),
+    ];
+    let server = batch_server(&key);
+    let raw = |stdout: String| Reply {
+        exit: 0,
+        stdout,
+        stderr: String::new(),
+    };
+
+    server.set_reply("inspect batch", raw("#seawall one 0 8\ndisabled\n".into()));
+    let error = batch(&server, &key, &reads, later(30)).unwrap_err();
+    assert_eq!(error.reason(), "helper_failed");
+
+    let one = format!("{}disabled\n", header(1, EntryStatus::Ok, 8));
+    server.set_reply("inspect batch", raw(one.clone()));
+    let error = batch(&server, &key, &reads, later(30)).unwrap_err();
+    assert_eq!(error.reason(), "helper_failed");
+    assert_eq!(error.detail(), "the batch gave 1 entries for 2 reads");
+
+    let skipped = format!("{one}{}\n", header(2, EntryStatus::Skipped, 0));
+    server.set_reply("inspect batch", raw(skipped));
+    let results = batch(&server, &key, &reads, later(30)).unwrap();
+    assert_eq!(results[0], Ok("disabled".to_string()));
+    assert_eq!(reasons(&results), ["value", "deadline"]);
+}
+
+#[test]
+fn a_batch_keeps_the_entries_that_arrived_before_the_deadline() {
+    let key = random_key();
+    let server = batch_server(&key);
+    server.stall_batch_after(1);
+    let deadline = later(2);
+    let results = batch(&server, &key, &batch_reads(), deadline).unwrap();
+    assert!(
+        Instant::now() < deadline + Duration::from_secs(2),
+        "the batch ran past its deadline"
+    );
+    assert_eq!(results[0], Ok(helper_checksum()));
+    assert_eq!(
+        reasons(&results),
+        ["value", "deadline", "deadline", "deadline", "deadline"]
+    );
+    assert_eq!(
+        results[1].as_ref().unwrap_err().detail(),
+        "the check deadline passed before the read arrived"
+    );
+}
+
+#[test]
+fn a_batch_keeps_the_entries_that_arrived_before_the_channel_timeout() {
+    let key = random_key();
+    let server = batch_server(&key);
+    server.stall_batch_after(1);
+    let target = batch_target(&server, &server.host_key);
+    let results = block_on(read::inspect_batch_within(
+        &target,
+        Arc::new(key.clone()),
+        &batch_reads(),
+        later(30),
+        Duration::from_secs(1),
+    ))
+    .unwrap();
+    assert_eq!(results[0], Ok(helper_checksum()));
+    assert_eq!(
+        reasons(&results),
+        [
+            "value",
+            "unreachable",
+            "unreachable",
+            "unreachable",
+            "unreachable"
+        ]
+    );
+    assert_eq!(
+        results[1].as_ref().unwrap_err().detail(),
+        "no result within 1 seconds"
+    );
+}
+
+#[test]
+fn a_batch_refused_before_any_connection_or_command() {
+    let key = random_key();
+    let server = batch_server(&key);
+    let refused = [read_key(Fact::AccountState, &["Root"])];
+    let error = batch(&server, &key, &refused, later(30)).unwrap_err();
+    assert_eq!(error.reason(), "invalid_fact");
+    let too_many = vec![read_key(Fact::Pending, &[]); 513];
+    let error = batch(&server, &key, &too_many, later(30)).unwrap_err();
+    assert_eq!(error.reason(), "invalid_fact");
+    assert_eq!(server.connections(), 0);
+
+    let other = random_key();
+    let target = batch_target(&server, other.public_key());
+    let error = block_on(read::inspect_batch(
+        &target,
+        Arc::new(key.clone()),
+        &batch_reads(),
+        later(30),
+    ))
+    .unwrap_err();
+    assert_eq!(error.reason(), "host_key_mismatch");
+    assert!(server.commands().is_empty());
 }

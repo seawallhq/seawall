@@ -5,12 +5,13 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use protocol::batch::{self, EntryStatus};
 use protocol::sums::{Arch, HelperSums};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
@@ -85,6 +86,44 @@ pub struct TestHandler {
     after_eof: Arc<AtomicBool>,
     /// The replies that wait for the end of input, by channel.
     waiting: Arc<Mutex<HashMap<ChannelId, Reply>>>,
+    /// The standard input of each command, in the order of the commands.
+    inputs: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// The index in `inputs` of each channel's command.
+    input_of: Arc<Mutex<HashMap<ChannelId, usize>>>,
+    /// The channels of an `inspect batch` that the server answers itself, after the end of
+    /// input.
+    batches: Arc<Mutex<HashSet<ChannelId>>>,
+    /// When set, a batch sends this many entries and the start of the next header, then keeps
+    /// the channel open with no exit status.
+    stall_after: Arc<Mutex<Option<usize>>>,
+    /// The commands that get no reply: their channel stays open with no exit status.
+    stalled: Arc<Mutex<HashSet<String>>>,
+}
+
+/// The command of a batch, which the server answers from its single replies.
+pub const BATCH_COMMAND: &str = "inspect batch";
+
+/// The entry of a batch for the single reply of a line: exit 0 gives status 0 and the stdout
+/// without its last line feed, any other exit that status and the stderr's first line.
+fn batch_entry(index: usize, reply: &Reply) -> Vec<u8> {
+    let (status, bytes) = match reply.exit {
+        0 => (
+            EntryStatus::Ok,
+            reply.stdout.strip_suffix('\n').unwrap_or(&reply.stdout),
+        ),
+        64 => (
+            EntryStatus::Refused,
+            reply.stderr.lines().next().unwrap_or(""),
+        ),
+        _ => (
+            EntryStatus::Cannot,
+            reply.stderr.lines().next().unwrap_or(""),
+        ),
+    };
+    let mut entry = batch::header(index, status, bytes.len()).into_bytes();
+    entry.extend_from_slice(bytes.as_bytes());
+    entry.push(b'\n');
+    entry
 }
 
 /// Sends the reply on the channel and closes it.
@@ -141,8 +180,28 @@ impl server::Handler for TestHandler {
                 .unwrap_or(&replies.default)
                 .clone()
         };
+        let batch = command == BATCH_COMMAND
+            && !self
+                .replies
+                .lock()
+                .unwrap()
+                .by_command
+                .contains_key(&command);
+        let stalled = self.stalled.lock().unwrap().contains(&command);
         self.commands.lock().unwrap().push(command);
+        {
+            let mut inputs = self.inputs.lock().unwrap();
+            self.input_of.lock().unwrap().insert(channel, inputs.len());
+            inputs.push(Vec::new());
+        }
         session.channel_success(channel)?;
+        if stalled {
+            return Ok(());
+        }
+        if batch {
+            self.batches.lock().unwrap().insert(channel);
+            return Ok(());
+        }
         if self.after_eof.load(Ordering::SeqCst) {
             self.waiting.lock().unwrap().insert(channel, reply);
             return Ok(());
@@ -156,11 +215,65 @@ impl server::Handler for TestHandler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         self.eofs.fetch_add(1, Ordering::SeqCst);
+        if self.batches.lock().unwrap().remove(&channel) {
+            return self.answer_batch(channel, session);
+        }
         let waiting = self.waiting.lock().unwrap().remove(&channel);
         match waiting {
             Some(reply) => send_reply(channel, reply, session),
             None => Ok(()),
         }
+    }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        let index = self.input_of.lock().unwrap().get(&channel).copied();
+        if let Some(index) = index {
+            self.inputs.lock().unwrap()[index].extend_from_slice(data);
+        }
+        Ok(())
+    }
+}
+
+impl TestHandler {
+    /// Answers a batch from its input: one entry per line, from the single reply to
+    /// `inspect <line>`, or the default.
+    fn answer_batch(&self, channel: ChannelId, session: &mut Session) -> Result<(), russh::Error> {
+        let index = self.input_of.lock().unwrap()[&channel];
+        let input = self.inputs.lock().unwrap()[index].clone();
+        let text = String::from_utf8_lossy(&input).into_owned();
+        let entries: Vec<Vec<u8>> = {
+            let replies = self.replies.lock().unwrap();
+            text.lines()
+                .enumerate()
+                .map(|(i, line)| {
+                    let reply = replies
+                        .by_command
+                        .get(&format!("inspect {line}"))
+                        .unwrap_or(&replies.default);
+                    batch_entry(i + 1, reply)
+                })
+                .collect()
+        };
+        let stall = *self.stall_after.lock().unwrap();
+        if let Some(n) = stall {
+            let mut sent: Vec<u8> = entries.into_iter().take(n).flatten().collect();
+            sent.extend_from_slice(b"#seawall");
+            session.data(channel, sent)?;
+            return Ok(());
+        }
+        let stdout: Vec<u8> = entries.into_iter().flatten().collect();
+        if !stdout.is_empty() {
+            session.data(channel, stdout)?;
+        }
+        session.exit_status_request(channel, 0)?;
+        session.eof(channel)?;
+        session.close(channel)?;
+        Ok(())
     }
 }
 
@@ -175,6 +288,9 @@ pub struct SshServer {
     replies: Arc<Mutex<Replies>>,
     eofs: Arc<AtomicUsize>,
     after_eof: Arc<AtomicBool>,
+    inputs: Arc<Mutex<Vec<Vec<u8>>>>,
+    stall_after: Arc<Mutex<Option<usize>>>,
+    stalled: Arc<Mutex<HashSet<String>>>,
 }
 
 impl SshServer {
@@ -204,6 +320,9 @@ impl SshServer {
         let replies = Arc::new(Mutex::new(replies));
         let eofs = Arc::new(AtomicUsize::new(0));
         let after_eof = Arc::new(AtomicBool::new(false));
+        let inputs = Arc::new(Mutex::new(Vec::new()));
+        let stall_after = Arc::new(Mutex::new(None));
+        let stalled = Arc::new(Mutex::new(HashSet::new()));
         let handler = TestHandler {
             read_key: read_key.public_key().clone(),
             replies: Arc::clone(&replies),
@@ -211,6 +330,11 @@ impl SshServer {
             eofs: Arc::clone(&eofs),
             after_eof: Arc::clone(&after_eof),
             waiting: Arc::new(Mutex::new(HashMap::new())),
+            inputs: Arc::clone(&inputs),
+            input_of: Arc::new(Mutex::new(HashMap::new())),
+            batches: Arc::new(Mutex::new(HashSet::new())),
+            stall_after: Arc::clone(&stall_after),
+            stalled: Arc::clone(&stalled),
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -247,7 +371,31 @@ impl SshServer {
             replies,
             eofs,
             after_eof,
+            inputs,
+            stall_after,
+            stalled,
         }
+    }
+
+    /// The standard input of each command that the server ran, in order, as text.
+    pub fn inputs(&self) -> Vec<String> {
+        self.inputs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|input| String::from_utf8_lossy(input).into_owned())
+            .collect()
+    }
+
+    /// From now on, a batch that the server answers itself sends its first `n` entries and the
+    /// start of the next header, then keeps the channel open with no exit status.
+    pub fn stall_batch_after(&self, n: usize) {
+        *self.stall_after.lock().unwrap() = Some(n);
+    }
+
+    /// From now on, `command` gets no reply: its channel stays open with no exit status.
+    pub fn stall_command(&self, command: &str) {
+        self.stalled.lock().unwrap().insert(command.to_string());
     }
 
     /// From now on, each command gets its reply only after the end of its input.
