@@ -145,7 +145,9 @@ range/down.sh
 
 The test runs on the range host, or on a Linux machine that reaches the forwards through the tunnel of "Reach the machines". A gateway in a container reaches the tunnel of its host as `host.docker.internal`. In that case, set `SEAWALL_RANGE_TARGET_HOST=host.docker.internal`. The test puts that host in a scratch copy of the scope file. It builds with `CARGO_TARGET_DIR`, or else with `target/` of the tree.
 
-The test runs from a scratch folder and never changes a machine or the shipped code. It builds the gateway and the command line of the tree. Then it builds two more gateways from changed scratch copies of the tree, for the failure cases. Each gateway gives both roles to the primary group of the user that runs the test. It reads a scratch configuration file with the default check deadline. All three gateways write to one record. The cases, in order:
+The test runs from a scratch folder and never changes a machine or the shipped code. It builds the gateway and the command line of the tree. Then it builds two more gateways from changed scratch copies of the tree, for the failure cases. Each gateway gives both roles to the primary group of the user that runs the test.
+
+The three gateways take no `--config`, so `check` reads the default `/etc/seawall/config.toml`. When that file is missing, `check` uses the default check deadline of 900 seconds. All three gateways write to one record. The cases, in order:
 
 | Case | What it does | What passes |
 | --- | --- | --- |
