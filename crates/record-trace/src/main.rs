@@ -183,7 +183,8 @@ fn trace_line(step: &Step) -> String {
 }
 
 /// Converts the lines of a record, in write order. A line with a `corr` belongs to that plan;
-/// a line with none, such as a gate line or a plain check line, is counted and skipped.
+/// a line with none, such as a gate line of `retest`, and a line of a check run (action
+/// `check`, whose `corr` is the run's id), belong to no plan and are counted and skipped.
 fn convert(lines: &[Value]) -> Result<Converted, String> {
     let mut plans: Vec<PlanTrace> = Vec::new();
     let mut logs: Vec<Vec<Value>> = Vec::new();
@@ -198,6 +199,11 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
             no_plan += 1;
             continue;
         };
+        // The `run`, `read`, gate, `check` and refusal lines of a check run.
+        if text(line, "action").map_err(at)? == Some("check") {
+            no_plan += 1;
+            continue;
+        }
         if !valid_plan_id(corr) {
             return Err(at(format!("the corr {corr:?} is not a plan id")));
         }
@@ -802,6 +808,37 @@ mod tests {
             ["GwPlan", "GwApprove", "GwSendApply", "GwApplied"]
         );
         assert_eq!(p.fixflow_cut, None);
+    }
+
+    #[test]
+    fn the_lines_of_a_check_run_belong_to_no_plan() {
+        let run = Some("r0123456789abcdef");
+        let mut lines = vec![
+            line(run, "run", "check", None),
+            line(run, "read", "check", None),
+        ];
+        lines.extend(applied_plan("p0r"));
+        lines.insert(3, line(run, "refusal", "check", None));
+        lines.insert(4, line(run, "check", "check", Some("finding")));
+        lines.push(line(run, "refusal", "check", None));
+        lines.push(line(run, "run", "check", None));
+        let c = convert(&lines).unwrap();
+        assert_eq!(c.no_plan, 6);
+        assert_eq!(c.plans.len(), 1);
+        assert_eq!(c.plans[0].plan, "p0r");
+        assert_eq!(
+            actions(&c.plans[0].record),
+            ["PlanLine", "WriteApproval", "WriteIntent", "OutcomeApply"]
+        );
+        assert_eq!(
+            c,
+            convert(&applied_plan("p0r"))
+                .map(|mut c| {
+                    c.no_plan = 6;
+                    c
+                })
+                .unwrap()
+        );
     }
 
     #[test]

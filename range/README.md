@@ -145,12 +145,14 @@ range/down.sh
 
 The test runs on the range host, or on a Linux machine that reaches the forwards through the tunnel of "Reach the machines". A gateway in a container reaches the tunnel of its host as `host.docker.internal`. In that case, set `SEAWALL_RANGE_TARGET_HOST=host.docker.internal`. The test puts that host in a scratch copy of the scope file. It builds with `CARGO_TARGET_DIR`, or else with `target/` of the tree.
 
-The test runs from a scratch folder and never changes a machine or the shipped code. It builds the gateway and the command line of the tree. Then it builds two more gateways from changed scratch copies of the tree, for the failure cases. Each gateway gives both roles to the primary group of the user that runs the test. All three gateways write to one record. The cases, in order:
+The test runs from a scratch folder and never changes a machine or the shipped code. It builds the gateway and the command line of the tree. Then it builds two more gateways from changed scratch copies of the tree, for the failure cases. Each gateway gives both roles to the primary group of the user that runs the test.
+
+The three gateways take no `--config`, so `check` reads the default `/etc/seawall/config.toml`. When that file is missing, `check` uses the default check deadline of 900 seconds. All three gateways write to one record. The cases, in order:
 
 | Case | What it does | What passes |
 | --- | --- | --- |
 | `build` | The three builds | Each build works, and the two changed gateways differ from the first |
-| `full-check` | `seawall check` on the four targets | Exit 1 and 16 lines. Each check is `finding` on `debian-planted` and `ubuntu-planted`, and `clean` on `debian-clean` and `ubuntu-clean`. Each line has a fingerprint |
+| `full-check` | `seawall check` on the four targets | Exit 1 and 16 entries in `lines`. Each check is `finding` on `debian-planted` and `ubuntu-planted`, and `clean` on `debian-clean` and `ubuntu-clean`. Each line has a fingerprint |
 | `clean-target` | `seawall check --target debian-clean` | Exit 0, and each check is `clean` |
 | `host-key` | The scope file pins the host key of `debian-clean` for `debian-planted`, with no restart of the gateway | Exit 1, and the one line is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway built from a copy of the tree whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line checks `debian-clean` | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |

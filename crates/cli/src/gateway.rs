@@ -43,6 +43,27 @@ pub(crate) fn ask(
     }
 }
 
+/// Sends the request and parses the response line with [`parse_gateway`]. The error is the
+/// outcome of a failed exchange (`gateway_unreachable`) or of a response that is too long or
+/// not in the form of every response (`bad_response`).
+pub(crate) fn ask_map(
+    socket: &Path,
+    request: Map<String, Value>,
+    limits: &Limits,
+) -> Result<Map<String, Value>, Outcome> {
+    match exchange(socket, &Value::Object(request).to_string(), limits) {
+        Ok(Response::Line(line)) => {
+            parse_gateway(&line).map_err(|detail| Outcome::failure("bad_response", detail, None))
+        }
+        Ok(Response::TooLong) => Err(Outcome::failure(
+            "bad_response",
+            format!("the response is longer than {} bytes", limits.max_response),
+            None,
+        )),
+        Err(e) => Err(Outcome::failure("gateway_unreachable", e, None)),
+    }
+}
+
 enum Response {
     /// The response line without its line feed.
     Line(Vec<u8>),

@@ -1008,35 +1008,149 @@ fn check_server(
     )
 }
 
-/// The commands of one target that passed the gate, in order.
-fn check_commands() -> Vec<String> {
-    let mut commands = vec![
-        "inspect helper_checksum".to_string(),
-        "inspect os_release".into(),
-    ];
-    commands.extend(ACCOUNTS.map(|a| format!("inspect account_state {a}")));
-    commands.push("inspect listening 8080".into());
-    commands.push("inspect package_version libde265-0".into());
-    commands.push("inspect ssh_password_login".into());
-    commands
+/// The batch input of one target, with the reads of the four built-in checks.
+fn check_batch() -> String {
+    let mut lines = vec!["helper_checksum".to_string(), "os_release".into()];
+    lines.extend(ACCOUNTS.map(|a| format!("account_state {a}")));
+    lines.push("listening 8080".into());
+    lines.push("package_version libde265-0".into());
+    lines.push("ssh_password_login".into());
+    lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// Asserts a `check` response whose entries match the record lines one for one, and returns
-/// the lines.
+/// Asserts that the server ran one `inspect batch` with the batch of the four checks on each of
+/// `targets` connections, and nothing else.
+fn assert_batches(server: &SshServer, targets: usize) {
+    assert_eq!(server.connections(), targets);
+    assert_eq!(server.commands(), vec!["inspect batch"; targets]);
+    assert_eq!(server.inputs(), vec![check_batch(); targets]);
+}
+
+/// The `status` request of a run.
+fn status_of(corr: &str) -> String {
+    json!({ "op": "status", "corr": corr }).to_string()
+}
+
+/// The `status` request of a run with the results of one target.
+fn results_of(corr: &str, target: &str) -> String {
+    json!({ "op": "status", "corr": corr, "results": true, "target": target }).to_string()
+}
+
+/// Asks `status` of the run until it is no longer `running`, for at most `TIMEOUT`, and returns
+/// the last answer.
+fn wait_run(client: &mut Client, corr: &str) -> Value {
+    let start = Instant::now();
+    loop {
+        let status = client.send(&status_of(corr));
+        assert_eq!(status["ok"], true, "{status}");
+        if status["state"] != "running" {
+            return status;
+        }
+        assert!(start.elapsed() < TIMEOUT, "the run did not end: {status}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Asks `status` of the run until `done(status)` holds, for at most `TIMEOUT`.
+fn wait_status(client: &mut Client, corr: &str, done: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let status = client.send(&status_of(corr));
+        assert_eq!(status["ok"], true, "{status}");
+        if done(&status) {
+            return status;
+        }
+        assert!(start.elapsed() < TIMEOUT, "no such status: {status}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Sends a `check` request and follows its run through `status` until it ends, as `seawall
+/// check` does, then asks the results of each target. It returns the answer in the form of a
+/// `check` answer of one request: `lines` holds the entries of every target in run order and
+/// `fingerprint` the last fingerprint of the record, beside `corr`, `targets` and the last
+/// `status` answer. A refusal comes back as the gateway gave it.
+fn run_check(client: &mut Client, request: &str) -> Value {
+    let answer = client.send(request);
+    if answer["ok"] != true {
+        return answer;
+    }
+    assert_fingerprint(&answer["fingerprint"]);
+    let corr = answer["corr"].as_str().unwrap().to_string();
+    let status = wait_run(client, &corr);
+    let mut lines = Vec::new();
+    for target in status["targets"].as_array().unwrap() {
+        let results = client.send(&results_of(&corr, target["target"].as_str().unwrap()));
+        assert_eq!(results["ok"], true, "{results}");
+        assert_eq!(results["target"], target["target"], "{results}");
+        lines.extend(results["lines"].as_array().unwrap().iter().cloned());
+    }
+    json!({
+        "ok": true,
+        "corr": corr,
+        "targets": answer["targets"],
+        "lines": lines,
+        "fingerprint": status["fingerprint"],
+        "status": status,
+    })
+}
+
+/// The fingerprint of record line `i`: the `prev` of the line after it, or the last
+/// fingerprint of the record.
+fn fingerprint_at(gw: &Gateway, lines: &[Value], i: usize) -> String {
+    match lines.get(i + 1) {
+        Some(next) => next["prev"].as_str().unwrap().to_string(),
+        None => evidence::verify_chain(&gw.record).unwrap(),
+    }
+}
+
+/// Asserts the lines of the run of a `run_check` answer and returns its `check` and
+/// `refusal` lines, which the answer's entries match one for one. Every line of the run has
+/// action `check` and the run's `corr`. The run starts with its `run` line `started` and ends
+/// with its `run` line `complete`. Each `read` line is of a target that passed the gate, and
+/// each check line names the `read` lines it used in `reads`.
 fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
     assert_eq!(response["ok"], true, "{response}");
+    let corr = response["corr"].as_str().unwrap();
     let entries = response["lines"].as_array().unwrap();
-    let lines = gw.records();
-    assert_eq!(entries.len(), lines.len(), "{response}");
-    for (entry, line) in entries.iter().zip(&lines) {
-        assert_eq!(line["action"], "check");
+    let records = gw.records();
+    let run: Vec<usize> = (0..records.len())
+        .filter(|&i| records[i]["corr"] == corr)
+        .collect();
+    let first = &records[run[0]];
+    assert_eq!(first["kind"], "run", "{first}");
+    assert_eq!(first["outputs"]["phase"], "started", "{first}");
+    let end = &records[*run.last().unwrap()];
+    assert_eq!(end["kind"], "run", "{end}");
+    assert_eq!(end["outputs"]["phase"], "complete", "{end}");
+    assert_eq!(end["outputs"]["targets"], first["outputs"]["targets"]);
+    assert_eq!(response["status"]["state"], "complete");
+    let mut kept = Vec::new();
+    for &i in &run {
+        let line = &records[i];
+        assert_eq!(line["action"], "check", "{line}");
         assert_eq!(line["component"], "gateway");
+        assert_eq!(line["inputs"]["caller"]["uid"], uid());
+        match line["kind"].as_str().unwrap() {
+            "run" => assert_eq!(line["target"], Value::Null),
+            "read" => {
+                assert!(line["target"].is_string(), "{line}");
+                assert!(line["outputs"]["fact"].is_string(), "{line}");
+                assert!(line["outputs"]["status"].is_string(), "{line}");
+            }
+            "check" | "refusal" => kept.push(i),
+            kind => panic!("a {kind} line in a run: {line}"),
+        }
+    }
+    assert_eq!(entries.len(), kept.len(), "{response}");
+    for (entry, &i) in entries.iter().zip(&kept) {
+        let line = &records[i];
         assert_eq!(entry["target"], line["target"]);
         if line["kind"] == "refusal" {
             assert_eq!(entry["state"], "refused");
             assert_eq!(entry["check"], Value::Null);
-            assert_eq!(entry["items"], serde_json::json!([]));
-            assert_eq!(entry["results"], serde_json::json!([]));
+            assert_eq!(entry["items"], json!([]));
+            assert_eq!(entry["results"], json!([]));
         } else {
             assert_eq!(entry["state"], line["state"], "{response}");
             assert_eq!(entry["check"], line["outputs"]["check"]);
@@ -1046,12 +1160,29 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
             assert_eq!(entry["results"], results);
         }
         assert_eq!(entry["reason"], line["outputs"]["reason"]);
-        assert!(entry["fingerprint"].is_string());
+        assert_eq!(entry["fingerprint"], fingerprint_at(gw, &records, i));
+        // A line of a check, or the target line, names the read lines it used.
+        if line["kind"] == "check" && line["outputs"].get("check").is_some() {
+            assert!(line["outputs"]["profile"].is_string(), "{line}");
+            let reads = line["outputs"]["reads"].as_array().unwrap();
+            assert!(!reads.is_empty(), "{line}");
+            for seq in reads {
+                let read = records.iter().find(|r| r["seq"] == *seq).unwrap();
+                assert_eq!(read["kind"], "read", "{line}");
+                assert_eq!(read["corr"], corr);
+                assert_eq!(read["target"], line["target"]);
+            }
+            assert_eq!(
+                records[reads[0].as_u64().unwrap() as usize - 1]["outputs"]["fact"],
+                "os_release"
+            );
+        }
     }
-    let last = evidence::verify_chain(&gw.record).unwrap();
-    assert_eq!(response["fingerprint"], last);
-    assert_eq!(entries.last().unwrap()["fingerprint"], last);
-    lines
+    assert_eq!(
+        response["fingerprint"],
+        evidence::verify_chain(&gw.record).unwrap()
+    );
+    kept.iter().map(|&i| records[i].clone()).collect()
 }
 
 /// Asserts one `check` line of each built-in check on `web-1`, in id order, with these
@@ -1081,9 +1212,13 @@ fn check_of_a_target_with_findings() {
         "1.0.15-1+deb13u2",
     );
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
-    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
     assert_check_lines(&lines, ["finding"; 4]);
+    assert_eq!(
+        response["targets"],
+        json!([{"target": "web-1", "profile": "baseline"}])
+    );
     let accounts = lines[0]["outputs"]["results"].as_array().unwrap();
     assert_eq!(accounts.len(), 7);
     for (result, account) in accounts.iter().zip(ACCOUNTS) {
@@ -1121,9 +1256,48 @@ fn check_of_a_target_with_findings() {
     );
     for line in &lines {
         assert_eq!(line["outputs"]["reason"], Value::Null);
+        assert_eq!(line["outputs"]["profile"], "baseline");
         assert_eq!(line["inputs"]["request"]["target"], "web-1");
     }
-    assert_eq!(server.commands(), check_commands());
+    assert_batches(&server, 1);
+
+    // One read line per read of the batch, after the gate's entry, in batch order.
+    let corr = response["corr"].as_str().unwrap();
+    let records = gw.records();
+    let reads: Vec<&Value> = records.iter().filter(|l| l["kind"] == "read").collect();
+    let words: Vec<String> = reads
+        .iter()
+        .map(|r| match r["outputs"]["argument"].as_str() {
+            Some(a) => format!("{} {a}\n", r["outputs"]["fact"].as_str().unwrap()),
+            None => format!("{}\n", r["outputs"]["fact"].as_str().unwrap()),
+        })
+        .collect();
+    assert_eq!(
+        words.concat(),
+        check_batch().strip_prefix("helper_checksum\n").unwrap()
+    );
+    for read in &reads {
+        assert_eq!(read["corr"], corr);
+        assert_eq!(read["target"], "web-1");
+        assert_eq!(read["state"], Value::Null);
+        assert_eq!(read["outputs"]["status"], "complete");
+    }
+    assert_eq!(reads[0]["outputs"]["value"], "debian 13");
+    assert_eq!(
+        reads[0]["outputs"],
+        json!({"fact": "os_release", "argument": null, "status": "complete", "value": "debian 13"})
+    );
+    // The line of ssh-password-login used os_release and ssh_password_login.
+    let login = lines[3]["outputs"]["reads"].as_array().unwrap();
+    let seqs = [
+        reads[0]["seq"].clone(),
+        reads.last().unwrap()["seq"].clone(),
+    ];
+    assert_eq!(login, &seqs);
+    assert_eq!(
+        lines[0]["outputs"]["reads"].as_array().unwrap().len(),
+        1 + ACCOUNTS.len()
+    );
 }
 
 #[test]
@@ -1139,9 +1313,10 @@ fn check_of_a_clean_target() {
     // A target that could answer `approver_keys`: `check` still never reads it.
     server.set_reply("inspect approver_keys", Reply::value(&test_approver_keys()));
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
-    let response = gw.connect().send(r#"{"op":"check"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
     assert_check_lines(&lines, ["clean"; 4]);
+    assert_eq!(response["status"]["exit"], 0);
     for line in &lines {
         assert_eq!(line["outputs"]["items"], json!([]), "{line}");
         for result in line["outputs"]["results"].as_array().unwrap() {
@@ -1149,7 +1324,7 @@ fn check_of_a_clean_target() {
         }
         assert!(line["outputs"].get("approver_keys").is_none(), "{line}");
     }
-    assert_eq!(server.commands(), check_commands());
+    assert_batches(&server, 1);
     assert!(
         !server
             .commands()
@@ -1167,7 +1342,7 @@ fn check_when_the_helper_cannot_read_a_fact() {
     };
     let server = check_server(&key, cannot, "absent", "not-listening", "1.1.3-0+deb13u1");
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
-    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
     assert_check_lines(&lines, ["clean", "clean", "clean", "check_failed"]);
     let outputs = &lines[3]["outputs"];
@@ -1178,7 +1353,17 @@ fn check_when_the_helper_cannot_read_a_fact() {
     assert_eq!(result["read_reason"], "cannot_read");
     assert_eq!(result["detail"], "sshd -T failed");
     assert_eq!(response["lines"][3]["reason"], "read_failed");
-    assert_eq!(server.commands(), check_commands());
+    assert_batches(&server, 1);
+    // The read line keeps the reason of the read and its text.
+    let read = gw
+        .records()
+        .into_iter()
+        .find(|l| l["kind"] == "read" && l["outputs"]["fact"] == "ssh_password_login")
+        .unwrap();
+    assert_eq!(
+        read["outputs"],
+        json!({"fact": "ssh_password_login", "argument": null, "status": "cannot_read", "value": null, "detail": "sshd -T failed"})
+    );
 }
 
 /// Asserts a fingerprint of 64 lowercase hex characters.
@@ -1197,15 +1382,19 @@ fn assert_target_line(response: &Value, line: &Value) {
     assert_eq!(line["kind"], "check");
     assert_eq!(line["target"], "web-1");
     assert_eq!(line["state"], "not_checked");
-    assert_eq!(
-        line["outputs"],
-        json!({
-            "check": null,
-            "checks": 0,
-            "reason": "no_checks_for_distribution",
-            "os_release": "debian 12",
-        })
-    );
+    let mut outputs = json!({
+        "check": null,
+        "checks": 0,
+        "reason": "no_checks_for_distribution",
+        "os_release": "debian 12",
+    });
+    // A run's target line also has its profile and the read line of os_release.
+    if line["corr"].is_string() {
+        outputs["profile"] = json!("baseline");
+        outputs["reads"] = line["outputs"]["reads"].clone();
+        assert_eq!(outputs["reads"].as_array().unwrap().len(), 1);
+    }
+    assert_eq!(line["outputs"], outputs);
     let entries = response["lines"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{response}");
     let entry = &entries[0];
@@ -1216,7 +1405,10 @@ fn assert_target_line(response: &Value, line: &Value) {
     assert_eq!(entry["items"], json!([]));
     assert_eq!(entry["results"], json!([]));
     assert_fingerprint(&entry["fingerprint"]);
-    assert_eq!(response["fingerprint"], entry["fingerprint"]);
+    // A run ends with its run line after the target line.
+    if !line["corr"].is_string() {
+        assert_eq!(response["fingerprint"], entry["fingerprint"]);
+    }
 }
 
 #[test]
@@ -1232,16 +1424,13 @@ fn a_target_of_another_distribution_gets_the_target_line() {
     server.set_reply("inspect os_release", Reply::value("debian 12"));
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let mut client = gw.connect();
-    let response = client.send(r#"{"op":"check","target":"web-1"}"#);
+    let response = run_check(&mut client, r#"{"op":"check","target":"web-1"}"#);
     assert_eq!(response["ok"], true, "{response}");
     let lines = check_lines(&gw, &response);
     assert_eq!(lines.len(), 1);
     assert_target_line(&response, &lines[0]);
-    // No check lists the distribution, so nothing past os_release is read.
-    assert_eq!(
-        server.commands(),
-        ["inspect helper_checksum", "inspect os_release"]
-    );
+    // One call reads everything before the distribution is known.
+    assert_batches(&server, 1);
 
     // fix_plan of a check that the distribution does not have: not_a_finding with the line.
     let from = gw.records().len();
@@ -1290,7 +1479,7 @@ fn a_failed_os_release_read_gives_no_distribution() {
     };
     server.set_reply("inspect os_release", cannot);
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
-    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
     assert_eq!(lines.len(), 4);
     for (line, (id, _)) in lines.iter().zip(CHECKS) {
@@ -1302,7 +1491,7 @@ fn a_failed_os_release_read_gives_no_distribution() {
         assert_eq!(line["outputs"]["os_release_reason"], "cannot_read");
         assert_eq!(line["outputs"]["os_release_detail"], "no os-release");
     }
-    assert_eq!(server.commands(), check_commands());
+    assert_batches(&server, 1);
 }
 
 #[test]
@@ -1320,11 +1509,20 @@ fn check_refuses_another_host_key() {
         Some(&server.target("web-1", other.public_key())),
         Some(&key),
     );
-    let response = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["kind"], "refusal");
     assert_eq!(lines[0]["target"], "web-1");
+    // A target stopped at the gate gets no read line, and the run counts it as not accepted.
+    assert!(gw.records().iter().all(|l| l["kind"] != "read"));
+    let status = &response["status"];
+    assert_eq!(status["exit"], 1);
+    assert_eq!(
+        status["targets"][0]["gate"],
+        json!({"state": "refused", "reason": "host_key_mismatch"})
+    );
+    assert_eq!(status["targets"][0]["counts"]["refused"], 1);
     let outputs = &lines[0]["outputs"];
     assert_eq!(outputs["reason"], "host_key_mismatch");
     assert_eq!(
@@ -1348,7 +1546,7 @@ fn check_refuses_another_helper_checksum() {
     let wrong = "0".repeat(64);
     let server = SshServer::start(&key, Reply::checksum(&wrong));
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
-    let response = gw.connect().send(r#"{"op":"check"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["kind"], "refusal");
@@ -1369,7 +1567,9 @@ fn check_refuses_another_helper_checksum() {
     assert_eq!(outputs["helper_version"], "none");
     assert_eq!(outputs["installed"], wrong);
     assert_eq!(response["lines"][0]["reason"], "helper_checksum_mismatch");
-    assert_eq!(server.commands(), ["inspect helper_checksum"]);
+    // The gate decides from the batch's first entry: one call, no read line.
+    assert_eq!(server.commands(), ["inspect batch"]);
+    assert!(gw.records().iter().all(|l| l["kind"] != "read"));
 }
 
 #[test]
@@ -1378,15 +1578,17 @@ fn check_of_an_unreachable_target_fails_at_the_gate() {
     let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
     let scope = target_table("db-1", closed_port(), &server.host_key);
     let gw = scope_gateway(Some(&scope), Some(&key));
-    let response = gw.connect().send(r#"{"op":"check"}"#);
+    let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     assert_eq!(response["ok"], true, "{response}");
     let entry = &response["lines"][0];
     assert_eq!(entry["state"], "check_failed");
     assert_eq!(entry["check"], Value::Null);
     assert_eq!(entry["reason"], "unreachable");
     assert_eq!(entry["results"], serde_json::json!([]));
-    let lines = gw.records();
+    let lines = check_lines(&gw, &response);
     assert_eq!(lines.len(), 1);
+    assert_eq!(gw.records().len(), 3);
+    assert_eq!(response["status"]["exit"], 1);
     assert_eq!(lines[0]["kind"], "check");
     assert_eq!(lines[0]["state"], "check_failed");
     assert_eq!(lines[0]["outputs"]["reason"], "unreachable");
@@ -1417,20 +1619,407 @@ fn check_of_a_target_not_in_scope_and_of_no_target() {
     assert_ne!(fp, evidence::verify_chain(&gw.record).unwrap());
     assert_eq!(server.connections(), 0);
 
+    // A scope file with no target: the run starts and completes at once.
     let empty = scope_gateway(Some(""), None);
-    let response = empty.connect().send(r#"{"op":"check"}"#);
-    assert_eq!(response["ok"], true, "{response}");
-    assert_eq!(response["lines"], serde_json::json!([]));
-    let lines = empty.records();
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["kind"], "check");
-    assert_eq!(lines[0]["action"], "check");
-    assert_eq!(lines[0]["state"], "clean");
-    assert_eq!(lines[0]["outputs"]["targets"], 0);
+    let mut client = empty.connect();
+    let answer = client.send(r#"{"op":"check"}"#);
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(answer["targets"], json!([]));
     assert_eq!(
         evidence::verify_chain(&empty.record).unwrap(),
-        response["fingerprint"]
+        answer["fingerprint"]
     );
+    let lines = empty.records();
+    assert_eq!(lines.len(), 2);
+    for (line, phase) in lines.iter().zip(["started", "complete"]) {
+        assert_eq!(line["kind"], "run");
+        assert_eq!(line["action"], "check");
+        assert_eq!(line["corr"], answer["corr"]);
+        assert_eq!(line["state"], Value::Null);
+        assert_eq!(
+            line["outputs"],
+            json!({"phase": phase, "targets": [], "profiles": {}})
+        );
+    }
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(response["lines"], json!([]));
+    assert_eq!(response["status"]["state"], "complete");
+    assert_eq!(response["status"]["exit"], 0);
+    assert_eq!(response["status"]["targets"], json!([]));
+}
+
+// --- runs of check and their status ---------------------------------------------------------
+
+/// A server of the four checks whose only finding is `ssh-password-login`.
+fn one_finding_server(key: &PrivateKey) -> SshServer {
+    check_server(
+        key,
+        Reply::value("enabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    )
+}
+
+/// The `run` lines of the record, as (corr, phase) pairs.
+fn run_lines(gw: &Gateway) -> Vec<(String, String)> {
+    gw.records()
+        .iter()
+        .filter(|l| l["kind"] == "run")
+        .map(|l| {
+            (
+                l["corr"].as_str().unwrap().to_string(),
+                l["outputs"]["phase"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_scope_file_and_the_request_choose_the_profile() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = format!(
+        "{}profile = \"strict\"\n",
+        server.target("web-1", &server.host_key)
+    );
+    let gw = scope_gateway(Some(&scope), Some(&key));
+    let mut client = gw.connect();
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(
+        response["targets"],
+        json!([{"target": "web-1", "profile": "strict"}])
+    );
+    let lines = check_lines(&gw, &response);
+    assert_check_lines(&lines, ["clean", "clean", "clean", "finding"]);
+    for line in &lines {
+        assert_eq!(line["outputs"]["profile"], "strict");
+    }
+    let started = &gw.records()[0];
+    assert_eq!(
+        started["outputs"],
+        json!({"phase": "started", "targets": ["web-1"], "profiles": {"web-1": "strict"}})
+    );
+    assert_eq!(response["status"]["targets"][0]["profile"], "strict");
+
+    // The request's profile overrides the scope file's for this run.
+    let response = run_check(&mut client, r#"{"op":"check","profile":"baseline"}"#);
+    assert_eq!(
+        response["targets"],
+        json!([{"target": "web-1", "profile": "baseline"}])
+    );
+    for line in check_lines(&gw, &response) {
+        assert_eq!(line["outputs"]["profile"], "baseline");
+        assert_eq!(line["inputs"]["request"]["profile"], "baseline");
+    }
+}
+
+#[test]
+fn an_unknown_profile_is_refused_before_any_connection() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = format!(
+        "{}profile = \"custom\"\n{}",
+        server.target("web-1", &server.host_key),
+        server.target("web-2", &server.host_key)
+    );
+    let gw = scope_gateway(Some(&scope), Some(&key));
+    let mut client = gw.connect();
+    // The scope file's profile: the refusal names its target.
+    refused(&client.send(r#"{"op":"check"}"#), "profile_unknown");
+    // The request's profile: the refusal names none.
+    refused(
+        &client.send(r#"{"op":"check","target":"web-2","profile":"custom"}"#),
+        "profile_unknown",
+    );
+    refused(
+        &client.send(r#"{"op":"check","profile":5}"#),
+        "malformed_request",
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[0]["kind"], "refusal");
+    assert_eq!(lines[0]["action"], "check");
+    assert_eq!(lines[0]["target"], "web-1");
+    assert_eq!(lines[0]["corr"], Value::Null);
+    assert_eq!(
+        lines[0]["outputs"],
+        json!({"reason": "profile_unknown", "profile": "custom"})
+    );
+    assert_eq!(lines[1]["target"], Value::Null);
+    assert_eq!(lines[1]["outputs"]["profile"], "custom");
+    assert_eq!(server.connections(), 0);
+
+    // scope_check refuses the target with the unknown profile only, before it connects.
+    let response = client.send(r#"{"op":"scope_check"}"#);
+    let targets = results(
+        &response,
+        &[
+            ("web-1", "refused", Some("profile_unknown")),
+            ("web-2", "clean", None),
+        ],
+    );
+    assert_eq!(targets[0]["approver_keys"], Value::Null);
+    let lines = gw.records();
+    assert_eq!(lines[3]["kind"], "refusal");
+    assert_eq!(lines[3]["action"], "scope_check");
+    assert_eq!(lines[3]["target"], "web-1");
+    assert_eq!(
+        lines[3]["outputs"],
+        json!({"reason": "profile_unknown", "profile": "custom"})
+    );
+    // Only web-2 was read: its gate and its approver keys.
+    assert_eq!(
+        server.commands(),
+        ["inspect helper_checksum", "inspect approver_keys"]
+    );
+}
+
+#[test]
+fn check_reads_the_configuration_at_each_request() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let file = gw.dir.path("config.toml");
+    fs::write(
+        &file,
+        format!("{}check_deadline_seconds = 59\n", config(30, 3600)),
+    )
+    .unwrap();
+    refused(&client.send(r#"{"op":"check"}"#), "config_invalid");
+    let line = &gw.records()[0];
+    assert_eq!(line["kind"], "refusal");
+    assert_eq!(line["outputs"]["reason"], "config_invalid");
+    assert_eq!(
+        line["outputs"]["detail"],
+        "check_deadline_seconds is 59, not 60 to 3600"
+    );
+    assert_eq!(server.connections(), 0);
+
+    // The shortest deadline still checks a target that answers at once.
+    fs::write(
+        &file,
+        format!("{}check_deadline_seconds = 60\n", config(30, 3600)),
+    )
+    .unwrap();
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_check_lines(
+        &check_lines(&gw, &response),
+        ["clean", "clean", "clean", "finding"],
+    );
+
+    // check reads only check_deadline_seconds: the keys of fix_plan are not required.
+    fs::write(&file, "check_deadline_seconds = 60\n").unwrap();
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(check_lines(&gw, &response).len(), 4);
+    assert_eq!(server.connections(), 2);
+
+    // With no configuration file, the deadline is 900 seconds and the run goes.
+    fs::remove_file(&file).unwrap();
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(check_lines(&gw, &response).len(), 4);
+    assert_eq!(server.connections(), 3);
+}
+
+#[test]
+fn status_of_a_run_writes_no_line() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    let corr = response["corr"].as_str().unwrap();
+    let count = gw.records().len();
+    let status = client.send(&status_of(corr));
+    assert_eq!(
+        status,
+        json!({
+            "ok": true,
+            "corr": corr,
+            "state": "complete",
+            "exit": 1,
+            "targets": [{
+                "target": "web-1",
+                "profile": "baseline",
+                "progress": "done",
+                "counts": {"clean": 3, "finding": 1, "check_failed": 0, "not_checked": 0, "refused": 0},
+                "gate": null,
+            }],
+            "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
+        })
+    );
+    // The results of one target are the entries of a check answer.
+    let results = client.send(&results_of(corr, "web-1"));
+    assert_eq!(results["target"], "web-1");
+    assert_eq!(results["lines"], response["lines"]);
+    assert_eq!(results["lines"][3]["check"], "ssh-password-login");
+    assert_eq!(results["lines"][3]["state"], "finding");
+
+    // A run that the record does not have, and a target outside the run.
+    assert_eq!(
+        client.send(&status_of("r0000000000000000")),
+        json!({"ok": false, "error": "unknown_run"})
+    );
+    assert_eq!(
+        client.send(&results_of(corr, "web-9")),
+        json!({"ok": false, "error": "not_in_run"})
+    );
+    assert_eq!(gw.records().len(), count);
+
+    // A malformed status request is refused with a line, as every refused request.
+    refused(
+        &client.send(&json!({"op": "status", "corr": corr, "results": true}).to_string()),
+        "malformed_request",
+    );
+    assert_eq!(gw.records().len(), count + 1);
+}
+
+#[test]
+fn a_second_check_during_a_run_is_refused_with_the_running_corr() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    server.hold_command("inspect batch");
+    let mut client = gw.connect();
+    let answer = client.send(r#"{"op":"check"}"#);
+    assert_eq!(answer["ok"], true, "{answer}");
+    let corr = answer["corr"].as_str().unwrap().to_string();
+    let status = wait_status(&mut client, &corr, |s| {
+        s["targets"][0]["progress"] == "checking"
+    });
+    assert_eq!(status["state"], "running");
+    // No line of the target yet: nothing so far does not count against the run.
+    assert_eq!(status["exit"], 0);
+
+    let second = gw.connect().send(r#"{"op":"check","target":"web-1"}"#);
+    refused(&second, "run_in_progress");
+    assert_eq!(second["corr"], corr.as_str());
+    let refusal = gw.records().into_iter().last().unwrap();
+    assert_eq!(refusal["kind"], "refusal");
+    assert_eq!(refusal["corr"], corr.as_str());
+    assert_eq!(
+        refusal["outputs"],
+        json!({"reason": "run_in_progress", "corr": corr})
+    );
+
+    server.release_command("inspect batch");
+    let status = wait_run(&mut client, &corr);
+    assert_eq!(status["state"], "complete");
+    assert_eq!(status["exit"], 1);
+    assert_eq!(
+        run_lines(&gw),
+        [
+            (corr.clone(), "started".to_string()),
+            (corr.clone(), "complete".to_string())
+        ]
+    );
+    // The refusal line is not a line of the run's target.
+    let results = client.send(&results_of(&corr, "web-1"));
+    assert_eq!(results["lines"].as_array().unwrap().len(), 4);
+    assert_eq!(server.commands(), ["inspect batch"]);
+}
+
+#[test]
+fn two_checks_at_once_start_one_run() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    server.hold_command("inspect batch");
+    let answers: Vec<Value> = thread::scope(|s| {
+        let sent: Vec<_> = (0..2)
+            .map(|_| s.spawn(|| gw.connect().send(r#"{"op":"check"}"#)))
+            .collect();
+        sent.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let started: Vec<&Value> = answers.iter().filter(|a| a["ok"] == true).collect();
+    let refusals: Vec<&Value> = answers.iter().filter(|a| a["ok"] == false).collect();
+    assert_eq!(started.len(), 1, "{answers:?}");
+    assert_eq!(refusals.len(), 1, "{answers:?}");
+    assert_eq!(refusals[0]["error"], "run_in_progress");
+    assert_eq!(refusals[0]["corr"], started[0]["corr"]);
+    let corr = started[0]["corr"].as_str().unwrap();
+    server.release_command("inspect batch");
+    wait_run(&mut gw.connect(), corr);
+    assert_eq!(
+        run_lines(&gw),
+        [
+            (corr.to_string(), "started".to_string()),
+            (corr.to_string(), "complete".to_string())
+        ]
+    );
+}
+
+#[test]
+fn a_stop_during_a_run_stops_it_between_two_targets() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = format!(
+        "{}{}",
+        server.target("web-1", &server.host_key),
+        server.target("web-2", &server.host_key)
+    );
+    let gw = scope_gateway(Some(&scope), Some(&key));
+    server.hold_command("inspect batch");
+    let mut client = gw.connect();
+    let answer = client.send(r#"{"op":"check"}"#);
+    let corr = answer["corr"].as_str().unwrap().to_string();
+    let status = wait_status(&mut client, &corr, |s| {
+        s["targets"][0]["progress"] == "checking"
+    });
+    assert_eq!(status["targets"][1]["progress"], "waiting");
+    controlled(&client.send(STOP), true);
+    server.release_command("inspect batch");
+
+    // The target in progress ends, and the run stops before the next one.
+    let status = wait_run(&mut client, &corr);
+    assert_eq!(status["state"], "stopped");
+    assert_eq!(status["exit"], 1);
+    assert_eq!(status["targets"][0]["progress"], "done");
+    assert_eq!(status["targets"][0]["counts"]["finding"], 1);
+    assert_eq!(status["targets"][1]["progress"], "not_run");
+    assert_eq!(status["targets"][1]["counts"]["clean"], 0);
+    let records = gw.records();
+    assert!(records.iter().all(|l| l["target"] != "web-2"));
+    let end = records.last().unwrap();
+    assert_eq!(end["kind"], "run");
+    assert_eq!(
+        end["outputs"],
+        json!({"phase": "stopped", "targets": ["web-1", "web-2"], "profiles": {"web-1": "baseline", "web-2": "baseline"}})
+    );
+    assert_eq!(server.commands(), ["inspect batch"]);
+
+    // A check while the gateway is stopped runs: the stop ended the run that was going.
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(response["status"]["state"], "complete");
+    assert_eq!(response["lines"].as_array().unwrap().len(), 8);
+    assert_batches(&server, 3);
+}
+
+#[test]
+fn a_run_cut_by_a_restart_is_interrupted() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let mut gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    server.hold_command("inspect batch");
+    let mut client = gw.connect();
+    let corr = client.send(r#"{"op":"check"}"#)["corr"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    wait_status(&mut client, &corr, |s| {
+        s["targets"][0]["progress"] == "checking"
+    });
+    gw.restart(NO_GROUP, &primary_group());
+    server.release_command("inspect batch");
+    let mut client = gw.connect();
+    let status = client.send(&status_of(&corr));
+    assert_eq!(status["state"], "interrupted", "{status}");
+    assert_eq!(status["exit"], 1);
+    assert_eq!(status["targets"][0]["progress"], "not_run");
+    // The run left with the gateway, so a new run can start.
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(response["status"]["state"], "complete");
 }
 
 // --- fix_plan, fix_approve and fix_reverse ----------------------------------------------------
@@ -2512,13 +3101,13 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
 fn retest_reports_a_weakness_that_returns() {
     let (gw, server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
     let mut client = gw.connect();
-    let response = client.send(r#"{"op":"check"}"#);
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
     assert_check_lines(&lines, ["clean", "clean", "clean", "finding"]);
 
     // The weakness is gone: the pair is closed.
     server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
-    let response = client.send(r#"{"op":"check"}"#);
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(response["lines"][3]["state"], "clean", "{response}");
 
     // The weakness is back: retest runs the one check and reports the finding.
@@ -2557,7 +3146,7 @@ fn retest_with_no_closed_finding_writes_one_line() {
     let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
     let mut client = gw.connect();
     // An open finding of a reversible check is not closed.
-    check_lines(&gw, &client.send(r#"{"op":"check"}"#));
+    check_lines(&gw, &run_check(&mut client, r#"{"op":"check"}"#));
     let from = gw.records().len();
     let connections = server.connections();
     let response = client.send(RETEST);
@@ -2596,7 +3185,7 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
     );
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let mut client = gw.connect();
-    let lines = check_lines(&gw, &client.send(r#"{"op":"check"}"#));
+    let lines = check_lines(&gw, &run_check(&mut client, r#"{"op":"check"}"#));
     assert_check_lines(&lines, ["clean", "clean", "finding", "clean"]);
     let package = [
         "inspect helper_checksum",
@@ -2773,6 +3362,7 @@ fn batch_target(server: &SshServer, pin: &russh::keys::PublicKey) -> gateway::sc
         host: "127.0.0.1".into(),
         port: server.port,
         host_key: pin.clone(),
+        profile: "baseline".into(),
     }
 }
 

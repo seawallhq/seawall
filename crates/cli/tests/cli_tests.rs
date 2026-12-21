@@ -548,16 +548,45 @@ fn scope_check_bad_response() {
     assert_eq!(last_line(&out), "fingerprint: unknown");
 }
 
-// ---- check ----
+// ---- check and status of a run ----
 
-fn check(response: String, extra: &[&str]) -> (Output, String) {
-    let dir = TempDir::new();
-    let socket = dir.path("gw.sock");
-    let gateway = fake_gateway(&socket, response);
-    let mut args = vec!["check", "--socket", socket.to_str().unwrap()];
-    args.extend_from_slice(extra);
-    let out = run(&args);
-    (out, gateway.join().unwrap())
+const RUN: &str = "r0123456789abcdef";
+
+/// The answer to `check`: the run started for these targets.
+fn started(targets: Value) -> String {
+    json!({"ok": true, "corr": RUN, "targets": targets, "fingerprint": FP}).to_string()
+}
+
+/// A target of an answer to `status` of a run, with the counts of clean, finding, check_failed,
+/// not_checked and refused.
+fn run_target(name: &str, profile: &str, progress: &str, counts: [u64; 5], gate: Value) -> Value {
+    json!({
+        "target": name,
+        "profile": profile,
+        "progress": progress,
+        "counts": {
+            "clean": counts[0],
+            "finding": counts[1],
+            "check_failed": counts[2],
+            "not_checked": counts[3],
+            "refused": counts[4],
+        },
+        "gate": gate,
+    })
+}
+
+fn run_status(state: &str, exit: u8, targets: Vec<Value>) -> String {
+    json!({"ok": true, "corr": RUN, "state": state, "exit": exit, "targets": targets, "fingerprint": FP2})
+        .to_string()
+}
+
+/// The answer to `status` of the run with the results of one target.
+fn run_results(target: &str, lines: Vec<Value>) -> String {
+    json!({
+        "ok": true, "corr": RUN, "state": "complete", "exit": 1, "targets": [],
+        "target": target, "lines": lines, "fingerprint": FP2,
+    })
+    .to_string()
 }
 
 fn check_entry(target: &str, check: Option<&str>, state: &str, reason: Option<&str>) -> Value {
@@ -566,93 +595,256 @@ fn check_entry(target: &str, check: Option<&str>, state: &str, reason: Option<&s
         "check": check,
         "state": state,
         "reason": reason,
+        "items": [],
         "results": [],
         "fingerprint": FP,
     })
 }
 
-fn check_response(lines: Vec<Value>) -> String {
-    json!({"ok": true, "lines": lines, "fingerprint": FP2}).to_string()
+/// Runs `seawall check` against a fake gateway that answers one connection with each response,
+/// and returns the output and the requests.
+fn check(responses: Vec<String>, extra: &[&str]) -> (Output, Vec<Value>) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = Gateway::start(&socket, responses);
+    let mut args = vec!["check", "--socket", socket.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let out = run(&args);
+    (out, gateway.requests())
+}
+
+fn status_request(results: Option<&str>) -> Value {
+    match results {
+        Some(target) => json!({"op": "status", "corr": RUN, "results": true, "target": target}),
+        None => json!({"op": "status", "corr": RUN}),
+    }
+}
+
+/// A complete run of web-1 with two clean checks.
+fn clean_run() -> Vec<String> {
+    vec![
+        started(json!([{"target": "web-1", "profile": "baseline"}])),
+        run_status(
+            "complete",
+            0,
+            vec![run_target(
+                "web-1",
+                "baseline",
+                "done",
+                [2, 0, 0, 0, 0],
+                Value::Null,
+            )],
+        ),
+        run_results(
+            "web-1",
+            vec![
+                check_entry("web-1", Some("open-port"), "clean", None),
+                check_entry("web-1", Some("ssh-password-login"), "clean", None),
+            ],
+        ),
+    ]
 }
 
 #[test]
-fn check_all_clean() {
-    let response = check_response(vec![
-        check_entry("web-1", Some("open-port"), "clean", None),
-        check_entry("web-1", Some("ssh-password-login"), "clean", None),
-    ]);
-    let (out, request) = check(response.clone(), &[]);
-    assert_eq!(request, "{\"op\":\"check\"}\n");
+fn check_of_a_run_complete_at_the_first_status() {
+    let (out, requests) = check(clean_run(), &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(
-        stdout(&out),
-        format!("web-1 open-port clean\nweb-1 ssh-password-login clean\nfingerprint: {FP2}\n")
+        requests,
+        [
+            json!({"op": "check"}),
+            status_request(None),
+            status_request(Some("web-1")),
+        ]
     );
-
-    let (out, _) = check(response.clone(), &["--json"]);
-    assert_eq!(out.status.code(), Some(0));
-    let mut expected: Value = serde_json::from_str(&response).unwrap();
-    expected["error"] = Value::Null;
-    expected["detail"] = Value::Null;
-    assert_eq!(json_of(&out), expected);
-}
-
-#[test]
-fn check_with_a_finding_and_a_gate_entry() {
-    let response = check_response(vec![
-        check_entry("web-1", Some("open-port"), "clean", None),
-        check_entry("web-1", Some("ssh-password-login"), "finding", None),
-        check_entry("db-1", None, "check_failed", Some("unreachable")),
-    ]);
-    let (out, _) = check(response.clone(), &[]);
-    assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stdout(&out),
         format!(
-            "web-1 open-port clean\nweb-1 ssh-password-login finding\ndb-1 - check_failed unreachable\nfingerprint: {FP2}\n"
+            "run: {RUN}\nweb-1 baseline clean=2 finding=0 check_failed=0 not_checked=0\nweb-1 open-port clean\nweb-1 ssh-password-login clean\nfingerprint: {FP2}\n"
         )
     );
     assert_eq!(stderr(&out), "");
 
-    let (out, _) = check(response, &["--json"]);
-    assert_eq!(out.status.code(), Some(1));
+    let (out, _) = check(clean_run(), &["--json"]);
+    assert_eq!(out.status.code(), Some(0));
     let json = json_of(&out);
     assert_eq!(json["ok"], true);
-    assert_eq!(json["lines"][2]["check"], Value::Null);
+    assert_eq!(json["error"], Value::Null);
+    assert_eq!(json["detail"], Value::Null);
+    assert_eq!(json["corr"], RUN);
+    assert_eq!(json["state"], "complete");
+    assert_eq!(json["exit"], 0);
+    assert_eq!(json["targets"][0]["counts"]["clean"], 2);
+    assert_eq!(json["lines"][1]["check"], "ssh-password-login");
+    assert_eq!(json["lines"][1]["fingerprint"], FP);
     assert_eq!(json["fingerprint"], FP2);
 }
 
 #[test]
-fn check_one_target() {
-    let response = check_response(vec![check_entry("web-1", Some("open-port"), "clean", None)]);
-    let (out, request) = check(response, &["--target", "web-1"]);
-    assert_eq!(request, "{\"op\":\"check\",\"target\":\"web-1\"}\n");
-    assert_eq!(out.status.code(), Some(0));
+fn check_follows_a_running_run_until_it_ends() {
+    let gate = json!({"state": "refused", "reason": "host_key_mismatch"});
+    let responses = vec![
+        started(json!([
+            {"target": "web-1", "profile": "baseline"},
+            {"target": "db-1", "profile": "strict"},
+            {"target": "app-1", "profile": "baseline"},
+        ])),
+        run_status(
+            "running",
+            1,
+            vec![
+                run_target("web-1", "baseline", "done", [1, 1, 0, 0, 0], Value::Null),
+                run_target("db-1", "strict", "checking", [0; 5], Value::Null),
+                run_target("app-1", "baseline", "waiting", [0; 5], Value::Null),
+            ],
+        ),
+        run_status(
+            "complete",
+            1,
+            vec![
+                run_target("web-1", "baseline", "done", [1, 1, 0, 0, 0], Value::Null),
+                run_target("db-1", "strict", "done", [0, 0, 0, 0, 1], gate),
+                run_target("app-1", "baseline", "done", [0, 0, 0, 1, 0], Value::Null),
+            ],
+        ),
+        run_results(
+            "web-1",
+            vec![
+                check_entry("web-1", Some("open-port"), "clean", None),
+                check_entry("web-1", Some("ssh-password-login"), "finding", None),
+            ],
+        ),
+        run_results(
+            "db-1",
+            vec![check_entry(
+                "db-1",
+                None,
+                "refused",
+                Some("host_key_mismatch"),
+            )],
+        ),
+        run_results(
+            "app-1",
+            vec![check_entry(
+                "app-1",
+                None,
+                "not_checked",
+                Some("no_checks_for_distribution"),
+            )],
+        ),
+    ];
+    let (out, requests) = check(responses, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[1], status_request(None));
+    assert_eq!(requests[2], status_request(None));
+    assert_eq!(requests[4], status_request(Some("db-1")));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "run: {RUN}\n\
+             web-1 baseline clean=1 finding=1 check_failed=0 not_checked=0\n\
+             db-1 strict refused host_key_mismatch\n\
+             app-1 baseline clean=0 finding=0 check_failed=0 not_checked=1\n\
+             web-1 open-port clean\n\
+             web-1 ssh-password-login finding\n\
+             db-1 - refused host_key_mismatch\n\
+             app-1 - not_checked no_checks_for_distribution\n\
+             fingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn check_sends_the_target_and_the_profile() {
+    let (out, requests) = check(clean_run(), &["--target", "web-1", "--profile", "strict"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(
+        requests[0],
+        json!({"op": "check", "target": "web-1", "profile": "strict"})
+    );
+}
+
+#[test]
+fn check_of_a_stopped_run() {
+    let responses = vec![
+        started(json!([
+            {"target": "web-1", "profile": "baseline"},
+            {"target": "web-2", "profile": "baseline"},
+        ])),
+        run_status(
+            "stopped",
+            1,
+            vec![
+                run_target("web-1", "baseline", "done", [2, 0, 0, 0, 0], Value::Null),
+                run_target("web-2", "baseline", "not_run", [0; 5], Value::Null),
+            ],
+        ),
+        run_results(
+            "web-1",
+            vec![
+                check_entry("web-1", Some("open-port"), "clean", None),
+                check_entry("web-1", Some("ssh-password-login"), "clean", None),
+            ],
+        ),
+    ];
+    let (out, requests) = check(responses.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(requests.len(), 3);
+    assert_eq!(stderr(&out), format!("seawall: the run {RUN} is stopped\n"));
+    assert!(
+        stdout(&out).contains("\nweb-2 baseline not_run\n"),
+        "{}",
+        stdout(&out)
+    );
+    let (out, _) = check(responses, &["--json"]);
+    let json = json_of(&out);
+    assert_eq!(json["state"], "stopped");
+    assert_eq!(json["exit"], 1);
+    assert_eq!(json["lines"].as_array().unwrap().len(), 2);
 }
 
 #[test]
 fn check_refused() {
     let response = format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#);
-    let (out, _) = check(response.clone(), &["--target", "web-9"]);
+    let (out, requests) = check(vec![response.clone()], &["--target", "web-9"]);
     assert_eq!(out.status.code(), Some(1));
+    assert_eq!(requests.len(), 1);
     assert_eq!(stderr(&out), "seawall: check refused: not_in_scope\n");
     assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
 
-    let (out, _) = check(response, &["--json", "--target", "web-9"]);
+    let (out, _) = check(vec![response], &["--json", "--target", "web-9"]);
     assert_eq!(out.status.code(), Some(1));
     let json = json_of(&out);
     assert_eq!(json["error"], "not_in_scope");
     assert_eq!(json["detail"], Value::Null);
     assert_eq!(json["fingerprint"], FP);
 
-    let (out, _) = check(r#"{"ok":false,"error":"record_failed"}"#.into(), &[]);
+    let failed = r#"{"ok":false,"error":"record_failed"}"#.to_string();
+    let (out, _) = check(vec![failed.clone()], &[]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(last_line(&out), "fingerprint: unknown");
-    let (out, _) = check(
-        r#"{"ok":false,"error":"record_failed"}"#.into(),
-        &["--json"],
-    );
+    let (out, _) = check(vec![failed], &["--json"]);
     assert_eq!(json_of(&out)["fingerprint"], Value::Null);
+}
+
+#[test]
+fn check_during_another_run_names_it() {
+    let response =
+        format!(r#"{{"ok":false,"error":"run_in_progress","corr":"{RUN}","fingerprint":"{FP}"}}"#);
+    let (out, _) = check(vec![response.clone()], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "seawall: check refused: run_in_progress: the run {RUN} is going. seawall status --run {RUN} follows it\n"
+        )
+    );
+    let (out, _) = check(vec![response], &["--json"]);
+    let json = json_of(&out);
+    assert_eq!(json["error"], "run_in_progress");
+    assert_eq!(json["corr"], RUN);
 }
 
 #[test]
@@ -675,37 +867,177 @@ fn check_with_no_gateway() {
     assert_eq!(json["fingerprint"], Value::Null);
 }
 
+/// The gateway answers `check` and then goes: the command names the run to follow again.
+#[test]
+fn check_that_loses_the_gateway_names_the_run() {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = fake_gateway(
+        &socket,
+        started(json!([{"target": "web-1", "profile": "baseline"}])),
+    );
+    let out = run(&["check", "--socket", socket.to_str().unwrap()]);
+    gateway.join().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stdout(&out), format!("run: {RUN}\nfingerprint: unknown\n"));
+    let text = stderr(&out);
+    assert!(text.starts_with("seawall: gateway_unreachable: "), "{text}");
+    assert!(
+        text.ends_with(&format!(
+            "The run can still be going: seawall status --run {RUN} follows it\n"
+        )),
+        "{text}"
+    );
+}
+
 #[test]
 fn check_bad_response() {
-    let (out, _) = check(r#"{"ok":true,"targets":[]}"#.into(), &[]);
+    let (out, _) = check(vec![r#"{"ok":true,"targets":[]}"#.into()], &[]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("bad_response"), "{}", stderr(&out));
     assert_eq!(last_line(&out), "fingerprint: unknown");
 
-    let (out, _) = check("not json".into(), &["--json"]);
+    let (out, _) = check(vec!["not json".into()], &["--json"]);
     assert_eq!(out.status.code(), Some(1));
     let json = json_of(&out);
     assert_eq!(json["error"], "bad_response");
     assert_eq!(json["fingerprint"], Value::Null);
+
+    // A status of the run that is not in its form.
+    let responses = vec![
+        started(json!([{"target": "web-1", "profile": "baseline"}])),
+        json!({"ok": true, "corr": RUN, "state": "complete", "exit": 7, "targets": [], "fingerprint": FP2}).to_string(),
+    ];
+    let (out, _) = check(responses, &["--json"]);
+    let json = json_of(&out);
+    assert_eq!(json["error"], "bad_response");
+    assert_eq!(json["corr"], RUN);
 }
 
-/// A response over the 1 MiB of `scope check` still fits the limit of `check`.
+/// The results of one target over the 1 MiB of a `status` without results still fit.
 #[test]
-fn check_takes_a_response_over_one_mib() {
+fn check_takes_results_over_one_mib() {
     let detail = "x".repeat(64 * 1024);
     let lines: Vec<Value> = (0..20)
         .map(|n| {
-            let mut entry = check_entry(&format!("web-{n}"), Some("open-port"), "clean", None);
+            let mut entry = check_entry("web-1", Some(&format!("check-{n}")), "clean", None);
             entry["results"] = json!([{"argument": null, "value": null, "detail": detail}]);
             entry
         })
         .collect();
-    let response = check_response(lines);
-    assert!(response.len() > 1024 * 1024);
-    let (out, _) = check(response, &[]);
+    let results = run_results("web-1", lines);
+    assert!(results.len() > 1024 * 1024);
+    let responses = vec![
+        started(json!([{"target": "web-1", "profile": "baseline"}])),
+        run_status(
+            "complete",
+            0,
+            vec![run_target(
+                "web-1",
+                "baseline",
+                "done",
+                [20, 0, 0, 0, 0],
+                Value::Null,
+            )],
+        ),
+        results,
+    ];
+    let (out, _) = check(responses, &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(stdout(&out).lines().count(), 21);
+    assert_eq!(stdout(&out).lines().count(), 23);
     assert_eq!(last_line(&out), format!("fingerprint: {FP2}"));
+}
+
+/// Runs `seawall status --run` against a fake gateway with one response.
+fn status_run(response: String, extra: &[&str]) -> (Output, Vec<Value>) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = Gateway::start(&socket, vec![response]);
+    let mut args = vec!["status", "--run", RUN, "--socket", socket.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let out = run(&args);
+    (out, gateway.requests())
+}
+
+#[test]
+fn status_of_a_run() {
+    let response = run_status(
+        "running",
+        1,
+        vec![
+            run_target("web-1", "baseline", "done", [3, 1, 0, 0, 0], Value::Null),
+            run_target("db-1", "strict", "checking", [0; 5], Value::Null),
+        ],
+    );
+    let (out, requests) = status_run(response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(requests, [status_request(None)]);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "run {RUN} running\nweb-1 baseline clean=3 finding=1 check_failed=0 not_checked=0\ndb-1 strict checking\nfingerprint: {FP2}\n"
+        )
+    );
+    let (out, _) = status_run(response.clone(), &["--json"]);
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["error"] = Value::Null;
+    expected["detail"] = Value::Null;
+    assert_eq!(json_of(&out), expected);
+
+    let complete = run_status(
+        "complete",
+        0,
+        vec![run_target(
+            "web-1",
+            "baseline",
+            "done",
+            [4, 0, 0, 0, 0],
+            Value::Null,
+        )],
+    );
+    let (out, _) = status_run(complete, &[]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn status_of_one_target_of_a_run() {
+    let response = run_results(
+        "web-1",
+        vec![
+            check_entry("web-1", Some("open-port"), "clean", None),
+            check_entry("web-1", Some("ssh-password-login"), "finding", None),
+        ],
+    );
+    let (out, requests) = status_run(response, &["--results", "--target", "web-1"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(requests, [status_request(Some("web-1"))]);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "run {RUN} complete\nweb-1 open-port clean\nweb-1 ssh-password-login finding\nfingerprint: {FP2}\n"
+        )
+    );
+}
+
+#[test]
+fn status_of_an_unknown_run() {
+    let (out, _) = status_run(r#"{"ok":false,"error":"unknown_run"}"#.into(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "seawall: status refused: unknown_run\n");
+    assert_eq!(stdout(&out), "fingerprint: unknown\n");
+
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    let out = run(&[
+        "--json",
+        "status",
+        "--run",
+        RUN,
+        "--socket",
+        socket.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["error"], "gateway_unreachable");
 }
 
 // ---- status ----

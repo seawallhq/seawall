@@ -1,13 +1,187 @@
-//! `status`: reads the latest state of each check from the record, without the gateway.
+//! `status`: reads the latest state of each check from the record, without the gateway. With
+//! `--run <corr>`, it asks the gateway instead about one run of `check`: the run's state, each
+//! target's line and, with `--results --target <name>`, that target's lines. `check` follows
+//! its run with the same request.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::commands::check::{check_check_item, check_line};
+use crate::gateway::{Limits, ask_map, refusal, str_of, with_reason};
 use crate::output::Outcome;
 use crate::record::{RETRY_DELAY, record_failure};
+
+/// `status` of a run without results: a few lines per target.
+const STATUS_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(60),
+    max_response: 1024 * 1024,
+    timeout_hint: "The run can still be going",
+};
+
+/// `status` of a run with the results of one target, up to the gateway's 16 MiB.
+const RESULTS_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(60),
+    max_response: 16 * 1024 * 1024,
+    timeout_hint: "The run can still be going",
+};
+
+/// The answer to `status` of a run, in the form that [`parse_run_status`] checked.
+#[derive(Debug)]
+pub(crate) struct RunStatus(Map<String, Value>);
+
+impl RunStatus {
+    /// `running`, `complete`, `stopped` or `interrupted`.
+    pub(crate) fn state(&self) -> &str {
+        str_of(self.0.get("state"))
+    }
+
+    /// The exit code of the run so far, 0 or 1.
+    pub(crate) fn exit(&self) -> u8 {
+        u8::from(self.0.get("exit").and_then(Value::as_u64) != Some(0))
+    }
+
+    /// Each target's line: `target`, `profile`, `progress`, `counts` and `gate`.
+    pub(crate) fn targets(&self) -> &[Value] {
+        self.0
+            .get("targets")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The entries of one target's lines, when the request asked for its results.
+    pub(crate) fn lines(&self) -> &[Value] {
+        self.0
+            .get("lines")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn fingerprint(&self) -> Option<String> {
+        self.0
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+}
+
+/// Asks the gateway `status` of the run `corr`, with the results of `target` when given. The
+/// error is the outcome of a refusal, such as `unknown_run`, of a failed exchange or of a bad
+/// response.
+pub(crate) fn run_status(
+    socket: &Path,
+    corr: &str,
+    target: Option<&str>,
+) -> Result<RunStatus, Outcome> {
+    let mut request = Map::new();
+    request.insert("op".into(), Value::from("status"));
+    request.insert("corr".into(), Value::from(corr));
+    let limits = match target {
+        Some(name) => {
+            request.insert("results".into(), Value::Bool(true));
+            request.insert("target".into(), Value::from(name));
+            &RESULTS_LIMITS
+        }
+        None => &STATUS_LIMITS,
+    };
+    let response = ask_map(socket, request, limits)?;
+    if let Some(outcome) = refusal(&response, "status") {
+        return Err(outcome);
+    }
+    check_run_status(response).map_err(|detail| Outcome::failure("bad_response", detail, None))
+}
+
+/// Parses an answer to `status` of a run and checks its form.
+#[cfg(test)]
+pub(crate) fn parse_run_status(line: &[u8]) -> Result<RunStatus, String> {
+    check_run_status(crate::gateway::parse_gateway(line)?)
+}
+
+/// Checks the form of an accepted answer to `status` of a run: a string `corr` and `state`,
+/// `exit` 0 or 1, a `targets` array of objects with a string `target` and `progress`, and,
+/// when there, a `lines` array of entries in the form of a `check` answer.
+fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
+    if !map.get("corr").is_some_and(Value::is_string)
+        || !map.get("state").is_some_and(Value::is_string)
+    {
+        return Err("the status of the run has no string corr or state".into());
+    }
+    if !matches!(map.get("exit").and_then(Value::as_u64), Some(0 | 1)) {
+        return Err("the status of the run has no exit 0 or 1".into());
+    }
+    let Some(targets) = map.get("targets").and_then(Value::as_array) else {
+        return Err("the status of the run has no targets array".into());
+    };
+    for item in targets {
+        if !item.get("target").is_some_and(Value::is_string)
+            || !item.get("progress").is_some_and(Value::is_string)
+        {
+            return Err("a target of the run has no string target or progress".into());
+        }
+    }
+    if let Some(lines) = map.get("lines") {
+        let Some(lines) = lines.as_array() else {
+            return Err("the lines of the run are not an array".into());
+        };
+        lines.iter().try_for_each(check_check_item)?;
+    }
+    Ok(RunStatus(map))
+}
+
+/// The text line of a target of a run: `<target> <profile> <state> [<reason>]` for a target
+/// stopped at the gate, `<target> <profile> clean=<n> finding=<n> check_failed=<n>
+/// not_checked=<n>` for a target that is done, and `<target> <profile> <progress>` otherwise.
+pub(crate) fn target_text(item: &Value) -> String {
+    let name = str_of(item.get("target"));
+    let profile = item.get("profile").and_then(Value::as_str).unwrap_or("-");
+    if let Some(gate) = item.get("gate").filter(|g| g.is_object()) {
+        return with_reason(
+            format!("{name} {profile} {}", str_of(gate.get("state"))),
+            gate,
+        );
+    }
+    let progress = str_of(item.get("progress"));
+    if progress != "done" {
+        return format!("{name} {profile} {progress}");
+    }
+    let count = |state: &str| {
+        item.get("counts")
+            .and_then(|c| c.get(state))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    format!(
+        "{name} {profile} clean={} finding={} check_failed={} not_checked={}",
+        count("clean"),
+        count("finding"),
+        count("check_failed"),
+        count("not_checked")
+    )
+}
+
+/// `status --run <corr>`: one `status` request to the gateway. It prints `run <corr> <state>`,
+/// each target's line and, with a target, that target's lines, and exits with the run's `exit`.
+pub(crate) fn run(socket: &Path, corr: &str, target: Option<&str>) -> Outcome {
+    let status = match run_status(socket, corr, target) {
+        Ok(status) => status,
+        Err(outcome) => return outcome,
+    };
+    let mut lines = vec![format!("run {corr} {}", status.state())];
+    lines.extend(status.targets().iter().map(target_text));
+    lines.extend(status.lines().iter().map(check_line));
+    let fingerprint = status.fingerprint();
+    let code = status.exit();
+    Outcome {
+        json: status.0,
+        lines,
+        error_text: None,
+        fingerprint,
+        code,
+    }
+}
 
 /// The latest state of one check on one target, from its record line.
 #[derive(Debug, PartialEq)]
@@ -293,6 +467,64 @@ mod tests {
         let o = latest.outcome(FP.to_string());
         assert_eq!(o.lines, ["web-1 a clean"]);
         assert_eq!(o.code, 0);
+    }
+
+    #[test]
+    fn the_line_of_a_target_of_a_run() {
+        let line = |item: Value| target_text(&item);
+        assert_eq!(
+            line(
+                serde_json::json!({"target": "web-1", "profile": "baseline", "progress": "done",
+                "counts": {"clean": 3, "finding": 1, "check_failed": 0, "not_checked": 2, "refused": 0},
+                "gate": null})
+            ),
+            "web-1 baseline clean=3 finding=1 check_failed=0 not_checked=2"
+        );
+        assert_eq!(
+            line(
+                serde_json::json!({"target": "db-1", "profile": "strict", "progress": "done",
+                "counts": {"refused": 1}, "gate": {"state": "refused", "reason": "host_key_mismatch"}})
+            ),
+            "db-1 strict refused host_key_mismatch"
+        );
+        assert_eq!(
+            line(
+                serde_json::json!({"target": "db-1", "profile": "strict", "progress": "waiting",
+                "counts": {}, "gate": null})
+            ),
+            "db-1 strict waiting"
+        );
+    }
+
+    #[test]
+    fn the_form_of_the_status_of_a_run() {
+        let ok = format!(
+            r#"{{"ok":true,"corr":"r1","state":"running","exit":0,"targets":[{{"target":"web-1","progress":"checking"}}],"fingerprint":"{FP}"}}"#
+        );
+        let status = parse_run_status(ok.as_bytes()).unwrap();
+        assert_eq!(status.state(), "running");
+        assert_eq!(status.exit(), 0);
+        assert_eq!(status.targets().len(), 1);
+        assert!(status.lines().is_empty());
+        assert_eq!(status.fingerprint().as_deref(), Some(FP));
+        for bad in [
+            ok.replace(r#""corr":"r1","#, ""),
+            ok.replace(r#""exit":0"#, r#""exit":2"#),
+            ok.replace(r#""exit":0"#, r#""exit":"0""#),
+            ok.replace(
+                r#""targets":[{"target":"web-1","progress":"checking"}]"#,
+                r#""targets":{}"#,
+            ),
+            ok.replace(r#""progress":"checking""#, r#""progress":1"#),
+            ok.replace(
+                r#""fingerprint""#,
+                r#""lines":[{"target":"web-1"}],"fingerprint""#,
+            ),
+            ok.replace(r#""fingerprint""#, r#""lines":{},"fingerprint""#),
+            ok.replace(&format!(r#","fingerprint":"{FP}""#), ""),
+        ] {
+            assert!(parse_run_status(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 
     #[test]

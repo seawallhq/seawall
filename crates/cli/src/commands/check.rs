@@ -1,18 +1,28 @@
-//! `check`: asks the gateway to run its checks and prints one line for each result.
+//! `check`: starts a run of checks in the gateway and follows it through `status` until it ends,
+//! then prints one line for each result.
+//!
+//! The gateway answers `check` at once with the run's `corr`. The command prints `run: <corr>`,
+//! asks `status` of the run at once and then every 2 seconds, and prints each target's line as
+//! the target is done. When the run has ended, it asks the results of each target that was
+//! checked and prints them as `<target> <check> <state> [<reason>]`. It exits with the run's
+//! `exit`, which the gateway computes. With `--json`, it prints only the one JSON object at the
+//! end. An interrupted command line leaves the run going, and `seawall status --run <corr>`
+//! follows it again.
 
+use std::collections::BTreeSet;
 use std::path::Path;
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-use crate::gateway::{
-    Limits, ask, entries, gateway_outcome, parse_response, refusal, str_of, string_or_null,
-    with_reason,
-};
+use crate::commands::status::{RunStatus, run_status, target_text};
+use crate::gateway::{Limits, ask_map, refusal, str_of, string_or_null, with_reason};
 use crate::output::Outcome;
 
-/// `check`: 20 targets at the gateway's bound of 360 seconds each, plus a minute. The size is 20
-/// targets × 12 reads × 64 KiB of `detail`, 15 MiB, plus room for the JSON.
+/// `check` and `retest`: 20 targets at the gateway's bound of 360 seconds each, plus a minute.
+/// The size is 20 targets × 12 reads × 64 KiB of `detail`, 15 MiB, plus room for the JSON.
+/// `retest` still answers when its checks are done.
 pub(crate) const CHECK_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(7260),
     max_response: 16 * 1024 * 1024,
@@ -20,34 +30,163 @@ pub(crate) const CHECK_LIMITS: Limits = Limits {
                    gateway has written so far",
 };
 
-pub(crate) fn check(socket: &Path, target: Option<&str>) -> Outcome {
+/// The `check` request, which the gateway answers as soon as the run has started.
+const START_LIMITS: Limits = Limits {
+    read_timeout: Duration::from_secs(60),
+    max_response: 1024 * 1024,
+    timeout_hint: "The gateway can still have started the run",
+};
+
+/// The pause between two `status` requests of a run.
+const POLL: Duration = Duration::from_secs(2);
+
+/// The longest time one target of a run can take: the largest `check_deadline_seconds`.
+const TARGET_BOUND: Duration = Duration::from_secs(3600);
+
+/// The time that the command follows a run beyond the bound of its targets.
+const FOLLOW_MARGIN: Duration = Duration::from_secs(120);
+
+/// How long the command follows a run of `targets` targets before it gives up: each target at
+/// the largest check deadline, plus a margin. The run cannot go on longer unless the gateway is
+/// stuck.
+fn follow_bound(targets: usize) -> Duration {
+    TARGET_BOUND * u32::try_from(targets).unwrap_or(u32::MAX) + FOLLOW_MARGIN
+}
+
+pub(crate) fn check(
+    socket: &Path,
+    target: Option<&str>,
+    profile: Option<&str>,
+    as_json: bool,
+) -> Outcome {
     let mut request = Map::new();
     request.insert("op".into(), Value::from("check"));
     if let Some(name) = target {
         request.insert("target".into(), Value::from(name));
     }
-    ask(socket, request, &CHECK_LIMITS, check_outcome)
-}
-
-/// The outcome of a `check` response line.
-fn check_outcome(line: &[u8]) -> Outcome {
-    let response = match parse_response(line, "lines", check_check_item) {
-        Ok(response) => response,
-        Err(detail) => return Outcome::failure("bad_response", detail, None),
+    if let Some(name) = profile {
+        request.insert("profile".into(), Value::from(name));
+    }
+    let (corr, targets) = match ask_map(socket, request, &START_LIMITS).and_then(started) {
+        Ok(started) => started,
+        Err(outcome) => return outcome,
     };
-    if let Some(outcome) = refusal(&response, "check") {
-        return outcome;
+    let give_up = Instant::now() + follow_bound(targets);
+    if !as_json {
+        println!("run: {corr}");
     }
-    let mut lines = Vec::new();
-    let mut all_clean = true;
-    for item in entries(&response, "lines") {
-        all_clean &= str_of(item.get("state")) == "clean";
-        lines.push(check_line(item));
+    let mut printed = BTreeSet::new();
+    let status = loop {
+        let status = match run_status(socket, &corr, None) {
+            Ok(status) => status,
+            Err(outcome) => return lost(outcome, &corr),
+        };
+        let running = status.state() == "running";
+        for item in status.targets() {
+            let name = str_of(item.get("target")).to_string();
+            let progress = str_of(item.get("progress"));
+            let done = progress == "done" || !running;
+            if done && printed.insert(name) && !as_json {
+                println!("{}", target_text(item));
+            }
+        }
+        if !running {
+            break status;
+        }
+        if Instant::now() >= give_up {
+            let detail = format!(
+                "the run did not end within {} seconds",
+                follow_bound(targets).as_secs()
+            );
+            return lost(Outcome::failure("run_timeout", detail, None), &corr);
+        }
+        thread::sleep(POLL);
+    };
+    let mut results = Vec::new();
+    for item in status.targets() {
+        if str_of(item.get("progress")) != "done" {
+            continue;
+        }
+        match run_status(socket, &corr, Some(str_of(item.get("target")))) {
+            Ok(result) => results.push(result),
+            Err(outcome) => return lost(outcome, &corr),
+        }
     }
-    gateway_outcome(response, lines, all_clean)
+    finish(&corr, status, &results)
 }
 
-/// The text line of an entry of `lines` in a `check` or `fix_plan` response:
+/// The `corr` and the number of targets of the answer to `check`, or the outcome of a refusal.
+/// A refusal `run_in_progress` names the run that is going, so the text says how to follow it.
+fn started(response: Map<String, Value>) -> Result<(String, usize), Outcome> {
+    if let Some(mut outcome) = refusal(&response, "check") {
+        if response.get("error").and_then(Value::as_str) == Some("run_in_progress")
+            && let Some(corr) = response.get("corr").and_then(Value::as_str)
+        {
+            outcome.error_text = Some(format!(
+                "check refused: run_in_progress: the run {corr} is going. \
+                 seawall status --run {corr} follows it"
+            ));
+        }
+        return Err(outcome);
+    }
+    let targets = response
+        .get("targets")
+        .and_then(Value::as_array)
+        .map(Vec::len);
+    match (response.get("corr").and_then(Value::as_str), targets) {
+        (Some(corr), Some(targets)) if !corr.is_empty() => Ok((corr.to_string(), targets)),
+        _ => Err(Outcome::failure(
+            "bad_response",
+            "the answer to check has no corr or no targets array".into(),
+            None,
+        )),
+    }
+}
+
+/// The outcome of a `status` request that failed while the command followed a run: its error,
+/// the run's `corr`, and the hint that the run goes on.
+fn lost(mut outcome: Outcome, corr: &str) -> Outcome {
+    outcome.json.insert("corr".into(), Value::from(corr));
+    let text = outcome.error_text.take().unwrap_or_default();
+    outcome.error_text = Some(format!(
+        "{text}. The run can still be going: seawall status --run {corr} follows it"
+    ));
+    outcome
+}
+
+/// The outcome of a run that has ended: the lines of each target in today's form, the run's
+/// state and `exit`, and the latest fingerprint. A run that did not complete says so on
+/// standard error.
+fn finish(corr: &str, status: RunStatus, results: &[RunStatus]) -> Outcome {
+    let mut lines = Vec::new();
+    let mut entries = Vec::new();
+    let mut fingerprint = status.fingerprint();
+    for result in results {
+        for entry in result.lines() {
+            lines.push(check_line(entry));
+            entries.push(entry.clone());
+        }
+        fingerprint = result.fingerprint().or(fingerprint);
+    }
+    let state = status.state().to_string();
+    let code = status.exit();
+    let mut json = Map::new();
+    json.insert("ok".into(), Value::Bool(true));
+    json.insert("corr".into(), Value::from(corr));
+    json.insert("state".into(), Value::from(state.as_str()));
+    json.insert("exit".into(), Value::from(code));
+    json.insert("targets".into(), Value::from(status.targets().to_vec()));
+    json.insert("lines".into(), Value::from(entries));
+    Outcome {
+        json,
+        lines,
+        error_text: (state != "complete").then(|| format!("the run {corr} is {state}")),
+        fingerprint,
+        code,
+    }
+}
+
+/// The text line of an entry of `lines` in a `check`, `status` or `fix_plan` response:
 /// `<target> <check> <state> [<reason>]`.
 pub(crate) fn check_line(item: &Value) -> String {
     let name = str_of(item.get("target"));
@@ -83,19 +222,52 @@ pub(crate) fn check_check_item(item: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    use crate::commands::status::parse_run_status;
+
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const FP2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-    fn check_line(item: &str) -> Outcome {
-        check_outcome(format!(r#"{{"ok":true,"lines":[{item}],"fingerprint":"{FP}"}}"#).as_bytes())
-    }
-
-    #[test]
-    fn check_response_with_a_finding_and_a_gate_entry() {
-        let o = check_outcome(
+    fn status(state: &str, exit: u8, targets: &str) -> RunStatus {
+        parse_run_status(
             format!(
-                r#"{{"ok":true,"lines":[{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}},{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}}],"fingerprint":"{FP}"}}"#
+                r#"{{"ok":true,"corr":"r1","state":"{state}","exit":{exit},"targets":[{targets}],"fingerprint":"{FP}"}}"#
             )
             .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    fn results(target: &str, lines: &str) -> RunStatus {
+        parse_run_status(
+            format!(
+                r#"{{"ok":true,"corr":"r1","state":"complete","exit":1,"targets":[],"target":"{target}","lines":[{lines}],"fingerprint":"{FP2}"}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    }
+
+    const WEB: &str = r#"{"target":"web-1","profile":"baseline","progress":"done","counts":{"clean":1,"finding":1,"check_failed":1,"not_checked":0,"refused":0},"gate":null}"#;
+    const DB: &str = r#"{"target":"db-1","profile":"strict","progress":"done","counts":{"clean":0,"finding":0,"check_failed":0,"not_checked":0,"refused":1},"gate":{"state":"refused","reason":"host_key_mismatch"}}"#;
+
+    #[test]
+    fn a_run_with_a_finding_and_a_gate_entry() {
+        let web = results(
+            "web-1",
+            &format!(
+                r#"{{"target":"web-1","check":"ssh-password-login","state":"finding","reason":null,"results":[],"fingerprint":"{FP}"}},{{"target":"web-1","check":"open-port","state":"check_failed","reason":"read_failed","results":[{{"argument":null}}],"fingerprint":"{FP}"}}"#
+            ),
+        );
+        let db = results(
+            "db-1",
+            &format!(
+                r#"{{"target":"db-1","check":null,"state":"refused","reason":"host_key_mismatch","results":[],"fingerprint":"{FP}"}}"#
+            ),
+        );
+        let o = finish(
+            "r1",
+            status("complete", 1, &format!("{WEB},{DB}")),
+            &[web, db],
         );
         assert_eq!(o.code, 1);
         assert_eq!(
@@ -106,85 +278,102 @@ mod tests {
                 "db-1 - refused host_key_mismatch",
             ]
         );
-        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        assert_eq!(o.fingerprint.as_deref(), Some(FP2));
         assert_eq!(o.error_text, None);
         assert_eq!(o.json["lines"][1]["results"][0]["argument"], Value::Null);
+        assert_eq!(o.json["corr"], "r1");
+        assert_eq!(o.json["state"], "complete");
+        assert_eq!(o.json["exit"], 1);
+        assert_eq!(o.json["targets"][1]["gate"]["reason"], "host_key_mismatch");
     }
 
     #[test]
-    fn the_target_line_is_not_clean() {
-        let o = check_line(&format!(
-            r#"{{"target":"web-1","check":null,"state":"not_checked","reason":"no_checks_for_distribution","items":[],"results":[],"fingerprint":"{FP}"}}"#
-        ));
-        assert_eq!(o.code, 1);
-        assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
-    }
-
-    #[test]
-    fn check_response_all_clean() {
-        let o = check_line(&format!(
-            r#"{{"target":"web-1","check":"open-port","state":"clean","reason":null,"results":[],"fingerprint":"{FP}"}}"#
-        ));
-        assert_eq!(o.code, 0);
-        assert_eq!(o.lines, ["web-1 open-port clean"]);
-        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
-        assert_eq!(json["error"], Value::Null);
-        assert_eq!(json["detail"], Value::Null);
-        assert_eq!(json["fingerprint"], FP);
-    }
-
-    #[test]
-    fn check_response_with_no_line() {
-        let o =
-            check_outcome(format!(r#"{{"ok":true,"lines":[],"fingerprint":"{FP}"}}"#).as_bytes());
+    fn a_clean_run_exits_0_and_a_stopped_run_says_so() {
+        let o = finish("r1", status("complete", 0, ""), &[]);
         assert_eq!(o.code, 0);
         assert!(o.lines.is_empty());
         assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert_eq!(json["error"], Value::Null);
+        assert_eq!(json["lines"], serde_json::json!([]));
+
+        let o = finish("r1", status("stopped", 1, WEB), &[]);
+        assert_eq!(o.code, 1);
+        assert_eq!(o.error_text.as_deref(), Some("the run r1 is stopped"));
+        assert_eq!(o.json["ok"], true);
     }
 
     #[test]
-    fn check_refusals() {
-        let o = check_outcome(
-            format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#).as_bytes(),
-        );
-        assert_eq!(o.code, 1);
-        assert_eq!(o.fingerprint.as_deref(), Some(FP));
-        assert_eq!(o.error_text.as_deref(), Some("check refused: not_in_scope"));
-
-        let o = check_outcome(br#"{"ok":false,"error":"record_failed"}"#);
-        assert_eq!(o.code, 1);
-        assert_eq!(o.fingerprint, None);
+    fn the_answer_to_check() {
+        let answer = |line: &str| started(crate::gateway::parse_gateway(line.as_bytes()).unwrap());
         assert_eq!(
-            o.json_line(),
-            r#"{"detail":null,"error":"record_failed","fingerprint":null,"ok":false}"#
+            answer(&format!(
+                r#"{{"ok":true,"corr":"r1","targets":[],"fingerprint":"{FP}"}}"#
+            ))
+            .unwrap(),
+            ("r1".to_string(), 0)
         );
+        // Only run_in_progress names the running run.
+        let o = answer(&format!(
+            r#"{{"ok":false,"error":"record_failed","corr":"r2","fingerprint":"{FP}"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("check refused: record_failed")
+        );
+        let o = answer(&format!(
+            r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(o.error_text.as_deref(), Some("check refused: not_in_scope"));
+        assert_eq!(o.fingerprint.as_deref(), Some(FP));
+        let o = answer(&format!(
+            r#"{{"ok":false,"error":"run_in_progress","corr":"r2","fingerprint":"{FP}"}}"#
+        ))
+        .unwrap_err();
+        assert_eq!(o.code, 1);
+        assert_eq!(o.json["corr"], "r2");
+        assert!(
+            o.error_text
+                .as_deref()
+                .unwrap()
+                .contains("seawall status --run r2"),
+            "{:?}",
+            o.error_text
+        );
+        for bad in [
+            format!(r#"{{"ok":true,"targets":[],"fingerprint":"{FP}"}}"#),
+            format!(r#"{{"ok":true,"corr":"","targets":[],"fingerprint":"{FP}"}}"#),
+            format!(r#"{{"ok":true,"corr":"r1","fingerprint":"{FP}"}}"#),
+        ] {
+            assert_eq!(
+                answer(&bad).unwrap_err().json["error"],
+                "bad_response",
+                "{bad}"
+            );
+        }
     }
 
     #[test]
-    fn bad_check_responses() {
-        for line in [
-            r#"{"ok":true,"lines":[]}"#.to_string(),
-            format!(r#"{{"ok":true,"targets":[],"fingerprint":"{FP}"}}"#),
-            format!(r#"{{"ok":true,"lines":{{}},"fingerprint":"{FP}"}}"#),
-            r#"{"ok":false}"#.into(),
-        ]
-        .into_iter()
-        .chain(
-            [
-                r#""web-1""#,
-                r#"{"check":"a","state":"clean"}"#,
-                r#"{"target":"web-1","check":"a"}"#,
-                r#"{"target":"web-1","state":"clean"}"#,
-                r#"{"target":"web-1","check":1,"state":"clean"}"#,
-                r#"{"target":2,"check":"a","state":"clean"}"#,
-                r#"{"target":"web-1","check":"a","state":"clean","reason":3}"#,
-            ]
-            .map(|item| format!(r#"{{"ok":true,"lines":[{item}],"fingerprint":"{FP}"}}"#)),
-        ) {
-            let o = check_outcome(line.as_bytes());
-            assert_eq!(o.code, 1, "{line}");
-            assert_eq!(o.json["error"], "bad_response", "{line}");
-            assert_eq!(o.fingerprint, None, "{line}");
-        }
+    fn the_follow_bound_grows_with_the_targets() {
+        assert_eq!(follow_bound(0), Duration::from_secs(120));
+        assert_eq!(follow_bound(2), Duration::from_secs(7320));
+    }
+
+    #[test]
+    fn a_lost_gateway_names_the_run() {
+        let o = lost(
+            Outcome::failure("gateway_unreachable", "cannot connect".into(), None),
+            "r1",
+        );
+        assert_eq!(o.json["corr"], "r1");
+        assert_eq!(o.json["error"], "gateway_unreachable");
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some(
+                "gateway_unreachable: cannot connect. The run can still be going: seawall status --run r1 follows it"
+            )
+        );
     }
 }

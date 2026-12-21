@@ -1,13 +1,15 @@
 //! The configuration file of the gateway: `/etc/seawall/config.toml`, or the file that the
 //! gateway's `--config` argument names.
 //!
-//! The gateway reads the file at each `fix_plan`. The file is at most 64 KiB of UTF-8 TOML. Any
-//! key that is not read here makes the file invalid, and so does a value out of its range. The
-//! gateway then refuses the request with `config_invalid`. See docs/designs/seawall.md, "Processes
+//! The gateway reads the file at each `check` and `fix_plan`. The file is at most 64 KiB of UTF-8 TOML.
+//! For `fix_plan`, any key that is not read here makes the file invalid, and so does a value out
+//! of its range. `check` reads only `check_deadline_seconds`: a missing file or a file without
+//! the key gives 900 seconds. The gateway refuses a request whose file is invalid with
+//! `config_invalid`. See docs/designs/seawall.md, "Processes
 //! on the tool's machine", and docs/designs/check_library.md, "Configuration file".
 
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -30,7 +32,7 @@ pub struct Settings {
     pub guard_delay: u64,
     /// Seconds before a plan expires.
     pub plan_expiry: u64,
-    /// Seconds that the check of one target may take, connection included. Nothing uses it yet.
+    /// Seconds that the check of one target in a run of `check` may take, connection included.
     pub check_deadline: u64,
 }
 
@@ -67,15 +69,7 @@ pub fn parse_settings(text: &str) -> Result<Settings, String> {
             raw.plan_expiry_seconds
         ));
     }
-    let check_deadline = match raw.check_deadline_seconds {
-        None => CHECK_DEADLINE_DEFAULT,
-        Some(seconds) if CHECK_DEADLINE.contains(&seconds) => seconds.unsigned_abs(),
-        Some(seconds) => {
-            return Err(format!(
-                "check_deadline_seconds is {seconds}, not 60 to 3600"
-            ));
-        }
-    };
+    let check_deadline = check_deadline(raw.check_deadline_seconds)?;
     // The expiry is positive after its range check.
     Ok(Settings {
         guard_delay,
@@ -84,9 +78,50 @@ pub fn parse_settings(text: &str) -> Result<Settings, String> {
     })
 }
 
+/// The check deadline of a `check_deadline_seconds` value, or 900 seconds without one.
+fn check_deadline(seconds: Option<i64>) -> Result<u64, String> {
+    match seconds {
+        None => Ok(CHECK_DEADLINE_DEFAULT),
+        Some(seconds) if CHECK_DEADLINE.contains(&seconds) => Ok(seconds.unsigned_abs()),
+        Some(seconds) => Err(format!(
+            "check_deadline_seconds is {seconds}, not 60 to 3600"
+        )),
+    }
+}
+
+/// The one key that `check` reads. Other keys are left to `fix_plan`.
+#[derive(Deserialize)]
+struct RawDeadline {
+    check_deadline_seconds: Option<i64>,
+}
+
+/// Checks the text of a configuration file for `check`: only `check_deadline_seconds`. The
+/// error is a text for the record.
+pub fn parse_check_deadline(text: &str) -> Result<u64, String> {
+    let raw: RawDeadline = toml::from_str(text).map_err(|e| e.message().to_string())?;
+    check_deadline(raw.check_deadline_seconds)
+}
+
+/// Reads the check deadline of the configuration file at `path`, in seconds. A missing file
+/// gives 900 seconds, so a gateway with no configuration file still checks. The error is a text
+/// for the record.
+pub fn load_check_deadline(path: &Path) -> Result<u64, String> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(CHECK_DEADLINE_DEFAULT),
+        Err(e) => return Err(format!("opening {}: {e}", path.display())),
+    };
+    parse_check_deadline(&read_text(path, file)?)
+}
+
 /// Reads and checks the configuration file at `path`. The error is a text for the record.
 pub fn load_settings(path: &Path) -> Result<Settings, String> {
     let file = File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+    parse_settings(&read_text(path, file)?)
+}
+
+/// The text of the open configuration file at `path`: at most 64 KiB of UTF-8.
+fn read_text(path: &Path, file: File) -> Result<String, String> {
     let mut bytes = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -96,9 +131,7 @@ pub fn load_settings(path: &Path) -> Result<Settings, String> {
             "the configuration file is over {MAX_CONFIG_BYTES} bytes"
         ));
     }
-    let text =
-        String::from_utf8(bytes).map_err(|_| "the configuration file is not UTF-8".to_string())?;
-    parse_settings(&text)
+    String::from_utf8(bytes).map_err(|_| "the configuration file is not UTF-8".to_string())
 }
 
 #[cfg(test)]
@@ -156,5 +189,33 @@ mod tests {
         assert_eq!(deadline("check_deadline_seconds = 60\n"), 60);
         assert_eq!(deadline("check_deadline_seconds = 3600\n"), 3600);
         assert_eq!(deadline(""), 900);
+    }
+
+    #[test]
+    fn check_reads_only_the_check_deadline() {
+        assert_eq!(parse_check_deadline(""), Ok(900));
+        assert_eq!(
+            parse_check_deadline("check_deadline_seconds = 60\n"),
+            Ok(60)
+        );
+        // The keys of fix_plan are neither required nor checked.
+        assert_eq!(
+            parse_check_deadline(
+                "guard_delay_seconds = 1\nother = 1\ncheck_deadline_seconds = 3600\n"
+            ),
+            Ok(3600)
+        );
+        for text in [
+            "check_deadline_seconds = 59\n",
+            "check_deadline_seconds = 3601\n",
+            "check_deadline_seconds = \"900\"\n",
+            "not toml",
+        ] {
+            assert!(parse_check_deadline(text).is_err(), "{text}");
+        }
+        assert_eq!(
+            load_check_deadline(Path::new("/nonexistent/seawall/config.toml")),
+            Ok(900)
+        );
     }
 }

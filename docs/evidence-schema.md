@@ -55,7 +55,7 @@ A kind of version 2 only is malformed in a version 1 line, such as `kind run doe
 What each kind of version 1 records is in the design section [Record](designs/seawall.md#record). The kinds of version 2 record these events:
 
 *   `run`: a run of checks started, completed or stopped.
-*   `read`: the gateway read one fact on a target.
+*   `read`: the gateway read one fact on a target, in a run of checks.
 *   `exception`: an approver added or removed an exception.
 *   `data_import`: the gateway imported advisory data.
 
@@ -67,13 +67,15 @@ Version 2 adds no key to a line. Its new fields live in `outputs`:
 | --- | --- |
 | `run` | `phase` (`started`, `complete` or `stopped`), `targets`, `profiles` |
 | `read` | `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or else `value_head` (its first 16 KiB), `bytes` and `sha256` |
-| `check` | `profile`, `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items when the line was written) and `uncovered_items` (the item keys that no exception covered then) |
+| `check` | `profile` (the target's profile, or `requirement` for a check outside it that a check of the profile requires), `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items when the line was written) and `uncovered_items` (the item keys that no exception covered then) |
 | `exception` | `outputs` is empty. The request is in `inputs`: `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove` |
 | `data_import` | `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries`, `form_version` |
 | `approval` | `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours` |
 | plan lines | `block`, the plan block that the approver signs |
 | gate lines | `expected`, `helper_arch`, `helper_version`, and `approver_keys` on the passing line of `scope_check` only, as in "Gate lines" below |
 | `placed` | `files`, the paths that a step wrote |
+
+The lines of a run of `check` have `component` `gateway`, `action` `check`, and the run's id as `corr`. The run's id is `r` and 16 lower-case hexadecimal digits. These lines are the `run`, `read`, gate and `check` lines, and the refusal `run_in_progress`. The `corr` of that refusal is the id of the run that is going. The other refusals of `check`, such as `config_invalid` and `profile_unknown`, come before a run starts and have `corr` `null`. A `run` line has `target` `null`. `targets` lists the target names in run order, and `profiles` maps each name to its profile. A failed read has the read's reason as `status`, `value` `null` and `detail`. The check lines of `retest` and `fix_plan` have no `profile` and no `reads`, and their `corr` stays `null` or the plan id. [agents.md](agents.md), "The check operation", gives the lines in the order a run writes them.
 
 An `exception` line has `component` `gateway`, `target` the target's name, a new `corr` per request, and `action` `add` or `remove`. An expired exception writes no line, because expiry is evaluated when the gateway answers. A `data_import` line has `component` `gateway`, `target` the release, such as `debian-13` or `ubuntu-24.04`, a `corr` per import request, `action` `import`, and `inputs` with `generation`, the name of the imported folder.
 
@@ -105,7 +107,9 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `unexpected_value` | `check` | `check_failed`: the value does not have the form that the test needs |
 | `fix_not_yet_available` | `check` | A finding whose step type the helper does not perform yet, so `fix_plan` gives advice and no plan |
 | `profile_invalid` | `check`, `refusal` | `check_failed` on every check of the last valid profile, or a refusal when the target has none |
-| `profile_unknown` | `check`, `refusal` | As `profile_invalid`, when no profile file has the name |
+| `profile_unknown` | `check`, `refusal` | As `profile_invalid`, when no profile file has the name. The refusal of `check` when a profile of the scope file or the request is not in the library, with `profile` in `outputs`. The refusal of one target of `scope_check` for such a profile of the scope file |
+| `run_in_progress` | `refusal` | The refusal of `check` while a run is going. `outputs.corr` and the line's `corr` name that run |
+| `run_id_failed` | `refusal` | The refusal of `check` when the gateway failed to read `/dev/urandom` for the run's id |
 | `no_advisory_data` | `check` | `check_failed`: no advisory data for the target's release |
 | `advisory_data_stale` | `check` | `check_failed`: the advisory data is older than the limit |
 | `run_stopped` | `outcome` | `not_started`: an earlier plan of the group failed, so the group stopped |

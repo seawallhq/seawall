@@ -1037,6 +1037,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port: 0,
             host_key: host.public_key().clone(),
+            profile: "baseline".into(),
         };
         let config = Arc::new(russh::server::Config {
             keys: vec![host],
