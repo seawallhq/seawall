@@ -170,7 +170,7 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o
 
 The QEMU guest agent gives each machine a second way in, which SSH and sudo do not control. `up.sh` gives each machine a `virtio-serial` port named `org.qemu.guest_agent.0`, on the Unix socket `<dir>/run/<name>.qga` of the range host. `provision.sh` installs `qemu-guest-agent` from the machine's apt snapshot and starts it. The agent runs as root and answers JSON commands on the port, such as `guest-exec` and `guest-file-read`.
 
-`seawall-range-test` reads machine state through this channel, so a fix to SSH or sudo cannot cut it off. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
+The cases `signed-plans` and `one-sudo` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
 
 ## The range test
 

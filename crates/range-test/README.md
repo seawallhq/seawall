@@ -1,6 +1,6 @@
 # crates/range-test
 
-This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. It reads machine state through the admin channel, the QEMU guest agent of each machine.
+This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest agent of each machine.
 
 "Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. [range/README.md](../../range/README.md), "The range test", gives an overview.
 
@@ -30,7 +30,7 @@ The options:
 *   `--case <name>` runs one case. It first runs the cases that the case needs: `build` for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`. `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
 *   `--distribution <debian-13|ubuntu-24.04>` limits every case to the machines whose `distribution` in the machines file is `debian 13` or `ubuntu 24.04`. It goes with `range/up.sh --distribution`, whose `scope.toml` lists only those machines. A case that needs a machine of the other distribution prints `skip <case>: <machine> is not in --distribution <d>` and does not fail. Only `helper-fails` needs one, `debian-planted`. A case that takes one machine of a role takes the one of the first chosen distribution, Debian before Ubuntu. Without `--distribution`, every machine of the machines file must be in the run's `scope.toml`.
 *   `--out <folder>` makes the case `signed-plans` write its call lines to `<folder>/signed-plans.jsonl` ("The call lines" below). The case creates the folder when it is missing, and starts the file empty.
-*   `--export <folder>` makes the case `verify-chain` copy the checked export of the fix cases' record to the folder. The folder must not exist yet.
+*   `--export <folder>` makes the case `verify-chain` copy the checked export of the fix cases' record to the folder. The folder must not exist yet. It takes no `--case`, because only a run of every case runs `verify-chain`.
 *   `--bless-expected` runs `build` and the check of each chosen default machine, and writes the expected files ("The expected files" below). It takes no `--case`, `--export` or `--out`. It prints each path that it wrote.
 
 Without `--out` and `--export`, the program writes no file outside its scratch folder, the build folder and, with `--bless-expected`, `checks-library/expected/`.
@@ -41,7 +41,7 @@ Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reas
 | --- | --- |
 | 0 | Every case passed |
 | 1 | A case failed, or the setup failed: `range-test: FAIL setup` |
-| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case or the distribution is unknown, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, or the export folder exists. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
+| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case or the distribution is unknown, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, `--export` comes with `--case`, or the export folder exists. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux. The program prints `seawall-range-test: Linux only` on standard error |
 
 The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/machines.toml` of the tree, the file that `range/up.sh` read. It takes the name, the role, the distribution and the address of each machine. A planted machine without an address `127.0.0.<n>`, with n from 2 to 254, fails the setup.

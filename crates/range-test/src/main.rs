@@ -4,7 +4,9 @@
 //! gateway, the executor and the command line of the tree, and three gateways from changed
 //! copies of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
-//! keys of the run folder, and reads machine state through the admin channel, the QEMU guest
+//! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
+//! `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only
+//! `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest
 //! agent of [`agent`]. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`
@@ -180,6 +182,11 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     };
     if bless && (case.is_some() || export.is_some() || out.is_some()) {
         return Err("--bless-expected takes no --case, --export or --out".to_string());
+    }
+    if export.is_some() && case.is_some() {
+        return Err(
+            "--export takes no --case: only a run of every case runs verify-chain".to_string(),
+        );
     }
     let cases = if bless {
         vec!["build"]
@@ -1637,6 +1644,7 @@ mod tests {
             &["--run", "/r", "--bless-expected", "--export", "/e"][..],
             &["--run", "/r", "--bless-expected", "--out", "/o"][..],
             &["--run", "/r", "--case", "verify-chain"][..],
+            &["--run", "/r", "--export", "/e", "--case", "build"][..],
         ] {
             assert!(parse_args(&strings(bad)).is_err(), "{bad:?}");
         }
