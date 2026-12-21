@@ -38,7 +38,7 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   QEMU: `/usr/libexec/qemu-kvm` (RHEL and its rebuilds) or `qemu-system-x86_64` on `PATH`, with `qemu-img`.
 *   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`, the paths on RHEL and its rebuilds. On another distribution, set `SEAWALL_RANGE_OVMF_CODE` and `SEAWALL_RANGE_OVMF_VARS` to its paths, for example `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` from Ubuntu's `ovmf` package.
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
-*   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper and write the plant scripts. With both `SEAWALL_RANGE_HELPER` and `SEAWALL_RANGE_PLANTS`, `up.sh` builds nothing and needs no `cargo`.
+*   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper and write the plant scripts. With both `SEAWALL_RANGE_HELPER` and `SEAWALL_RANGE_PLANTS`, `up.sh` builds nothing and needs no `cargo`. A variant start installs the run's copy of the helper, so it needs `cargo` only without `SEAWALL_RANGE_PLANTS`. `--variant-end` reuses the run's plant scripts and never needs `cargo`.
 *   6 vCPUs and about 6.5 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. Four QEMU processes used about 2.9 GB resident.
 *   About 4 GB of disk in the range folder: 1 GB for the two images and about 0.5 GB for each machine of a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
 
@@ -72,7 +72,7 @@ range/down.sh
 | Form | What it does |
 | --- | --- |
 | `up.sh` | Starts every machine of `machines.toml`. |
-| `up.sh --distribution <d>` | Starts the machines of one distribution: `debian-13`, `ubuntu-24.04` or `ubuntu-26.04`, the value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so the shell tests need a run of the whole range. |
+| `up.sh --distribution <d>` | Starts the machines of one distribution: `debian-13` or `ubuntu-24.04`, the value of `distribution` with a `-` for its blank. The run's `scope.toml` lists only those machines, so the shell tests need a run of the whole range. |
 | `up.sh --variant <name> <dir>/run` | Restarts each planted machine of the running range whose distribution has a plant of the variant in `plants.toml`, with the variant's plant script. |
 | `up.sh --variant-end <dir>/run` | Restarts each machine that runs a variant with its base plant script. With no variant running, it prints a line and exits 0. |
 

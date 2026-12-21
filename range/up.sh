@@ -5,9 +5,9 @@
 #
 # Usage:
 #   up.sh                                  start every machine of the machines file
-#   up.sh --distribution <d>               start the machines of one distribution: debian-13,
-#                                          ubuntu-24.04 or ubuntu-26.04, the distribution with
-#                                          its first - read as a blank
+#   up.sh --distribution <d>               start the machines of one distribution: debian-13 or
+#                                          ubuntu-24.04, the distribution with its first - read
+#                                          as a blank
 #   up.sh --variant <name> <run folder>    restart each planted machine of the running range
 #                                          whose distribution has the variant in range/plants.toml,
 #                                          with the variant's plant script
@@ -43,7 +43,8 @@
 #                           unset or empty, up.sh builds the helper with
 #                           cargo run --locked -p xtask -- helper-build --target
 #                           x86_64-unknown-linux-musl. Either way, the binary's SHA-256 must
-#                           be the seawall-helper-x86_64 line of helper/SHA256SUMS.
+#                           be the seawall-helper-x86_64 line of helper/SHA256SUMS. A variant
+#                           start and --variant-end install the run's copy of the helper instead.
 #   SEAWALL_RANGE_PLANTS    the absolute path of a folder of plant scripts that seawall-library
 #                           plants wrote, named <machine>.sh and <machine>.<variant>.sh, as in
 #                           crates/library-tool/tests/expected/. When it is unset or empty, up.sh
@@ -320,11 +321,20 @@ else
   die "qemu-kvm is missing: neither /usr/libexec/qemu-kvm nor qemu-system-x86_64 on PATH"
 fi
 tools="qemu-img mkfs.vfat mcopy ssh-keygen ssh curl sha256sum ss setsid timeout base64"
-# cargo builds the helper when SEAWALL_RANGE_HELPER names none, and writes the plant scripts
-# when SEAWALL_RANGE_PLANTS names no folder of them.
-if [ -z "$helper_var" ] || [ -z "$plants_var" ]; then
-  tools="$tools cargo"
-fi
+# cargo builds the helper of a full start when SEAWALL_RANGE_HELPER names none. It writes the
+# plant scripts of a full or variant start when SEAWALL_RANGE_PLANTS names no folder of them. A
+# variant start installs the run's copy of the helper, and --variant-end reuses the run's plant
+# scripts, so --variant-end never needs cargo.
+case $mode in
+  all)
+    if [ -z "$helper_var" ] || [ -z "$plants_var" ]; then
+      tools="$tools cargo"
+    fi
+    ;;
+  variant)
+    [ -n "$plants_var" ] || tools="$tools cargo"
+    ;;
+esac
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
