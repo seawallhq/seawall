@@ -159,7 +159,10 @@ fn commands(action: &Action) -> String {
                 Verb::EnableNow => "enable --now",
                 Verb::TryReloadOrRestart => "try-reload-or-restart",
             };
-            format!("systemctl daemon-reload\nsystemctl {command} {}\n", q(unit))
+            format!(
+                "systemctl daemon-reload\nsystemctl {command} -- {}\n",
+                q(unit)
+            )
         }
         Action::Useradd {
             name,

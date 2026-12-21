@@ -11,7 +11,7 @@ printf '%s' 'PasswordAuthentication yes
 chown 'root:root' '/etc/ssh/sshd_config.d/10-seawall-range.conf'
 chmod '0644' '/etc/ssh/sshd_config.d/10-seawall-range.conf'
 systemctl daemon-reload
-systemctl try-reload-or-restart 'ssh.service'
+systemctl try-reload-or-restart -- 'ssh.service'
 
 # default-account-unlocked
 useradd --create-home --uid '2000' --shell '/bin/bash' 'guest'
@@ -38,7 +38,7 @@ WantedBy=multi-user.target
 chown 'root:root' '/etc/systemd/system/seawall-range-www.service'
 chmod '0644' '/etc/systemd/system/seawall-range-www.service'
 systemctl daemon-reload
-systemctl enable --now 'seawall-range-www.service'
+systemctl enable --now -- 'seawall-range-www.service'
 
 # package-below-fixed
 DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1build3'

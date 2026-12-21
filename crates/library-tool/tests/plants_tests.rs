@@ -188,6 +188,24 @@ fn default_machine_runs_nothing() {
 }
 
 #[test]
+fn default_machine_of_a_distribution_without_plants_runs_nothing() {
+    let file = TempMachines::new(
+        "default-unplanted",
+        "[[machine]]\nname = \"ubuntu-default\"\ndistribution = \"ubuntu 26.04\"\nrole = \"default\"\n",
+    );
+    let output = run(&["plants", "ubuntu-default"], Some(&file.path()));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let script = String::from_utf8(output.stdout).unwrap();
+    let (_, after) = script.split_once("set -eu\n").unwrap();
+    assert_eq!(after, "", "{script}");
+}
+
+#[test]
 fn role_wins_over_planted_and_bad_machines_are_refused() {
     let file = TempMachines::new(
         "roles",

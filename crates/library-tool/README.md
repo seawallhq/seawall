@@ -19,7 +19,7 @@ The tool reads two files of the repository:
 
 The script runs these actions:
 
-*   `default`: none.
+*   `default`: none on any distribution.
 *   `clean`: the `clean` actions of every plant without a variant that lists the distribution, in the order of `range/plants.toml`.
 *   `planted`: their `planted` actions. With `<variant>`, the variant's plant replaces the plant of its check, and its actions run last.
 
@@ -33,7 +33,7 @@ The script starts with `#!/bin/sh`, a comment that names the machine, its role, 
 | --- | --- |
 | `write_file` | `mkdir -p` of the folder, `printf '%s'` of the content into the file, `chown` and `chmod` |
 | `append_line` | `printf '%s\n'` of the line, appended to the file |
-| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now` or `systemctl try-reload-or-restart` of the unit |
+| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>` or `systemctl try-reload-or-restart -- <unit>`. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
 | `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh`, then `apt-mark hold` |
 
@@ -48,7 +48,7 @@ Each value from `range/plants.toml` is one single-quoted word, with each quote i
 ## Files
 
 *   [src/main.rs](src/main.rs): the command and the commands of each action.
-*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals and a machine with the role `default`, from a machines file in a temporary folder.
+*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals and two machines with the role `default`, from a machines file in a temporary folder. One of them is on a distribution that no plant lists.
 *   `tests/expected/`: the committed scripts, one per machine, `<machine>.sh`, and one per variant, `<machine>.<variant>.sh`. `scripts/check.sh` runs shellcheck on them.
 
 ## Test

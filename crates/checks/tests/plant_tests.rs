@@ -221,12 +221,16 @@ fn machine_selection() {
             .map(|(p, _)| p.check().to_string())
             .collect()
     };
-    assert!(
-        plants
-            .actions(Role::Default, "debian 13", None)
-            .unwrap()
-            .is_empty()
-    );
+    // A default machine runs no action, also on a distribution that no plant lists.
+    for distribution in ["debian 13", "debian 12", "ubuntu 26.04"] {
+        assert!(
+            plants
+                .actions(Role::Default, distribution, None)
+                .unwrap()
+                .is_empty(),
+            "{distribution}"
+        );
+    }
     let base = [
         "ssh-password-login",
         "default-account-unlocked",
@@ -261,7 +265,8 @@ fn machine_selection() {
         (Role::Default, "debian 13", Some("dpkg-unreadable")),
         (Role::Planted, "debian 13", Some("no-such-variant")),
         (Role::Planted, "debian 12", None),
-        (Role::Default, "debian 12", None),
+        (Role::Clean, "debian 12", None),
+        (Role::Default, "debian 12", Some("dpkg-unreadable")),
     ] {
         assert!(
             plants.actions(role, distribution, variant).is_err(),
@@ -276,6 +281,9 @@ fn ssh_plant(keys: &str) -> String {
 }
 
 const SSH_VALUES: &str = "values = [{ fact = \"ssh_password_login\", planted_value = \"enabled\", clean_value = \"disabled\" }]";
+
+/// The values and one planted action: the keys of a base plant that loads.
+const SSH_GOOD: &str = "planted = [{ action = \"append_line\", path = \"/etc/ssh/sshd_config\", line = \"PasswordAuthentication yes\" }]\nvalues = [{ fact = \"ssh_password_login\", planted_value = \"enabled\", clean_value = \"disabled\" }]";
 
 /// Parses the text and returns the refusal's message, which must contain `expected`.
 fn refused(library: &Library, text: &str, expected: &str) {
@@ -294,7 +302,7 @@ fn format_refusals() {
     let library = built_in();
     let lib = &library;
     // A good file loads, with the distributions of the check by default.
-    let good = Plants::parse(&ssh_plant(SSH_VALUES), lib).unwrap();
+    let good = Plants::parse(&ssh_plant(SSH_GOOD), lib).unwrap();
     assert_eq!(
         good.plants()[0].distributions(),
         ["debian 13", "ubuntu 24.04"]
@@ -337,8 +345,8 @@ fn format_refusals() {
         lib,
         &format!(
             "{}{}",
-            ssh_plant(SSH_VALUES),
-            ssh_plant(&format!("distributions = [\"ubuntu 24.04\"]\n{SSH_VALUES}"))
+            ssh_plant(SSH_GOOD),
+            ssh_plant(&format!("distributions = [\"ubuntu 24.04\"]\n{SSH_GOOD}"))
         ),
         "another plant of the check lists \"ubuntu 24.04\"",
     );
@@ -396,6 +404,14 @@ fn format_refusals() {
         &ssh_plant(&format!("variant = \"v\"\nclean = []\n{SSH_VALUES}")),
         "clean: a variant's plant has no clean actions",
     );
+    // A base plant without not_on_range needs a planted action.
+    for keys in [SSH_VALUES, &format!("planted = []\n{SSH_VALUES}")] {
+        refused(
+            lib,
+            &ssh_plant(keys),
+            "planted: a plant without not_on_range needs one or more actions",
+        );
+    }
     // not_on_range.
     refused(
         lib,
@@ -462,6 +478,16 @@ fn format_refusals() {
     );
     action(&write("/etc/../x", "0644", "root", "a"), "planted[0].path");
     action(&write("/etc/x\\n", "0644", "root", "a"), "planted[0].path");
+    for path in ["/", "/etc/x/"] {
+        action(
+            &write(path, "0644", "root", "a"),
+            "planted[0].path: needs an absolute path with no .. part, no control character and no / at the end",
+        );
+        action(
+            &format!("{{ action = \"append_line\", path = \"{path}\", line = \"a\" }}"),
+            "planted[0].path: needs an absolute path with no .. part, no control character and no / at the end",
+        );
+    }
     action(&write("/etc/x", "644", "root", "a"), "planted[0].mode");
     action(&write("/etc/x", "0648", "root", "a"), "planted[0].mode");
     action(&write("/etc/x", "0644", "Root", "a"), "planted[0].owner");

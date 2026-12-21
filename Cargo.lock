@@ -742,7 +742,6 @@ name = "library-tool"
 version = "0.0.0"
 dependencies = [
  "checks",
- "serde",
  "toml",
 ]
 

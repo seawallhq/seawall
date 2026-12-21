@@ -12,7 +12,7 @@ KbdInteractiveAuthentication no
 chown 'root:root' '/etc/ssh/sshd_config.d/10-seawall-range.conf'
 chmod '0644' '/etc/ssh/sshd_config.d/10-seawall-range.conf'
 systemctl daemon-reload
-systemctl try-reload-or-restart 'ssh.service'
+systemctl try-reload-or-restart -- 'ssh.service'
 
 # default-account-unlocked
 

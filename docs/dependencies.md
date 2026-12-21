@@ -12,7 +12,7 @@ Checked on 2026-12-19. The version is the one in `Cargo.lock`. The newest releas
 | Async runtime | `tokio` | 1.54.2 | `rt`, `net`, `time`, and in `range-test` `io-util` for the socket of the range's admin channel | `gateway`, `executor`, `range-test`, `russh` | MIT | 1.54.2 |
 | Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum, plan block hash | `sha2` | 0.11.3 | Default | `evidence`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
-| JSON | `serde` | 1.0.230 | `derive` | `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
+| JSON | `serde` | 1.0.230 | `derive` | `checks`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip` | `evidence`, `gateway`, `executor`, `cli`, `record-trace`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
 | TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
 | Command line | `clap` | 4.6.10 | `derive` | `cli` | MIT OR Apache-2.0 | 4.6.10 |

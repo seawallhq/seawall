@@ -333,6 +333,11 @@ fn valid_path(s: &str) -> bool {
     s.starts_with('/') && !s.split('/').any(|p| p == "..") && !s.chars().any(char::is_control)
 }
 
+/// The path of a file: a valid path that is not `/` and does not end in `/`.
+fn valid_file_path(s: &str) -> bool {
+    valid_path(s) && !s.ends_with('/')
+}
+
 /// A unit name, the argument form of the fact `unit`:
 /// `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path)$`.
 fn valid_unit(s: &str) -> bool {
@@ -392,24 +397,28 @@ impl Plants {
     /// their planted actions. With a variant, the variant's plants replace the base plants of
     /// their checks and come after every base plant, so no later action runs after the variant
     /// breaks something. A variant on a machine that is not planted, a variant that no plant of
-    /// the distribution has, and a distribution that no plant lists are refused.
+    /// the distribution has, and a distribution that no plant lists are refused. A `default`
+    /// machine without a variant runs no action on any distribution, so it is never refused.
     pub fn selected(
         &self,
         role: Role,
         distribution: &str,
         variant: Option<&str>,
     ) -> Result<Vec<(&Plant, &[Action])>, PlantError> {
-        if !self.plants.iter().any(|p| p.lists(distribution)) {
-            return Err(PlantError(format!(
-                "no plant lists the distribution {distribution:?}"
-            )));
-        }
         if let Some(v) = variant
             && role != Role::Planted
         {
             return Err(PlantError(format!(
                 "the variant {v} needs a planted machine, not a {} one",
                 role.name()
+            )));
+        }
+        if role == Role::Default {
+            return Ok(Vec::new());
+        }
+        if !self.plants.iter().any(|p| p.lists(distribution)) {
+            return Err(PlantError(format!(
+                "no plant lists the distribution {distribution:?}"
             )));
         }
         let base =
@@ -529,6 +538,12 @@ fn parse_plant(raw: RawPlant, library: &Library) -> Result<Plant, PlantError> {
     let planted = actions("planted", raw.planted)?;
     let clean = actions("clean", raw.clean)?;
     let values = parse_values(&at, check, raw.variant.is_some(), raw.values)?;
+    if raw.variant.is_none() && raw.not_on_range.is_none() && planted.is_empty() {
+        return Err(at.key(
+            "planted",
+            "a plant without not_on_range needs one or more actions",
+        ));
+    }
     Ok(Plant {
         check: raw.check,
         distributions,
@@ -632,11 +647,13 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
     }
     let refused = |field: &str, detail: &str| Err(at.key(&format!("{key}.{field}"), detail));
     let path_rule = "needs an absolute path with no .. part and no control character";
+    let file_rule =
+        "needs an absolute path with no .. part, no control character and no / at the end";
     match name.as_str() {
         "write_file" => {
             let f: RawWriteFile = fields(at, key, table)?;
-            if !valid_path(&f.path) {
-                return refused("path", path_rule);
+            if !valid_file_path(&f.path) {
+                return refused("path", file_rule);
             }
             if f.content.contains('\0') {
                 return refused("content", "has a NUL character");
@@ -660,8 +677,8 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
         }
         "append_line" => {
             let f: RawAppendLine = fields(at, key, table)?;
-            if !valid_path(&f.path) {
-                return refused("path", path_rule);
+            if !valid_file_path(&f.path) {
+                return refused("path", file_rule);
             }
             if f.line.chars().any(char::is_control) {
                 return refused("line", "has a line feed or another control character");
@@ -743,6 +760,12 @@ mod tests {
         }
         for bad in ["etc/x", "/etc/../x", "/..", "/a\nb", ""] {
             assert!(!valid_path(bad), "{bad:?}");
+            assert!(!valid_file_path(bad), "{bad:?}");
+        }
+        assert!(valid_file_path("/etc/x") && valid_file_path("/var/lib/dpkg/status"));
+        for bad in ["/", "/etc/x/", "/etc/"] {
+            assert!(valid_path(bad), "{bad:?}");
+            assert!(!valid_file_path(bad), "{bad:?}");
         }
         for ok in [
             "ssh.service",
