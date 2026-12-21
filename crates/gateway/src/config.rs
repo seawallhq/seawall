@@ -1,7 +1,7 @@
 //! The configuration file of the gateway: `/etc/seawall/config.toml`, or the file that the
 //! gateway's `--config` argument names.
 //!
-//! The gateway reads the file at each `fix_plan`. The file is at most 64 KiB of UTF-8 TOML. Any
+//! The gateway reads the file at each `check` and `fix_plan`. The file is at most 64 KiB of UTF-8 TOML. Any
 //! key that is not read here makes the file invalid, and so does a value out of its range. The
 //! gateway then refuses the request with `config_invalid`. See docs/designs/seawall.md, "Processes
 //! on the tool's machine", and docs/designs/check_library.md, "Configuration file".
@@ -30,7 +30,7 @@ pub struct Settings {
     pub guard_delay: u64,
     /// Seconds before a plan expires.
     pub plan_expiry: u64,
-    /// Seconds that the check of one target may take, connection included. Nothing uses it yet.
+    /// Seconds that the check of one target in a run of `check` may take, connection included.
     pub check_deadline: u64,
 }
 

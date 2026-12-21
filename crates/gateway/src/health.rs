@@ -189,6 +189,7 @@ mod tests {
             host: "127.0.0.1".into(),
             port,
             host_key: pin.clone(),
+            profile: "baseline".into(),
         }
     }
 

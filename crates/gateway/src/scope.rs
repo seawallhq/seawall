@@ -8,7 +8,12 @@
 //! host = "203.0.113.10"
 //! port = 22
 //! host_key = "ssh-ed25519 AAAA... web-1"
+//! profile = "strict"
 //! ```
+//!
+//! `port` defaults to 22 and `profile` to `baseline`. The file checks only the form of a
+//! profile name, the form of a target name. The gateway checks that the name is a profile of its
+//! library when it runs `check` or `scope_check`.
 //!
 //! An unknown key, a duplicate name, a bad value or a file over 1 MiB makes the whole file
 //! invalid.
@@ -59,7 +64,11 @@ struct RawTarget {
     host: String,
     port: Option<i64>,
     host_key: String,
+    profile: Option<String>,
 }
+
+/// The profile of a target whose scope-file table has no `profile` key.
+pub const DEFAULT_PROFILE: &str = "baseline";
 
 /// One target of the scope file.
 #[derive(Debug, Clone)]
@@ -72,6 +81,9 @@ pub struct Target {
     pub port: u16,
     /// The pinned host key.
     pub host_key: PublicKey,
+    /// The name of the profile whose checks `check` runs on the target: the `profile` key, or
+    /// `baseline`.
+    pub profile: String,
 }
 
 /// The targets of a valid scope file, in file order.
@@ -129,11 +141,19 @@ pub fn parse(text: &str) -> Result<Scope, String> {
         };
         let host_key =
             parse_host_key(&t.host_key).map_err(|e| format!("target {}: {e}", t.name))?;
+        let profile = match t.profile {
+            None => DEFAULT_PROFILE.to_string(),
+            Some(p) if valid_name(&p) => p,
+            Some(p) => {
+                return Err(format!("target {}: the profile {p:?} is not valid", t.name));
+            }
+        };
         targets.push(Target {
             name: t.name,
             host: t.host,
             port,
             host_key,
+            profile,
         });
     }
     Ok(Scope { targets })
@@ -324,6 +344,21 @@ mod tests {
     }
 
     #[test]
+    fn the_profile_defaults_to_baseline() {
+        let text = format!(
+            "{}{}",
+            target("web-1", ""),
+            target("db-1", "profile = \"strict\"")
+        );
+        let scope = parse(&text).unwrap();
+        assert_eq!(scope.targets[0].profile, "baseline");
+        assert_eq!(scope.targets[1].profile, "strict");
+        // The file checks the form only: a name that no profile has is the gateway's refusal.
+        let scope = parse(&target("web-1", "profile = \"custom-1\"")).unwrap();
+        assert_eq!(scope.targets[0].profile, "custom-1");
+    }
+
+    #[test]
     fn an_empty_file_has_no_target() {
         assert!(parse("").unwrap().targets.is_empty());
     }
@@ -347,6 +382,16 @@ mod tests {
             ("port 65536", target("web-1", "port = 65536")),
             ("negative port", target("web-1", "port = -1")),
             ("port as a string", target("web-1", "port = \"22\"")),
+            (
+                "upper-case profile",
+                target("web-1", "profile = \"Strict\""),
+            ),
+            ("empty profile", target("web-1", "profile = \"\"")),
+            ("profile with a blank", target("web-1", "profile = \"a b\"")),
+            (
+                "profile as a list",
+                target("web-1", "profile = [\"strict\"]"),
+            ),
             (
                 "missing host_key",
                 "[[target]]\nname = \"a\"\nhost = \"h\"\n".to_string(),

@@ -3,11 +3,15 @@
 //! target's distribution has.
 //!
 //! The library is built into the gateway, as the helper is: `main.rs` loads
-//! `checks::Library::built_in()` once at start. The run on a target reads `os_release` first,
-//! then each read of the checks once, in check-id order and read order. It evaluates the checks
-//! with `Check::evaluate`, a required check before the checks that require it. The run takes the
-//! read as a function, so the unit tests give it a fake read with no SSH. After a read ends as
-//! `unreachable` or `host_key_mismatch`, the run connects to the target no more: each
+//! `checks::Library::built_in()` once at start. A run of `check` gives the reads of a target
+//! to one batch (`batch_reads`, then `read::inspect_batch` in `main.rs`) and evaluates the
+//! checks of the target's profile from the batch's results (`run_batch`). Each check line then
+//! carries the profile, or `requirement` for a required check outside it. `retest` and
+//! `fix_plan` read one fact per call through `run`: it reads `os_release` first, then each
+//! read of the checks once, in check-id order and read order. Both evaluate the checks with
+//! `Check::evaluate`, a required check before the checks that require it. `run` takes the read
+//! as a function, so the unit tests give it a fake read with no SSH. After a read ends as
+//! `unreachable` or `host_key_mismatch`, `run` connects to the target no more: each
 //! remaining read fails with the cut-off reason, so an unreachable target costs one timeout.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -61,6 +65,9 @@ pub struct Line {
     pub items: Vec<FindingItem>,
     /// The `outputs` of the record line.
     pub outputs: Value,
+    /// The reads that the line used: `os_release` first, then the check's own reads. The
+    /// caller of a batch run puts the `seq` of their read lines in `outputs.reads`.
+    pub reads: Vec<ReadKey>,
 }
 
 impl Line {
@@ -172,10 +179,36 @@ fn requirement_order<'a>(library: &'a Library, checks: &[&'a Check]) -> Vec<&'a 
     order
 }
 
+/// The key of the read of `os_release`, which every run reads first.
+fn os_release_key() -> ReadKey {
+    ReadKey {
+        fact: Fact::OsRelease,
+        words: Vec::new(),
+    }
+}
+
+/// The reads of one batch for these checks and every check that they require: `os_release`
+/// first, then each distinct read in check-id order and read order, each once. The batch reads
+/// them all before the distribution is known, so it also holds the reads of the checks of another
+/// distribution.
+pub fn batch_reads(library: &Library, checks: &[&Check]) -> Vec<ReadKey> {
+    let mut by_id = requirement_order(library, checks);
+    by_id.sort_by(|a, b| a.id().cmp(b.id()));
+    let mut reads = vec![os_release_key()];
+    for check in by_id {
+        for key in check.needed_reads() {
+            if !reads.contains(&key) {
+                reads.push(key);
+            }
+        }
+    }
+    reads
+}
+
 /// Runs the checks on one target that passed the gate, with every check that they require. It
 /// reads `os_release` first, then each read of the checks that the target's distribution has,
 /// once. It gives one line for each check that is not `skipped`, in evaluation order, or the
-/// target line when no check has a line.
+/// target line when no check has a line. The lines have no `profile`.
 pub fn run<R>(library: &Library, checks: &[&Check], read: R) -> Vec<Line>
 where
     R: FnMut(&str, Option<&str>) -> Result<String, ReadError>,
@@ -186,18 +219,9 @@ where
         cut: None,
         values: BTreeMap::new(),
     };
-    let os_release_key = ReadKey {
-        fact: Fact::OsRelease,
-        words: Vec::new(),
-    };
+    let os_release_key = os_release_key();
     reader.read(&os_release_key);
-    let os_release = reader.values[&os_release_key].clone();
-    // A value that os_release cannot print is no distribution: every check is check_failed.
-    let distribution = os_release
-        .as_ref()
-        .ok()
-        .filter(|v| Fact::OsRelease.can_print(v))
-        .cloned();
+    let distribution = distribution(&reader.values[&os_release_key]);
     let mut by_id = order.clone();
     by_id.sort_by(|a, b| a.id().cmp(b.id()));
     for check in by_id {
@@ -211,8 +235,62 @@ where
             reader.read(&key);
         }
     }
-    let outcomes: BTreeMap<ReadKey, ReadOutcome> = reader
-        .values
+    evaluate(order, &reader.values, None)
+}
+
+/// Runs the checks of a profile on one target from the results of one batch: `reads` as
+/// [`batch_reads`] gives them, and one result per read, in the same order. Each line's
+/// `outputs` holds `profile`: the given profile, or `requirement` for a check that is
+/// outside `checks` and runs because a check of `checks` requires it.
+pub fn run_batch(
+    library: &Library,
+    checks: &[&Check],
+    profile: &str,
+    reads: &[ReadKey],
+    results: Vec<Result<String, ReadError>>,
+) -> Vec<Line> {
+    let order = requirement_order(library, checks);
+    let values: BTreeMap<ReadKey, Result<String, Failure>> = reads
+        .iter()
+        .cloned()
+        .zip(results.into_iter().map(|result| {
+            result.map_err(|e| Failure {
+                reason: e.reason(),
+                detail: e.detail(),
+            })
+        }))
+        .collect();
+    let given: BTreeSet<&str> = checks.iter().map(|c| c.id()).collect();
+    evaluate(order, &values, Some((profile, &given)))
+}
+
+/// The distribution of a target from its `os_release` read: `None` for a failed read and for
+/// a value that `os_release` cannot print.
+fn distribution(os_release: &Result<String, Failure>) -> Option<String> {
+    os_release
+        .as_ref()
+        .ok()
+        .filter(|v| Fact::OsRelease.can_print(v))
+        .cloned()
+}
+
+/// Evaluates the checks in this order from the read values. `profile` is the profile of the run
+/// and the ids of its checks, or `None` for lines with no `profile`.
+fn evaluate(
+    order: Vec<&Check>,
+    values: &BTreeMap<ReadKey, Result<String, Failure>>,
+    profile: Option<(&str, &BTreeSet<&str>)>,
+) -> Vec<Line> {
+    let os_release_key = os_release_key();
+    let os_release = values.get(&os_release_key).cloned().unwrap_or_else(|| {
+        Err(Failure {
+            reason: "read_failed",
+            detail: "os_release was not read".into(),
+        })
+    });
+    // A value that os_release cannot print is no distribution: every check is check_failed.
+    let distribution = distribution(&os_release);
+    let outcomes: BTreeMap<ReadKey, ReadOutcome> = values
         .iter()
         .map(|(key, value)| {
             let outcome = match value {
@@ -243,11 +321,11 @@ where
             State::Skipped => continue,
             state => state.as_str(),
         };
-        let results: Vec<Value> = check
-            .needed_reads()
+        let needed = check.needed_reads();
+        let results: Vec<Value> = needed
             .iter()
             .map(|key| {
-                let value = reader.values.get(key);
+                let value = values.get(key);
                 let mut result = json!({
                     "fact": key.fact.name(),
                     "argument": argument(key),
@@ -275,31 +353,64 @@ where
         if let Some(requirement) = &evaluation.requirement {
             outputs["requirement"] = json!(requirement);
         }
+        if let Some((name, given)) = profile {
+            let mark = if given.contains(check.id()) {
+                name
+            } else {
+                REQUIREMENT_PROFILE
+            };
+            outputs["profile"] = json!(mark);
+        }
         add_os_release(&mut outputs, &os_release);
+        let mut reads = vec![os_release_key.clone()];
+        reads.extend(needed.into_iter().filter(|key| *key != os_release_key));
         lines.push(Line {
             check: Some(check.id().to_string()),
             state,
             reason: evaluation.reason,
             items: evaluation.items,
             outputs,
+            reads,
         });
     }
     if lines.is_empty() {
         // Nothing was checked on the target, so the line must not count as clean.
+        let mut outputs = json!({
+            "check": null,
+            "checks": 0,
+            "reason": NO_CHECKS_FOR_DISTRIBUTION,
+            "os_release": os_release.as_ref().ok(),
+        });
+        if let Some((name, _)) = profile {
+            outputs["profile"] = json!(name);
+        }
         lines.push(Line {
             check: None,
             state: State::NotChecked.as_str(),
             reason: Some(NO_CHECKS_FOR_DISTRIBUTION.to_string()),
             items: Vec::new(),
-            outputs: json!({
-                "check": null,
-                "checks": 0,
-                "reason": NO_CHECKS_FOR_DISTRIBUTION,
-                "os_release": os_release.as_ref().ok(),
-            }),
+            outputs,
+            reads: vec![os_release_key],
         });
     }
     lines
+}
+
+/// The `profile` of a check line whose check is outside the run's profile and runs because a
+/// check of the profile requires it.
+pub const REQUIREMENT_PROFILE: &str = "requirement";
+
+/// A new run id: `r` and 16 lower-case hex digits from 8 bytes of `/dev/urandom`.
+pub fn new_run_id() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bytes = [0u8; 8];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(run_id_from(bytes))
+}
+
+fn run_id_from(bytes: [u8; 8]) -> String {
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("r{hex}")
 }
 
 /// Adds the value of `os_release` to the outputs of a line, or `null` with the reason and the text
@@ -610,6 +721,7 @@ mod tests {
                     "reason": "no_checks_for_distribution",
                     "os_release": "debian 12",
                 }),
+                reads: vec![os_release_key()],
             }]
         );
         assert_eq!(
@@ -756,6 +868,180 @@ read = [{ fact = "listening", argument = "8080", finding_when = { equals = "non-
             assert_eq!(line.reason.as_deref(), Some("read_failed"));
             assert_eq!(line.outputs["os_release"], "debian 13");
         }
+    }
+
+    /// The batch input of the four built-in checks, without `helper_checksum`.
+    fn all_reads() -> Vec<String> {
+        let mut expected = vec!["os_release".to_string()];
+        for account in checks::ACCOUNTS {
+            expected.push(format!("account_state {account}"));
+        }
+        expected.push("listening 8080".into());
+        expected.push("package_version libde265-0".into());
+        expected.push("ssh_password_login".into());
+        expected
+    }
+
+    fn words(reads: &[ReadKey]) -> Vec<String> {
+        reads
+            .iter()
+            .map(|key| match argument(key) {
+                Some(a) => format!("{} {a}", key.fact.name()),
+                None => key.fact.name().to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_batch_holds_os_release_first_and_each_read_once() {
+        let library = library();
+        let mut checks = library.profile("baseline").unwrap();
+        // The order of the given checks does not matter, and a check given twice reads once.
+        checks.reverse();
+        checks.push(library.check("ssh-password-login").unwrap());
+        assert_eq!(words(&batch_reads(&library, &checks)), all_reads());
+        let one = [library.check("ssh-password-login").unwrap()];
+        assert_eq!(
+            words(&batch_reads(&library, &one)),
+            ["os_release", "ssh_password_login"]
+        );
+        // A required check outside the given checks adds its reads, and a read that two checks
+        // share is read once.
+        let library = Library::parse_area("ssh", REQUIRES).unwrap();
+        let needs = [library.check("needs-base").unwrap()];
+        assert_eq!(
+            words(&batch_reads(&library, &needs)),
+            ["os_release", "ssh_password_login", "listening 8080"]
+        );
+    }
+
+    /// The results of a batch of `reads` from a table of replies; a read the table does not
+    /// hold gives `cannot_read`.
+    fn batch_results(
+        reads: &[ReadKey],
+        replies: &[(&str, Result<&str, ReadError>)],
+    ) -> Vec<Result<String, ReadError>> {
+        words(reads)
+            .iter()
+            .map(|w| {
+                replies
+                    .iter()
+                    .find(|(c, _)| c == w)
+                    .map(|(_, r)| r.clone().map(str::to_owned))
+                    .unwrap_or_else(|| Err(ReadError::CannotRead("no such fact".into())))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_batch_run_gives_the_lines_of_its_results() {
+        let library = library();
+        let checks = library.profile("baseline").unwrap();
+        let reads = batch_reads(&library, &checks);
+        let results = batch_results(
+            &reads,
+            &[
+                ("os_release", Ok("debian 13")),
+                ("ssh_password_login", Ok("enabled")),
+                ("account_state admin", Ok("absent")),
+                (
+                    "listening 8080",
+                    Err(ReadError::Deadline("the deadline passed".into())),
+                ),
+                ("package_version libde265-0", Ok("1.1.3-0+deb13u1")),
+            ],
+        );
+        let lines = run_batch(&library, &checks, "baseline", &reads, results);
+        let states: Vec<(&str, &str, Option<&str>)> = lines
+            .iter()
+            .map(|l| (l.check.as_deref().unwrap(), l.state, l.reason.as_deref()))
+            .collect();
+        assert_eq!(
+            states,
+            [
+                (
+                    "default-account-unlocked",
+                    "check_failed",
+                    Some("read_failed")
+                ),
+                ("management-port-public", "check_failed", Some("deadline")),
+                ("package-below-fixed", "clean", None),
+                ("ssh-password-login", "finding", None),
+            ]
+        );
+        for line in &lines {
+            assert_eq!(line.outputs["profile"], "baseline", "{}", line.outputs);
+            assert_eq!(line.outputs["os_release"], "debian 13");
+            assert_eq!(line.reads[0], os_release_key());
+        }
+        let accounts = &lines[0].outputs["results"];
+        assert_eq!(accounts[0]["value"], "absent");
+        assert_eq!(accounts[1]["read_reason"], "cannot_read");
+        assert_eq!(accounts[1]["detail"], "no such fact");
+        let port = &lines[1].outputs["results"][0];
+        assert_eq!(port["read_reason"], "deadline");
+        assert_eq!(port["detail"], "the deadline passed");
+        assert_eq!(words(&lines[3].reads), ["os_release", "ssh_password_login"]);
+        assert_eq!(words(&lines[0].reads).len(), 1 + checks::ACCOUNTS.len());
+    }
+
+    #[test]
+    fn a_batch_run_of_another_distribution_gives_the_target_line_with_its_profile() {
+        let library = library();
+        let checks = library.profile("strict").unwrap();
+        let reads = batch_reads(&library, &checks);
+        let results = batch_results(&reads, &[("os_release", Ok("debian 12"))]);
+        let lines = run_batch(&library, &checks, "strict", &reads, results);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].check, None);
+        assert_eq!(lines[0].reason.as_deref(), Some(NO_CHECKS_FOR_DISTRIBUTION));
+        assert_eq!(lines[0].outputs["profile"], "strict");
+        assert_eq!(lines[0].reads, [os_release_key()]);
+    }
+
+    #[test]
+    fn a_required_check_outside_the_profile_is_marked_requirement() {
+        let library = Library::parse_area("ssh", REQUIRES).unwrap();
+        let checks = [library.check("needs-base").unwrap()];
+        let reads = batch_reads(&library, &checks);
+        let results = batch_results(
+            &reads,
+            &[
+                ("os_release", Ok("debian 13")),
+                ("ssh_password_login", Ok("disabled")),
+                ("listening 8080", Ok("non-local firewall=allowed")),
+            ],
+        );
+        let lines = run_batch(&library, &checks, "baseline", &reads, results);
+        assert_eq!(lines[0].check.as_deref(), Some("base"));
+        assert_eq!(lines[0].outputs["profile"], REQUIREMENT_PROFILE);
+        assert_eq!(lines[1].check.as_deref(), Some("needs-base"));
+        assert_eq!(lines[1].outputs["profile"], "baseline");
+        assert_eq!(lines[1].state, "finding");
+        // The per-fact run of retest and fix_plan writes no profile.
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            ("ssh_password_login", Ok("disabled")),
+        ]);
+        let lines = run_ids(&library, &["needs-base"], &mut fake);
+        assert!(lines.iter().all(|l| l.outputs.get("profile").is_none()));
+    }
+
+    #[test]
+    fn a_run_id_is_r_and_16_hex_digits() {
+        assert_eq!(
+            run_id_from([0, 1, 2, 3, 0xab, 0xcd, 0xef, 0xff]),
+            "r00010203abcdefff"
+        );
+        let id = new_run_id().unwrap();
+        assert_eq!(id.len(), 17, "{id}");
+        assert!(id.starts_with('r'));
+        assert!(
+            id[1..]
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        );
+        assert_ne!(new_run_id().unwrap(), id);
     }
 
     #[test]

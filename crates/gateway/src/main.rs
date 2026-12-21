@@ -2,22 +2,27 @@
 //!
 //! It listens on a Unix socket and answers one JSON object per line. It reads the caller's user
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
-//! of the record, and every request but `plan_show` writes one or more record lines through the
-//! `evidence` crate.
+//! of the record, and every request but `plan_show` and `status` of a run writes one or more
+//! record lines through the `evidence` crate.
 //!
-//! Nine operations are built so far, of the eleven that the gateway knows. `scope_check` reads the scope file, connects to each
+//! Ten operations are built so far, of the eleven that the gateway knows. `scope_check` reads the scope file, connects to each
 //! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
 //! compares the checksum of the installed helper with the helper that ships with the tool. On
 //! each target that passes, it then reads `approver_keys` and compares it with the approvers
 //! files (`scope::approver_report`).
-//! `check` runs the same gate on each target, then runs the checks of the built-in library on each
-//! target that passed it (`check_flow.rs`) and writes one record line for each check and target.
+//! `check` starts a run and answers at once with its `corr`: a thread of the run checks the
+//! targets one after the other, each with one `inspect batch` call that holds the gate's read and
+//! the reads of the checks of the target's profile (`check_flow.rs`), and writes `run`, `read`
+//! and `check` lines with the run's `corr`. One run goes at a time. `status` with a `corr`
+//! answers with the state of that run from the record, and writes no line. A `status`
+//! without a `corr` is still refused as `not_available`.
 //! `fix_plan` runs the gate and one check on one target and keeps a plan of the finding,
 //! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
 //! line. `fix_approve` checks the approver's signature of the block against the approvers files
 //! (`gateway::approvers`), sends the plan with the block and the signature to the executor and
 //! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
-//! plans and finish no further steps of running ones, and `resume`, by an approver, clears it.
+//! plans and finish no further steps of running ones, and stops the run of `check` that is going
+//! between two targets, and `resume`, by an approver, clears it.
 //! Each writes one `control` line. `retest` reads the record and runs the gate and the checks
 //! behind closed findings and open human-only findings again, with action `retest`
 //! (`retest.rs`). The gateway refuses every other operation with a reason,
@@ -34,7 +39,7 @@ mod health;
 mod recover;
 mod retest;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
@@ -45,7 +50,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use checks::{Check, HealthSpec, Library, PlanInputs};
+use checks::{
+    Check, CheckLine, Covers, Fact, HealthSpec, Library, PlanInputs, ReadKey, counts_as_accepted,
+};
 use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::approvers::Approvers;
 use gateway::read::{self, ReadError};
@@ -119,7 +126,7 @@ struct Config {
     approvers_revoked: PathBuf,
     operators_group: String,
     approvers_group: String,
-    /// The configuration file, read at each `fix_plan` request.
+    /// The configuration file, read at each `check` and `fix_plan` request.
     config_file: PathBuf,
     /// The socket of the executor.
     executor_socket: PathBuf,
@@ -321,8 +328,18 @@ enum Verdict {
     Refuse(&'static str),
     /// Run `scope_check` for one named target, or for every target when `None`.
     ScopeCheck(Option<String>),
-    /// Run `check` for one named target, or for every target when `None`.
-    Check(Option<String>),
+    /// Start a run of `check` for one named target, or for every target when `None`, with the
+    /// profile of the request, or the profile of each target when `None`.
+    Check {
+        target: Option<String>,
+        profile: Option<String>,
+    },
+    /// Answer `status` of the run `corr`, with the results of one target when `results`.
+    Status {
+        corr: String,
+        results: bool,
+        target: Option<String>,
+    },
     /// Run `fix_plan` for this target, check id and argument.
     FixPlan {
         target: String,
@@ -373,11 +390,14 @@ fn lossy(bytes: &[u8]) -> Value {
 /// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
 /// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`, and
-/// so is a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
+/// so is a `check` whose `profile` is there but not a string, a `status` whose `corr` or
+/// `target` is not a string or whose `results` is not a bool, a `status` with `results` true and
+/// no `target`, and a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
 /// string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id`
 /// string. A `fix_approve` without a `signature` string that is not empty is refused later, with
 /// `signature_missing`. `stop`, `resume` and `retest` take no field, and other fields are
-/// ignored. Every other operation is not built yet, so it is refused as `not_available`.
+/// ignored. A `status` without `corr` asks for the current state of a target, which is not built
+/// yet. It and every other operation that is not built yet are refused as `not_available`.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
         Line::TooLong(bytes) => {
@@ -407,15 +427,44 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         }
         (Some(role), Some(op)) if !role.allows(op) => Verdict::Refuse("not_allowed"),
         (Some(_), Some(op)) if op == "scope_check" || op == "check" => {
-            let target = match parsed.as_ref().and_then(|v| v.get("target")) {
+            let string = |name: &str| match parsed.as_ref().and_then(|v| v.get(name)) {
+                None => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(()),
+            };
+            match (string("target"), string("profile")) {
+                (Err(()), _) => Verdict::Refuse("malformed_request"),
+                (Ok(target), profile) if op == "check" => match profile {
+                    Ok(profile) => Verdict::Check { target, profile },
+                    Err(()) => Verdict::Refuse("malformed_request"),
+                },
+                (Ok(name), _) => Verdict::ScopeCheck(name),
+            }
+        }
+        (Some(_), Some(op)) if op == "status" => {
+            let field = |name: &str| parsed.as_ref().and_then(|v| v.get(name));
+            let results = match field("results") {
+                None => Ok(false),
+                Some(Value::Bool(b)) => Ok(*b),
+                Some(_) => Err(()),
+            };
+            let target = match field("target") {
                 None => Ok(None),
                 Some(Value::String(name)) => Ok(Some(name.clone())),
                 Some(_) => Err(()),
             };
-            match target {
-                Err(()) => Verdict::Refuse("malformed_request"),
-                Ok(name) if op == "check" => Verdict::Check(name),
-                Ok(name) => Verdict::ScopeCheck(name),
+            match (field("corr"), results, target) {
+                // The current state of a target, without a run, is not built yet.
+                (None, ..) => Verdict::Refuse("not_available"),
+                (Some(Value::String(corr)), Ok(results), Ok(target)) => match (results, target) {
+                    (true, None) => Verdict::Refuse("malformed_request"),
+                    (results, target) => Verdict::Status {
+                        corr: corr.clone(),
+                        results,
+                        target: target.filter(|_| results),
+                    },
+                },
+                _ => Verdict::Refuse("malformed_request"),
             }
         }
         (Some(_), Some(op))
@@ -521,6 +570,16 @@ struct Entry {
     target: Option<String>,
     outputs: Value,
     state: Option<State>,
+}
+
+/// The `outputs` of a `run` line: the phase, the targets in run order and the profile of each.
+fn run_outputs(phase: &str, runs: &[(scope::Target, String)]) -> Value {
+    let targets: Vec<&str> = runs.iter().map(|(t, _)| t.name.as_str()).collect();
+    let profiles: Map<String, Value> = runs
+        .iter()
+        .map(|(t, p)| (t.name.clone(), Value::from(p.as_str())))
+        .collect();
+    json!({ "phase": phase, "targets": targets, "profiles": profiles })
 }
 
 /// The response when a record line could not be written.
@@ -758,11 +817,108 @@ struct Gateway {
     /// Held by `stop` and `resume` from the write of their line through the change of the
     /// flag, so the order of the lines is the order of the changes.
     control: Mutex<()>,
+    /// The run of `check` that is going, if any. A run enters it before its thread starts and
+    /// leaves it after its last line, so at most one run goes at a time.
+    runs: Mutex<Option<ActiveRun>>,
+}
+
+/// The run of `check` that is going.
+struct ActiveRun {
+    /// The run's id, the `corr` of its lines.
+    corr: String,
+    /// The target that the run is checking, or `None` before the first.
+    current: Option<String>,
+    /// Set by a `stop` during the run. The run checks it before each target.
+    stop: bool,
+}
+
+/// The largest `value` of a `read` line. A longer value is kept as its first bytes in
+/// `value_head`, with its `bytes` and `sha256`.
+const READ_VALUE_BYTES: usize = 16 * 1024;
+
+/// The `outputs` of the `read` line of one read of a batch: `fact`, `argument`, `status`
+/// (`complete`, or the reason of a read that gave no value, with its `detail`), and `value`,
+/// or for a value over 16 KiB `value_head` (its first 16 KiB, cut at a character boundary),
+/// `bytes` and `sha256`.
+fn read_outputs(key: &ReadKey, result: &Result<String, ReadError>) -> Value {
+    let argument = (!key.words.is_empty()).then(|| key.words.join(" "));
+    let mut outputs = json!({ "fact": key.fact.name(), "argument": argument });
+    match result {
+        Ok(value) if value.len() <= READ_VALUE_BYTES => {
+            outputs["status"] = json!("complete");
+            outputs["value"] = json!(value);
+        }
+        Ok(value) => {
+            let mut end = READ_VALUE_BYTES;
+            while !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            outputs["status"] = json!("complete");
+            outputs["value_head"] = json!(value[..end]);
+            outputs["bytes"] = json!(value.len());
+            outputs["sha256"] = json!(fix_flow::sha256_hex(value.as_bytes()));
+        }
+        Err(e) => {
+            outputs["status"] = json!(e.reason());
+            outputs["value"] = Value::Null;
+            outputs["detail"] = json!(e.detail());
+        }
+    }
+    outputs
+}
+
+/// The entry of a `status` answer's `lines` for one `check` or `refusal` line of a run, in the
+/// form of the entries of a `check` answer: a gate line and the target line have `check`
+/// null, a gate refusal has state `refused`, and only a check line has `items` and `results`.
+fn run_entry(line: &Value, fingerprint: &str) -> Value {
+    let outputs = &line["outputs"];
+    let list = |key: &str| outputs.get(key).cloned().unwrap_or_else(|| json!([]));
+    let state = if line["kind"] == "refusal" {
+        json!("refused")
+    } else {
+        line["state"].clone()
+    };
+    json!({
+        "target": line["target"],
+        "check": outputs.get("check").cloned().unwrap_or(Value::Null),
+        "state": state,
+        "reason": outputs.get("reason").cloned().unwrap_or(Value::Null),
+        "items": list("items"),
+        "results": list("results"),
+        "fingerprint": fingerprint,
+    })
+}
+
+/// The view of a run's `check` line that `counts_as_accepted` reads, or `None` for a line that
+/// is not the line of one check: a gate line or the target line.
+fn check_line_of(line: &Value) -> Option<CheckLine> {
+    let outputs = &line["outputs"];
+    let check = outputs.get("check")?.as_str()?.to_string();
+    let state = match line["state"].as_str()? {
+        "clean" => checks::State::Clean,
+        "finding" => checks::State::Finding,
+        "check_failed" => checks::State::CheckFailed,
+        "not_checked" => checks::State::NotChecked,
+        _ => return None,
+    };
+    let items = outputs["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i["key"].as_str().map(str::to_owned))
+        .collect();
+    Some(CheckLine {
+        check,
+        state,
+        reason: outputs["reason"].as_str().map(str::to_owned),
+        items,
+        requirement: outputs["requirement"].as_str().map(str::to_owned),
+    })
 }
 
 impl Gateway {
     /// Runs one request, writes its record lines and returns the response.
-    fn answer(&self, caller: &Caller, decision: Decision) -> Value {
+    fn answer(self: &Arc<Self>, caller: &Caller, decision: Decision) -> Value {
         let Decision {
             verdict,
             action,
@@ -778,7 +934,12 @@ impl Gateway {
                 json!({ "reason": reason }),
             ),
             Verdict::ScopeCheck(name) => self.scope_check(caller, &request, name),
-            Verdict::Check(name) => self.check(caller, &request, name),
+            Verdict::Check { target, profile } => self.check(caller, &request, target, profile),
+            Verdict::Status {
+                corr,
+                results,
+                target,
+            } => self.status(&corr, results, target.as_deref()),
             Verdict::FixPlan {
                 target,
                 check,
@@ -799,8 +960,9 @@ impl Gateway {
         }
     }
 
-    /// Runs `stop` or `resume`: one `control` line, then the flag. A failed write is
-    /// `record_failed` and leaves the flag as it was.
+    /// Runs `stop` or `resume`: one `control` line, then the flag. A `stop` also stops the run
+    /// of `check` that is going, between two targets. A failed write is `record_failed` and
+    /// leaves the flag as it was.
     fn control(&self, caller: &Caller, request: &Value, action: &str, stop: bool) -> Value {
         let _control = self.control.lock().unwrap_or_else(PoisonError::into_inner);
         let was = self.plans.stopped();
@@ -815,6 +977,9 @@ impl Gateway {
         };
         if stop {
             self.plans.stop();
+            if let Some(run) = self.lock_runs().as_mut() {
+                run.stop = true;
+            }
         } else {
             self.plans.resume();
         }
@@ -879,6 +1044,20 @@ impl Gateway {
         corr: Option<&str>,
         entry: Entry,
     ) -> Option<String> {
+        self.write_seq(caller, action, request, corr, entry)
+            .map(|(fingerprint, _)| fingerprint)
+    }
+
+    /// Writes one record line of a request with this `corr`. It returns the fingerprint and the
+    /// `seq` of the line, or `None` when the write failed.
+    fn write_seq(
+        &self,
+        caller: &Caller,
+        action: Option<&str>,
+        request: &Value,
+        corr: Option<&str>,
+        entry: Entry,
+    ) -> Option<(String, u64)> {
         let mut event = Event {
             version: VERSION,
             installation: self.config.installation.clone(),
@@ -1020,7 +1199,23 @@ impl Gateway {
         let mut results = Vec::with_capacity(targets.len());
         let mut last = None;
         for target in targets {
-            let (entry, state, reason, keys) = match gate(target, ssh, GateUse::Read) {
+            // A profile that the library does not have refuses this target before it connects.
+            let gated = if self.library.profile(&target.profile).is_none() {
+                let reason = "profile_unknown";
+                Gate::Stopped {
+                    entry: Entry {
+                        kind: Kind::Refusal,
+                        target: Some(target.name.clone()),
+                        outputs: json!({ "reason": reason, "profile": target.profile }),
+                        state: None,
+                    },
+                    state: "refused",
+                    reason,
+                }
+            } else {
+                gate(target, ssh, GateUse::Read)
+            };
+            let (entry, state, reason, keys) = match gated {
                 Gate::Passed {
                     mut entry,
                     previous,
@@ -1053,25 +1248,401 @@ impl Gateway {
         json!({ "ok": true, "targets": results, "fingerprint": last })
     }
 
-    /// Runs `check` for the named target, or for every target of the scope file in file order.
-    fn check(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
+    /// Starts a run of `check` for the named target, or for every target of the scope file in
+    /// file order, and answers at once with its `corr`. The refusals come in this order, each
+    /// before any line of the run: `scope_file_invalid`, `not_in_scope`, `config_invalid`,
+    /// `profile_unknown` and `run_in_progress`. The run writes its `started` line, then checks
+    /// the targets one after the other in a thread of its own (`run_targets`). A scope file with
+    /// no target writes `started` and `complete` at once.
+    fn check(
+        self: &Arc<Self>,
+        caller: &Caller,
+        request: &Value,
+        name: Option<String>,
+        profile: Option<String>,
+    ) -> Value {
         let action = Some("check");
         let targets = match self.targets(caller, action, request, name) {
             Ok(targets) => targets,
             Err(response) => return response,
         };
-        if targets.is_empty() {
-            return self.no_target(caller, action, request, "lines");
+        let settings = match gateway::config::load_settings(&self.config.config_file) {
+            Ok(settings) => settings,
+            Err(detail) => {
+                let reason = "config_invalid";
+                let outputs = json!({ "reason": reason, "detail": detail });
+                return self.refuse(caller, action, request, None, reason, outputs);
+            }
+        };
+        let mut runs = Vec::with_capacity(targets.len());
+        for target in targets {
+            let name = profile.clone().unwrap_or_else(|| target.profile.clone());
+            if self.library.profile(&name).is_none() {
+                let reason = "profile_unknown";
+                let outputs = json!({ "reason": reason, "profile": name });
+                // A profile of the scope file names its target; the request's names none.
+                let named = profile.is_none().then(|| target.name.clone());
+                return self.refuse(caller, action, request, named, reason, outputs);
+            }
+            runs.push((target, name));
         }
-        // Every check is in the profile `strict`.
-        let checks = self.library.profile("strict").unwrap_or_default();
-        let runs: Vec<(scope::Target, Vec<&Check>)> = targets
-            .into_iter()
-            .map(|target| (target, checks.clone()))
+        // The lock is held from the test to the entry of the new run, so two requests cannot
+        // both start one.
+        let mut active = self.lock_runs();
+        if let Some(run) = active.as_ref() {
+            let corr = run.corr.clone();
+            let reason = "run_in_progress";
+            let entry = Entry {
+                kind: Kind::Refusal,
+                target: None,
+                outputs: json!({ "reason": reason, "corr": corr }),
+                state: None,
+            };
+            return match self.write_corr(caller, action, request, Some(&corr), entry) {
+                Some(fingerprint) => json!({
+                    "ok": false,
+                    "error": reason,
+                    "corr": corr,
+                    "fingerprint": fingerprint,
+                }),
+                None => record_failed(),
+            };
+        }
+        let corr = match check_flow::new_run_id() {
+            Ok(corr) => corr,
+            Err(e) => {
+                let reason = "run_id_failed";
+                let outputs =
+                    json!({ "reason": reason, "detail": format!("reading /dev/urandom: {e}") });
+                return self.refuse(caller, action, request, None, reason, outputs);
+            }
+        };
+        let run_line = |phase: &str| Entry {
+            kind: Kind::Run,
+            target: None,
+            outputs: run_outputs(phase, &runs),
+            state: None,
+        };
+        let Some(mut fingerprint) =
+            self.write_corr(caller, action, request, Some(&corr), run_line("started"))
+        else {
+            return record_failed();
+        };
+        let answered: Vec<Value> = runs
+            .iter()
+            .map(|(target, profile)| json!({ "target": target.name, "profile": profile }))
             .collect();
-        with_ssh(&self.config.read_key, |ssh| {
-            self.check_files(caller, "check", request, &runs, ssh)
-        })
+        if runs.is_empty() {
+            let Some(last) =
+                self.write_corr(caller, action, request, Some(&corr), run_line("complete"))
+            else {
+                return record_failed();
+            };
+            fingerprint = last;
+        } else {
+            *active = Some(ActiveRun {
+                corr: corr.clone(),
+                current: None,
+                stop: false,
+            });
+            drop(active);
+            let gateway = Arc::clone(self);
+            let (caller, request, id) = (caller.clone(), request.clone(), corr.clone());
+            let deadline = Duration::from_secs(settings.check_deadline);
+            let spawned = thread::Builder::new().spawn(move || {
+                gateway.run_targets(&caller, &request, &id, &runs, deadline);
+            });
+            if let Err(e) = spawned {
+                // The run has no end line, so `status` answers `interrupted`.
+                eprintln!("seawall-gatewayd: starting the thread of run {corr}: {e}");
+                self.end_run(&corr);
+            }
+        }
+        json!({ "ok": true, "corr": corr, "targets": answered, "fingerprint": fingerprint })
+    }
+
+    /// Checks the targets of a run one after the other, then writes its `run` line `complete`,
+    /// or `stopped` when a `stop` came during the run: the run looks for it before each target,
+    /// so the target in progress ends first. A failed record write ends the run with no further
+    /// line. The run then leaves the run table.
+    fn run_targets(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        corr: &str,
+        runs: &[(scope::Target, String)],
+        deadline: Duration,
+    ) {
+        let ended = with_ssh(&self.config.read_key, |ssh| {
+            for (target, profile) in runs {
+                {
+                    let mut active = self.lock_runs();
+                    let run = active.as_mut().filter(|r| r.corr == corr)?;
+                    if run.stop {
+                        return Some("stopped");
+                    }
+                    run.current = Some(target.name.clone());
+                }
+                let started = Instant::now();
+                if !self.check_target(
+                    caller,
+                    request,
+                    corr,
+                    target,
+                    profile,
+                    ssh,
+                    started + deadline,
+                ) {
+                    return None;
+                }
+            }
+            Some("complete")
+        });
+        if let Some(phase) = ended {
+            let entry = Entry {
+                kind: Kind::Run,
+                target: None,
+                outputs: run_outputs(phase, runs),
+                state: None,
+            };
+            self.write_corr(caller, Some("check"), request, Some(corr), entry);
+        }
+        self.end_run(corr);
+    }
+
+    /// Removes the run from the run table.
+    fn end_run(&self, corr: &str) {
+        let mut active = self.lock_runs();
+        if active.as_ref().is_some_and(|r| r.corr == corr) {
+            *active = None;
+        }
+    }
+
+    /// Checks one target of a run with one connection and one `inspect batch` call, which ends at
+    /// `deadline`: `helper_checksum`, then the reads of the checks of the profile. The gate
+    /// decides from the first entry before any other value is used. A target stopped at the gate,
+    /// or whose whole batch failed, gets only its gate line. A target that passed gets one `read`
+    /// line per read, then the lines of `check_flow::run_batch`, each with the `seq` of the read
+    /// lines it used in `reads`. False when a record write failed.
+    #[allow(clippy::too_many_arguments)]
+    fn check_target(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        corr: &str,
+        target: &scope::Target,
+        profile: &str,
+        ssh: &Ssh,
+        deadline: Instant,
+    ) -> bool {
+        let action = Some("check");
+        let write = |entry: Entry| self.write_seq(caller, action, request, Some(corr), entry);
+        let checks = self.library.profile(profile).unwrap_or_default();
+        let reads = check_flow::batch_reads(&self.library, &checks);
+        let mut batch = vec![ReadKey {
+            fact: Fact::HelperChecksum,
+            words: Vec::new(),
+        }];
+        batch.extend(reads.iter().cloned());
+        let result = match ssh {
+            Err(e) => Err(e.clone()),
+            Ok((key, runtime)) => runtime.block_on(read::inspect_batch(
+                target,
+                Arc::clone(key),
+                &batch,
+                deadline,
+            )),
+        };
+        let (checksum, results) = match result {
+            Ok(mut results) if results.len() == batch.len() => {
+                let rest = results.split_off(1);
+                (results.remove(0), rest)
+            }
+            Ok(_) => (
+                Err(ReadError::HelperFailed(
+                    "the batch gave another number of results than reads".into(),
+                )),
+                Vec::new(),
+            ),
+            Err(e) => (Err(e), Vec::new()),
+        };
+        let sums = scope::expected_helper_checksums();
+        if let Gate::Stopped { entry, .. } = gate_outcome(target, checksum, GateUse::Read, sums) {
+            return write(entry).is_some();
+        }
+        let mut seqs: BTreeMap<&ReadKey, u64> = BTreeMap::new();
+        for (key, result) in reads.iter().zip(&results) {
+            let entry = Entry {
+                kind: Kind::Read,
+                target: Some(target.name.clone()),
+                outputs: read_outputs(key, result),
+                state: None,
+            };
+            let Some((_, seq)) = write(entry) else {
+                return false;
+            };
+            seqs.insert(key, seq);
+        }
+        for line in check_flow::run_batch(&self.library, &checks, profile, &reads, results) {
+            let mut outputs = line.outputs;
+            let used: Vec<u64> = line
+                .reads
+                .iter()
+                .filter_map(|k| seqs.get(k).copied())
+                .collect();
+            outputs["reads"] = json!(used);
+            let entry = Entry {
+                kind: Kind::Check,
+                target: Some(target.name.clone()),
+                outputs,
+                state: Some(record_state(line.state)),
+            };
+            if write(entry).is_none() {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Answers `status` of a run: its state, each target's progress and counts, `exit` by the
+    /// rule of "Exit codes" over the run's lines so far, and the last fingerprint of the record.
+    /// With `results`, also the entries of one target's lines under `lines`. It reads the
+    /// record and writes no line. A `corr` with no `started` line of a run is `unknown_run`.
+    fn status(&self, corr: &str, results: bool, target: Option<&str>) -> Value {
+        // The table before the record: a run that left the table has written its end line by
+        // then, so a run in neither is interrupted.
+        let running = self
+            .lock_runs()
+            .as_ref()
+            .filter(|r| r.corr == corr)
+            .map(|r| r.current.clone());
+        let mut lines: Vec<Value> = Vec::new();
+        let mut fingerprints: Vec<String> = Vec::new();
+        let mut waiting: Option<usize> = None;
+        let read = self.read_record(|line| {
+            // The fingerprint of a line is the `prev` of the line after it.
+            if let Some(i) = waiting.take() {
+                fingerprints[i] = line["prev"].as_str().unwrap_or_default().to_string();
+            }
+            if line["corr"] == corr && line["action"] == "check" {
+                lines.push(line);
+                fingerprints.push(String::new());
+                waiting = Some(lines.len() - 1);
+            }
+        });
+        let fingerprint = match read {
+            Ok(fingerprint) => fingerprint,
+            Err(e) => {
+                return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
+            }
+        };
+        if let Some(i) = waiting {
+            fingerprints[i] = fingerprint.clone();
+        }
+        fn phase(line: &Value) -> Option<&str> {
+            (line["kind"] == "run")
+                .then(|| line["outputs"]["phase"].as_str())
+                .flatten()
+        }
+        let Some(started) = lines.iter().find(|l| phase(l) == Some("started")) else {
+            return json!({ "ok": false, "error": "unknown_run" });
+        };
+        let names: Vec<String> = started["outputs"]["targets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t.as_str().map(str::to_owned))
+            .collect();
+        let profiles = started["outputs"]["profiles"].clone();
+        let ended = lines
+            .iter()
+            .filter_map(phase)
+            .find(|p| *p == "complete" || *p == "stopped");
+        let state = match (ended, &running) {
+            (Some(phase), _) => phase,
+            (None, Some(_)) => "running",
+            (None, None) => "interrupted",
+        };
+        // A run whose end line is written can still be in the table for a moment.
+        let current = running.flatten().filter(|_| state == "running");
+        if let Some(name) = target
+            && !names.iter().any(|n| n == name)
+        {
+            return json!({ "ok": false, "error": "not_in_run" });
+        }
+        let mut accepted = matches!(state, "complete" | "running");
+        let mut targets = Vec::with_capacity(names.len());
+        let mut wanted = Vec::new();
+        for name in &names {
+            let entries: Vec<(&Value, &String)> = lines
+                .iter()
+                .zip(&fingerprints)
+                .filter(|(l, _)| {
+                    l["target"] == name.as_str() && (l["kind"] == "check" || l["kind"] == "refusal")
+                })
+                .collect();
+            let checked: BTreeMap<String, CheckLine> = entries
+                .iter()
+                .filter_map(|(l, _)| check_line_of(l))
+                .map(|l| (l.check.clone(), l))
+                .collect();
+            let mut counts: BTreeMap<&str, u64> =
+                ["clean", "finding", "check_failed", "not_checked", "refused"]
+                    .into_iter()
+                    .map(|s| (s, 0))
+                    .collect();
+            let mut gate = Value::Null;
+            for (line, fp) in &entries {
+                let entry = run_entry(line, fp);
+                if let Some(n) = entry["state"].as_str().and_then(|s| counts.get_mut(s)) {
+                    *n += 1;
+                }
+                accepted &= check_line_of(line)
+                    .is_some_and(|l| counts_as_accepted(&l, &checked, &Covers::default()));
+                // A gate line has no `check` in its outputs; the target line has `check` null.
+                if line["outputs"].get("check").is_none() {
+                    gate = json!({ "state": entry["state"], "reason": entry["reason"] });
+                }
+                if target == Some(name.as_str()) {
+                    wanted.push(entry);
+                }
+            }
+            let progress = if current.as_deref() == Some(name.as_str()) {
+                "checking"
+            } else if !entries.is_empty() {
+                "done"
+            } else if state == "running" {
+                "waiting"
+            } else {
+                "not_run"
+            };
+            targets.push(json!({
+                "target": name,
+                "profile": profiles.get(name.as_str()).cloned().unwrap_or(Value::Null),
+                "progress": progress,
+                "counts": counts,
+                "gate": gate,
+            }));
+        }
+        let mut answer = json!({
+            "ok": true,
+            "corr": corr,
+            "state": state,
+            "exit": if accepted { 0 } else { 1 },
+            "targets": targets,
+            "fingerprint": fingerprint,
+        });
+        if results {
+            answer["target"] = json!(target);
+            answer["lines"] = json!(wanted);
+        }
+        answer
+    }
+
+    /// The run table. A poisoned lock keeps its value: the table holds no state that a panic
+    /// can leave half changed.
+    fn lock_runs(&self) -> std::sync::MutexGuard<'_, Option<ActiveRun>> {
+        self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Runs `retest`: it reads the record with the writer lock held, picks the closed pairs and
@@ -1215,11 +1786,16 @@ impl Gateway {
         json!({ "ok": true, "lines": lines, "fingerprint": last })
     }
 
-    /// Appends the event with the writer lock held. It opens the record again when there is no
-    /// writer, and drops the writer after a failed append, so a writer that could not roll back
-    /// never blocks later requests. It does not create a record folder that has gone, so a
-    /// removed record never restarts its chain unseen.
-    fn append(&self, record: &mut Option<Writer>, event: &mut Event) -> Result<String, String> {
+    /// Appends the event with the writer lock held and gives the fingerprint and the `seq` of its
+    /// line. It opens the record again when there is no writer, and drops the writer after a
+    /// failed append, so a writer that could not roll back never blocks later requests. It does
+    /// not create a record folder that has gone, so a removed record never restarts its chain
+    /// unseen.
+    fn append(
+        &self,
+        record: &mut Option<Writer>,
+        event: &mut Event,
+    ) -> Result<(String, u64), String> {
         let writer = match record.take() {
             Some(writer) => writer,
             None => {
@@ -1234,7 +1810,7 @@ impl Gateway {
         // The time is read with the lock held, so it never goes back as `seq` goes up.
         event.time = now();
         match writer.append(event) {
-            Ok(fingerprint) => Ok(fingerprint),
+            Ok(fingerprint) => Ok((fingerprint, writer.seq())),
             Err(e) => {
                 *record = None;
                 Err(e.to_string())
@@ -1245,7 +1821,7 @@ impl Gateway {
     /// Serves one connection of the user `uid` until its end, a read error, a request line that
     /// does not arrive whole in time, a response that the peer does not take in time or a line
     /// that is too long.
-    fn serve(&self, stream: UnixStream, uid: u32) {
+    fn serve(self: &Arc<Self>, stream: UnixStream, uid: u32) {
         if let Err(e) = stream.set_write_timeout(Some(WRITE_TIMEOUT)) {
             eprintln!("seawall-gatewayd: setting the write timeout: {e}");
             return;
@@ -2007,6 +2583,7 @@ fn main() {
         record: Mutex::new(Some(writer)),
         plans,
         control: Mutex::new(()),
+        runs: Mutex::new(None),
     });
     let slots = Slots::default();
     for stream in listener.incoming() {
@@ -2071,6 +2648,7 @@ mod tests {
                 "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJMxwkNMB5ymiGms7byjP5enLOf1/+LHWnDXBMI/E8S",
             )
             .unwrap(),
+            profile: "baseline".into(),
         }
     }
 
@@ -2353,6 +2931,47 @@ mod tests {
             (&complete(r#"{"op":"stop"}"#), None, "no_role"),
             (&complete(r#"{"op":"resume"}"#), None, "no_role"),
             (&complete(r#"{"op":"status"}"#), ap, "not_available"),
+            (
+                &complete(r#"{"op":"status","target":"web-1"}"#),
+                op,
+                "not_available",
+            ),
+            (
+                &complete(r#"{"op":"status","corr":5}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"status","corr":null}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"status","corr":"r1","results":"yes"}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"status","corr":"r1","results":true}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"status","corr":"r1","results":true,"target":3}"#),
+                op,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"status","corr":"r1"}"#), None, "no_role"),
+            (
+                &complete(r#"{"op":"check","profile":5}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"check","target":"web-1","profile":null}"#),
+                ap,
+                "malformed_request",
+            ),
             (&complete(r#"{"op":"scope_check"}"#), None, "no_role"),
             (
                 &complete(r#"{"op":"scope_check","target":5}"#),
@@ -2408,13 +3027,156 @@ mod tests {
         for role in [Role::Operator, Role::Approver] {
             assert_eq!(
                 decide(&complete(r#"{"op":"check"}"#), Some(role)).verdict,
-                Verdict::Check(None)
+                Verdict::Check {
+                    target: None,
+                    profile: None
+                }
             );
             assert_eq!(
                 decide(&complete(r#"{"op":"check","target":"web-1"}"#), Some(role)).verdict,
-                Verdict::Check(Some("web-1".into()))
+                Verdict::Check {
+                    target: Some("web-1".into()),
+                    profile: None
+                }
+            );
+            assert_eq!(
+                decide(
+                    &complete(r#"{"op":"check","target":"web-1","profile":"strict"}"#),
+                    Some(role)
+                )
+                .verdict,
+                Verdict::Check {
+                    target: Some("web-1".into()),
+                    profile: Some("strict".into())
+                }
+            );
+            // A profile name that no profile has is the gateway's refusal, after the scope file.
+            assert_eq!(
+                decide(
+                    &complete(r#"{"op":"check","profile":"custom"}"#),
+                    Some(role)
+                )
+                .verdict,
+                Verdict::Check {
+                    target: None,
+                    profile: Some("custom".into())
+                }
             );
         }
+    }
+
+    #[test]
+    fn status_of_a_run_carries_its_fields() {
+        let status = |line: &str| decide(&complete(line), Some(Role::Operator)).verdict;
+        assert_eq!(
+            status(r#"{"op":"status","corr":"r0123456789abcdef"}"#),
+            Verdict::Status {
+                corr: "r0123456789abcdef".into(),
+                results: false,
+                target: None
+            }
+        );
+        assert_eq!(
+            status(r#"{"op":"status","corr":"r1","results":true,"target":"web-1"}"#),
+            Verdict::Status {
+                corr: "r1".into(),
+                results: true,
+                target: Some("web-1".into())
+            }
+        );
+        // A target without results asks for no lines.
+        assert_eq!(
+            status(r#"{"op":"status","corr":"r1","results":false,"target":"web-1"}"#),
+            Verdict::Status {
+                corr: "r1".into(),
+                results: false,
+                target: None
+            }
+        );
+        assert_eq!(
+            decide(
+                &complete(r#"{"op":"status","corr":"r1"}"#),
+                Some(Role::Approver)
+            )
+            .verdict,
+            Verdict::Status {
+                corr: "r1".into(),
+                results: false,
+                target: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_read_line_keeps_a_value_up_to_16_kib() {
+        let key = ReadKey {
+            fact: Fact::PackageVersion,
+            words: vec!["openssl".into()],
+        };
+        let short = read_outputs(&key, &Ok("3.0.0".into()));
+        assert_eq!(
+            short,
+            json!({"fact": "package_version", "argument": "openssl", "status": "complete", "value": "3.0.0"})
+        );
+        let exact = "x".repeat(READ_VALUE_BYTES);
+        assert_eq!(read_outputs(&key, &Ok(exact.clone()))["value"], exact);
+        // A value over 16 KiB keeps its head, cut at a character boundary, its size and hash.
+        let long = format!("{}é{}", "a".repeat(READ_VALUE_BYTES - 1), "b".repeat(10));
+        let outputs = read_outputs(&key, &Ok(long.clone()));
+        assert!(outputs.get("value").is_none(), "{outputs}");
+        assert_eq!(outputs["status"], "complete");
+        assert_eq!(outputs["value_head"], "a".repeat(READ_VALUE_BYTES - 1));
+        assert_eq!(outputs["bytes"], long.len());
+        assert_eq!(outputs["sha256"], fix_flow::sha256_hex(long.as_bytes()));
+        let key = ReadKey {
+            fact: Fact::SshPasswordLogin,
+            words: Vec::new(),
+        };
+        let failed = read_outputs(
+            &key,
+            &Err(ReadError::Deadline("the deadline passed".into())),
+        );
+        assert_eq!(
+            failed,
+            json!({"fact": "ssh_password_login", "argument": null, "status": "deadline", "value": null, "detail": "the deadline passed"})
+        );
+    }
+
+    #[test]
+    fn an_entry_of_status_has_the_form_of_a_check_entry() {
+        let gate = json!({"kind": "refusal", "target": "web-1", "state": null, "outputs": {"reason": "host_key_mismatch", "pinned": "a"}});
+        assert_eq!(
+            run_entry(&gate, "fp"),
+            json!({"target": "web-1", "check": null, "state": "refused", "reason": "host_key_mismatch", "items": [], "results": [], "fingerprint": "fp"})
+        );
+        assert_eq!(check_line_of(&gate), None);
+        let failed = json!({"kind": "check", "target": "web-1", "state": "check_failed", "outputs": {"reason": "unreachable", "detail": "x"}});
+        assert_eq!(run_entry(&failed, "fp")["check"], Value::Null);
+        assert_eq!(run_entry(&failed, "fp")["state"], "check_failed");
+        assert_eq!(check_line_of(&failed), None);
+        let line = json!({"kind": "check", "target": "web-1", "state": "not_checked", "outputs": {
+            "check": "b", "reason": "requirement_not_met", "requirement": "a",
+            "items": [], "results": [{"fact": "x"}], "profile": "baseline", "reads": [3]}});
+        assert_eq!(
+            run_entry(&line, "fp"),
+            json!({"target": "web-1", "check": "b", "state": "not_checked", "reason": "requirement_not_met", "items": [], "results": [{"fact": "x"}], "fingerprint": "fp"})
+        );
+        let finding = json!({"kind": "check", "target": "web-1", "state": "finding", "outputs": {
+            "check": "a", "reason": null, "items": [{"key": "guest", "fields": ["unlocked"]}]}});
+        assert_eq!(
+            check_line_of(&finding),
+            Some(CheckLine {
+                check: "a".into(),
+                state: checks::State::Finding,
+                reason: None,
+                items: vec!["guest".into()],
+                requirement: None,
+            })
+        );
+        assert_eq!(
+            check_line_of(&line).unwrap().requirement.as_deref(),
+            Some("a")
+        );
     }
 
     #[test]
@@ -2679,7 +3441,7 @@ mod tests {
     }
 
     /// A gateway with a record in a new temporary folder, which the caller removes.
-    fn test_gateway(name: &str) -> (Gateway, PathBuf) {
+    fn test_gateway(name: &str) -> (Arc<Gateway>, PathBuf) {
         let dir = std::env::temp_dir().join(format!("gwu-{}-{name}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         let record = dir.join("record");
@@ -2702,11 +3464,12 @@ mod tests {
             record: Mutex::new(Some(writer)),
             plans: fix_flow::Table::default(),
             control: Mutex::new(()),
+            runs: Mutex::new(None),
         };
-        (gateway, dir)
+        (Arc::new(gateway), dir)
     }
 
-    fn status(gateway: &Gateway) -> Value {
+    fn status(gateway: &Arc<Gateway>) -> Value {
         let caller = Caller {
             uid: 0,
             user: None,

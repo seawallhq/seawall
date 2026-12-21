@@ -1065,6 +1065,7 @@ mod tests {
                 "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJMxwkNMB5ymiGms7byjP5enLOf1/+LHWnDXBMI/E8S",
             )
             .unwrap(),
+            profile: "baseline".into(),
         };
         let failure = gate_failure(error, &target);
         assert_eq!(failure.reason, "write_key_invalid");

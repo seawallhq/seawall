@@ -2,8 +2,9 @@
 //!
 //! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
 //! <dir>` and `evidence anchor <file>`. The approver's key commands are `key create` and `key
-//! show`. The check commands are `check`, which asks the gateway to
-//! run the checks of its built-in library, and `status`, which reads the latest state of each check from the record.
+//! show`. The check commands are `check`, which asks the gateway to start a run of the checks
+//! of its built-in library and follows the run until it ends, and `status`, which reads the latest
+//! state of each check from the record, or with `--run <corr>` asks the gateway about one run.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run the checks behind closed findings again, and `uninstall`, which
 //! removes the tool's own files. Every command accepts `--json` and ends by printing the latest
@@ -12,8 +13,9 @@
 //! one JSON object on one line with `ok`, `error`, `detail`, the fields of the command and
 //! `fingerprint`.
 //!
-//! Exit codes: 0 when the command did what it asked and, for `scope check`, `check`, `retest`
-//! and `status`, every result is `clean`. `commands/fix.rs` and `commands/control.rs` give the exit 0
+//! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
+//! `status`, every result is `clean`. `check` and `status --run` exit with the run's `exit`,
+//! which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the fix commands. 1 for any other result. 2 for a usage error.
 //!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
@@ -83,20 +85,37 @@ enum Command {
         #[command(subcommand)]
         command: EvidenceCommand,
     },
-    /// Ask the gateway to run its checks against each target, or the one named.
+    /// Ask the gateway to run its checks against each target, or the one named, and follow the
+    /// run until it ends.
     Check {
         /// The name of one target. Without it, every target of the scope file.
         #[arg(long)]
         target: Option<String>,
+        /// The profile of every target of this run. Without it, each target's profile in the
+        /// scope file.
+        #[arg(long)]
+        profile: Option<String>,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]
         socket: PathBuf,
     },
-    /// Print the latest state of each check and target from the record.
+    /// Print the latest state of each check and target from the record, or one run of check.
     Status {
         /// The record folder.
         #[arg(long, default_value = DEFAULT_RECORD)]
         record: PathBuf,
+        /// Ask the gateway about this run of check instead: its corr, as check prints it.
+        #[arg(long)]
+        run: Option<String>,
+        /// With --run, also print the lines of the target named with --target.
+        #[arg(long, requires_all = ["run", "target"])]
+        results: bool,
+        /// The target whose lines --results prints.
+        #[arg(long, requires = "results")]
+        target: Option<String>,
+        /// The gateway's socket, for --run. Without it, /run/seawall/gateway.sock.
+        #[arg(long, requires = "run")]
+        socket: Option<PathBuf>,
     },
     /// Plan, approve or reverse the fix of a finding.
     Fix {
@@ -308,8 +327,27 @@ fn main() -> ExitCode {
                 commands::evidence::evidence_anchor(&record, &file)
             }
         },
-        Command::Check { target, socket } => commands::check::check(&socket, target.as_deref()),
-        Command::Status { record } => commands::status::status(&record),
+        Command::Check {
+            target,
+            profile,
+            socket,
+        } => commands::check::check(&socket, target.as_deref(), profile.as_deref(), cli.json),
+        Command::Status {
+            record,
+            run,
+            target,
+            socket,
+            ..
+        } => match run {
+            Some(corr) => commands::status::run(
+                socket
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new(DEFAULT_SOCKET)),
+                &corr,
+                target.as_deref(),
+            ),
+            None => commands::status::status(&record),
+        },
         Command::Fix { command } => match command {
             FixCommand::Plan {
                 target,
@@ -351,7 +389,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 25] = [
+        let commands: [&[&str]; 30] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -364,7 +402,21 @@ mod tests {
             &["scope", "check", "web-1"],
             &["check"],
             &["check", "--target", "web-1"],
+            &["check", "--profile", "strict"],
+            &["check", "--target", "web-1", "--profile", "baseline"],
             &["status"],
+            &["status", "--run", "r0123456789abcdef"],
+            &[
+                "status",
+                "--run",
+                "r1",
+                "--results",
+                "--target",
+                "web-1",
+                "--socket",
+                "s",
+            ],
+            &["status", "--run", "r1", "--record", "r"],
             &["evidence", "verify"],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
@@ -388,6 +440,35 @@ mod tests {
                 assert!(cli.json, "{args:?}");
             }
             assert!(!parse(words).unwrap().json);
+        }
+    }
+
+    #[test]
+    fn status_takes_a_run_and_check_a_profile() {
+        let cli = parse(&["status", "--run", "r1", "--results", "--target", "web-1"]).unwrap();
+        match cli.command {
+            Command::Status {
+                run,
+                results,
+                target,
+                socket,
+                ..
+            } => {
+                assert_eq!(run.as_deref(), Some("r1"));
+                assert!(results);
+                assert_eq!(target.as_deref(), Some("web-1"));
+                assert_eq!(socket, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse(&["check", "--profile", "strict"]).unwrap().command {
+            Command::Check {
+                target, profile, ..
+            } => {
+                assert_eq!(target, None);
+                assert_eq!(profile.as_deref(), Some("strict"));
+            }
+            other => panic!("{other:?}"),
         }
     }
 
@@ -430,6 +511,13 @@ mod tests {
             &["resume", "now"],
             &["retest", "now"],
             &["retest", "--target", "web-1"],
+            &["check", "--profile"],
+            &["status", "--results"],
+            &["status", "--run", "r1", "--results"],
+            &["status", "--run", "r1", "--target", "web-1"],
+            &["status", "--results", "--target", "web-1"],
+            &["status", "--socket", "s"],
+            &["status", "--run"],
             &["uninstall", "now"],
             &["uninstall", "--root"],
             &[],
@@ -454,10 +542,16 @@ mod tests {
 
     #[test]
     fn check_parses_with_and_without_target() {
-        let Command::Check { target, socket } = parse(&["check"]).unwrap().command else {
+        let Command::Check {
+            target,
+            profile,
+            socket,
+        } = parse(&["check"]).unwrap().command
+        else {
             panic!("not check");
         };
         assert_eq!(target, None);
+        assert_eq!(profile, None);
         assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
         let Command::Check { target, .. } = parse(&["check", "--target", "web-1"]).unwrap().command
         else {
@@ -595,9 +689,20 @@ mod tests {
 
     #[test]
     fn status_defaults() {
-        let Command::Status { record } = parse(&["status"]).unwrap().command else {
+        let Command::Status {
+            record,
+            run,
+            results,
+            target,
+            socket,
+        } = parse(&["status"]).unwrap().command
+        else {
             panic!("not status");
         };
         assert_eq!(record, PathBuf::from(DEFAULT_RECORD));
+        assert_eq!(run, None);
+        assert!(!results);
+        assert_eq!(target, None);
+        assert_eq!(socket, None);
     }
 }

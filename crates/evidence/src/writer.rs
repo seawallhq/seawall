@@ -178,6 +178,12 @@ impl Writer {
         Ok(self.prev.clone())
     }
 
+    /// The `seq` of the last line of the record: the line that the last append wrote, or the
+    /// last line that [`Writer::open`] found. 0 for an empty record.
+    pub fn seq(&self) -> u64 {
+        self.seq
+    }
+
     fn write_line(&self, file: &mut File, line: &[u8], new_file: bool) -> io::Result<()> {
         #[cfg(test)]
         if self.fail_writes {
@@ -270,6 +276,27 @@ mod tests {
             outputs: json!({}),
             state: Some(State::Clean),
         }
+    }
+
+    #[test]
+    fn seq_is_the_seq_of_the_last_line() {
+        let tmp =
+            std::env::temp_dir().join(format!("evidence-writer-unit-{}-seq", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let dir = tmp.join("record");
+        let mut w = Writer::open(&dir, 2000).unwrap();
+        assert_eq!(w.seq(), 0);
+        w.append(&event("a")).unwrap();
+        w.append(&event("b")).unwrap();
+        assert_eq!(w.seq(), 2);
+        // A failed append keeps the seq of the last line written.
+        w.fail_writes = true;
+        assert!(w.append(&event("c")).is_err());
+        w.fail_writes = false;
+        assert_eq!(w.seq(), 2);
+        // A writer that opens the record goes on from its last line.
+        assert_eq!(Writer::open(&dir, 2000).unwrap().seq(), 2);
+        fs::remove_dir_all(&tmp).unwrap();
     }
 
     #[test]
