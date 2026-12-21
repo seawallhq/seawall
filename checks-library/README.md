@@ -11,11 +11,11 @@ This folder holds the area files of the check library that ship with Seawall. Ea
 
 Each check runs on Debian 13 and Ubuntu 24.04 and is in the profiles `baseline` and `strict`. On a target of another distribution, a check writes no line.
 
-What the range plants on each machine is in [range/README.md](../range/README.md).
+What the range plants on each machine is in [range/README.md](../range/README.md). [range/plants.toml](../range/plants.toml) gives the same plants in the library's format, for each check and distribution, with the value of each read on a planted and on a clean machine.
 
 ## Test
 
-`crates/checks/tests/library_tests.rs` loads the area files of this folder and checks each check against the range. Run it from the repository root:
+`crates/checks/tests/library_tests.rs` loads the area files of this folder and checks each check against the range. `crates/checks/tests/plant_tests.rs` evaluates each check on the values of its plant. Run them from the repository root:
 
 ```sh
 cargo test -p checks --locked

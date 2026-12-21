@@ -1,0 +1,66 @@
+# crates/library-tool
+
+This crate builds `seawall-library`, a build-time tool of the check library. It does not ship with Seawall. Its one command writes the plant script of a range machine, a POSIX `sh` file. The script plants what [range/plants.toml](../../range/plants.toml) gives for the role and distribution of the machine. "Range formats" in [docs/designs/check_library.md](../../docs/designs/check_library.md) describes both range files.
+
+`range/up.sh` and `range/provision.sh` do not run the script yet. Until they do, `provision.sh` plants the range itself, as [range/README.md](../../range/README.md) says.
+
+## The command
+
+Run it from the repository root:
+
+```sh
+cargo run --locked -p library-tool -- plants <machine> [<variant>]
+```
+
+The tool reads two files of the repository:
+
+*   The machines file `range/machines.toml`, or the file that `SEAWALL_RANGE_MACHINES` names, as for `range/up.sh`. The tool reads the `[[machine]]` table whose `name` is `<machine>`. The key `distribution` gives the distribution. The key `role` gives the role: `default`, `clean` or `planted`. When a machine has no `role`, `planted = true` gives `planted` and `planted = false` gives `clean`.
+*   `range/plants.toml`, which `crates/checks` loads and checks against the built-in check library.
+
+The script runs these actions:
+
+*   `default`: none.
+*   `clean`: the `clean` actions of every plant without a variant that lists the distribution, in the order of `range/plants.toml`.
+*   `planted`: their `planted` actions. With `<variant>`, the variant's plant replaces the plant of its check, and its actions run last.
+
+A variant needs a `planted` machine, and a plant of the machine's distribution must have it.
+
+## The script
+
+The script starts with `#!/bin/sh`, a comment that names the machine, its role, its distribution and the variant, and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. Then each plant has a comment with its check id and the commands of its actions:
+
+| Action | Commands |
+| --- | --- |
+| `write_file` | `mkdir -p` of the folder, `printf '%s'` of the content into the file, `chown` and `chmod` |
+| `append_line` | `printf '%s\n'` of the line, appended to the file |
+| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now` or `systemctl try-reload-or-restart` of the unit |
+| `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
+| `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh`, then `apt-mark hold` |
+
+Each value from `range/plants.toml` is one single-quoted word, with each quote in it written as `'\''`. The shell never expands it, and `printf '%s'` never reads it as a format. The script holds no time and no path of the host, so the same input gives the same script.
+
+## Exit codes
+
+*   0: the script is on standard output.
+*   1: the tool refused the input, for example an unknown machine, a refused variant, or a file that does not load. One line `seawall-library: <reason>` goes to standard error, and nothing to standard output.
+*   2: the arguments are wrong. The usage line goes to standard error.
+
+## Files
+
+*   [src/main.rs](src/main.rs): the command and the commands of each action.
+*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals and a machine with the role `default`, from a machines file in a temporary folder.
+*   `tests/expected/`: the committed scripts, one per machine, `<machine>.sh`, and one per variant, `<machine>.<variant>.sh`. `scripts/check.sh` runs shellcheck on them.
+
+## Test
+
+Run the tests of this crate from the repository root:
+
+```sh
+cargo test -p library-tool --locked
+```
+
+After a change to `range/plants.toml` or to the commands, write the expected scripts again and review their diff:
+
+```sh
+SEAWALL_BLESS=1 cargo test -p library-tool --locked
+```

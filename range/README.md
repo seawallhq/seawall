@@ -13,7 +13,8 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 
 The files:
 
-*   `machines.toml`: the cloud images, the planted package and the four machines, with the address of each planted machine.
+*   `machines.toml`: the cloud images, the planted package and the four machines, with the distribution of each machine and the address of each planted machine.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variant `dpkg-unreadable`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine. `up.sh` does not run that script yet. `provision.sh` plants the machines.
 *   `up.sh` and `down.sh`: start and stop the range.
 *   `test-inspect.sh`: the check range test, which "The check range test" describes.
 *   `test-fixes.sh`: the fix range test, which "The fix range test" describes.

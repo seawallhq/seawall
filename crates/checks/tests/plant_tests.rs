@@ -1,0 +1,531 @@
+//! Tests of the plants of the test range: range/plants.toml loads against the built-in library,
+//! every check has a plant for each distribution it lists, and every check is a finding on its
+//! planted values and clean on its clean values. A new check needs a plant, and no new test code.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use checks::plants::{Action, Plant, Plants, Role};
+use checks::{Check, Context, Library, ReadKey, ReadOutcome, RequirementState, State};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn built_in() -> Library {
+    Library::built_in().unwrap_or_else(|e| panic!("{e}"))
+}
+
+fn range_plants(library: &Library) -> Plants {
+    let text = fs::read_to_string(repo().join("range/plants.toml")).unwrap();
+    Plants::parse(&text, library).unwrap_or_else(|e| panic!("range/plants.toml: {e}"))
+}
+
+/// Every check of the library: the format puts every check in strict.
+fn every_check(library: &Library) -> Vec<&Check> {
+    library.profile("strict").unwrap()
+}
+
+/// The state of a check on a target of this distribution with these read values, every
+/// required check given as clean. A read without a value fails.
+fn state(check: &Check, distribution: &str, values: &[(ReadKey, Option<String>)]) -> State {
+    let reads: BTreeMap<ReadKey, ReadOutcome> = values
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_ref()
+                .map(|v| (k.clone(), ReadOutcome::Complete(v.clone())))
+        })
+        .collect();
+    let requirements: BTreeMap<String, RequirementState> = check
+        .requires()
+        .iter()
+        .map(|id| (id.clone(), RequirementState::Clean))
+        .collect();
+    let evaluation = check.evaluate(&Context {
+        distribution: Some(distribution),
+        reads: &reads,
+        requirements: &requirements,
+    });
+    if evaluation.state == State::CheckFailed {
+        assert_eq!(
+            evaluation.reason.as_deref(),
+            Some("read_failed"),
+            "{}",
+            check.id()
+        );
+    }
+    evaluation.state
+}
+
+fn planted_values(plant: &Plant) -> Vec<(ReadKey, Option<String>)> {
+    plant
+        .values()
+        .iter()
+        .map(|v| (v.key.clone(), v.planted.clone()))
+        .collect()
+}
+
+fn clean_values(plant: &Plant) -> Vec<(ReadKey, Option<String>)> {
+    plant
+        .values()
+        .iter()
+        .map(|v| (v.key.clone(), v.clean.clone()))
+        .collect()
+}
+
+#[test]
+fn every_check_has_a_plant_for_each_distribution() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    for check in every_check(&library) {
+        for distribution in check.distributions() {
+            let base = plants
+                .plants()
+                .iter()
+                .filter(|p| {
+                    p.check() == check.id()
+                        && p.variant().is_none()
+                        && p.distributions().contains(distribution)
+                })
+                .count();
+            assert_eq!(
+                base,
+                1,
+                "{}: needs one plant (or not_on_range) in range/plants.toml for {distribution}",
+                check.id()
+            );
+        }
+    }
+}
+
+#[test]
+fn planted_values_are_findings_and_clean_values_clean() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    for plant in plants.plants() {
+        let check = library.check(plant.check()).unwrap();
+        for distribution in plant.distributions() {
+            let at = format!("{} {:?} on {distribution}", check.id(), plant.variant());
+            let planted = planted_values(plant);
+            match plant.variant() {
+                None => {
+                    assert_eq!(state(check, distribution, &planted), State::Finding, "{at}");
+                    let clean = clean_values(plant);
+                    assert_eq!(state(check, distribution, &clean), State::Clean, "{at}");
+                }
+                Some(_) => {
+                    let expected = if planted.iter().any(|(_, v)| v.is_none()) {
+                        State::CheckFailed
+                    } else {
+                        State::Finding
+                    };
+                    assert_eq!(state(check, distribution, &planted), expected, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dpkg_unreadable_makes_the_package_check_fail() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let variants: Vec<&Plant> = plants
+        .plants()
+        .iter()
+        .filter(|p| p.variant() == Some("dpkg-unreadable"))
+        .collect();
+    let distributions: BTreeSet<&str> = variants
+        .iter()
+        .flat_map(|p| p.distributions())
+        .map(String::as_str)
+        .collect();
+    assert_eq!(distributions, BTreeSet::from(["debian 13", "ubuntu 24.04"]));
+    for plant in variants {
+        assert_eq!(plant.check(), "package-below-fixed");
+        let check = library.check(plant.check()).unwrap();
+        for distribution in plant.distributions() {
+            assert_eq!(
+                state(check, distribution, &planted_values(plant)),
+                State::CheckFailed
+            );
+        }
+        assert!(matches!(
+            plant.planted().last(),
+            Some(Action::AppendLine { path, line }) if path == "/var/lib/dpkg/status" && !line.contains(':')
+        ));
+    }
+}
+
+#[test]
+fn package_plants_install_the_versions_of_the_images() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let text = fs::read_to_string(repo().join("range/machines.toml")).unwrap();
+    let machines: toml::Table = toml::from_str(&text).unwrap();
+    let images = machines["image"].as_table().unwrap();
+    let installs = |actions: &[Action]| -> Vec<(String, String)> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::InstallPackage { name, version } => Some((name.clone(), version.clone())),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut seen = 0;
+    for machine in machines["machine"].as_array().unwrap() {
+        let distribution = machine["distribution"].as_str().unwrap();
+        let image = &images[machine["image"].as_str().unwrap()];
+        let package = image["planted_package"].as_str().unwrap().to_string();
+        let version = |key: &str| image[key].as_str().unwrap().to_string();
+        for plant in plants.plants() {
+            if !plant.distributions().iter().any(|d| d == distribution) {
+                continue;
+            }
+            let planted = installs(plant.planted());
+            let clean = installs(plant.clean());
+            if planted.is_empty() && clean.is_empty() {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(
+                planted,
+                [(package.clone(), version("planted_version"))],
+                "{} on {distribution}",
+                plant.check()
+            );
+            if plant.variant().is_none() {
+                assert_eq!(
+                    clean,
+                    [(package.clone(), version("fixed_version"))],
+                    "{} on {distribution}",
+                    plant.check()
+                );
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn machine_selection() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let checks_of = |role, distribution, variant| -> Vec<String> {
+        plants
+            .selected(role, distribution, variant)
+            .unwrap()
+            .into_iter()
+            .map(|(p, _)| p.check().to_string())
+            .collect()
+    };
+    assert!(
+        plants
+            .actions(Role::Default, "debian 13", None)
+            .unwrap()
+            .is_empty()
+    );
+    let base = [
+        "ssh-password-login",
+        "default-account-unlocked",
+        "management-port-public",
+        "package-below-fixed",
+    ];
+    assert_eq!(checks_of(Role::Planted, "debian 13", None), base);
+    assert_eq!(checks_of(Role::Clean, "ubuntu 24.04", None), base);
+    // The variant's plant replaces the base plant of its check and comes last.
+    let selected = plants
+        .selected(Role::Planted, "debian 13", Some("dpkg-unreadable"))
+        .unwrap();
+    let (last, _) = selected.last().unwrap();
+    assert_eq!(last.variant(), Some("dpkg-unreadable"));
+    assert_eq!(
+        selected
+            .iter()
+            .filter(|(p, _)| p.check() == "package-below-fixed")
+            .count(),
+        1
+    );
+    let actions = plants
+        .actions(Role::Planted, "debian 13", Some("dpkg-unreadable"))
+        .unwrap();
+    assert!(matches!(actions.last(), Some(Action::AppendLine { .. })));
+    // The clean machine of a distribution runs no planted action.
+    let clean = plants.actions(Role::Clean, "debian 13", None).unwrap();
+    assert!(clean.iter().all(|a| !matches!(a, Action::Useradd { .. })));
+    // Refusals.
+    for (role, distribution, variant) in [
+        (Role::Clean, "debian 13", Some("dpkg-unreadable")),
+        (Role::Default, "debian 13", Some("dpkg-unreadable")),
+        (Role::Planted, "debian 13", Some("no-such-variant")),
+        (Role::Planted, "debian 12", None),
+        (Role::Default, "debian 12", None),
+    ] {
+        assert!(
+            plants.actions(role, distribution, variant).is_err(),
+            "{role:?} {distribution} {variant:?}"
+        );
+    }
+}
+
+/// A plants file of one plant of ssh-password-login, with the keys given.
+fn ssh_plant(keys: &str) -> String {
+    format!("[[plant]]\ncheck = \"ssh-password-login\"\n{keys}\n")
+}
+
+const SSH_VALUES: &str = "values = [{ fact = \"ssh_password_login\", planted_value = \"enabled\", clean_value = \"disabled\" }]";
+
+/// Parses the text and returns the refusal's message, which must contain `expected`.
+fn refused(library: &Library, text: &str, expected: &str) {
+    let error = Plants::parse(text, library)
+        .err()
+        .unwrap_or_else(|| panic!("accepted:\n{text}"));
+    assert!(
+        error.message().contains(expected),
+        "{expected:?} not in {:?}\n{text}",
+        error.message()
+    );
+}
+
+#[test]
+fn format_refusals() {
+    let library = built_in();
+    let lib = &library;
+    // A good file loads, with the distributions of the check by default.
+    let good = Plants::parse(&ssh_plant(SSH_VALUES), lib).unwrap();
+    assert_eq!(
+        good.plants()[0].distributions(),
+        ["debian 13", "ubuntu 24.04"]
+    );
+    refused(lib, "other = 1\n", "unknown field");
+    refused(
+        lib,
+        &ssh_plant(&format!("{SSH_VALUES}\nextra = 1")),
+        "unknown field",
+    );
+    refused(
+        lib,
+        "[[plant]]\ncheck = \"no-such-check\"\nvalues = []\n",
+        "no-such-check: check: not a check of the library",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!("distributions = [\"debian 12\"]\n{SSH_VALUES}")),
+        "distributions: the check does not list",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!("distributions = []\n{SSH_VALUES}")),
+        "distributions: needs one or more values",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!(
+            "distributions = [\"debian 13\", \"debian 13\"]\n{SSH_VALUES}"
+        )),
+        "is repeated",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!("variant = \"Bad_Name\"\n{SSH_VALUES}")),
+        "variant: does not match",
+    );
+    // Two plants of the same check, variant and distribution.
+    refused(
+        lib,
+        &format!(
+            "{}{}",
+            ssh_plant(SSH_VALUES),
+            ssh_plant(&format!("distributions = [\"ubuntu 24.04\"]\n{SSH_VALUES}"))
+        ),
+        "another plant of the check lists \"ubuntu 24.04\"",
+    );
+    // Values: missing, extra, repeated, unprintable, a variant's clean value.
+    refused(
+        lib,
+        &ssh_plant("values = []"),
+        "values: no value of the read ssh_password_login",
+    );
+    refused(
+        lib,
+        &ssh_plant(
+            "values = [{ fact = \"ssh_password_login\", planted_value = \"enabled\", clean_value = \"disabled\" }, { fact = \"ssh_password_login\", planted_value = \"enabled\", clean_value = \"disabled\" }]",
+        ),
+        "values[1]: ssh_password_login is repeated",
+    );
+    refused(
+        lib,
+        &ssh_plant(
+            "values = [{ fact = \"account_state\", argument = \"guest\", planted_value = \"unlocked\", clean_value = \"absent\" }]",
+        ),
+        "account_state guest is not a read of the check",
+    );
+    refused(
+        lib,
+        &ssh_plant("values = [{ fact = \"no_fact\", planted_value = \"a\", clean_value = \"b\" }]"),
+        "unknown fact",
+    );
+    refused(
+        lib,
+        &ssh_plant(
+            "values = [{ fact = \"ssh_password_login\", planted_value = \"yes\", clean_value = \"disabled\" }]",
+        ),
+        "values[0].planted_value: ssh_password_login cannot print \"yes\"",
+    );
+    refused(
+        lib,
+        &ssh_plant("values = [{ fact = \"ssh_password_login\", clean_value = \"disabled\" }]"),
+        "values[0].planted_value: missing",
+    );
+    refused(
+        lib,
+        &ssh_plant("values = [{ fact = \"ssh_password_login\", planted_value = \"enabled\" }]"),
+        "values[0].clean_value: missing",
+    );
+    refused(
+        lib,
+        &ssh_plant(
+            "variant = \"v\"\nvalues = [{ fact = \"ssh_password_login\", planted_value = \"enabled\", clean_value = \"disabled\" }]",
+        ),
+        "a variant's plant has no clean value",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!("variant = \"v\"\nclean = []\n{SSH_VALUES}")),
+        "clean: a variant's plant has no clean actions",
+    );
+    // not_on_range.
+    refused(
+        lib,
+        &ssh_plant(&format!("not_on_range = \" \"\n{SSH_VALUES}")),
+        "not_on_range: needs a reason",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!(
+            "not_on_range = \"r\"\nvariant = \"v\"\n{SSH_VALUES}"
+        )),
+        "a not_on_range plant has no variant",
+    );
+    refused(
+        lib,
+        &ssh_plant(&format!("not_on_range = \"r\"\nplanted = []\n{SSH_VALUES}")),
+        "a not_on_range plant has no actions",
+    );
+    let not_on_range = Plants::parse(
+        &ssh_plant(&format!("not_on_range = \"r\"\n{SSH_VALUES}")),
+        lib,
+    )
+    .unwrap();
+    assert_eq!(not_on_range.plants()[0].not_on_range(), Some("r"));
+    // Actions.
+    let action = |a: &str, expected: &str| {
+        refused(
+            lib,
+            &ssh_plant(&format!("planted = [{a}]\n{SSH_VALUES}")),
+            expected,
+        );
+    };
+    for name in [
+        "chmod",
+        "chown",
+        "remove",
+        "sysctl",
+        "groupadd",
+        "modprobe",
+        "second_disk",
+        "boot_kernel",
+        "create_files",
+        "move_aside",
+        "crash_unit",
+    ] {
+        action(
+            &format!("{{ action = \"{name}\" }}"),
+            &format!("planted[0].action: {name} is not built yet"),
+        );
+    }
+    action(
+        "{ action = \"format_disk\" }",
+        "unknown action \"format_disk\"",
+    );
+    action("{ path = \"/x\" }", "planted[0].action: missing");
+    let write = |path: &str, mode: &str, owner: &str, content: &str| {
+        format!(
+            "{{ action = \"write_file\", path = \"{path}\", content = \"{content}\", mode = \"{mode}\", owner = \"{owner}\", group = \"root\" }}"
+        )
+    };
+    action(
+        &write("etc/x", "0644", "root", "a"),
+        "planted[0].path: needs an absolute path",
+    );
+    action(&write("/etc/../x", "0644", "root", "a"), "planted[0].path");
+    action(&write("/etc/x\\n", "0644", "root", "a"), "planted[0].path");
+    action(&write("/etc/x", "644", "root", "a"), "planted[0].mode");
+    action(&write("/etc/x", "0648", "root", "a"), "planted[0].mode");
+    action(&write("/etc/x", "0644", "Root", "a"), "planted[0].owner");
+    action(
+        &write("/etc/x", "0644", "root", "\\u0000"),
+        "planted[0].content",
+    );
+    action(
+        "{ action = \"write_file\", path = \"/etc/x\", content = \"a\", mode = \"0644\", owner = \"root\" }",
+        "missing field",
+    );
+    action(
+        "{ action = \"write_file\", path = \"/etc/x\", content = \"a\", mode = \"0644\", owner = \"root\", group = \"root\", extra = 1 }",
+        "unknown field",
+    );
+    action(
+        "{ action = \"append_line\", path = \"/etc/x\", line = \"a\\nb\" }",
+        "planted[0].line",
+    );
+    action(
+        "{ action = \"systemctl\", verb = \"stop\", unit = \"ssh.service\" }",
+        "planted[0].verb",
+    );
+    action(
+        "{ action = \"systemctl\", verb = \"enable-now\", unit = \"ssh\" }",
+        "planted[0].unit",
+    );
+    let useradd = |name: &str, uid: u32, shell: &str, password: &str| {
+        format!(
+            "{{ action = \"useradd\", name = \"{name}\", uid = {uid}, shell = \"{shell}\", password = \"{password}\" }}"
+        )
+    };
+    action(
+        &useradd("Guest", 2000, "/bin/sh", "empty"),
+        "planted[0].name",
+    );
+    action(&useradd("guest", 999, "/bin/sh", "empty"), "planted[0].uid");
+    action(
+        &useradd("guest", 60000, "/bin/sh", "empty"),
+        "planted[0].uid",
+    );
+    action(&useradd("guest", 2000, "sh", "empty"), "planted[0].shell");
+    action(
+        &useradd("guest", 2000, "/bin/sh", "locked"),
+        "planted[0].password: locked is not built yet",
+    );
+    action(
+        &useradd("guest", 2000, "/bin/sh", "secret"),
+        "planted[0].password",
+    );
+    action(
+        "{ action = \"install_package\", name = \"A\", version = \"1.0\" }",
+        "planted[0].name",
+    );
+    action(
+        "{ action = \"install_package\", name = \"libde265-0\", version = \"x1\" }",
+        "planted[0].version",
+    );
+    // Each built action loads.
+    let all = format!(
+        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}]\n{SSH_VALUES}",
+        write("/etc/x", "0644", "root", "a"),
+        useradd("guest", 2000, "/bin/sh", "empty"),
+    );
+    let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
+    assert_eq!(loaded.plants()[0].planted().len(), 5);
+}
