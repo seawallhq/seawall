@@ -43,6 +43,10 @@ impl Failure {
     }
 }
 
+/// The reason of the target line: no check of the run lists the target's distribution, so the
+/// target is `not_checked`.
+pub const NO_CHECKS_FOR_DISTRIBUTION: &str = "no_checks_for_distribution";
+
 /// One record line of a target: the line of one check, or the target line of a target on which
 /// no check of the run has a line.
 #[derive(Debug, PartialEq)]
@@ -281,14 +285,16 @@ where
         });
     }
     if lines.is_empty() {
+        // Nothing was checked on the target, so the line must not count as clean.
         lines.push(Line {
             check: None,
-            state: State::Clean.as_str(),
-            reason: None,
+            state: State::NotChecked.as_str(),
+            reason: Some(NO_CHECKS_FOR_DISTRIBUTION.to_string()),
             items: Vec::new(),
             outputs: json!({
                 "check": null,
                 "checks": 0,
+                "reason": NO_CHECKS_FOR_DISTRIBUTION,
                 "os_release": os_release.as_ref().ok(),
             }),
         });
@@ -595,10 +601,15 @@ mod tests {
             lines,
             [Line {
                 check: None,
-                state: "clean",
-                reason: None,
+                state: "not_checked",
+                reason: Some("no_checks_for_distribution".to_string()),
                 items: Vec::new(),
-                outputs: json!({"check": null, "checks": 0, "os_release": "debian 12"}),
+                outputs: json!({
+                    "check": null,
+                    "checks": 0,
+                    "reason": "no_checks_for_distribution",
+                    "os_release": "debian 12",
+                }),
             }]
         );
         assert_eq!(
@@ -606,8 +617,8 @@ mod tests {
             json!({
                 "target": "web-1",
                 "check": null,
-                "state": "clean",
-                "reason": null,
+                "state": "not_checked",
+                "reason": "no_checks_for_distribution",
                 "items": [],
                 "results": [],
                 "fingerprint": "fp",

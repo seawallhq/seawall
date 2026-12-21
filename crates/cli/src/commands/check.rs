@@ -112,6 +112,15 @@ mod tests {
     }
 
     #[test]
+    fn the_target_line_is_not_clean() {
+        let o = check_line(&format!(
+            r#"{{"target":"web-1","check":null,"state":"not_checked","reason":"no_checks_for_distribution","items":[],"results":[],"fingerprint":"{FP}"}}"#
+        ));
+        assert_eq!(o.code, 1);
+        assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
+    }
+
+    #[test]
     fn check_response_all_clean() {
         let o = check_line(&format!(
             r#"{{"target":"web-1","check":"open-port","state":"clean","reason":null,"results":[],"fingerprint":"{FP}"}}"#

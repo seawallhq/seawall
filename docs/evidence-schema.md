@@ -96,6 +96,7 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | Reason | Kinds | When |
 | --- | --- | --- |
 | `requirement_not_met` | `check` | `not_checked`: a check that this check requires is not `clean` on the target |
+| `no_checks_for_distribution` | `check` | `not_checked`: the target line of a target on which no check of the request lists its distribution, so nothing was checked |
 | `scan_incomplete` | `check` | `not_checked`: the class is empty, but the scan did not complete |
 | `owner_lookup_failed` | `check` | `check_failed`: `getent` gave no answer for the owner of a file |
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |

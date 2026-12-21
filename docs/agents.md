@@ -201,7 +201,7 @@ seawall status [--record <dir>]
 
 `--record` is the record folder, by default `/var/lib/seawall/record`. The command reads the record itself and does not use the socket. It checks the chain and reads the lines in one pass, so the fingerprint covers exactly the lines it read. When the first read fails, it reads once more after 100 ms.
 
-It keeps the record lines of the `check` and `retest` operations that hold the result of one check on one target. Such a line has kind `check`, component `gateway`, action `check` or `retest`, a string `target` and a string `outputs.check`. The latest such line, in record order, gives the state of each pair of target and check. So a weakness that `retest` finds again shows as `finding`. Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do not count. `seawall check` and `seawall scope check` show those.
+It keeps the record lines of the `check` and `retest` operations that hold the result of one check on one target. Such a line has kind `check`, component `gateway`, action `check` or `retest`, a string `target` and a string `outputs.check`. The target line of a target on which no check ran counts too, as the pair of the target and `-`. A later check line of that target replaces it. The latest such line, in record order, gives the state of each pair of target and check. So a weakness that `retest` finds again shows as `finding`. Gate lines, `scope_check` lines, the check lines of `fix_plan` and refusals do not count. `seawall check` and `seawall scope check` show those.
 
 The text output has one line for each pair, sorted by target name and then check id. Each line is `<target> <check> <state>` or `<target> <check> <state> <reason>`, with `outputs.reason` as the reason. The last line is the last fingerprint of the record, or 64 zeros for an empty record. The status does not read the scope file, so a target that has left it keeps its last state.
 
@@ -672,7 +672,7 @@ The response lists one entry for each record line, in write order:
 | --- | --- | --- |
 | `refused` | null | The gate refused the target with `host_key_mismatch` or `helper_checksum_mismatch`, or, in `fix_plan` only, with `helper_too_old`. No check ran. |
 | `check_failed` | null | The gate read failed, with a reason of the `scope_check` table, such as `unreachable`. No check ran. |
-| `clean` | null | The target line: the target passed the gate, and no check of the request lists its distribution. No check line was written. |
+| `not_checked` | null | The target line, with reason `no_checks_for_distribution`: the target passed the gate, and no check of the request lists its distribution. No check line was written, so nothing was checked. |
 | `finding` | The check id | The reads of the check are a finding. A finding wins over a failed read. |
 | `check_failed` | The check id | The state cannot be known. The reason says why. |
 | `not_checked` | The check id | A check that this check requires is not `clean`. The reason is `requirement_not_met`. |
@@ -701,7 +701,7 @@ After a read ends as `unreachable` or `host_key_mismatch`, the gateway does not 
 
 A target that passes the gate takes at most 12 calls with the four built-in checks: the gate, `os_release`, seven `account_state` reads, `listening 8080`, `package_version` and `ssh_password_login`. Each call has a timeout of 30 seconds, so one target takes at most 360 seconds, and a request for n targets at most n × 360 seconds. Set the read timeout of a client from that bound.
 
-Each record line has component `gateway` and action `check`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","reason":"<reason or null>","items":[],"results":[],"os_release":"<value or null>"}`. A `not_checked` line adds `requirement`, the id of the required check. The target line has kind `check`, state `clean`, and `outputs` `{"check":null,"checks":0,"os_release":"<value>"}`. Its response entry has `"items":[]` and `"results":[]`. A gate line has the `outputs` of `scope_check` without `approver_keys`. When a record write fails partway, the response is `record_failed`, and the gateway runs no further read or check.
+Each record line has component `gateway` and action `check`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","reason":"<reason or null>","items":[],"results":[],"os_release":"<value or null>"}`. A `not_checked` line adds `requirement`, the id of the required check. The target line has kind `check`, state `not_checked`, and `outputs` `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":"<value>"}`. Its response entry has `"items":[]` and `"results":[]`. A gate line has the `outputs` of `scope_check` without `approver_keys`. When a record write fails partway, the response is `record_failed`, and the gateway runs no further read or check.
 
 ### The fix_plan operation
 

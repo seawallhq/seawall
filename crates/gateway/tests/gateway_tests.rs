@@ -1196,18 +1196,23 @@ fn assert_fingerprint(value: &Value) {
 fn assert_target_line(response: &Value, line: &Value) {
     assert_eq!(line["kind"], "check");
     assert_eq!(line["target"], "web-1");
-    assert_eq!(line["state"], "clean");
+    assert_eq!(line["state"], "not_checked");
     assert_eq!(
         line["outputs"],
-        json!({"check": null, "checks": 0, "os_release": "debian 12"})
+        json!({
+            "check": null,
+            "checks": 0,
+            "reason": "no_checks_for_distribution",
+            "os_release": "debian 12",
+        })
     );
     let entries = response["lines"].as_array().unwrap();
     assert_eq!(entries.len(), 1, "{response}");
     let entry = &entries[0];
     assert_eq!(entry["target"], "web-1");
     assert_eq!(entry["check"], Value::Null);
-    assert_eq!(entry["state"], "clean");
-    assert_eq!(entry["reason"], Value::Null);
+    assert_eq!(entry["state"], "not_checked");
+    assert_eq!(entry["reason"], "no_checks_for_distribution");
     assert_eq!(entry["items"], json!([]));
     assert_eq!(entry["results"], json!([]));
     assert_fingerprint(&entry["fingerprint"]);
