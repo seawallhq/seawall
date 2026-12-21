@@ -20,4 +20,3 @@ systemctl try-reload-or-restart -- 'ssh.service'
 
 # package-below-fixed
 DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.1.3-0+deb13u1'
-apt-mark hold 'libde265-0'

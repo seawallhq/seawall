@@ -41,16 +41,16 @@ Parser fixtures under `crates/protocol/tests/fixtures/` put a fake secret `seawa
 
 ## Values that depend on the `default` role
 
-The `default` role is not built yet. A clean machine differs from it in these ways:
+The range machines `debian-default` and `ubuntu-default` have the `default` role ([range/README.md](../../../../../range/README.md), "The default role"). Both roles install the packages of [helper/install.md](../../../../../helper/install.md) step 1 (`openssh-server`, `iproute2`, `nftables` and `sudo`) and `qemu-guest-agent` from the dated snapshot. A `default` machine reads the snapshot through apt folders of its own under `/var/lib/seawall-range/apt/`. A clean machine differs from it in these ways:
 
-*   `users: []` turns off the image's own account, `debian` or `ubuntu`.
-*   The automatic apt timers and jobs are masked.
-*   The apt sources point at the dated snapshot.
-*   `/etc/ssh/sshd_config.d/10-seawall-range.conf` sets `PasswordAuthentication no` and `KbdInteractiveAuthentication no`.
-*   `provision.sh` installs the packages of [helper/install.md](../../../../../helper/install.md) and `qemu-guest-agent`.
-*   On Debian, the package entry `seawall-range-broken` is half installed.
+*   `users: []` turns off the image's own account, `debian` or `ubuntu`. A `default` machine keeps it.
+*   The automatic apt timers and jobs are masked. They run on a `default` machine.
+*   The apt sources point at the dated snapshot. A `default` machine keeps the image's sources.
+*   `/etc/ssh/sshd_config.d/10-seawall-range.conf` sets `PasswordAuthentication no` and `KbdInteractiveAuthentication no`. A `default` machine has no such file and keeps the image's `PasswordAuthentication` setting.
+*   A clean machine also has `python3` installed by `provision.sh`, and the clean version of `libde265-0` from its plant script.
+*   On the day of these captures, `debian-clean` also had the half-installed package entry `seawall-range-broken`. That entry is now on `debian-planted`.
 
-So these outputs can differ on a `default` machine. The run of the `default` machines confirms them.
+So these outputs can differ on a `default` machine. A capture of the `default` machines confirms them.
 
 *   The accounts: `cat-passwd`, `cat-group`, `cat-shadow`.
 *   SSH: `sshd-T`, `cat-sshd-config-d`, `ls-l-sshd-config-d`, and the SSH drop-ins in `stat-globs`.

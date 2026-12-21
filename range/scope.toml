@@ -1,30 +1,49 @@
-# The test scope file of the range: one [[target]] per range machine.
+# The test scope file of the range: one [[target]] per range machine of range/machines.toml,
+# each with the built-in profile strict ("Profiles" in docs/designs/check_library.md).
 #
-# range/up.sh writes the copy of each run to <dir>/run/scope.toml, with the host_key of each
-# machine filled in, so that the tool pins the host keys of that run. The machines listen on
-# the loopback of the range host only (range/README.md). range/test-fixes.sh puts the planted
-# machines' own addresses in a scratch copy.
+# range/up.sh writes the copy of each run to <dir>/run/scope.toml, with the targets of the
+# machines it started and the host_key of each filled in, so that the tool pins the host keys of
+# that run. The machines listen on the loopback of the range host only (range/README.md).
+# range/test-fixes.sh puts the planted machines' own addresses in a scratch copy.
 
 [[target]]
 name = "debian-planted"
 host = "127.0.0.1"
 port = 2201
 host_key = ""
+profile = "strict"
 
 [[target]]
 name = "debian-clean"
 host = "127.0.0.1"
 port = 2202
 host_key = ""
+profile = "strict"
 
 [[target]]
 name = "ubuntu-planted"
 host = "127.0.0.1"
 port = 2203
 host_key = ""
+profile = "strict"
 
 [[target]]
 name = "ubuntu-clean"
 host = "127.0.0.1"
 port = 2204
 host_key = ""
+profile = "strict"
+
+[[target]]
+name = "debian-default"
+host = "127.0.0.1"
+port = 2205
+host_key = ""
+profile = "strict"
+
+[[target]]
+name = "ubuntu-default"
+host = "127.0.0.1"
+port = 2206
+host_key = ""
+profile = "strict"

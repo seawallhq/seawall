@@ -1,7 +1,19 @@
 #!/bin/sh
-# range/up.sh: starts the four range machines on the range host and waits until each has
-# the helper and both accounts installed. range/README.md describes the range, and
-# range/machines.toml lists the images and the machines.
+# range/up.sh: starts the range machines on the range host and waits until each has the helper
+# and both accounts installed and its plant script run. range/README.md describes the range, and
+# range/machines.toml lists the images and the six machines with their roles.
+#
+# Usage:
+#   up.sh                                  start every machine of the machines file
+#   up.sh --distribution <d>               start the machines of one distribution: debian-13 or
+#                                          ubuntu-24.04, the distribution with its first - read
+#                                          as a blank
+#   up.sh --variant <name> <run folder>    restart each planted machine of the running range
+#                                          whose distribution has the variant in range/plants.toml,
+#                                          with the variant's plant script
+#   up.sh --variant-end <run folder>       restart each machine that runs a variant with its base
+#                                          plant script
+# The run folder is <dir>/run of the running range.
 #
 # Each machine is one qemu-kvm process of this user, with user-mode networking and one
 # forward from 127.0.0.1:<ssh_port> to the machine's port 22. A machine with the key address
@@ -13,11 +25,14 @@
 # this host reaches the forwards on 127.0.0.1. A socket path is at most 107 bytes, so up.sh
 # refuses a SEAWALL_RANGE_DIR that makes one longer before it starts anything. It needs no root.
 #
+# Each machine gets a plant script, the output of seawall-library plants <machine> [<variant>]
+# (crates/library-tool), on its cloud-init seed as plants.sh. range/provision.sh runs it.
+#
 # Variables:
 #   SEAWALL_RANGE_DIR       where the images and the run's files go. Required: from the
 #                           environment, or else from its line in range/local.env, an
 #                           untracked file that .gitignore lists. No tracked file names it.
-#   SEAWALL_RANGE_TIMEOUT   seconds to wait for all four machines (default 600)
+#   SEAWALL_RANGE_TIMEOUT   seconds to wait for all started machines (default 600)
 #   SEAWALL_RANGE_LIFETIME  a fallback limit: timeout(1) stops each machine after it (default 4h)
 #   SEAWALL_RANGE_MACHINES  the machines file (default range/machines.toml next to this script)
 #   SEAWALL_RANGE_OVMF_CODE the UEFI firmware code (default /usr/share/edk2/ovmf/OVMF_CODE.fd, the
@@ -28,10 +43,17 @@
 #                           unset or empty, up.sh builds the helper with
 #                           cargo run --locked -p xtask -- helper-build --target
 #                           x86_64-unknown-linux-musl. Either way, the binary's SHA-256 must
-#                           be the seawall-helper-x86_64 line of helper/SHA256SUMS.
+#                           be the seawall-helper-x86_64 line of helper/SHA256SUMS. A variant
+#                           start and --variant-end install the run's copy of the helper instead.
+#   SEAWALL_RANGE_PLANTS    the absolute path of a folder of plant scripts that seawall-library
+#                           plants wrote, named <machine>.sh and <machine>.<variant>.sh, as in
+#                           crates/library-tool/tests/expected/. When it is unset or empty, up.sh
+#                           runs cargo run --locked -p library-tool -- plants <machine> [<variant>].
 #
-# Exit 0 when all four machines are ready. On any failure after <dir>/run/ was created, and on
-# HUP, INT or TERM, it runs range/down.sh, so that no machine stays running, and exits 1.
+# Exit 0 when every started machine is ready, or when --variant-end finds no variant to end.
+# Exit 2 on a wrong argument, with the usage. Exit 1 on any other failure. On any failure after
+# a machine was started or stopped, and on HUP, INT or TERM then, it runs range/down.sh, so that
+# no machine of the range stays running.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -46,17 +68,50 @@ machines_file=${SEAWALL_RANGE_MACHINES:-$here/machines.toml}
 ovmf_code=${SEAWALL_RANGE_OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}
 ovmf_vars=${SEAWALL_RANGE_OVMF_VARS:-/usr/share/edk2/ovmf/OVMF_VARS.fd}
 helper_var=${SEAWALL_RANGE_HELPER:-}
+plants_var=${SEAWALL_RANGE_PLANTS:-}
 sums=$repo/helper/SHA256SUMS
 sudoers=$repo/helper/sudoers.d/seawall
 provision=$here/provision.sh
+plants_file=$here/plants.toml
 
 die() {
   echo "up.sh: $*" >&2
   exit 1
 }
 
+usage() {
+  echo "usage: up.sh [--distribution <d> | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  exit 2
+}
+
 # ---------------------------------------------------------------------------------------
-# 1. Checks before anything starts.
+# 1. Checks before anything starts: the arguments and the files first, then this host.
+
+mode=all
+want_dist=""
+variant=""
+run_arg=""
+case "${1:-}" in
+  '') [ "$#" -eq 0 ] || usage ;;
+  --distribution)
+    [ "$#" -eq 2 ] || usage
+    printf '%s\n' "$2" | grep -Eqx '[a-z]+-[0-9.]+' || usage
+    want_dist=$(printf '%s\n' "$2" | sed 's/-/ /')
+    ;;
+  --variant)
+    [ "$#" -eq 3 ] || usage
+    printf '%s\n' "$2" | grep -Eqx '[a-z0-9][a-z0-9-]*' || usage
+    mode=variant
+    variant=$2
+    run_arg=$3
+    ;;
+  --variant-end)
+    [ "$#" -eq 2 ] || usage
+    mode=end
+    run_arg=$2
+    ;;
+  *) usage ;;
+esac
 
 case "$dir" in
   '') die "SEAWALL_RANGE_DIR is not set: set it in the environment or in range/local.env" ;;
@@ -74,49 +129,24 @@ case "${lifetime%[smhd]}" in
   *[!0]*) ;;
   *) die "SEAWALL_RANGE_LIFETIME must be more than zero: $lifetime" ;;
 esac
-
-[ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable and writable for $(id -un)"
-if [ -x /usr/libexec/qemu-kvm ]; then
-  qemu=/usr/libexec/qemu-kvm
-elif command -v qemu-system-x86_64 >/dev/null 2>&1; then
-  qemu=$(command -v qemu-system-x86_64)
-else
-  die "qemu-kvm is missing: neither /usr/libexec/qemu-kvm nor qemu-system-x86_64 on PATH"
-fi
-tools="qemu-img mkfs.vfat mcopy ssh-keygen ssh curl sha256sum ss setsid timeout base64"
-# cargo builds the helper when SEAWALL_RANGE_HELPER names none.
-[ -n "$helper_var" ] || tools="$tools cargo"
-for tool in $tools; do
-  command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
-done
-for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$provision" "$here/scope.toml" "$machines_file"; do
+case "$plants_var" in
+  '' | /*) ;;
+  *) die "SEAWALL_RANGE_PLANTS must be an absolute path: $plants_var" ;;
+esac
+[ -z "$plants_var" ] || [ -d "$plants_var" ] || die "SEAWALL_RANGE_PLANTS is not a folder: $plants_var"
+# cargo runs in the repository, so the machines file it reads must not depend on this folder.
+case "$machines_file" in
+  /*) ;;
+  *) machines_file=$(pwd)/$machines_file ;;
+esac
+for f in "$machines_file" "$here/scope.toml" "$plants_file"; do
   [ -r "$f" ] || die "$f is missing"
 done
-
-# The helper: the binary that SEAWALL_RANGE_HELPER names, or else the amd64 build of this
-# tree. Its SHA-256 must be the amd64 line of helper/SHA256SUMS, which the gateway of this
-# tree expects.
-if [ -n "$helper_var" ]; then
-  case "$helper_var" in
-    /*) ;;
-    *) die "SEAWALL_RANGE_HELPER must be an absolute path: $helper_var" ;;
-  esac
-  [ -f "$helper_var" ] && [ -r "$helper_var" ] ||
-    die "SEAWALL_RANGE_HELPER is not a readable regular file: $helper_var"
-  helper=$helper_var
-else
-  echo "up.sh: building the amd64 helper"
-  (cd "$repo" && cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl) ||
-    die "the helper build failed"
-  helper=$repo/target/helper/seawall-helper-x86_64
+run=$dir/run
+if [ "$mode" != all ]; then
+  [ "${run_arg%/}" = "$run" ] || die "the run folder must be $run, not $run_arg"
+  [ -f "$run/machines" ] || die "$run is not the folder of a running range: it has no machines file"
 fi
-want_sum=$(awk '$2 == "seawall-helper-x86_64" { print $1; exit }' "$sums")
-printf '%s\n' "$want_sum" | grep -Eqx '[0-9a-f]{64}' ||
-  die "$sums has no seawall-helper-x86_64 line"
-got_sum=$(sha256sum "$helper" | cut -d' ' -f1)
-[ "$got_sum" = "$want_sum" ] ||
-  die "the helper $helper has SHA-256 $got_sum, helper/SHA256SUMS says $want_sum"
-[ ! -e "$dir/run" ] || die "$dir/run exists from an earlier run, live or not: run range/down.sh first"
 
 # Read the machines file. Each line is a comment, a blank line, a table header or one
 # "key = value". The result is one "<table> <key> <value>" line per value, with the quotes
@@ -162,23 +192,32 @@ check "$memory" '[1-9][0-9]*' memory_mib
 check "$cpus" '[1-9][0-9]*' cpus
 check "$disk" '[1-9][0-9]*' disk_gib
 
-machines=$(printf '%s\n' "$conf" | awk '$1 ~ /^machine\./ && $2 == "name" { print $1 }')
-[ -n "$machines" ] || die "$machines_file lists no [[machine]]"
+all_machines=$(printf '%s\n' "$conf" | awk '$1 ~ /^machine\./ && $2 == "name" { print $1 }')
+[ -n "$all_machines" ] || die "$machines_file lists no [[machine]]"
 names=""
 ports=""
-images=""
 addresses=""
-for m in $machines; do
+for m in $all_machines; do
   name=$(get "$m" name)
   check "$name" '[a-z][a-z0-9-]{0,30}' "the name of $m"
   case " $names " in *" $name "*) die "$machines_file: machine $name appears twice" ;; esac
+  for key in $(printf '%s\n' "$conf" | awk -v t="$m" '$1 == t { print $2 }'); do
+    case "$key" in
+      name | image | distribution | role | ssh_port | address | second_disk | boot_kernel) ;;
+      *) die "$machines_file: machine $name has the unknown key $key" ;;
+    esac
+  done
   port=$(get "$m" ssh_port)
   check "$port" '[1-9][0-9]{3,4}' "ssh_port of $name"
   [ "$port" -le 65535 ] || die "$machines_file: ssh_port of $name is above 65535: $port"
   case " $ports " in *" $port "*) die "$machines_file: port $port appears twice" ;; esac
-  check "$(get "$m" planted)" 'true|false' "planted of $name"
-  image=$(get "$m" image)
-  check "$image" '[a-z0-9-]+' "image of $name"
+  check "$(get "$m" image)" '[a-z0-9-]+' "image of $name"
+  check "$(get "$m" distribution)" '[a-z]+ [0-9.]+' "distribution of $name"
+  check "$(get "$m" role)" 'default|clean|planted' "role of $name"
+  second_disk=$(get_optional "$m" second_disk)
+  [ -z "$second_disk" ] || check "$second_disk" 'true|false' "second_disk of $name"
+  boot_kernel=$(get_optional "$m" boot_kernel)
+  [ -z "$boot_kernel" ] || check "$boot_kernel" '[0-9][A-Za-z0-9.+~-]*' "boot_kernel of $name"
   address=$(get_optional "$m" address)
   if [ -n "$address" ]; then
     check "$address" '127\.0\.0\.([2-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-4])' "address of $name"
@@ -191,20 +230,11 @@ for m in $machines; do
     die "the admin channel socket $dir/run/$name.qga is $socket_bytes bytes, over the 107 bytes of a Unix socket path: use a shorter SEAWALL_RANGE_DIR"
   names="$names $name"
   ports="$ports $port"
-  case " $images " in *" $image "*) ;; *) images="$images $image" ;; esac
-done
-for image in $images; do
-  check "$(get "image.$image" url)" 'https://[A-Za-z0-9./_+-]+' "url of image.$image"
-  check "$(get "image.$image" sha256)" '[0-9a-f]{64}' "sha256 of image.$image"
-  check "$(get "image.$image" planted_package)" '[a-z0-9][a-z0-9+.-]+' "planted_package of image.$image"
-  check "$(get "image.$image" planted_version)" '[A-Za-z0-9.+:~-]+' "planted_version of image.$image"
-  check "$(get "image.$image" fixed_version)" '[A-Za-z0-9.+:~-]+' "fixed_version of image.$image"
-  check "$(get "image.$image" apt_snapshot)" '[0-9]{8}T[0-9]{6}Z' "apt_snapshot of image.$image"
 done
 
 # The scope file must list the same targets, by name and port, as the machines file, because
-# step 6 fills in its host keys from the machines of this run.
-want_targets=$(for m in $machines; do printf '%s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)"; done | sort)
+# step 6 fills in its host keys from the machines of a run.
+want_targets=$(for m in $all_machines; do printf '%s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)"; done | sort)
 got_targets=$(awk '
   /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name) }
   /^port = [0-9]+$/ { print name, $3 }
@@ -212,23 +242,142 @@ got_targets=$(awk '
 [ "$want_targets" = "$got_targets" ] ||
   die "$here/scope.toml does not list the same names and ports as $machines_file"
 
-for port in $ports; do
-  if [ -n "$(ss -Hltn "sport = :$port")" ]; then
-    die "port $port is in use on this host"
-  fi
-done
-# The forwards on a machine's address: a listener on that address or on a wildcard address
-# holds the port.
-for m in $machines; do
-  address=$(get_optional "$m" address)
-  [ -n "$address" ] || continue
-  for port in "$(get "$m" ssh_port)" 8080; do
-    if ss -Hltn "sport = :$port" | awk -v a="$address" -v p="$port" '
-      $4 == a ":" p || $4 == "0.0.0.0:" p || $4 == "*:" p || $4 == "[::]:" p { found = 1 }
-      END { exit !found }'; then
-      die "port $port of $address is in use on this host"
+# table_of <name>: the table of the machine with that name, or exit 1.
+table_of() {
+  for t in $all_machines; do
+    if [ "$(get "$t" name)" = "$1" ]; then
+      printf '%s\n' "$t"
+      return 0
     fi
   done
+  die "$machines_file has no machine $1"
+}
+
+# variant_distributions <variant>: one line per distribution of the plants of that variant in
+# range/plants.toml, or "*" for a plant that names no distribution and so applies to each.
+variant_distributions() {
+  awk -v v="$1" '
+    function flush() {
+      if (inplant && var == v) {
+        if (dists == "") print "*"
+        else { n = split(dists, d, "\""); for (i = 2; i <= n; i += 2) print d[i] }
+      }
+      var = ""; dists = ""
+    }
+    /^\[\[plant\]\]$/ { flush(); inplant = 1; next }
+    /^variant = "[^"]*"$/ { var = $0; sub(/^variant = "/, "", var); sub(/"$/, "", var) }
+    /^distributions = \[.*\]$/ { dists = $0; sub(/^distributions = /, "", dists) }
+    END { flush() }
+  ' "$plants_file"
+}
+
+# The machines of this start: every machine, the machines of one distribution, or the machines
+# of the running range that a variant restarts.
+machines=""
+case "$mode" in
+  all)
+    for m in $all_machines; do
+      if [ -z "$want_dist" ] || [ "$(get "$m" distribution)" = "$want_dist" ]; then
+        machines="$machines $m"
+      fi
+    done
+    [ -n "$machines" ] || die "$machines_file has no machine of the distribution $want_dist"
+    ;;
+  variant)
+    for f in "$run"/*.variant; do
+      [ ! -f "$f" ] || die "the variant $(cat "$f") runs on $(basename "$f" .variant): run up.sh --variant-end $run first"
+    done
+    dists=$(variant_distributions "$variant")
+    [ -n "$dists" ] || die "range/plants.toml has no plant of the variant $variant"
+    while read -r name; do
+      [ -n "$name" ] || continue
+      m=$(table_of "$name")
+      [ "$(get "$m" role)" = planted ] || continue
+      if printf '%s\n' "$dists" | grep -qxF -e '*' -e "$(get "$m" distribution)"; then
+        machines="$machines $m"
+      fi
+    done <"$run/machines"
+    [ -n "$machines" ] || die "no planted machine of $run has a distribution of the variant $variant"
+    ;;
+  end)
+    for f in "$run"/*.variant; do
+      [ -f "$f" ] || continue
+      machines="$machines $(table_of "$(basename "$f" .variant)")"
+    done
+    if [ -z "$machines" ]; then
+      echo "up.sh: no variant runs in $run, nothing to end"
+      exit 0
+    fi
+    ;;
+esac
+
+# The checks of this host.
+[ -r /dev/kvm ] && [ -w /dev/kvm ] || die "/dev/kvm is not readable and writable for $(id -un)"
+if [ -x /usr/libexec/qemu-kvm ]; then
+  qemu=/usr/libexec/qemu-kvm
+elif command -v qemu-system-x86_64 >/dev/null 2>&1; then
+  qemu=$(command -v qemu-system-x86_64)
+else
+  die "qemu-kvm is missing: neither /usr/libexec/qemu-kvm nor qemu-system-x86_64 on PATH"
+fi
+tools="qemu-img mkfs.vfat mcopy ssh-keygen ssh curl sha256sum ss setsid timeout base64"
+# cargo builds the helper of a full start when SEAWALL_RANGE_HELPER names none. It writes the
+# plant scripts of a full or variant start when SEAWALL_RANGE_PLANTS names no folder of them. A
+# variant start installs the run's copy of the helper, and --variant-end reuses the run's plant
+# scripts, so --variant-end never needs cargo.
+case $mode in
+  all)
+    if [ -z "$helper_var" ] || [ -z "$plants_var" ]; then
+      tools="$tools cargo"
+    fi
+    ;;
+  variant)
+    [ -n "$plants_var" ] || tools="$tools cargo"
+    ;;
+esac
+for tool in $tools; do
+  command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
+done
+for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$provision"; do
+  [ -r "$f" ] || die "$f is missing"
+done
+
+# The helper: the binary that SEAWALL_RANGE_HELPER names, or else the amd64 build of this
+# tree, or for a variant the copy of the running range. Its SHA-256 must be the amd64 line of
+# helper/SHA256SUMS, which the gateway of this tree expects.
+if [ "$mode" != all ]; then
+  helper=$run/seawall-helper
+  [ -f "$helper" ] || die "$run has no copy of the helper"
+elif [ -n "$helper_var" ]; then
+  case "$helper_var" in
+    /*) ;;
+    *) die "SEAWALL_RANGE_HELPER must be an absolute path: $helper_var" ;;
+  esac
+  [ -f "$helper_var" ] && [ -r "$helper_var" ] ||
+    die "SEAWALL_RANGE_HELPER is not a readable regular file: $helper_var"
+  helper=$helper_var
+else
+  echo "up.sh: building the amd64 helper"
+  (cd "$repo" && cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl) ||
+    die "the helper build failed"
+  helper=$repo/target/helper/seawall-helper-x86_64
+fi
+want_sum=$(awk '$2 == "seawall-helper-x86_64" { print $1; exit }' "$sums")
+printf '%s\n' "$want_sum" | grep -Eqx '[0-9a-f]{64}' ||
+  die "$sums has no seawall-helper-x86_64 line"
+got_sum=$(sha256sum "$helper" | cut -d' ' -f1)
+[ "$got_sum" = "$want_sum" ] ||
+  die "the helper $helper has SHA-256 $got_sum, helper/SHA256SUMS says $want_sum"
+
+images=""
+for m in $machines; do
+  image=$(get "$m" image)
+  case " $images " in *" $image "*) ;; *) images="$images $image" ;; esac
+done
+for image in $images; do
+  check "$(get "image.$image" url)" 'https://[A-Za-z0-9./_+-]+' "url of image.$image"
+  check "$(get "image.$image" sha256)" '[0-9a-f]{64}' "sha256 of image.$image"
+  check "$(get "image.$image" apt_snapshot)" '[0-9]{8}T[0-9]{6}Z' "apt_snapshot of image.$image"
 done
 
 # image_file <image>: the local copy, named after the image and its checksum, so that a new
@@ -237,34 +386,77 @@ image_file() {
   printf '%s/images/%s-%s.qcow2\n' "$dir" "$1" "$(get "image.$1" sha256 | cut -c1-12)"
 }
 
-# ---------------------------------------------------------------------------------------
-# 2. The images: downloaded once, checked on every run.
+# fetch_plants <name> <variant or empty> <file>: the plant script of the machine, from
+# SEAWALL_RANGE_PLANTS or from seawall-library plants. It must start with #!/bin/sh.
+fetch_plants() {
+  if [ -n "$plants_var" ]; then
+    src=$plants_var/$1${2:+.$2}.sh
+    [ -f "$src" ] || die "SEAWALL_RANGE_PLANTS has no plant script $src"
+    cp "$src" "$3"
+  else
+    (cd "$repo" && SEAWALL_RANGE_MACHINES=$machines_file cargo run --locked -q -p library-tool -- plants "$1" ${2:+"$2"}) >"$3" ||
+      die "seawall-library plants $1 ${2:-} failed"
+  fi
+  [ "$(head -n 1 "$3")" = '#!/bin/sh' ] || die "the plant script of $1 does not start with #!/bin/sh: $3"
+}
 
-mkdir -p "$dir/images"
-for image in $images; do
-  url=$(get "image.$image" url)
-  sum=$(get "image.$image" sha256)
-  file=$(image_file "$image")
-  if [ ! -f "$file" ]; then
-    echo "up.sh: downloading $url"
-    rm -f "$file.part"
-    if ! curl -fsSL --retry 3 -o "$file.part" "$url"; then
-      rm -f "$file.part"
-      die "the download of image.$image failed: a dated build can leave the mirror, see range/README.md"
+if [ "$mode" = all ]; then
+  [ ! -e "$run" ] || die "$run exists from an earlier run, live or not: run range/down.sh first"
+  for m in $machines; do
+    port=$(get "$m" ssh_port)
+    if [ -n "$(ss -Hltn "sport = :$port")" ]; then
+      die "port $port is in use on this host"
     fi
-    mv "$file.part" "$file"
-  fi
-  got=$(sha256sum "$file" | cut -d' ' -f1)
-  if [ "$got" != "$sum" ]; then
-    rm -f "$file"
-    die "image.$image has SHA-256 $got, not $sum: the file is removed"
-  fi
-done
+  done
+  # The forwards on a machine's address: a listener on that address or on a wildcard address
+  # holds the port.
+  for m in $machines; do
+    address=$(get_optional "$m" address)
+    [ -n "$address" ] || continue
+    for port in "$(get "$m" ssh_port)" 8080; do
+      if ss -Hltn "sport = :$port" | awk -v a="$address" -v p="$port" '
+        $4 == a ":" p || $4 == "0.0.0.0:" p || $4 == "*:" p || $4 == "[::]:" p { found = 1 }
+        END { exit !found }'; then
+        die "port $port of $address is in use on this host"
+      fi
+    done
+  done
+fi
 
 # ---------------------------------------------------------------------------------------
-# 3. The run's keys and password. From here on, any failure, HUP, INT or TERM runs down.sh.
+# 2. The images: downloaded once, checked on every start of the range.
 
-run=$dir/run
+if [ "$mode" = all ]; then
+  mkdir -p "$dir/images"
+  for image in $images; do
+    url=$(get "image.$image" url)
+    sum=$(get "image.$image" sha256)
+    file=$(image_file "$image")
+    if [ ! -f "$file" ]; then
+      echo "up.sh: downloading $url"
+      rm -f "$file.part"
+      if ! curl -fsSL --retry 3 -o "$file.part" "$url"; then
+        rm -f "$file.part"
+        die "the download of image.$image failed: a dated build can leave the mirror, see range/README.md"
+      fi
+      mv "$file.part" "$file"
+    fi
+    got=$(sha256sum "$file" | cut -d' ' -f1)
+    if [ "$got" != "$sum" ]; then
+      rm -f "$file"
+      die "image.$image has SHA-256 $got, not $sum: the file is removed"
+    fi
+  done
+else
+  for image in $images; do
+    [ -f "$(image_file "$image")" ] || die "the image file of image.$image is missing"
+  done
+fi
+
+# ---------------------------------------------------------------------------------------
+# 3. The run's keys and plant scripts. From the first change to the range on, any failure, HUP,
+# INT or TERM runs down.sh.
+
 armed=0
 on_exit() {
   rc=$?
@@ -279,83 +471,106 @@ on_exit() {
 }
 trap on_exit EXIT
 trap 'exit 1' HUP INT TERM
-
-mkdir -m 0700 "$run"
-armed=1
 umask 077
 
-ssh-keygen -q -t ed25519 -N '' -C seawall-read -f "$run/read_key"
-ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
-# The range's test approver key, without a passphrase, and its two approvers files: the tool's
-# side, "<key id> <user> <key type> <base64 public key>", and the targets' side, "<key id> <key
-# type> <base64 public key> <comment>", which provision.sh installs as
-# /etc/seawall-target/approvers.
-ssh-keygen -q -t ed25519 -N '' -C range-approver -f "$run/approver_ed25519"
-approver_key=$(cut -d' ' -f1,2 "$run/approver_ed25519.pub")
-printf 'range-approver %s %s\n' "$(id -un)" "$approver_key" >"$run/approvers"
-printf 'range-approver %s range-approver\n' "$approver_key" >"$run/approvers.target"
-password=$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 24)
-check "$password" '[A-Za-z0-9]{24}' "the generated password"
-printf '%s\n' "$password" >"$run/guest_password"
-: >"$run/known_hosts"
+if [ "$mode" = all ]; then
+  mkdir -m 0700 "$run"
+  armed=1
+  ssh-keygen -q -t ed25519 -N '' -C seawall-read -f "$run/read_key"
+  ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
+  # The range's test approver key, without a passphrase, and its two approvers files: the tool's
+  # side, "<key id> <user> <key type> <base64 public key>", and the targets' side, "<key id> <key
+  # type> <base64 public key> <comment>", which provision.sh installs as
+  # /etc/seawall-target/approvers.
+  ssh-keygen -q -t ed25519 -N '' -C range-approver -f "$run/approver_ed25519"
+  approver_key=$(cut -d' ' -f1,2 "$run/approver_ed25519.pub")
+  printf 'range-approver %s %s\n' "$(id -un)" "$approver_key" >"$run/approvers"
+  printf 'range-approver %s range-approver\n' "$approver_key" >"$run/approvers.target"
+  : >"$run/known_hosts"
+  # A variant start reuses the helper that this start checked.
+  cp "$helper" "$run/seawall-helper"
+  for m in $machines; do
+    name=$(get "$m" name)
+    fetch_plants "$name" "" "$run/$name.plants.sh"
+    printf '%s\n' "$name" >>"$run/machines"
+  done
+elif [ "$mode" = variant ]; then
+  # Every script before any machine stops.
+  for m in $machines; do
+    name=$(get "$m" name)
+    fetch_plants "$name" "$variant" "$run/$name.$variant.plants.sh"
+  done
+else
+  for m in $machines; do
+    name=$(get "$m" name)
+    [ -f "$run/$name.plants.sh" ] || die "$run has no base plant script of $name"
+  done
+fi
 
 b64() {
   base64 <"$1" | tr -d '\n'
 }
 
 # ---------------------------------------------------------------------------------------
-# 4. Seed, disks and start, one machine at a time.
+# 4. Seed, disks and start.
 
-for m in $machines; do
+# start_machine <table> <plant script> <log suffix>: writes the machine's seed and disks and
+# starts it. The console and QEMU logs are <name><log suffix>.console and .qemu.log, and
+# <name>.console-file names the console file for wait_ready.
+start_machine() {
+  m=$1
   name=$(get "$m" name)
   port=$(get "$m" ssh_port)
   image=$(get "$m" image)
+  role=$(get "$m" role)
+  console=$run/$name$3.console
   forwards="hostfwd=tcp:127.0.0.1:$port-:22"
   address=$(get_optional "$m" address)
   if [ -n "$address" ]; then
     forwards="$forwards,hostfwd=tcp:$address:$port-:22,hostfwd=tcp:$address:8080-:8080"
   fi
 
-  ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$run/$name.host_key"
-  printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1,2 "$run/$name.host_key.pub")" >>"$run/known_hosts"
-
-  if [ "$(get "$m" planted)" = true ]; then
-    flag=1
-    pwauth=true
-    version=$(get "image.$image" planted_version)
-    guest_password=$password
-  else
-    flag=0
-    pwauth=false
-    version=$(get "image.$image" fixed_version)
-    guest_password=""
+  if [ ! -f "$run/$name.host_key" ]; then
+    ssh-keygen -q -t ed25519 -N '' -C "$name" -f "$run/$name.host_key"
+    printf '[127.0.0.1]:%s %s\n' "$port" "$(cut -d' ' -f1,2 "$run/$name.host_key.pub")" >>"$run/known_hosts"
   fi
-  {
-    printf "SEAWALL_PLANTED='%s'\n" "$flag"
-    printf "SEAWALL_PACKAGE='%s'\n" "$(get "image.$image" planted_package)"
-    printf "SEAWALL_PACKAGE_VERSION='%s'\n" "$version"
-    printf "SEAWALL_APT_SNAPSHOT='%s'\n" "$(get "image.$image" apt_snapshot)"
-    printf "SEAWALL_GUEST_PASSWORD='%s'\n" "$guest_password"
-    printf "SEAWALL_READ_KEY='%s seawall-read'\n" "$(cut -d' ' -f1,2 "$run/read_key.pub")"
-    printf "SEAWALL_WRITE_KEY='%s seawall-write'\n" "$(cut -d' ' -f1,2 "$run/write_key.pub")"
-  } >"$run/$name.provision.env"
+  if [ ! -f "$run/$name.provision.env" ]; then
+    {
+      printf "SEAWALL_ROLE='%s'\n" "$role"
+      printf "SEAWALL_BOOT_KERNEL='%s'\n" "$(get_optional "$m" boot_kernel)"
+      printf "SEAWALL_APT_SNAPSHOT='%s'\n" "$(get "image.$image" apt_snapshot)"
+      printf "SEAWALL_READ_KEY='%s seawall-read'\n" "$(cut -d' ' -f1,2 "$run/read_key.pub")"
+      printf "SEAWALL_WRITE_KEY='%s seawall-write'\n" "$(cut -d' ' -f1,2 "$run/write_key.pub")"
+    } >"$run/$name.provision.env"
+  fi
 
   {
     echo '#cloud-config'
-    echo "ssh_pwauth: $pwauth"
-    # No default account: the images would create debian or ubuntu, an unlocked account of the
-    # account list of default-account-unlocked, and the clean machines must have none.
-    echo 'users: []'
+    # A default machine keeps what its image does: the SSH password setting, the image's
+    # default account and the apt timers.
+    if [ "$role" != default ]; then
+      if [ "$role" = planted ]; then
+        echo 'ssh_pwauth: true'
+      else
+        echo 'ssh_pwauth: false'
+      fi
+      # No default account: the images would create debian or ubuntu, an account of the
+      # account list of default-account-unlocked, and the clean machines must have none.
+      echo 'users: []'
+    fi
     echo 'ssh_deletekeys: true'
     echo 'ssh_genkeytypes: []'
     echo 'ssh_keys:'
     echo '  ed25519_private: |'
     sed 's/^/    /' "$run/$name.host_key"
     echo "  ed25519_public: $(cut -d' ' -f1,2 "$run/$name.host_key.pub")"
-    echo 'bootcmd:'
-    echo '  - [sh, -c, "systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true; systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true"]'
+    if [ "$role" != default ]; then
+      echo 'bootcmd:'
+      echo '  - [sh, -c, "systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true; systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.service || true"]'
+    fi
     echo 'write_files:'
-    # The helper binary does not go here. It goes on the seed as a file of its own, below.
+    # The helper binary and the plant script do not go here. They go on the seed as files of
+    # their own, below.
     for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
       "sudoers.d/seawall:0440:$sudoers" "approvers:0644:$run/approvers.target"; do
       target=${entry%%:*}
@@ -369,32 +584,45 @@ for m in $machines; do
     echo 'runcmd:'
     echo '  - [/var/lib/seawall-range/provision.sh]'
   } >"$run/$name.user-data"
+  # A new instance id on each start, so that cloud-init runs on the fresh disk.
   printf 'instance-id: seawall-range-%s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$run/$name.meta-data"
 
-  # A 16 MiB seed, with room for the helper binary.
+  # A 16 MiB seed, with room for the helper binary. A restart gets fresh disks and a fresh copy
+  # of the UEFI variables, and the old admin channel socket goes.
+  rm -f "$run/$name.seed.img" "$run/$name.qcow2" "$run/$name.disk2.img" "$run/$name.qga"
   mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 16384 >/dev/null
   mcopy -i "$run/$name.seed.img" "$run/$name.user-data" ::user-data
   mcopy -i "$run/$name.seed.img" "$run/$name.meta-data" ::meta-data
   mcopy -i "$run/$name.seed.img" "$helper" ::seawall-helper
+  mcopy -i "$run/$name.seed.img" "$2" ::plants.sh
   cp "$ovmf_vars" "$run/$name.vars.fd"
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
+  qemu_log=$run/$name$3.qemu.log
+  # The positional parameters become the extra QEMU arguments: the second disk, when set.
+  set --
+  if [ "$(get_optional "$m" second_disk)" = true ]; then
+    qemu-img create -q -f raw "$run/$name.disk2.img" 1G
+    set -- -drive "if=virtio,format=raw,file=$run/$name.disk2.img"
+  fi
+  printf '%s\n' "$console" >"$run/$name.console-file"
 
   setsid timeout -k 20 "$lifetime" "$qemu" \
     -name "seawall-range-$name" \
     -machine q35 -enable-kvm -cpu host -m "$memory" -smp "$cpus" \
     -display none -monitor none \
-    -serial "file:$run/$name.console" \
+    -serial "file:$console" \
     -pidfile "$run/$name.pid" \
     -drive "if=pflash,format=raw,unit=0,readonly=on,file=$ovmf_code" \
     -drive "if=pflash,format=raw,unit=1,file=$run/$name.vars.fd" \
     -drive "if=virtio,format=qcow2,file=$run/$name.qcow2" \
     -drive "if=virtio,format=raw,file=$run/$name.seed.img" \
+    "$@" \
     -netdev "user,id=net0,$forwards" \
     -device virtio-net-pci,netdev=net0 \
     -chardev "socket,path=$run/$name.qga,server=on,wait=off,id=qga0" \
     -device virtio-serial \
     -device virtserialport,chardev=qga0,name=org.qemu.guest_agent.0 \
-    </dev/null >"$run/$name.qemu.log" 2>&1 &
+    </dev/null >"$qemu_log" 2>&1 &
   # The launcher (timeout, which runs qemu-kvm) gets a pid file of its own, so that down.sh can
   # stop a machine that has not written its qemu pid file yet.
   echo "$!" >"$run/$name.launcher.pid"
@@ -402,66 +630,118 @@ for m in $machines; do
   i=0
   until [ -s "$run/$name.pid" ]; do
     i=$((i + 1))
-    [ "$i" -le 10 ] || die "$name: qemu-kvm wrote no pid file within 10 seconds, see $name.qemu.log in $dir/logs/"
+    [ "$i" -le 10 ] || die "$name: qemu-kvm wrote no pid file within 10 seconds, see ${qemu_log##*/} in $dir/logs/"
     sleep 1
   done
   echo "up.sh: $name started, port $port"
-done
+}
 
 # ---------------------------------------------------------------------------------------
 # 5. Wait until each machine answers helper_checksum with the helper's checksum. The
 # provision script installs the helper last, so the answer also means that the packages,
-# the accounts and the weaknesses are in place.
+# the accounts and the plants are in place.
 
-deadline=$(($(date +%s) + wait_s))
-pending=$machines
-while :; do
-  next=""
-  for m in $pending; do
-    name=$(get "$m" name)
-    port=$(get "$m" ssh_port)
-    if grep -q 'seawall-range: provision failed' "$run/$name.console" 2>/dev/null; then
-      die "$name: the provision script failed, see $name.console in $dir/logs/"
-    fi
-    pid=$(cat "$run/$name.pid" 2>/dev/null || true)
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-      die "$name: qemu-kvm is no longer running, see $name.qemu.log in $dir/logs/"
-    fi
-    got=$(timeout 30 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
-      -o UserKnownHostsFile="$run/known_hosts" -o GlobalKnownHostsFile=/dev/null \
-      -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o LogLevel=ERROR \
-      -i "$run/read_key" -p "$port" seawall-read@127.0.0.1 inspect helper_checksum \
-      </dev/null 2>/dev/null) || got=""
-    if [ "$got" = "$want_sum" ]; then
-      echo "up.sh: $name ready"
-    else
-      next="$next $m"
-    fi
-  done
-  pending=$next
-  [ -n "$pending" ] || break
-  if [ "$(date +%s)" -ge "$deadline" ]; then
+# wait_ready <tables>: waits for the machines, at most SEAWALL_RANGE_TIMEOUT seconds.
+wait_ready() {
+  deadline=$(($(date +%s) + wait_s))
+  pending=$1
+  while :; do
+    next=""
     for m in $pending; do
-      echo "up.sh: $(get "$m" name) not ready" >&2
+      name=$(get "$m" name)
+      port=$(get "$m" ssh_port)
+      console=$(cat "$run/$name.console-file")
+      if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
+        die "$name: the provision script failed, see ${console##*/} in $dir/logs/"
+      fi
+      pid=$(cat "$run/$name.pid" 2>/dev/null || true)
+      if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        die "$name: qemu-kvm is no longer running, see the QEMU log of ${console##*/} in $dir/logs/"
+      fi
+      got=$(timeout 30 ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes \
+        -o UserKnownHostsFile="$run/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+        -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -o LogLevel=ERROR \
+        -i "$run/read_key" -p "$port" seawall-read@127.0.0.1 inspect helper_checksum \
+        </dev/null 2>/dev/null) || got=""
+      if [ "$got" = "$want_sum" ]; then
+        echo "up.sh: $name ready"
+      else
+        next="$next $m"
+      fi
     done
-    die "not every machine was ready within $wait_s seconds"
-  fi
-  sleep 5
-done
+    pending=$next
+    [ -n "$pending" ] || break
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      for m in $pending; do
+        echo "up.sh: $(get "$m" name) not ready" >&2
+      done
+      die "not every machine was ready within $wait_s seconds"
+    fi
+    sleep 5
+  done
+}
+
+# restart <table> <plant script> <log suffix>: stops one machine of the running range and
+# starts it again on fresh disks.
+restart() {
+  armed=1
+  SEAWALL_RANGE_DIR=$dir "$here/down.sh" --machine "$(get "$1" name)" ||
+    die "down.sh --machine $(get "$1" name) failed"
+  start_machine "$@"
+}
+
+case "$mode" in
+  all)
+    for m in $machines; do
+      start_machine "$m" "$run/$(get "$m" name).plants.sh" ""
+    done
+    wait_ready "$machines"
+    ;;
+  variant)
+    for m in $machines; do
+      name=$(get "$m" name)
+      restart "$m" "$run/$name.$variant.plants.sh" ".$variant"
+      printf '%s\n' "$variant" >"$run/$name.variant"
+    done
+    wait_ready "$machines"
+    for m in $machines; do
+      echo "up.sh: $(get "$m" name) runs the variant $variant"
+    done
+    exit 0
+    ;;
+  end)
+    for m in $machines; do
+      restart "$m" "$run/$(get "$m" name).plants.sh" ".base"
+    done
+    wait_ready "$machines"
+    for m in $machines; do
+      rm -f "$run/$(get "$m" name).variant"
+      echo "up.sh: $(get "$m" name) runs its base plants again"
+    done
+    exit 0
+    ;;
+esac
 
 # ---------------------------------------------------------------------------------------
-# 6. The run's scope file, with this run's host keys, and the summary.
+# 6. The run's scope file, with the targets of the started machines and this run's host keys,
+# and the summary.
 
-awk -v run="$run" '
+started=$(for m in $machines; do get "$m" name; done)
+awk -v run="$run" -v started="$started" '
+  BEGIN { n = split(started, s, "\n"); for (i = 1; i <= n; i++) keep[s[i]] = 1 }
+  function flush() { if (block != "" && (name in keep)) printf "%s", block; block = ""; name = "" }
+  /^\[\[target\]\]$/ { flush(); intarget = 1 }
+  !intarget { print; next }
   /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name) }
-  /^host_key = ""$/ {
+  /^host_key = ""$/ && (name in keep) {
     file = run "/" name ".host_key.pub"
     if ((getline key < file) <= 0) { print "no host key for target " name > "/dev/stderr"; exit 1 }
     split(key, part, " ")
-    print "host_key = \"" part[1] " " part[2] "\""
+    block = block "host_key = \"" part[1] " " part[2] "\"\n"
     next
   }
-  { print }
+  { block = block $0 "\n" }
+  END { flush() }
 ' "$here/scope.toml" >"$run/scope.toml"
 
 printf '%-16s %-6s %s\n' MACHINE PORT STATE

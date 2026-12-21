@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # range/test-inspect.sh: the check range test. It runs the checks, read-only, against the four
-# range machines of one run of range/up.sh. range/README.md, "The check range test", describes
-# it.
+# planted and clean machines of one run of range/up.sh: debian-planted, debian-clean,
+# ubuntu-planted and ubuntu-clean. Its scratch copy of the run's scope file holds only these four
+# targets, so the default machines are not part of this test. range/README.md, "The check range
+# test", describes it.
 #
 # Usage: range/test-inspect.sh <run folder>
 #
@@ -19,8 +21,8 @@
 #   helper-checksum  a gateway whose helper/SHA256SUMS has 64 zeros as its x86_64 line:
 #                    refused, helper_checksum_mismatch on debian-clean
 #   helper-fails     a gateway whose packages.toml names seawall-range-broken, which
-#                    range/provision.sh leaves half-installed on debian-clean: check_failed,
-#                    read_failed, read_reason cannot_read, and the other three checks clean
+#                    range/provision.sh leaves half-installed on debian-planted: check_failed,
+#                    read_failed, read_reason cannot_read, and the other three checks finding
 #   verify-chain     seawall evidence export of the record of all three gateways, then
 #                    scripts/verify_chain.py on the copy
 # The first failure prints "FAIL <case>: <what differed>" and stops the run. The last line is
@@ -104,14 +106,27 @@ fail() {
 }
 
 # ---------------------------------------------------------------------------------------
-# The run's files, copied: the read key with mode 0600, and the scope file with the host of
-# each target replaced. The gateway needs its two approvers files, and this test approves no
+# The run's files, copied: the read key with mode 0600, and the scope file with the four targets
+# of this test only and the host of each replaced. The gateway needs its two approvers files, and this test approves no
 # plan, so both hold a comment only.
 
 install -m 0600 "$run_dir/read_key" "$scratch/read_key"
 printf '# This test approves no plan.\n' >"$scratch/approvers"
 printf '# This test approves no plan.\n' >"$scratch/approvers-revoked"
-sed "s/^host = \".*\"$/host = \"$target_host\"/" "$run_dir/scope.toml" >"$scratch/scope.base"
+awk -v host="$target_host" '
+  BEGIN { split("debian-planted debian-clean ubuntu-planted ubuntu-clean", t, " "); for (i in t) keep[t[i]] = 1 }
+  function flush() { if (block != "" && (name in keep)) printf "%s", block; block = ""; name = "" }
+  /^\[\[target\]\]$/ { flush(); intarget = 1 }
+  !intarget { print; next }
+  /^name = "/ { name = $0; sub(/^name = "/, "", name); sub(/"$/, "", name) }
+  /^host = "/ { $0 = "host = \"" host "\"" }
+  { block = block $0 "\n" }
+  END { flush() }
+' "$run_dir/scope.toml" >"$scratch/scope.base"
+for name in debian-planted debian-clean ubuntu-planted ubuntu-clean; do
+  grep -qxF "name = \"$name\"" "$scratch/scope.base" ||
+    { echo "test-inspect.sh: the scope file of $run_dir has no target $name" >&2; exit 2; }
+done
 cp "$scratch/scope.base" "$scratch/scope.toml"
 group=$(id -gn)
 mkdir "$scratch/bin"
@@ -268,10 +283,10 @@ def main():
     elif case == "helper-fails":
         lines = check_lines(
             out,
-            {"debian-clean"},
-            lambda t, c: ("check_failed", "read_failed") if c == "package-below-fixed" else ("clean", None),
+            {"debian-planted"},
+            lambda t, c: ("check_failed", "read_failed") if c == "package-below-fixed" else ("finding", None),
         )
-        results = lines[("debian-clean", "package-below-fixed")].get("results") or []
+        results = lines[("debian-planted", "package-below-fixed")].get("results") or []
         broken = [r for r in results if r.get("argument") == "seawall-range-broken"]
         need(len(broken) == 1, f"no single result for seawall-range-broken: {results}")
         need(broken[0].get("read_reason") == "cannot_read",
@@ -331,7 +346,7 @@ stop_gateway
 
 case_name=helper-fails
 start_gateway gateway-broken
-check 1 --target debian-clean
+check 1 --target debian-planted
 expect helper-fails
 ok
 stop_gateway
