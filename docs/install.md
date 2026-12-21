@@ -66,7 +66,7 @@ sudo seawall init
 
 ## 5. Write the scope file
 
-The scope file lists the targets. Write it to `/etc/seawall/scope.toml`, owner root and mode 0644. It holds addresses and host keys, and no secret. Each target has a `name`, a `host`, a `port` (default 22) and the target's `ssh-ed25519` host key line. For example:
+The scope file lists the targets. Write it to `/etc/seawall/scope.toml`, owner root and mode 0644. It holds addresses and host keys, and no secret. Each target has a `name`, a `host`, a `port` (default 22) and the target's `ssh-ed25519` host key line. A target can also have a `profile`, `baseline` (the default) or `strict`: the checks that `seawall check` runs on it. For example:
 
 ```toml
 [[target]]
@@ -166,7 +166,7 @@ Then run the checks:
 seawall check
 ```
 
-It prints one line for each check on each target, with its state, such as `clean` or `finding`.
+It prints the run's `corr` at once, then one line for each target as the gateway finishes it. When the run ends, it prints one line for each check on each target, with its state, such as `clean` or `finding`. A target runs the checks of the profile `baseline`, unless its entry in the scope file sets `profile = "strict"`.
 
 ## Layout
 
