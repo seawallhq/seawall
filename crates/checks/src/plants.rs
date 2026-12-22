@@ -96,6 +96,10 @@ pub enum Verb {
     EnableNow,
     /// `try-reload-or-restart`: `systemctl try-reload-or-restart`.
     TryReloadOrRestart,
+    /// `mask-now`: `systemctl mask --now`.
+    MaskNow,
+    /// `unmask`: `systemctl unmask`. It starts nothing.
+    Unmask,
 }
 
 impl Verb {
@@ -104,6 +108,8 @@ impl Verb {
         match self {
             Verb::EnableNow => "enable-now",
             Verb::TryReloadOrRestart => "try-reload-or-restart",
+            Verb::MaskNow => "mask-now",
+            Verb::Unmask => "unmask",
         }
     }
 }
@@ -162,6 +168,11 @@ pub enum Action {
         name: String,
         /// The Debian version.
         version: String,
+    },
+    /// Removes a package and its configuration files. A package that is not installed stays so.
+    RemovePackage {
+        /// The package name.
+        name: String,
     },
 }
 
@@ -301,6 +312,12 @@ struct RawUseradd {
 struct RawInstallPackage {
     name: String,
     version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRemovePackage {
+    name: String,
 }
 
 /// Where a refusal is: the plant's check id and variant.
@@ -676,7 +693,14 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
             let verb = match f.verb.as_str() {
                 "enable-now" => Verb::EnableNow,
                 "try-reload-or-restart" => Verb::TryReloadOrRestart,
-                _ => return refused("verb", "is not enable-now or try-reload-or-restart"),
+                "mask-now" => Verb::MaskNow,
+                "unmask" => Verb::Unmask,
+                _ => {
+                    return refused(
+                        "verb",
+                        "is not enable-now, try-reload-or-restart, mask-now or unmask",
+                    );
+                }
             };
             if !valid_unit_name(&f.unit) {
                 return refused("unit", "is not a unit name");
@@ -718,6 +742,13 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
                 name: f.name,
                 version: f.version,
             })
+        }
+        "remove_package" => {
+            let f: RawRemovePackage = fields(at, key, table)?;
+            if !valid_package_name(&f.name) {
+                return refused("name", "is not a package name");
+            }
+            Ok(Action::RemovePackage { name: f.name })
         }
         _ => Err(at.key(
             &format!("{key}.action"),

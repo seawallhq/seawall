@@ -15,8 +15,10 @@ use checks::plants::{Action, Password, Plants, Role, Verb};
 
 const USAGE: &str = "usage: seawall-library plants <machine> [<variant>]";
 
-/// The options of every apt-get call, as range/provision.sh gives them.
-const APT_GET: &str = "DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false";
+/// The options of every apt-get call: those of range/provision.sh, and --no-install-recommends.
+/// Recommended packages would make a planted machine install two to four times as many packages,
+/// and one of them, libnss-mdns, changes the name lookup of the machine.
+const APT_GET: &str = "DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -173,6 +175,8 @@ fn commands(action: &Action, role: Role) -> String {
             let command = match verb {
                 Verb::EnableNow => "enable --now",
                 Verb::TryReloadOrRestart => "try-reload-or-restart",
+                Verb::MaskNow => "mask --now",
+                Verb::Unmask => "unmask",
             };
             format!(
                 "systemctl daemon-reload\nsystemctl {command} -- {}\n",
@@ -203,6 +207,7 @@ fn commands(action: &Action, role: Role) -> String {
             }
             out
         }
+        Action::RemovePackage { name } => format!("{APT_GET} purge {}\n", q(name)),
     }
 }
 
@@ -247,6 +252,45 @@ mod tests {
     fn id(flag: &str) -> String {
         let out = Command::new("id").arg(flag).output().unwrap();
         String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn the_commands_of_units_and_packages() {
+        let unit = |verb| {
+            let action = Action::Systemctl {
+                verb,
+                unit: "a.target".to_string(),
+            };
+            commands(&action, Role::Clean)
+        };
+        for (verb, command) in [
+            (Verb::EnableNow, "enable --now"),
+            (Verb::TryReloadOrRestart, "try-reload-or-restart"),
+            (Verb::MaskNow, "mask --now"),
+            (Verb::Unmask, "unmask"),
+        ] {
+            assert_eq!(
+                unit(verb),
+                format!("systemctl daemon-reload\nsystemctl {command} -- 'a.target'\n")
+            );
+        }
+        let install = Action::InstallPackage {
+            name: "ftp".to_string(),
+            version: "1.0-1".to_string(),
+        };
+        let line = format!("{APT_GET} install 'ftp=1.0-1'\n");
+        assert_eq!(commands(&install, Role::Clean), line);
+        assert_eq!(
+            commands(&install, Role::Planted),
+            format!("{line}apt-mark hold 'ftp'\n")
+        );
+        let remove = Action::RemovePackage {
+            name: "ftp".to_string(),
+        };
+        for role in [Role::Clean, Role::Planted] {
+            assert_eq!(commands(&remove, role), format!("{APT_GET} purge 'ftp'\n"));
+        }
+        assert!(APT_GET.contains(" --no-install-recommends "));
     }
 
     #[test]

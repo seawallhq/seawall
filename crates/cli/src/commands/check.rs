@@ -22,12 +22,12 @@ use crate::gateway::{Limits, ask_map, refusal, str_of, string_or_null, with_reas
 use crate::output::Outcome;
 
 /// `retest`, which answers when its checks are done and makes one call for each read: 20 targets at
-/// 42 calls of 30 seconds each, 1260 seconds, plus a minute. The calls of a target are the gate,
+/// 99 calls of 30 seconds each, 2970 seconds, plus a minute. The calls of a target are the gate,
 /// `os_release` and each read of the library once. The gateway crate gives the size, from the values
 /// of the library. The test `the_retest_limits_hold_every_read_of_the_library` fails when the
 /// library outgrows them.
 pub(crate) const CHECK_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(25260),
+    read_timeout: Duration::from_secs(59460),
     max_response: RETEST_MAX_RESPONSE,
     timeout_hint: "The gateway can still be checking: seawall status shows the states that the \
                    gateway has written so far",
@@ -402,7 +402,7 @@ mod tests {
         let reads: BTreeSet<_> = checks.iter().flat_map(|c| c.needed_reads()).collect();
         // The gate and os_release come before the reads of the checks.
         let calls = 2 + reads.len();
-        assert_eq!(calls, 42);
+        assert_eq!(calls, 99);
         let time = CALL_TIMEOUT * u32::try_from(TARGETS * calls).unwrap();
         assert!(time < CHECK_LIMITS.read_timeout, "{time:?}");
         let size = TARGETS * calls * 64 * 1024;

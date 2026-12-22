@@ -279,5 +279,6 @@ fn only_a_planted_machine_holds_its_package() {
             held,
             "{machine}: {script}"
         );
+        assert_eq!(script.contains("apt-mark hold "), held, "{machine}");
     }
 }

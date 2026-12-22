@@ -65,7 +65,7 @@ The files whose state is not `clean` come from changes made on the same machines
 
 *   `minus-ciphers`, `minus-macs`, `minus-kex`: `sshd -T` with one algorithm removed by a `-` prefix on the command line. `minus-prefix-dropin` puts the three settings in a drop-in, and `removed-cipher` lists `3des-cbc` in a drop-in. Both remove the drop-in again.
 *   `glob-first` and `exact-first`: a `sysctl.d` file with `net.ipv4.conf.*.rp_filter = 1` and one with `net.ipv4.conf.all.rp_filter = 0`, in both file orders, then a restart of `systemd-sysctl.service`.
-*   `auditd-install`: `auditd` installed from the machine's snapshot. On Ubuntu, the snapshot sources have no `noble-updates` pocket, and the image's `libaudit1` comes from it, so the install fails (`snapshot-without-updates`). The script `apt-add-updates-pocket.auditd-install` adds that pocket of the same snapshot first.
+*   `auditd-install`: `auditd` installed from the machine's snapshot. When this fixture was recorded, the snapshot sources of the Ubuntu machines had no `noble-updates` pocket. The image's `libaudit1` comes from it, so the install failed (`snapshot-without-updates`). The script `apt-add-updates-pocket.auditd-install` added that pocket of the same snapshot first. `range/provision.sh` adds it on a `clean` or `planted` machine.
 *   `installed`: `auditd` installed, with its own rules only.
 *   `audit-rulesets-written` and `audit-rulesets-loaded`: the rules of the 13 `audit_rulesets` entries written to `/etc/audit/rules.d/zz-seawall-<ruleset>.rules`, then `augenrules --load`.
 *   `max-log-file-changed`: `max_log_file` changed from 8 to 32 in `/etc/audit/auditd.conf`, then `SIGHUP` to `auditd`, then `systemctl reload auditd.service`.

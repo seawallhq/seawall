@@ -614,6 +614,700 @@ check = "firewall-one-manager"
 not_on_range = "A second firewall manager would change the state of the other firewall plants. The variant two-managers plants it."
 values = [{ fact = "firewall_input", planted_value = "mixed drop yes no", clean_value = "nftables drop yes no" }]
 
+# The checks of the area services, in the order of docs/designs/check_library_catalogue.md. Each
+# package comes from the machine's snapshot at a pinned version. A package check needs the package
+# only. A service check needs a unit that is active or enabled, and most packages turn their unit
+# on when they are installed. A file that a service reads at its first start is written before its
+# package. A clean machine has no package of the area, except for rsync and apport, which the
+# Ubuntu image has.
+
+[[plant]]
+check = "package-ftp-client-absent"
+# ftp is an empty package that installs tnftp.
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "ftp", version = "20230507-2" }]
+values = [
+  { fact = "package_version", argument = "ftp", planted_value = "20230507-2", clean_value = "not-installed" },
+  { fact = "package_version", argument = "tnftp", planted_value = "20230507-2", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-ftp-client-absent"
+# The Ubuntu image has all four packages of the FTP and telnet clients.
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "ftp", version = "20230507-2build3" }]
+clean = [
+  { action = "remove_package", name = "ftp" },
+  { action = "remove_package", name = "tnftp" },
+]
+values = [
+  { fact = "package_version", argument = "ftp", planted_value = "20230507-2build3", clean_value = "not-installed" },
+  { fact = "package_version", argument = "tnftp", planted_value = "20230507-2build3", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-nis-client-absent"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "nis", version = "4.5" }]
+values = [
+  { fact = "package_version", argument = "nis", planted_value = "4.5", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ypbind-mt", planted_value = "2.7.2-3+b2", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-nis-client-absent"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "nis", version = "4.5" }]
+values = [
+  { fact = "package_version", argument = "nis", planted_value = "4.5", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ypbind-mt", planted_value = "2.7.2-3build1", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-rsh-client-absent"
+# The archive has no rsh client. An entry of the dpkg status file stands in for it, with the empty
+# line that closes an entry. dpkg also wants the file list of a package.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/var/lib/dpkg/info/rsh-client.list", content = "", mode = "0644", owner = "root", group = "root" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Package: rsh-client" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Status: install ok installed" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Priority: optional" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Section: misc" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Maintainer: Seawall range <range@invalid>" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Architecture: all" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Version: 0.17-1" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Description: Seawall range stand-in: an installed rsh client" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "" },
+]
+values = [
+  { fact = "package_version", argument = "rsh-client", planted_value = "0.17-1", clean_value = "not-installed" },
+  { fact = "package_version", argument = "rsh-redone-client", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-rsh-client-absent"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "rsh-redone-client", version = "85-4" }]
+values = [
+  { fact = "package_version", argument = "rsh-client", planted_value = "not-installed", clean_value = "not-installed" },
+  { fact = "package_version", argument = "rsh-redone-client", planted_value = "85-4", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-telnet-client-absent"
+# telnet is an empty package that installs inetutils-telnet.
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "telnet", version = "0.17+2.6-3+deb13u3" }]
+values = [
+  { fact = "package_version", argument = "telnet", planted_value = "0.17+2.6-3+deb13u3", clean_value = "not-installed" },
+  { fact = "package_version", argument = "inetutils-telnet", planted_value = "2:2.6-3+deb13u3", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-telnet-client-absent"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "telnet", version = "0.17+2.5-3ubuntu4.2" }]
+clean = [
+  { action = "remove_package", name = "telnet" },
+  { action = "remove_package", name = "inetutils-telnet" },
+]
+values = [
+  { fact = "package_version", argument = "telnet", planted_value = "0.17+2.5-3ubuntu4.2", clean_value = "not-installed" },
+  { fact = "package_version", argument = "inetutils-telnet", planted_value = "2:2.5-3ubuntu4.2", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "service-avahi-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "avahi-daemon", version = "0.8-16" }]
+values = [
+  { fact = "unit", argument = "avahi-daemon.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "avahi-daemon.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-avahi-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "avahi-daemon", version = "0.8-13ubuntu6.2" }]
+values = [
+  { fact = "unit", argument = "avahi-daemon.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "avahi-daemon.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-bluetooth-off"
+# The machine has no Bluetooth device, so the enabled unit does not start.
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "bluez", version = "5.82-1.1" }]
+values = [{ fact = "unit", argument = "bluetooth.service", planted_value = "enabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-bluetooth-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "bluez", version = "5.72-0ubuntu5.8" }]
+values = [{ fact = "unit", argument = "bluetooth.service", planted_value = "enabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-cups-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "cups-daemon", version = "2.4.10-3+deb13u2" }]
+values = [
+  { fact = "unit", argument = "cups.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "cups.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-cups-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "cups-daemon", version = "2.4.7-1.2ubuntu7.17" }]
+values = [
+  { fact = "unit", argument = "cups.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "cups.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-dhcp-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "kea-dhcp4-server", version = "2.6.3-1+deb13u1" }]
+values = [
+  { fact = "unit", argument = "isc-dhcp-server.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "isc-dhcp-server6.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp4-server.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp6-server.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-dhcp-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "kea-dhcp4-server", version = "2.4.1-3ubuntu0.2" }]
+values = [
+  { fact = "unit", argument = "isc-dhcp-server.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "isc-dhcp-server6.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp4-server.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp6-server.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-dns-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "bind9", version = "1:9.20.30-1~deb13u1" }]
+values = [{ fact = "unit", argument = "named.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-dns-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "bind9", version = "1:9.18.39-0ubuntu0.24.04.9" }]
+values = [{ fact = "unit", argument = "named.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-dnsmasq-off"
+# port=0 turns off the DNS part of dnsmasq, because named has port 53.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/dnsmasq.d/seawall-range.conf", content = "port=0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "dnsmasq", version = "2.91-1+deb13u2" },
+]
+values = [{ fact = "unit", argument = "dnsmasq.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-dnsmasq-off"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/dnsmasq.d/seawall-range.conf", content = "port=0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "dnsmasq", version = "2.91-0ubuntu0.24.04.2" },
+]
+values = [{ fact = "unit", argument = "dnsmasq.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-ftp-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "vsftpd", version = "3.0.5-0.2" }]
+values = [
+  { fact = "unit", argument = "proftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "proftpd.socket", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "pure-ftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "vsftpd.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-ftp-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "vsftpd", version = "3.0.5-0ubuntu3.1" }]
+values = [
+  { fact = "unit", argument = "proftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "proftpd.socket", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "pure-ftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "vsftpd.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-inetd-off"
+# The unit stays inactive on the range. An enabled unit is a finding too. The package gives its unit
+# the alias inetd.service, so both names have the same state.
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "inetutils-inetd", version = "2:2.6-3+deb13u3" }]
+values = [
+  { fact = "unit", argument = "inetd.service", planted_value = "enabled inactive", clean_value = "not-found" },
+  { fact = "unit", argument = "inetutils-inetd.service", planted_value = "enabled inactive", clean_value = "not-found" },
+  { fact = "unit", argument = "xinetd.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-inetd-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "inetutils-inetd", version = "2:2.5-3ubuntu4.2" }]
+values = [
+  { fact = "unit", argument = "inetd.service", planted_value = "enabled inactive", clean_value = "not-found" },
+  { fact = "unit", argument = "inetutils-inetd.service", planted_value = "enabled inactive", clean_value = "not-found" },
+  { fact = "unit", argument = "xinetd.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-ldap-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "slapd", version = "2.6.10+dfsg-1" }]
+values = [{ fact = "unit", argument = "slapd.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-ldap-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "slapd", version = "2.6.10+dfsg-0ubuntu0.24.04.1" }]
+values = [{ fact = "unit", argument = "slapd.service", planted_value = "generated active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-mail-imap-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "dovecot-imapd", version = "1:2.4.1+dfsg1-6+deb13u7" }]
+values = [
+  { fact = "unit", argument = "dovecot.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "dovecot.socket", planted_value = "disabled inactive", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-mail-imap-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "dovecot-imapd", version = "1:2.3.21+dfsg1-2ubuntu6.5" }]
+values = [
+  { fact = "unit", argument = "dovecot.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "dovecot.socket", planted_value = "disabled inactive", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-mta-local-only"
+# An unattended install of postfix sets inet_interfaces = all.
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "postfix", version = "3.10.13-0+deb13u1" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 25 non-local postfix.service no", clean_value = "tcp 22 non-local ssh.service no" }]
+
+[[plant]]
+check = "service-mta-local-only"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "postfix", version = "3.8.6-1ubuntu0.1" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 25 non-local postfix@-.service no", clean_value = "tcp 22 non-local ssh.service no" }]
+
+[[plant]]
+check = "service-nfs-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "nfs-kernel-server", version = "1:2.8.3-1" }]
+values = [{ fact = "unit", argument = "nfs-server.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-nfs-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "nfs-kernel-server", version = "1:2.6.4-3ubuntu5.1" }]
+values = [{ fact = "unit", argument = "nfs-server.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-nis-server-off"
+# ypserv does not start without a NIS domain, and its package leaves the unit off.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/defaultdomain", content = "seawall-range\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "ypserv", version = "4.2-2+b2" },
+  { action = "systemctl", verb = "enable-now", unit = "ypserv.service" },
+]
+values = [{ fact = "unit", argument = "ypserv.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-nis-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/defaultdomain", content = "seawall-range\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "ypserv", version = "4.2-2build2" },
+  { action = "systemctl", verb = "enable-now", unit = "ypserv.service" },
+]
+values = [{ fact = "unit", argument = "ypserv.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-rpcbind-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "rpcbind", version = "1.2.7-1" }]
+values = [
+  { fact = "unit", argument = "rpcbind.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "rpcbind.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-rpcbind-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "rpcbind", version = "1.2.6-7ubuntu2" }]
+values = [
+  { fact = "unit", argument = "rpcbind.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "rpcbind.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-rsync-server-off"
+# The unit does not start without /etc/rsyncd.conf.
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "rsync", version = "3.5.0+ds1-0+deb13u2" },
+  { action = "systemctl", verb = "enable-now", unit = "rsync.service" },
+]
+values = [{ fact = "unit", argument = "rsync.service", planted_value = "enabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-rsync-server-off"
+# The Ubuntu image has the package, with the unit off.
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "install_package", name = "rsync", version = "3.2.8-0ubuntu0.24.04.1" },
+  { action = "systemctl", verb = "enable-now", unit = "rsync.service" },
+]
+values = [{ fact = "unit", argument = "rsync.service", planted_value = "enabled inactive", clean_value = "disabled inactive" }]
+
+[[plant]]
+check = "service-samba-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "samba", version = "2:4.22.11+dfsg-0+deb13u2" }]
+values = [
+  { fact = "unit", argument = "smbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "nmbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "samba-ad-dc.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-samba-off"
+# The package also has the unit of the domain controller, enabled. It does not start on a file server.
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "samba", version = "2:4.19.5+dfsg-4ubuntu9.10" }]
+values = [
+  { fact = "unit", argument = "smbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "nmbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "samba-ad-dc.service", planted_value = "enabled inactive", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-snmp-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "snmpd", version = "5.9.4+dfsg-2+deb13u1" }]
+values = [{ fact = "unit", argument = "snmpd.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-snmp-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "snmpd", version = "5.9.4+dfsg-1.1ubuntu3.3" }]
+values = [{ fact = "unit", argument = "snmpd.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-ssh-active"
+distributions = ["debian 13"]
+not_on_range = "the tool signs in to the machine through this service, so a planted machine would refuse every read"
+values = [{ fact = "unit", argument = "ssh.service", planted_value = "disabled inactive", clean_value = "enabled active" }]
+
+[[plant]]
+check = "service-ssh-active"
+# ssh.socket starts the service, so the unit file is disabled.
+distributions = ["ubuntu 24.04"]
+not_on_range = "the tool signs in to the machine through this service, so a planted machine would refuse every read"
+values = [{ fact = "unit", argument = "ssh.service", planted_value = "disabled inactive", clean_value = "disabled active" }]
+
+[[plant]]
+check = "service-telnet-server-off"
+# No package has the socket unit that the check reads: the package expects inetd to start the
+# server. So the range writes the unit.
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "inetutils-telnetd", version = "2:2.6-3+deb13u3" },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd.socket", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted telnet server on port 23
+
+[Socket]
+ListenStream=23
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+''' },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd@.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: one connection of the planted telnet server
+
+[Service]
+ExecStart=-/usr/sbin/telnetd
+StandardInput=socket
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "inetutils-telnetd.socket" },
+]
+values = [{ fact = "unit", argument = "inetutils-telnetd.socket", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-telnet-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "install_package", name = "inetutils-telnetd", version = "2:2.5-3ubuntu4.2" },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd.socket", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted telnet server on port 23
+
+[Socket]
+ListenStream=23
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+''' },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd@.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: one connection of the planted telnet server
+
+[Service]
+ExecStart=-/usr/sbin/telnetd
+StandardInput=socket
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "inetutils-telnetd.socket" },
+]
+values = [{ fact = "unit", argument = "inetutils-telnetd.socket", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-tftp-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "tftpd-hpa", version = "5.2+20240610-3" }]
+values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-tftp-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "tftpd-hpa", version = "5.2+20150808-1.4build1" }]
+values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "generated active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-web-proxy-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "squid", version = "6.13-2+deb13u4" }]
+values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-web-proxy-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "squid", version = "6.14-0ubuntu0.24.04.5" }]
+values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-web-server-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "nginx", version = "1.26.3-3+deb13u12" }]
+values = [
+  { fact = "unit", argument = "apache2.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "nginx.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-web-server-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "nginx", version = "1.24.0-2ubuntu7.23" }]
+values = [
+  { fact = "unit", argument = "apache2.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "nginx.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-x-display-manager-off"
+# The machine has no X server, so lightdm starts no seat.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/lightdm/lightdm.conf.d/90-seawall-range.conf", content = "[LightDM]\nstart-default-seat=false\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "lightdm", version = "1.32.0-6+deb13u1" },
+  { action = "systemctl", verb = "enable-now", unit = "lightdm.service" },
+]
+values = [
+  { fact = "unit", argument = "gdm.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "gdm3.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "lightdm.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "sddm.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-x-display-manager-off"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/lightdm/lightdm.conf.d/90-seawall-range.conf", content = "[LightDM]\nstart-default-seat=false\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "lightdm", version = "1.30.0-0ubuntu14" },
+  { action = "systemctl", verb = "enable-now", unit = "lightdm.service" },
+]
+values = [
+  { fact = "unit", argument = "gdm.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "gdm3.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "lightdm.service", planted_value = "indirect active", clean_value = "not-found" },
+  { fact = "unit", argument = "sddm.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "package-prelink-absent"
+# The archive has no prelink. An entry of the dpkg status file stands in for it, as for rsh-client.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/var/lib/dpkg/info/prelink.list", content = "", mode = "0644", owner = "root", group = "root" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Package: prelink" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Status: install ok installed" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Priority: optional" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Section: misc" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Maintainer: Seawall range <range@invalid>" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Architecture: all" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Version: 0.0.20131005-1" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "Description: Seawall range stand-in: an installed prelink" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "" },
+]
+values = [{ fact = "package_version", argument = "prelink", planted_value = "0.0.20131005-1", clean_value = "not-installed" }]
+
+[[plant]]
+check = "package-prelink-absent"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "prelink", version = "0.0.20131005-1.1ubuntu1" }]
+values = [{ fact = "package_version", argument = "prelink", planted_value = "0.0.20131005-1.1ubuntu1", clean_value = "not-installed" }]
+
+[[plant]]
+check = "service-failed-units"
+# A service of Type=simple has started once its process runs, so enable --now exits 0.
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-failed.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted service that fails
+
+[Service]
+ExecStart=/bin/false
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-failed.service" },
+]
+values = [{ fact = "active_units", planted_value = "seawall-range-failed.service simple failed failed 0\nseawall-range-restart.service simple activating auto-restart 67\nssh.service notify active running 0", clean_value = "ssh.service notify active running 0" }]
+
+[[plant]]
+check = "service-restart-loop"
+# With no start limit, systemd restarts the service every second and never gives up.
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-restart.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted service that keeps restarting
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/bin/false
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-restart.service" },
+]
+values = [{ fact = "active_units", planted_value = "seawall-range-failed.service simple failed failed 0\nseawall-range-restart.service simple activating auto-restart 67\nssh.service notify active running 0", clean_value = "ssh.service notify active running 0" }]
+
+[[plant]]
+check = "package-ldap-client-absent"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "ldap-utils", version = "2.6.10+dfsg-1" }]
+values = [{ fact = "package_version", argument = "ldap-utils", planted_value = "2.6.10+dfsg-1", clean_value = "not-installed" }]
+
+[[plant]]
+check = "package-ldap-client-absent"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "ldap-utils", version = "2.6.10+dfsg-0ubuntu0.24.04.1" }]
+values = [{ fact = "package_version", argument = "ldap-utils", planted_value = "2.6.10+dfsg-0ubuntu0.24.04.1", clean_value = "not-installed" }]
+
+[[plant]]
+check = "package-talk-absent"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "talk", version = "0.17-19" }]
+values = [
+  { fact = "package_version", argument = "talk", planted_value = "0.17-19", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ntalk", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-talk-absent"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "talk", version = "0.17-18" }]
+values = [
+  { fact = "package_version", argument = "talk", planted_value = "0.17-18", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ntalk", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "service-apport-off"
+# The archive has no apport, so a unit that does nothing stands in for it.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/apport.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: a stand-in for the crash reporter
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "apport.service" },
+]
+values = [{ fact = "unit", argument = "apport.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-apport-off"
+# The Ubuntu image has the package, with the unit on.
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "systemctl", verb = "enable-now", unit = "apport.service" }]
+clean = [{ action = "systemctl", verb = "mask-now", unit = "apport.service" }]
+values = [{ fact = "unit", argument = "apport.service", planted_value = "enabled active", clean_value = "masked inactive" }]
+
+[[plant]]
+check = "service-autofs-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "autofs", version = "5.1.9-1.2+b1" }]
+values = [{ fact = "unit", argument = "autofs.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-autofs-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "autofs", version = "5.1.9-1ubuntu4.1" }]
+values = [{ fact = "unit", argument = "autofs.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-ctrl-alt-del-off"
+# The default of both images is the planted state. enable-now would start the target, which reboots
+# the machine, so the planted action is unmask.
+planted = [{ action = "systemctl", verb = "unmask", unit = "ctrl-alt-del.target" }]
+clean = [{ action = "systemctl", verb = "mask-now", unit = "ctrl-alt-del.target" }]
+values = [{ fact = "unit", argument = "ctrl-alt-del.target", planted_value = "disabled inactive", clean_value = "masked inactive" }]
+
+[[plant]]
+check = "service-kdump-off"
+distributions = ["debian 13"]
+planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.10.7" }]
+values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-kdump-off"
+distributions = ["ubuntu 24.04"]
+planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.10.3ubuntu2" }]
+values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails.

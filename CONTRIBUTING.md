@@ -18,7 +18,7 @@ Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 
 ## Add a check
 
-These steps are for a check that reads built facts and, when it has a fix, uses a built step type. The "Status" columns of [docs/designs/check_library.md](docs/designs/check_library.md), "Facts" and "Step types", name the built ones. Such a check needs no change to the helper. One step type that is not built yet is allowed too: `sshd_set`, with a setting of the table `sshd_settings`. A finding of such a check gives advice only, until the helper performs the step.
+These steps are for a check that reads built facts and, when it has a fix, uses a built step type. The "Status" columns of [docs/designs/check_library.md](docs/designs/check_library.md), "Facts" and "Step types", name the built ones. Such a check needs no change to the helper. Three step types that are not built yet are allowed too: `sshd_set`, `service_disable` and `firewall_default_drop`. `sshd_set` needs a setting of the table `sshd_settings`, and `service_disable` an entry of the table `units_disable`. A finding of such a check gives advice only, until the helper performs the step.
 
 A new fact, step type or entry in a closed list of the helper needs a task of its own. It changes `crates/protocol`, so it also changes `helper/SHA256SUMS`, as [AGENTS.md](AGENTS.md), "Build and test", says.
 
@@ -30,6 +30,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   An id never changes and is never reused.
     *   `profiles` always holds `strict`. "Profiles" gives the rule for `baseline`.
     *   A fix with the step `sshd_set` also has the key `setting`, such as `fix = { step = "sshd_set", setting = "maxauthtries-4" }`. The check must read the `sshd_option` of that keyword. Add the keyword to the list of `ssh-match-overrides` too. The advice names the line to write, because a person makes the change today.
+    *   A fix with the step `service_disable` also has the key `unit`, such as `fix = { step = "service_disable", unit = "avahi" }`. The check must read the fact `unit`. Give each unit two reads, one for the active state and one for the unit file state. A service is then a finding when it is active or its unit file state is `enabled`. A unit in the state `generated` or `indirect` can also start at boot. It is a finding only while it is active. The advice gives the `systemctl` command to run, says what stops without the service, and names the package to remove.
     *   When the check has a new read, the limits of `seawall retest` can be too small. The unit test `the_retest_limits_hold_every_read_of_the_library` in `crates/cli/src/commands/check.rs` then fails. Raise `CHECK_LIMITS` there, the limits of `crates/gateway/src/limits.rs` and `TimeoutStartSec` in `packaging/seawall-retest.service`, and correct the numbers in `docs/agents.md` and `docs/designs/seawall.md`.
     *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
 3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. "Range formats" in `docs/designs/check_library.md` gives the format and the built actions.
@@ -37,7 +38,9 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   `values` holds the planted value and the clean value of each read.
     *   When the range cannot plant the check, write `not_on_range` with the reason, and `values` only.
     *   When only a variant can plant the check, write `not_on_range` too, and add a `[[plant]]` entry with the `variant` name for each distribution. `firewall-one-manager` is an example.
-    *   When the plant of `package-below-fixed` installs a package other than `libde265-0`, also change `package_plants_install_the_versions_of_the_images` in `crates/checks/tests/plant_tests.rs` and the image keys of `range/machines.toml`. Today each image names one package, `planted_package`, with its planted and fixed versions.
+    *   When the plant installs a package, give the version that the snapshot of the distribution has. Plants that install the same package on the same distribution give the same version, which the test `every_plant_installs_the_same_version_of_a_package` checks. The package of `package-below-fixed` also has its planted and fixed versions in the image keys of `range/machines.toml`.
+    *   When the image has a package that a clean machine must not have, use `remove_package` in `clean`. For a unit, use `systemctl` with the verb `mask-now`.
+    *   When the archive has no such package, write a stand-in: a unit file with `write_file`, or an entry of the `dpkg` status file with `append_line`.
     *   When the fix is `firewall_restrict_port` on a port other than 8080, add a forward of that port to `range/up.sh`. The health check `tcp_connect` of the fix cases connects to the port through the address of the planted machine.
 4.  Write the committed plant scripts again with the command that follows. Then read their diff.
 
@@ -52,12 +55,12 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     ```
 
 6.  Add the check to the tests that hold a fixed list of the checks:
-    *   `the_checks_of_the_library` in `crates/checks/tests/library_tests.rs`, and `SSHD_CHECKS` in the same file for a check that reads `sshd_option` or `sshd_match_keywords`
+    *   `the_checks_of_each_profile` in `crates/checks/tests/library_tests.rs`, and `SSHD_CHECKS` in the same file for a check that reads `sshd_option` or `sshd_match_keywords`, or `SERVICE_CHECKS` for a check of `services`
     *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
     *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of `crates/gateway/src/limits.rs`
-    *   In `crates/gateway/tests/gateway_tests.rs`: `CHECKS`, sorted by id, for a check of `baseline` outside the SSH options, or `STRICT_ONLY` for one of `strict` only, `check_server`, `check_batch`, and `assert_check_lines` with its callers. The SSH options come from `range/plants.toml`
+    *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. The totals of `status` and `report` count all of them
     *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file, or into `VARIANT_ONLY` when a variant plants it
-    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with the step `sshd_set` or `firewall_default_drop` stays out of the list. For a check of one distribution only, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with the step `sshd_set`, `firewall_default_drop` or `service_disable` stays out of the list. For a check of one distribution only, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
 7.  Update the documents that name or count the checks:
     *   [checks-library/README.md](checks-library/README.md)
     *   The table "What is planted where" of [range/README.md](range/README.md)

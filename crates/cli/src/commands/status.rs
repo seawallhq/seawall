@@ -8,6 +8,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use gateway::limits::RESULTS_MAX_RESPONSE;
 use serde_json::{Map, Value};
 
 use crate::commands::check::{check_check_item, check_line};
@@ -22,10 +23,11 @@ pub(crate) const STATUS_LIMITS: Limits = Limits {
     timeout_hint: "The gateway can still be reading the record",
 };
 
-/// `status` of a run with the results of one target, up to the gateway's 16 MiB.
+/// `status` of a run with the results of one target. The gateway crate gives the size, from the
+/// values of the library.
 const RESULTS_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(60),
-    max_response: 16 * 1024 * 1024,
+    max_response: RESULTS_MAX_RESPONSE,
     timeout_hint: "The gateway can still be reading the record",
 };
 

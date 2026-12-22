@@ -209,6 +209,29 @@ fn package_plants_install_the_versions_of_the_images() {
     assert!(seen > 0);
 }
 
+/// Two planted versions of one package on one distribution would make the second install fail,
+/// because the first one is held.
+#[test]
+fn every_plant_installs_the_same_version_of_a_package() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let mut versions: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    for plant in plants.plants() {
+        for distribution in plant.distributions() {
+            for action in plant.planted() {
+                let Action::InstallPackage { name, version } = action else {
+                    continue;
+                };
+                let first = *versions
+                    .entry((distribution, name))
+                    .or_insert(version.as_str());
+                assert_eq!(first, version, "{} {name} {distribution}", plant.check());
+            }
+        }
+    }
+    assert!(versions.len() > 2);
+}
+
 /// The design's cap on untested checks: the range plants at least 95% of the checks, some of them
 /// only with a variant.
 #[test]
@@ -225,7 +248,10 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
             !plants.any(|p| p.check() == *id && p.variant().is_some())
         })
         .collect();
-    assert_eq!(not_on_range, BTreeSet::from(["ssh-pubkey-auth"]));
+    assert_eq!(
+        not_on_range,
+        BTreeSet::from(["service-ssh-active", "ssh-pubkey-auth"])
+    );
     let checks = every_check(&library).len();
     assert!(
         not_on_range.len() * 20 <= checks,
@@ -292,6 +318,41 @@ fn machine_selection() {
         "firewall-open-ports-ruled",
         "firewall-unexpected-listener",
         "firewall-seawall-tables-loaded",
+        "package-ftp-client-absent",
+        "package-nis-client-absent",
+        "package-rsh-client-absent",
+        "package-telnet-client-absent",
+        "service-avahi-off",
+        "service-bluetooth-off",
+        "service-cups-off",
+        "service-dhcp-server-off",
+        "service-dns-server-off",
+        "service-dnsmasq-off",
+        "service-ftp-server-off",
+        "service-inetd-off",
+        "service-ldap-server-off",
+        "service-mail-imap-off",
+        "service-mta-local-only",
+        "service-nfs-server-off",
+        "service-nis-server-off",
+        "service-rpcbind-off",
+        "service-rsync-server-off",
+        "service-samba-off",
+        "service-snmp-off",
+        "service-telnet-server-off",
+        "service-tftp-server-off",
+        "service-web-proxy-off",
+        "service-web-server-off",
+        "service-x-display-manager-off",
+        "package-prelink-absent",
+        "service-failed-units",
+        "service-restart-loop",
+        "package-ldap-client-absent",
+        "package-talk-absent",
+        "service-apport-off",
+        "service-autofs-off",
+        "service-ctrl-alt-del-off",
+        "service-kdump-off",
     ];
     assert_eq!(checks_of(Role::Planted, "debian 13", None), base);
     assert_eq!(checks_of(Role::Clean, "ubuntu 24.04", None), base);
@@ -582,6 +643,10 @@ fn format_refusals() {
         "{ action = \"systemctl\", verb = \"enable-now\", unit = \"ssh\" }",
         "planted[0].unit",
     );
+    action(
+        "{ action = \"systemctl\", verb = \"mask\", unit = \"ssh.service\" }",
+        "planted[0].verb: is not enable-now, try-reload-or-restart, mask-now or unmask",
+    );
     let useradd = |name: &str, uid: u32, shell: &str, password: &str| {
         format!(
             "{{ action = \"useradd\", name = \"{name}\", uid = {uid}, shell = \"{shell}\", password = \"{password}\" }}"
@@ -613,12 +678,20 @@ fn format_refusals() {
         "{ action = \"install_package\", name = \"libde265-0\", version = \"x1\" }",
         "planted[0].version",
     );
+    action(
+        "{ action = \"remove_package\", name = \"A\" }",
+        "planted[0].name",
+    );
+    action(
+        "{ action = \"remove_package\", name = \"ftp\", version = \"1.0\" }",
+        "unknown field",
+    );
     // Each built action loads.
     let all = format!(
-        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}]\n{SSH_VALUES}",
+        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}]\n{SSH_VALUES}",
         write("/etc/x", "0644", "root", "a"),
         useradd("guest", 2000, "/bin/sh", "empty"),
     );
     let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
-    assert_eq!(loaded.plants()[0].planted().len(), 5);
+    assert_eq!(loaded.plants()[0].planted().len(), 8);
 }

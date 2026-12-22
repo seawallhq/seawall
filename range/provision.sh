@@ -10,7 +10,9 @@
 #
 # The role of the machine (range/machines.toml) sets the apt sources:
 #   clean, planted  the sources become the dated snapshot of the image, and python3 is installed
-#                   for the planted listener.
+#                   for the planted listener. On Ubuntu, they also have the suite noble-updates
+#                   of the snapshot: the image has libraries from it, and some plant packages
+#                   install only with a package of the same version.
 #   default         /etc/apt stays as the image has it. Each apt call of this script reads the
 #                   snapshot list and keeps its package lists and cache in folders of its own
 #                   under /var/lib/seawall-range/apt/, so the image's running apt timers share
@@ -111,6 +113,9 @@ deb %s %s-security %s
 ' \
     "$archive" "$VERSION_CODENAME" "$components" "$security" "$VERSION_CODENAME" "$components" \
     >"$list"
+  if [ "$ID" = ubuntu ] && [ "$SEAWALL_ROLE" != default ]; then
+    printf 'deb %s %s-updates %s\n' "$archive" "$VERSION_CODENAME" "$components" >>"$list"
+  fi
   apt_get update
 
   # helper/install.md step 1: the packages. qemu-guest-agent answers on the admin channel that
