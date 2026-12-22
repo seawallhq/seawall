@@ -145,5 +145,8 @@ for f in "$run"/*.console "$run"/*.qemu.log; do
     cp "$f" "$logs/"
   fi
 done
+# owner goes last. scripts/check-integration.sh stops only a range whose owner file holds its token, so a
+# removal that is cut short must leave that file for the next try.
+find "$run" -mindepth 1 -maxdepth 1 ! -name owner -exec rm -rf {} +
 rm -rf "$run"
 echo "down.sh: the range is stopped, its logs are in $logs/"

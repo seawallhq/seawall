@@ -110,7 +110,7 @@ Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256
 
 A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
 
-`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
+`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. It deletes the file `owner` last, so a deletion that is cut short leaves that file. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
 
 The variables:
 

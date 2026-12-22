@@ -186,7 +186,31 @@ async fn capture(suite: &Suite) -> Result<(), String> {
     let path = suite.run_folder().join("capture/tool.pcap");
     let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let seen: Seen = capture::check(&bytes)?;
-    seen.complete()
+    seen.complete()?;
+    let log = suite.compose(&["logs", "--no-color", "capture-tool"], None);
+    nothing_dropped(&log.await?.success()?)
+}
+
+/// Refuses a capture that missed packets. At its end, `tcpdump` prints how many the kernel dropped. It
+/// prints a line for the interface only when that dropped some.
+fn nothing_dropped(log: &str) -> Result<(), String> {
+    let mut kernel = false;
+    for line in log.lines() {
+        // Compose puts the name of the container before each line.
+        let line = line.split_once("| ").map_or(line, |(_, text)| text);
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let [count, "packet" | "packets", "dropped", "by", place] = words[..] {
+            if count != "0" {
+                return Err(format!("the capture is not whole: {line}"));
+            }
+            kernel |= place == "kernel";
+        }
+    }
+    if kernel {
+        Ok(())
+    } else {
+        Err("tcpdump did not say how many packets the kernel dropped".to_owned())
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +225,28 @@ mod tests {
         assert_eq!(not_in_sink(ipv4), ["2001:db8:ffff::1"]);
         assert_eq!(not_in_sink(ipv6), ["192.0.2.1"]);
         assert_eq!(not_in_sink("IP 10.89.0.10.1 > 192.0.2.1.99: UDP").len(), 2);
+    }
+
+    #[test]
+    fn a_capture_that_dropped_packets_is_refused() {
+        let log = |end: &str| {
+            format!(
+                "capture-tool-1  | tcpdump: listening on eth0, link-type EN10MB (Ethernet)\n\
+                 capture-tool-1  | 80 packets captured\n\
+                 capture-tool-1  | 80 packets received by filter\n{end}"
+            )
+        };
+        let whole = "capture-tool-1  | 0 packets dropped by kernel\n";
+        assert_eq!(nothing_dropped(&log(whole)), Ok(()));
+        for lost in [
+            "capture-tool-1  | 1 packet dropped by kernel\n",
+            "capture-tool-1  | 10 packets dropped by kernel\n",
+            "capture-tool-1  | 0 packets dropped by kernel\ncapture-tool-1  | 3 packets dropped by interface\n",
+            "capture-tool-1  | 0 packets dropped by interface\n",
+            "",
+        ] {
+            assert!(nothing_dropped(&log(lost)).is_err(), "{lost:?}");
+        }
     }
 
     #[test]

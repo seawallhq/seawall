@@ -17,9 +17,12 @@ x-build: &build
     DEBIAN_SNAPSHOT: "${DEBIAN_SNAPSHOT}"
 
 services:
-  # Only built, never started: the other images copy its programs.
+  # Only built, never started: the other images copy its programs. It has no profile, because Compose
+  # before 5.6.0 refuses the context service:builder when the profile of builder is off. Without
+  # network_mode, Compose makes a default network for it, which has a way out.
   builder:
-    profiles: [build]
+    scale: 0
+    network_mode: none
     build:
       context: ../..
       dockerfile: range/domain/images/builder/Dockerfile

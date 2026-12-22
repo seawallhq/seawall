@@ -41,6 +41,35 @@ fn the_two_range_test_zones_differ_only_in_the_proof() {
     assert_eq!(rest, without.lines().collect::<Vec<_>>());
 }
 
+/// The lines of one service of `compose.yaml`, without their indent.
+fn service(name: &str) -> Vec<&'static str> {
+    let compose = include_str!("../../../../range/domain/compose.yaml");
+    let head = format!("  {name}:");
+    compose
+        .lines()
+        .skip_while(|line| *line != head)
+        .skip(1)
+        .take_while(|line| line.starts_with("    "))
+        .map(str::trim)
+        .collect()
+}
+
+/// Compose before 5.6.0 refuses the context `service:builder` when the profile of `builder` is off. So
+/// `builder` has no profile, and its scale keeps it from being started. Without `network_mode`, Compose
+/// makes a default network for it, with a way out of the host.
+#[test]
+fn the_builder_is_always_enabled_and_never_started() {
+    let builder = service("builder");
+    assert!(builder.contains(&"scale: 0"), "{builder:?}");
+    assert!(builder.contains(&"network_mode: none"), "{builder:?}");
+    assert!(!builder.iter().any(|line| line.starts_with("profiles:")));
+    for name in ["stub-ct", "tool"] {
+        let lines = service(name);
+        assert!(lines.contains(&r#"builder: "service:builder""#), "{name}");
+        assert!(lines.contains(&"profiles: [lookup]"), "{name}");
+    }
+}
+
 /// The lines of a provider file, each split at its one space: the value and the provider.
 fn provider_lines(text: &str) -> Vec<(&str, &str)> {
     assert!(text.ends_with('\n'));

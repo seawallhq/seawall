@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests range/domain/up.sh and range/domain/down.sh with a stub docker first on PATH, so no container
 # starts, and with the real openssl. It checks the files of <run folder>/run/ with their modes, the lock on
-# run/, each failing step, signals, the time limits of down.sh, and that a failed cleanup keeps run/ for
-# a second try.
+# run/, each failing step, signals, the time limits of up.sh and down.sh, and that a failed cleanup keeps
+# run/ for a second try.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd -P)" || exit 1
@@ -17,7 +17,7 @@ tmp="$(mktemp -d "${TMPDIR:-/tmp}/range-domain-test.XXXXXX")" || exit 1
 tmp="$(cd "$tmp" && pwd -P)" || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
-# The stub docker. It writes each call to $STUB_CALLS, with the profiles of its environment for down.
+# The stub docker. It writes each call to $STUB_CALLS, with the profiles of its environment.
 # STUB_FAIL=<word> fails the compose call with that word. STUB_HANG=<word> makes it ignore TERM and wait,
 # with its process id in $STUB_CALLS.hanging. A call of docker run empties the folder as the real one does.
 # The arguments of a curl call go to $STUB_CALLS.curl, one on each line.
@@ -157,8 +157,9 @@ for mask in 077 002; do
   check "the project" grep -qE '^COMPOSE_PROJECT_NAME=seawall-domain-[0-9]+$' "$dir/run/compose.env"
   check "no marker is left in a zone" not grep -rqE '@[A-Z_]+@' "$dir/run/zones"
   check "the certificate is for the stub" openssl verify -CAfile "$dir/run/config/ca.crt" "$dir/run/tls/stub-ct.crt"
-  ends 0 "$(down_line)" "$down" "$dir"
-  check "down gets the profile build" grep -qxF "down lookup,build" "$tmp/calls"
+  check "the profiles" grep -qxF "COMPOSE_PROFILES=lookup" "$dir/run/compose.env"
+  ends 0 "$(down_line)" env COMPOSE_PROFILES=wrong "$down" "$dir"
+  check "down reads the profiles from compose.env only" grep -qxF "down " "$tmp/calls"
   check "run/ is gone" [ ! -e "$dir/run" ]
   check "a log for each container" grep -qxF "log of sink" "$dir/logs/sink.log"
   check "export/ stays" [ "$(cat "$dir/export/record")" = kept ]

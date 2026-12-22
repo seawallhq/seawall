@@ -71,14 +71,11 @@ empty_run() {
 
 if [ -f "$env_file" ]; then
   image=$(sed -n 's/^DEBIAN_IMAGE=//p' "$env_file")
-  profiles=$(sed -n 's/^COMPOSE_PROFILES=//p' "$env_file")
   # The environment wins over the file for docker compose, so no name of the file may be in it.
   while IFS='=' read -r name _; do
     unset "$name"
   done <"$env_file"
   unset COMPOSE_ENV_FILES COMPOSE_PATH_SEPARATOR
-  # Without the profile of builder, down keeps the image of builder.
-  export COMPOSE_PROFILES="$profiles,build"
 
   mkdir -p "$dir/logs"
   end=$((SECONDS + ${limit:-60}))

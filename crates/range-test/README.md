@@ -162,7 +162,7 @@ The cases run in this order:
 | `lookup-scope-check` | The gateway accepts the scope file of the range |
 | `lookup-planted` | One packet to 192.0.2.1 and one to 2001:db8:ffff::1 leave `tool`, and `sink` logs both |
 | `lookup-record` | The exported record has at least one line, and `scripts/verify_chain.py` accepts it. The case needs `lookup-scope-check` |
-| `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. The case needs `lookup-resolve` and `lookup-planted` |
+| `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. `tcpdump` reports 0 dropped packets. The case needs `lookup-resolve` and `lookup-planted` |
 
 A case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>`, and the suite stops the containers. The last line is `seawall-range-test: PASS domain` or `seawall-range-test: FAIL domain <case>`. The case is `up` or `down` when a script of the range failed, and `interrupted` after a signal.
 
