@@ -7,8 +7,8 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use domain::decision::{
-    Action, Decision, DecisionError, MAX_STATE, Proof, Signing, State, StateError, Terms, decide,
-    verify,
+    Action, Decision, DecisionError, MAX_GROWN, MAX_STATE, Proof, Signing, State, StateError,
+    Terms, decide, verify,
 };
 use domain::net::ipnet::IpNet;
 use domain::reasons::Reason;
@@ -753,10 +753,11 @@ fn the_reasons_and_the_signer_text_have_their_form() {
     refused(with_signer(&long(257)), Reason::BadTerms);
 }
 
-/// The first and the last character of each block of format characters. They have no form of their
-/// own or change the order of the text, so a printed line can look different from the signed bytes.
+/// The first and the last character of each block of characters that a text cannot hold: they show
+/// nothing, change the order of the text or break its line, so a printed line can look different from
+/// the signed bytes.
 #[test]
-fn a_format_character_in_a_text_is_refused() {
+fn a_character_that_hides_or_moves_text_is_refused() {
     let latest = after([]);
     let results = |c: char| {
         let reason = format!("{REASON}{c}{REASON}");
@@ -784,26 +785,30 @@ fn a_format_character_in_a_text_is_refused() {
     };
     for (first, last) in [
         ('\u{ad}', '\u{ad}'),
+        ('\u{34f}', '\u{34f}'),
         ('\u{600}', '\u{605}'),
         ('\u{61c}', '\u{61c}'),
         ('\u{6dd}', '\u{6dd}'),
         ('\u{70f}', '\u{70f}'),
         ('\u{890}', '\u{891}'),
         ('\u{8e2}', '\u{8e2}'),
-        ('\u{180e}', '\u{180e}'),
+        ('\u{115f}', '\u{1160}'),
+        ('\u{17b4}', '\u{17b5}'),
+        ('\u{180b}', '\u{180f}'),
         ('\u{200b}', '\u{200f}'),
-        ('\u{202a}', '\u{202e}'),
-        ('\u{2060}', '\u{2064}'),
-        ('\u{2066}', '\u{206f}'),
+        ('\u{2028}', '\u{202e}'),
+        ('\u{2060}', '\u{206f}'),
+        ('\u{3164}', '\u{3164}'),
+        ('\u{fe00}', '\u{fe0f}'),
         ('\u{feff}', '\u{feff}'),
-        ('\u{fff9}', '\u{fffb}'),
+        ('\u{ffa0}', '\u{ffa0}'),
+        ('\u{fff0}', '\u{fffb}'),
         ('\u{110bd}', '\u{110bd}'),
         ('\u{110cd}', '\u{110cd}'),
         ('\u{13430}', '\u{1343f}'),
         ('\u{1bca0}', '\u{1bca3}'),
         ('\u{1d173}', '\u{1d17a}'),
-        ('\u{e0001}', '\u{e0001}'),
-        ('\u{e0020}', '\u{e007f}'),
+        ('\u{e0000}', '\u{e0fff}'),
     ] {
         for c in [first, last] {
             let (except, over, authorised) = results(c);
@@ -1106,14 +1111,25 @@ fn two_decisions_on_one_state_have_the_same_place() {
     assert_ne!(one.to_bytes(), two.to_bytes());
 }
 
+/// A decision that can add entries leaves room below the limit, so that a revocation always fits.
 #[test]
-fn a_state_holds_at_most_one_mebibyte() {
+fn a_full_state_can_still_be_revoked() {
     // One `except` line of this host with a port of five digits has 25 bytes beside its reason.
     let key = |port| ("range.test".to_owned(), port);
     let line = |reason: usize| 25 + reason;
-    let mut latest = after([except("range.test", 10_000)]);
+    let short = || Signing {
+        approver: "a".to_owned(),
+        probe_host_key: None,
+        ..signing()
+    };
+    let mut latest = after([
+        Decision::ConfirmHosts(hosts(&[("www.range.test", &["192.0.2.10"])])),
+        Decision::ConfirmRange(net("192.0.2.0/28")),
+        except("range.test", 10_000),
+    ]);
+    latest.signing = short();
     let mut port = 10_001;
-    let mut room = MAX_STATE - latest.to_bytes().unwrap().len();
+    let mut room = MAX_GROWN - latest.to_bytes().unwrap().len();
     while room > 3 * line(1000) {
         latest.exceptions.insert(key(port), "x".repeat(1000));
         port += 1;
@@ -1130,18 +1146,66 @@ fn a_state_holds_at_most_one_mebibyte() {
         reason: "x".repeat(reason),
     };
     let fits = room - line(0);
-    let largest = next(&latest, last(fits)).unwrap();
-    let bytes = largest.to_bytes().unwrap();
+    let mut full = decide(DOMAIN, Some(&latest), last(fits), short()).unwrap();
+    assert_eq!(full.to_bytes().unwrap().len(), MAX_GROWN);
+    let form = Err(DecisionError::Form(StateError));
+    assert_eq!(decide(DOMAIN, Some(&latest), last(fits + 1), short()), form);
+    for decision in [
+        Decision::Authorise(terms()),
+        Decision::ConfirmHosts(hosts(&[("a.range.test", &["192.0.2.1"])])),
+        Decision::ConfirmRange(net("198.51.100.0/24")),
+        over("a.range.test", "198.51.100.7"),
+        except("a.range.test", 443),
+    ] {
+        assert_eq!(decide(DOMAIN, Some(&full), decision, short()), form);
+    }
+    // The other decisions fit, also with the longest values of the lines that they change.
+    full.seq = u64::MAX - 1;
+    for decision in [
+        Decision::Revoke,
+        Decision::Sign,
+        Decision::UnconfirmHosts(names(&["www.range.test"])),
+        Decision::UnconfirmRange(net("192.0.2.0/28")),
+        unexcept("range.test", 10_000),
+    ] {
+        let mut long = signing();
+        long.approver = "x".repeat(32);
+        assert!(
+            decide(DOMAIN, Some(&full), decision.clone(), long).is_ok(),
+            "{decision:?}"
+        );
+    }
+}
+
+#[test]
+fn a_state_holds_at_most_one_mebibyte() {
+    let mut state = State::parse(FULL.as_bytes()).unwrap();
+    let mut port = 10_000;
+    let mut add = |state: &mut State, reason: usize| {
+        let key = ("range.test".to_owned(), port);
+        state.exceptions.insert(key, "x".repeat(reason));
+        port += 1;
+    };
+    // One of these `except` lines has 25 bytes beside its reason.
+    let mut room = MAX_STATE - FULL.len();
+    while room > 3 * 1025 {
+        add(&mut state, 1000);
+        room -= 1025;
+    }
+    while room > 1025 {
+        add(&mut state, 500);
+        room -= 525;
+    }
+    add(&mut state, room - 25);
+    let bytes = state.to_bytes().unwrap();
     assert_eq!(bytes.len(), MAX_STATE);
-    assert_eq!(State::parse(&bytes).unwrap(), largest);
-    assert_eq!(
-        next(&latest, last(fits + 1)),
-        Err(DecisionError::Form(StateError))
-    );
+    assert_eq!(State::parse(&bytes).unwrap(), state);
     let over = String::from_utf8(bytes).unwrap();
-    let over = over.replace(&format!(" {port} "), &format!(" {port} x"));
+    let over = replaced(&over, "signed-by Jane", "signed-by JJane");
     assert_eq!(over.len(), MAX_STATE + 1);
     assert_eq!(State::parse(over.as_bytes()), Err(StateError));
+    state.terms.signed_by.insert(0, 'J');
+    assert_eq!(state.to_bytes(), Err(StateError));
 }
 
 #[test]

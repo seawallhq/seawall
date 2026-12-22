@@ -33,6 +33,10 @@ pub const FIRST_LINE: &str = "seawall-domain 1";
 /// The most bytes of a state.
 pub const MAX_STATE: usize = 1_048_576;
 
+/// The most bytes of a state after a decision that can add entries. The rest of [`MAX_STATE`] is room
+/// for the lines that every decision changes, so that a full state can still be revoked.
+pub const MAX_GROWN: usize = MAX_STATE - 1024;
+
 /// The `prev` of the first state of a domain.
 const NO_PREV: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -104,6 +108,14 @@ impl Action {
         Action::Unexcept,
         Action::Sign,
     ];
+
+    /// Whether the action can add entries or lengthen the terms.
+    fn can_grow(self) -> bool {
+        match self {
+            Action::Authorise | Action::Confirm | Action::Override | Action::Except => true,
+            Action::Revoke | Action::Unconfirm | Action::Unexcept | Action::Sign => false,
+        }
+    }
 
     /// The name in the `action` line.
     pub fn as_str(self) -> &'static str {
@@ -308,7 +320,10 @@ pub fn decide(
     };
     state.apply(decision).map_err(DecisionError::Refused)?;
     // The rendering checks every value that no rule above names, and the size.
-    state.to_bytes()?;
+    let size = state.to_bytes()?.len();
+    if action.can_grow() && size > MAX_GROWN {
+        return Err(StateError.into());
+    }
     Ok(state)
 }
 
@@ -335,6 +350,9 @@ impl State {
 
     /// The state of these bytes, if they have the form exactly: the bytes that
     /// [`State::to_bytes`] gives for it, and no others.
+    ///
+    /// The limit of 366 days is a rule of [`decide`] and not of the form, so a state with a later end
+    /// parses.
     pub fn parse(bytes: &[u8]) -> Result<Self, StateError> {
         if bytes.len() > MAX_STATE {
             return Err(StateError);
@@ -726,42 +744,52 @@ fn valid_reason(reason: &str) -> bool {
     valid_text(reason, 20, 1000)
 }
 
-/// A text of a person: its length in characters, no control or format character, no white space at
-/// either end, and no three single quotes in a row, which would end the TOML string that holds the
-/// state.
+/// A text of a person: its length in characters, no control character and none that
+/// [`hides_or_moves_text`], no white space at either end, and no three single quotes in a row, which
+/// would end the TOML string that holds the state.
 fn valid_text(text: &str, least: usize, most: usize) -> bool {
     (least..=most).contains(&text.chars().count())
-        && !text.chars().any(|c| c.is_control() || is_format(c))
+        && !text
+            .chars()
+            .any(|c| c.is_control() || hides_or_moves_text(c))
         && text.trim() == text
         && !text.contains("'''")
 }
 
-/// Whether Unicode gives the character the general category `Cf` (format), as of Unicode 18.0. Such a
-/// character shows nothing or changes the order of the text, such as U+200B and U+202E, so a printed
-/// line can look different from the bytes that an approver signs.
-fn is_format(c: char) -> bool {
+/// Whether the character shows nothing, changes the order of the text or breaks its line, such as
+/// U+200B, U+202E and U+2028. A printed line can then look different from the bytes that an approver
+/// signs.
+///
+/// These are the characters of Unicode 18.0 with the general category `Cf`, `Zl` or `Zp`, or with the
+/// property `Default_Ignorable_Code_Point`. The table is fixed, so that the form of a state does not
+/// change with a toolchain.
+fn hides_or_moves_text(c: char) -> bool {
     matches!(
         c,
         '\u{ad}'
+            | '\u{34f}'
             | '\u{600}'..='\u{605}'
             | '\u{61c}'
             | '\u{6dd}'
             | '\u{70f}'
             | '\u{890}'..='\u{891}'
             | '\u{8e2}'
-            | '\u{180e}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}'
-            | '\u{2066}'..='\u{206f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}'
-            | '\u{fff9}'..='\u{fffb}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fffb}'
             | '\u{110bd}'
             | '\u{110cd}'
             | '\u{13430}'..='\u{1343f}'
             | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0001}'
-            | '\u{e0020}'..='\u{e007f}'
+            | '\u{e0000}'..='\u{e0fff}'
     )
 }
