@@ -1631,15 +1631,16 @@ fn check_of_a_target_not_in_scope_and_of_no_target() {
     );
     let lines = empty.records();
     assert_eq!(lines.len(), 2);
-    for (line, phase) in lines.iter().zip(["started", "complete"]) {
+    let outputs = [
+        json!({"phase": "started", "targets": [], "profiles": {}, "hosts": {}}),
+        json!({"phase": "complete", "targets": [], "profiles": {}}),
+    ];
+    for (line, outputs) in lines.iter().zip(outputs) {
         assert_eq!(line["kind"], "run");
         assert_eq!(line["action"], "check");
         assert_eq!(line["corr"], answer["corr"]);
         assert_eq!(line["state"], Value::Null);
-        assert_eq!(
-            line["outputs"],
-            json!({"phase": phase, "targets": [], "profiles": {}})
-        );
+        assert_eq!(line["outputs"], outputs);
     }
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(response["lines"], json!([]));
@@ -1696,9 +1697,15 @@ fn the_scope_file_and_the_request_choose_the_profile() {
         assert_eq!(line["outputs"]["profile"], "strict");
     }
     let started = &gw.records()[0];
+    let host_key = server.host_key.fingerprint(Default::default()).to_string();
     assert_eq!(
         started["outputs"],
-        json!({"phase": "started", "targets": ["web-1"], "profiles": {"web-1": "strict"}})
+        json!({
+            "phase": "started",
+            "targets": ["web-1"],
+            "profiles": {"web-1": "strict"},
+            "hosts": {"web-1": {"host": "127.0.0.1", "port": server.port, "host_key": host_key}},
+        })
     );
     assert_eq!(response["status"]["targets"][0]["profile"], "strict");
 
@@ -2000,6 +2007,40 @@ fn report_of_a_target_that_was_never_checked_exits_1() {
     let report = client.send(r#"{"op":"report"}"#);
     assert_eq!(report["targets"], json!([]));
     assert_eq!(report["exit"], 0);
+}
+
+/// The run of one machine is never the state of another machine that took its name.
+#[test]
+fn report_of_a_target_with_another_host_key_exits_1_until_its_next_run() {
+    let key = random_key();
+    let clean_server = || {
+        check_server(
+            &key,
+            Reply::value("disabled"),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        )
+    };
+    let (old, new) = (clean_server(), clean_server());
+    let gw = scope_gateway(Some(&old.target("web-1", &old.host_key)), Some(&key));
+    let mut client = gw.connect();
+    run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], 0);
+
+    // The same host and port with another host key, then the new machine.
+    let scopes = [
+        old.target("web-1", &new.host_key),
+        new.target("web-1", &new.host_key),
+    ];
+    for scope in scopes {
+        fs::write(gw.dir.path("scope.toml"), scope).unwrap();
+        let report = client.send(r#"{"op":"report"}"#);
+        assert_eq!(report["exit"], 1, "{report}");
+        assert_eq!(report["targets"], json!([never_checked("web-1")]));
+    }
+    run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], 0);
 }
 
 #[test]

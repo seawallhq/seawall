@@ -3,7 +3,12 @@
 //! The current state of a target is the set of its lines in the latest complete run of `check`
 //! that lists it. A run that stopped, was interrupted or still goes does not count, and neither
 //! do the lines of `retest` and `fix_plan`, which belong to no run. So a finding that was fixed
-//! since the last run still shows until the next one.
+//! since the last run still shows until the next one, and a weakness that `retest` found again
+//! does not show until then: `seawall status` shows it.
+//!
+//! A run counts only for the machine that it checked. Its `started` line holds the host, the
+//! port and the host key of each target, and a target whose scope-file entry now has others, or
+//! whose run has none, has no complete run.
 //!
 //! `Scanner` takes the record lines one at a time, as `evidence::read_chain` gives them, and
 //! keeps the lines of the open run and the latest state of each target. `finish` gives the
@@ -53,9 +58,19 @@ struct Lines {
 #[derive(Debug)]
 struct Current {
     corr: String,
+    /// The `scope::Target::identity` of the target in the run, or null in a line without one.
+    identity: Value,
     /// The `time` of the run's `complete` line.
     time: Value,
     profile: Value,
+    lines: Lines,
+}
+
+/// One target of the open run.
+#[derive(Debug)]
+struct OpenTarget {
+    profile: Value,
+    identity: Value,
     lines: Lines,
 }
 
@@ -63,8 +78,8 @@ struct Current {
 #[derive(Debug)]
 struct OpenRun {
     corr: String,
-    /// The profile and the lines of each target of the run.
-    targets: BTreeMap<String, (Value, Lines)>,
+    /// The targets of the run, by name.
+    targets: BTreeMap<String, OpenTarget>,
 }
 
 /// Reads the record one line at a time.
@@ -90,9 +105,9 @@ impl Scanner {
                 // A `run_in_progress` refusal has the run's `corr` and no target.
                 if let Some(open) = self.open.as_mut().filter(|o| o.corr == corr)
                     && let Some(target) = line["target"].as_str()
-                    && let Some((_, lines)) = open.targets.get_mut(target)
+                    && let Some(target) = open.targets.get_mut(target)
                 {
-                    lines.add(line);
+                    target.lines.add(line);
                 }
             }
             _ => {}
@@ -111,8 +126,12 @@ impl Scanner {
                     .flatten()
                     .filter_map(Value::as_str)
                     .map(|name| {
-                        let profile = outputs["profiles"][name].clone();
-                        (name.to_string(), (profile, Lines::default()))
+                        let target = OpenTarget {
+                            profile: outputs["profiles"][name].clone(),
+                            identity: outputs["hosts"][name].clone(),
+                            lines: Lines::default(),
+                        };
+                        (name.to_string(), target)
                     })
                     .collect();
                 self.open = Some(OpenRun {
@@ -127,32 +146,35 @@ impl Scanner {
                 if phase != Some("complete") {
                     return;
                 }
-                for (target, (profile, lines)) in open.targets {
+                for (name, target) in open.targets {
                     let current = Current {
                         corr: open.corr.clone(),
+                        identity: target.identity,
                         time: line["time"].clone(),
-                        profile,
-                        lines,
+                        profile: target.profile,
+                        lines: target.lines,
                     };
-                    self.current.insert(target, current);
+                    self.current.insert(name, current);
                 }
             }
         }
     }
 
-    /// The `targets` of the answer, in the order of `names`, and whether every line of every
+    /// The `targets` of the answer, in the order of `targets`, and whether every line of every
     /// target counts as accepted. A target with a gate line, with the target line or with no
-    /// complete run does not.
+    /// complete run does not. Each target comes with its name and its identity in the scope
+    /// file: a run of another identity is a run of another machine, so it does not count.
     pub fn finish<'a>(
         &self,
-        names: impl IntoIterator<Item = &'a str>,
+        targets: impl IntoIterator<Item = (&'a str, Value)>,
         library: &Library,
     ) -> (Vec<Value>, bool) {
         let mut accepted = true;
-        let targets = names
+        let targets = targets
             .into_iter()
-            .map(|name| {
-                let (entry, ok) = entry(name, self.current.get(name), library);
+            .map(|(name, identity)| {
+                let current = self.current.get(name).filter(|c| c.identity == identity);
+                let (entry, ok) = entry(name, current, library);
                 accepted &= ok;
                 entry
             })
@@ -260,16 +282,20 @@ mod tests {
         })
     }
 
+    /// The identity of the machine behind a target's name in these tests.
+    fn identity(target: &str) -> Value {
+        json!({ "host": target, "port": 22, "host_key": "SHA256:a" })
+    }
+
     /// A `run` line of the run on these targets, each with the profile `strict`.
     fn run(corr: &str, phase: &str, targets: &[&str]) -> Value {
         let profiles: BTreeMap<&str, &str> = targets.iter().map(|t| (*t, "strict")).collect();
-        line(
-            "run",
-            json!(corr),
-            Value::Null,
-            Value::Null,
-            json!({ "phase": phase, "targets": targets, "profiles": profiles }),
-        )
+        let mut outputs = json!({ "phase": phase, "targets": targets, "profiles": profiles });
+        if phase == "started" {
+            let hosts: BTreeMap<&str, Value> = targets.iter().map(|t| (*t, identity(t))).collect();
+            outputs["hosts"] = json!(hosts);
+        }
+        line("run", json!(corr), Value::Null, Value::Null, outputs)
     }
 
     fn checked(corr: &str, target: &str, check: &str, state: &str) -> Value {
@@ -305,7 +331,7 @@ mod tests {
         for l in lines {
             scanner.line(l);
         }
-        let (targets, accepted) = scanner.finish(names.iter().copied(), library);
+        let (targets, accepted) = scanner.finish(names.iter().map(|n| (*n, identity(n))), library);
         (targets, u8::from(!accepted))
     }
 
@@ -346,6 +372,29 @@ mod tests {
                 "findings": [],
             })]
         );
+    }
+
+    #[test]
+    fn a_run_of_another_machine_under_the_same_name_does_not_count() {
+        let lines = complete("r1", "web-1", &[(LOGIN, "clean")]);
+        assert_eq!(report(&lines, &["web-1"]).1, 0);
+        for (field, value) in [
+            ("host", json!("web-1b")),
+            ("port", json!(2222)),
+            ("host_key", json!("SHA256:b")),
+        ] {
+            let mut lines = lines.clone();
+            lines[0]["outputs"]["hosts"]["web-1"][field] = value;
+            let answer = report(&lines, &["web-1"]);
+            assert_eq!(answer, (vec![never("web-1")], 1), "{field}");
+            // A run of the new machine counts.
+            lines.extend(complete("r2", "web-1", &[(LOGIN, "clean")]));
+            assert_eq!(report(&lines, &["web-1"]).1, 0, "{field}");
+        }
+        // A `started` line with no `hosts` says nothing about the machine.
+        let mut lines = lines;
+        lines[0]["outputs"].as_object_mut().unwrap().remove("hosts");
+        assert_eq!(report(&lines, &["web-1"]), (vec![never("web-1")], 1));
     }
 
     #[test]

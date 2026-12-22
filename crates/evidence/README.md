@@ -4,10 +4,10 @@ This crate is the library of the record: it writes record lines, reads them back
 
 ## Files
 
-*   [src/lib.rs](src/lib.rs): the entry point, with `read_all`, `record_files`, `verify_chain` and `read_chain`, which checks the chain and reads the lines in one pass.
+*   [src/lib.rs](src/lib.rs): the entry point, with `read_all`, `record_files`, `verify_chain` and `read_chain`, which checks the chain and reads the lines in one pass. `Snapshot` fixes the end of the record, so a read can go on while the writer appends.
 *   [src/event.rs](src/event.rs): the versions, the kinds and the states of each version, the reasons of version 2 and the key order of a line.
 *   [src/writer.rs](src/writer.rs): `Writer::open` and `Writer::append`, which write, flush and start a new file by size.
-*   [tests/chain_tests.rs](tests/chain_tests.rs): an edited line, a removed line, swapped lines, a chain across two files, the version of each line, the three fixed samples and `read_chain` against `read_all` and `verify_chain`.
+*   [tests/chain_tests.rs](tests/chain_tests.rs): an edited line, a removed line, swapped lines, a chain across two files, the version of each line, the three fixed samples and `read_chain` against `read_all` and `verify_chain`. A snapshot ends at its last line after more appends.
 *   [tests/sample/v1/](tests/sample/v1/): the frozen version 1 sample, a record of seven lines in two files, and its last fingerprint in `last-fingerprint`.
 *   [tests/sample/mixed/](tests/sample/mixed/): the frozen mixed sample, the version 1 sample continued with version 2 lines, and its last fingerprint.
 *   [tests/sample/v3/](tests/sample/v3/): the version 3 sample, the mixed sample continued with version 3 lines, and its last fingerprint.

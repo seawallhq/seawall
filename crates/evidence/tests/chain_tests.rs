@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use evidence::{
-    Error, Event, Kind, REASONS, State, VERSION, Writer, ZERO_FINGERPRINT, fingerprint, read_all,
-    read_chain, verify_chain,
+    Error, Event, Kind, REASONS, Snapshot, State, VERSION, Writer, ZERO_FINGERPRINT, fingerprint,
+    read_all, read_chain, verify_chain,
 };
 use serde_json::json;
 
@@ -1027,6 +1027,31 @@ fn the_schema_names_every_reason() {
             "\"Reasons, version 2\" of docs/evidence-schema.md does not name {reason}"
         );
     }
+}
+
+/// A snapshot holds the lines that the record had when it was taken, also after appends to its
+/// last file and to a new one.
+#[test]
+fn a_snapshot_ends_at_its_last_line() {
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    let mut w = Writer::open(&dir, 2000).unwrap();
+    let empty = Snapshot::take(&dir).unwrap();
+    let mut taken = Vec::new();
+    for n in 0..20 {
+        let fp = w.append(&event(&format!("host-{n}"))).unwrap();
+        taken.push((Snapshot::take(&dir).unwrap(), fp));
+    }
+    assert!(file(&dir, 2).exists());
+    assert_eq!(empty.read_chain(|_| {}).unwrap(), ZERO_FINGERPRINT);
+    let all = read_all(&dir).unwrap();
+    for (i, (snapshot, fp)) in taken.iter().enumerate() {
+        let mut seen = Vec::new();
+        assert_eq!(snapshot.read_chain(|line| seen.push(line)).unwrap(), *fp);
+        assert_eq!(seen, all[..=i]);
+    }
+    let missing = tmp.0.join("missing");
+    assert!(matches!(Snapshot::take(&missing), Err(Error::Io(_))));
 }
 
 /// `read_chain` on a broken record gives the error of `verify_chain`.

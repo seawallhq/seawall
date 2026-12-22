@@ -581,13 +581,23 @@ struct Entry {
 }
 
 /// The `outputs` of a `run` line: the phase, the targets in run order and the profile of each.
+/// The `started` line also holds the identity of each target under `hosts`, so that `report`
+/// never takes the run of one machine for the state of another under the same name.
 fn run_outputs(phase: &str, runs: &[(scope::Target, String)]) -> Value {
     let targets: Vec<&str> = runs.iter().map(|(t, _)| t.name.as_str()).collect();
     let profiles: Map<String, Value> = runs
         .iter()
         .map(|(t, p)| (t.name.clone(), Value::from(p.as_str())))
         .collect();
-    json!({ "phase": phase, "targets": targets, "profiles": profiles })
+    let mut outputs = json!({ "phase": phase, "targets": targets, "profiles": profiles });
+    if phase == "started" {
+        let hosts: Map<String, Value> = runs
+            .iter()
+            .map(|(t, _)| (t.name.clone(), t.identity()))
+            .collect();
+        outputs["hosts"] = Value::Object(hosts);
+    }
+    outputs
 }
 
 /// The response when a record line could not be written.
@@ -1711,8 +1721,8 @@ impl Gateway {
                 return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
             }
         };
-        let names = targets.iter().map(|t| t.name.as_str());
-        let (targets, accepted) = scanner.finish(names, &self.library);
+        let wanted = targets.iter().map(|t| (t.name.as_str(), t.identity()));
+        let (targets, accepted) = scanner.finish(wanted, &self.library);
         json!({
             "ok": true,
             "targets": targets,
@@ -1751,7 +1761,7 @@ impl Gateway {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `retest`: it reads the record with the writer lock held, picks the closed pairs and
+    /// Runs `retest`: it reads the record up to its last line, picks the closed pairs and
     /// the open human-only pairs (`retest.rs`), and loads the scope file. In scope-file order, it
     /// runs the gate of each target, then the checks of the target's pairs and every check with
     /// `retest = "always"` (`check_flow::retest_checks`), with action `retest`. A target that the scope file does not hold goes to `skipped`, and a pair
@@ -1813,11 +1823,15 @@ impl Gateway {
         response
     }
 
-    /// Reads the whole record with `evidence::read_chain` while it holds the writer lock, so no
-    /// append runs in the middle of the read.
+    /// Reads the record up to the line that is its last when the read starts. It holds the writer
+    /// lock only to fix that end, so no append is cut in the middle, and a long read never delays
+    /// a line, such as that of `stop`.
     fn read_record(&self, f: impl FnMut(Value)) -> Result<String, evidence::Error> {
-        let _record = self.lock_record();
-        evidence::read_chain(&self.config.record, f)
+        let snapshot = {
+            let _record = self.lock_record();
+            evidence::Snapshot::take(&self.config.record)?
+        };
+        snapshot.read_chain(f)
     }
 
     /// The writer lock. A poisoned lock drops the writer, so the next append opens the record
@@ -3634,6 +3648,24 @@ mod tests {
         .join();
         assert!(joined.is_err());
         assert!(gateway.lock_runs().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_is_written_during_a_read_of_the_record() {
+        let (gateway, dir) = test_gateway("read");
+        let first = status(&gateway)["fingerprint"].clone();
+        let mut seen = 0;
+        let read = gateway.read_record(|_| {
+            seen += 1;
+            // A read that held the writer lock would block here. `try_lock` fails instead.
+            assert!(gateway.record.try_lock().is_ok());
+            assert!(status(&gateway)["fingerprint"].is_string());
+        });
+        // The read ends at the line that was the last when it started.
+        assert_eq!(seen, 1);
+        assert_eq!(json!(read.unwrap()), first);
+        assert_eq!(evidence::read_all(&gateway.config.record).unwrap().len(), 2);
         fs::remove_dir_all(dir).unwrap();
     }
 
