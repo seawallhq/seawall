@@ -285,7 +285,8 @@ impl Meta {
 }
 
 impl ReleaseMeta {
-    fn check(&self, id: &str) -> Result<(), DataError> {
+    /// Checks every rule of the form for the release `id`.
+    pub(crate) fn check(&self, id: &str) -> Result<(), DataError> {
         check_url(&self.url)
             .map_err(|why| DataError::invalid(format_args!("the url of {id} {why}")))?;
         let fetch_time = time(id, "fetch_time", &self.fetch_time)?;
@@ -345,7 +346,7 @@ fn read<T: DeserializeOwned>(bytes: &[u8], name: &str, max: usize) -> Result<T, 
     serde_json::from_slice(bytes).map_err(refused)
 }
 
-fn check_form_version(version: u64) -> Result<(), DataError> {
+pub(crate) fn check_form_version(version: u64) -> Result<(), DataError> {
     if version == u64::from(FORM_VERSION) {
         Ok(())
     } else {
@@ -406,8 +407,10 @@ pub(crate) fn check_url(url: &str) -> Result<(), String> {
         return Err("has a character that is not visible ASCII".to_string());
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    if host.is_empty() || host.starts_with(':') {
+    if authority.contains('@') {
+        return Err("has a user name or a password".to_string());
+    }
+    if authority.is_empty() || authority.starts_with(':') {
         return Err("has no host".to_string());
     }
     Ok(())

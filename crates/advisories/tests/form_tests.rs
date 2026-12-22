@@ -452,6 +452,7 @@ fn a_bad_field_of_the_meta_file_is_invalid() {
         "http://feed.example/",
         "https://",
         "https:///data",
+        "https://user:token@feed.example/data",
         "https://feed.example/a b",
     ] {
         invalid(field("url", json!(bad)), bad);

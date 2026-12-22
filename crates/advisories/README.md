@@ -24,12 +24,12 @@ Data that is missing, too old, too large or of an unknown form is a `DataError`,
 *   `fixes_above` gives two lists. `free` holds the fixes of the free archive. `subscription` holds the fixes above every free one, which a server gets only with Ubuntu Pro or the paid extended support of Debian.
 *   For a source with a `signed_kernel` alias, the caller passes the version of the binary package. The version of the signed source can sort above the feed's version of the same kernel.
 *   Two empty lists mean that the data lists no fix above the installed version. They do not say that the package has no known weakness.
-*   On Ubuntu, a FIPS version is compared with FIPS versions only. When the data has none for the package, the answer is `Missing`. The error is for that package, and the caller can go on with the others.
+*   On Ubuntu, a FIPS version is compared with FIPS versions only. When the data has none for the package, the answer is `Missing`. The answer is also `Missing` for any version of a `-fips` source with no entry. The error is for that package, and the caller can go on with the others.
 *   `AdvisoryIndex::build` does not compare `file_sha256` with the file. The program that reads the file does.
 
 ## Limits of the data
 
-**`linux-bluefield`.** This kernel has no entry on Ubuntu 22.04 and 24.04, so an empty answer for it proves nothing. Its fixes are only in the ecosystems `Ubuntu:Nvidia-BlueField:22.04:LTS` and `Ubuntu:Nvidia-BlueField:24.04:LTS`. The feed does not say in which channel they are.
+**`linux-bluefield`.** The data does not cover this kernel on Ubuntu 22.04 and 24.04, so the answer for it there is `Missing`. Its fixes are only in the ecosystems `Ubuntu:Nvidia-BlueField:22.04:LTS` and `Ubuntu:Nvidia-BlueField:24.04:LTS`. The feed does not say in which channel they are.
 
 **Debian 11.** The release has no default source, because Debian's own tracker no longer lists it. An operator can add one under `sources`. For such a source, an entry is `free` when the newest version of the source in the free archive (release, security and updates suites) is equal to or above the entry's version, and `debian-elts` otherwise, also when the free archive does not have the source. No converter applies this rule yet.
 

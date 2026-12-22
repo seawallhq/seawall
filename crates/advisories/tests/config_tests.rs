@@ -169,6 +169,7 @@ fn a_url_is_https_with_a_host() {
     for good in [
         "https://feed.example",
         "https://feed.example:8443/a?b#c",
+        "https://feed.example/a@b?c@d",
         &longest,
     ] {
         assert_eq!(load(&debian(good)).unwrap().sources[0].url, good);
@@ -185,6 +186,9 @@ fn a_url_is_https_with_a_host() {
         "https://#a",
         "https://:443/",
         "https://user@/",
+        "https://user@feed.example/",
+        "https://user:token@feed.example/data",
+        "https://@feed.example/",
         "https://feed.example/a b",
         "https://feed.example/\n",
         "https://feed.example/\t",

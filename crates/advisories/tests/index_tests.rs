@@ -125,6 +125,18 @@ fn a_value_made_by_hand_is_checked_again() {
         let error = AdvisoryIndex::build(good(), &meta).unwrap_err();
         assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
     }
+
+    let mut later_form = one.clone();
+    later_form.form_version = 2;
+    let error = AdvisoryIndex::build(good(), &later_form).unwrap_err();
+    assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
+
+    // The feed is older than the data time says, so `fresh` would accept old data.
+    let mut old_feed = one.clone();
+    old_feed.releases.get_mut("debian-13").unwrap().feed_time =
+        Some("2025-12-03T03:04:05Z".to_string());
+    let error = AdvisoryIndex::build(good(), &old_feed).unwrap_err();
+    assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
 }
 
 // --- Fixes -----------------------------------------------------------------------------------
@@ -313,6 +325,26 @@ fn every_entry_of_a_fips_source_counts() {
 }
 
 #[test]
+fn a_fips_source_with_no_entry_is_missing_also_without_the_marker() {
+    let index = index(
+        "ubuntu-20.04",
+        &[("linux-fips", "5.4.0-1100.110", UbuntuPro)],
+    );
+    for installed in ["5.4.0-1100.110", "5.4.0-1100.110+fips1"] {
+        missing(&index, "linux-aws-fips", installed);
+        let error = fresh(&index)
+            .fixes_above("linux-signed-aws-fips", installed)
+            .unwrap_err();
+        assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+    }
+    // At the last fix there is an entry to compare with, so the answer is empty.
+    assert_eq!(
+        fixes(&index, "linux-fips", "5.4.0-1100.110"),
+        (vec![], vec![])
+    );
+}
+
+#[test]
 fn a_debian_version_has_no_fips_rule() {
     let index = index("debian-13", &[("alpha", "1.0-2", Free)]);
     assert_eq!(
@@ -320,6 +352,30 @@ fn a_debian_version_has_no_fips_rule() {
         (vec!["1.0-2"], vec![])
     );
     assert_eq!(fixes(&index, "beta", "1.0-1+fips1"), (vec![], vec![]));
+}
+
+// --- Sources that the data does not cover ----------------------------------------------------
+
+#[test]
+fn the_bluefield_kernel_is_missing_where_the_data_does_not_cover_it() {
+    for release in ["ubuntu-22.04", "ubuntu-24.04"] {
+        let index = index(release, &[("linux", "5.15.0-2.2", Free)]);
+        missing(&index, "linux-bluefield", "5.15.0-1.1");
+        let error = fresh(&index)
+            .fixes_above("linux-signed-bluefield", "5.15.0-1.1")
+            .unwrap_err();
+        assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+        assert_eq!(fixes(&index, "linux-aws", "5.15.0-1.1"), (vec![], vec![]));
+    }
+    // The feed of Ubuntu 20.04 has this kernel in an ecosystem that the data covers.
+    let focal = index(
+        "ubuntu-20.04",
+        &[("linux-bluefield", "5.4.0-2.2", UbuntuPro)],
+    );
+    assert_eq!(
+        fixes(&focal, "linux-signed-bluefield", "5.4.0-1.1"),
+        (vec![], vec!["5.4.0-2.2"])
+    );
 }
 
 // --- Versions of each release ----------------------------------------------------------------

@@ -132,7 +132,7 @@ sources = [
 | --- | --- | --- | --- |
 | `max_age_days` | Integer, 1 to 60 | 7 | No |
 | `feed_dir` | Absolute path, at most 200 bytes, no part `..`, no NUL | `/var/lib/seawall-feed` | No |
-| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII | The five entries above | No |
+| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password | The five entries above | No |
 
 A missing table gives every default. `/etc/seawall/config.toml` holds no secret and is installed `0644 root root`, so the fetcher can read it.
 
@@ -177,7 +177,7 @@ pub struct ReleaseMeta {
 
 | `DataError` | When | Reason |
 | --- | --- | --- |
-| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with | `no_advisory_data` |
+| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with, a `-fips` source with no entry, a source that the data does not cover | `no_advisory_data` |
 | `Stale` | Data older than `max_age_days`, or dated more than one hour in the future | `advisory_data_stale` |
 | `TooLarge` | More bytes, entries or ids than a limit | `advisory_parse_failed` |
 | `UnknownForm` | `form_version` is not 1 | `advisory_parse_failed` |
@@ -190,7 +190,7 @@ The fetcher, not built yet, filters each feed. It keeps:
 | Debian tracker | Per source package and CVE, the release's entry with `status` `resolved` and a `fixed_version` | `fixed_version` `0` (never affected), urgency `unimportant`, `open` and `undetermined` entries, other releases |
 | Ubuntu OSV | From `osv/usn/` and `osv/cve/`, each `affected` entry whose ecosystem is in the release's row, with an `ECOSYSTEM` range whose events hold a `fixed` version. `channel` is `free` for the free ecosystem and `ubuntu-pro` for the others. Ids: the notice id, and the CVE ids of `upstream` without the prefix `UBUNTU-`. Entries of the same source, version and channel become one, with the ids of all | Entries without a fixed version. The live-patch notices of `osv/lsn/`, which add no version. Other ecosystems, among them `Ubuntu:Pro:FIPS:20.04:LTS` and `Ubuntu:Pro:FIPS-preview:22.04:LTS`, because FIPS-updates has an equal or higher fix for each of their sources, and `Ubuntu:Nvidia-BlueField:22.04:LTS` and `:24.04:LTS`, because the feed does not say in which channel their fixes are |
 
-Both folders of the Ubuntu archive are needed, because each has fixes that the other lacks. The FIPS fixes of `openssl`, `openssh` and the other userland sources are only under `osv/cve/`. `linux-bluefield` on Ubuntu 22.04 and 24.04 is only in the BlueField ecosystems, so it has no entry, and an empty answer for it proves nothing.
+Both folders of the Ubuntu archive are needed, because each has fixes that the other lacks. The FIPS fixes of `openssl`, `openssh` and the other userland sources are only under `osv/cve/`. `linux-bluefield` on Ubuntu 22.04 and 24.04 is only in the BlueField ecosystems, so it has no entry, and `fixes_above` answers `Missing` for it on these two releases.
 
 The rows that depend on the feeds' forms rely on AA1 and AA2, and a difference in a feed changes this table.
 
@@ -213,7 +213,7 @@ impl<'a> FreshIndex<'a> {
 pub struct Fixes<'a> { pub free: Vec<&'a Entry>, pub subscription: Vec<&'a Entry> }
 ```
 
-`build` checks the release file again and refuses an entry count that differs from `meta.json`. It does not compare `file_sha256`: the import does.
+`build` checks the release file again, and the form version and the release's own part of `meta.json`. It refuses an entry count that differs from `meta.json`. It does not compare `file_sha256`: the import does.
 
 `fresh` is the only way to `fixes_above`, so no caller can skip the age check. It refuses data older than `max_age_days`, and data dated more than one hour in the future, which otherwise stays fresh for years.
 
@@ -231,8 +231,11 @@ For such a source, the caller passes the version of the binary package. The sign
 *   For a source whose name, after the alias, ends in `-fips`, every entry counts. Such a source exists only in the FIPS archives, and some of its versions have no marker.
 *   For any other source, an installed FIPS version is compared with the FIPS entries, and any other version with the other entries.
 *   An installed FIPS version with no entry left to compare it with is `Missing`, never two empty lists. The FIPS archives ship sources that the feed does not list with a FIPS version, such as `gmp` on Ubuntu 22.04. The error is for one package, so a caller can report it and go on with the others.
+*   A source whose name, after the alias, ends in `-fips` and that has no entry is `Missing` too, whatever the installed version, because its versions do not always have the marker.
 
-So `no_advisory_data` also covers one FIPS package with no entry to compare it with, and `advisory_data_stale` also covers data dated more than one hour in the future. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
+**Sources that the data does not cover.** `linux-bluefield` on Ubuntu 22.04 and 24.04 is `Missing`, also through `linux-signed-bluefield`. A constant in `index.rs` lists these sources by release. The change that adds their ecosystems to "Releases" removes them from it.
+
+So `no_advisory_data` also covers one FIPS package with no entry to compare it with and one source that the data does not cover, and `advisory_data_stale` also covers data dated more than one hour in the future. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
 
 The crate edges: `crates/advisories` depends on `protocol`, `serde`, `serde_json` and `toml`. `crates/checks`, `crates/gateway`, `crates/fetch` and `crates/library-tool` will depend on `crates/advisories` (not built yet). `crates/advisories` depends on none of them.
 
@@ -402,7 +405,7 @@ The first item is built. The others are not built yet.
 | A feed changes form | `advisory_parse_failed` in the fetcher, then `advisory_data_stale` after 7 days | The weekly feed job and its issue | Days without package findings, shown as `check_failed` |
 | The alias rule does not fit a signed kernel source | A false clean for that kernel | A rule in place of a list. On 2026-12-22 it gave an existing source for every signed kernel source of the free and the subscription archives of the six releases. The range plant | A later source with another form of name |
 | A FIPS package has no FIPS entry in the feed | No answer for that package | The error `Missing` for that package, never an empty answer | The operator checks the package by hand |
-| `linux-bluefield` on Ubuntu 22.04 and 24.04 has no entry | A false clean for that kernel | None yet. The limit is stated here and in [crates/advisories/README.md](../../crates/advisories/README.md) | The kernel, until its ecosystems are in "Releases" or the check reports it as not judged |
+| `linux-bluefield` on Ubuntu 22.04 and 24.04 has no entry | No answer for that kernel | The error `Missing` for that kernel, never an empty answer | The operator checks the kernel by hand, until its ecosystems are in "Releases" |
 | A Pro-only fix confuses the operator | Wasted effort on an upgrade that cannot work | `ubuntu-pro-fix-available` | None |
 
 ## Additional Resources
