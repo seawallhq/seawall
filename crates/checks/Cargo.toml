@@ -7,6 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+advisories = { path = "../advisories" }
 protocol = { path = "../protocol" }
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

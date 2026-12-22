@@ -2,7 +2,7 @@
 
 This crate holds what each distribution says it fixed, and in which version. It implements "The `[advisories]` table", "Releases", "Seawall's form" and "The index and the evaluators" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md). It reads no file and opens no connection: a caller hands it bytes.
 
-No program uses the crate yet. The converters of the feeds and the package checks are not built yet.
+[crates/checks](../checks/README.md) uses the list of releases to read advisory records in the OSV format. No program uses the index yet. The converters of the feeds and the package checks are not built yet.
 
 ## Files
 

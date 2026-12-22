@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs models and local operation for Seawall. One piece of it is built, record version 4: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). No part of the tool writes them, and the rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
+This document designs models and local operation for Seawall. Two pieces of it are built. Record version 4 is one: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"), and no part of the tool writes them. The other is in `crates/checks`: the rendering of a draft with its marks, and the conversion of an OSV record ("The draft form and its rendering", "Structured import (OSV)"). No command uses it. The rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
 
 The owner set the scope on 2026-12-18. This design does five things:
 
@@ -473,14 +473,20 @@ As a convenience, `draft_add` and `draft_new` refuse an id that is already taken
 
 #### The draft form and its rendering
 
-Both the import and the model give a list of triples: package, distribution and fixed version. `crates/checks/src/draft.rs` renders them with an id into a `human-only` check file of fact `package_version`:
+Both the import and the model give a list of triples: package, distribution and fixed version. `crates/checks/src/draft.rs` renders them with an id into the text of an area file `packages` with one `human-only` check, which has one read of the fact `package_version` for each package:
 
 *   The map turns each source package into the binary packages that the operator names. A package with no map entry keeps its name.
-*   Packages in name order, distributions in order inside each package.
-*   A package name that matches `^[A-Za-z0-9_-]+$` is written as a bare key, any other in double quotes.
+*   Packages in name order. The check lists the distributions in name order. The first gives `finding_when`, and each other one has its own entry in `finding_when_by_distribution`, also when its version is the same, so the approver sees every version.
+*   A package name is the `argument` of its read, in double quotes.
+*   The title, the exposure, the profiles and `retest` are those of the built-in check `package-below-fixed`. The advice names the fixed versions when all packages share them, and otherwise points to the versions of the check.
 *   No comment line. The provenance is in the record, not in the bytes.
 
-The gateway checks each triple before rendering: the package matches `^[a-z0-9][a-z0-9+.-]{1,63}$`, the distribution is one of `debian 12`, `debian 13`, `ubuntu 22.04`, `ubuntu 24.04` and `ubuntu 26.04`, and the fixed version is a Debian version of at most 64 characters, as `Library::parse_area` requires. A triple that fails makes the draft invalid with its reason. Two triples with the same package and distribution and different versions make it invalid too.
+The rendering checks each triple after the map: the package matches `^[a-z0-9][a-z0-9+.-]{1,63}$`, the distribution is one of `debian 12`, `debian 13`, `ubuntu 22.04`, `ubuntu 24.04` and `ubuntu 26.04`, and the fixed version is a Debian version of at most 64 characters that sorts above `0`. The area format has no limit on the length of a version, so only this check holds it. At or below `0`, the check is never a finding. The same triple twice counts once. These cases refuse the draft with a reason:
+
+*   A triple that fails its check, or a map entry that names no binary package.
+*   Two triples with the same package and distribution and different versions, also when the versions sort equal.
+*   A package with no version for a distribution that another package has. A check compares every package on every distribution that it lists, so a comparison with the version of another distribution can give a false `clean`. The operator imports such packages one at a time through the map.
+*   More than 8 packages, the most reads that a check can have. A model draft can name more, and is refused then.
 
 Rendering is a pure function. The test parses a rendering, renders the parsed file again and compares the bytes, and it checks that the parse gives an equal `Check`.
 
@@ -504,10 +510,19 @@ Then it writes the `approval` line with action `check_approve`, the digest, the 
 
 `crates/checks/src/osv.rs` converts one OSV record, which the operator saved from a distribution's or osv.dev's published data. The command line reads the file, at most 1 MiB, and converts it locally:
 
-*   It reads each `affected` entry whose `package.ecosystem` is `Debian:<n>` (distribution `debian <n>`) or `Ubuntu:<yy.mm>` with or without `:LTS` (distribution `ubuntu <yy.mm>`). It skips `Ubuntu:Pro:` entries, whose fixes need an Ubuntu Pro subscription, and every other ecosystem.
-*   In each range of type `ECOSYSTEM`, an event `{"fixed": <version>}` gives the fixed version. An entry with no `fixed` event is listed as `unfixed` and skipped. Two different fixed versions for one package and distribution stop the import with `osv_ambiguous`.
-*   OSV names source packages. Each `--map <source>=<binary>[,<binary>...]` names the binary packages to check. A source package with no map is listed as `no_map` and skipped, because a name that is not installed reads `not-installed`, which is `clean`. `--map libde265=libde265` is the way to say that the names are equal.
-*   No triple left stops the import with `osv_no_fixed`.
+*   A record that is not of a known form stops the import with `osv_invalid`: a text over 1 MiB, JSON nested over 127 levels or with a repeated key, a `schema_version` whose major version is not 1, a `withdrawn` record, and a key that the converter reads with a wrong type. The limits are 2,000 `affected` entries, 100 ranges and 10,000 `versions` in an entry, 100 events in a range, and 1 to 200 printable ASCII characters for the id, an ecosystem and a package name. Other keys are ignored, because a minor version of the schema can add keys. No message quotes a value of the record that failed its check.
+*   Every entry needs a `package` with `ecosystem` and `name`. The schema also allows an entry without it, for Git details. The converter refuses the record then. No Debian or Ubuntu record that we sampled has one.
+*   It reads each `affected` entry whose `package.ecosystem` is `Debian:<n>` (distribution `debian <n>`) or `Ubuntu:<yy.mm>` with or without `:LTS` (distribution `ubuntu <yy.mm>`), when the distribution is one that a draft can name and has a row in the releases of `crates/advisories`. Today these are Debian 12 and 13 and Ubuntu 22.04 and 24.04. It lists every other entry as `other_ecosystem` and skips it, also each `Ubuntu:Pro:` entry, whose fix needs an Ubuntu Pro subscription.
+*   In each range of type `ECOSYSTEM`, an event `{"fixed": <version>}` gives the fixed version. The version `0` means "never affected" and is no fix.
+*   OSV calls a version affected when any entry, range or `versions` list of the package says so. So the converter judges all entries of one mapped package and distribution together. When none has a fix, each is listed as `unfixed` and skipped. When one has a fix, the pair gives a triple only if the record calls no version at or above the fix affected. A version of such a pair that is not a Debian version is `osv_invalid`. A `GIT` range names commits and changes nothing. Each of these stops the import with `osv_ambiguous`:
+    *   Two different fixed versions, also when one of them is `0`.
+    *   An entry with no fix.
+    *   An `ECOSYSTEM` range with no `fixed` event, or with a `last_affected` event.
+    *   An `introduced` or listed version at or above the fix.
+    *   A range of type `SEMVER`, whose versions are not compared.
+*   OSV names source packages. Each `--map <source>=<binary>[,<binary>...]` names the binary packages to check. A source package with no map is listed as `no_map`, or as `unfixed` when it has no fix, and skipped, because a name that is not installed reads `not-installed`, which is `clean`. `--map libde265=libde265` is the way to say that the names are equal.
+*   No triple left stops the import with `osv_no_fixed`, which keeps the skipped entries.
+*   Every `osv_invalid` check of the record comes before the first `osv_ambiguous` check, and `osv_no_fixed` comes last, so the reason does not depend on the order of the entries.
 
 The skipped entries are printed. The rendered text goes to the gateway as `draft_add` with `source`.
 
@@ -856,7 +871,7 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | HTTP client of the model service | `ureq` | 3.6.0 | `default-features = false`. The hosted route adds `rustls-no-provider` and `platform-verifier` | `modeld` | MIT OR Apache-2.0 |
 | TLS of the hosted route | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `modeld` | Apache-2.0 OR ISC OR MIT |
 | Peer user id, user lookup | `nix` | 0.32.0 | `socket`, `user` | `model`, `modeld` | MIT |
-| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` (new), `model`, `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
+| JSON | `serde`, `serde_json` | 1.0.230, 1.0.157 | `derive`, `float_roundtrip` | `checks` (default features, no `float_roundtrip`), `model`, `modeld`, `systemtests`, `rangetest` | MIT OR Apache-2.0 |
 | Digests | `sha2` | 0.11.3 | Default | `model`, `modeld`, `cli` (new), `systemtests` | MIT OR Apache-2.0 |
 | TOML | `toml` | 1.2.3 | As in the gateway | `model` | MIT OR Apache-2.0 |
 
@@ -868,7 +883,7 @@ Checked on 2026-12-18 with `cargo info`, `cargo tree` and `cargo metadata`. Each
 | `gpt-oss-120b` MXFP4 GGUF | The file's digest goes into `docs/model.md` | Downloaded by the operator |
 | OpenRouter, Nous Portal, direct providers | Their documentation and terms on the day of the build, linked in `docs/model.md` | The operator's account and key |
 
-Crate order, each depending only on those before it: `evidence`. `protocol`. `checks` (uses `protocol`). `model`, new (uses `checks`). `gateway` (uses `checks`, `evidence` and `protocol`, and the new `model`). `modeld`, new (uses `model`). `cli` (uses `evidence`, `gateway` and `protocol`, and the new `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
+Crate order, each depending only on those before it: `evidence`. `protocol`. `advisories` (uses `protocol`). `checks` (uses `advisories` and `protocol`). `model`, new (uses `checks`). `gateway` (uses `checks`, `evidence` and `protocol`, and the new `model`). `modeld`, new (uses `model`). `cli` (uses `evidence`, `gateway` and `protocol`, and the new `model`). `systemtests`, `rangetest` and `release` (tools, `publish = false`, use `evidence` and `model`, and run the binaries of the others).
 
 ### Target Files to Create/Modify
 
@@ -894,11 +909,11 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ch
 
 #### 3. `crates/checks/`
 
-*   `Cargo.toml` (Modify): `serde_json`.
-*   `src/lib.rs` (Modify): `valid_id` and the Debian version check become public. `Check::needed_reads()` already gives the pairs that a check reads, for the read bound.
+*   `Cargo.toml` (Modify): `advisories`, for its releases, and `serde_json`.
+*   `src/lib.rs` (Modify): `valid_id` becomes public. The Debian version check is public in `protocol::debver`. `Check::needed_reads()` already gives the pairs that a check reads, for the read bound.
 *   `src/draft.rs` (Create): `Triple`, `Map`, `render(id, &[Triple], &Map) -> Result<String, DraftError>`, `triples(&Check) -> Vec<Triple>` for the round-trip test, and `marks(advisory, &[Triple]) -> Vec<Mark>`, with the triple checks and the token rule of "Model drafts".
-*   `src/osv.rs` (Create): `convert(json: &str, &Map) -> Result<Import, OsvError>`, where `Import` holds the triples and the skipped entries with `unfixed` or `no_map`, and `OsvError` is `osv_invalid`, `osv_ambiguous` or `osv_no_fixed`.
-*   `tests/draft_tests.rs` (Create): rendering is stable byte for byte. The package file of `checks-library/` round-trips: parse, `triples`, render, parse gives an equal `Check`. Bare and quoted package keys. Each triple check. Marks: a whole token, a value inside a longer version, a value at the start and end of the text, a value next to `+`, `~`, `:` and `-`, an absent value.
+*   `src/osv.rs` (Create): `convert(json: &str, &Map) -> Result<Import, OsvError>`, where `Import` holds the triples and the skipped entries with `unfixed`, `no_map` or `other_ecosystem`, and `OsvError` is `osv_invalid`, `osv_ambiguous` or `osv_no_fixed`.
+*   `tests/draft_tests.rs` (Create): rendering is stable byte for byte. The package file of `checks-library/` round-trips: parse, `triples`, render, parse gives an equal `Check`. Package names with and without `+`, `.` and `-`. Each triple check. Marks: a whole token, a value inside a longer version, a value at the start and end of the text, a value next to `+`, `~`, `:` and `-`, an absent value.
 *   `tests/osv_tests.rs` (Create): one case for each rule of "Structured import".
 *   `tests/fixtures/osv/` (Create): a Debian record and an Ubuntu record for `libde265` with the fixed versions of `range/machines.toml` (`1.1.3-0+deb13u1` for Debian 13, `1.0.15-1ubuntu0.2` for Ubuntu 24.04), a record with an `Ubuntu:Pro:` entry, an unfixed entry, two fixed versions for one release, another ecosystem only, and a record that is not JSON.
 *   `README.md` (Modify).
@@ -955,7 +970,7 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ch
 *   `Cargo.toml` (Modify): `checks` and `sha2`, `model`.
 *   `src/main.rs` (Modify). Every command follows the base design's output rule (design, `crates/cli/`): text lines, `seawall: <text>` on standard error for an error, `fingerprint: <fp>` or `fingerprint: unknown` last, `--json` for one object with `ok`, `error`, `detail`, the command's fields and `fingerprint`, and exit 0, 2 for a usage error, 1 otherwise. A failed connection or a timeout is `gateway_unreachable`, and a response that is not of the gateway's form is `bad_response`. The commands that use the socket take `--socket <path>`, default `/run/seawall/gateway.sock`, and have a write timeout of 60 seconds.
     *   `check draft add <file>` reads the file, refuses locally with `input_too_large` (over 24 KiB) or `input_not_text`, and sends `draft_add`. Read timeout 120 seconds: a file write and a record line, plus a minute. Largest response 1 MiB. It prints `draft: <digest> <id> valid` or `draft: <digest> <id> invalid <reason>` (JSON `digest`, `id`, `valid`, `reason`). A refusal prints `draft add refused: <reason>`. Exit 0 when a valid draft is stored.
-    *   `check draft import --osv <file> --id <id> [--map <source>=<binary>[,<binary>...]]...` reads at most 1 MiB, converts it locally and prints `skipped: <source> <distribution> <unfixed|no_map>` for each skip. A conversion error exits 1 with `osv_unreadable`, `osv_invalid`, `osv_ambiguous` or `osv_no_fixed` and sends nothing. Then it sends `draft_add` with `source`, with the timeouts, size and output of `draft add` (JSON adds `skipped`).
+    *   `check draft import --osv <file> --id <id> [--map <source>=<binary>[,<binary>...]]...` reads at most 1 MiB, converts it locally and prints `skipped: <source> <ecosystem> <unfixed|no_map|other_ecosystem>` for each skip. A conversion error exits 1 with `osv_unreadable`, `osv_invalid`, `osv_ambiguous` or `osv_no_fixed` and sends nothing. Then it sends `draft_add` with `source`, with the timeouts, size and output of `draft add` (JSON adds `skipped`).
     *   `check draft list [--record <dir>]` reads the record itself, as `status` does, once more after 100 ms when the first read fails. It prints one line for each `draft` line in record order: `<digest> <id> <origin> valid|invalid approved|withdrawn|-` (JSON `drafts`, each with `digest`, `id`, `origin`, `valid`, `reason`, `status`, `seq`, `time`), then the fingerprint. Exit 0 when the record verifies.
     *   `check draft show <digest> [--record <dir>] [--content <dir>]` (model drafts add marks) reads the `draft` line and the content file and checks the digest. It prints the TOML with every control character but the line feed removed, then `origin:`, the `source` or the model lines (`model:`, `prompt:`, `output:`), and one `mark:` line for each triple of a model draft: `<package> <distribution> <fixed> package=<mark> version=<mark>`. It ends with the line "A package that is not installed under this name reads not-installed, which is clean. Check that each name is a binary package." and the fingerprint. JSON: `digest`, `id`, `text`, `origin`, `source`, `model_call`, `marks`. `draft_unknown`, `content_missing` and `content_mismatch` exit 1.
     *   `check approve <digest>` sends `check_approve`. Read timeout 120 seconds. Largest response 1 MiB. It prints `approved: <id> <digest>` (JSON `id`, `digest`) or `check approve refused: <reason>`. Exit 0 on approval.

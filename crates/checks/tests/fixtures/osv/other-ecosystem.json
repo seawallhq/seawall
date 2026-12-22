@@ -1,0 +1,31 @@
+{
+  "id": "EXAMPLE-OTHER-1",
+  "details": "Synthetic record: a package of another ecosystem.",
+  "modified": "2026-01-02T00:00:00Z",
+  "published": "2026-01-01T00:00:00Z",
+  "affected": [
+    {
+      "package": {
+        "name": "example-package",
+        "ecosystem": "PyPI"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "2.0.0"
+            }
+          ]
+        }
+      ],
+      "ecosystem_specific": {
+        "urgency": "not yet assigned"
+      }
+    }
+  ],
+  "schema_version": "1.9.2"
+}

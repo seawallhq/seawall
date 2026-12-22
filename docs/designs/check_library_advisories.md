@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs the `packages` area of the check library: every installed package below a version that its distribution has published as a security fix is a finding. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the Rust helper and `crates/protocol`, signed plans, the record version, the check format and the range. The crate `crates/advisories` is built: Seawall's form, the releases, the loader of the `[advisories]` table and the index. No program uses it yet. The rest of this document is not built yet: the feed parsers, `seawall-fetch` and its units, the two facts, the evaluators and the five checks, the import of the gateway, the commands of the command line, the fixture builder and the feed job.
+This document designs the `packages` area of the check library: every installed package below a version that its distribution has published as a security fix is a finding. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the Rust helper and `crates/protocol`, signed plans, the record version, the check format and the range. The crate `crates/advisories` is built: Seawall's form, the releases, the loader of the `[advisories]` table and the index. `crates/checks` uses its releases for the import of OSV records ([models_local_operation.md](models_local_operation.md), "Structured import (OSV)"). No program uses the index yet. The rest of this document is not built yet: the feed parsers, `seawall-fetch` and its units, the two facts, the evaluators and the five checks, the import of the gateway, the commands of the command line, the fixture builder and the feed job.
 
 The base design's check `package-below-fixed` ([seawall.md](seawall.md)) names one package, with its fixed versions written in the check file. The core document moves it into `checks-library/packages.toml` unchanged. This document keeps the check id and replaces its data with the full security data of each distribution, fetched daily on the tool's machine.
 
@@ -237,7 +237,7 @@ For such a source, the caller passes the version of the binary package. The sign
 
 So `no_advisory_data` also covers one FIPS package with no entry to compare it with and one source that the data does not cover, and `advisory_data_stale` also covers data dated more than one hour in the future. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
 
-The crate edges: `crates/advisories` depends on `protocol`, `serde`, `serde_json` and `toml`. `crates/checks`, `crates/gateway`, `crates/fetch` and `crates/library-tool` will depend on `crates/advisories` (not built yet). `crates/advisories` depends on none of them.
+The crate edges: `crates/advisories` depends on `protocol`, `serde`, `serde_json` and `toml`. `crates/checks` depends on `crates/advisories` and uses its releases. `crates/gateway`, `crates/fetch` and `crates/library-tool` will depend on it (not built yet). `crates/advisories` depends on none of them.
 
 The evaluators are not built yet. The core document's `Context` gets the field `advisories: Option<AdvisoryView<'a>>`, where `AdvisoryView` has `index: &AdvisoryIndex` (the one of the target's release), `now: u64` (Unix seconds, from the gateway's clock) and `max_age_days: u32`. The evaluators of `crates/checks/src/advisory_checks.rs`:
 
