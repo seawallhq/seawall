@@ -340,9 +340,10 @@ mod tests {
         let outcome = block_on(ssh_reconnect(&target, Arc::new(key), LONG));
         assert!(outcome.passed, "{outcome:?}");
         assert!(
-            outcome
-                .detail
-                .ends_with(&format!("{}, after 3 attempts", helper_checksum())),
+            outcome.detail.ends_with(&format!(
+                "{}, after 3 attempts to connect",
+                helper_checksum()
+            )),
             "{outcome:?}"
         );
         assert_eq!(server.connections(), 3);
@@ -371,7 +372,10 @@ mod tests {
                 .starts_with("no result within 1 seconds, last failure: connecting: "),
             "{outcome:?}"
         );
-        assert!(outcome.detail.ends_with(" attempts"), "{outcome:?}");
+        assert!(
+            outcome.detail.ends_with(" attempts to connect"),
+            "{outcome:?}"
+        );
         assert!(server.connections() > 1);
         assert!(server.commands().is_empty());
     }
@@ -385,7 +389,7 @@ mod tests {
         let outcome = block_on(ssh_reconnect(&target, Arc::new(key), LONG));
         assert_eq!(outcome.reason, Some("host_key_mismatch"), "{outcome:?}");
         assert!(
-            outcome.detail.ends_with(", after 2 attempts"),
+            outcome.detail.ends_with(", after 2 attempts to connect"),
             "{outcome:?}"
         );
         assert!(!outcome.detail.contains("last failure"), "{outcome:?}");
@@ -416,7 +420,10 @@ mod tests {
         let limit = Duration::from_secs(1);
         let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), limit));
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
-        assert!(outcome.detail.ends_with(" attempts"), "{outcome:?}");
+        assert!(
+            outcome.detail.ends_with(" attempts to connect"),
+            "{outcome:?}"
+        );
     }
 
     #[test]

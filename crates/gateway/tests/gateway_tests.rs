@@ -3222,7 +3222,10 @@ fn a_reload_after_the_apply_does_not_reverse_the_fix() {
     assert_eq!(response["state"], "applied", "{response}");
     assert_eq!(response["health"][0]["passed"], true, "{response}");
     let detail = response["health"][0]["detail"].as_str().unwrap();
-    assert!(detail.ends_with(", after 3 attempts"), "{response}");
+    assert!(
+        detail.ends_with(", after 3 attempts to connect"),
+        "{response}"
+    );
     assert_eq!(executor.ops(), ["apply", "confirm"]);
 }
 

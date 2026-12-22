@@ -21,13 +21,17 @@ All four arguments are required. The executor exits 2 for a usage error. It exit
 
 Before each mode, the executor runs the gateway's gate on the same SSH session. The host key must equal the pin. The output of `seawall-helper inspect helper_checksum` must equal a line of `helper/SHA256SUMS`, the helper that ships with the tool, for either architecture. A line of `helper/SHA256SUMS.previous`, the helper of the previous release, does not pass. The gateway reads such a target, but the executor changes nothing on it. A gate that fails runs no mode, with the reason `helper_checksum_mismatch` and a detail that names the installed checksum and both lines. An `apply` needs a `block` string and a `signature` string, with at most 8192 bytes of the two together. Any other `apply` is `malformed_request` before any connection. The executor checks no more of them: the helper on the target checks the signature. The executor writes no record line. It logs one line for each request to standard error, with no key material.
 
-sshd takes no connection for a moment while it reloads. So the executor connects again when the target refuses, resets or closes the connection before it shows its host key. The attempts have the 30 seconds of the gate. After that, the request fails with `unreachable`. The executor tries nothing else again, so it sends each command at most once. With more than one attempt, the detail of a failure gives their number.
+sshd takes no connection for a moment while it reloads. So the executor connects again for `confirm` and `reverse`. It does so when the target refuses, resets or closes the connection before it shows its host key. The attempts have the 30 seconds of the gate. After that, the request fails with `unreachable`.
+
+For `apply`, the executor connects once. The gateway checks for a `stop` before it sends `apply`, and the executor cannot see a later one. So a failed connection ends the `apply` with nothing sent to the target.
+
+The executor tries nothing else again, so it sends each command at most once. With more than one attempt, the detail of a failure ends in their number, such as `, after 3 attempts to connect`.
 
 ## Files
 
 *   [Cargo.toml](Cargo.toml): the crate and its binary `seawall-executord`. It uses the `scope` and `read` modules of the [gateway](../gateway/README.md) crate. It takes the forms of the step types and of the plan id, and the guard delay range, from the [protocol](../protocol/README.md) crate.
 *   [src/main.rs](src/main.rs): the arguments, the socket, the caller check, the framing, the request checks, the gate, the mode call and its exit mapping, and the responses.
-*   [tests/executor_tests.rs](tests/executor_tests.rs): the caller check, the refusals and `apply`, `confirm` and `reverse` against a test SSH server, also after two reset connections. The server keeps the standard input of each command: the exact block and signature for `apply`, and no bytes for the others.
+*   [tests/executor_tests.rs](tests/executor_tests.rs): the caller check, the refusals and `apply`, `confirm` and `reverse` against a test SSH server. `confirm` and `reverse` also run after two reset connections, and an `apply` whose connection is reset connects once. The server keeps the standard input of each command: the exact block and signature for `apply`, and no bytes for the others.
 
 ## Test
 

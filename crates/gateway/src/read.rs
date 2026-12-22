@@ -15,7 +15,8 @@
 //! refuses the call, and the gateway then reads each fact with its own `inspect` on the same
 //! connection, within the same channel timeout and deadline.
 //!
-//! The health check `ssh_reconnect` and the executor connect through `connect_again`. sshd closes
+//! The health check `ssh_reconnect`, and the executor for `confirm` and `reverse`, connect through
+//! `connect_again`. sshd closes
 //! its listening socket for a moment when it reloads, and a connection in that moment fails before
 //! the target shows its host key. `connect_again` tries only such a connection again, until the
 //! caller's limit ends it. No failure after the host key is tried again, so no command is sent
@@ -337,13 +338,14 @@ pub struct Attempts {
 
 impl Attempts {
     /// `detail` with the last failed connection, when the caller's limit ended the attempts, and
-    /// with the number of attempts, when there was more than one.
+    /// with the number of attempts, when there was more than one. The text says that they were
+    /// attempts to connect, because `detail` can be the failure of a command that was sent once.
     pub fn describe(&self, mut detail: String) -> String {
         if let Some(failure) = &self.last_failure {
             detail.push_str(&format!(", last failure: {failure}"));
         }
         if self.count > 1 {
-            detail.push_str(&format!(", after {} attempts", self.count));
+            detail.push_str(&format!(", after {} attempts to connect", self.count));
         }
         detail
     }
@@ -1100,11 +1102,11 @@ mod tests {
             .describe("x".into())
         };
         assert_eq!(describe(1, None), "x");
-        assert_eq!(describe(3, None), "x, after 3 attempts");
+        assert_eq!(describe(3, None), "x, after 3 attempts to connect");
         assert_eq!(describe(1, Some("y")), "x, last failure: y");
         assert_eq!(
             describe(2, Some("y")),
-            "x, last failure: y, after 2 attempts"
+            "x, last failure: y, after 2 attempts to connect"
         );
     }
 

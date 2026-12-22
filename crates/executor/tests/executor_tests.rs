@@ -690,29 +690,61 @@ fn apply_confirm_and_reverse_run_the_gate_then_the_mode() {
 fn a_connection_reset_before_the_host_key_is_tried_again_and_each_command_runs_once() {
     let (server, executor) = setup(HashMap::new());
     let mut client = executor.connect();
-    for (request, command, input) in [
+    for (request, command) in [
+        (CONFIRM, "confirm p1"),
         (
-            apply_request("p1", "ssh_disable_password_login", &[], Some(300)),
-            "apply ssh_disable_password_login p1 300",
-            [BLOCK, SIGNATURE].concat().into_bytes(),
-        ),
-        (CONFIRM.to_string(), "confirm p1", Vec::new()),
-        (
-            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#.to_string(),
+            r#"{"op":"reverse","target":"web-1","plan_id":"p1"}"#,
             "reverse p1",
-            Vec::new(),
         ),
     ] {
         server.reset_next(2);
-        let response = client.send(&request);
+        let response = client.send(request);
         assert_eq!(response["ok"], true, "{response}");
         assert_eq!(response["detail"], Value::Null, "{response}");
         assert_eq!(server.resets.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            server.take_runs(),
-            [(GATE.to_string(), Vec::new()), (command.to_string(), input)]
-        );
+        assert_eq!(server.take_commands(), [GATE, command]);
     }
+}
+
+#[test]
+fn an_apply_connects_once() {
+    let (server, executor) = setup(HashMap::new());
+    let mut client = executor.connect();
+    let request = apply_request("p1", "ssh_disable_password_login", &[], Some(300));
+    server.reset_next(2);
+    let response = client.send(&request);
+    refused(&response, "unreachable");
+    let detail = response["detail"].as_str().unwrap();
+    assert!(detail.starts_with("connecting: "), "{detail}");
+    assert!(!detail.contains("attempts"), "{detail}");
+    // The server resets one connection, so one more reset is left.
+    assert_eq!(server.resets.load(Ordering::SeqCst), 1);
+    assert!(server.take_commands().is_empty());
+    // Nothing was sent, so the same request can still run.
+    server.reset_next(0);
+    assert_eq!(client.send(&request)["ok"], true);
+    assert_eq!(
+        server.take_commands(),
+        [GATE, "apply ssh_disable_password_login p1 300"]
+    );
+}
+
+#[test]
+fn a_mode_failure_after_resets_counts_the_attempts_to_connect() {
+    let reply = Reply {
+        exit: None,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    let (server, executor) = setup(HashMap::from([("confirm p1".to_string(), reply)]));
+    server.reset_next(2);
+    let response = executor.connect().send(CONFIRM);
+    refused(&response, "no_result");
+    assert_eq!(
+        response["detail"], "no exit status, after 3 attempts to connect",
+        "{response}"
+    );
+    assert_eq!(server.take_commands(), [GATE, "confirm p1"]);
 }
 
 #[test]
