@@ -12,6 +12,7 @@ exposure = "initial-access"
 id = "package-below-fixed"
 title = "Every installed package is at or above its security fix"
 class = "human-only"
+retest = "always"
 read = [
   { fact = "package_version", argument = "libde265-0", finding_when = { version_below = "1.1.3-0+deb13u1" }, finding_when_by_distribution = { "ubuntu 24.04" = { version_below = "1.0.15-1ubuntu0.2" } } },
 ]

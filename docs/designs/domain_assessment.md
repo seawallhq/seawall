@@ -231,7 +231,7 @@ CUJ 1 to CUJ 5 belong to part one, CUJ 6 to CUJ 9 to part two. "Verification Pla
 | Approval model | The base design approves each fix. Domain assessment adds standing approvals: an approver records the authorisation and confirms hosts, and runs inside them need no further approval. "Alternatives Considered" weighs per-run approval. Each approval is signed with the approver key of the check library ("Signed domain decisions"). |
 | Check files | A second kind, outside check files, in `checks-library/outside/`. The inside format of the check library does not change. |
 | Record | Format version 3. Kinds `proof` and `discovery`. States `proved` and `not_proved`, and outcome states `completed` and `stopped`. New actions on existing kinds. |
-| Retest | `seawall retest` and its timer do not change: they re-run inside checks behind closed findings. Outside checks get the daily chain of "Runs". |
+| Retest | `seawall retest` and its timer do not change: they re-run inside checks behind closed findings and open human-only findings, and run every inside check with `retest = "always"` on every target. Outside checks get the daily chain of "Runs". |
 | Stop | `seawall stop` also refuses new runs and closes every open probe session and every lookup of a passive run. |
 | Status | `seawall status` also shows outside check lines, each domain's proof and authorisation, the allowlist state, the last completed run of each kind, and the stale and `overdue` marks. |
 | Threat model | New rows for the lookup service, the outside traffic, the probe, its key and the address echo services. |

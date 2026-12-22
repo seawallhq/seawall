@@ -1,5 +1,6 @@
-//! `retest`: asks the gateway to run the checks behind closed findings and open human-only
-//! findings again, and prints the lines of `check` and what it skipped.
+//! `retest`: asks the gateway to run again the checks behind closed findings and open human-only
+//! findings, and every check with `retest = "always"` on every target. It prints the lines of
+//! `check` and what the gateway skipped.
 
 use std::path::Path;
 

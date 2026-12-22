@@ -3096,7 +3096,108 @@ fn retest_lines(gw: &Gateway, response: &Value, from: usize) -> Vec<Value> {
     lines
 }
 
-/// CUJ 5: a weakness that returns after a fix is reported again, and only its check runs.
+/// The helper commands of a `retest` that runs only the `always` check on a target.
+const ALWAYS_COMMANDS: [&str; 3] = [
+    "inspect helper_checksum",
+    "inspect os_release",
+    "inspect package_version libde265-0",
+];
+
+/// The helper commands of a `retest` that runs the `always` check and `ssh-password-login`.
+const ALWAYS_AND_SSH_COMMANDS: [&str; 4] = [
+    "inspect helper_checksum",
+    "inspect os_release",
+    "inspect package_version libde265-0",
+    "inspect ssh_password_login",
+];
+
+/// Asserts the target, check id and state of each line, in order.
+fn assert_retest_lines(lines: &[Value], expected: &[(&str, &str, &str)]) {
+    let found: Vec<(&str, &str, &str)> = lines
+        .iter()
+        .map(|line| {
+            assert_eq!(line["kind"], "check");
+            (
+                line["target"].as_str().unwrap(),
+                line["outputs"]["check"].as_str().unwrap(),
+                line["state"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(found, expected);
+}
+
+/// Every `retest` runs the `always` check on every target, and a `findings` check only on a
+/// target with a closed finding of it.
+#[test]
+fn retest_runs_an_always_check_on_every_target() {
+    let key = random_key();
+    let start = || {
+        check_server(
+            &key,
+            Reply::value("enabled"),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        )
+    };
+    let (one, two) = (start(), start());
+    let scope = format!(
+        "{}{}",
+        one.target("web-1", &one.host_key),
+        two.target("web-2", &two.host_key)
+    );
+    let dir = prepare(Some(&scope), Some(&key));
+    // An open finding of a reversible check is not closed.
+    checked_record(
+        &dir,
+        &[
+            ("web-1", "ssh-password-login", evidence::State::Finding),
+            ("web-2", "ssh-password-login", evidence::State::Finding),
+        ],
+    );
+    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let mut client = gw.connect();
+    let response = client.send(RETEST);
+    let lines = retest_lines(&gw, &response, 2);
+    assert_retest_lines(
+        &lines,
+        &[
+            ("web-1", "package-below-fixed", "clean"),
+            ("web-2", "package-below-fixed", "clean"),
+        ],
+    );
+    assert_eq!(response["skipped"], json!([]));
+    assert_eq!(response["skipped_checks"], json!([]));
+    assert_eq!(one.commands(), ALWAYS_COMMANDS);
+    assert_eq!(two.commands(), ALWAYS_COMMANDS);
+
+    // The weakness of web-1 is gone, and a run of check closes its pair.
+    one.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    let response = run_check(&mut client, r#"{"op":"check","target":"web-1"}"#);
+    assert_eq!(response["lines"][3]["state"], "clean", "{response}");
+
+    // Both later re-tests run the always check again, also after its clean lines.
+    for _ in 0..2 {
+        let from = gw.records().len();
+        let seen = (one.commands().len(), two.commands().len());
+        let response = client.send(RETEST);
+        let lines = retest_lines(&gw, &response, from);
+        assert_retest_lines(
+            &lines,
+            &[
+                ("web-1", "package-below-fixed", "clean"),
+                ("web-1", "ssh-password-login", "clean"),
+                ("web-2", "package-below-fixed", "clean"),
+            ],
+        );
+        assert_eq!(one.commands()[seen.0..], ALWAYS_AND_SSH_COMMANDS);
+        assert_eq!(two.commands()[seen.1..], ALWAYS_COMMANDS);
+    }
+}
+
+/// CUJ 5: a weakness that returns after a fix is reported again. Only its check and the
+/// `always` check run.
 #[test]
 fn retest_reports_a_weakness_that_returns() {
     let (gw, server) = fix_gateway(&primary_group(), NO_GROUP, "enabled");
@@ -3110,51 +3211,40 @@ fn retest_reports_a_weakness_that_returns() {
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(response["lines"][3]["state"], "clean", "{response}");
 
-    // The weakness is back: retest runs the one check and reports the finding.
+    // The weakness is back: retest runs its check and reports the finding.
     server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
     let from = gw.records().len();
     let seen = server.commands().len();
     let response = client.send(RETEST);
     let lines = retest_lines(&gw, &response, from);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["kind"], "check");
-    assert_eq!(lines[0]["target"], "web-1");
-    assert_eq!(lines[0]["state"], "finding");
-    assert_eq!(lines[0]["outputs"]["check"], "ssh-password-login");
-    assert_eq!(lines[0]["inputs"]["caller"]["role"], "operator");
+    let expected = [
+        ("web-1", "package-below-fixed", "clean"),
+        ("web-1", "ssh-password-login", "finding"),
+    ];
+    assert_retest_lines(&lines, &expected);
+    for line in &lines {
+        assert_eq!(line["inputs"]["caller"]["role"], "operator");
+    }
     assert_eq!(response["skipped"], json!([]));
     assert_eq!(response["skipped_checks"], json!([]));
-    assert_eq!(
-        server.commands()[seen..],
-        [
-            "inspect helper_checksum",
-            "inspect os_release",
-            "inspect ssh_password_login"
-        ]
-    );
+    assert_eq!(server.commands()[seen..], ALWAYS_AND_SSH_COMMANDS);
 
     // The pair stays closed, so the next retest runs it again.
     let from = gw.records().len();
     let response = client.send(RETEST);
     let lines = retest_lines(&gw, &response, from);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["state"], "finding");
+    assert_retest_lines(&lines, &expected);
 }
 
 #[test]
-fn retest_with_no_closed_finding_writes_one_line() {
-    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
-    let mut client = gw.connect();
-    // An open finding of a reversible check is not closed.
-    check_lines(&gw, &run_check(&mut client, r#"{"op":"check"}"#));
-    let from = gw.records().len();
-    let connections = server.connections();
-    let response = client.send(RETEST);
+fn retest_of_an_empty_scope_file_writes_one_line() {
+    let gw = scope_gateway(Some(""), Some(&random_key()));
+    let response = gw.connect().send(RETEST);
     assert_eq!(response["ok"], true, "{response}");
     assert_eq!(response["lines"], json!([]));
     assert_eq!(response["skipped"], json!([]));
     assert_eq!(response["skipped_checks"], json!([]));
-    let lines = gw.records()[from..].to_vec();
+    let lines = gw.records();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["kind"], "check");
     assert_eq!(lines[0]["action"], "retest");
@@ -3169,7 +3259,6 @@ fn retest_with_no_closed_finding_writes_one_line() {
         evidence::verify_chain(&gw.record).unwrap(),
         response["fingerprint"]
     );
-    assert_eq!(server.connections(), connections);
 }
 
 /// CUJ 4: retest reports an open package finding until the version changes, then `clean`.
@@ -3237,26 +3326,22 @@ fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let response = gw.connect().send(RETEST);
     let lines = retest_lines(&gw, &response, 6);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["target"], "web-1");
-    assert_eq!(lines[0]["outputs"]["check"], "ssh-password-login");
-    assert_eq!(lines[0]["state"], "clean");
+    assert_retest_lines(
+        &lines,
+        &[
+            ("web-1", "package-below-fixed", "clean"),
+            ("web-1", "ssh-password-login", "clean"),
+        ],
+    );
     assert_eq!(response["skipped"], json!(["web-9"]));
     assert_eq!(
         response["skipped_checks"],
         json!([{ "target": "web-1", "check": "removed-check" }])
     );
-    assert_eq!(
-        server.commands(),
-        [
-            "inspect helper_checksum",
-            "inspect os_release",
-            "inspect ssh_password_login"
-        ]
-    );
+    assert_eq!(server.commands(), ALWAYS_AND_SSH_COMMANDS);
 
-    // With nothing left to run, the one line of no target names what was skipped.
-    let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    // With no target in the scope file, the one line of no target names what was skipped.
+    let dir = prepare(Some(""), Some(&key));
     let mut lines = Vec::new();
     lines.extend(closed("web-9", "ssh-password-login"));
     lines.extend(closed("web-1", "removed-check"));
@@ -3283,19 +3368,23 @@ fn retest_of_a_target_that_fails_the_gate() {
     let key = random_key();
     let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
     let other = random_key();
-    let dir = prepare(
-        Some(&server.target("web-1", other.public_key())),
-        Some(&key),
-    );
-    checked_record(&dir, &closed("web-1", "ssh-password-login"));
-    let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
-    let response = gw.connect().send(RETEST);
-    let lines = retest_lines(&gw, &response, 2);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["kind"], "refusal");
-    assert_eq!(lines[0]["outputs"]["reason"], "host_key_mismatch");
-    assert_eq!(response["lines"][0]["reason"], "host_key_mismatch");
-    assert!(server.commands().is_empty());
+    // A target with a closed pair, and a target with no line in the record.
+    for record in [closed("web-1", "ssh-password-login").to_vec(), Vec::new()] {
+        let dir = prepare(
+            Some(&server.target("web-1", other.public_key())),
+            Some(&key),
+        );
+        checked_record(&dir, &record);
+        let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+        let response = gw.connect().send(RETEST);
+        let lines = retest_lines(&gw, &response, record.len());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["kind"], "refusal");
+        assert_eq!(lines[0]["target"], "web-1");
+        assert_eq!(lines[0]["outputs"]["reason"], "host_key_mismatch");
+        assert_eq!(response["lines"][0]["reason"], "host_key_mismatch");
+        assert!(server.commands().is_empty());
+    }
 }
 
 #[test]
@@ -3331,8 +3420,13 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     controlled(&client.send(STOP), true);
     let response = client.send(RETEST);
     let lines = retest_lines(&gw, &response, 3);
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["state"], "finding");
+    assert_retest_lines(
+        &lines,
+        &[
+            ("web-1", "package-below-fixed", "clean"),
+            ("web-1", "ssh-password-login", "finding"),
+        ],
+    );
 
     // An edit of an earlier line breaks the chain: retest reads nothing and runs nothing.
     let file = gw.record.join("evidence-000001.jsonl");

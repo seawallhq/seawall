@@ -77,11 +77,26 @@ fn four_checks_in_four_areas() {
         .map(|c| c.id().to_string())
         .collect();
     assert_eq!(baseline, ids);
-    for (id, area, class) in [
-        ("ssh-password-login", "ssh", Class::Reversible),
-        ("default-account-unlocked", "accounts", Class::Reversible),
-        ("management-port-public", "firewall", Class::Reversible),
-        ("package-below-fixed", "packages", Class::HumanOnly),
+    for (id, area, class, retest) in [
+        ("ssh-password-login", "ssh", Class::Reversible, "findings"),
+        (
+            "default-account-unlocked",
+            "accounts",
+            Class::Reversible,
+            "findings",
+        ),
+        (
+            "management-port-public",
+            "firewall",
+            Class::Reversible,
+            "findings",
+        ),
+        (
+            "package-below-fixed",
+            "packages",
+            Class::HumanOnly,
+            "always",
+        ),
     ] {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -90,7 +105,7 @@ fn four_checks_in_four_areas() {
         assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
         assert_eq!(check.exposure(), "initial-access", "{id}");
         assert!(check.requires().is_empty(), "{id}");
-        assert_eq!(check.retest(), "findings", "{id}");
+        assert_eq!(check.retest(), retest, "{id}");
     }
 }
 

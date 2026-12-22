@@ -23,9 +23,10 @@
 //! runs its health checks, and `fix_reverse` reverses an applied plan (`fix_flow.rs`). `stop` makes the gateway refuse new
 //! plans and finish no further steps of running ones, and stops the run of `check` that is going
 //! between two targets, and `resume`, by an approver, clears it.
-//! Each writes one `control` line. `retest` reads the record and runs the gate and the checks
-//! behind closed findings and open human-only findings again, with action `retest`
-//! (`retest.rs`). The gateway refuses every other operation with a reason,
+//! Each writes one `control` line. `retest` reads the record and runs the gate and, again, the
+//! checks behind closed findings and open human-only findings (`retest.rs`), with action
+//! `retest`. It also runs every check with `retest = "always"` on every target of the scope file
+//! (`check_flow::retest_checks`). The gateway refuses every other operation with a reason,
 //! records the refusal and answers with the fingerprint of the new record line.
 //!
 //! At start, after it locks and opens the record and before it binds the socket, the gateway
@@ -1716,9 +1717,9 @@ impl Gateway {
     }
 
     /// Runs `retest`: it reads the record with the writer lock held, picks the closed pairs and
-    /// the open human-only pairs (`retest.rs`), loads the scope file, and runs the gate and the
-    /// picked checks of each target in scope-file order, as `check` does, with action
-    /// `retest`. A target that the scope file does not hold goes to `skipped`, and a pair
+    /// the open human-only pairs (`retest.rs`), and loads the scope file. In scope-file order, it
+    /// runs the gate of each target, then the checks of the target's pairs and every check with
+    /// `retest = "always"` (`check_flow::retest_checks`), with action `retest`. A target that the scope file does not hold goes to `skipped`, and a pair
     /// whose check id names no built-in check goes to `skipped_checks`.
     fn retest(&self, caller: &Caller, request: &Value) -> Value {
         let action = Some("retest");
@@ -1735,9 +1736,9 @@ impl Gateway {
         };
         let mut runs = Vec::new();
         for target in targets {
-            if let Some(ids) = selection.run.remove(&target.name) {
-                let checks: Vec<&Check> =
-                    ids.iter().filter_map(|id| self.library.check(id)).collect();
+            let ids = selection.run.remove(&target.name).unwrap_or_default();
+            let checks = check_flow::retest_checks(&self.library, &ids);
+            if !checks.is_empty() {
                 runs.push((target, checks));
             }
         }
