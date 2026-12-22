@@ -10,8 +10,14 @@ rust-version.workspace = true
 name = "seawall"
 path = "src/main.rs"
 
+[features]
+# The test hooks of domain assessment. Only a `[features]` table names it (scripts/check.sh, step
+# `feature-leak`).
+test-ranges = ["domain/test-ranges"]
+
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
+domain = { path = "../domain" }
 evidence = { path = "../evidence" }
 gateway = { path = "../gateway" }
 nix = { version = "0.32.0", features = ["fs", "user"] }

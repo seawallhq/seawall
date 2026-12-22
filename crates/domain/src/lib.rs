@@ -1,0 +1,25 @@
+//! The shared library of domain assessment: what the programs that look at a domain from the
+//! outside must agree on.
+//!
+//! [`net`] holds the reserved address blocks and the policy that every connection passes first.
+//! [`dns`] is the resolver, which asks the authoritative servers itself, from the root servers of
+//! [`data`]. [`lookup`] holds the messages of the lookup socket, and [`line`] reads and writes
+//! them, one line each, within a byte limit. [`runs`] makes run ids, and [`reasons`] names why
+//! something did not happen.
+//!
+//! The crate opens no file and writes no record line. Only [`dns`] opens a network connection. An
+//! input from the network never panics: every failure is a value.
+//!
+//! The Cargo feature `test-ranges` is the one switch of the test hooks. Without it, no caller can
+//! reach a private, documentation or loopback address through this crate, or give the resolver
+//! another port. docs/designs/domain_assessment.md, "Test hooks", lists the hooks.
+
+#![forbid(unsafe_code)]
+
+pub mod data;
+pub mod dns;
+pub mod line;
+pub mod lookup;
+pub mod net;
+pub mod reasons;
+pub mod runs;

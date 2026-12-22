@@ -135,6 +135,35 @@ else
   skip helper-build "no Cargo.toml"
 fi
 
+# The test hooks of domain assessment sit behind the Cargo feature test-ranges
+# (docs/designs/domain_assessment.md, "Test hooks"). The steps above build without it. This one
+# checks the crates that have the feature with it.
+if [ -f Cargo.toml ]; then
+  step test-ranges
+  hook_crates=(-p domain -p cli --features "domain/test-ranges,cli/test-ranges")
+  cargo clippy --locked --all-targets "${hook_crates[@]}" -- -D warnings || fail test-ranges
+  cargo test --locked "${hook_crates[@]}" || fail test-ranges
+else
+  skip test-ranges "no Cargo.toml"
+fi
+
+# No manifest may turn test-ranges on, so a normal build never has the hooks: no dependency entry
+# enables it, and only a feature of the same name does.
+if [ ! -f Cargo.toml ]; then
+  skip feature-leak "no Cargo.toml"
+elif command -v jq >/dev/null 2>&1; then
+  step feature-leak
+  cargo metadata --format-version 1 --locked --no-deps | jq -e '
+    [.packages[]
+      | (.dependencies[] | select(.features | index("test-ranges"))),
+        (.features | to_entries[]
+          | select(.key != "test-ranges"
+              and any(.value[]; . == "test-ranges" or endswith("/test-ranges"))))]
+    | length == 0' || fail feature-leak
+else
+  tool_skip feature-leak "jq is not installed"
+fi
+
 if [ -n "$tool_skips" ]; then
   echo "check.sh: PASS ${result_sha} tool-skips=${tool_skips}"
 else

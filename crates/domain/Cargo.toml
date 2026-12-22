@@ -1,0 +1,24 @@
+[package]
+name = "domain"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# Every test hook of domain assessment. No dependency entry of a manifest enables it
+# (scripts/check.sh, step `feature-leak`).
+test-ranges = []
+
+[dependencies]
+hickory-proto = { version = "0.26.4", default-features = false, features = ["std"] }
+ipnet = "2.12.3"
+rand = "0.10.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", features = ["net", "time", "io-util"] }
+
+[dev-dependencies]
+tokio = { version = "1.55.0", features = ["rt", "macros"] }
