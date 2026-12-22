@@ -153,7 +153,7 @@ The gateway rebuilds the exceptions from the record at start and applies each ne
 
 ### The test clock and the test-only switches
 
-`crates/gateway/src/clock.rs` holds `pub fn now() -> SystemTime`, `pub fn today_utc() -> Date` and `Date`. Every time that the gateway reads goes through `now()`: record times, plan expiry, exception dates, advisory staleness and the watch period. In a gateway built with the Cargo feature `test-faults` (off by default, never passed by packaging), `now()` returns the value of `SEAWALL_TEST_NOW` when it is set, in the form `YYYY-MM-DDTHH:MM:SSZ`, and refuses to start on another form. Without the feature, the code that reads the variable is not compiled. `cargo run --locked -p xtask -- release-check` builds the gateway as packaging builds it and fails when the binary holds any name that starts with `SEAWALL_TEST_`. `release.yml` runs it. `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the core document are under the same feature.
+`crates/gateway/src/clock.rs` holds `pub fn now() -> SystemTime`, `pub fn today_utc() -> Date` and `Date`. Every time that the gateway reads goes through `now()`: record times, plan expiry, exception dates, advisory staleness and the watch period. The module is built, with the record times, the plan expiry and the day of the release check `boot-os-supported`. The test switches `SEAWALL_TEST_NOW` and the others below, the feature `test-faults` and `release-check` are not built yet. In a gateway built with the Cargo feature `test-faults` (off by default, never passed by packaging), `now()` returns the value of `SEAWALL_TEST_NOW` when it is set, in the form `YYYY-MM-DDTHH:MM:SSZ`, and refuses to start on another form. Without the feature, the code that reads the variable is not compiled. `cargo run --locked -p xtask -- release-check` builds the gateway as packaging builds it and fails when the binary holds any name that starts with `SEAWALL_TEST_`. `release.yml` runs it. `SEAWALL_TEST_FAULT` and `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` of the core document are under the same feature.
 
 ### Mapping files
 
@@ -300,7 +300,7 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Target Files
 
-Not built yet. Paths are relative to the repository root.
+Not built yet, except `now`, `today_utc` and `Date` of `clock.rs`. Paths are relative to the repository root.
 
 *   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
 *   `crates/xtask/src/main.rs`: `release-check`.

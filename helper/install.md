@@ -620,7 +620,7 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 
 ## Older releases
 
-The helper also runs on Debian 12, Debian 11, Ubuntu 22.04 LTS and Ubuntu 20.04 LTS. No check lists these releases yet, so `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target.
+The helper also runs on Debian 12, Debian 11, Ubuntu 22.04 LTS and Ubuntu 20.04 LTS. Only the check `boot-os-supported` runs on them today. So `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target, and then the line of that check.
 
 The facts and the firewall boot unit ran in containers of the four releases. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
 

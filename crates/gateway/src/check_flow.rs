@@ -1,6 +1,8 @@
 //! The gateway operation `check`: it runs the checks of the built-in library against a target
 //! that passed the gate, through `read.rs`, and gives one record line for each check that the
-//! target's distribution has.
+//! target's distribution has. A target on which none of the checks that name exact releases runs
+//! also gets the target line, before its check lines, so a check that runs on every release never
+//! makes it look checked.
 //!
 //! The library is built into the gateway, as the helper is: `main.rs` loads
 //! `checks::Library::built_in()` once at start. A run of `check` gives the reads of a target
@@ -50,12 +52,12 @@ impl Failure {
     }
 }
 
-/// The reason of the target line: no check of the run lists the target's distribution, so the
-/// target is `not_checked`.
+/// The reason of the target line: no check of the run that names exact releases lists the target's
+/// distribution, so the target is `not_checked`.
 pub const NO_CHECKS_FOR_DISTRIBUTION: &str = "no_checks_for_distribution";
 
-/// One record line of a target: the line of one check, or the target line of a target on which
-/// no check of the run has a line.
+/// One record line of a target: the line of one check, or the target line
+/// ([`gets_target_line`]).
 #[derive(Debug, PartialEq)]
 pub struct Line {
     /// The id of the check, or `None` for the target line.
@@ -223,10 +225,11 @@ pub fn batch_reads(library: &Library, checks: &[&Check]) -> Vec<ReadKey> {
 
 /// Runs the checks on one target that passed the gate, with every check that they require. It
 /// reads `os_release` first, then each read of the checks that the target's distribution has,
-/// once. When `os_release` gives no distribution, it makes no further read. It gives one line for
-/// each check that is not `skipped`, in evaluation order, or the target line when no check has a
-/// line. The lines have no `profile`.
-pub fn run<R>(library: &Library, checks: &[&Check], read: R) -> Vec<Line>
+/// once. When `os_release` gives no distribution, it makes no further read. It gives the target
+/// line when the target gets one ([`gets_target_line`]), then one line for each check that is not
+/// `skipped`, in evaluation order. The lines have no `profile`. `today` is the day of the run in
+/// UTC, `YYYY-MM-DD`.
+pub fn run<R>(library: &Library, checks: &[&Check], read: R, today: &str) -> Vec<Line>
 where
     R: FnMut(&str, Option<&str>) -> Result<String, ReadError>,
 {
@@ -255,7 +258,7 @@ where
     for check in by_id {
         // A check of another distribution writes no line, so its reads are not needed.
         if let Some(d) = &distribution
-            && !check.distributions().iter().any(|x| x == d)
+            && !check.runs_on(d)
         {
             continue;
         }
@@ -263,19 +266,21 @@ where
             reader.read(&key);
         }
     }
-    evaluate(order, &reader.values, None)
+    evaluate(order, &reader.values, None, today)
 }
 
 /// Runs the checks of a profile on one target from the results of one batch: `reads` as
 /// [`batch_reads`] gives them, and one result per read, in the same order. Each line's
 /// `outputs` holds `profile`: the given profile, or `requirement` for a check that is
-/// outside `checks` and runs because a check of `checks` requires it.
+/// outside `checks` and runs because a check of `checks` requires it. `today` is the day of the
+/// run in UTC, `YYYY-MM-DD`.
 pub fn run_batch(
     library: &Library,
     checks: &[&Check],
     profile: &str,
     reads: &[ReadKey],
     results: Vec<Result<String, ReadError>>,
+    today: &str,
 ) -> Vec<Line> {
     let order = requirement_order(library, checks);
     let values: BTreeMap<ReadKey, Result<String, Failure>> = reads
@@ -289,27 +294,44 @@ pub fn run_batch(
         }))
         .collect();
     let given: BTreeSet<&str> = checks.iter().map(|c| c.id()).collect();
-    evaluate(order, &values, Some((profile, &given)))
+    evaluate(order, &values, Some((profile, &given)), today)
 }
 
-/// Whether `written`, the ids of the check lines of one target of a run, are those of every line
-/// that [`run_batch`] gives for the profile on this distribution, or on a target with no known
-/// distribution. An id that the library does not expect gives false too: another version of the
-/// library wrote the lines, so nothing shows that they are all there.
+/// Whether a run of these checks gives the target line on this distribution: no check of the run
+/// that names exact releases runs there. A run with no such check gives it only when no check has a
+/// line. Without a known distribution, every check has a `check_failed` line and the target gets no
+/// target line.
+fn gets_target_line(order: &[&Check], distribution: Option<&str>) -> bool {
+    let Some(distribution) = distribution else {
+        return order.is_empty();
+    };
+    let any_exact = order.iter().any(|c| c.names_exact_releases());
+    !order
+        .iter()
+        .any(|c| c.names_exact_releases() == any_exact && c.runs_on(distribution))
+}
+
+/// Whether the lines of one target of a run are those that [`run_batch`] gives for the profile on
+/// this distribution, or on a target with no known distribution: `written` holds the ids of its
+/// check lines, and `target_line` is whether it has the target line. An id that the library does
+/// not expect gives false too: another version of the library wrote the lines, so nothing shows
+/// that they are all there.
 pub fn has_every_line(
     library: &Library,
     profile: &str,
     distribution: Option<&str>,
     written: &BTreeSet<&str>,
+    target_line: bool,
 ) -> bool {
     let checks = library.profile(profile).unwrap_or_default();
-    let expected: BTreeSet<&str> = requirement_order(library, &checks)
-        .into_iter()
+    let order = requirement_order(library, &checks);
+    let expected: BTreeSet<&str> = order
+        .iter()
         // Without a distribution, every check has a `check_failed` line.
-        .filter(|c| distribution.is_none_or(|d| c.distributions().iter().any(|x| x == d)))
-        .map(Check::id)
+        .filter(|c| distribution.is_none_or(|d| c.runs_on(d)))
+        .map(|c| c.id())
         .collect();
-    !expected.is_empty() && expected == *written
+    expected == *written && target_line == gets_target_line(&order, distribution)
 }
 
 /// The distribution of a target from its `os_release` read: `None` for a failed read and for
@@ -323,11 +345,14 @@ fn distribution(os_release: &Result<String, Failure>) -> Option<String> {
 }
 
 /// Evaluates the checks in this order from the read values. `profile` is the profile of the run
-/// and the ids of its checks, or `None` for lines with no `profile`.
+/// and the ids of its checks, or `None` for lines with no `profile`. The target line comes first, so
+/// a run that ends between two lines never leaves a `clean` line alone on a target that was not
+/// checked.
 fn evaluate(
     order: Vec<&Check>,
     values: &BTreeMap<ReadKey, Result<String, Failure>>,
     profile: Option<(&str, &BTreeSet<&str>)>,
+    today: &str,
 ) -> Vec<Line> {
     let os_release_key = os_release_key();
     let os_release = values.get(&os_release_key).cloned().unwrap_or_else(|| {
@@ -351,11 +376,32 @@ fn evaluate(
 
     let mut requirements: BTreeMap<String, RequirementState> = BTreeMap::new();
     let mut lines = Vec::new();
+    if gets_target_line(&order, distribution.as_deref()) {
+        // The target must not count as clean, also when a check line of it is clean.
+        let mut outputs = json!({
+            "check": null,
+            "checks": 0,
+            "reason": NO_CHECKS_FOR_DISTRIBUTION,
+            "os_release": os_release.as_ref().ok(),
+        });
+        if let Some((name, _)) = profile {
+            outputs["profile"] = json!(name);
+        }
+        lines.push(Line {
+            check: None,
+            state: State::NotChecked.as_str(),
+            reason: Some(NO_CHECKS_FOR_DISTRIBUTION.to_string()),
+            items: Vec::new(),
+            outputs,
+            reads: vec![os_release_key.clone()],
+        });
+    }
     for check in order {
         let evaluation = check.evaluate(&Context {
             distribution: distribution.as_deref(),
             reads: &outcomes,
             requirements: &requirements,
+            today,
         });
         let requirement = match evaluation.state {
             State::Clean => RequirementState::Clean,
@@ -419,26 +465,6 @@ fn evaluate(
             items: evaluation.items,
             outputs,
             reads,
-        });
-    }
-    if lines.is_empty() {
-        // Nothing was checked on the target, so the line must not count as clean.
-        let mut outputs = json!({
-            "check": null,
-            "checks": 0,
-            "reason": NO_CHECKS_FOR_DISTRIBUTION,
-            "os_release": os_release.as_ref().ok(),
-        });
-        if let Some((name, _)) = profile {
-            outputs["profile"] = json!(name);
-        }
-        lines.push(Line {
-            check: None,
-            state: State::NotChecked.as_str(),
-            reason: Some(NO_CHECKS_FOR_DISTRIBUTION.to_string()),
-            items: Vec::new(),
-            outputs,
-            reads: vec![os_release_key],
         });
     }
     lines
@@ -570,13 +596,21 @@ mod tests {
         }
     }
 
+    const TODAY: &str = "2026-12-22";
+
     /// Runs the checks of these ids of the library with the fake read.
     fn run_ids(library: &Library, ids: &[&str], fake: &mut Fake) -> Vec<Line> {
-        let checks: Vec<&Check> = ids.iter().map(|id| library.check(id).unwrap()).collect();
-        run(library, &checks, |f: &str, a: Option<&str>| fake.read(f, a))
+        run_ids_on(library, ids, fake, TODAY)
     }
 
-    /// The checks that read no `sshd` fact, in id order.
+    /// As [`run_ids`], on this day.
+    fn run_ids_on(library: &Library, ids: &[&str], fake: &mut Fake, today: &str) -> Vec<Line> {
+        let checks: Vec<&Check> = ids.iter().map(|id| library.check(id).unwrap()).collect();
+        let read = |f: &str, a: Option<&str>| fake.read(f, a);
+        run(library, &checks, read, today)
+    }
+
+    /// The checks that name exact releases and read no `sshd` fact, in id order.
     const ALL: [&str; 11] = [
         "default-account-unlocked",
         "firewall-default-drop",
@@ -1197,7 +1231,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 ),
             ],
         );
-        let lines = run_batch(&library, &checks, "baseline", &reads, results);
+        let lines = run_batch(&library, &checks, "baseline", &reads, results, TODAY);
         let states: Vec<(&str, &str, Option<&str>)> = lines
             .iter()
             .map(|l| (l.check.as_deref().unwrap(), l.state, l.reason.as_deref()))
@@ -1250,12 +1284,142 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let checks = library.profile("strict").unwrap();
         let reads = batch_reads(&library, &checks);
         let results = batch_results(&reads, &[("os_release", Ok("debian 12"))]);
-        let lines = run_batch(&library, &checks, "strict", &reads, results);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(lines[0].check, None);
+        let lines = run_batch(&library, &checks, "strict", &reads, results, TODAY);
+        assert_eq!(
+            states(&lines),
+            [(None, "not_checked"), (Some(RELEASE), "clean")]
+        );
         assert_eq!(lines[0].reason.as_deref(), Some(NO_CHECKS_FOR_DISTRIBUTION));
-        assert_eq!(lines[0].outputs["profile"], "strict");
-        assert_eq!(lines[0].reads, [os_release_key()]);
+        for line in &lines {
+            assert_eq!(line.outputs["profile"], "strict");
+            assert_eq!(line.outputs["os_release"], "debian 12");
+            assert_eq!(line.reads, [os_release_key()]);
+        }
+    }
+
+    const RELEASE: &str = "boot-os-supported";
+
+    fn states(lines: &[Line]) -> Vec<(Option<&str>, &str)> {
+        lines
+            .iter()
+            .map(|l| (l.check.as_deref(), l.state))
+            .collect()
+    }
+
+    /// The target line of a release with no other check stays beside the line of the release check,
+    /// and comes first.
+    #[test]
+    fn the_release_check_does_not_replace_the_target_line() {
+        let library = library();
+        let both = [RELEASE, "ssh-password-login"];
+        let on = |release: &str, ids: &[&str]| {
+            let mut fake = Fake::new(&[
+                ("os_release", Ok(release)),
+                ("ssh_password_login", Ok("disabled")),
+            ]);
+            let lines = run_ids(&library, ids, &mut fake);
+            // The release check needs no read of its own.
+            assert!(fake.calls.iter().filter(|c| *c == "os_release").count() == 1);
+            lines
+        };
+        let target = (None, "not_checked");
+        assert_eq!(
+            states(&on("ubuntu 20.04", &both)),
+            [target, (Some(RELEASE), "finding")]
+        );
+        assert_eq!(
+            states(&on("ubuntu 22.04", &both)),
+            [target, (Some(RELEASE), "clean")]
+        );
+        let lines = on("debian 99", &both);
+        assert_eq!(states(&lines), [target, (Some(RELEASE), "check_failed")]);
+        assert_eq!(lines[1].reason.as_deref(), Some("release_unknown"));
+        assert_eq!(states(&on("fedora 40", &both)), [target]);
+        assert_eq!(
+            states(&on("debian 13", &both)),
+            [
+                (Some(RELEASE), "clean"),
+                (Some("ssh-password-login"), "clean")
+            ]
+        );
+        // A run of one check, as fix_plan makes it.
+        assert_eq!(
+            states(&on("ubuntu 20.04", &[RELEASE])),
+            [(Some(RELEASE), "finding")]
+        );
+        assert_eq!(
+            states(&on("ubuntu 20.04", &["ssh-password-login"])),
+            [target]
+        );
+        assert_eq!(states(&on("fedora 40", &[RELEASE])), [target]);
+
+        // No known distribution: a line for each check, and no target line.
+        let mut fake = Fake::new(&[]);
+        let lines = run_ids(&library, &both, &mut fake);
+        assert_eq!(
+            states(&lines),
+            [
+                (Some(RELEASE), "check_failed"),
+                (Some("ssh-password-login"), "check_failed")
+            ]
+        );
+        for line in &lines {
+            assert_eq!(line.reason.as_deref(), Some("no_distribution"));
+        }
+    }
+
+    #[test]
+    fn a_retest_gives_the_finding_on_the_day_the_support_ends() {
+        let library = library();
+        let checks = retest_checks(&library, &BTreeSet::new());
+        let ids: Vec<&str> = checks.iter().map(|c| c.id()).collect();
+        assert!(ids.contains(&RELEASE), "{ids:?}");
+        for (today, state) in [
+            ("2027-05-30", "clean"),
+            ("2027-05-31", "finding"),
+            ("2027-06-01", "finding"),
+        ] {
+            let mut fake = Fake::new(&[("os_release", Ok("ubuntu 22.04"))]);
+            let lines = run_ids_on(&library, &ids, &mut fake, today);
+            assert_eq!(
+                states(&lines),
+                [(None, "not_checked"), (Some(RELEASE), state)],
+                "{today}"
+            );
+        }
+        // A clock that is too early is never clean.
+        let mut fake = Fake::new(&[("os_release", Ok("ubuntu 22.04"))]);
+        let lines = run_ids_on(&library, &[RELEASE], &mut fake, "1970-01-01");
+        assert_eq!(lines[0].state, "check_failed");
+        assert_eq!(lines[0].reason.as_deref(), Some("clock_too_early"));
+    }
+
+    #[test]
+    fn a_target_with_a_target_line_has_every_line_only_with_both() {
+        let library = library();
+        let every = |distribution, written: &[&str], target_line| {
+            let written = written.iter().copied().collect();
+            has_every_line(&library, "strict", distribution, &written, target_line)
+        };
+        for release in ["ubuntu 22.04", "debian 10", "debian 99"] {
+            assert!(every(Some(release), &[RELEASE], true), "{release}");
+            assert!(!every(Some(release), &[RELEASE], false), "{release}");
+            assert!(!every(Some(release), &[], true), "{release}");
+            assert!(!every(Some(release), &[], false), "{release}");
+        }
+        assert!(every(Some("fedora 40"), &[], true));
+        assert!(!every(Some("fedora 40"), &[], false));
+        // Every check line, and no target line, without a distribution and on a listed release.
+        let all: Vec<&str> = library
+            .profile("strict")
+            .unwrap()
+            .iter()
+            .map(|c| c.id())
+            .collect();
+        for distribution in [None, Some("debian 13")] {
+            assert!(every(distribution, &all, false));
+            assert!(!every(distribution, &all, true));
+        }
     }
 
     #[test]
@@ -1271,7 +1435,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 ("listening 8080", Ok("non-local firewall=allowed")),
             ],
         );
-        let lines = run_batch(&library, &checks, "baseline", &reads, results);
+        let lines = run_batch(&library, &checks, "baseline", &reads, results, TODAY);
         assert_eq!(lines[0].check.as_deref(), Some("base"));
         assert_eq!(lines[0].outputs["profile"], REQUIREMENT_PROFILE);
         assert_eq!(lines[1].check.as_deref(), Some("needs-base"));
@@ -1308,11 +1472,11 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 let checks = library.profile(profile).unwrap();
                 let reads = batch_reads(&library, &checks);
                 let results = batch_results(&reads, &[("os_release", os_release.clone())]);
-                let lines = run_batch(&library, &checks, profile, &reads, results);
+                let lines = run_batch(&library, &checks, profile, &reads, results, TODAY);
                 let mut written: BTreeSet<&str> =
                     lines.iter().filter_map(|l| l.check.as_deref()).collect();
                 let every = |written: &BTreeSet<&str>| {
-                    has_every_line(&library, profile, distribution, written)
+                    has_every_line(&library, profile, distribution, written, false)
                 };
                 assert!(every(&written), "{profile} {distribution:?} {written:?}");
                 // A line of a check that the library does not have.
@@ -1328,14 +1492,23 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             &library,
             "gone",
             Some("debian 13"),
-            &written
+            &written,
+            false
         ));
         // No check line is expected, so the target line is the one that is missing.
         assert!(!has_every_line(
             &library,
             "strict",
             Some("debian 12"),
-            &BTreeSet::new()
+            &BTreeSet::new(),
+            false
+        ));
+        assert!(has_every_line(
+            &library,
+            "strict",
+            Some("debian 12"),
+            &BTreeSet::new(),
+            true
         ));
     }
 

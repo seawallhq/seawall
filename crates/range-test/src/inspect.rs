@@ -14,7 +14,8 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 74] = [
+pub const CHECKS: [&str; 75] = [
+    "boot-os-supported",
     "default-account-unlocked",
     "firewall-default-drop",
     "firewall-loopback-only-local",
@@ -97,7 +98,11 @@ pub const NOT_PLANTED: [&str; 2] = ["service-ssh-active", "ssh-pubkey-auth"];
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
-pub const VARIANT_ONLY: [&str; 2] = ["firewall-one-manager", "firewall-ufw-rate-limit"];
+pub const VARIANT_ONLY: [&str; 3] = [
+    "boot-os-supported",
+    "firewall-one-manager",
+    "firewall-ufw-rate-limit",
+];
 
 /// The state of a check on a planted machine that runs no variant.
 fn planted_state(check: &str) -> Want {
@@ -803,16 +808,19 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("295 lines, not 296")
+                .contains("299 lines, not 300")
         );
         let mut lines = full(&p, &c);
-        lines[0]["state"] = json!("clean");
+        assert_eq!(lines[1]["check"], "default-account-unlocked");
+        lines[1]["state"] = json!("clean");
         assert!(full_check(&response(lines), &p, &c).is_err());
         // A check that only a variant plants is not a finding on the base planted machine.
-        let mut lines = full(&p, &c);
-        assert_eq!(lines[3]["check"], VARIANT_ONLY[0]);
-        lines[3]["state"] = json!("finding");
-        assert!(full_check(&response(lines), &p, &c).is_err());
+        for id in VARIANT_ONLY {
+            let mut lines = full(&p, &c);
+            let key = lines.iter().position(|l| l["check"] == id).unwrap();
+            lines[key]["state"] = json!("finding");
+            assert!(full_check(&response(lines), &p, &c).is_err(), "{id}");
+        }
         let mut lines = full(&p, &c);
         lines[0]["reason"] = json!("x");
         assert!(full_check(&response(lines), &p, &c).is_err());
@@ -898,7 +906,8 @@ mod tests {
         let printed = format!("{}\n", text.join("\n"));
         assert_eq!(check_text(&printed, &PLANTED, &CLEAN, &out).unwrap(), "r2");
 
-        // Lines 1 to 4 are the targets, the checks start at 5, and the last is the fingerprint.
+        // Lines 1 to 4 are the targets, the checks start at 5 with `boot-os-supported`, which is clean,
+        // and the last is the fingerprint.
         type Change = fn(&mut Vec<String>);
         let changes: [(&str, Change); 14] = [
             ("the text ends before `run: <corr>`", |t| t.clear()),
@@ -916,15 +925,15 @@ mod tests {
             (
                 "is \"debian-planted firewall-default-drop finding\", not `debian-planted default-account-unlocked finding`",
                 |t| {
-                    t.remove(5);
+                    t.remove(6);
                 },
             ),
             ("not `debian-planted firewall-default-drop finding`", |t| {
-                t.insert(5, t[5].clone());
+                t.insert(6, t[6].clone());
             }),
             (
                 "is \"debian-planted default-account-unlocked clean\", not",
-                |t| t[5] = "debian-planted default-account-unlocked clean".into(),
+                |t| t[6] = "debian-planted default-account-unlocked clean".into(),
             ),
             (
                 "is \"debian-planted - refused host_key_mismatch\", not",
@@ -1159,13 +1168,13 @@ mod tests {
         assert_eq!(detect(&response(good()), &machines), Ok(()));
 
         let mut lines = good();
-        lines[0]["state"] = json!("clean");
+        lines[1]["state"] = json!("clean");
         assert!(error(lines).contains("debian-planted default-account-unlocked is"));
         let mut lines = good();
         lines.last_mut().unwrap()["state"] = json!("finding");
         assert!(error(lines).contains("not clean"));
         let mut lines = good();
-        lines[0]["reason"] = json!("read_failed");
+        lines[1]["reason"] = json!("read_failed");
         assert!(error(lines).contains("read_failed"));
         let mut lines = good();
         lines.pop();

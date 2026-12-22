@@ -11,6 +11,9 @@ use checks::{
     RequirementState, State, StepType, Unexpected, counts_as_accepted, library,
 };
 
+/// The day of an evaluation that does not read the day.
+const TODAY: &str = "2026-12-22";
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -44,6 +47,7 @@ fn state_of(
         distribution: Some(distribution),
         reads: &reads,
         requirements: &requirements,
+        today: TODAY,
     });
     (
         e.state,
@@ -155,8 +159,17 @@ fn the_checks_of_each_profile() {
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
     let (access, hardening) = ("initial-access", "hardening");
     let (findings, always) = ("findings", "always");
+    let releases: &[&str] = &["debian 13", "ubuntu 24.04"];
     // The id, the area, the class, the profiles, the exposure and the retest key, in id order.
     let rows = [
+        (
+            "boot-os-supported",
+            "boot",
+            human_only,
+            BOTH,
+            access,
+            always,
+        ),
         (
             "default-account-unlocked",
             "accounts",
@@ -255,7 +268,7 @@ fn the_checks_of_each_profile() {
     expected.extend(SERVICE_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 74);
+    assert_eq!(expected.len(), 75);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
@@ -263,13 +276,18 @@ fn the_checks_of_each_profile() {
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 59);
+    assert_eq!(expected.len(), 60);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
         assert_eq!(check.class(), class, "{id}");
         assert_eq!(check.profiles(), profiles, "{id}");
-        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        let distributions = match id {
+            "boot-os-supported" => &["debian *", "ubuntu *"],
+            _ => releases,
+        };
+        assert_eq!(check.distributions(), distributions, "{id}");
+        assert_eq!(check.names_exact_releases(), distributions == releases);
         assert_eq!(check.exposure(), exposure, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), retest, "{id}");
@@ -1071,6 +1089,165 @@ fn planted_and_clean_values() {
     }
 }
 
+/// The evaluation of `boot-os-supported` on a target of this release, on the day `today`.
+fn support_on(release: &str, today: &str) -> Evaluation {
+    get(&built_in(), "boot-os-supported").evaluate(&Context {
+        distribution: Some(release),
+        reads: &BTreeMap::from([(key(Fact::OsRelease, &[]), complete(release))]),
+        requirements: &BTreeMap::new(),
+        today,
+    })
+}
+
+#[test]
+fn a_release_past_its_free_support_is_a_finding() {
+    let finding = |release: &str, today: &str, fields: &[&str]| {
+        let e = support_on(release, today);
+        assert_eq!(e.state, library::State::Finding, "{release} {today}");
+        assert_eq!(e.reason, None, "{release} {today}");
+        let fields: Vec<&str> = std::iter::once(release)
+            .chain(fields.iter().copied())
+            .collect();
+        assert_eq!(e.items, [item("os_release", &fields)], "{release} {today}");
+    };
+    let clean = |release: &str, today: &str| {
+        let e = support_on(release, today);
+        assert_eq!(e.state, library::State::Clean, "{release} {today}");
+        assert!(e.reason.is_none() && e.items.is_empty());
+    };
+    for release in [
+        "debian 13",
+        "debian 12",
+        "ubuntu 26.04",
+        "ubuntu 24.04",
+        "ubuntu 22.04",
+    ] {
+        clean(release, "2026-12-22");
+    }
+    // Past the free support, with extended support that still runs.
+    finding(
+        "debian 11",
+        "2026-12-22",
+        &[
+            "free security support ended 2026-08-31",
+            "Debian ELTS until 2031-06-30",
+        ],
+    );
+    finding(
+        "ubuntu 20.04",
+        "2026-12-22",
+        &[
+            "free security support ended 2025-05-31",
+            "Ubuntu Pro until 2030-05-31",
+            "Ubuntu Pro with the Legacy add-on until 2035-05-31",
+        ],
+    );
+    // Between the ends of two programmes.
+    finding(
+        "ubuntu 16.04",
+        "2026-12-22",
+        &[
+            "free security support ended 2021-04-30",
+            "Ubuntu Pro ended 2026-05-31",
+            "Ubuntu Pro with the Legacy add-on until 2031-05-31",
+        ],
+    );
+    // Past all support. These two are the oldest releases of the table.
+    finding(
+        "debian 7",
+        "2026-12-22",
+        &[
+            "free security support ended 2018-05-31",
+            "Debian ELTS ended 2020-06-30",
+        ],
+    );
+    finding(
+        "ubuntu 12.04",
+        "2026-12-22",
+        &[
+            "free security support ended 2017-04-28",
+            "Ubuntu Pro ended 2019-04-30",
+        ],
+    );
+    finding(
+        "ubuntu 23.10",
+        "2026-12-22",
+        &[
+            "free security support ended 2024-07-11",
+            "no extended support",
+        ],
+    );
+    // The day before an end, the day of the end and the day after.
+    clean("ubuntu 22.04", "2027-05-30");
+    for today in ["2027-05-31", "2027-06-01"] {
+        finding(
+            "ubuntu 22.04",
+            today,
+            &[
+                "free security support ended 2027-05-31",
+                "Ubuntu Pro until 2032-05-31",
+                "Ubuntu Pro with the Legacy add-on until 2037-05-31",
+            ],
+        );
+    }
+    for (today, word) in [
+        ("2031-06-29", "until"),
+        ("2031-06-30", "ended"),
+        ("2031-07-01", "ended"),
+    ] {
+        finding(
+            "debian 11",
+            today,
+            &[
+                "free security support ended 2026-08-31",
+                &format!("Debian ELTS {word} 2031-06-30"),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_release_that_the_table_does_not_hold_is_never_clean() {
+    for release in ["debian 99", "debian 6", "ubuntu 27.04", "ubuntu 24.04.1"] {
+        for today in ["2026-12-22", "2099-01-01"] {
+            let e = support_on(release, today);
+            assert_eq!(e.state, library::State::CheckFailed, "{release}");
+            assert_eq!(e.reason.as_deref(), Some("release_unknown"), "{release}");
+            assert!(e.items.is_empty());
+        }
+    }
+    // Another distribution has no line.
+    assert_eq!(
+        support_on("fedora 40", "2026-12-22").state,
+        library::State::Skipped
+    );
+}
+
+#[test]
+fn a_day_before_the_table_was_read_is_never_clean() {
+    assert_eq!(checks::tables::RELEASES_READ_ON, "2026-12-22");
+    for release in ["debian 13", "debian 10", "debian 99"] {
+        for today in [
+            "2026-12-21",
+            "1970-01-01",
+            "",
+            "2026-13-01",
+            "9999",
+            "2027-1-1",
+        ] {
+            let e = support_on(release, today);
+            assert_eq!(e.state, library::State::CheckFailed, "{release} {today:?}");
+            assert_eq!(
+                e.reason.as_deref(),
+                Some("clock_too_early"),
+                "{release} {today:?}"
+            );
+        }
+        let reason = support_on(release, "2026-12-22").reason;
+        assert_ne!(reason.as_deref(), Some("clock_too_early"), "{release}");
+    }
+}
+
 #[test]
 fn reversible_checks_plan_the_apply_words() {
     let library = built_in();
@@ -1158,21 +1335,29 @@ fn item(key: &str, fields: &[&str]) -> FindingItem {
 }
 
 /// Evaluates the comparison of `text` on each value: `clean` gives no item, `finding` the item
-/// keyed by `key` with the value, and `unreadable` `Unexpected`.
+/// keyed by `key` with the value, and `unreadable` `Unexpected::Value`.
 fn compares(text: &str, clean: &[&str], finding: &[&str], unreadable: &[&str]) {
     let c = comparison(text);
     for value in clean {
-        assert_eq!(c.evaluate("k", value), Ok(Vec::new()), "{text} {value:?}");
+        assert_eq!(
+            c.evaluate("k", value, TODAY),
+            Ok(Vec::new()),
+            "{text} {value:?}"
+        );
     }
     for value in finding {
         assert_eq!(
-            c.evaluate("k", value),
+            c.evaluate("k", value, TODAY),
             Ok(vec![item("k", &[value])]),
             "{text} {value:?}"
         );
     }
     for value in unreadable {
-        assert_eq!(c.evaluate("k", value), Err(Unexpected), "{text} {value:?}");
+        assert_eq!(
+            c.evaluate("k", value, TODAY),
+            Err(Unexpected::Value),
+            "{text} {value:?}"
+        );
     }
 }
 
@@ -1254,55 +1439,70 @@ fn line_comparisons() {
     let value = "alice 1000 users\nbob 0 root\ncarol 0 wheel";
     // has_line: one item per matching line, keyed by the line.
     let c = comparison("{ has_line = \"p2\" }");
-    assert_eq!(c.evaluate("pending", "p1\np2"), Ok(vec![item("p2", &[])]));
-    assert_eq!(c.evaluate("pending", "p1"), Ok(Vec::new()));
+    assert_eq!(
+        c.evaluate("pending", "p1\np2", TODAY),
+        Ok(vec![item("p2", &[])])
+    );
+    assert_eq!(c.evaluate("pending", "p1", TODAY), Ok(Vec::new()));
     // lacks_line: one item keyed by the read's key, with the given text.
     let c = comparison("{ lacks_line = \"p2\" }");
-    assert_eq!(c.evaluate("pending", "p1\np2"), Ok(Vec::new()));
+    assert_eq!(c.evaluate("pending", "p1\np2", TODAY), Ok(Vec::new()));
     assert_eq!(
-        c.evaluate("pending", "p1"),
+        c.evaluate("pending", "p1", TODAY),
         Ok(vec![item("pending", &["p2"])])
     );
     // any_line: one item per matching line, keyed by field 1, with its fields.
     let c = comparison("{ any_line = { 2 = { equals = \"0\" }, 3 = { not_equals = \"root\" } } }");
     assert_eq!(
-        c.evaluate("accounts", value),
+        c.evaluate("accounts", value, TODAY),
         Ok(vec![item("carol", &["carol", "0", "wheel"])])
     );
-    assert_eq!(c.evaluate("accounts", "alice 1000 users"), Ok(Vec::new()));
-    assert_eq!(c.evaluate("accounts", "alice 1000"), Err(Unexpected));
+    assert_eq!(
+        c.evaluate("accounts", "alice 1000 users", TODAY),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        c.evaluate("accounts", "alice 1000", TODAY),
+        Err(Unexpected::Value)
+    );
     let c = comparison("{ any_line = { 2 = { int_below = 1000 } } }");
-    assert_eq!(c.evaluate("accounts", "alice x users"), Err(Unexpected));
+    assert_eq!(
+        c.evaluate("accounts", "alice x users", TODAY),
+        Err(Unexpected::Value)
+    );
     // no_line: one item keyed by the read's key, with the field numbers of the table.
     let c = comparison("{ no_line = { 1 = { equals = \"dave\" }, 3 = { equals = \"users\" } } }");
     assert_eq!(
-        c.evaluate("accounts", value),
+        c.evaluate("accounts", value, TODAY),
         Ok(vec![item("accounts", &["1", "3"])])
     );
     let c = comparison("{ no_line = { 1 = { equals = \"alice\" } } }");
-    assert_eq!(c.evaluate("accounts", value), Ok(Vec::new()));
+    assert_eq!(c.evaluate("accounts", value, TODAY), Ok(Vec::new()));
     // A key of two argument words, as config_value has.
     let c = comparison("{ lacks_line = \"persistent\" }");
     assert_eq!(
-        c.evaluate("journald Storage", "auto"),
+        c.evaluate("journald Storage", "auto", TODAY),
         Ok(vec![item("journald Storage", &["persistent"])])
     );
     let c = comparison("{ not_equals = \"persistent\" }");
     assert_eq!(
-        c.evaluate("journald Storage", "auto"),
+        c.evaluate("journald Storage", "auto", TODAY),
         Ok(vec![item("journald Storage", &["auto"])])
     );
     // duplicate_field: one item per shared value, with field 1 of each line that shares it.
     let c = comparison("{ duplicate_field = 2 }");
     assert_eq!(
-        c.evaluate("accounts", value),
+        c.evaluate("accounts", value, TODAY),
         Ok(vec![item("0", &["bob", "carol"])])
     );
     assert_eq!(
-        c.evaluate("accounts", "alice 1000\nbob 1001"),
+        c.evaluate("accounts", "alice 1000\nbob 1001", TODAY),
         Ok(Vec::new())
     );
-    assert_eq!(c.evaluate("accounts", "alice 1000\nbob"), Err(Unexpected));
+    assert_eq!(
+        c.evaluate("accounts", "alice 1000\nbob", TODAY),
+        Err(Unexpected::Value)
+    );
 }
 
 /// A value of exactly `none` has no line, so no field of it is missing.
@@ -1316,16 +1516,19 @@ fn none_has_no_line() {
         "{ duplicate_field = 2 }".to_string(),
     ] {
         assert_eq!(
-            comparison(&text).evaluate("k", "none"),
+            comparison(&text).evaluate("k", "none", TODAY),
             Ok(Vec::new()),
             "{text}"
         );
     }
     let c = comparison(&format!("{{ no_line = {relative} }}"));
-    assert_eq!(c.evaluate("k", "none"), Ok(vec![item("k", &["2"])]));
+    assert_eq!(c.evaluate("k", "none", TODAY), Ok(vec![item("k", &["2"])]));
     // Only the whole value: a line `none` among others is a line.
     let c = comparison(&format!("{{ any_line = {relative} }}"));
-    assert_eq!(c.evaluate("k", "none\n. relative"), Err(Unexpected));
+    assert_eq!(
+        c.evaluate("k", "none\n. relative", TODAY),
+        Err(Unexpected::Value)
+    );
 }
 
 /// A false field comparison settles a line, also when another field cannot be read.
@@ -1333,23 +1536,29 @@ fn none_has_no_line() {
 fn a_false_field_settles_the_line() {
     let c = comparison("{ any_line = { 1 = { equals = \"tmout\" }, 2 = { int_above = 900 } } }");
     let settings = |tmout: &str| format!("umask_system unset -\numask_root other -\ntmout {tmout}");
-    assert_eq!(c.evaluate("k", &settings("600 readonly")), Ok(Vec::new()));
     assert_eq!(
-        c.evaluate("k", &settings("901 readonly")),
+        c.evaluate("k", &settings("600 readonly"), TODAY),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        c.evaluate("k", &settings("901 readonly"), TODAY),
         Ok(vec![item("tmout", &["tmout", "901", "readonly"])])
     );
     // With no false comparison, the field that cannot be read is an error.
     assert_eq!(
-        c.evaluate("k", &settings("unset not-readonly")),
-        Err(Unexpected)
+        c.evaluate("k", &settings("unset not-readonly"), TODAY),
+        Err(Unexpected::Value)
     );
     // The order of the table changes nothing.
     let c = comparison("{ any_line = { 1 = { int_above = 1 }, 2 = { equals = \"b\" } } }");
-    assert_eq!(c.evaluate("k", "x a"), Ok(Vec::new()));
-    assert_eq!(c.evaluate("k", "x b"), Err(Unexpected));
+    assert_eq!(c.evaluate("k", "x a", TODAY), Ok(Vec::new()));
+    assert_eq!(c.evaluate("k", "x b", TODAY), Err(Unexpected::Value));
     let c = comparison("{ no_line = { 1 = { int_above = 1 }, 2 = { equals = \"b\" } } }");
-    assert_eq!(c.evaluate("k", "x a"), Ok(vec![item("k", &["1", "2"])]));
-    assert_eq!(c.evaluate("k", "x b"), Err(Unexpected));
+    assert_eq!(
+        c.evaluate("k", "x a", TODAY),
+        Ok(vec![item("k", &["1", "2"])])
+    );
+    assert_eq!(c.evaluate("k", "x b", TODAY), Err(Unexpected::Value));
     // A missing field stays an error, beside a false comparison on either side.
     for table in [
         "{ 1 = { equals = \"b\" }, 3 = { equals = \"c\" } }",
@@ -1357,13 +1566,20 @@ fn a_false_field_settles_the_line() {
     ] {
         for name in ["any_line", "no_line"] {
             let c = comparison(&format!("{{ {name} = {table} }}"));
-            assert_eq!(c.evaluate("k", "a x"), Err(Unexpected), "{name} {table}");
+            assert_eq!(
+                c.evaluate("k", "a x", TODAY),
+                Err(Unexpected::Value),
+                "{name} {table}"
+            );
         }
     }
     let c = comparison("{ no_line = { 1 = { equals = \"tmout\" }, 2 = { int_below = 901 } } }");
-    assert_eq!(c.evaluate("k", &settings("900 readonly")), Ok(Vec::new()));
     assert_eq!(
-        c.evaluate("k", &settings("901 readonly")),
+        c.evaluate("k", &settings("900 readonly"), TODAY),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        c.evaluate("k", &settings("901 readonly"), TODAY),
         Ok(vec![item("k", &["1", "2"])])
     );
 }
@@ -1377,7 +1593,7 @@ fn found(fact: Fact, value: &str, comparisons: &[&str]) -> Vec<String> {
         let c = comparison(text);
         assert!(c.fits(fact.value_form()), "{text}");
         let items = c
-            .evaluate(fact.name(), value)
+            .evaluate(fact.name(), value, TODAY)
             .unwrap_or_else(|_| panic!("{text}: unexpected value"));
         keys.extend(items.into_iter().map(|i| i.key));
     }
@@ -1502,6 +1718,9 @@ fn comparison_refusals() {
         "{ mode_exceeds = \"644\" }",
         "{ mode_exceeds = 644 }",
         "{ not_empty = false }",
+        "{ support_ended = false }",
+        "{ support_ended = \"debian 13\" }",
+        "{ any_line = { 1 = { support_ended = true } } }",
         "{ duplicate_field = 0 }",
         "{ any_line = {} }",
         "{ any_line = { 0 = { equals = \"a\" } } }",
@@ -1553,7 +1772,7 @@ fn comparisons_fit_the_value_forms() {
     // The facts that each comparison fits, of today's 27. A single word such as `enabled` is
     // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
     // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
-    let cases: [(&str, &[Fact]); 149] = [
+    let cases: [(&str, &[Fact]); 150] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -2066,6 +2285,7 @@ fn comparisons_fit_the_value_forms() {
         ),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),
+        ("{ support_ended = true }", &[Fact::OsRelease]),
         (
             "{ equals = \"maybe\" }",
             &[
@@ -2307,14 +2527,16 @@ fn field_comparisons_fit_the_sudo_facts() {
 fn field_comparisons_read_the_sudo_facts() {
     let rules = "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers.d/10-a guest ALL NOPASSWD ALL\n/etc/sudoers.d/10-a guest () NOEXEC,NOPASSWD /bin/ls";
     let c = comparison(r#"{ any_line = { 4 = { word_present = "NOPASSWD" } } }"#);
-    assert_eq!(c.evaluate("sudo_rules", rules).unwrap().len(), 2);
+    assert_eq!(c.evaluate("sudo_rules", rules, TODAY).unwrap().len(), 2);
     let c = comparison(r#"{ no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }"#);
     assert_eq!(
-        c.evaluate("sudo_defaults", "use_pty - user").unwrap().len(),
+        c.evaluate("sudo_defaults", "use_pty - user", TODAY)
+            .unwrap()
+            .len(),
         1
     );
     assert_eq!(
-        c.evaluate("sudo_defaults", "env_reset - all\nuse_pty - all"),
+        c.evaluate("sudo_defaults", "env_reset - all\nuse_pty - all", TODAY),
         Ok(Vec::new())
     );
     // The number of one setting, next to settings whose field 2 is no number.
@@ -2325,21 +2547,24 @@ fn field_comparisons_read_the_sudo_facts() {
         format!("env_reset - all\nsecure_path set all\ntimestamp_timeout {timeout} all")
     };
     assert_eq!(
-        c.evaluate("sudo_defaults", &settings("60")),
+        c.evaluate("sudo_defaults", &settings("60"), TODAY),
         Ok(vec![item(
             "timestamp_timeout",
             &["timestamp_timeout", "60", "all"]
         )])
     );
-    assert_eq!(c.evaluate("sudo_defaults", &settings("15")), Ok(Vec::new()));
     assert_eq!(
-        c.evaluate("sudo_defaults", "env_reset - all\nuse_pty - all"),
+        c.evaluate("sudo_defaults", &settings("15"), TODAY),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        c.evaluate("sudo_defaults", "env_reset - all\nuse_pty - all", TODAY),
         Ok(Vec::new())
     );
     // A timeout that is no number is never clean.
     assert_eq!(
-        c.evaluate("sudo_defaults", &settings("set")),
-        Err(Unexpected)
+        c.evaluate("sudo_defaults", &settings("set"), TODAY),
+        Err(Unexpected::Value)
     );
 }
 
@@ -2492,6 +2717,7 @@ fn evaluate(
         distribution,
         reads: &reads,
         requirements: &requirements,
+        today: TODAY,
     })
 }
 
@@ -2970,7 +3196,7 @@ fn pam_stack(machine: &str, service: &str) -> String {
 fn line_comparisons_on_pam_stacks() {
     let finds = |text: &str, value: &str| {
         !comparison(text)
-            .evaluate("login", value)
+            .evaluate("login", value, TODAY)
             .unwrap()
             .is_empty()
     };
@@ -3102,8 +3328,9 @@ fn only_line_comparisons_prove_on_partial() {
         "{ lacks_line = \"a\" }",
         "{ no_line = { 1 = { equals = \"a\" } } }",
         "{ version_below = \"1.0-1\" }",
+        "{ support_ended = true }",
     ];
-    assert_eq!(proves.len() + never.len(), 19);
+    assert_eq!(proves.len() + never.len(), 20);
     for text in proves {
         assert!(comparison(text).proves_on_partial(), "{text}");
     }
@@ -3291,6 +3518,7 @@ fn items_of_the_built_in_checks() {
         ("default-account-unlocked", Some("guest"), Some("root")),
         ("management-port-public", Some("8080"), Some("22")),
         ("package-below-fixed", Some("libde265-0"), Some("openssl")),
+        ("boot-os-supported", None, Some("os_release")),
     ] {
         let check = get(&library, id);
         assert!(check.can_have_item(fits), "{id}");

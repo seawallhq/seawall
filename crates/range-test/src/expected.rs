@@ -198,17 +198,13 @@ pub fn one_entry(machine: &str, added: &Added) -> Result<(), String> {
 /// The longest that a strict run of one machine can take.
 pub const TIME_LIMIT: Duration = Duration::from_secs(120);
 
-/// The checks of the profile `strict` that list the distribution.
+/// The checks of the profile `strict` that run on the distribution.
 pub fn strict_checks(library: &Library, distribution: Distribution) -> BTreeSet<String> {
     library
         .profile("strict")
         .unwrap_or_default()
         .into_iter()
-        .filter(|c| {
-            c.distributions()
-                .iter()
-                .any(|d| d == distribution.machines_value())
-        })
+        .filter(|c| c.runs_on(distribution.machines_value()))
         .map(|c| c.id().to_string())
         .collect()
 }

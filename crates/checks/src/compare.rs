@@ -14,12 +14,32 @@ use protocol::parse::sudoers::is_tag;
 
 use crate::format::FormatError;
 use crate::library::FindingItem;
+use crate::tables::support_ended;
 
-/// A value that a comparison cannot read: a number comparison on a value that is not a whole
-/// number, a mode that is not four octal digits, a line without the field that a table names,
-/// or a value that is not a Debian version.
+/// Why a comparison gives neither a finding nor clean.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unexpected;
+pub enum Unexpected {
+    /// A value that the comparison cannot read: a number comparison on a value that is not a whole
+    /// number, a mode that is not four octal digits, a line without the field that a table names,
+    /// or a value that is not a Debian version.
+    Value,
+    /// `support_ended` on a release that the table `supported_releases` does not hold.
+    Release,
+    /// `support_ended` on a day before the one on which the table was read, or on a text that is
+    /// not a day: the clock of the tool's machine is wrong.
+    Clock,
+}
+
+impl Unexpected {
+    /// The reason of the `check_failed` state.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::Value => "unexpected_value",
+            Self::Release => "release_unknown",
+            Self::Clock => "clock_too_early",
+        }
+    }
+}
 
 /// One comparison of `finding_when`. Each variant gives when the value is a finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,10 +83,13 @@ pub enum Comparison {
     /// `version_below`: the installed version is below this Debian version. `not-installed`
     /// is never below it.
     VersionBelow(String),
+    /// `support_ended`: the free security support of the release has ended, by the table
+    /// `supported_releases` and the day of the evaluation.
+    SupportEnded,
 }
 
 /// The names of the comparisons, in the order of the table of "Check format".
-pub const COMPARISONS: [&str; 19] = [
+pub const COMPARISONS: [&str; 20] = [
     "equals",
     "not_equals",
     "in",
@@ -86,6 +109,7 @@ pub const COMPARISONS: [&str; 19] = [
     "not_empty",
     "duplicate_field",
     "version_below",
+    "support_ended",
 ];
 
 fn refused(message: String) -> FormatError {
@@ -147,7 +171,7 @@ impl Comparison {
     /// Parses the TOML table of one comparison, such as `{ not_equals = "0" }`. It refuses a
     /// value that is not a table of exactly one comparison, an unknown comparison, an argument
     /// of the wrong type, an empty list, and for `any_line` and `no_line` a field number of 0
-    /// or a nested `any_line`, `no_line` or `duplicate_field`.
+    /// or a nested `any_line`, `no_line`, `duplicate_field` or `support_ended`.
     pub fn parse(value: &toml::Value) -> Result<Comparison, FormatError> {
         Self::parse_at(value, false)
     }
@@ -164,7 +188,12 @@ impl Comparison {
             )));
         };
         let name = name.as_str();
-        if in_field && matches!(name, "any_line" | "no_line" | "duplicate_field") {
+        if in_field
+            && matches!(
+                name,
+                "any_line" | "no_line" | "duplicate_field" | "support_ended"
+            )
+        {
             return Err(refused(format!("{name} cannot compare one field")));
         }
         Ok(match name {
@@ -213,6 +242,10 @@ impl Comparison {
             }
             "not_empty" => match argument.as_bool() {
                 Some(true) => Self::NotEmpty,
+                _ => return Err(refused(format!("{name} takes true"))),
+            },
+            "support_ended" => match argument.as_bool() {
+                Some(true) => Self::SupportEnded,
                 _ => return Err(refused(format!("{name} takes true"))),
             },
             "duplicate_field" => {
@@ -264,6 +297,7 @@ impl Comparison {
             Self::NotEmpty => 16,
             Self::DuplicateField(_) => 17,
             Self::VersionBelow(_) => 18,
+            Self::SupportEnded => 19,
         };
         COMPARISONS[index]
     }
@@ -284,6 +318,7 @@ impl Comparison {
     /// no blank at either end. `mode_exceeds`, `word_missing` and `word_present` need
     /// [`ValueForm::ConfigValue`], and the word must be one word: not empty, with no blank and no
     /// comma.
+    /// `support_ended` needs [`ValueForm::Distribution`].
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
     /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`
     /// and `group_not_in` fit no form as a whole. `duplicate_field` needs [`ValueForm::Accounts`] or
@@ -318,6 +353,7 @@ impl Comparison {
                 form,
                 ValueForm::SshdOption | ValueForm::ConfigValue | ValueForm::LimitOrUnset
             ),
+            Self::SupportEnded => form == ValueForm::Distribution,
             // Another word can never equal an element, so the check would always be clean.
             Self::ListHasAny(words) => {
                 matches!(form, ValueForm::SshdOption | ValueForm::ConfigValue)
@@ -383,10 +419,19 @@ impl Comparison {
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the
     ///     field numbers of the table.
+    /// *   `support_ended`: one item keyed by `key`, with the release, the end of its free security
+    ///     support and each extended programme with its end.
     /// *   Every other comparison: one item keyed by `key`, with the value.
     ///
     /// `any_line`, `no_line` and `duplicate_field` read a value of exactly `none` as no line.
-    pub fn evaluate(&self, key: &str, value: &str) -> Result<Vec<FindingItem>, Unexpected> {
+    ///
+    /// `today` is the day of the evaluation, `YYYY-MM-DD`. Only `support_ended` reads it.
+    pub fn evaluate(
+        &self,
+        key: &str,
+        value: &str,
+        today: &str,
+    ) -> Result<Vec<FindingItem>, Unexpected> {
         let one = |field: String| {
             vec![FindingItem {
                 key: key.to_string(),
@@ -440,7 +485,7 @@ impl Comparison {
                 let mut by_value: Vec<(String, Vec<String>)> = Vec::new();
                 for line in field_lines(value) {
                     let fields = fields(line);
-                    let shared = fields.get(number - 1).ok_or(Unexpected)?;
+                    let shared = fields.get(number - 1).ok_or(Unexpected::Value)?;
                     match by_value.iter_mut().find(|(v, _)| v == shared) {
                         Some((_, names)) => names.push(fields[0].to_string()),
                         None => by_value.push((shared.to_string(), vec![fields[0].to_string()])),
@@ -452,6 +497,13 @@ impl Comparison {
                     .map(|(key, fields)| FindingItem { key, fields })
                     .collect()
             }
+            Self::SupportEnded => support_ended(value, today)?
+                .into_iter()
+                .map(|fields| FindingItem {
+                    key: key.to_string(),
+                    fields,
+                })
+                .collect(),
             _ => {
                 if self.finds(value)? {
                     one(value.to_string())
@@ -478,7 +530,7 @@ impl Comparison {
             Self::NotIn(values) => !values.iter().any(|v| v == value),
             Self::IntBelow(bound) => whole_number(value)? < i128::from(*bound),
             Self::IntAbove(bound) => whole_number(value)? > i128::from(*bound),
-            Self::ModeExceeds(given) => mode(value).ok_or(Unexpected)? & !given != 0,
+            Self::ModeExceeds(given) => mode(value).ok_or(Unexpected::Value)? & !given != 0,
             Self::OwnerNot(given) => value != given,
             Self::GroupNotIn(values) => !values.iter().any(|v| v == value),
             Self::WordMissing(word) => !words(&[' ', '\t', ',']).contains(word),
@@ -496,14 +548,16 @@ impl Comparison {
                 } else if valid_debian_version(value) {
                     compare_debian_versions(value, fixed) == Ordering::Less
                 } else {
-                    return Err(Unexpected);
+                    return Err(Unexpected::Value);
                 }
             }
             Self::HasLine(_)
             | Self::LacksLine(_)
             | Self::AnyLine(_)
             | Self::NoLine(_)
-            | Self::DuplicateField(_) => !self.evaluate("", value)?.is_empty(),
+            | Self::DuplicateField(_)
+            // A field has no day: the loader refuses `support_ended` in a field.
+            | Self::SupportEnded => !self.evaluate("", value, "")?.is_empty(),
         })
     }
 }
@@ -530,9 +584,9 @@ fn whole_number(value: &str) -> Result<i128, Unexpected> {
     }
     let digits = value.strip_prefix('-').unwrap_or(value);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Unexpected);
+        return Err(Unexpected::Value);
     }
-    value.parse().map_err(|_| Unexpected)
+    value.parse().map_err(|_| Unexpected::Value)
 }
 
 /// Whether the line matches every field comparison of the table. A line without a field that
@@ -545,11 +599,11 @@ fn line_matches(table: &BTreeMap<usize, Comparison>, line: &str) -> Result<bool,
     let mut matches = Ok(true);
     let mut settled = false;
     for (number, comparison) in table {
-        let field = fields.get(number - 1).ok_or(Unexpected)?;
+        let field = fields.get(number - 1).ok_or(Unexpected::Value)?;
         match comparison.finds(field) {
             Ok(true) => {}
             Ok(false) => settled = true,
-            Err(Unexpected) => matches = Err(Unexpected),
+            Err(unexpected) => matches = Err(unexpected),
         }
     }
     if settled { Ok(false) } else { matches }

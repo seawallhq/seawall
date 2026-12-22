@@ -1,5 +1,6 @@
 //! Tests of the plants of the test range: range/plants.toml loads against the built-in library,
-//! every check has a plant for each distribution it lists, and every check is a finding on its
+//! every check has a plant for each release it lists, or for each release of the range that its
+//! pattern covers, and every check is a finding on its
 //! planted values and clean on its clean values. A new check needs a plant, and no new test code.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 use checks::plants::{Action, Plant, Plants, Role};
 use checks::{Check, Context, Library, ReadKey, ReadOutcome, RequirementState, State};
+
+/// The day of each evaluation. On a later day, a clean value of a release can be a finding.
+const TODAY: &str = "2026-12-22";
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -46,6 +50,7 @@ fn state(check: &Check, distribution: &str, values: &[(ReadKey, Option<String>)]
         distribution: Some(distribution),
         reads: &reads,
         requirements: &requirements,
+        today: TODAY,
     });
     if evaluation.state == State::CheckFailed {
         assert_eq!(
@@ -78,8 +83,15 @@ fn clean_values(plant: &Plant) -> Vec<(ReadKey, Option<String>)> {
 fn every_check_has_a_plant_for_each_distribution() {
     let library = built_in();
     let plants = range_plants(&library);
+    // The releases of the range are those that the checks name.
+    let releases: BTreeSet<&String> = every_check(&library)
+        .into_iter()
+        .filter(|c| c.names_exact_releases())
+        .flat_map(|c| c.distributions())
+        .collect();
+    assert_eq!(releases.len(), 2);
     for check in every_check(&library) {
-        for distribution in check.distributions() {
+        for distribution in releases.iter().copied().filter(|r| check.runs_on(r)) {
             let base = plants
                 .plants()
                 .iter()
@@ -449,7 +461,7 @@ fn format_refusals() {
     refused(
         lib,
         &ssh_plant(&format!("distributions = [\"debian 12\"]\n{SSH_VALUES}")),
-        "distributions: the check does not list",
+        "distributions: the check does not run on \"debian 12\"",
     );
     refused(
         lib,
@@ -467,6 +479,25 @@ fn format_refusals() {
         lib,
         &ssh_plant(&format!("variant = \"Bad_Name\"\n{SSH_VALUES}")),
         "variant: does not match",
+    );
+    // The plant of a check with a pattern lists its releases.
+    let release = |keys: &str| {
+        format!(
+            "[[plant]]\ncheck = \"boot-os-supported\"\nnot_on_range = \"r\"\n{keys}\nvalues = [{{ fact = \"os_release\", planted_value = \"debian 10\", clean_value = \"debian 13\" }}]\n"
+        )
+    };
+    let good = Plants::parse(&release("distributions = [\"debian 13\"]"), lib).unwrap();
+    assert_eq!(good.plants()[0].distributions(), ["debian 13"]);
+    refused(lib, &release(""), "distributions: missing");
+    refused(
+        lib,
+        &release("distributions = [\"debian *\"]"),
+        "distributions: \"debian *\" is not one release",
+    );
+    refused(
+        lib,
+        &release("distributions = [\"fedora 40\"]"),
+        "distributions: the check does not run on \"fedora 40\"",
     );
     // Two plants of the same check, variant and distribution.
     refused(

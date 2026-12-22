@@ -4,6 +4,8 @@
 //! An area file writes its lists inline, so a person reads a check in one place. The tests here
 //! hold the lists of checks-library/firewall.toml equal to these tables.
 
+use crate::compare::Unexpected;
+
 /// The TCP ports of management interfaces, which `management-port-public` reads.
 pub const MANAGEMENT_PORTS: [u16; 1] = [8080];
 
@@ -19,14 +21,155 @@ pub const EXPECTED_LISTENERS: [&str; 5] = [
     "networking.service",
 ];
 
-/// The supported releases, as `os_release` prints them, each with the last day of its standard
-/// support. Ubuntu names only the month, so its day is the last of that month. No check reads
-/// this table yet.
-pub const SUPPORTED_RELEASES: [(&str, &str); 2] =
-    [("debian 13", "2028-08-09"), ("ubuntu 24.04", "2029-05-31")];
+/// A release of Debian or Ubuntu, and the ends of its security support. Each end is a day,
+/// `YYYY-MM-DD`, and the support has ended on that day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SupportedRelease {
+    /// The release, as `os_release` prints it.
+    pub release: &'static str,
+    /// The end of the free security support: LTS for Debian, standard security maintenance for
+    /// Ubuntu.
+    pub free_end: &'static str,
+    /// The extended support programmes and the end of each, in time order. Empty when none exists.
+    pub extended: &'static [(&'static str, &'static str)],
+}
+
+/// Paid, and from a third party.
+const ELTS: &str = "Debian ELTS";
+const PRO: &str = "Ubuntu Pro";
+const LEGACY: &str = "Ubuntu Pro with the Legacy add-on";
+
+const fn release(
+    release: &'static str,
+    free_end: &'static str,
+    extended: &'static [(&'static str, &'static str)],
+) -> SupportedRelease {
+    SupportedRelease {
+        release,
+        free_end,
+        extended,
+    }
+}
+
+/// The day on which the pages of [`SUPPORTED_RELEASES`] were read. A clock before it is wrong.
+pub const RELEASES_READ_ON: &str = "2026-12-22";
+
+/// The table `supported_releases`, which `support_ended` reads. The dates come from the pages of
+/// the publishers, all read on [`RELEASES_READ_ON`]:
+///
+/// *   <https://www.debian.org/releases/> for Debian: "End of LTS" and "End of ELTS". The page
+///     marks the end of ELTS of Debian 7 as approximate.
+/// *   <https://ubuntu.com/about/release-cycle> for Ubuntu 26.10 and the LTS releases from 14.04 to
+///     26.04. It names only months.
+/// *   <https://ubuntu.com/project/docs/release-team/list-of-releases/> for Ubuntu 12.04 LTS and
+///     the ended interim releases. It names only a month for 25.10 and for the end of the extended
+///     support of 12.04.
+///
+/// An end that names only a month is the last day of that month.
+///
+/// The table starts at Debian 7 and Ubuntu 12.04, because older releases have no
+/// `/etc/os-release`, so `os_release` prints no value for them.
+#[rustfmt::skip]
+pub const SUPPORTED_RELEASES: [SupportedRelease; 37] = [
+    release("debian 13", "2030-06-30", &[(ELTS, "2035-06-30")]),
+    release("debian 12", "2028-06-30", &[(ELTS, "2033-06-30")]),
+    release("debian 11", "2026-08-31", &[(ELTS, "2031-06-30")]),
+    release("debian 10", "2024-06-30", &[(ELTS, "2029-06-30")]),
+    release("debian 9", "2022-07-01", &[(ELTS, "2027-06-30")]),
+    release("debian 8", "2020-06-30", &[(ELTS, "2025-06-30")]),
+    release("debian 7", "2018-05-31", &[(ELTS, "2020-06-30")]),
+    release("ubuntu 26.04", "2031-05-31", &[(PRO, "2036-05-31"), (LEGACY, "2041-05-31")]),
+    release("ubuntu 24.04", "2029-05-31", &[(PRO, "2034-05-31"), (LEGACY, "2039-05-31")]),
+    release("ubuntu 22.04", "2027-05-31", &[(PRO, "2032-05-31"), (LEGACY, "2037-05-31")]),
+    release("ubuntu 20.04", "2025-05-31", &[(PRO, "2030-05-31"), (LEGACY, "2035-05-31")]),
+    release("ubuntu 18.04", "2023-05-31", &[(PRO, "2028-05-31"), (LEGACY, "2033-05-31")]),
+    release("ubuntu 16.04", "2021-04-30", &[(PRO, "2026-05-31"), (LEGACY, "2031-05-31")]),
+    release("ubuntu 14.04", "2019-04-30", &[(PRO, "2024-05-31"), (LEGACY, "2029-05-31")]),
+    release("ubuntu 12.04", "2017-04-28", &[(PRO, "2019-04-30")]),
+    release("ubuntu 26.10", "2027-07-31", &[]),
+    release("ubuntu 25.10", "2026-07-31", &[]),
+    release("ubuntu 25.04", "2026-01-15", &[]),
+    release("ubuntu 24.10", "2025-07-10", &[]),
+    release("ubuntu 23.10", "2024-07-11", &[]),
+    release("ubuntu 23.04", "2024-01-25", &[]),
+    release("ubuntu 22.10", "2023-07-20", &[]),
+    release("ubuntu 21.10", "2022-07-14", &[]),
+    release("ubuntu 21.04", "2022-01-20", &[]),
+    release("ubuntu 20.10", "2021-07-22", &[]),
+    release("ubuntu 19.10", "2020-07-17", &[]),
+    release("ubuntu 19.04", "2020-01-23", &[]),
+    release("ubuntu 18.10", "2019-07-18", &[]),
+    release("ubuntu 17.10", "2018-07-19", &[]),
+    release("ubuntu 17.04", "2018-01-13", &[]),
+    release("ubuntu 16.10", "2017-07-20", &[]),
+    release("ubuntu 15.10", "2016-07-28", &[]),
+    release("ubuntu 15.04", "2016-02-04", &[]),
+    release("ubuntu 14.10", "2015-07-23", &[]),
+    release("ubuntu 13.10", "2014-07-17", &[]),
+    release("ubuntu 13.04", "2014-01-27", &[]),
+    release("ubuntu 12.10", "2014-05-16", &[]),
+];
+
+/// Whether the text is a real day in the form `YYYY-MM-DD`. Texts of this form sort in date order.
+fn is_day(text: &str) -> bool {
+    let b = text.as_bytes();
+    let form = b.len() == 10
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            _ => c.is_ascii_digit(),
+        });
+    if !form {
+        return false;
+    }
+    let number = |part: &[u8]| part.iter().fold(0, |n, c| n * 10 + u32::from(c - b'0'));
+    let (year, month, day) = (number(&b[..4]), number(&b[5..7]), number(&b[8..]));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day)
+}
+
+/// The fields of the finding for a release whose free security support has ended on the day
+/// `today`, or `None` while it still runs: the release, the end of the free support, and each
+/// extended programme with its end. The day of an end counts as ended.
+///
+/// A `today` that is no real day, or is before [`RELEASES_READ_ON`], is
+/// [`Unexpected::Clock`] for every release. A release that the table does not hold is
+/// [`Unexpected::Release`].
+pub(crate) fn support_ended(release: &str, today: &str) -> Result<Option<Vec<String>>, Unexpected> {
+    if !is_day(today) || today < RELEASES_READ_ON {
+        return Err(Unexpected::Clock);
+    }
+    let row = SUPPORTED_RELEASES
+        .iter()
+        .find(|row| row.release == release)
+        .ok_or(Unexpected::Release)?;
+    if today < row.free_end {
+        return Ok(None);
+    }
+    let mut fields = vec![
+        release.to_string(),
+        format!("free security support ended {}", row.free_end),
+    ];
+    if row.extended.is_empty() {
+        fields.push("no extended support".to_string());
+    }
+    for (programme, end) in row.extended {
+        let word = if today < *end { "until" } else { "ended" };
+        fields.push(format!("{programme} {word} {end}"));
+    }
+    Ok(Some(fields))
+}
 
 #[cfg(test)]
 mod tests {
+    use protocol::args::valid_distribution;
+
     use super::*;
     use crate::compare::Comparison;
     use crate::library::Library;
@@ -56,11 +199,61 @@ mod tests {
     }
 
     #[test]
-    fn the_supported_releases_are_the_distributions_of_the_checks() {
+    fn the_supported_releases_hold_every_release_of_the_checks() {
         let library = Library::built_in().unwrap();
-        let releases = SUPPORTED_RELEASES.map(|(release, _)| release);
         for check in library.profile("strict").unwrap() {
-            assert_eq!(check.distributions(), releases, "{}", check.id());
+            if !check.names_exact_releases() {
+                continue;
+            }
+            for release in check.distributions() {
+                assert!(
+                    SUPPORTED_RELEASES.iter().any(|row| row.release == release),
+                    "{}: {release}",
+                    check.id()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_rows_of_the_supported_releases_are_valid() {
+        assert!(is_day(RELEASES_READ_ON));
+        for (i, row) in SUPPORTED_RELEASES.iter().enumerate() {
+            let name = row.release;
+            assert!(valid_distribution(name), "{name}");
+            assert!(
+                SUPPORTED_RELEASES[..i].iter().all(|r| r.release != name),
+                "{name} is repeated"
+            );
+            let mut before = row.free_end;
+            assert!(is_day(before), "{name} {before}");
+            for (programme, end) in row.extended {
+                assert!(is_day(end), "{name} {end}");
+                assert!(before < *end, "{name} {programme} {end}");
+                before = end;
+            }
+        }
+    }
+
+    #[test]
+    fn days() {
+        for day in ["2026-12-22", "2024-02-29", "2000-02-29", "1970-01-01"] {
+            assert!(is_day(day), "{day}");
+        }
+        for text in [
+            "",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-04-31",
+            "2026-01-00",
+            "2026-02-29",
+            "2100-02-29",
+            "2026-1-01",
+            "2026/01/01",
+            "2026-01-01 ",
+            "+026-01-01",
+        ] {
+            assert!(!is_day(text), "{text:?}");
         }
     }
 }

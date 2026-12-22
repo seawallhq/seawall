@@ -248,7 +248,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
 
-    use checks::Library;
+    use checks::{Fact, Library};
     use gateway::read::CALL_TIMEOUT;
 
     use crate::commands::status::{STATUS_LIMITS, parse_run_status};
@@ -399,8 +399,13 @@ mod tests {
     fn the_retest_limits_hold_every_read_of_the_library() {
         let library = Library::built_in().unwrap();
         let checks = library.profile("strict").unwrap();
-        let reads: BTreeSet<_> = checks.iter().flat_map(|c| c.needed_reads()).collect();
-        // The gate and os_release come before the reads of the checks.
+        // The gate and os_release come before the reads of the checks, and os_release is read once,
+        // also when a check reads it.
+        let reads: BTreeSet<_> = checks
+            .iter()
+            .flat_map(|c| c.needed_reads())
+            .filter(|read| read.fact != Fact::OsRelease)
+            .collect();
         let calls = 2 + reads.len();
         assert_eq!(calls, 99);
         let time = CALL_TIMEOUT * u32::try_from(TARGETS * calls).unwrap();

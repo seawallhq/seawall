@@ -22,7 +22,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 // The accounts of `default-account-unlocked`, in read order: the helper's account list.
 use checks::ReadKey;
@@ -997,7 +997,8 @@ fn scope_check_when_the_approver_keys_read_fails() {
 
 /// The checks of `baseline` whose reads [`check_server`] answers by hand, in id order, with the
 /// facts they read. It answers the reads of the other checks with their clean values.
-const CHECKS: [(&str, &str); 10] = [
+const CHECKS: [(&str, &str); 11] = [
+    (RELEASE_CHECK, "os_release"),
     ("default-account-unlocked", "account_state"),
     ("firewall-default-drop", "firewall_input"),
     ("firewall-loopback-only-local", "firewall_input"),
@@ -1009,6 +1010,27 @@ const CHECKS: [(&str, &str); 10] = [
     ("service-mta-local-only", "listening_ports"),
     ("ssh-password-login", "ssh_password_login"),
 ];
+
+/// The check of the release of a target. It alone runs on every release of Debian and Ubuntu.
+const RELEASE_CHECK: &str = "boot-os-supported";
+
+/// The state of [`RELEASE_CHECK`] today on a release of the table. The gateway of a test uses the
+/// real clock, so the test takes the state from the table and the day.
+fn release_state(release: &str) -> &'static str {
+    let mut releases = checks::tables::SUPPORTED_RELEASES.iter();
+    let row = releases.find(|r| r.release == release).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    if format_utc(now.as_secs()).unwrap()[..10] < *row.free_end {
+        "clean"
+    } else {
+        "finding"
+    }
+}
+
+/// The exit of a run on Debian 13 in which every other check is `clean`.
+fn clean_exit() -> u64 {
+    u64::from(release_state("debian 13") != "clean")
+}
 
 /// The ids of the built-in checks of a profile, in id order, and the reads of each.
 fn profile_checks(profile: &str) -> Vec<(String, Vec<ReadKey>)> {
@@ -1304,7 +1326,8 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
 }
 
 /// Asserts one `check` line of each check of the lines' profile on `web-1`, in id order. The
-/// checks of `states` have those states, and every other check is `clean`.
+/// checks of `states` have those states, [`RELEASE_CHECK`] has its state of today, and every other
+/// check is `clean`.
 fn assert_check_lines(lines: &[Value], states: &[(&str, &str)]) {
     let checks = profile_checks(lines[0]["outputs"]["profile"].as_str().unwrap());
     assert_eq!(lines.len(), checks.len());
@@ -1316,7 +1339,11 @@ fn assert_check_lines(lines: &[Value], states: &[(&str, &str)]) {
         let own = CHECKS.iter().chain(&STRICT_ONLY).find(|(c, _)| c == id);
         assert_eq!(line["kind"], "check");
         assert_eq!(line["target"], "web-1");
-        assert_eq!(line["state"], state.map_or("clean", |s| s.1), "{line}");
+        let other = match id.as_str() {
+            RELEASE_CHECK => release_state("debian 13"),
+            _ => "clean",
+        };
+        assert_eq!(line["state"], state.map_or(other, |s| s.1), "{line}");
         assert_eq!(line["outputs"]["check"], id.as_str());
         for result in line["outputs"]["results"].as_array().unwrap() {
             match own {
@@ -1357,7 +1384,8 @@ fn check_of_a_target_with_findings() {
         response["targets"],
         json!([{"target": "web-1", "profile": "baseline"}])
     );
-    let accounts = lines[0]["outputs"]["results"].as_array().unwrap();
+    let unlocked = &line_of(&lines, "default-account-unlocked")["outputs"];
+    let accounts = unlocked["results"].as_array().unwrap();
     assert_eq!(accounts.len(), 7);
     for (result, account) in accounts.iter().zip(ACCOUNTS) {
         assert_eq!(result["argument"], account);
@@ -1370,8 +1398,9 @@ fn check_of_a_target_with_findings() {
         assert!(result.get("state").is_none(), "{result}");
     }
     let guest = json!([{"key": "guest", "fields": ["unlocked"]}]);
-    assert_eq!(lines[0]["outputs"]["items"], guest);
-    assert_eq!(response["lines"][0]["items"], guest);
+    assert_eq!(unlocked["items"], guest);
+    let entries = response["lines"].as_array().unwrap();
+    assert_eq!(line_of(entries, "default-account-unlocked")["items"], guest);
     let port = &line_of(&lines, "management-port-public")["outputs"]["results"][0];
     assert_eq!(port["argument"], "8080");
     assert_eq!(port["value"], "non-local firewall=allowed");
@@ -1435,7 +1464,7 @@ fn check_of_a_target_with_findings() {
     let seqs = [reads[0]["seq"].clone(), password["seq"].clone()];
     assert_eq!(login, &seqs);
     assert_eq!(
-        lines[0]["outputs"]["reads"].as_array().unwrap().len(),
+        unlocked["reads"].as_array().unwrap().len(),
         1 + ACCOUNTS.len()
     );
 }
@@ -1456,8 +1485,8 @@ fn check_of_a_clean_target() {
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
     assert_check_lines(&lines, &[]);
-    assert_eq!(response["status"]["exit"], 0);
-    for line in &lines {
+    assert_eq!(response["status"]["exit"], clean_exit());
+    for line in lines.iter().filter(|l| l["state"] == "clean") {
         assert_eq!(line["outputs"]["items"], json!([]), "{line}");
         for result in line["outputs"]["results"].as_array().unwrap() {
             assert!(result.get("read_reason").is_none(), "{line}");
@@ -1522,14 +1551,14 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 74);
+    assert_eq!(lines.len(), 75);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if CHECKS.iter().chain(&STRICT_ONLY).any(|(c, _)| *c == id) {
-            let state = if id == "ssh-password-login" {
-                "finding"
-            } else {
-                "clean"
+            let state = match id {
+                "ssh-password-login" => "finding",
+                RELEASE_CHECK => release_state("debian 13"),
+                _ => "clean",
             };
             assert_eq!(line["state"], state, "{line}");
             continue;
@@ -1585,8 +1614,9 @@ fn assert_fingerprint(value: &Value) {
     );
 }
 
-/// The one target line of a target whose distribution no check lists, and its response entry.
-fn assert_target_line(response: &Value, line: &Value) {
+/// The target line of a target on a release that no check with exact releases lists, and its
+/// response entry, the first of `count`.
+fn assert_target_line(response: &Value, line: &Value, release: &str, count: usize) {
     assert_eq!(line["kind"], "check");
     assert_eq!(line["target"], "web-1");
     assert_eq!(line["state"], "not_checked");
@@ -1594,7 +1624,7 @@ fn assert_target_line(response: &Value, line: &Value) {
         "check": null,
         "checks": 0,
         "reason": "no_checks_for_distribution",
-        "os_release": "debian 12",
+        "os_release": release,
     });
     // A run's target line also has its profile and the read line of os_release.
     if line["corr"].is_string() {
@@ -1604,7 +1634,7 @@ fn assert_target_line(response: &Value, line: &Value) {
     }
     assert_eq!(line["outputs"], outputs);
     let entries = response["lines"].as_array().unwrap();
-    assert_eq!(entries.len(), 1, "{response}");
+    assert_eq!(entries.len(), count, "{response}");
     let entry = &entries[0];
     assert_eq!(entry["target"], "web-1");
     assert_eq!(entry["check"], Value::Null);
@@ -1615,8 +1645,17 @@ fn assert_target_line(response: &Value, line: &Value) {
     assert_fingerprint(&entry["fingerprint"]);
     // A run ends with its run line after the target line.
     if !line["corr"].is_string() {
-        assert_eq!(response["fingerprint"], entry["fingerprint"]);
+        let last = entries.last().unwrap();
+        assert_eq!(response["fingerprint"], last["fingerprint"]);
     }
+}
+
+/// The line of [`RELEASE_CHECK`] on a release that no other check lists.
+fn assert_release_line(line: &Value, release: &str) {
+    assert_eq!(line["outputs"]["check"], RELEASE_CHECK, "{line}");
+    assert_eq!(line["outputs"]["os_release"], release);
+    assert_eq!(line["outputs"]["reason"], Value::Null);
+    assert_eq!(line["state"], release_state(release), "{line}");
 }
 
 #[test]
@@ -1635,8 +1674,9 @@ fn a_target_of_another_distribution_gets_the_target_line() {
     let response = run_check(&mut client, r#"{"op":"check","target":"web-1"}"#);
     assert_eq!(response["ok"], true, "{response}");
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 1);
-    assert_target_line(&response, &lines[0]);
+    assert_eq!(lines.len(), 2);
+    assert_target_line(&response, &lines[0], "debian 12", 2);
+    assert_release_line(&lines[1], "debian 12");
     // One call reads everything before the distribution is known.
     assert_batches(&server, 1);
 
@@ -1647,7 +1687,65 @@ fn a_target_of_another_distribution_gets_the_target_line() {
     let lines = gw.records()[from..].to_vec();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["action"], "fix_plan");
-    assert_target_line(&response, &lines[0]);
+    assert_target_line(&response, &lines[0], "debian 12", 1);
+}
+
+/// A release long past its free support: `check`, `status`, `report` and `retest` give the
+/// finding, and each shows that no other check ran.
+#[test]
+fn a_target_on_an_old_release_gets_the_finding_and_the_target_line() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    server.set_reply("inspect os_release", Reply::value("debian 10"));
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    let no_checks = json!({"state": "not_checked", "reason": "no_checks_for_distribution"});
+
+    let response = run_check(&mut client, r#"{"op":"check"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_eq!(lines.len(), 2);
+    assert_target_line(&response, &lines[0], "debian 10", 2);
+    assert_release_line(&lines[1], "debian 10");
+    assert_eq!(lines[1]["state"], "finding");
+    let item = &lines[1]["outputs"]["items"][0];
+    assert_eq!(item["key"], "os_release");
+    assert_eq!(item["fields"][0], "debian 10");
+    assert_eq!(item["fields"][1], "free security support ended 2024-06-30");
+    let elts = item["fields"][2].as_str().unwrap();
+    assert!(elts.starts_with("Debian ELTS "), "{elts}");
+    assert!(elts.ends_with(" 2029-06-30"), "{elts}");
+
+    let status = client.send(&status_of(response["corr"].as_str().unwrap()));
+    assert_eq!(status["state"], "complete");
+    assert_eq!(status["exit"], 1);
+    let target = &status["targets"][0];
+    assert_eq!(target["progress"], "done");
+    assert_eq!(target["gate"], Value::Null);
+    assert_eq!(target["no_checks"], no_checks);
+    assert_eq!(
+        target["counts"],
+        json!({"clean": 0, "finding": 1, "check_failed": 0, "not_checked": 1, "refused": 0})
+    );
+
+    let report = client.send(r#"{"op":"report"}"#);
+    assert_eq!(report["exit"], 1);
+    let target = &report["targets"][0];
+    assert_eq!(target["no_checks"], no_checks);
+    assert_eq!(target["by_area"], json!({"boot": counts(0, 1)}));
+    assert_eq!(
+        target["findings"],
+        json!([{"check": RELEASE_CHECK, "rank": 1, "items": 1}])
+    );
+
+    // Each retest writes both lines again.
+    for _ in 0..2 {
+        let from = gw.records().len();
+        let response = client.send(RETEST);
+        let lines = retest_lines(&gw, &response, from);
+        assert_eq!(lines.len(), 2);
+        assert_target_line(&response, &lines[0], "debian 10", 2);
+        assert_release_line(&lines[1], "debian 10");
+    }
 }
 
 #[test]
@@ -1666,8 +1764,9 @@ fn retest_of_a_target_of_another_distribution_gets_the_target_line() {
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let response = gw.connect().send(RETEST);
     let lines = retest_lines(&gw, &response, 2);
-    assert_eq!(lines.len(), 1);
-    assert_target_line(&response, &lines[0]);
+    assert_eq!(lines.len(), 2);
+    assert_target_line(&response, &lines[0], "debian 12", 2);
+    assert_release_line(&lines[1], "debian 12");
 }
 
 #[test]
@@ -2060,8 +2159,15 @@ fn status_of_a_run_writes_no_line() {
                 "target": "web-1",
                 "profile": "baseline",
                 "progress": "done",
-                "counts": {"clean": 58, "finding": 1, "check_failed": 0, "not_checked": 0, "refused": 0},
+                "counts": {
+                    "clean": 59 - clean_exit(),
+                    "finding": 1 + clean_exit(),
+                    "check_failed": 0,
+                    "not_checked": 0,
+                    "refused": 0,
+                },
                 "gate": null,
+                "no_checks": null,
             }],
             "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
         })
@@ -2097,6 +2203,20 @@ fn status_of_a_run_writes_no_line() {
 /// The counts of `report` for one area or exposure.
 fn counts(clean: u64, finding: u64) -> Value {
     json!({"clean": clean, "finding": finding, "check_failed": 0, "not_checked": 0})
+}
+
+/// The counts as [`counts`], with the line of [`RELEASE_CHECK`] on Debian 13 added.
+fn counts_and_release(clean: u64, finding: u64) -> Value {
+    counts(clean + 1 - clean_exit(), finding + clean_exit())
+}
+
+/// The `findings` of `report` for a target on Debian 13 with a finding of this check.
+fn findings_and_release(check: &str) -> Value {
+    let mut findings = vec![json!({"check": check, "rank": 1, "items": 1})];
+    if release_state("debian 13") == "finding" {
+        findings.insert(0, json!({"check": RELEASE_CHECK, "rank": 1, "items": 1}));
+    }
+    json!(findings)
 }
 
 /// The entry of `report` for a target that no complete run has checked.
@@ -2151,18 +2271,19 @@ fn report_gives_the_current_state_by_area_and_exposure() {
             "no_checks": null,
             "by_area": {
                 "accounts": counts(1, 0),
+                "boot": counts_and_release(0, 0),
                 "firewall": counts(8, 0),
                 "packages": counts(1, 0),
                 "services": counts(36, 0),
                 "ssh": counts(27, 1),
             },
             "by_exposure": {
-                "initial-access": counts(56, 1),
+                "initial-access": counts_and_release(56, 1),
                 "privilege-escalation": counts(2, 0),
                 "detection": counts(3, 0),
                 "hardening": counts(12, 0),
             },
-            "findings": [{"check": "ssh-password-login", "rank": 1, "items": 1}],
+            "findings": findings_and_release("ssh-password-login"),
         }],
         "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
     });
@@ -2193,11 +2314,11 @@ fn a_run_of_another_profile_leaves_the_report() {
     assert_eq!(before["exit"], 1, "{before}");
     assert_eq!(
         before["targets"][0]["findings"],
-        json!([{"check": "ssh-tcp-forwarding-off", "rank": 1, "items": 1}])
+        findings_and_release("ssh-tcp-forwarding-off")
     );
     let baseline = run_check(&mut client, r#"{"op":"check","profile":"baseline"}"#);
     assert_ne!(baseline["corr"], strict["corr"]);
-    assert_eq!(baseline["status"]["exit"], 0);
+    assert_eq!(baseline["status"]["exit"], clean_exit());
     let after = client.send(r#"{"op":"report"}"#);
     assert_eq!(after["targets"], before["targets"]);
     assert_eq!(after["targets"][0]["corr"], strict["corr"]);
@@ -2218,18 +2339,19 @@ fn report_of_a_clean_target_exits_0() {
     let mut client = gw.connect();
     run_check(&mut client, r#"{"op":"check"}"#);
     let report = client.send(r#"{"op":"report"}"#);
-    assert_eq!(report["exit"], 0, "{report}");
+    assert_eq!(report["exit"], clean_exit(), "{report}");
     assert_eq!(report["targets"][0]["profile"], "baseline");
     assert_eq!(
         report["targets"][0]["by_exposure"],
         json!({
-            "initial-access": counts(48, 0),
+            "initial-access": counts_and_release(48, 0),
             "privilege-escalation": counts(2, 0),
             "detection": counts(2, 0),
             "hardening": counts(7, 0),
         })
     );
-    assert_eq!(report["targets"][0]["findings"], json!([]));
+    let findings = report["targets"][0]["findings"].as_array().unwrap();
+    assert_eq!(findings.len() as u64, clean_exit(), "{report}");
 }
 
 #[test]
@@ -2256,7 +2378,7 @@ fn report_of_a_target_that_was_never_checked_exits_1() {
     assert_eq!(report["targets"][0]["no_checks"], Value::Null);
     assert_eq!(report["targets"][1], never_checked("web-2"));
     let one = client.send(r#"{"op":"report","target":"web-1"}"#);
-    assert_eq!(one["exit"], 0, "{one}");
+    assert_eq!(one["exit"], clean_exit(), "{one}");
     assert_eq!(one["targets"].as_array().unwrap().len(), 1);
 
     // A scope file with no target.
@@ -2283,7 +2405,7 @@ fn report_of_a_target_with_another_host_key_exits_1_until_its_next_run() {
     let gw = scope_gateway(Some(&old.target("web-1", &old.host_key)), Some(&key));
     let mut client = gw.connect();
     run_check(&mut client, r#"{"op":"check"}"#);
-    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], 0);
+    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], clean_exit());
 
     // The same host and port with another host key, then the new machine.
     let scopes = [
@@ -2297,7 +2419,7 @@ fn report_of_a_target_with_another_host_key_exits_1_until_its_next_run() {
         assert_eq!(report["targets"], json!([never_checked("web-1")]));
     }
     run_check(&mut client, r#"{"op":"check"}"#);
-    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], 0);
+    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], clean_exit());
 }
 
 #[test]
@@ -2575,9 +2697,15 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
     };
     let every = checked("web-2", "strict", Some("debian 13"));
     let checks = every.len() - 1;
-    let target_line = |target| {
-        let outputs = json!({"check": null, "checks": 0, "reason": "no_checks_for_distribution"});
+    let target_line = |target, os_release| {
+        let outputs = json!({"check": null, "checks": 0, "reason": "no_checks_for_distribution", "os_release": os_release});
         (Kind::Check, target, outputs, Some(State::NotChecked))
+    };
+    let release_line = |target, os_release| {
+        let mut line = clean(target);
+        line.2["check"] = json!(RELEASE_CHECK);
+        line.2["os_release"] = json!(os_release);
+        line
     };
     let failed_gate = |target| {
         let outputs = json!({"reason": "unreachable", "detail": "x"});
@@ -2601,10 +2729,34 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
         // Every line is there, also on a target whose distribution is not known.
         (every, "done", checks),
         (checked("web-2", "strict", None), "done", checks),
-        // A gate line and a target line are all that a target gets.
+        // A gate line is all that a target gets, and so is the target line where no check runs.
         (vec![failed_gate("web-2")], "done", 1),
         (vec![refused_gate("web-2")], "done", 1),
-        (vec![read("web-2"), target_line("web-2")], "done", 1),
+        (
+            vec![read("web-2"), target_line("web-2", "fedora 40")],
+            "done",
+            1,
+        ),
+        // The release check still has to run after the target line, and needs it.
+        (
+            vec![read("web-2"), target_line("web-2", "ubuntu 22.04")],
+            "partial",
+            1,
+        ),
+        (
+            vec![read("web-2"), release_line("web-2", "ubuntu 22.04")],
+            "partial",
+            1,
+        ),
+        (
+            vec![
+                read("web-2"),
+                target_line("web-2", "ubuntu 22.04"),
+                release_line("web-2", "ubuntu 22.04"),
+            ],
+            "done",
+            2,
+        ),
     ];
     for (second, progress, entries) in cases {
         let dir = prepare(None, None);
@@ -2680,12 +2832,13 @@ fn a_fact_that_the_helper_does_not_know_is_helper_too_old() {
         assert_retest_lines(
             &retest,
             &[
+                ("web-1", RELEASE_CHECK, release_state("debian 13")),
                 ("web-1", "firewall-seawall-tables-loaded", "clean"),
                 ("web-1", "package-below-fixed", "clean"),
                 ("web-1", "ssh-password-login", "not_checked"),
             ],
         );
-        for line in [line_of(&lines, "ssh-password-login"), &retest[2]] {
+        for line in [line_of(&lines, "ssh-password-login"), &retest[3]] {
             assert_eq!(line["outputs"]["reason"], "helper_too_old", "{line}");
             let result = &line["outputs"]["results"][0];
             assert_eq!(result["value"], Value::Null);
@@ -4106,8 +4259,10 @@ fn retest_runs_an_always_check_on_every_target() {
     assert_retest_lines(
         &lines,
         &[
+            ("web-1", RELEASE_CHECK, release_state("debian 13")),
             ("web-1", "firewall-seawall-tables-loaded", "clean"),
             ("web-1", "package-below-fixed", "clean"),
+            ("web-2", RELEASE_CHECK, release_state("debian 13")),
             ("web-2", "firewall-seawall-tables-loaded", "clean"),
             ("web-2", "package-below-fixed", "clean"),
         ],
@@ -4133,9 +4288,11 @@ fn retest_runs_an_always_check_on_every_target() {
         assert_retest_lines(
             &lines,
             &[
+                ("web-1", RELEASE_CHECK, release_state("debian 13")),
                 ("web-1", "firewall-seawall-tables-loaded", "clean"),
                 ("web-1", "package-below-fixed", "clean"),
                 ("web-1", "ssh-password-login", "clean"),
+                ("web-2", RELEASE_CHECK, release_state("debian 13")),
                 ("web-2", "firewall-seawall-tables-loaded", "clean"),
                 ("web-2", "package-below-fixed", "clean"),
             ],
@@ -4169,6 +4326,7 @@ fn retest_reports_a_weakness_that_returns() {
     let response = client.send(RETEST);
     let lines = retest_lines(&gw, &response, from);
     let expected = [
+        ("web-1", RELEASE_CHECK, release_state("debian 13")),
         ("web-1", "firewall-seawall-tables-loaded", "clean"),
         ("web-1", "package-below-fixed", "clean"),
         ("web-1", "ssh-password-login", "finding"),
@@ -4233,7 +4391,7 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
     let seen = server.commands().len();
     let response = client.send(RETEST);
     let lines = retest_lines(&gw, &response, from);
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     let package = line_of(&lines, "package-below-fixed");
     assert_eq!(package["state"], "finding");
     assert_eq!(package["outputs"]["os_release"], "debian 13");
@@ -4248,7 +4406,7 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
     let seen = server.commands().len();
     let response = client.send(RETEST);
     let lines = retest_lines(&gw, &response, from);
-    assert_eq!(lines.len(), 2);
+    assert_eq!(lines.len(), 3);
     let package = line_of(&lines, "package-below-fixed");
     assert_eq!(package["state"], "clean");
     assert_eq!(server.commands()[seen..], ALWAYS_COMMANDS);
@@ -4276,6 +4434,7 @@ fn retest_skips_unknown_check_ids_and_targets_out_of_scope() {
     assert_retest_lines(
         &lines,
         &[
+            ("web-1", RELEASE_CHECK, release_state("debian 13")),
             ("web-1", "firewall-seawall-tables-loaded", "clean"),
             ("web-1", "package-below-fixed", "clean"),
             ("web-1", "ssh-password-login", "clean"),
@@ -4371,6 +4530,7 @@ fn retest_runs_while_stopped_and_refuses_an_unreadable_record() {
     assert_retest_lines(
         &lines,
         &[
+            ("web-1", RELEASE_CHECK, release_state("debian 13")),
             ("web-1", "firewall-seawall-tables-loaded", "clean"),
             ("web-1", "package-below-fixed", "clean"),
             ("web-1", "ssh-password-login", "finding"),
