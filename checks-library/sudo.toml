@@ -41,7 +41,7 @@ advice = "A sudo rule lets a user or group other than root and the groups sudo a
 id = "sudo-installed"
 title = "sudo is installed"
 read = [{ fact = "package_version", argument = "sudo", finding_when = { equals = "not-installed" } }]
-advice = "The package sudo is not installed, so administrators sign in as root or use su, and no log says who ran a command. Install it with apt install sudo and give each administrator an account in the group sudo. Seawall does not install packages."
+advice = "The package sudo is not installed. First run command -v sudo. If it prints a path, another package gives sudo, such as sudo-ldap: do not install sudo. The two packages conflict, so apt removes sudo-ldap, and rules that are only in LDAP stop working. The check then stays a finding, because it knows only the package sudo. If it prints nothing, administrators sign in as root or use su, and no log says who ran a command. Run apt install sudo and give each administrator an account in the group sudo. Seawall does not install packages."
 
 [[check]]
 id = "sudo-no-authenticate"
@@ -79,23 +79,28 @@ advice = "sudo runs commands in the terminal of the user, so a hostile program t
 id = "sudoers-dropin-perms"
 title = "sudoers drop-in files are readable by root only"
 class = "reversible"
+# The mode and owner of a link say nothing about its target, which sudo follows and the fact does
+# not. So a link is a finding of its own. sudo skips a folder.
 read = [
-  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 3 = { mode_exceeds = "0440" } } }, unset_is = "clean" },
-  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 2 = { equals = "file" }, 3 = { mode_exceeds = "0440" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 2 = { equals = "file" }, 4 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 2 = { equals = "link" } } }, unset_is = "clean" },
 ]
 fix = { step = "glob_restrict", glob = "sudoers_d" }
-advice = "A file in /etc/sudoers.d has a mode above 0440 or an owner other than root. Other users can then read which accounts can become root, and an owner who can write the file can grant root. To fix it, run chown root:root <file> and chmod 0440 <file> for each file of the finding. A program that reads the file as another user can no longer read it."
+advice = "A file in /etc/sudoers.d has a mode above 0440 or an owner other than root, or is a link, which the check does not follow. Other users can then read who can become root, and the owner can grant root. First read the file, or the link's target, and check each rule: sudo can refuse it now and use it after the fix. For a file, run chown root:root <file> and chmod 0440 <file>. For a link, run install -o root -g root -m 0440 <link> <link>.new, then mv -T <link>.new <link>. If a tool made the link, change the tool first. Remove a link to a folder: sudo skips it. Other users then lose read access."
 
 [[check]]
 id = "sudoers-perms"
 title = "The sudoers file is readable by root only"
 class = "reversible"
+# A link is a finding of its own, as in sudoers-dropin-perms.
 read = [
-  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 2 = { mode_exceeds = "0440" } } }, unset_is = "clean" },
-  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 1 = { equals = "file" }, 2 = { mode_exceeds = "0440" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 1 = { equals = "file" }, 3 = { owner_not = "root" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 1 = { equals = "link" } } }, unset_is = "clean" },
 ]
 fix = { step = "file_restrict", path = "sudoers" }
-advice = "The file /etc/sudoers has a mode above 0440 or an owner other than root. Other users can then read which accounts can become root, and an owner who can write the file can grant root. To fix it, run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers. A program that reads the file as another user can no longer read it."
+advice = "The file /etc/sudoers has a mode above 0440 or an owner other than root, or is a link, which the check does not follow. Other users can then read who can become root, and the owner can grant root. First read the file, or the link's target, and check each rule: sudo can refuse it now and use it after the fix. For a file, run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers. For a link, run install -o root -g root -m 0440 /etc/sudoers /etc/sudoers.new, then mv -T /etc/sudoers.new /etc/sudoers. If a tool made the link, change the tool first. Other users then lose read access."
 
 [[check]]
 id = "sudo-logfile"

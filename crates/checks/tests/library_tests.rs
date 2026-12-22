@@ -2482,6 +2482,8 @@ fn the_sudo_checks_on_values() {
             &[
                 "absent",
                 "/etc/sudoers.d/a file 0440 root root\n/etc/sudoers.d/b file 0400 root adm",
+                // sudo skips a folder.
+                "/etc/sudoers.d/a file 0440 root root\n/etc/sudoers.d/b directory 0755 guest root",
             ],
             &[
                 (
@@ -2490,6 +2492,10 @@ fn the_sudo_checks_on_values() {
                 ),
                 ("/etc/sudoers.d/a file 0600 root root", "/etc/sudoers.d/a"),
                 ("/etc/sudoers.d/a file 0440 guest root", "/etc/sudoers.d/a"),
+                (
+                    "/etc/sudoers.d/a file 0440 root root\n/etc/sudoers.d/b link 0777 root root",
+                    "/etc/sudoers.d/b",
+                ),
             ],
         ),
         (
@@ -2499,6 +2505,7 @@ fn the_sudo_checks_on_values() {
                 ("file 0640 root root", META),
                 ("file 0600 root root", META),
                 ("file 0440 guest root", META),
+                ("link 0777 root root", META),
             ],
         ),
     ];
