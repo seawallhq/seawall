@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 20
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 27
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -355,7 +355,9 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         | Fact::Groups
         | Fact::Shells
         | Fact::RootPath
-        | Fact::ShellSettings => {
+        | Fact::ShellSettings
+        | Fact::SudoDefaults
+        | Fact::SudoRules => {
             return format!("{} takes no argument", fact.name());
         }
     };
@@ -468,6 +470,8 @@ mod tests {
                 count,
                 "shell_settings takes no argument",
             ),
+            (Fact::SudoDefaults, count, "sudo_defaults takes no argument"),
+            (Fact::SudoRules, count, "sudo_rules takes no argument"),
         ];
         for (fact, error, want) in cases {
             assert_eq!(argument_reason(fact, error), want, "{fact:?} {error:?}");

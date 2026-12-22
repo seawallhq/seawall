@@ -14,7 +14,7 @@ This document designs how a defender builds a custom profile, how an approver ac
 
 *   **Custom profile:** a named profile built from `baseline` or `strict` by adding and removing check ids.
 *   **Exception:** an approver's record that given items of a finding of one check on one target are accepted, with a reason and an expiry date.
-*   **Item key:** the `key` of a `FindingItem` (core document, "Check format"): the account, path, port, package or unit of one result. A check with one value and no items has the item key `""`.
+*   **Item key:** the `key` of a `FindingItem` (core document, "Check format"): the account, path, port, package or unit of one result. An item of `sudo_rules` has its whole line as the key, so an exception for one rule never covers another rule of the same file. Two rules that differ only in what the fact leaves out, such as the arguments of the command, print one line and share a key. A check with one value and no items has the item key `""`.
 *   **Benchmark:** one published version of one CIS Benchmark or DISA STIG for one distribution release.
 *   **Recommendation:** one numbered item of a benchmark: a CIS recommendation or a STIG rule.
 *   **Mapping file:** the file that lists every recommendation of one benchmark by identifier, with Seawall's status for it and the checks that cover it.
@@ -128,7 +128,7 @@ New gateway operations:
 | `exception_remove` with no active exception for the pair | `exception_invalid`, detail `none_active` |
 | An operator sends `exception_add` or `exception_remove` | `not_allowed` |
 
-Explicit items are accepted even when the current finding does not hold them, so an approver can accept an item that a fix plan is about to bring. A second `exception_add` for the same pair replaces the first. An exception expires at the end of its date, in UTC, and no line marks the expiry.
+Explicit items are accepted even when the current finding does not hold them, so an approver can accept an item that a fix plan is about to bring. A second `exception_add` for the same pair replaces the first. An exception expires at the end of its date, in UTC, and no line marks the expiry. The line of a sudo rule can be longer than the 256 characters of an item key. `items` cannot name such a rule (`exception_invalid`, detail `items`), so only an exception for every item covers it, and that one also covers rules that come later.
 
 **The module.** `crates/gateway/src/exceptions.rs`, in the gateway, which owns the operations and the clock:
 

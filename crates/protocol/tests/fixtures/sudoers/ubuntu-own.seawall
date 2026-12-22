@@ -1,0 +1,14 @@
+seawall-read ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper inspect,\
+    /usr/local/sbin/seawall-helper inspect *
+
+seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper apply,\
+    /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper\
+    confirm, /usr/local/sbin/seawall-helper confirm *,\
+    /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper\
+    reverse *, /usr/local/sbin/seawall-helper inspect helper_checksum
+
+guest ALL = (ALL) NOPASSWD: ALL
+
+seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper *
+
+%ops ALL = (ALL) ALL

@@ -233,7 +233,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path` and `shell_settings`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder or setting per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder, setting or command of a rule per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -262,6 +262,8 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `shells` | None | The path of each line of `/etc/shells`, or `none` |
 | `root_path` | None | `<folder> <type> <mode> <owner> <group>` for each folder of root's `PATH`. The type is `directory`, or another file type such as `file`. It is `absent` for a folder that does not exist and `relative` for one that does not start with `/`. The last three fields are then `-` |
 | `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, `unset` when no file sets it, or `other` when the helper cannot tell it |
+| `sudo_defaults` | None | `<name> <value> <scope>` for each `Defaults` setting of sudo, one per line and sorted, or `none` |
+| `sudo_rules` | None | `<file> <users> <run-as> <tags> <command>` for each command of each sudo rule, one per line in the order that sudo reads them, or `none`. The rules that step 4 installs are left out |
 
 `file_meta` and `glob_meta` print the metadata of files, never their content:
 
@@ -299,6 +301,32 @@ The firewall part of `listening` reads `nft list ruleset` for the address famili
 
 When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads through `iptables-legacy` are not in `nft list ruleset`, so the helper does not see them. "Firewall values" in [docs/designs/check_library.md](../docs/designs/check_library.md) defines each value.
 
+The two sudo facts read `/etc/sudoers` and every file that it includes.
+
+Some bytes of a name or a path print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII. In `<users>` and `<run-as>`, a comma inside a name prints as `\054`. In `<run-as>`, a parenthesis or a colon inside a name prints as `\050`, `\051` or `\072`.
+
+The fields of `sudo_defaults`:
+
+*   `<name>`: the setting, with `!` in front when it is negated, such as `!use_pty`.
+*   `<value>`: `-` for a flag or a negated setting, and `set` for a setting with a value, because a value can hold a secret. The helper prints the value of two settings only. `logfile` gives its path. `timestamp_timeout` gives a whole number of minutes, rounded away from zero.
+*   `<scope>`: `all`, or `user`, `host`, `runas` or `command` for a setting that holds only for some of them. For the scope `all`, only the last entry of a name shows, the one that sudo uses.
+
+The fields of `sudo_rules`:
+
+*   `<file>`: `/etc/sudoers.d/<name>` for a rule of a drop-in or of a file that the drop-in includes, and `/etc/sudoers` for every other rule. In `/etc/sudoers.d/seawall`, the helper leaves out only the exact rules that step 4 installs. An added rule, a changed rule and a rule of an earlier Seawall version show.
+*   `<users>`: the user list with its aliases expanded. `%!sudo` means everyone outside the group `sudo`.
+*   `<run-as>`: `<users>`, `<users>:<groups>` or `:<groups>`. It is `-` when the rule names none, which means the default run-as user. That user is root, unless the setting `runas_default` names another one. It is `()` when the rule allows only the users themselves.
+*   `<tags>`: words such as `NOPASSWD` with commas between them, or `-`.
+*   `<command>`: the command without its arguments, because they can hold a secret. `!` in front refuses the command.
+
+The sudo facts have these limits:
+
+*   Rules that sudo reads from LDAP or SSSD do not show.
+*   A rule for another host and an expired rule show like every other rule.
+*   sudo ignores a sudoers file with a wrong owner or mode, but its rules and settings show.
+*   A syntax error in any sudoers file makes both facts exit 1.
+*   Both facts can exit 1 for a name or a command argument that ends in a backslash or a comma, and for a `^...$` pattern with `\\$`. `cvtsudoers` prints these in a form that has two readings.
+
 The exit code tells the result:
 
 *   0: the helper printed the fact.
@@ -334,6 +362,8 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `shells` | `/etc/shells` |
 | `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder |
 | `shell_settings` | `/etc/profile`, `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`, and `.bashrc` there |
+| `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
+| `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 

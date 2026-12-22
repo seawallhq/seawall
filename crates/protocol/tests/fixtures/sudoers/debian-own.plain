@@ -1,0 +1,24 @@
+Defaults env_reset
+Defaults mail_badpass
+Defaults\
+    secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin
+Defaults use_pty
+
+root ALL = (ALL : ALL) ALL
+
+%sudo ALL = (ALL : ALL) ALL
+
+seawall-read ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper inspect,\
+    /usr/local/sbin/seawall-helper inspect *
+
+seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper apply,\
+    /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper\
+    confirm, /usr/local/sbin/seawall-helper confirm *,\
+    /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper\
+    reverse *, /usr/local/sbin/seawall-helper inspect helper_checksum
+
+guest ALL = (ALL) NOPASSWD: ALL
+
+seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper *
+
+%ops ALL = (ALL) ALL

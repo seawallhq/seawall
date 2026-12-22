@@ -1,5 +1,7 @@
 //! The facts of the helper's `inspect`, with the forms of their arguments and of their values.
 
+use std::collections::HashSet;
+
 use crate::args::{
     ArgError, valid_account_name, valid_config_key, valid_distribution, valid_package_name,
     valid_pam_service, valid_plan_id, valid_port, valid_seawall_table, valid_sshd_keyword,
@@ -8,13 +10,14 @@ use crate::args::{
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
 use crate::parse::cgroup::valid_unit;
+use crate::parse::sudoers;
 use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::{
     CONFIG_FILES, CONFIG_KEYS, LISTENING_VALUES, PAM_SERVICES, path_of, patterns_of,
 };
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 25] = [
+pub const FACTS: [&str; 27] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -40,6 +43,8 @@ pub const FACTS: [&str; 25] = [
     "shells",
     "root_path",
     "shell_settings",
+    "sudo_defaults",
+    "sudo_rules",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
@@ -249,6 +254,10 @@ pub enum ValueForm {
     /// The three lines `umask_system <umask> -`, `umask_root <umask> -` and
     /// `tmout <seconds> <readonly or not-readonly>`. A value is a number, `other` or `unset`.
     ShellSettings,
+    /// The settings of sudo: `none`, or lines `<name> <value> <scope>`.
+    SudoDefaults,
+    /// The rules of sudo: `none`, or lines `<file> <users> <run-as> <tags> <command>`.
+    SudoRules,
 }
 
 /// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
@@ -292,6 +301,22 @@ pub enum FieldForm {
     /// The value of a shell setting: the three octal digits of a umask, the seconds of `TMOUT`,
     /// `other` or `unset`.
     Setting,
+    /// The name of a sudo setting, with a leading `!` for a setting that is turned off.
+    SudoSetting,
+    /// The value of a sudo setting: `-`, `set`, a number of minutes or a path with escapes
+    /// ([`valid_escaped`]).
+    SudoValue,
+    /// The file of a sudo rule: `/etc/sudoers` or a file of `/etc/sudoers.d`.
+    SudoFile,
+    /// The users of a sudo rule, joined by commas, each with a leading `!` when it is negated.
+    SudoUsers,
+    /// The accounts that a sudo rule runs its command as: `<users>`, `<users>:<groups>`,
+    /// `:<groups>`, `()` or `-`.
+    SudoRunAs,
+    /// The tags of a sudo rule, such as `NOPASSWD`, joined by commas, or `-` for none.
+    SudoTags,
+    /// The command of a sudo rule, with no arguments.
+    SudoCommand,
 }
 
 impl FieldForm {
@@ -321,6 +346,13 @@ impl FieldForm {
             Self::Setting => {
                 matches!(word, "unset" | "other") || valid_umask(word) || valid_count(word)
             }
+            Self::SudoSetting => sudoers::valid_setting(word),
+            Self::SudoValue => valid_escaped(word),
+            Self::SudoFile => sudoers::valid_file(word),
+            Self::SudoUsers => sudoers::valid_users(word),
+            Self::SudoRunAs => sudoers::valid_run_as(word),
+            Self::SudoTags => sudoers::valid_tags(word),
+            Self::SudoCommand => sudoers::valid_command(word),
         }
     }
 
@@ -331,6 +363,7 @@ impl FieldForm {
             Self::Port => Some((1, 65_535)),
             Self::Count | Self::Setting => Some((0, i64::from(u32::MAX))),
             Self::Days => Some((-1, i64::from(u32::MAX))),
+            Self::SudoValue => Some((i64::MIN, i64::MAX)),
             Self::OneOf(_)
             | Self::UnitOrNone
             | Self::SeawallTable
@@ -344,7 +377,13 @@ impl FieldForm {
             | Self::Members
             | Self::Escaped
             | Self::Path
-            | Self::ModeOr(_) => None,
+            | Self::ModeOr(_)
+            | Self::SudoSetting
+            | Self::SudoFile
+            | Self::SudoUsers
+            | Self::SudoRunAs
+            | Self::SudoTags
+            | Self::SudoCommand => None,
         }
     }
 }
@@ -437,6 +476,20 @@ impl ValueForm {
                     .collect();
                 lines.is_some_and(|lines| valid_shell_settings(&lines))
             }
+            Self::SudoDefaults => {
+                value == "none"
+                    || sorted_lines(value, |line| {
+                        let f = self.split_fields(line)?;
+                        sudoers::valid_setting_value(f[0], f[1]).then_some(line)
+                    })
+            }
+            Self::SudoRules => {
+                let mut seen = HashSet::new();
+                value == "none"
+                    || value
+                        .split('\n')
+                        .all(|line| self.split_fields(line).is_some() && seen.insert(line))
+            }
         }
     }
 
@@ -456,7 +509,9 @@ impl ValueForm {
             | Self::Groups
             | Self::Shells
             | Self::RootPath
-            | Self::ShellSettings => true,
+            | Self::ShellSettings
+            | Self::SudoDefaults
+            | Self::SudoRules => true,
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
@@ -494,7 +549,9 @@ impl ValueForm {
             | Self::Groups
             | Self::Shells
             | Self::RootPath
-            | Self::ShellSettings => &["unset", "absent", "none", "not-found"],
+            | Self::ShellSettings
+            | Self::SudoDefaults
+            | Self::SudoRules => &["unset", "absent", "none", "not-found"],
         }
     }
 
@@ -570,6 +627,18 @@ impl ValueForm {
                 FieldForm::Setting,
                 FieldForm::OneOf(&["-", "readonly", "not-readonly"]),
             ],
+            Self::SudoDefaults => &[
+                FieldForm::SudoSetting,
+                FieldForm::SudoValue,
+                FieldForm::OneOf(&["all", "user", "host", "runas", "command"]),
+            ],
+            Self::SudoRules => &[
+                FieldForm::SudoFile,
+                FieldForm::SudoUsers,
+                FieldForm::SudoRunAs,
+                FieldForm::SudoTags,
+                FieldForm::SudoCommand,
+            ],
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
@@ -633,9 +702,15 @@ fn prints_plain(byte: u8) -> bool {
 /// backslash and three octal digits. So a space or a line feed in a file name cannot look like
 /// another field or line.
 pub fn escape(bytes: &[u8]) -> String {
+    escape_with(bytes, b"")
+}
+
+/// The word of [`escape`] with an escape for each byte of `extra` too: the characters that the
+/// field uses itself, such as the comma of a list.
+pub(crate) fn escape_with(bytes: &[u8], extra: &[u8]) -> String {
     let mut word = String::with_capacity(bytes.len());
     for &byte in bytes {
-        if prints_plain(byte) {
+        if prints_plain(byte) && !extra.contains(&byte) {
             word.push(char::from(byte));
         } else {
             word.push_str(&format!("\\{byte:03o}"));
@@ -647,7 +722,13 @@ pub fn escape(bytes: &[u8]) -> String {
 /// Whether the word is a path or a name as [`escape`] prints it: not empty, and each byte as itself
 /// ([`prints_plain`]), or else as a backslash and three octal digits. A byte has only one of the
 /// two forms, so two paths never print alike.
-fn valid_escaped(word: &str) -> bool {
+pub(crate) fn valid_escaped(word: &str) -> bool {
+    valid_escaped_with(word, b"")
+}
+
+/// Whether the word is one that [`escape_with`] prints with the same `extra`.
+pub(crate) fn valid_escaped_with(word: &str, extra: &[u8]) -> bool {
+    let plain = |byte| prints_plain(byte) && !extra.contains(&byte);
     let mut rest = word.as_bytes();
     while let Some((&first, tail)) = rest.split_first() {
         rest = match (first, tail) {
@@ -659,8 +740,8 @@ fn valid_escaped(word: &str) -> bool {
                     c @ b'0'..=b'7',
                     after @ ..,
                 ],
-            ) if !prints_plain((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0')) => after,
-            (byte, _) if prints_plain(byte) => tail,
+            ) if !plain((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0')) => after,
+            (byte, _) if plain(byte) => tail,
             _ => return false,
         };
     }
@@ -821,11 +902,15 @@ pub enum Fact {
     RootPath,
     /// `shell_settings`
     ShellSettings,
+    /// `sudo_defaults`
+    SudoDefaults,
+    /// `sudo_rules`
+    SudoRules,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -851,6 +936,8 @@ impl Fact {
         Self::Shells,
         Self::RootPath,
         Self::ShellSettings,
+        Self::SudoDefaults,
+        Self::SudoRules,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -891,7 +978,9 @@ impl Fact {
             | Self::Groups
             | Self::Shells
             | Self::RootPath
-            | Self::ShellSettings => &[],
+            | Self::ShellSettings
+            | Self::SudoDefaults
+            | Self::SudoRules => &[],
         }
     }
 
@@ -923,6 +1012,8 @@ impl Fact {
             Self::Shells => ValueForm::Shells,
             Self::RootPath => ValueForm::RootPath,
             Self::ShellSettings => ValueForm::ShellSettings,
+            Self::SudoDefaults => ValueForm::SudoDefaults,
+            Self::SudoRules => ValueForm::SudoRules,
         }
     }
 
@@ -956,7 +1047,9 @@ impl Fact {
             | Self::Limits
             | Self::Shells
             | Self::RootPath
-            | Self::ShellSettings => MAX_OUTPUT,
+            | Self::ShellSettings
+            | Self::SudoDefaults
+            | Self::SudoRules => MAX_OUTPUT,
             Self::ListeningPorts
             | Self::ActiveUnits
             | Self::GlobMeta
@@ -1051,6 +1144,8 @@ mod tests {
                 "shells",
                 "root_path",
                 "shell_settings",
+                "sudo_defaults",
+                "sudo_rules",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -1189,6 +1284,8 @@ mod tests {
         assert_eq!(Fact::Shells.value_form(), ValueForm::Shells);
         assert_eq!(Fact::RootPath.value_form(), ValueForm::RootPath);
         assert_eq!(Fact::ShellSettings.value_form(), ValueForm::ShellSettings);
+        assert_eq!(Fact::SudoDefaults.value_form(), ValueForm::SudoDefaults);
+        assert_eq!(Fact::SudoRules.value_form(), ValueForm::SudoRules);
         for fact in Fact::ALL {
             let form = fact.value_form();
             let several = [
@@ -1206,6 +1303,8 @@ mod tests {
                 Fact::Shells,
                 Fact::RootPath,
                 Fact::ShellSettings,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
             ];
             assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
             let fields = match fact {
@@ -1220,6 +1319,8 @@ mod tests {
                 Fact::Groups | Fact::ShellSettings => 3,
                 Fact::Shells => 1,
                 Fact::RootPath => 5,
+                Fact::SudoDefaults => 3,
+                Fact::SudoRules => 5,
                 _ => 0,
             };
             assert_eq!(form.fields().len(), fields, "{fact:?}");
@@ -1910,6 +2011,8 @@ mod tests {
             Fact::Shells,
             Fact::RootPath,
             Fact::ShellSettings,
+            Fact::SudoDefaults,
+            Fact::SudoRules,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }
