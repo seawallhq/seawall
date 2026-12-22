@@ -120,6 +120,120 @@ pub(super) fn drop_comments(s: &str) -> String {
     out
 }
 
+/// Whether nftables 1.0.2 printed a match or a target of iptables in the line as a comment. A `#` is
+/// a word of its own there. Nothing else in a rule is, outside quoted strings.
+fn has_comment_match(line: &str) -> bool {
+    drop_quoted(line).split([' ', '\t']).any(|w| w == "#")
+}
+
+/// The tokens of a rule with each match that nftables 1.0.2 prints as a comment in the form of the
+/// newer releases. `# recent: SET name: x side: source` becomes `xt match recent`, and any other
+/// comment becomes `xt match #`, a match that no reader knows. So no word of a comment, such as the
+/// name `accept` of a set, is read as a part of the rule.
+///
+/// A name can hold blanks, so the end of a comment is not always clear. Then the rest of the matches
+/// is left out with it, up to the counter that iptables writes before the target. A rule with fewer
+/// matches lets more in, so this reading does not hide an open port. A comment after the counter is a
+/// target that gives no verdict, such as `# add-set x src`, and is left out.
+pub(super) fn comment_matches(tokens: Vec<&str>) -> Vec<&str> {
+    if !tokens.contains(&"#") {
+        return tokens;
+    }
+    let end = matches_end(&tokens);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        if tokens[i] != "#" {
+            out.push(tokens[i]);
+            i += 1;
+            continue;
+        }
+        if i >= end {
+            break;
+        }
+        let (name, next) = known_comment(&tokens[..end], i).unwrap_or(("#", end));
+        out.extend(["xt", "match", name]);
+        i = next;
+    }
+    out
+}
+
+/// The index after the matches of a rule of iptables: its last `counter packets <n> bytes <n>`, or
+/// without one the verdict at the end of the rule.
+fn matches_end(tokens: &[&str]) -> usize {
+    let counter = tokens.windows(5).rposition(|w| {
+        w[0] == "counter"
+            && w[1] == "packets"
+            && all_digits(w[2])
+            && w[3] == "bytes"
+            && all_digits(w[4])
+    });
+    counter.unwrap_or(match tokens {
+        [.., "jump" | "goto", _] => tokens.len() - 2,
+        [.., "accept" | "drop" | "return"] => tokens.len() - 1,
+        _ => tokens.len(),
+    })
+}
+
+/// The name and the end of the comment at `i` of the matches of a rule, when its form is known and
+/// its end is clear.
+fn known_comment(matches: &[&str], i: usize) -> Option<(&'static str, usize)> {
+    let at = |i: usize| matches.get(i).copied().unwrap_or("");
+    let negated = at(i + 1) == "!";
+    let word = i + 1 + usize::from(negated);
+    // The next comment, or the end of the matches.
+    let stop = (word..matches.len())
+        .find(|j| at(*j) == "#")
+        .unwrap_or(matches.len());
+    let (name, end) = match at(word) {
+        "recent:" => {
+            let end = after_recent(&matches[..stop], word + 1)?;
+            (if negated { "#" } else { "recent" }, end)
+        }
+        "match-set" => ("#", after_set(&matches[..stop], word + 1)?),
+        // `# #conn src/32 > 3` holds no name.
+        "#conn" if all_digits(at(word + 3)) => return Some(("#", word + 4)),
+        _ => return None,
+    };
+    // A name can hold a `#` too. Matches between two comments can then be a part of the name.
+    (end == stop || stop == matches.len()).then_some((name, end))
+}
+
+/// The index after the parameters of `recent` that start at `i`, in the order in which iptables
+/// prints them. `None` when they have another form, or more than one possible end. The name of the
+/// list is any text, so it can hold a blank or be a word such as `accept`. It ends at `side:`.
+fn after_recent(tokens: &[&str], mut i: usize) -> Option<usize> {
+    let at = |i: usize| tokens.get(i).copied().unwrap_or("");
+    while at(i) != "name:" {
+        i += match at(i) {
+            "SET" | "CHECK" | "UPDATE" | "REMOVE" | "reap" | "TTL-Match" => 1,
+            "seconds:" | "hit_count:" => 2,
+            _ => return None,
+        };
+    }
+    let mut sides = (i + 2..tokens.len()).filter(|j| at(*j) == "side:");
+    let side = sides.next()?;
+    if sides.next().is_some() || !matches!(at(side + 1), "source" | "dest") {
+        return None;
+    }
+    let end = side + 2;
+    Some(if at(end) == "mask:" { end + 2 } else { end })
+}
+
+/// The index after the name and the sides of `match-set <name> src,dst`, with the name at `i`.
+/// `None` when the name has more than one word, or can have.
+fn after_set(tokens: &[&str], i: usize) -> Option<usize> {
+    let side = |i: usize| matches!(tokens.get(i), Some(&("src" | "dst")));
+    if !side(i + 1) {
+        return None;
+    }
+    let mut end = i + 2;
+    while tokens.get(end) == Some(&",") && side(end + 1) {
+        end += 2;
+    }
+    (!(end..tokens.len()).any(side)).then_some(end)
+}
+
 /// `^[0-9]+-[0-9]+$`: the two ends of a range.
 fn range(e: &str) -> Option<(u64, u64)> {
     let (lo, hi) = e.split_once('-')?;
@@ -323,7 +437,9 @@ fn classify(r: &str, port: u64) -> Rule {
         .replace('{', " { ")
         .replace('}', " } ")
         .replace(',', " , ");
-    let t = Tokens(s.split([' ', '\t']).filter(|x| !x.is_empty()).collect());
+    let t = Tokens(comment_matches(
+        s.split([' ', '\t']).filter(|x| !x.is_empty()).collect(),
+    ));
     let n = t.n();
     let mut d: i64 = 0;
     let (mut acc, mut nm, mut sa, mut vm, mut f4, mut f6) =
@@ -571,7 +687,8 @@ fn set_elements(block: &str) -> Vec<String> {
 /// elements of named sets are kept. In a chain, the `type ... hook ...` line, `comment` and
 /// `devices` lines, and rules, which can span lines while their braces are open. A line that starts
 /// with `#` is a rule in a chain and is not read anywhere else. Braces inside
-/// quoted strings do not count. Any other structure is refused.
+/// quoted strings do not count, and nor do those of a rule with a comment match, which is one line
+/// and can hold the name of a set. Any other structure is refused.
 pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
     let mut out = Structure::default();
     let mut depth = 0;
@@ -687,7 +804,11 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
         if line.starts_with("comment ") || line.starts_with("devices ") {
             continue;
         }
-        let b = bal(line);
+        let b = if has_comment_match(line) {
+            0
+        } else {
+            bal(line)
+        };
         if b > 0 {
             in_rule = true;
             buf = line.to_string();

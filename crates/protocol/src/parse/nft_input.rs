@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::nft::{
-    ChainKey, MAX_JUMP_DEPTH, Structure, drop_comments, hfield, quoted, structure, unq,
+    ChainKey, MAX_JUMP_DEPTH, Structure, comment_matches, drop_comments, hfield, quoted, structure,
+    unq,
 };
 use super::ss::Socket;
 use super::{ParseError, all_digits, decimal, fields};
@@ -152,8 +153,8 @@ enum Test {
     DestPort { neg: bool, ranges: Vec<Range> },
     /// `ct state`.
     State { neg: bool, names: Vec<String> },
-    /// The iptables match `recent`. Newer `nft` releases print `xt match "recent"` without its
-    /// parameters. nftables 1.0.2 prints `# recent:` and the parameters.
+    /// The iptables match `recent`: `xt match "recent"`, without its parameters.
+    /// [`comment_matches`] gives the older form of nftables 1.0.2 the same words.
     Recent,
     /// Any other match, and any statement that is not known.
     Other,
@@ -323,29 +324,6 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The index after the parameters of `recent` that start at `i`, in the order in which
-    /// iptables prints them. `None` when they have another form. The name of the list is any text,
-    /// so it can hold a blank or be a word such as `accept`. It ends at `side:`.
-    fn after_recent(&self, mut i: usize) -> Option<usize> {
-        while self.at(i) != "name:" {
-            i += match self.at(i) {
-                "SET" | "CHECK" | "UPDATE" | "REMOVE" | "reap" | "TTL-Match" => 1,
-                "seconds:" | "hit_count:" => 2,
-                _ => return None,
-            };
-        }
-        let side = (i + 2..self.tokens.len()).find(|j| self.at(*j) == "side:")?;
-        if !matches!(self.at(side + 1), "source" | "dest") {
-            return None;
-        }
-        let end = side + 2;
-        Some(if self.at(end) == "mask:" {
-            end + 2
-        } else {
-            end
-        })
-    }
-
     /// Reads the whole rule.
     fn read(&mut self) {
         let mut i = 0;
@@ -383,22 +361,6 @@ impl<'a> Reader<'a> {
                         Test::Other
                     });
                     i + 3
-                }
-                // nftables 1.0.2 prints the match as a comment, and the next match of the rule can
-                // follow its parameters: `# recent: CHECK name: x side: source mask:
-                // 255.255.255.255 tcp dport 22`. Any other comment stays unknown.
-                "#" => {
-                    let negated = self.at(i + 1) == "!";
-                    let word = i + 1 + usize::from(negated);
-                    let end = (self.at(word) == "recent:")
-                        .then(|| self.after_recent(word + 1))
-                        .flatten();
-                    self.tests.push(if end.is_some() && !negated {
-                        Test::Recent
-                    } else {
-                        Test::Other
-                    });
-                    end.unwrap_or(i + 1)
                 }
                 "continue" => i + 1,
                 "jump" | "goto" => {
@@ -570,7 +532,7 @@ fn rules(text: &str, chain: &ChainKey, sets: &HashMap<ChainKey, Vec<String>>) ->
         .replace('}', " } ")
         .replace(',', " , ");
     let mut reader = Reader {
-        tokens: fields(&text),
+        tokens: comment_matches(fields(&text)),
         sets,
         chain,
         tests: Vec::new(),
