@@ -4,7 +4,7 @@
 
 This document lists every check of the check library of Seawall, one row per check. It is one of the four documents of the check library. [check_library.md](check_library.md) ("the core document") holds the check format, the facts and the step types. [check_library_advisories.md](check_library_advisories.md) holds the `packages` area and its data. [check_library_profiles.md](check_library_profiles.md) holds custom profiles, exceptions and the benchmark mappings. Each area file of `checks-library/` is written from the rows of its area here, and a check that is not in this document is not in the library. Four rows are built: the checks of the base design of [seawall.md](seawall.md), `ssh-password-login`, `default-account-unlocked`, `management-port-public` and `package-below-fixed`, are entries of the area files `ssh.toml`, `accounts.toml`, `firewall.toml` and `packages.toml` of `checks-library/`, and their ids keep their names here. The other rows are not built yet.
 
-The owner's target is about 280 checks. This catalogue has 342: 226 with a reversible fix and 116 that give advice only. Every row is testable on the range, or carries `not_on_range` with its reason and a unit test over fixture facts in `crates/checks/tests/library_tests.rs`. That is 15 checks, 4.4%, below the core document's limit of 5%.
+The owner's target is about 280 checks. This catalogue has 342: 226 with a reversible fix and 116 that give advice only. Every row is testable on the range, or carries `not_on_range` with its reason and its `values`, on which `crates/checks/tests/plant_tests.rs` evaluates the check. `not_on_range` marks 15 checks, 4.4%, below the core document's limit of 5%.
 
 ## How to read a row
 

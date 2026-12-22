@@ -37,6 +37,7 @@ The tool does not address the gap "nobody is on watch when an attacker arrives".
 *   Setup: `seawall init` creates the installation identifier and the two SSH key pairs.
 *   Scope checks: `seawall scope check` asks the gateway to check each target over SSH. The target must answer with its pinned host key and the checksum of the shipped helper. The scope check also lists, for each target, the approver keys that it lacks and the revoked keys that it still holds.
 *   Checks: `seawall check` asks the gateway to start a run of the checks of its built-in library against each target. Each target runs the checks of its profile, `baseline` or `strict`. The gateway reads each target with one SSH connection and one helper call. The command follows the run and prints the state of each check. `seawall status` prints the latest state of each check and target from the record, and `seawall status --run <corr>` follows a run again.
+*   Areas: the library has four areas, with one check in each. The check of `ssh` finds password login over SSH. The check of `accounts` finds an unlocked default account, such as `guest`. The check of `firewall` finds port 8080 open on a non-local address while the firewall allows it. The check of `packages` finds `libde265-0` below its fixed version. [checks-library/README.md](checks-library/README.md) describes each check. The spec defines 17 areas ([docs/designs/check_library.md](docs/designs/check_library.md), "The areas"), and the other 13 are not built yet.
 *   Fixes: `seawall fix plan` plans the fix of one finding and prints the fix card. `seawall fix approve` applies the plan through the executor service `seawall-executord`, runs its health checks and reverses the step when one fails. `seawall fix reverse` restores the state from before the step. `seawall stop` makes the gateway refuse new plans and run no further step of a running plan, while the gateway keeps running. `seawall resume`, by an approver, lifts the stop.
 *   Re-test and uninstall: `seawall retest` runs the checks behind closed findings and open human-only findings again. It also runs every check with `retest = "always"`, such as the package check, on every target. `seawall uninstall` removes the tool's own files from its machine.
 *   The verifiable record: `seawall evidence verify` checks the chain of the record. `seawall evidence export` copies the record and checks the copy. `seawall evidence anchor` writes the last fingerprint to a file that you keep off the machine.
@@ -68,7 +69,7 @@ The specs in `docs/designs/` also describe parts that are not built yet. They co
 *   The Dagger and sccache pilot, with its recommendation: [docs/dagger-pilot.md](docs/dagger-pilot.md)
 *   The license, Apache-2.0: [LICENSE](LICENSE)
 *   How to report a flaw: [SECURITY.md](SECURITY.md)
-*   The contribution terms: [CONTRIBUTING.md](CONTRIBUTING.md)
+*   The contribution terms, and how to add a check: [CONTRIBUTING.md](CONTRIBUTING.md)
 *   The rules for every change: [AGENTS.md](AGENTS.md)
 *   How an agent runs Seawall, with every command and the gateway socket protocol: [docs/agents.md](docs/agents.md)
 *   The index of the documents, for agents: [llms.txt](llms.txt)
