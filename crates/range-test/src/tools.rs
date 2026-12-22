@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -718,6 +718,73 @@ pub fn seawall(bin: &Path, args: &[&str], socket: Option<&Path>) -> Result<CliOu
     })
 }
 
+/// The result of one call of the command line in its text form, with two times since its start.
+pub struct TextOutput {
+    /// Its `json` is `Null`.
+    pub out: CliOutput,
+    /// When the first line of the standard output was read, or its end when it is empty.
+    pub first_line: Duration,
+    /// When the process had ended.
+    pub ended: Duration,
+}
+
+/// Runs `seawall <args> --socket <socket>` without `--json`, and notes when its first line came.
+/// Empty output is not an error of the call.
+pub fn seawall_text(bin: &Path, args: &[&str], socket: &Path) -> Result<TextOutput, String> {
+    let what = format!("seawall {}", args.join(" "));
+    let start = Instant::now();
+    let mut child = Command::new(bin)
+        .args(args)
+        .arg("--socket")
+        .arg(socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run {what}: {e}"))?;
+    let stdout = child.stdout.take().expect("the standard output is piped");
+    let mut stderr = child.stderr.take().expect("the standard error is piped");
+    // A thread reads the standard error, so a child that fills that pipe never blocks.
+    let errors = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let read = read_timed(stdout, start);
+    if read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    let ended = start.elapsed();
+    let errors = errors.join();
+    let (stdout, first_line) =
+        read.map_err(|e| format!("cannot read the standard output of {what}: {e}"))?;
+    let status = status.map_err(|e| format!("cannot wait for {what}: {e}"))?;
+    let stderr = errors
+        .map_err(|_| format!("the reader of the standard error of {what} panicked"))?
+        .map_err(|e| format!("cannot read the standard error of {what}: {e}"))?;
+    Ok(TextOutput {
+        out: CliOutput {
+            exit: status.code().unwrap_or(-1),
+            json: serde_json::Value::Null,
+            stdout,
+            stderr,
+            what,
+        },
+        first_line,
+        ended,
+    })
+}
+
+/// Everything that the pipe gives, and the time from `start` to the end of its first line.
+fn read_timed(pipe: impl Read, start: Instant) -> std::io::Result<(Vec<u8>, Duration)> {
+    let mut pipe = BufReader::new(pipe);
+    let mut bytes = Vec::new();
+    pipe.read_until(b'\n', &mut bytes)?;
+    let first_line = start.elapsed();
+    pipe.read_to_end(&mut bytes)?;
+    Ok((bytes, first_line))
+}
+
 /// Runs a program to its end, its output passed through, and fails unless it exits 0.
 pub fn run_program(command: &mut Command, what: &str) -> Result<(), String> {
     let status = command
@@ -1149,6 +1216,11 @@ impl Ctx {
         seawall(&self.bins()?.seawall(), args, Some(&self.socket()))
     }
 
+    /// `seawall <args> --socket <gateway socket>`, in the text form.
+    pub fn seawall_text(&self, args: &[&str]) -> Result<TextOutput, String> {
+        seawall_text(&self.bins()?.seawall(), args, &self.socket())
+    }
+
     /// The last 20 lines of the gateway's and the executor's logs, for the message of a failure.
     pub fn log_tails(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -1394,6 +1466,70 @@ mod tests {
         assert!(modified > old);
         assert!(copy_tree(&from, &to, &[]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A text call with `/bin/sh -c <script>` as the program. The shell takes `--socket` and the
+    /// path as `$0` and `$1`.
+    #[cfg(unix)]
+    fn sh(script: &str) -> TextOutput {
+        seawall_text(Path::new("/bin/sh"), &["-c", script], Path::new("/none")).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_text_call_notes_when_its_first_line_came() {
+        let text = sh("echo first; sleep 1; echo last; exit 1");
+        assert_eq!(text.out.stdout, b"first\nlast\n");
+        assert_eq!(text.out.json, serde_json::Value::Null);
+        assert!(text.out.expect_exit(&[1]).is_ok());
+        assert!(text.out.expect_exit(&[0]).is_err());
+        // A call that read the output only at its end would give two equal times.
+        assert!(
+            text.ended - text.first_line >= Duration::from_millis(500),
+            "{:?} {:?}",
+            text.first_line,
+            text.ended
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_text_call_with_no_output() {
+        let text = sh("exit 1");
+        assert!(text.out.stdout.is_empty());
+        assert!(text.out.stderr.is_empty());
+        assert_eq!(text.out.exit, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_text_call_with_a_full_standard_error() {
+        // 200000 bytes, more than the 64 KiB of a pipe, before the first line of the output.
+        let text = sh("printf '%0200000d' 0 >&2; echo done");
+        assert_eq!(text.out.stdout, b"done\n");
+        assert_eq!(text.out.stderr.len(), 200_000);
+        assert_eq!(text.out.exit, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_text_call_of_a_missing_program() {
+        let missing = seawall_text(Path::new("/none/seawall"), &["check"], Path::new("/none"));
+        let error = missing.err().unwrap();
+        assert!(error.starts_with("cannot run seawall check: "), "{error}");
+    }
+
+    #[test]
+    fn a_read_error_of_a_pipe() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("broken"))
+            }
+        }
+        let start = Instant::now();
+        assert!(read_timed(Broken, start).is_err());
+        assert!(read_timed((&b"first\n"[..]).chain(Broken), start).is_err());
     }
 
     #[test]

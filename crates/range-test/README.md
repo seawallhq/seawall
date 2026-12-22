@@ -85,11 +85,11 @@ The cases write two records, each with its own gateways:
 
 ## The check cases
 
-Each check case runs `seawall --json check` and checks its JSON. Each response must be `ok` with a fingerprint. Each check line must have a fingerprint of 64 hexadecimal digits.
+Each check case runs `seawall --json check` and checks its JSON. Each response must be `ok` with a fingerprint. Each check line must have a fingerprint of 64 hexadecimal digits. `full-check` then runs `seawall check` a second time, in its text form.
 
 | Case | Gateway and target | What passes |
 | --- | --- | --- |
-| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. `firewall-ufw-rate-limit` and `firewall-one-manager` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be the 38 of `CHECKS` in [src/inspect.rs](src/inspect.rs) |
+| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. `firewall-ufw-rate-limit` and `firewall-one-manager` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be the 38 of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
 | `clean-target` | `gateway-main`, `--target` the clean machine | Exit 0, and each check is `clean` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
 | `helper-checksum` | `gateway-helper`, `--target` the clean machine | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
@@ -100,7 +100,22 @@ Each check case runs `seawall --json check` and checks its JSON. Each response m
 
 `detect` takes its list of checks from `range/plants.toml`. So a check that writes no line fails the case. A check with `not_on_range` in that file must have one line on each machine, and the case ignores its state. A line for a check with no plant for the distribution fails the case. When a check is `not_checked` with `requirement_not_met`, the message names the required check. The case uses the machines with their base plants only. It does not check the plants of a variant.
 
-A failed call prints the first 2000 bytes of the JSON and the first 500 of standard error.
+A call with an unexpected exit status fails the case. The message holds the first 2000 bytes of its standard output and the first 500 of its standard error. When the text form or the answer of `status --run` is wrong, the message holds the same parts of the text call.
+
+### The text form
+
+The second call of `full-check` runs `seawall check` without `--json`, on the same gateway and scope file. It must exit 1 and print exactly these lines, in this order:
+
+1.  `run: <corr>`
+2.  One line for each target, which starts with `<target> strict `
+3.  `<target> <check> <state>` for each check line of the JSON response, in the same order
+4.  `fingerprint: <64 hexadecimal digits>`
+
+The target lines come in the order of the `targets` array of the JSON response. That array must name each planted and clean machine once, and no other.
+
+Then the case runs `seawall --json status --run <corr>`. The answer must have the same `corr`, the state `complete`, and an `exit` equal to the exit status of the text call.
+
+When every part passes, the case prints each line of the text as `range-test: full-check: <line>`. One more line gives the time of the first line, the exit status and the time of the exit. The case does not check the times, so a slow host cannot fail it.
 
 ## The default machines
 
@@ -297,8 +312,8 @@ An empty answer prints as `unknown`. The read has 15 seconds for each machine. W
 *   [src/domain/capture.rs](src/domain/capture.rs): the reader of the capture and the rule for where a packet can go.
 *   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
 *   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`.
-*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy, and the start and the stop of a process have unit tests.
-*   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON as unit-tested functions. The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
+*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy, the text call, and the start and the stop of a process have unit tests.
+*   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as unit-tested functions. The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo`, `time` and `--bless-expected`. The file format, the comparison, the count of the journal lines and the limits of `time` have unit tests.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id. These functions have unit tests.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel. The JSON commands and answers, the base64 of the agent and the match of the `guest-sync` answer run on every host, with unit tests. The socket part is Linux only.
