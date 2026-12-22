@@ -2102,6 +2102,42 @@ async fn a_dropped_request_leaves_the_resolver_usable() {
     good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
 }
 
+#[tokio::test]
+async fn resolvers_of_one_configuration_share_the_pace() {
+    const GAP: Duration = Duration::from_millis(100);
+    let mut world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
+    world.config = world.config.clone().with_pace(GAP);
+    let start = Instant::now();
+    let (one, two) = tokio::join!(
+        world.resolve("www.z.test", &[RecordType::A]),
+        world.resolve("www.z.test", &[RecordType::A])
+    );
+    good(one);
+    good(two);
+    assert_eq!(world.total(), 4);
+    assert!(start.elapsed() >= 3 * GAP);
+}
+
+#[tokio::test]
+async fn a_request_dropped_during_its_wait_takes_no_turn() {
+    const GAP: Duration = Duration::from_secs(1);
+    let mut world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
+    world.config = world.config.clone().with_pace(GAP);
+    let start = Instant::now();
+    // Each of these waits for a turn after the first query, and is dropped before it.
+    for _ in 0..5 {
+        let mut resolver = world.resolver();
+        let dropped = resolver.resolve("www.z.test", &[RecordType::A]);
+        let wait = Duration::from_millis(50);
+        assert!(tokio::time::timeout(wait, dropped).await.is_err());
+    }
+    assert_eq!(world.order(), [ROOT]);
+    good(world.resolve("www.z.test", &[RecordType::A]).await);
+    assert_eq!(world.order(), [ROOT, ROOT, ZONE]);
+    // The turns of the dropped requests would add 4 seconds.
+    assert!(start.elapsed() < 5 * GAP);
+}
+
 /// The lookup service can run a request on any thread.
 #[test]
 fn a_request_can_move_between_threads() {

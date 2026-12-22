@@ -1,0 +1,43 @@
+# The Seawall lookup service. Install as /etc/systemd/system/seawall-lookupd.service.
+# It asks the DNS servers of the internet for the gateway and parses their answers. It holds no
+# key and cannot read /etc/seawall or /var/lib/seawall. Both folders must exist, or the start fails
+# with status=226/NAMESPACE. IPAddressDeny= holds every reserved block of
+# docs/designs/domain_assessment.md, "Scope file", so the service reaches no private address.
+[Unit]
+Description=Seawall lookup service
+Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=seawall-lookup
+Group=seawall-lookup
+UMask=0007
+RuntimeDirectory=seawall-lookup
+RuntimeDirectoryMode=0750
+ExecStart=/usr/local/bin/seawall-lookupd --socket /run/seawall-lookup/lookup.sock
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=/var/lib/seawall /etc/seawall
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/4 240.0.0.0/4
+IPAddressDeny=::/128 ::1/128 ::ffff:0:0/96 64:ff9b::/96 64:ff9b:1::/48 100::/64 2001:db8::/32 2002::/16 fc00::/7 fe80::/10 fec0::/10 ff00::/8
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target

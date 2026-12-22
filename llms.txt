@@ -29,7 +29,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its twelve crates
+- [crates/README.md](crates/README.md): the Rust workspace and its thirteen crates
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format and the library API
 - [checks-library/README.md](checks-library/README.md): the four area files and their checks that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
@@ -39,6 +39,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/gateway/README.md](crates/gateway/README.md): the gateway service seawall-gatewayd
 - [crates/helper/README.md](crates/helper/README.md): the source of seawall-helper, the helper binary that runs on a target, read and write sides
 - [crates/library-tool/README.md](crates/library-tool/README.md): the build-time tool seawall-library, which writes the plant script of a range machine from range/plants.toml
+- [crates/lookup/README.md](crates/lookup/README.md): the lookup service seawall-lookupd, which asks the DNS servers of the internet
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
 - [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform

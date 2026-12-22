@@ -9,7 +9,7 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.66.2 |
-| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `range-test` `io-util` for the socket of the range's admin channel. In `domain` `net`, `time` and `io-util`, and `rt` and `macros` for its tests | `gateway`, `executor`, `range-test`, `domain`, `russh` | MIT | 1.55.0 |
+| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `range-test` `io-util` for the socket of the range's admin channel. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests | `gateway`, `executor`, `range-test`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
 | DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain` | MIT OR Apache-2.0 | 0.26.4 |
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
@@ -17,7 +17,7 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | JSON | `serde` | 1.0.230 | `derive` | `checks`, `domain`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
 | JSON | `serde_json` | 1.0.157 | `float_roundtrip`, and Default in `domain` | `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
 | TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
-| Command line | `clap` | 4.6.10 | `derive` | `cli` | MIT OR Apache-2.0 | 4.6.10 |
+| Command line | `clap` | 4.6.10 | `derive` | `cli`, `lookup` | MIT OR Apache-2.0 | 4.6.10 |
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519`, and in `cli` `encryption` for the passphrase of `key create` and `fix approve` (`bcrypt-pbkdf` and AES). The CLI passes `rand::rng()`, whose `rand_core` 0.10 is the one of `ssh-key` 0.7.0 | `cli`, `russh`, and `range-test` through `russh::keys` for the signatures of its signed plans | Apache-2.0 OR MIT | 0.7.1 |
 | Passphrase prompt without echo | `rpassword` | 7.5.5 | Default | `cli` | Apache-2.0 | 7.5.5 |
 | Random keys, the installation identifier, run ids, and the ids and source ports of DNS queries | `rand` | 0.10.5 | Default | `cli`, `domain`, `range-test` for the nonces and plan ids of its signed plans, and `gateway` and `executor` for their tests | MIT OR Apache-2.0 | 0.10.5 |

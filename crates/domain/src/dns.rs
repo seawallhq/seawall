@@ -5,12 +5,14 @@
 //! docs/designs/domain_assessment.md, "The lookup service", gives its rules.
 //!
 //! A caller owns one [`Resolver`] for each run. It keeps the zone cuts that it found, never an
-//! answer, and starts no task, so a dropped future leaves nothing running.
+//! answer, and starts no task, so a dropped future leaves nothing running. Resolvers with clones of
+//! one [`ResolverConfig`] share its pace.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 pub use hickory_proto as proto;
@@ -19,7 +21,8 @@ use proto::rr::{DNSClass, Name, RData, Record, RecordType as RrType};
 use proto::serialize::binary::{BinDecodable, BinDecoder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::time::{Instant, timeout, timeout_at};
+use tokio::sync::Mutex;
+use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use crate::lookup::{
     Answers, Caa, MAX_TEXT, Mx, Rcode, RecordType, ResolveError, Resolved, Value, valid_name,
@@ -59,8 +62,26 @@ pub struct ResolverConfig {
     policy: Policy,
     query_time: Duration,
     request_time: Duration,
+    pace: Option<Pace>,
     #[cfg(feature = "test-ranges")]
     sockets: HashMap<IpAddr, SocketAddr>,
+}
+
+/// The least time between the starts of two queries, over every clone.
+#[derive(Debug, Clone)]
+struct Pace {
+    gap: Duration,
+    /// When the next query can start. The query that waits for it holds the lock, so the others
+    /// queue in order, and one that is dropped takes no turn.
+    next: Arc<Mutex<Instant>>,
+}
+
+impl Pace {
+    async fn wait(&self) {
+        let mut next = self.next.lock().await;
+        sleep_until(*next).await;
+        *next = Instant::now() + self.gap;
+    }
 }
 
 impl ResolverConfig {
@@ -71,9 +92,21 @@ impl ResolverConfig {
             policy,
             query_time: QUERY_TIME,
             request_time: REQUEST_TIME,
+            pace: None,
             #[cfg(feature = "test-ranges")]
             sockets: HashMap::new(),
         }
+    }
+
+    /// Starts no two queries less than `gap` apart, over all resolvers with a clone of the result.
+    /// The wait counts toward the time of the request, not toward the time of the query. A query
+    /// with its repeats and its TCP retry counts once.
+    pub fn with_pace(mut self, gap: Duration) -> Self {
+        self.pace = Some(Pace {
+            gap,
+            next: Arc::new(Mutex::new(Instant::now())),
+        });
+        self
     }
 
     #[cfg(not(feature = "test-ranges"))]
@@ -555,6 +588,9 @@ impl Resolver {
             return Err(Failure::Spent);
         }
         budget.queries += 1;
+        if let Some(pace) = &self.config.pace {
+            pace.wait().await;
+        }
         let Question {
             zone,
             chain,

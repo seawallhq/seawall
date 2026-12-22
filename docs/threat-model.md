@@ -1,6 +1,6 @@
 # Threat model
 
-This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. The design section [Threat model](designs/seawall.md#threat-model) is the source. When this page and the design disagree, this page is wrong.
+This page is for the operator who installs Seawall. It says what the tool protects, from whom, where its trust boundaries are, and which limits it has. Two design sections are the source: [Threat model](designs/seawall.md#threat-model) of the tool, and [Threat model](designs/domain_assessment.md#threat-model) of domain assessment. This page covers only the parts that are built. When this page and a design disagree, this page is wrong.
 
 ## What the tool protects, and from whom
 
@@ -12,13 +12,14 @@ It does not protect a target from attackers who already have other access to it.
 
 ## If a part is compromised
 
-This table restates the design's table.
+The table restates both designs.
 
 | If this is compromised | The attacker can | The attacker cannot |
 | --- | --- | --- |
 | The operator's account | View findings and create plans | Approve, unless the account is also an approver |
 | The gateway service | Read facts from targets. Build the plan blocks that approvers sign. Send a plan that an approver signed to the executor. Stop writing the record | Apply a plan that no approver signed, or change a signed one, because it holds no approver key. Run anything on a target except the helper's modes. Rewrite the record before the last fingerprint stored off the machine |
 | The executor service | Apply a plan that an approver signed, once, before its `not-after` time. Confirm or reverse an applied plan | Apply an unsigned or altered plan, replay a signed one, or use it on another target. Run arbitrary commands on a target |
+| The lookup service `seawall-lookupd` | Return false DNS answers. Send DNS queries and other traffic to public addresses | Read a key or the record, or write a record line. Reach a private address: the systemd unit denies the reserved address blocks |
 | The whole machine | All of the above. When an approver signs on this machine with a key file, steal the file and its passphrase, then sign any plan. When an approver signs here with a hardware key, show one plan's card and pass another block to the key. Each touch then signs a plan of the attacker's choice | Sign a plan when approvers read and sign its block off the machine. Steal a hardware key. Run arbitrary commands on a target, unless the helper has a flaw |
 | An approver's key, with its passphrase | Sign any plan for every target where the key is enrolled, until a person removes its line there | Reach a target without the gateway's and the executor's keys. Apply a step outside the helper's step types |
 | An area file of the check library in a merged pull request | Name a step that approvers then sign. Turn a finding into a false clean through a wrong comparison | Reach a target without the helper's rules and an approver's signature |
@@ -33,6 +34,7 @@ From the operator to the target, each boundary limits what the part behind it ca
 *   **The gateway socket.** `seawall-gatewayd` runs as `seawall-gw` and reads the caller's user from the socket. The groups `seawall-operators` and `seawall-approvers` decide the role. An operator can check and plan, and only an approver can approve, reverse or resume. A user in neither group has no role.
 *   **The approver's signature.** `fix_approve` needs the approver's signature over the plan block. The block names the target, its host key, the step, its words and the guard delay. It also holds an expiry and a one-time nonce. The gateway checks the signature against `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` before any target call. It refuses a key that is not enrolled, a bad signature, a revoked key (`key_revoked`), and a key of another user. The helper checks the signature again against the target's own approvers file, which Seawall never writes, and refuses an `apply` with no signature. So a compromised gateway or executor cannot apply a change that no approver signed. A key that the operator revokes only on the tool's machine still works on a target for an attacker who holds the executor. It works until a person removes the key's line there. This holds for a plan that the key signed before the revocation, until the plan's `not-after` time.
 *   **The executor socket.** Only `seawall-gw` can use it. The executor reads the caller's user from the socket. It answers any other user with `not_allowed` and closes the connection before it reads a request. The executor holds the write key and runs only the helper's `apply`, `confirm` and `reverse`. A request names a target of the scope file. The host, the port and the pinned host key come from the operator's file, not from the gateway.
+*   **The lookup socket.** `seawall-lookupd` runs as `seawall-lookup` and parses what DNS servers on the internet send. Its socket has mode 0660, so only root and the group `seawall-lookup` can connect. `seawall-gw` is the one member of the group. The service holds no key, and its unit hides `/etc/seawall` and `/var/lib/seawall` from it.
 *   **The two SSH keys.** The gateway holds the read key for `seawall-read`, and the executor the write key for `seawall-write`. Each target's `authorized_keys` line for them has `restrict,command=`, so a key gets no shell, no forwarding and no terminal. Every command goes to the helper through `sudo -n`.
 *   **The permission rule.** `/etc/sudoers.d/seawall` lets `seawall-read` run only `seawall-helper inspect`. It lets `seawall-write` run only `apply`, `confirm`, `reverse` and the exact command `inspect helper_checksum`, which the executor's gate reads. [helper/install.md](../helper/install.md), "4. Install the permission rule", has the rule and the refused attempts.
 *   **The helper's argument checks.** The helper is a static Rust binary ([crates/helper](../crates/helper/README.md)). It checks every argument against fixed rules before it runs any command, and refuses anything else with exit 64. An account to lock must be in its closed list, and never root or the two Seawall accounts.
@@ -46,6 +48,10 @@ From the operator to the target, each boundary limits what the part behind it ca
 The gateway runs `scope_check` and `check`, which read facts with the read key and change nothing on a target. The executor `seawall-executord` holds the write key. The gateway calls it from `fix_approve` and `fix_reverse`, for the fix flow and its health checks. No service on the tool's machine uses the write key until the operator installs the executor's unit.
 
 No service on the tool's machine holds the approver's key. By default the key is the file `~/.config/seawall/approver_ed25519`, encrypted with a passphrase. `seawall key create` writes it on the machine where the approver runs it, often the tool's machine. Root there can read the file and catch the passphrase. The approver can use a hardware key instead, which root cannot copy. To keep the key off the tool's machine, the approver runs `seawall fix export` and copies the blocks it writes to their own machine. The approver signs them there. Each target lists the keys it accepts in `/etc/seawall-target/approvers`, which a person with root on the target writes.
+
+## What leaves the tool's machine
+
+The gateway and the executor connect to the targets over SSH. The lookup service sends DNS queries to public DNS servers, for the names that a program asks it about. Each server on the way sees the name that is asked. No part of Seawall asks the service yet, so it sends no query today.
 
 ## Limits
 

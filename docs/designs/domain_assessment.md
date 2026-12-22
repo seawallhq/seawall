@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs domain assessment for Seawall. Three pieces of it are built. Record version 3: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). A first part of the library `crates/domain`: the address policy, the line reader, the DNS resolver, the messages `resolve` and `end_run` of the lookup socket, run ids, two reasons and the built-in root hints. The test hooks that this part needs ("Test hooks"). No program uses the library yet, and the rest of this document is not built yet. The base design is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
+This document designs domain assessment for Seawall. Four pieces of it are built. Record version 3: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). A first part of the library `crates/domain`: the address policy, the line reader, the DNS resolver, the messages `resolve` and `end_run` of the lookup socket, run ids, two reasons and the built-in root hints. The lookup service `seawall-lookupd` with the operations `resolve` and `end_run`, its unit and its user ("The lookup service"). The test hooks that these parts need ("Test hooks"). The gateway does not ask the lookup service yet, and the rest of this document is not built yet. The base design is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
 
 Domain assessment takes a domain name as input. It comes in two parts:
 
@@ -265,9 +265,9 @@ The gateway always connects out to the probe. The probe never connects to the to
 
 ### The lookup service
 
-`seawall-lookupd` sends every query of the tool's machine to the internet and parses every answer: the DNS queries of the resolver, the CT searches, the RDAP lookups and,, the fetch of a proof file. It runs as the user `seawall-lookup` in the unit `packaging/seawall-lookupd.service`. It holds no key, cannot read `/var/lib/seawall` or `/etc/seawall`, and writes no record line (Q10). The gateway decides what to ask and writes every record line.
+`seawall-lookupd` sends every query of the tool's machine to the internet and parses every answer: the DNS queries of the resolver, the CT searches, the RDAP lookups and the fetch of a proof file. It runs as the user `seawall-lookup` in the unit `packaging/seawall-lookupd.service`. It holds no key, cannot read `/var/lib/seawall` or `/etc/seawall`, and writes no record line (Q10). The gateway decides what to ask and writes every record line. Built today are `resolve` and `end_run`. The other four operations and the gateway's client are not built yet, and a request for one of the four gets `bad_request`.
 
-**Start.** The unit runs `ExecStart=/usr/local/bin/seawall-lookupd --socket /run/seawall-lookup/lookup.sock`, the only argument in a release build. The program binds the socket itself, as the gateway binds its own: it removes a socket file left by an earlier run, binds, and sets the mode. There is no socket unit. `Restart=on-failure` and `RestartSec=5s`, as the gateway's unit.
+**Start.** The unit runs `ExecStart=/usr/local/bin/seawall-lookupd --socket /run/seawall-lookup/lookup.sock`, the only argument in a release build. The program binds the socket itself, as the gateway binds its own: it removes a socket file left by an earlier run, binds, and sets the mode. A socket that accepts a connection, or a file of another kind at the path, stops the start. A start error exits 1 with one line on standard error, and a usage error exits 2. There is no socket unit. `Restart=on-failure` and `RestartSec=5s`, as the gateway's unit.
 
 **Socket.** It listens on `/run/seawall-lookup/lookup.sock`. The folder is `seawall-lookup:seawall-lookup`, mode 0750. The program sets the socket's mode to 0660 after it binds, and the unit sets `UMask=0007`, so the group can connect. `packaging/sysusers.conf` makes `seawall-gw` a member of the group `seawall-lookup`, so only the gateway and root connect. The lookup user is in no group of the gateway.
 
@@ -282,7 +282,16 @@ The gateway always connects out to the probe. The probe never connects to the to
 | `rdap` | `address` | `network` and `owner` (each at most 256 characters, or null) and `reason` (null, `timeout`, `http_<status>`, `too_large`, `malformed` or `no_registry`) |
 | `end_run` | none beyond `run` | none. The service drops the run's delegation cache |
 
-Names are lower-case DNS names of at most 253 characters, addresses are in their canonical text form, and each text value (a TXT string, a CAA value) is cut to 4 KiB. A refused request gets `{"ok":false,"error":<"bad_request", "busy" or "internal">,"detail":<text of at most 256 characters or null>}`. `busy` answers a request from a second run while another run's requests are open.
+Names are lower-case DNS names of at most 253 characters, addresses are in their canonical text form, and each text value (a TXT string, a CAA value) is cut to 4 KiB. A refused request gets `{"ok":false,"error":<"bad_request", "busy" or "internal">,"detail":<text of at most 256 characters or null>}`. `busy` answers a `resolve` of a second run while the current run has an open request ("Runs of the service").
+
+**Connections.** The service serves at most 16 connections at once, and more callers wait in the socket's backlog. It waits at most 10 seconds for the whole request line, and at most 10 seconds for the caller to take the response. Then it closes the connection. While a `resolve` runs, the service watches the caller's side: when the caller closes it, or sends anything after its line, the service drops the request with its queries and closes the connection. So the caller keeps its side open until it has the response. A line over 64 KiB or one that does not parse gets `bad_request`. The service logs start errors and socket errors to standard error, never a name or an answer.
+
+**Runs of the service.** The service has one current run, with its delegation cache and its open requests. A request is open until its result is ready, so a caller that reads slowly does not hold the run.
+
+*   A `resolve` of the current run uses its cache. The requests of one run wait for each other.
+*   A `resolve` of another run gets `busy` while the current run has an open request. Otherwise the other run becomes the current one, with an empty cache. So a run whose `end_run` never came blocks nothing.
+*   A `resolve` with `run` null belongs to no run. It has a cache of its own for that one request, and never gets or causes `busy`.
+*   `end_run` of the current run drops its cache. Its open requests finish, and until then another run still gets `busy`. `end_run` of any other run changes nothing. The answer is always `{"ok":true}`, so it can be repeated.
 
 **Checks on both sides.** The lookup service parses each raw answer within the limits of this section and builds its response from the parsed values, never from raw bytes. The gateway parses the response again against the same types and limits. A response that fails gives `check_failed` with `lookup_bad_output`. A lookup service that does not answer within 90 seconds gives `check_failed` with `lookup_unavailable`. An operation that needs a proof check refuses with `lookup_unavailable` ("Reasons").
 
@@ -315,9 +324,9 @@ A request has one `rcode` and one `error` over all its types. A failed type ends
 
 The keys of `answers` are exactly the asked types, or none for `servfail`. So `CNAME` is left out when it was not asked, also when an A query followed an alias.
 
-**Sandbox.** The unit sets `User=seawall-lookup`, `Group=seawall-lookup`, `UMask=0007`, `RuntimeDirectory=seawall-lookup`, `RuntimeDirectoryMode=0750`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `InaccessiblePaths=/var/lib/seawall /etc/seawall`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `ProtectProc=invisible`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressDeny=` with every reserved block of "Scope file", `RestrictNamespaces=yes`, `LockPersonality=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=` and `MemoryMax=256M`. So a parser flaw cannot reach a host on the operator's internal network, even past the code's own address policy. The gateway's unit gets `Wants=` and `After=seawall-lookupd.service`. The domain range runs the programs without systemd, so the unit's keys are checked by `scripts/tests/test_packaging.sh`, and the address policy by the range's capture.
+**Sandbox.** The unit sets `User=seawall-lookup`, `Group=seawall-lookup`, `UMask=0007`, `RuntimeDirectory=seawall-lookup`, `RuntimeDirectoryMode=0750`, `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`, `InaccessiblePaths=/var/lib/seawall /etc/seawall`, `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`, `ProtectControlGroups=yes`, `ProtectProc=invisible`, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `IPAddressDeny=` with every reserved block of "Scope file", `RestrictNamespaces=yes`, `LockPersonality=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallFilter=@system-service`, `CapabilityBoundingSet=` and `MemoryMax=256M`. So a parser flaw cannot reach a host on the operator's internal network, even past the code's own address policy. The gateway's unit gets `Wants=` and `After=seawall-lookupd.service` (not built yet). `/var/lib/seawall` and `/etc/seawall` must exist, or systemd does not start the unit. The domain range runs the programs without systemd, so the unit's keys are checked by `scripts/tests/test_packaging.sh`, and the address policy by the range's capture.
 
-**State.** Only the delegation cache, in memory. The rate limits (20 DNS queries a second, one CT query at a time, one RDAP query a second) live in the process. The gateway keeps the one-run rule, so the lookup service serves one run at a time.
+**State.** Only the delegation cache, in memory. The rate limits (20 DNS queries a second, one CT query at a time, one RDAP query a second) live in the process. The limits for CT and RDAP are not built yet. The DNS limit holds over all requests together: two queries start at least 50 milliseconds apart. That wait counts toward the 80 seconds of the request and not toward the 5 seconds of the query, and a query with its repeats and its TCP retry counts once. The gateway keeps the one-run rule, so the lookup service serves one run at a time.
 
 ### Outbound traffic
 
@@ -1344,7 +1353,7 @@ The licenses of the other tools that this design weighed were checked on 2026-12
 *   **Load on targets.** Bounded by the limits for each address, the per-address locks, the total rate of all sessions and `parallel_hosts` ("The probe (part two)"), and by the counts of row T15. Part one sends a target nothing but DNS queries to its authoritative servers.
 *   **Rollback.** Guidance cards change nothing. A domain leaves domain assessment when its `[[domain]]` table leaves the scope file.
 *   **Upgrade.** A record with `v` 1 and `v` 2 lines stays valid, and new lines have `v` 3 ("Record"). An existing installation gets the lookup service's user and unit from the new `sysusers.conf` and `seawall-lookupd.service`, and the daily timer from `seawall-daily.timer`, by the steps of `docs/install.md`. A scope file without `[[domain]]` and `[probe]` behaves as in the base design. Targets need no new helper. An existing installation gets its probe key with `seawall probe key`, because `seawall init` refuses to run twice. The gateway runs without the key file and refuses probe operations with `probe_key_invalid` until it exists.
-*   **Uninstall.** As in the base design, `seawall uninstall` reverses nothing and removes nothing: it prints commands that the operator runs. Domain assessment adds the commands that stop and remove `seawall-lookupd.service` and the user `seawall-lookup`, stop and remove `seawall-daily.timer` and its service, and remove `/var/lib/seawall/keys/gw/probe` and `/var/lib/seawall/keys/probe.pub`, the commands that remove the probe account, files and sshd snippet from the probe machine, and a reminder to remove the `_seawall-proof` TXT records and proof files.
+*   **Uninstall.** As in the base design, `seawall uninstall` reverses nothing on a target and removes the tool's own files from the tool's machine. For domain assessment, it stops and removes `seawall-lookupd.service`, and removes the user `seawall-lookup` with its group and the program `seawall-lookupd`. It skips each item that an older installation does not have. Not built yet: it also stops and removes `seawall-daily.timer` and its service, removes the probe keys with the key folder, and prints the commands that remove the probe account, files and sshd snippet from the probe machine, and a reminder to remove the `_seawall-proof` TXT records and proof files.
 *   **Size.** The probe runs on a machine with 1 vCPU and 1 GiB of memory (assumption A6, measured on the domain range). Part one adds `seawall-lookupd`, bounded by `MemoryMax=256M` and the limits of "The lookup service", and the passive runs to the gateway.
 
 ## Risks and Mitigations
@@ -1434,7 +1443,7 @@ Checked on crates.io on 2026-12-18: each version is the newest stable release on
 | Probe link, SSH methods check | `russh` | unchanged: 0.66.2, `default-features = false`, `ring`, `cipher-aes-gcm` | | `gateway`, `probe`  | Apache-2.0 |
 | Async runtime | `tokio` | 1.55.0, checked on 2026-12-22 | per crate, below | `domain`, `gateway`, `lookup`, `probe`, `range-stubs`, `https`, `data-tool` | MIT |
 | SHA-256 | `sha2` | unchanged: 0.11.3 | Default | adds `domain`, `cli`, `probe`, `data-tool`  | MIT OR Apache-2.0 |
-| JSON, TOML | `serde`, `serde_json`, `toml` | unchanged | as the base design | adds `domain`, `lookup`, `probe`, `range-stubs`, `data-tool` | MIT OR Apache-2.0 |
+| JSON, TOML | `serde`, `serde_json`, `toml` | unchanged | as the base design | adds `domain`, `probe`, `range-stubs`, `data-tool` | MIT OR Apache-2.0 |
 | Scanner on the probe, a separate program | nuclei | 3.11.1 | none | `probe` runs it as a child process | MIT |
 | Templates on the probe | nuclei-templates | v10.5.4 | the reviewed set only | `probe` | MIT |
 
@@ -1443,7 +1452,7 @@ Checked on crates.io on 2026-12-18: each version is the newest stable release on
 | Crate | Dependencies | `tokio` features |
 | --- | --- | --- |
 | `domain` (new) | `evidence`, `protocol` (the `SSHSIG` verification of the check library), `checks`, `hickory-proto`, `ipnet`, `rand`, `serde`, `serde_json`, `sha2`, `toml`, `tokio`. `base64ct` and `spki` | `rt`, `net`, `time`, `sync`, `macros`, `io-util` |
-| `lookup` (new) | `domain`, `clap`, `serde`, `serde_json`, `tokio`. `https` | the same as `domain` |
+| `lookup` (new) | `domain`, `clap`, `tokio`. `https` with the first HTTPS operation (not built yet). `domain::lookup` parses and writes the messages, so `lookup` needs no JSON crate | the same as `domain`, and `test-util` for its tests |
 | `range-stubs` (new) | `domain`, `clap`, `rustls`, `tokio-rustls`, `rustls-pki-types`, `serde`, `serde_json`, `tokio` | those of `domain`, and `fs` |
 | `https` (new) | `reqwest`, `rustls`, `rustls-platform-verifier`, `rustls-pki-types`, `domain` (for the address policy) | `rt` |
 | `data-tool` (new) | `checks`, `domain`, `https`, `clap`, `serde`, `serde_json`, `sha2`, `toml`, `tokio` | `rt`, `macros` |
@@ -1515,7 +1524,8 @@ Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that
 | `crates/domain/tests/dns_tests.rs`, `proof_tests.rs` | with | A test DNS server on 127.0.0.1 through `ResolverConfig` and `loopback_for_tests` |
 | `crates/domain/tests/net_tests.rs`, `policy_use.rs`, `state_tests.rs`, `mail_tests.rs`, `classify_tests.rs`, `ct_tests.rs`, `rdap_tests.rs`, `allowlist_tests.rs` | both | Parsing and rules only. `net_tests.rs` checks the test blocks with `cfg!(feature = "test-ranges")` |
 | `crates/https/tests/client_tests.rs` | with | A local HTTPS stub and `Roots::Pem` |
-| `crates/lookup/tests/lookup_tests.rs` | with | A test DNS server and a local HTTPS stub |
+| `crates/lookup/tests/lookup_tests.rs` | with | Test DNS servers on 127.0.0.1, and later a local HTTPS stub (not built yet) |
+| `crates/lookup/tests/service_tests.rs` | both | The program on a socket in a temporary folder. Only its test of `--root-hints` needs the feature |
 | `crates/gateway/tests/scope_domain_tests.rs`, `domain_tests.rs`, `probe_link_tests.rs`, `plan_tests.rs`, `active_tests.rs` | both | The fake lookup service on a Unix socket and the fake probe on the SSH test server need no hook |
 | `crates/probe/tests/probe_tests.rs`, `active_tests.rs`, `nuclei_tests.rs` | with | Local listeners on 127.0.0.1 |
 | `crates/probe/tests/tls_hello_tests.rs` | both | Bytes against fixtures |
@@ -1524,7 +1534,7 @@ Each new program has a `src/lib.rs` with the logic and a thin `src/main.rs` that
 
 **The steps in `scripts/check.sh`.** Two steps come last, in this order, and AGENTS.md "Build and test" lists them:
 
-*   `test-ranges`: `cargo clippy --locked --all-targets -p domain -p cli --features domain/test-ranges,cli/test-ranges -- -D warnings`, then `cargo test --locked` with the same packages and features. `https`, `lookup`, `gateway` and `range-stubs`, and `probe` in part two, join the list when they have the feature (not built yet).
+*   `test-ranges`: `cargo clippy --locked --all-targets -p domain -p lookup -p cli --features domain/test-ranges,lookup/test-ranges,cli/test-ranges -- -D warnings`, then `cargo test --locked` with the same packages and features. `https`, `gateway` and `range-stubs`, and `probe` in part two, join the list when they have the feature (not built yet).
 *   `feature-leak`: `cargo metadata --format-version 1 --locked --no-deps`, piped to a `jq -e` query. It fails when any dependency entry of any workspace manifest, normal, dev or build, enables `test-ranges`, and when any other feature enables it, such as `default`. It also fails when `cargo metadata` fails. Without `jq` the step is a tool skip. It stays shell because it is one query of Cargo's own data.
 
 ### Publishing the active-checks record
@@ -1588,7 +1598,7 @@ Where part two changes a file again, the entry says what part two adds.
 *   `.github/workflows/domain-record.yml` (Create): the workflow `domain-record` of "Publishing the active-checks record".
 *   `scripts/check-integration.sh` (Modify), in the check library's form. It reads `SEAWALL_INTEGRATION_PART` (`all`, `machines` or `domain`, default `all`. Any other value is `FAIL setup`). After the light-or-heavy step, when the part is `all` or `domain`, the step `domain` runs `cargo run --release --locked -p range-test -- --suite domain "$dir/domain"` before `range/up.sh`, under the same `EXIT` trap. On a FAIL its step is `domain <case>` from the range test's last line (`domain` alone when the line is missing). The machine steps then run when the part is `all` or `machines`. `finish` runs `range/down.sh` only when `$dir/run` exists, so a domain failure leaves no machine range to stop, and on a failure prints the last 50 lines of each `$dir/domain/logs/*.log` besides the machine logs. The last line stays `check-integration.sh: PASS range` or `FAIL <step>`. It stays shell because it only orders the range programs.
 *   `scripts/tests/test_check_integration.sh` (Modify): a stub `cargo` on `PATH` for the domain step. Cases: a failing domain case gives `FAIL domain <case>` and runs no `range/down.sh`. `SEAWALL_INTEGRATION_PART=machines` starts no domain step. `domain` starts no `range/up.sh`. An unknown part gives `FAIL setup`. A light change starts no range.
-*   `scripts/check.sh` (Modify): the steps `test-ranges` and `feature-leak` of "Test hooks", `-p https`, `-p probe`.
+*   `scripts/check.sh` (Modify): the steps `test-ranges` and `feature-leak` of "Test hooks", `-p lookup`, `-p https`, `-p probe`.
 
 #### 2. `crates/evidence/` and the verifier
 
@@ -1635,9 +1645,10 @@ Where part two changes a file again, the entry says what part two adds.
 #### 5. `crates/lookup/`
 
 *   `crates/lookup/Cargo.toml` and `README.md` (Create): the binary `seawall-lookupd`, the dependencies of "Manifests", and the feature `test-ranges`.
-*   `crates/lookup/src/lib.rs` and a thin `src/main.rs` (Create): `--socket <path>` with its own bind ("The lookup service"), one request a connection, the limits, `resolve` and `end_run`, `proof_dns`, `ct` and `rdap`, `proof_file`.
+*   `crates/lookup/src/lib.rs` and a thin `src/main.rs` (Create): `--socket <path>` with its own bind ("The lookup service"), one request a connection, the limits, the runs, `resolve` and `end_run`. `proof_dns`, `ct`, `rdap` and `proof_file` (not built yet).
 *   `crates/https/` (Create): `Cargo.toml`, `README.md`, `src/lib.rs` with `https::client` of "Dependencies", and `tests/client_tests.rs`.
-*   `crates/lookup/tests/lookup_tests.rs` (Create): each request against a test DNS server and a local HTTPS stub, an unknown key, an oversized or malformed answer refused, each response limit, a request to a reserved address refused, and a request without a pinned address that fails.
+*   `crates/lookup/tests/service_tests.rs` (Create): the program: the bind, the socket mode, a stale socket, a second instance, refused lines, early closes and a start after a kill.
+*   `crates/lookup/tests/lookup_tests.rs` (Create): `resolve` and `end_run` against test DNS servers: the cache of a run, `busy`, a caller that closes, the query rate, and the limits for connections and time. With the operations that are not built yet: each request against a test DNS server and a local HTTPS stub, an unknown key, an oversized or malformed answer refused, each response limit, a request to a reserved address refused, and a request without a pinned address that fails.
 *   `crates/lookup/tests/test_hooks_off.rs` (Create).
 
 #### 6. `crates/gateway/`
@@ -1682,7 +1693,7 @@ Where part two changes a file again, the entry says what part two adds.
 #### 8. `crates/cli/`
 
 *   `crates/cli/Cargo.toml` (Modify): `domain` and the feature `test-ranges = ["domain/test-ranges"]`, `checks` and `sha2`. The signing uses the `ssh-key` crate that the check library adds to `cli`. `crates/cli/tests/test_hooks_off.rs` (Create).
-*   `crates/cli/src/main.rs` (Modify): the commands of "Command line", with the base design's output rules. `seawall uninstall` prints the commands of "Upgrade and uninstall". `write_key_pair` and `probe key` of "Reuse". The signing steps of "Signed domain decisions", with `domain sign` and `domain submit`.
+*   `crates/cli/src/main.rs` (Modify): the commands of "Command line", with the base design's output rules. `seawall uninstall` does what "Non-Functional Requirements" says under Uninstall. `write_key_pair` and `probe key` of "Reuse". The signing steps of "Signed domain decisions", with `domain sign` and `domain submit`.
 *   `crates/cli/tests/cli_tests.rs` (Modify): each new command against a fake gateway socket and a record written with the evidence crate, in text and `--json`: accepted, refused, no gateway, a bad response, `--wait` on a run that completes, stops or runs past `wait_seconds`, `guidance` with and without a `scope_target`, `status` with each mark and the allowlist line, `probe allowlist` against a fixture with its review list, `probe key` on a fresh and an existing key folder, and `uninstall`'s new removals. `crates/cli/tests/test_hooks_off.rs` (Create).
 *   `crates/cli/README.md` (Modify).
 
@@ -1701,7 +1712,7 @@ Where part two changes a file again, the entry says what part two adds.
 *   `packaging/seawall-daily.service` and `seawall-daily.timer` (Create): `Type=oneshot`, `ExecStart=/usr/local/bin/seawall domain daily`, with the `User=` and `Group=` of `seawall-retest.service`. The timer of "Runs".
 *   `packaging/seawall-gatewayd.service` (Modify): `Wants=seawall-lookupd.service` and `After=seawall-lookupd.service`. `ExecStart=` gets `--probe-key /var/lib/seawall/keys/gw/probe` before `--read-key`, so the read key stays the last argument that `test_packaging.sh` checks.
 *   `packaging/config.toml`: no change. The proof age (600 seconds), the lapse interval (3600 seconds), the `overdue` age (26 hours), the retry delay (5 minutes) and the provider list's age (90 days) are constants of `domain`, so the check library's `config.rs` gets no key from domain assessment.
-*   `scripts/tests/test_packaging.sh` (Modify): `seawall-lookupd.service` has `User=seawall-lookup`, `Group=seawall-lookup`, `UMask=0007`, `RuntimeDirectory=seawall-lookup`, `RuntimeDirectoryMode=0750`, `ExecStart=` with `--socket /run/seawall-lookup/lookup.sock` and no key path, `IPAddressDeny=` with each reserved block, `InaccessiblePaths=` with `/var/lib/seawall` and `/etc/seawall`, and each other sandbox key of "The lookup service". No `seawall-lookupd.socket` exists. `sysusers.conf` has `u seawall-lookup` and `m seawall-gw seawall-lookup`. The gateway unit has `Wants=` and `After=seawall-lookupd.service`. `docs/install.md`'s build command has no `--features`. Then the daily units, and for part two the gateway's `--probe-key`.
+*   `scripts/tests/test_packaging.sh` (Modify): `seawall-lookupd.service` has `User=seawall-lookup`, `Group=seawall-lookup`, `UMask=0007`, `RuntimeDirectory=seawall-lookup`, `RuntimeDirectoryMode=0750`, `ExecStart=` with `--socket /run/seawall-lookup/lookup.sock` and no key path, `IPAddressDeny=` with each reserved block, `InaccessiblePaths=` with `/var/lib/seawall` and `/etc/seawall`, and each other sandbox key of "The lookup service". No `seawall-lookupd.socket` exists. `sysusers.conf` has `u seawall-lookup` and `m seawall-gw seawall-lookup`. The gateway unit has `Wants=` and `After=seawall-lookupd.service` (not built yet). `docs/install.md`'s build command has no `--features`. Then the daily units, and for part two the gateway's `--probe-key`.
 
 #### 11. `range/domain/`
 
