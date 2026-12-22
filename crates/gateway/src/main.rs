@@ -2231,8 +2231,8 @@ impl<'a> Fix<'a> {
 
     /// Runs `fix_plan`: the refusals before any connection, the reservation of the target, then
     /// the gate and the one check on the target, as `check` runs them. A finding item for the
-    /// argument becomes a pending plan. A check with no fix that the helper performs takes the
-    /// path of `advise` after the refusals before any connection.
+    /// argument becomes a pending plan. A human-only check, and a check whose step type the helper
+    /// does not perform yet, take the path of `advise` after the refusals before any connection.
     fn plan(&self, name: &str, check: &str, argument: Option<&str>) -> Value {
         let gateway = self.gateway;
         if gateway.plans.stopped() {
@@ -2255,8 +2255,8 @@ impl<'a> Fix<'a> {
         if !check_flow::fits(found, argument) {
             return self.refuse(Some(name), None, "argument_not_in_file", None);
         }
-        if !found.step_is_performed() {
-            return self.advise(name, target, found, argument);
+        if let Some(why) = found.no_plan() {
+            return self.advise(name, target, found, argument, why);
         }
         let reservation = match gateway.plans.reserve(name, unix_secs()) {
             Ok(reservation) => reservation,
@@ -2279,7 +2279,7 @@ impl<'a> Fix<'a> {
                 Ok(lines) => lines,
                 Err(response) => return response,
             };
-            let item = finding_item(found, &lines, argument).cloned();
+            let item = finding_items(found, &lines, argument).into_iter().next();
             let item = item.map(|item| {
                 let spec = found.plan(&item, &PlanInputs::default());
                 (item, spec)
@@ -2307,7 +2307,7 @@ impl<'a> Fix<'a> {
     ) -> Value {
         let made = match item {
             None => None,
-            Some((item, Err(why))) => return self.no_plan(name, check, lines, &item, why),
+            Some((item, Err(why))) => return self.no_plan(name, check, lines, &[item], why),
             Some((_, Ok(spec))) => Some(make(spec)),
         };
         let plan = match made {
@@ -2339,16 +2339,16 @@ impl<'a> Fix<'a> {
         })
     }
 
-    /// The answer for a finding item that has no plan: the check lines, then the refusal. A step
+    /// The answer for finding items that have no plan: the check lines, then the refusal. A step
     /// that this version does not perform is `fix_not_yet_available` and a human-only check
-    /// `not_reversible`, each with the advice of the item as `detail`. Words that the step type
+    /// `not_reversible`, each with the advice of the items as `detail`. Words that the step type
     /// refuses are `argument_not_in_file`.
     fn no_plan(
         &self,
         name: &str,
         check: &Check,
         lines: Vec<check_flow::Line>,
-        item: &FindingItem,
+        items: &[FindingItem],
         why: NoPlan,
     ) -> Value {
         let reason = match why {
@@ -2358,7 +2358,7 @@ impl<'a> Fix<'a> {
                 return self.refuse_lines(name, check, lines, "argument_not_in_file", None);
             }
         };
-        let advice = check_flow::advice(check, item);
+        let advice = check_flow::advice(check, &items.iter().collect::<Vec<_>>());
         let mut response = self.refuse_lines(name, check, lines, reason, Some(advice.clone()));
         if response["error"] == reason {
             response["detail"] = json!(advice);
@@ -2386,29 +2386,26 @@ impl<'a> Fix<'a> {
         response
     }
 
-    /// The `fix_plan` of a check with no fix that the helper performs: the gate and the one check on
-    /// the target, as `check` runs them, with no reservation and no plan id, because its finding
-    /// never becomes a plan. A finding item for the argument is refused as `not_reversible` for a
-    /// human-only check, or as `fix_not_yet_available` for a step type that the helper does not
-    /// perform yet (`no_plan`).
+    /// The `fix_plan` of a check whose findings get no plan: the gate and the one check on the
+    /// target, as `check` runs them, with no reservation and no plan id. A finding with items for
+    /// the argument is refused as `no_plan` says for `why`, with the advice of those items as
+    /// `detail` and the check line in `lines`.
     fn advise(
         &self,
         name: &str,
         target: &scope::Target,
         check: &Check,
         argument: Option<&str>,
+        why: NoPlan,
     ) -> Value {
         with_ssh(&self.gateway.config.read_key, |ssh| {
             let lines = match self.gate_and_check(name, target, check, ssh) {
                 Ok(lines) => lines,
                 Err(response) => return response,
             };
-            if let Some(item) = finding_item(check, &lines, argument).cloned() {
-                let why = match check.class() {
-                    checks::Class::HumanOnly => NoPlan::HumanOnly,
-                    checks::Class::Reversible => NoPlan::NotYetAvailable,
-                };
-                return self.no_plan(name, check, lines, &item, why);
+            let items = finding_items(check, &lines, argument);
+            if !items.is_empty() {
+                return self.no_plan(name, check, lines, &items, why);
             }
             match self.write_lines(name, check.id(), lines, None) {
                 Some((entries, _)) => not_a_finding(entries),
@@ -2628,17 +2625,21 @@ fn not_a_finding(lines: Vec<Value>) -> Value {
     })
 }
 
-/// The finding item for the argument of a `fix_plan` in the line of the check, or `None`. A
-/// check of another distribution has no line: the run gives the target line instead.
-fn finding_item<'a>(
+/// The finding items for the argument of a `fix_plan` in the line of the check. A check of another
+/// distribution has no line: the run gives the target line instead.
+fn finding_items(
     check: &Check,
-    lines: &'a [check_flow::Line],
+    lines: &[check_flow::Line],
     argument: Option<&str>,
-) -> Option<&'a checks::FindingItem> {
-    let line = lines
+) -> Vec<FindingItem> {
+    lines
         .iter()
-        .find(|l| l.check.as_deref() == Some(check.id()))?;
-    check_flow::finding_item(check, line, argument)
+        .find(|l| l.check.as_deref() == Some(check.id()))
+        .map(|line| check_flow::finding_items(check, line, argument))
+        .unwrap_or_default()
+        .into_iter()
+        .cloned()
+        .collect()
 }
 
 /// The record state of a line state of `check_flow`.
@@ -3997,14 +3998,13 @@ mod tests {
                 _ => "1.0.11-1".to_string(),
             })
         });
-        let item = finding_item(check, &lines, Some("libde265-0"))
-            .unwrap()
-            .clone();
-        (lines, item)
+        let mut items = finding_items(check, &lines, Some("libde265-0"));
+        assert_eq!(items.len(), 1);
+        (lines, items.remove(0))
     }
 
-    /// `plan` sends a check with no fix that the helper performs to `advise`, so no request brings
-    /// `NotYetAvailable` or `HumanOnly` here, and the test gives each `NoPlan` itself.
+    /// `advise` answers a human-only check and a step that the helper does not perform before a
+    /// reservation. So no request reaches those two here, and the test gives each `NoPlan` itself.
     #[test]
     fn a_finding_without_a_plan_writes_its_check_line_and_then_the_refusal() {
         let caller = Caller {

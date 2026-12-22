@@ -458,6 +458,161 @@ planted = [{ action = "install_package", name = "libde265-0", version = "1.0.15-
 clean = [{ action = "install_package", name = "libde265-0", version = "1.0.15-1ubuntu0.2" }]
 values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.15-1build3", clean_value = "1.0.15-1ubuntu0.2" }]
 
+# The stock file of nftables.service has three chains that filter nothing, so the ruleset stays as
+# open as without it. A clean machine loads the table of the step firewall_default_drop at each
+# boot. It accepts the ports that listen on a clean machine: 22, and 5355 of systemd-resolved,
+# which Debian has.
+[[plant]]
+check = "firewall-default-drop"
+planted = [{ action = "systemctl", verb = "enable-now", unit = "nftables.service" }]
+clean = [
+  { action = "write_file", path = "/etc/seawall-target/nftables/seawall-default.nft", mode = "0644", owner = "root", group = "root", content = '''
+table inet seawall-default {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+		ct state established,related accept
+		ip protocol icmp accept
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport { 22, 5355 } accept
+		udp dport 5355 accept
+	}
+}
+''' },
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-firewall.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the firewall table of a clean machine
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/seawall-target/nftables/seawall-default.nft
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-firewall.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "none accept no no", clean_value = "nftables drop yes no" }]
+
+# The clean machine has the table of firewall-default-drop.
+[[plant]]
+check = "firewall-loopback-only-local"
+planted = [{ action = "systemctl", verb = "enable-now", unit = "nftables.service" }]
+values = [{ fact = "firewall_input", planted_value = "none accept no no", clean_value = "nftables drop yes no" }]
+
+# The listeners serve the folder of management-port-public. No rule of a planted machine names a
+# port. On a clean machine, the table names each non-local port, and udp 68 is the DHCP client of
+# systemd-networkd.
+[[plant]]
+check = "firewall-open-ports-ruled"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-8081.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 8081
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8081 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
+]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
+
+[[plant]]
+check = "firewall-open-ports-ruled"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-8081.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 8081
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8081 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-8081.service" },
+]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+
+[[plant]]
+check = "firewall-unexpected-listener"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-9999.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 9999
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 9999 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
+]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no\nudp 5355 non-local systemd-resolved.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\ntcp 5355 non-local systemd-resolved.service yes\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes\nudp 5355 non-local systemd-resolved.service yes" }]
+
+[[plant]]
+check = "firewall-unexpected-listener"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-9999.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted listener on port 9999
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 9999 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-9999.service" },
+]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
+
+# The file of a table that nothing loads.
+[[plant]]
+check = "firewall-seawall-tables-loaded"
+planted = [
+  { action = "write_file", path = "/etc/seawall-target/nftables/seawall-range.nft", mode = "0644", owner = "root", group = "root", content = '''
+table inet seawall-range {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		tcp dport 9999 drop
+	}
+}
+''' },
+]
+values = [{ fact = "seawall_tables", planted_value = "seawall-range missing", clean_value = "seawall-default loaded" }]
+
+[[plant]]
+check = "firewall-ufw-rate-limit"
+not_on_range = "ufw would change the state of the other firewall plants. The variant ufw-allow-ssh plants it."
+values = [{ fact = "firewall_input", planted_value = "ufw drop no no", clean_value = "nftables drop yes no" }]
+
+[[plant]]
+check = "firewall-one-manager"
+not_on_range = "A second firewall manager would change the state of the other firewall plants. The variant two-managers plants it."
+values = [{ fact = "firewall_input", planted_value = "mixed drop yes no", clean_value = "nftables drop yes no" }]
+
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails.
@@ -480,3 +635,429 @@ planted = [
   { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
 ]
 values = [{ fact = "package_version", argument = "libde265-0" }]
+
+# The variant ufw-allow-ssh: ufw is on, denies incoming traffic by default and allows port 22 with
+# no limit. The rules files are those that `ufw allow 22/tcp` writes. The Ubuntu image has ufw.
+[[plant]]
+check = "firewall-ufw-rate-limit"
+variant = "ufw-allow-ssh"
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "ufw", version = "0.36.2-9" },
+  { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/user6.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/ufw.conf", mode = "0644", owner = "root", group = "root", content = "ENABLED=yes\nLOGLEVEL=low\n" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ufw.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "ufw drop no no" }]
+
+[[plant]]
+check = "firewall-ufw-rate-limit"
+variant = "ufw-allow-ssh"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/user6.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/ufw.conf", mode = "0644", owner = "root", group = "root", content = "ENABLED=yes\nLOGLEVEL=low\n" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ufw.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "ufw drop no no" }]
+
+# The variant two-managers: ufw as in ufw-allow-ssh, beside the table of a clean machine. The value
+# is also a finding of firewall-ufw-rate-limit.
+[[plant]]
+check = "firewall-one-manager"
+variant = "two-managers"
+distributions = ["debian 13"]
+planted = [
+  { action = "install_package", name = "ufw", version = "0.36.2-9" },
+  { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/user6.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/ufw.conf", mode = "0644", owner = "root", group = "root", content = "ENABLED=yes\nLOGLEVEL=low\n" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ufw.service" },
+  { action = "write_file", path = "/etc/seawall-target/nftables/seawall-default.nft", mode = "0644", owner = "root", group = "root", content = '''
+table inet seawall-default {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+		ct state established,related accept
+		ip protocol icmp accept
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport { 22, 5355 } accept
+		udp dport 5355 accept
+	}
+}
+''' },
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-firewall.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the firewall table of a clean machine
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/seawall-target/nftables/seawall-default.nft
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-firewall.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "mixed drop yes no" }]
+
+[[plant]]
+check = "firewall-one-manager"
+variant = "two-managers"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/user6.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/ufw.conf", mode = "0644", owner = "root", group = "root", content = "ENABLED=yes\nLOGLEVEL=low\n" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ufw.service" },
+  { action = "write_file", path = "/etc/seawall-target/nftables/seawall-default.nft", mode = "0644", owner = "root", group = "root", content = '''
+table inet seawall-default {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+		ct state established,related accept
+		ip protocol icmp accept
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport { 22, 5355 } accept
+		udp dport 5355 accept
+	}
+}
+''' },
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-firewall.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the firewall table of a clean machine
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/seawall-target/nftables/seawall-default.nft
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-firewall.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "mixed drop yes no" }]

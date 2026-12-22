@@ -1,6 +1,12 @@
-# The firewall area. The format is in "Check format" of docs/designs/check_library.md. The
-# range plants a web server on port 8080. Port 22 is not read: it listens on every range
-# machine. The fix allows only the private address ranges to reach the port.
+# The firewall area. The format is in "Check format" of docs/designs/check_library.md, and the
+# fields of listening_ports, firewall_input and seawall_tables are in "Firewall values" there. A
+# line comparison is the only one that reads one field, so each check of these facts uses any_line.
+# management-port-public does not read port 22: it listens on every range machine. Its fix allows
+# only the private address ranges to reach the port. The range plants a web server on port 8080,
+# listeners on ports 8081 and 9999 and the file of a Seawall table that is not loaded.
+#
+# The ports of management-port-public and the units of firewall-unexpected-listener are the tables
+# of crates/checks/src/tables.rs, and a test there holds them equal.
 
 [defaults]
 area = "firewall"
@@ -9,9 +15,67 @@ profiles = ["baseline", "strict"]
 exposure = "initial-access"
 
 [[check]]
+id = "firewall-default-drop"
+title = "The firewall drops incoming traffic that no rule allows"
+class = "reversible"
+read = [{ fact = "firewall_input", finding_when = { any_line = { 2 = { not_equals = "drop" } } } }]
+fix = { step = "firewall_default_drop" }
+advice = "The firewall lets in traffic that no rule allows. Without a firewall manager, the fix is a table that drops all but the ports in use; Seawall does not perform it yet. With ufw, first allow the SSH port (ufw allow 22/tcp) and every other port that the server must keep serving, because the next step closes each port without a rule. Then run ufw default deny incoming and ufw enable. With firewalld, this finding always stays, because its base chain accepts and rejects at the end: check that the target of the zone is default, DROP or REJECT."
+
+[[check]]
+id = "firewall-loopback-only-local"
+title = "Traffic that claims a loopback address from outside is dropped"
+class = "reversible"
+read = [{ fact = "firewall_input", finding_when = { any_line = { 3 = { equals = "no" } } } }]
+fix = { step = "firewall_default_drop" }
+advice = "A packet from another machine can claim a loopback address, and the firewall does not drop it first. Without a firewall manager, the fix is a table that drops such packets; Seawall does not perform it yet. With ufw, a rule that allows a port from every address also lets in a loopback source: allow the SSH port first, from the networks that need it (ufw allow from <network> to any port 22 proto tcp), do the same for the other ports, then run ufw default deny incoming. With firewalld, this finding can stay: check the target of the zone instead."
+
+[[check]]
+id = "firewall-open-ports-ruled"
+title = "Every listening port has an explicit rule"
+class = "human-only"
+profiles = ["strict"]
+read = [{ fact = "listening_ports", finding_when = { any_line = { 3 = { equals = "non-local" }, 5 = { equals = "no" } } }, unset_is = "clean" }]
+advice = "A port listens on a non-local address, and no firewall rule names it. Add a rule that allows the port for the clients that need it, or stop the service. Which ports to open is your choice, so Seawall changes nothing."
+
+[[check]]
+id = "firewall-seawall-tables-loaded"
+title = "Every Seawall firewall table with a file on the server is loaded"
+class = "human-only"
+retest = "always"
+read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
+advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. A reboot or a flush of the ruleset removes a table. Read the file, then load it with nft -f /etc/seawall-target/nftables/<table>.nft. The check covers only tables with a file in that folder. It does not see a table that seawall fix approve loaded, because that fix writes no file."
+
+[[check]]
+id = "firewall-ufw-rate-limit"
+title = "ufw rate-limits SSH when ufw is a firewall manager"
+class = "human-only"
+profiles = ["strict"]
+read = [{ fact = "firewall_input", finding_when = { any_line = { 1 = { in = ["ufw", "mixed"] }, 4 = { equals = "no" } } } }]
+advice = "ufw does not limit new SSH connections, so one address can try many passwords quickly. When the manager is mixed, two or more managers are active: this finding applies only if ufw is one of them. Run ufw limit 22/tcp and delete any other ufw rule that allows the port. The limit refuses an address that opens 6 connections in 30 seconds, so check the tools that connect often, Seawall included."
+
+[[check]]
+id = "firewall-unexpected-listener"
+title = "No unknown service listens on the network"
+class = "human-only"
+read = [
+  { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "tcp" }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
+  { fact = "listening_ports", finding_when = { any_line = { 1 = { equals = "udp" }, 2 = { not_in = ["68", "546"] }, 3 = { equals = "non-local" }, 4 = { not_in = ["ssh.service", "systemd-resolved.service", "chrony.service", "systemd-networkd.service", "networking.service"] } } }, unset_is = "clean" },
+]
+advice = "A service that Seawall does not expect listens on a non-local address. Decide whether it belongs on this server. Stop and disable it when it does not, or bind it to a loopback address when only this server uses it. The unit is - when the helper cannot tell which service holds the port. The check leaves out the UDP ports 68 and 546 of DHCP clients, so it does not see another program that listens there."
+
+[[check]]
 id = "management-port-public"
 title = "No management port is open to every network"
 class = "reversible"
 read = [{ fact = "listening", argument = "8080", finding_when = { equals = "non-local firewall=allowed" } }]
 fix = { step = "firewall_restrict_port", allowed = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fd00::/8" }
 advice = "A management port listens on a non-local address, and the firewall lets every network reach it. The fix lets only the private address ranges reach the port. Clients on public addresses can no longer reach it."
+
+[[check]]
+id = "firewall-one-manager"
+title = "Exactly one firewall manager is in charge"
+class = "human-only"
+exposure = "hardening"
+read = [{ fact = "firewall_input", finding_when = { any_line = { 1 = { equals = "mixed" } } } }]
+advice = "Two or more firewall managers have rules for incoming traffic, so a change in one can have no effect or cut a service off. Keep one and remove the rules of the others. A Seawall table counts as a manager: the fix of management-port-public on a server with ufw or firewalld can cause this finding."

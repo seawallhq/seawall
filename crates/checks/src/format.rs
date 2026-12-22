@@ -45,8 +45,8 @@ pub enum FormatError {
     /// The `argument` of a read is missing, extra or breaks the helper's form.
     BadArgument(String),
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
-    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, which the
-    /// helper does not perform yet.
+    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set` or
+    /// `firewall_default_drop`, which the helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -488,13 +488,15 @@ fn parse_read(
 
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
-/// `sshd_set` yet, so a finding of its check gets the advice and no plan.
+/// `sshd_set` and `firewall_default_drop` yet, so a finding of their checks gets the advice and no
+/// plan: [`Check::no_plan`] gives `NotYetAvailable`.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
         StepType::AccountLock => Some(Fact::AccountState),
         StepType::FirewallRestrictPort => Some(Fact::Listening),
         StepType::SshdSet => Some(Fact::SshdOption),
+        StepType::FirewallDefaultDrop => Some(Fact::FirewallInput),
         _ => None,
     }
 }
@@ -551,7 +553,10 @@ fn parse_fix(
             )));
         }
         (
-            StepType::SshDisablePasswordLogin | StepType::AccountLock | StepType::SshdSet,
+            StepType::SshDisablePasswordLogin
+            | StepType::AccountLock
+            | StepType::SshdSet
+            | StepType::FirewallDefaultDrop,
             Some(_),
         ) => {
             return Err(FormatError::BadParameter(at.key(

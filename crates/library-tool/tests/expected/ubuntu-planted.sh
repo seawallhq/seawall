@@ -249,3 +249,56 @@ systemctl enable --now -- 'seawall-range-www.service'
 # package-below-fixed
 DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1build3'
 apt-mark hold 'libde265-0'
+
+# firewall-default-drop
+systemctl daemon-reload
+systemctl enable --now -- 'nftables.service'
+
+# firewall-loopback-only-local
+systemctl daemon-reload
+systemctl enable --now -- 'nftables.service'
+
+# firewall-open-ports-ruled
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-8081.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted listener on port 8081
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8081 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-8081.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-8081.service'
+
+# firewall-unexpected-listener
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-9999.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted listener on port 9999
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 9999 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-9999.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-9999.service'
+
+# firewall-seawall-tables-loaded
+mkdir -p '/etc/seawall-target/nftables'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/seawall-target/nftables/seawall-range.nft'
+printf '%s' 'table inet seawall-range {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		tcp dport 9999 drop
+	}
+}
+' >'/etc/seawall-target/nftables/seawall-range.nft'

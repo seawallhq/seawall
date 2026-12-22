@@ -12,8 +12,15 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 31] = [
+pub const CHECKS: [&str; 38] = [
     "default-account-unlocked",
+    "firewall-default-drop",
+    "firewall-loopback-only-local",
+    "firewall-one-manager",
+    "firewall-open-ports-ruled",
+    "firewall-seawall-tables-loaded",
+    "firewall-ufw-rate-limit",
+    "firewall-unexpected-listener",
     "management-port-public",
     "package-below-fixed",
     "ssh-access-limited",
@@ -50,9 +57,13 @@ pub const CHECKS: [&str; 31] = [
 /// `clean` on a planted machine too.
 pub const NOT_PLANTED: [&str; 1] = ["ssh-pubkey-auth"];
 
-/// The state of a check on a planted machine.
+/// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
+/// machine that runs no variant.
+pub const VARIANT_ONLY: [&str; 2] = ["firewall-one-manager", "firewall-ufw-rate-limit"];
+
+/// The state of a check on a planted machine that runs no variant.
 fn planted_state(check: &str) -> Want {
-    if NOT_PLANTED.contains(&check) {
+    if NOT_PLANTED.contains(&check) || VARIANT_ONLY.contains(&check) {
         ("clean", None)
     } else {
         ("finding", None)
@@ -174,8 +185,8 @@ pub fn library_checks(out: &Value, clean: &str) -> Result<BTreeSet<String>, Stri
     Ok(ids)
 }
 
-/// `full-check`: every check is `finding` on each planted machine, but for those of
-/// [`NOT_PLANTED`], and `clean` on each clean one.
+/// `full-check`: every check is `finding` on each planted machine, but `clean` for the checks of
+/// [`NOT_PLANTED`] and [`VARIANT_ONLY`], and `clean` on each clean machine.
 pub fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), String> {
     response_ok(out)?;
     let first = clean.first().ok_or("no clean machine")?;
@@ -231,8 +242,8 @@ pub fn refused(out: &Value, target: &str, reason: &str) -> Result<(), String> {
 pub const BROKEN_PACKAGE: &str = "seawall-range-broken";
 
 /// `helper-fails`: on the machine, `package-below-fixed` is `check_failed` with `read_failed`, its one
-/// result for [`BROKEN_PACKAGE`] has `read_reason` `cannot_read`, and every other check is
-/// `finding`, or `clean` when the range cannot plant it.
+/// result for [`BROKEN_PACKAGE`] has `read_reason` `cannot_read`, and every other check has its
+/// state of `full-check`.
 pub fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
     response_ok(out)?;
     let checks: BTreeSet<String> = CHECKS.iter().map(|c| c.to_string()).collect();
@@ -428,7 +439,7 @@ pub mod linux {
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, machine_of, swap_host_key};
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
-    /// distributions exits 1, with `finding` on each planted and `clean` on each clean machine.
+    /// distributions exits 1, with the states of [`full_check`](super::full_check).
     pub fn full_check(ctx: &mut Ctx) -> Result<Outcome, String> {
         let planted: Vec<String> = ctx
             .of(&[Role::Planted])
@@ -624,10 +635,15 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("123 lines, not 124")
+                .contains("151 lines, not 152")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
+        assert!(full_check(&response(lines), &p, &c).is_err());
+        // A check that only a variant plants is not a finding on the base planted machine.
+        let mut lines = full(&p, &c);
+        assert_eq!(lines[3]["check"], VARIANT_ONLY[0]);
+        lines[3]["state"] = json!("finding");
         assert!(full_check(&response(lines), &p, &c).is_err());
         let mut lines = full(&p, &c);
         lines[0]["reason"] = json!("x");
@@ -796,9 +812,10 @@ mod tests {
     fn the_committed_plants_give_the_expectation() {
         for distribution in ["debian 13", "ubuntu 24.04"] {
             let expected = committed(distribution);
-            let not_on_range: Vec<&str> =
+            let not_on_range: BTreeSet<&str> =
                 expected.not_on_range.iter().map(String::as_str).collect();
-            assert_eq!(not_on_range, NOT_PLANTED, "{distribution}");
+            let not_planted: BTreeSet<&str> = NOT_PLANTED.into_iter().chain(VARIANT_ONLY).collect();
+            assert_eq!(not_on_range, not_planted, "{distribution}");
             let ids: BTreeSet<&str> = expected
                 .planted
                 .union(&expected.not_on_range)

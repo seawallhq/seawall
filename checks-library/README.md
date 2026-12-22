@@ -10,10 +10,31 @@ This folder holds the area files of the check library that ship with Seawall, an
     *   `ssh-access-limited` finds a server that names no users or groups who can sign in. `ssh-match-overrides` finds a `Match` block that sets a checked keyword again. Both are human-only.
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): `default-account-unlocked` finds an unlocked account from the helper's account list. Reversible: the fix locks the account. The range plants the account `guest`.
-*   [firewall.toml](firewall.toml): `management-port-public` finds port 8080 listening on a non-local address while the firewall allows it. Reversible: the fix lets only the private address ranges reach the port. The range plants a web server on port 8080.
+*   [firewall.toml](firewall.toml): the eight checks of "The firewall checks" below.
 *   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for Debian 13 and one for Ubuntu 24.04. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
 
-Each check runs on Debian 13 and Ubuntu 24.04. All 31 checks are in the profile `strict`, and 23 are also in `baseline`. These eight are in `strict` only: `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13 and Ubuntu 24.04. All 38 checks are in the profile `strict`, and 28 are also in `baseline`. These ten are in `strict` only: `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+
+### The firewall checks
+
+| Check | A finding when | Class |
+| --- | --- | --- |
+| `firewall-default-drop` | The input firewall lets in traffic that no rule allows | Reversible, the fix is not built yet |
+| `firewall-loopback-only-local` | The firewall does not drop a packet from outside that claims a loopback address | Reversible, the fix is not built yet |
+| `firewall-open-ports-ruled` | A port listens on a non-local address and no firewall rule names it | Human-only |
+| `firewall-seawall-tables-loaded` | A firewall table of Seawall has a file on the target but is not loaded. A table without a file is not covered | Human-only, `retest = "always"` |
+| `firewall-ufw-rate-limit` | The firewall manager is `ufw` or `mixed`, and ufw does not limit new SSH connections | Human-only |
+| `firewall-unexpected-listener` | A service outside the list of expected services listens on a non-local address | Human-only |
+| `management-port-public` | Port 8080 listens on a non-local address and the firewall lets every network reach it | Reversible: the fix lets only the private address ranges reach the port |
+| `firewall-one-manager` | Two or more firewall managers have rules for incoming traffic | Human-only |
+
+*   The step of the first two checks is `firewall_default_drop`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
+*   `firewall-unexpected-listener` leaves out the UDP ports 68 and 546 of DHCP clients, whatever the service. It does not see another program that listens on one of them.
+*   `firewall-seawall-tables-loaded` covers only tables with a file in `/etc/seawall-target/nftables/`. The fix of `management-port-public` loads its table and writes no file. So the check stays clean when a reboot removes a table that `seawall fix approve` loaded.
+*   `firewall-ufw-rate-limit` is also a finding for the manager `mixed`, which means two or more managers. The value does not name them. When ufw is not one of them, the finding does not apply.
+*   `firewall-default-drop` stays a finding on a target with firewalld. The base chain of firewalld accepts, and a rule at its end rejects.
+*   A stock cloud image of either distribution has no firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on it.
+*   The range plants `firewall-ufw-rate-limit` and `firewall-one-manager` with variants, and the others on each planted machine.
 
 ## Expected files
 

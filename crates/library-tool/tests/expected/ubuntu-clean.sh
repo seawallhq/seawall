@@ -215,3 +215,38 @@ systemctl try-reload-or-restart -- 'ssh.service'
 
 # package-below-fixed
 DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1ubuntu0.2'
+
+# firewall-default-drop
+mkdir -p '/etc/seawall-target/nftables'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/seawall-target/nftables/seawall-default.nft'
+printf '%s' 'table inet seawall-default {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+		ct state established,related accept
+		ip protocol icmp accept
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport { 22, 5355 } accept
+		udp dport 5355 accept
+	}
+}
+' >'/etc/seawall-target/nftables/seawall-default.nft'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-firewall.service'
+printf '%s' '[Unit]
+Description=Seawall range: the firewall table of a clean machine
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/seawall-target/nftables/seawall-default.nft
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-firewall.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-firewall.service'

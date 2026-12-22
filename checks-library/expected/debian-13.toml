@@ -10,6 +10,13 @@
 
 [expected]
 "default-account-unlocked" = "finding"
+"firewall-default-drop" = "finding"
+"firewall-loopback-only-local" = "finding"
+"firewall-one-manager" = "clean"
+"firewall-open-ports-ruled" = "finding"
+"firewall-seawall-tables-loaded" = "clean"
+"firewall-ufw-rate-limit" = "clean"
+"firewall-unexpected-listener" = "clean"
 "management-port-public" = "clean"
 "package-below-fixed" = "clean"
 "ssh-access-limited" = "finding"

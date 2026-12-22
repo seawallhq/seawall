@@ -184,11 +184,11 @@ fn package_plants_install_the_versions_of_the_images() {
             if !plant.distributions().iter().any(|d| d == distribution) {
                 continue;
             }
-            let planted = installs(plant.planted());
-            let clean = installs(plant.clean());
-            if planted.is_empty() && clean.is_empty() {
+            if plant.check() != "package-below-fixed" {
                 continue;
             }
+            let planted = installs(plant.planted());
+            let clean = installs(plant.clean());
             seen += 1;
             assert_eq!(
                 planted,
@@ -209,7 +209,8 @@ fn package_plants_install_the_versions_of_the_images() {
     assert!(seen > 0);
 }
 
-/// The design's cap on untested checks: the range plants at least 95% of the checks.
+/// The design's cap on untested checks: the range plants at least 95% of the checks, some of them
+/// only with a variant.
 #[test]
 fn at_most_one_check_in_twenty_is_not_on_the_range() {
     let library = built_in();
@@ -219,6 +220,10 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
         .iter()
         .filter(|p| p.not_on_range().is_some())
         .map(Plant::check)
+        .filter(|id| {
+            let mut plants = plants.plants().iter();
+            !plants.any(|p| p.check() == *id && p.variant().is_some())
+        })
         .collect();
     assert_eq!(not_on_range, BTreeSet::from(["ssh-pubkey-auth"]));
     let checks = every_check(&library).len();
@@ -282,9 +287,25 @@ fn machine_selection() {
         "default-account-unlocked",
         "management-port-public",
         "package-below-fixed",
+        "firewall-default-drop",
+        "firewall-loopback-only-local",
+        "firewall-open-ports-ruled",
+        "firewall-unexpected-listener",
+        "firewall-seawall-tables-loaded",
     ];
     assert_eq!(checks_of(Role::Planted, "debian 13", None), base);
     assert_eq!(checks_of(Role::Clean, "ubuntu 24.04", None), base);
+    // The checks that only a variant plants have no base plant on a machine.
+    for (variant, check) in [
+        ("ufw-allow-ssh", "firewall-ufw-rate-limit"),
+        ("two-managers", "firewall-one-manager"),
+    ] {
+        for distribution in ["debian 13", "ubuntu 24.04"] {
+            let checks = checks_of(Role::Planted, distribution, Some(variant));
+            assert_eq!(checks[..base.len()], base, "{variant} {distribution}");
+            assert_eq!(checks[base.len()..], [check], "{variant} {distribution}");
+        }
+    }
     // The variant's plant replaces the base plant of its check and comes last.
     let selected = plants
         .selected(Role::Planted, "debian 13", Some("dpkg-unreadable"))

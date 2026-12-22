@@ -340,8 +340,8 @@ impl Comparison {
     ///
     /// *   `has_line`: one item per matching line, keyed by the line.
     /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
-    ///     value form with no name in field 1, `read_result` of `library.rs` replaces this key by
-    ///     the key of the read.
+    ///     value form with no name in field 1, `finding_items` of `library.rs` replaces this key:
+    ///     by the key of the read, or for `listening_ports` by `<protocol>/<port>`.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the

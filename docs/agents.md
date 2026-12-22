@@ -315,12 +315,12 @@ seawall fix plan <target> <check> [<argument>] [--socket <path>]
 | --- | --- | --- |
 | `<target>` | Required | The name of the target of the finding |
 | `<check>` | Required | The check id of the finding, such as `ssh-password-login` |
-| `<argument>` | None | The key of the item of the finding, such as an account name, a port, a keyword of the SSH server or a service. Leave it out when the key is the name of a fact. |
+| `<argument>` | None | The key of the item of the finding, such as an account name, a port, a keyword of the SSH server, a service or a socket. Leave it out when the key is the name of a fact. |
 | `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
 
-A finding is one target, one check id and one argument. The command takes them as three words. To find the argument of a finding, run `seawall check --json`. Each entry of `lines` with state `finding` has `items`, one for each account, port, package or matching line of the finding. The `key` of an item is the argument to give, such as `guest` or `maxauthtries`. For `ssh-match-overrides`, the key is the keyword that a `Match` block sets again, such as `permitrootlogin`. When the key is the name of the fact, as `ssh_password_login` of `ssh-password-login`, leave the argument out. The text output of `seawall check` does not print the items.
+A finding is one target, one check id and one argument. The command takes them as three words. To find the argument of a finding, run `seawall check --json`. Each entry of `lines` with state `finding` has `items`, one for each account, port, package or matching line of the finding. The `key` of an item is the argument to give, such as `guest` or `maxauthtries`. For `ssh-match-overrides`, the key is the keyword that a `Match` block sets again, such as `permitrootlogin`. When the key is the name of the fact, as `ssh_password_login` of `ssh-password-login`, leave the argument out. The key of a line of `listening_ports` is the protocol and the port, for example `tcp/8081`. The text output of `seawall check` does not print the items.
 
-The command sends `{"op":"fix_plan","target":"<target>","check":"<check>","argument":"<argument>"}`, with `argument` null when it is left out, and reads one response line. The gateway refuses an unknown check id with `unknown_check`, and the command line does not check its form. The write has a timeout of 60 seconds. The read has a timeout of 420 seconds. The gate and one check on one target take at most 270 seconds. A response line over 1 MiB, line feed included, is `bad_response`.
+The command sends `{"op":"fix_plan","target":"<target>","check":"<check>","argument":"<argument>"}`, with `argument` null when it is left out, and reads one response line. The gateway refuses an unknown check id with `unknown_check`, and the command line does not check its form. The write has a timeout of 60 seconds. The read has a timeout of 420 seconds. The gate and one check on one target take at most 9 calls of 30 seconds, 270 seconds, so the timeout leaves room. A response line over 2 MiB, line feed included, is `bad_response`.
 
 When the gateway makes a plan, the command prints the fix card, in this order:
 
@@ -375,9 +375,9 @@ a person must fix this: seawall applies no fix for a human-only check
 fingerprint: <fp>
 ```
 
-The advice is the key and the fields of the finding item, then the advice of the check. For a package, that is the package and its installed version, then a text that names the fixed version of each distribution. An example is `advice: libde265-0 1.0.11-1: The installed version is below the version that fixes known vulnerabilities. Upgrade it to 1.1.3-0+deb13u1 or later on Debian 13, ...`. A gateway that sends no `detail` gets no `advice:` line. With `--json`, the output is the response with `target` added.
+The advice is the key and the fields of the finding item, then the advice of the check. For a package, that is the package and its installed version, then a text that names the fixed version of each distribution. An example is `advice: libde265-0 1.0.11-1: The installed version is below the version that fixes known vulnerabilities. Upgrade it to 1.1.3-0+deb13u1 or later on Debian 13, ...`. Two services on one port have the same key. The advice then names both items, with `; ` between them. It names at most 20 items, then `and <n> more`. A gateway that sends no `detail` gets no `advice:` line. With `--json`, the output is the response with `target` added.
 
-A finding whose fix the helper does not perform yet gets no plan either. Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml). The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
+A finding whose fix the helper does not perform yet gets no plan either. Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml). In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`. The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
 <target> <check> finding
@@ -386,7 +386,7 @@ a person must fix this: seawall does not apply this fix yet. Run seawall check a
 fingerprint: <fp>
 ```
 
-The advice names the line to write and what can stop working. After the change, run `seawall check`. `seawall retest` does not read this finding again, so `seawall status` shows it until the next `seawall check`.
+The advice says what to change and what can stop working. After the change, run `seawall check`. `seawall retest` does not read this finding again, so `seawall status` shows it until the next `seawall check`.
 
 Three more cases are `bad_response`: a step type outside the closed list, a step with the wrong number of words, and a health type outside the closed list. Then `detail` holds the plan id. The plan stays in the gateway, so a person can still approve it or let it expire.
 
@@ -551,7 +551,7 @@ The command sends `{"op":"resume"}` and reads one response line, with the limits
 seawall retest [--socket <path>]
 ```
 
-An agent can run this command. The timer `seawall-retest.timer` also runs it once a day, as the user `seawall-retest` ([docs/install.md](install.md), step 8). It sends `{"op":"retest"}` and reads one response line. It has a write timeout of 60 seconds, a read timeout of 23460 seconds and a response line of at most 64 MiB. The read timeout covers 20 targets at 1170 seconds each, plus a minute. The size covers 20 targets with 39 calls each and 64 KiB of `detail` in each call. These are worst cases: a read on the range takes about a second. "The retest operation" says which checks run.
+An agent can run this command. The timer `seawall-retest.timer` also runs it once a day, as the user `seawall-retest` ([docs/install.md](install.md), step 8). It sends `{"op":"retest"}` and reads one response line. It has a write timeout of 60 seconds, a read timeout of 25260 seconds and a response line of at most 288 MiB. The read timeout covers 20 targets at 1260 seconds each, plus a minute. The size covers 20 targets at 13.25 MiB each: the longest values of the reads, times 4 for the items and the JSON form. These are worst cases: a read on the range takes about a second. "The retest operation" says which checks run.
 
 The text output has the result lines of `seawall check`, one for each entry of `lines`. Then it has `skipped: <name>` for each target that has left the scope file. After those come the lines `skipped check: <target> <check id>` for each closed finding whose check id names no built-in check. The last line is the fingerprint of the response. With `--json`, the output is the gateway's response, with any missing `error`, `detail` and `fingerprint` set to null:
 
@@ -719,9 +719,9 @@ The code has one more reason, `invalid_fact`, for a fact outside the closed list
 
 ### The check operation
 
-`{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order. `{"op":"check","target":"<name>"}` starts a run against one target. The checks are the `[[check]]` entries of the area files of [checks-library/](../checks-library/README.md), built into the gateway. There are 31: 28 checks of the SSH server, `default-account-unlocked`, `management-port-public` and `package-below-fixed`. "Check format" in [designs/check_library.md](designs/check_library.md) gives the format.
+`{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order. `{"op":"check","target":"<name>"}` starts a run against one target. The checks are the `[[check]]` entries of the area files of `checks-library/`, built into the gateway. [checks-library/README.md](../checks-library/README.md) describes each check. "Check format" in [designs/check_library.md](designs/check_library.md) gives the format.
 
-Each target runs the checks of its profile, in id order. The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target. The library has the profiles `baseline` and `strict`. `strict` has all 31 checks, and `baseline` has 23 of them. [checks-library/README.md](../checks-library/README.md) names the other eight.
+Each target runs the checks of its profile, in id order. The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target. The library has the profiles `baseline` and `strict`. `strict` has all 38 checks, and `baseline` has 28 of them. [checks-library/README.md](../checks-library/README.md) names the other ten.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -765,7 +765,7 @@ A check that does not list the target's distribution writes no line. The state o
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
 
-The `items` of a finding hold one entry for each account, port, package or matching line of the finding: `{"key":"<key>","fields":["<field>"]}`. The `key` is the argument of the read, such as `guest`, `8080`, `libde265-0` or `maxauthtries`. For a read that takes no argument, it is the name of the fact, such as `ssh_password_login`. The fields are the value that made the finding. A check that looks for lines in a value has other items. With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords` or a service of `active_units`. For `unit`, the key is the unit, the argument of the read. The `fields` are all fields of the line. With `has_line`, the key is the whole line, and `fields` is `[]`. Any other state has `"items":[]`.
+The `items` of a finding hold one entry for each account, port, package or matching line of the finding: `{"key":"<key>","fields":["<field>"]}`. The `key` is the argument of the read, such as `guest`, `8080`, `libde265-0` or `maxauthtries`. For a read that takes no argument, it is the name of the fact, such as `ssh_password_login`. The fields are the value that made the finding. A check that looks for lines in a value has other items. With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords`, a service of `active_units`, the firewall manager of `firewall_input` or a table of `seawall_tables`. For `unit`, the key is the unit, the argument of the read. For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`. Two services on one port give two items with the same key. The `fields` are all fields of the line. With `has_line`, the key is the whole line, and `fields` is `[]`. Any other state has `"items":[]`.
 
 The `results` of a check line hold one entry for each read of the check, in read order:
 
@@ -779,7 +779,7 @@ Each check line holds `os_release`, the value read, or null when the read failed
 
 `retest` and `fix_plan` read each fact with its own call, `os_release` first. They skip the reads of a check that does not list the distribution. After a read ends as `unreachable` or `host_key_mismatch`, they do not connect to that target again in this request. Each remaining read of the target fails with that reason as its `read_reason`. Its `detail` is "not tried after an unreachable read" or "not tried after a host key mismatch". When the read of `os_release` gives no distribution, they make no further call to the target. Every check is then `check_failed` with `no_distribution`. Each read of the checks has the reason of the `os_release` read, or `helper_failed` for a value that `os_release` cannot print. Its `detail` is "not tried without a distribution", unless the read of `os_release` was unreachable or met a host key mismatch. After `os_release`, a check with a read not tried is `check_failed` with `read_failed`, unless another of its reads is a finding.
 
-In a run, each target has `check_deadline_seconds` of the configuration file, 900 by default, from its connection to its last read. A read that misses the deadline gets `deadline`. The batch also has a timeout of 120 seconds, and a read that misses it gets `unreachable`. In `retest`, a target takes at most 39 calls with the 31 built-in checks. These are the gate, `os_release`, 26 `sshd_option` reads, `sshd_match_keywords`, seven `account_state` reads, `listening 8080`, `package_version` and `ssh_password_login`. Each call has a timeout of 30 seconds, so one target takes at most 1170 seconds. `fix_plan` runs one check with at most seven reads, so it takes at most 270 seconds.
+In a run, each target has `check_deadline_seconds` of the configuration file, 900 by default, from its connection to its last read. A read that misses the deadline gets `deadline`. The batch also has a timeout of 120 seconds, and a read that misses it gets `unreachable`. In `retest`, a target takes at most 42 calls with the 38 built-in checks. These are the gate, `os_release`, 26 `sshd_option` reads, `sshd_match_keywords`, seven `account_state` reads, `firewall_input`, `listening_ports`, `seawall_tables`, `listening 8080`, `package_version` and `ssh_password_login`. Each call has a timeout of 30 seconds, so one target takes at most 1260 seconds. `fix_plan` runs one check with at most seven reads, so it takes at most 270 seconds.
 
 Each record line of a run has component `gateway`, action `check` and the run's `corr`. A `run` line has kind `run`, no target, and `outputs` `{"phase":"<phase>","targets":["<name>"],"profiles":{"<name>":"<profile>"}}`. The `started` line also has `"hosts":{"<name>":{"host":"<host>","port":<port>,"host_key":"SHA256:<base64>"}}`, with the values of the scope file and the fingerprint of the pinned host key. The phase is `started` when the run starts, then `complete` after the last target, or `stopped` after a `stop`. A `read` line has kind `read`, the target, and `outputs` `{"fact":"<fact>","argument":"<argument or null>","status":"complete","value":"<value>"}`. A value over 16 KiB keeps its first 16 KiB in `value_head`, with its length in `bytes` and its SHA-256 in `sha256`. A failed read has the read's reason as `status`, `value` null and `detail`. A check line has kind `check`, the target, the state, and `outputs` `{"check":"<id>","class":"<class>","reason":"<reason or null>","items":[],"results":[],"os_release":"<value or null>","profile":"<profile>","reads":[<seq>]}`. `reads` holds the `seq` of the `read` lines of `os_release` and of the check's reads. `profile` is the target's profile, or `requirement` for a check outside it that a check of the profile requires. The check lines of `retest` and `fix_plan` have no `profile` and no `reads`. A `not_checked` line with the reason `requirement_not_met` adds `requirement`, the id of the required check. The target line has kind `check`, state `not_checked`, and `outputs` `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":"<value>"}`. Its response entry has `"items":[]` and `"results":[]`. The target line of a run also has `profile`. A gate line has the `outputs` of `scope_check` without `approver_keys`. When a record write of a run fails partway, the run checks no further target and writes no end line. `status` then gives the run as `interrupted`. In `retest` and `fix_plan`, the response is then `record_failed`, and the gateway runs no further read or check.
 
@@ -834,7 +834,7 @@ A scope file that does not load is refused as `scope_file_invalid`, and a `targe
 
 ### The fix_plan operation
 
-`{"op":"fix_plan","target":"<name>","check":"<check id>","argument":"<argument>"}` plans the fix of one finding on one target. `argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords` or a service of `active_units`. When the key is the name of the fact, as for `ssh-password-login`, leave `argument` out or give `null`. An operator and an approver can run it.
+`{"op":"fix_plan","target":"<name>","check":"<check id>","argument":"<argument>"}` plans the fix of one finding on one target. `argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords`, a service of `active_units` or a socket such as `tcp/8081`. When the key is the name of the fact, as for `ssh-password-login`, leave `argument` out or give `null`. An operator and an approver can run it.
 
 The gateway reads the configuration file of `--config` (`/etc/seawall/config.toml` by default) and the scope file at each `fix_plan`. It refuses the request before any connection, with the refusal form, for these reasons, in this order:
 
@@ -872,11 +872,12 @@ A human-only check, such as `package-below-fixed`, has no fix, so its finding ne
 
 *   `lines` has the form of the `check` response.
 *   The advice is `<item key> <item fields>: <advice of the check>`. For `package-below-fixed`, that is the package and its installed version, then the advice of the area file. That advice names the fixed version of each distribution.
+*   Two services on one port have the same key. The advice then starts with both items, with `; ` between them. It names at most 20 items, then `and <n> more`.
 *   The check line with state `finding` of a human-only check opens a human-only pair for `retest`, as a `check` line does.
 
-A reversible check whose step type the helper does not perform yet takes the same path. Today these are the 25 checks with the step type `sshd_set`. The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`. The gateway reserves no target and makes no plan id. `retest` does not select such a finding. After a person makes the change, run `check` to read the setting again.
+A reversible check whose step type the helper does not perform yet takes the same path. Today these are the 25 checks with the step type `sshd_set` and the two with `firewall_default_drop`: `firewall-default-drop` and `firewall-loopback-only-local`. The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`. The gateway reserves no target and makes no plan id. `retest` does not select such a finding. After a person makes the change, run `check` to read the setting again.
 
-The gateway can also refuse a finding of a check whose fix the helper performs, after the check ran. It writes the check line with `corr` null, then a `refusal` line, and the target stays free. The response has the form above, with one of these reasons:
+For a check that can get a plan, the gateway can also refuse a finding after the check ran. It writes the check line with `corr` null, then a `refusal` line, and the target stays free. The response has the form above, with one of these reasons:
 
 *   `argument_not_in_file`: the step refuses the argument. The response has no `detail`.
 *   `plan_id_failed`: the gateway cannot make the plan block. The response has no `detail`, and the `refusal` line holds the error.
@@ -1001,7 +1002,7 @@ The stop lasts over a restart: at start, the last `control` line of the record d
 
 ### The retest operation
 
-`{"op":"retest"}` runs the checks behind closed findings and open human-only findings again. It also runs every check with `retest = "always"` on every target of the scope file, whatever the profile of the target. `package-below-fixed` is such a check. An operator and an approver can run it. It takes no field. It runs while the gateway is stopped too, as `check` does.
+`{"op":"retest"}` runs the checks behind closed findings and open human-only findings again. It also runs every check with `retest = "always"` on every target of the scope file, whatever the profile of the target. `package-below-fixed` and `firewall-seawall-tables-loaded` are such checks. An operator and an approver can run it. It takes no field. It runs while the gateway is stopped too, as `check` does.
 
 First the gateway reads the record up to the line that is the last when the read starts. Other requests can write lines during the read. A finding is a pair of target and check id. The lines of a pair are the lines with kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, the pair's `target` and the pair's check id in `outputs.check`. The gateway picks two kinds of pair:
 
