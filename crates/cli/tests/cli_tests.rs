@@ -805,6 +805,46 @@ fn check_of_a_stopped_run() {
     assert_eq!(json["lines"].as_array().unwrap().len(), 2);
 }
 
+/// The lines of the target that an interrupted run was cut off in are printed too.
+#[test]
+fn check_of_an_interrupted_run_prints_the_lines_of_a_partial_target() {
+    let responses = vec![
+        started(json!([
+            {"target": "web-1", "profile": "baseline"},
+            {"target": "web-2", "profile": "baseline"},
+        ])),
+        run_status(
+            "interrupted",
+            1,
+            vec![
+                run_target("web-1", "baseline", "partial", [0, 1, 0, 0, 0], Value::Null),
+                run_target("web-2", "baseline", "not_run", [0; 5], Value::Null),
+            ],
+        ),
+        run_results(
+            "web-1",
+            vec![check_entry("web-1", Some("open-port"), "finding", None)],
+        ),
+    ];
+    let (out, requests) = check(responses, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "run: {RUN}\n\
+             web-1 baseline partial clean=0 finding=1 check_failed=0 not_checked=0\n\
+             web-2 baseline not_run\n\
+             web-1 open-port finding\n\
+             fingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(
+        stderr(&out),
+        format!("seawall: the run {RUN} is interrupted\n")
+    );
+}
+
 #[test]
 fn check_refused() {
     let response = format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#);

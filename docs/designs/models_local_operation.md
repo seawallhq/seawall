@@ -465,7 +465,7 @@ The gateway writes each prompt, output and draft to `/var/lib/seawall/content/<d
 
 #### Validation
 
-The gateway stores every draft, valid or not, and validates it with `checks::parse`, the same parser as the built-in files. The file-name rule of `checks::load` does not apply, since the file is named by digest. A draft is also invalid when its class is `reversible` (reason "class: only human-only files can be approved in this design"). The `draft` line records the result.
+The gateway stores every draft, valid or not, and validates it with `Library::parse_area`, the same parser as the built-in area files. A draft is also invalid when its class is `reversible` (reason "class: only human-only files can be approved in this design"). The `draft` line records the result.
 
 A text over 24 KiB is refused with `input_too_large`. A text with a control character other than tab, line feed and carriage return is refused with `input_not_text`. Then the JSON form of the text is at most twice its size, and the request fits in the gateway's 64 KiB line.
 
@@ -480,9 +480,9 @@ Both the import and the model give a list of triples: package, distribution and 
 *   A package name that matches `^[A-Za-z0-9_-]+$` is written as a bare key, any other in double quotes.
 *   No comment line. The provenance is in the record, not in the bytes.
 
-The gateway checks each triple before rendering: the package matches `^[a-z0-9][a-z0-9+.-]{1,63}$`, the distribution is one of `debian 12`, `debian 13`, `ubuntu 22.04`, `ubuntu 24.04` and `ubuntu 26.04`, and the fixed version is a Debian version of at most 64 characters, as `checks::parse` requires. A triple that fails makes the draft invalid with its reason. Two triples with the same package and distribution and different versions make it invalid too.
+The gateway checks each triple before rendering: the package matches `^[a-z0-9][a-z0-9+.-]{1,63}$`, the distribution is one of `debian 12`, `debian 13`, `ubuntu 22.04`, `ubuntu 24.04` and `ubuntu 26.04`, and the fixed version is a Debian version of at most 64 characters, as `Library::parse_area` requires. A triple that fails makes the draft invalid with its reason. Two triples with the same package and distribution and different versions make it invalid too.
 
-Rendering is a pure function. The test parses a rendering, renders the parsed file again and compares the bytes, and it checks that the parse gives an equal `CheckFile`.
+Rendering is a pure function. The test parses a rendering, renders the parsed file again and compares the bytes, and it checks that the parse gives an equal `Check`.
 
 #### Approval and withdrawal
 
@@ -550,9 +550,9 @@ At start, the gateway reads the record once with `evidence::read_chain` (`crates
 
 At each `check` request:
 
-*   The built-in files run first in file-name order, then the approved files in id order.
+*   The built-in checks run first in check-id order, then the approved files in id order.
 *   For each approved id, the gateway reads `content/<digest>`, checks its digest and parses it. A missing file, a digest that differs and a file that does not parse skip that file, with `check_file_missing`, `check_digest_mismatch` or `check_file_invalid`. The request writes one `refusal` line that lists the skipped files, and the response lists them in a new array `skipped` of `{"check":<id>,"reason":<reason>}`. The other files run.
-*   On each target, the gateway reads each pair of fact and argument once and passes the value to every file that needs it.
+*   On each target, the gateway reads each pair of fact and argument once and passes the value to every check that needs it.
 
 **Bounds.** A target that the gateway reaches takes at most 12 calls for the built-in files and 20 more for approved files: 32 calls. At 30 seconds a call, one target takes at most 960 seconds, and 20 targets 19200 seconds. The read timeout of `seawall check` becomes 19260 seconds, 5 hours and 21 minutes, with the minute of margin that the base design uses. A response line of `check` can hold 20 targets × 32 reads × 64 KiB of `detail`, which is 40 MiB, so the command line's limit becomes 48 MiB. These are worst cases: a read on the range takes about a second.
 
@@ -895,10 +895,10 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ch
 #### 3. `crates/checks/`
 
 *   `Cargo.toml` (Modify): `serde_json`.
-*   `src/lib.rs` (Modify): `valid_id` and the Debian version check become public. `pub fn reads(&CheckFile) -> Vec<(Fact, Option<String>)>` gives the pairs that a file reads, for the read bound.
-*   `src/draft.rs` (Create): `Triple`, `Map`, `render(id, &[Triple], &Map) -> Result<String, DraftError>`, `triples(&CheckFile) -> Vec<Triple>` for the round-trip test, and `marks(advisory, &[Triple]) -> Vec<Mark>`, with the triple checks and the token rule of "Model drafts".
+*   `src/lib.rs` (Modify): `valid_id` and the Debian version check become public. `Check::needed_reads()` already gives the pairs that a check reads, for the read bound.
+*   `src/draft.rs` (Create): `Triple`, `Map`, `render(id, &[Triple], &Map) -> Result<String, DraftError>`, `triples(&Check) -> Vec<Triple>` for the round-trip test, and `marks(advisory, &[Triple]) -> Vec<Mark>`, with the triple checks and the token rule of "Model drafts".
 *   `src/osv.rs` (Create): `convert(json: &str, &Map) -> Result<Import, OsvError>`, where `Import` holds the triples and the skipped entries with `unfixed` or `no_map`, and `OsvError` is `osv_invalid`, `osv_ambiguous` or `osv_no_fixed`.
-*   `tests/draft_tests.rs` (Create): rendering is stable byte for byte. The package file of `checks-library/` round-trips: parse, `triples`, render, parse gives an equal `CheckFile`. Bare and quoted package keys. Each triple check. Marks: a whole token, a value inside a longer version, a value at the start and end of the text, a value next to `+`, `~`, `:` and `-`, an absent value.
+*   `tests/draft_tests.rs` (Create): rendering is stable byte for byte. The package file of `checks-library/` round-trips: parse, `triples`, render, parse gives an equal `Check`. Bare and quoted package keys. Each triple check. Marks: a whole token, a value inside a longer version, a value at the start and end of the text, a value next to `+`, `~`, `:` and `-`, an absent value.
 *   `tests/osv_tests.rs` (Create): one case for each rule of "Structured import".
 *   `tests/fixtures/osv/` (Create): a Debian record and an Ubuntu record for `libde265` with the fixed versions of `range/machines.toml` (`1.1.3-0+deb13u1` for Debian 13, `1.0.15-1ubuntu0.2` for Ubuntu 24.04), a record with an `Ubuntu:Pro:` entry, an unfixed entry, two fixed versions for one release, another ecosystem only, and a record that is not JSON.
 *   `README.md` (Modify).

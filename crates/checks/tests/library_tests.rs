@@ -1302,6 +1302,107 @@ fn evaluate_combine() {
     );
 }
 
+/// A read whose fact is newer than the helper leaves the check open, unless the check is a finding
+/// or another read failed.
+#[test]
+fn evaluate_reads_that_the_helper_does_not_know() {
+    let admin = GUEST.replace("guest", "admin");
+    let old = || failed("helper_too_old");
+    let run = |keys: &str, guest: ReadOutcome, other: ReadOutcome| {
+        let check = one_check(&ssh_check("c", keys, &[GUEST, &admin]), "c");
+        let reads = [
+            (key(Fact::AccountState, &["guest"]), guest),
+            (key(Fact::AccountState, &["admin"]), other),
+        ];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        assert_eq!(e.requirement, None);
+        assert_eq!(e.reads.len(), 2);
+        (e.state, e.reason)
+    };
+    let not_checked = (
+        library::State::NotChecked,
+        Some("helper_too_old".to_string()),
+    );
+    let read_failed = (library::State::CheckFailed, Some("read_failed".to_string()));
+    let all = "combine = \"all\"";
+
+    assert_eq!(
+        run("", complete("unlocked"), old()),
+        (library::State::Finding, None)
+    );
+    for keys in ["", all] {
+        assert_eq!(run(keys, old(), failed("read_failed")), read_failed);
+        assert_eq!(run(keys, failed("read_failed"), old()), read_failed);
+        assert_eq!(run(keys, old(), old()), not_checked);
+        assert_eq!(run(keys, complete("locked"), old()), not_checked);
+    }
+    assert_eq!(run(all, complete("unlocked"), old()), not_checked);
+    assert_eq!(
+        run(all, complete("unlocked"), failed("read_failed")),
+        read_failed
+    );
+}
+
+/// The keys that an item of each built-in check can have.
+#[test]
+fn items_of_the_built_in_checks() {
+    let library = built_in();
+    for (id, fits, refused) in [
+        ("ssh-password-login", None, Some("ssh_password_login")),
+        ("default-account-unlocked", Some("guest"), Some("root")),
+        ("management-port-public", Some("8080"), Some("22")),
+        ("package-below-fixed", Some("libde265-0"), Some("openssl")),
+    ] {
+        let check = get(&library, id);
+        assert!(check.can_have_item(fits), "{id}");
+        assert!(!check.can_have_item(refused), "{id}");
+        assert_eq!(check.can_have_item(None), fits.is_none(), "{id}");
+        assert!(!check.can_have_item(Some("")), "{id}");
+    }
+}
+
+/// An item of `any_line` has field 1 of its line as the key, never the whole line.
+#[test]
+fn items_of_a_line_with_fields() {
+    for (fact, field, keys, line) in [
+        (
+            "listening_ports",
+            "5 = { equals = \"no\" }",
+            ["tcp", "udp"],
+            "tcp 80 non-local - no",
+        ),
+        (
+            "firewall_input",
+            "2 = { equals = \"accept\" }",
+            ["none", "ufw"],
+            "none accept no no",
+        ),
+        (
+            "seawall_tables",
+            "2 = { equals = \"missing\" }",
+            ["seawall-p1", "seawall-p2"],
+            "seawall-p1 missing",
+        ),
+    ] {
+        let unset = if fact == "firewall_input" {
+            ""
+        } else {
+            ", unset_is = \"clean\""
+        };
+        let read = format!(
+            "{{ fact = \"{fact}\", finding_when = {{ any_line = {{ {field} }} }}{unset} }}"
+        );
+        let check = one_check(&ssh_check("c", "", &[&read]), "c");
+        for key in keys {
+            assert!(check.can_have_item(Some(key)), "{fact} {key}");
+        }
+        for key in [line, "80", "missing", fact, ""] {
+            assert!(!check.can_have_item(Some(key)), "{fact} {key:?}");
+        }
+        assert!(!check.can_have_item(None), "{fact}");
+    }
+}
+
 const PLAN_AREA: &str = r#"
 [defaults]
 area = "accounts"

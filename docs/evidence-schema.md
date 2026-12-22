@@ -114,10 +114,10 @@ A line that gives a reason has it in `outputs.reason`. Version 2 brings the reas
 | `scan_incomplete` | `check` | `not_checked`: the class is empty, but the scan did not complete |
 | `owner_lookup_failed` | `check` | `check_failed`: `getent` gave no answer for the owner of a file |
 | `deadline` | `check` | `check_failed`: the time for the target ran out before every read arrived |
-| `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact. The refusal of `fix_plan` on a target with the previous helper |
+| `helper_too_old` | `check`, `refusal` | `not_checked` when the previous helper does not know a fact that the check reads, and no read failed for another reason. The refusal of `fix_plan` on a target with the previous helper |
 | `read_failed` | `check` | `check_failed`: a read failed or was partial |
 | `unexpected_value` | `check` | `check_failed`: the value does not have the form that the test needs |
-| `fix_not_yet_available` | `check` | A finding whose step type the helper does not perform yet, so `fix_plan` gives advice and no plan |
+| `fix_not_yet_available` | `refusal` | The refusal of `fix_plan` for a finding whose step type the helper does not perform yet. `outputs.detail` holds the advice, and the check line comes before it |
 | `profile_invalid` | `check`, `refusal` | `check_failed` on every check of the last valid profile, or a refusal when the target has none |
 | `profile_unknown` | `check`, `refusal` | As `profile_invalid`, when no profile file has the name. The refusal of `check` when a profile of the scope file or the request is not in the library, with `profile` in `outputs`. The refusal of one target of `scope_check` for such a profile of the scope file |
 | `run_in_progress` | `refusal` | The refusal of `check` while a run is going. `outputs.corr` and the line's `corr` name that run |

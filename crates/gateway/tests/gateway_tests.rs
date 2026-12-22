@@ -928,14 +928,9 @@ fn scope_check_with_an_invalid_approvers_file_on_the_tool() {
 
 #[test]
 fn scope_check_when_the_approver_keys_read_fails() {
-    let refused = Reply {
-        exit: 64,
-        stdout: String::new(),
-        stderr: "seawall-helper: unknown fact\n".into(),
-    };
-    let (gw, server) = keys_gateway(refused);
+    let (gw, server) = keys_gateway(unknown_fact());
     let keys = scope_keys(&gw);
-    assert_eq!(keys["error"], "helper_refused", "{keys}");
+    assert_eq!(keys["error"], "helper_too_old", "{keys}");
     // The record keeps the detail of a failed read, as the gate's own refusal line does.
     assert!(
         keys["detail"].as_str().unwrap().contains("unknown fact"),
@@ -2256,6 +2251,184 @@ fn a_run_cut_by_a_restart_is_interrupted() {
     // The run left with the gateway, so a new run can start.
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(response["status"]["state"], "complete");
+}
+
+/// Writes a run `r1` of three targets into the record of the folder, with these lines of its
+/// targets after the `started` line and no end line, as a gateway that stopped leaves it.
+fn cut_run_record(dir: &TempDir, lines: &[(evidence::Kind, &str, Value, Option<evidence::State>)]) {
+    let record = dir.path("record");
+    fs::create_dir_all(&record).unwrap();
+    let mut writer = evidence::Writer::open(&record, 16 * 1024 * 1024).unwrap();
+    let names = ["web-1", "web-2", "web-3"];
+    let started = json!({
+        "phase": "started",
+        "targets": names,
+        "profiles": {"web-1": "baseline", "web-2": "strict", "web-3": "baseline"},
+    });
+    let first = (evidence::Kind::Run, None, started, None);
+    let rest = lines
+        .iter()
+        .map(|(kind, target, outputs, state)| (*kind, Some(*target), outputs.clone(), *state));
+    for (kind, target, outputs, state) in std::iter::once(first).chain(rest) {
+        let event = evidence::Event {
+            version: evidence::VERSION,
+            installation: "test-install".into(),
+            time: "2026-12-18T09:00:00Z".into(),
+            corr: Some("r1".into()),
+            kind,
+            component: Some("gateway".into()),
+            target: target.map(str::to_owned),
+            action: Some("check".into()),
+            inputs: json!({}),
+            outputs,
+            state,
+        };
+        writer.append(&event).unwrap();
+    }
+}
+
+#[test]
+fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
+    use evidence::{Kind, State};
+    let read = |target| {
+        let outputs = json!({"fact": "os_release", "argument": null, "status": "complete", "value": "debian 13"});
+        (Kind::Read, target, outputs, None)
+    };
+    let clean = |target| {
+        let outputs =
+            json!({"check": "a", "reason": null, "items": [], "results": [{"fact": "x"}]});
+        (Kind::Check, target, outputs, Some(State::Clean))
+    };
+    // The lines of the checks of a profile, on a target with this `os_release`.
+    let checked = |target, os_release: Option<&str>| {
+        let lines = [
+            "default-account-unlocked",
+            "management-port-public",
+            "package-below-fixed",
+            "ssh-password-login",
+        ]
+        .map(|id| {
+            let mut line = clean(target);
+            line.2["check"] = json!(id);
+            line.2["os_release"] = json!(os_release);
+            line
+        });
+        [vec![read(target)], lines.to_vec()].concat()
+    };
+    let every = checked("web-2", Some("debian 13"));
+    let target_line = |target| {
+        let outputs = json!({"check": null, "checks": 0, "reason": "no_checks_for_distribution"});
+        (Kind::Check, target, outputs, Some(State::NotChecked))
+    };
+    let failed_gate = |target| {
+        let outputs = json!({"reason": "unreachable", "detail": "x"});
+        (Kind::Check, target, outputs, Some(State::CheckFailed))
+    };
+    let refused_gate = |target| {
+        let outputs = json!({"reason": "host_key_mismatch"});
+        (Kind::Refusal, target, outputs, None)
+    };
+    let cases = [
+        // A line of web-2 is missing, from the last one to all of its check lines.
+        (every[..4].to_vec(), "partial", 3),
+        (vec![read("web-2")], "partial", 0),
+        // A check that the library does not have: nothing shows that every line is there.
+        (vec![read("web-2"), clean("web-2")], "partial", 1),
+        ([every.clone(), vec![clean("web-2")]].concat(), "partial", 5),
+        // Every line is there, also on a target whose distribution is not known.
+        (every, "done", 4),
+        (checked("web-2", None), "done", 4),
+        // A gate line and a target line are all that a target gets.
+        (vec![failed_gate("web-2")], "done", 1),
+        (vec![refused_gate("web-2")], "done", 1),
+        (vec![read("web-2"), target_line("web-2")], "done", 1),
+    ];
+    for (second, progress, entries) in cases {
+        let dir = prepare(None, None);
+        let mut lines = vec![read("web-1"), clean("web-1")];
+        lines.extend(second);
+        cut_run_record(&dir, &lines);
+        let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+        let mut client = gw.connect();
+        let status = client.send(&status_of("r1"));
+        assert_eq!(status["state"], "interrupted", "{status}");
+        assert_eq!(status["exit"], 1, "{status}");
+        let found: Vec<&str> = status["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["progress"].as_str().unwrap())
+            .collect();
+        assert_eq!(found, ["done", progress, "not_run"], "{status}");
+        assert_eq!(status["targets"][1]["profile"], "strict");
+        // The lines that were written are the results of the target, each as its record line.
+        let results = client.send(&results_of("r1", "web-2"));
+        let shown = results["lines"].as_array().unwrap();
+        assert_eq!(shown.len(), entries, "{results}");
+        if let Some(entry) = shown.last() {
+            assert_eq!(entry["target"], "web-2");
+            assert_eq!(
+                entry["fingerprint"],
+                evidence::verify_chain(&gw.record).unwrap()
+            );
+        }
+        let results = client.send(&results_of("r1", "web-1"));
+        assert_eq!(results["lines"][0]["results"], json!([{"fact": "x"}]));
+    }
+
+    // A run cut off during the batch of web-2, which has no line then: web-1 is complete.
+    let dir = prepare(None, None);
+    cut_run_record(&dir, &checked("web-1", Some("debian 13")));
+    let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    let status = gw.connect().send(&status_of("r1"));
+    assert_eq!(status["state"], "interrupted", "{status}");
+    for (target, progress) in [(0, "done"), (1, "not_run"), (2, "not_run")] {
+        assert_eq!(status["targets"][target]["progress"], progress, "{status}");
+    }
+}
+
+/// A read whose fact is newer than the helper leaves only its own check open, with one batch, with
+/// one `inspect` per fact, and in `retest`.
+#[test]
+fn a_fact_that_the_helper_does_not_know_is_helper_too_old() {
+    let key = random_key();
+    for batch in [true, false] {
+        let server = check_server(
+            &key,
+            unknown_fact(),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        );
+        if !batch {
+            server.set_reply("inspect batch", unknown_fact());
+        }
+        let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
+        checked_record(&dir, &closed("web-1", "ssh-password-login"));
+        let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+        let mut client = gw.connect();
+        let response = run_check(&mut client, r#"{"op":"check"}"#);
+        let lines = check_lines(&gw, &response);
+        assert_check_lines(&lines, ["clean", "clean", "clean", "not_checked"]);
+        assert_eq!(response["status"]["exit"], 1, "{response}");
+        let from = gw.records().len();
+        let retested = client.send(RETEST);
+        let retest = retest_lines(&gw, &retested, from);
+        assert_retest_lines(
+            &retest,
+            &[
+                ("web-1", "package-below-fixed", "clean"),
+                ("web-1", "ssh-password-login", "not_checked"),
+            ],
+        );
+        for line in [&lines[3], &retest[1]] {
+            assert_eq!(line["outputs"]["reason"], "helper_too_old", "{line}");
+            let result = &line["outputs"]["results"][0];
+            assert_eq!(result["value"], Value::Null);
+            assert_eq!(result["read_reason"], "helper_too_old");
+            assert_eq!(result["detail"], "seawall-helper: unknown fact");
+        }
+    }
 }
 
 // --- fix_plan, fix_approve and fix_reverse ----------------------------------------------------
@@ -3831,7 +4004,7 @@ fn a_batch_reads_every_fact_with_one_call() {
     assert_eq!(results, single_reads(&server, &key, &reads));
 }
 
-/// The reply of a helper from before `inspect batch`.
+/// The reply of a helper from before the fact, or from before `inspect batch`.
 fn unknown_fact() -> Reply {
     Reply {
         exit: 64,

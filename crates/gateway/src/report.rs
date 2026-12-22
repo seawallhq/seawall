@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use checks::{CheckLine, Covers, Library, State, counts_as_accepted};
 use serde_json::{Value, json};
 
-use crate::check_line_of;
+use crate::RunLine;
 
 /// The exposures, in the order of their ranks 1 to 4.
 const EXPOSURES: [&str; 4] = [
@@ -187,7 +187,7 @@ impl Lines {
     /// Takes a `check` or `refusal` line of the target. A line that is not the line of one check
     /// stands for the whole target.
     fn add(&mut self, line: &Value) {
-        if let Some(check) = check_line_of(line) {
+        if let Some(check) = RunLine::of_record(line).and_then(|line| line.check_line()) {
             self.checks.insert(check.check.clone(), check);
             return;
         }
