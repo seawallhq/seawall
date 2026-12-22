@@ -31,7 +31,7 @@ The script starts with `#!/bin/sh`, a comment that names the machine, its role, 
 
 | Action | Commands |
 | --- | --- |
-| `write_file` | `mkdir -p` of the folder, then `install` of `/dev/null` as the empty file with its owner, group and mode, then `printf '%s'` of the content into it. A file whose owner is not root fails in a sticky, world-writable folder such as `/tmp` |
+| `write_file` | `mkdir -p` of the folder, then `install` of `/dev/null` as the empty file with its owner, group and mode, then `printf '%s'` of the content into it. A file whose owner is not root fails in a sticky folder that is group-writable or world-writable, such as `/tmp` |
 | `append_line` | When the last line of the file has no line feed, `printf '\n'` appended to the file. Then `printf '%s\n'` of the line, appended to the file |
 | `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>` or `systemctl try-reload-or-restart -- <unit>`. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |

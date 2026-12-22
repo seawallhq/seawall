@@ -222,7 +222,7 @@ Each case writes a scope file of its own in the scratch folder, with only the ta
 
 The options:
 
-*   `--case <name>` runs one case, and first the cases it needs: `build` for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that no fix stays applied.
+*   `--case <name>` runs one case, and first the cases it needs: `build` for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that a run that passes leaves no fix applied.
 *   `--distribution <debian-13|ubuntu-24.04>` runs every case on the machines of one distribution. It goes with `up.sh --distribution`.
 *   `--export <folder>` copies the checked export of the fix cases' record to a folder that must not exist yet. The parent of the folder must exist.
 *   `--out <folder>` writes the helper calls of `signed-plans` to `<folder>/signed-plans.jsonl`.

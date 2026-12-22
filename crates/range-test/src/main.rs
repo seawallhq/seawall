@@ -107,7 +107,8 @@ fn needs(case: &str) -> &'static [&'static str] {
 }
 
 /// The cases that `--case <case>` runs after the case itself: `reverse` after `fix-closes`, so that
-/// no fix stays applied.
+/// a run that passes leaves no fix applied. A run stops at the first failed case, so a failure in
+/// `fix-closes` can leave one applied.
 fn follows(case: &str) -> &'static [&'static str] {
     match case {
         "fix-closes" => &["reverse"],
@@ -1782,7 +1783,7 @@ mod tests {
                 assert_eq!(cases_of(case), ["build", case], "{case}");
             }
         }
-        // No fix stays applied after `--case fix-closes`.
+        // A passing run of `--case fix-closes` leaves no fix applied.
         assert_eq!(cases_of("fix-closes"), ["build", "fix-closes", "reverse"]);
         assert_eq!(
             cases_of("reverse"),
