@@ -15,6 +15,11 @@
 # SEAWALL_INTEGRATION_PART names what step 2 runs: machines (the aarch64 tests and the machine range),
 # domain (the domain range) or all, the default. Any other value is "FAIL setup".
 #
+# SEAWALL_INTEGRATION_DISTRIBUTIONS names the distributions of the machine range, as a comma-separated list
+# such as debian-12,ubuntu-22.04. The script passes it to range/up.sh and to seawall-range-test as
+# --distribution. Unset, the machine range has every machine. A value with a character outside a-z, 0-9, dot,
+# comma and hyphen, or an empty one, is "FAIL setup". An entry that no machine has fails the step up.
+#
 # Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
 # cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
 # repository root, after the setup checks below and before anything touches <dir>. A failure
@@ -122,6 +127,17 @@ case "$part" in
     exit 1
     ;;
 esac
+
+# The arguments that name the distributions, for range/up.sh and seawall-range-test.
+only=()
+if [ -n "${SEAWALL_INTEGRATION_DISTRIBUTIONS+set}" ]; then
+  if ! [[ $SEAWALL_INTEGRATION_DISTRIBUTIONS =~ ^[a-z0-9.,-]+$ ]]; then
+    echo "check-integration.sh: SEAWALL_INTEGRATION_DISTRIBUTIONS is not a list of distributions: $SEAWALL_INTEGRATION_DISTRIBUTIONS" >&2
+    echo "check-integration.sh: FAIL setup"
+    exit 1
+  fi
+  only=(--distribution "$SEAWALL_INTEGRATION_DISTRIBUTIONS")
+fi
 
 # free <folder> <script>: whether the run folder does not exist. An existing one can hold a live range.
 free() {
@@ -240,10 +256,11 @@ free "$dir/run" range/down.sh || { failed=setup; exit 1; }
 # signed-plans of an earlier run.
 rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
 up_called=1
-"$root/range/up.sh" || { failed=up; exit 1; }
+# The + form: bash before 4.4 takes an empty array for an unset variable.
+"$root/range/up.sh" ${only[@]+"${only[@]}"} || { failed=up; exit 1; }
 # Every range case, in the order of crates/range-test/README.md. The export folder must not exist.
 cargo run --locked --release -p range-test -- --run "$dir/run" --export "$dir/fixes-record" \
-  --out "$dir/signed-plans-record" || { failed=range-test; exit 1; }
+  --out "$dir/signed-plans-record" ${only[@]+"${only[@]}"} || { failed=range-test; exit 1; }
 
 # The conformance check (step label conform): seawall-record-trace (crates/record-trace) writes
 # two traces for each plan of <dir>/fixes-record, the record of the fix cases, and everystate conform checks one against

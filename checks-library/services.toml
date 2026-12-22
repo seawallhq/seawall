@@ -9,7 +9,7 @@
 [defaults]
 area = "services"
 class = "reversible"
-distributions = ["debian 13", "ubuntu 24.04"]
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 profiles = ["baseline", "strict"]
 exposure = "initial-access"
 
@@ -21,7 +21,7 @@ read = [
   { fact = "package_version", argument = "ftp", finding_when = { not_equals = "not-installed" } },
   { fact = "package_version", argument = "tnftp", finding_when = { not_equals = "not-installed" } },
 ]
-advice = "An FTP client is installed. FTP sends passwords and files over the network in clear text, so anyone on the path can read them. Remove it with apt-get purge ftp tnftp, and use sftp or scp instead. On Ubuntu 24.04 this also removes the package ubuntu-standard, which only names other packages. A script that calls ftp stops working. Seawall does not remove packages."
+advice = "An FTP client is installed. FTP sends passwords and files over the network in clear text, so anyone on the path can read them. Remove it with apt-get purge ftp tnftp, and use sftp or scp instead. On Ubuntu 22.04 and 24.04 this also removes the package ubuntu-standard, which only names other packages. A script that calls ftp stops working. Seawall does not remove packages."
 
 [[check]]
 id = "package-nis-client-absent"

@@ -17,7 +17,8 @@
 # signed-plans trace. A missing or other everystate fails setup and calls nothing, a failed up.sh
 # calls no other stub, and an existing <dir>/run/ or <dir>/domain/run/ calls neither cargo nor a stub.
 # A failing domain suite prints "FAIL domain <case>" and the logs of <dir>/domain/logs/, and calls no
-# range stub. The parts machines and domain run their own steps only. A run folder that this run did
+# range stub. The parts machines and domain run their own steps only. SEAWALL_INTEGRATION_DISTRIBUTIONS goes to
+# up.sh and to the range-test call as --distribution, and a bad value fails setup and calls nothing. A run folder that this run did
 # not make is never touched, whenever it appears, and a signal during up.sh calls down.sh only when
 # up.sh leaves <dir>/run/. A domain suite that writes no log prints none of an earlier run. An
 # <dir>/fixes-record/ and an <dir>/signed-plans-record/ of an earlier run are removed before
@@ -342,6 +343,22 @@ expect "the part all is the default" "$base_sha" 0 "check-integration.sh: PASS r
   SEAWALL_INTEGRATION_PART=all
 expect "an unknown part fails setup and calls nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
   SEAWALL_INTEGRATION_PART=other
+
+pair=debian-12,ubuntu-22.04
+only_calls="${cargo_call}up --distribution $pair;${range_test_call/ in / --distribution $pair in };"
+only_after="${conform_calls}${signed_convert}${signed_conform}down ;"
+for run in first second; do
+  expect "the distributions go to up.sh and the range test, $run run" "$base_sha" 0 "check-integration.sh: PASS range" \
+    "$only_calls$only_after" SEAWALL_INTEGRATION_PART=machines SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair
+done
+expect "a signal during up.sh with distributions calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
+  "${cargo_call}up --distribution $pair;down ;" SEAWALL_INTEGRATION_PART=machines \
+  SEAWALL_INTEGRATION_DISTRIBUTIONS=$pair STUB_TERM=0
+for bad in '' 'debian 12' 'debian-12;true' 'debian-12
+ubuntu-22.04' 'Debian-12'; do
+  expect "the distributions '$bad' fail setup and call nothing" "$base_sha" 1 "check-integration.sh: FAIL setup" "" \
+    SEAWALL_INTEGRATION_DISTRIBUTIONS="$bad"
+done
 
 # other_stays <folder> <line>: the run folder of another range is still there, as it was. Then it goes.
 other_stays() {

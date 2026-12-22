@@ -152,7 +152,8 @@ enum Test {
     DestPort { neg: bool, ranges: Vec<Range> },
     /// `ct state`.
     State { neg: bool, names: Vec<String> },
-    /// `xt match "recent"`, whose parameters `nft` does not print.
+    /// The iptables match `recent`. Newer `nft` releases print `xt match "recent"` without its
+    /// parameters. nftables 1.0.2 prints `# recent:` and the parameters.
     Recent,
     /// Any other match, and any statement that is not known.
     Other,
@@ -359,6 +360,18 @@ impl<'a> Reader<'a> {
                         Test::Other
                     });
                     i + 3
+                }
+                // nftables 1.0.2 prints the match as a comment, with its parameters up to the counter:
+                // `# recent: SET name: DEFAULT side: source mask: 255.255.255.255 counter`. Any other
+                // comment, and one with no counter after it, stays unknown.
+                "#" if self.at(i + 1) == "recent:" => {
+                    if let Some(j) = (i + 2..self.tokens.len()).find(|j| self.at(*j) == "counter") {
+                        self.tests.push(Test::Recent);
+                        j
+                    } else {
+                        self.tests.push(Test::Other);
+                        i + 1
+                    }
                 }
                 "continue" => i + 1,
                 "jump" | "goto" => {

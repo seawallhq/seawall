@@ -1168,7 +1168,7 @@ mod tests {
 
     #[test]
     fn the_committed_plants_give_the_expectation() {
-        for distribution in ["debian 13", "ubuntu 24.04"] {
+        for distribution in crate::tools::Distribution::ALL.map(|d| d.machines_value()) {
             let expected = committed(distribution);
             let not_on_range: BTreeSet<&str> =
                 expected.not_on_range.iter().map(String::as_str).collect();
@@ -1184,7 +1184,7 @@ mod tests {
         }
         let library = Library::built_in().unwrap();
         let plants = Plants::parse(include_str!("../../../range/plants.toml"), &library).unwrap();
-        assert!(expected_of(&plants, &library, "debian 12").is_err());
+        assert!(expected_of(&plants, &library, "debian 10").is_err());
     }
 
     #[test]

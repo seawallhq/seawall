@@ -1,0 +1,773 @@
+#!/bin/sh
+# The plants of the range machine debian12-planted: role planted, distribution debian 12, variant ufw-allow-ssh.
+# seawall-library plants wrote this file from range/plants.toml.
+set -eu
+umask 022
+
+# ssh-password-login
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/10-seawall-range.conf'
+printf '%s' 'PasswordAuthentication yes
+' >'/etc/ssh/sshd_config.d/10-seawall-range.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-access-limited
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-allowgroups.conf'
+printf '%s' '# Seawall range: no list of users or groups.
+' >'/etc/ssh/sshd_config.d/11-seawall-range-allowgroups.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-ciphers-fips
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+printf '%s' 'Ciphers +aes256-cbc
+' >'/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-ciphers-no-weak
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+printf '%s' 'Ciphers +aes256-cbc
+' >'/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-empty-passwords-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-permitemptypasswords.conf'
+printf '%s' 'PermitEmptyPasswords yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-permitemptypasswords.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-gssapi-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-gssapiauthentication.conf'
+printf '%s' 'GSSAPIAuthentication yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-gssapiauthentication.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-hostbased-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-hostbasedauthentication.conf'
+printf '%s' 'HostbasedAuthentication yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-hostbasedauthentication.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-ignore-rhosts
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-ignorerhosts.conf'
+printf '%s' 'IgnoreRhosts no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-ignorerhosts.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-kex-fips
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+printf '%s' 'KexAlgorithms +diffie-hellman-group14-sha1
+' >'/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-kex-no-weak
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+printf '%s' 'KexAlgorithms +diffie-hellman-group14-sha1
+' >'/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-login-grace-time
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-logingracetime.conf'
+printf '%s' 'LoginGraceTime 120
+' >'/etc/ssh/sshd_config.d/11-seawall-range-logingracetime.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-macs-fips
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+printf '%s' 'MACs +hmac-sha1
+' >'/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-macs-no-weak
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+printf '%s' 'MACs +hmac-sha1
+' >'/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-match-overrides
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-match.conf'
+printf '%s' 'Match User nobody
+  PermitRootLogin yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-match.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-max-auth-tries
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-maxauthtries.conf'
+printf '%s' 'MaxAuthTries 10
+' >'/etc/ssh/sshd_config.d/11-seawall-range-maxauthtries.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-max-startups
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-maxstartups.conf'
+printf '%s' 'MaxStartups 10:30:100
+' >'/etc/ssh/sshd_config.d/11-seawall-range-maxstartups.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-root-login-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-permitrootlogin.conf'
+printf '%s' 'PermitRootLogin yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-permitrootlogin.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-tcp-forwarding-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-allowtcpforwarding.conf'
+printf '%s' 'AllowTcpForwarding yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-allowtcpforwarding.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-use-pam
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-usepam.conf'
+printf '%s' 'UsePAM no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-usepam.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-x11-forwarding-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-x11forwarding.conf'
+printf '%s' 'X11Forwarding yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-x11forwarding.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-user-environment-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-permituserenvironment.conf'
+printf '%s' 'PermitUserEnvironment yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-permituserenvironment.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-log-level
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-loglevel.conf'
+printf '%s' 'LogLevel QUIET
+' >'/etc/ssh/sshd_config.d/11-seawall-range-loglevel.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-banner
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-banner.conf'
+printf '%s' 'Banner none
+' >'/etc/ssh/sshd_config.d/11-seawall-range-banner.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-client-alive-count
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-clientalivecountmax.conf'
+printf '%s' 'ClientAliveCountMax 3
+' >'/etc/ssh/sshd_config.d/11-seawall-range-clientalivecountmax.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-client-alive-interval
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-clientaliveinterval.conf'
+printf '%s' 'ClientAliveInterval 0
+' >'/etc/ssh/sshd_config.d/11-seawall-range-clientaliveinterval.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-max-sessions
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-maxsessions.conf'
+printf '%s' 'MaxSessions 20
+' >'/etc/ssh/sshd_config.d/11-seawall-range-maxsessions.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-x11-localhost
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-x11uselocalhost.conf'
+printf '%s' 'X11UseLocalhost no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-x11uselocalhost.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# default-account-unlocked
+useradd --create-home --uid '2000' --shell '/bin/bash' 'guest'
+passwd -d 'guest'
+
+# management-port-public
+mkdir -p '/var/lib/seawall-range/www'
+install -o 'root' -g 'root' -m '0644' /dev/null '/var/lib/seawall-range/www/index.html'
+printf '%s' 'Seawall range
+' >'/var/lib/seawall-range/www/index.html'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-www.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted listener on port 8080
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8080 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-www.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-www.service'
+
+# package-below-fixed
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.11-1+deb12u2'
+apt-mark hold 'libde265-0'
+
+# firewall-default-drop
+systemctl daemon-reload
+systemctl enable --now -- 'nftables.service'
+
+# firewall-loopback-only-local
+systemctl daemon-reload
+systemctl enable --now -- 'nftables.service'
+
+# firewall-open-ports-ruled
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-8081.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted listener on port 8081
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 8081 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-8081.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-8081.service'
+
+# firewall-unexpected-listener
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-9999.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted listener on port 9999
+After=network.target
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 -m http.server 9999 --directory /var/lib/seawall-range/www
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-9999.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-9999.service'
+
+# firewall-seawall-tables-loaded
+mkdir -p '/etc/seawall-target/nftables'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/seawall-target/nftables/seawall-range.nft'
+printf '%s' 'table inet seawall-range {
+	chain input {
+		type filter hook input priority filter; policy accept;
+		tcp dport 9999 drop
+	}
+}
+' >'/etc/seawall-target/nftables/seawall-range.nft'
+
+# package-ftp-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ftp=20210827-4'
+apt-mark hold 'ftp'
+
+# package-nis-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'nis=4.5'
+apt-mark hold 'nis'
+
+# package-rsh-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsh-client=0.17-24'
+apt-mark hold 'rsh-client'
+
+# package-telnet-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'telnet=0.17+2.4-2+deb12u3'
+apt-mark hold 'telnet'
+
+# service-avahi-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'avahi-daemon=0.8-10+deb12u1'
+apt-mark hold 'avahi-daemon'
+
+# service-bluetooth-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'bluez=5.66-1+deb12u3'
+apt-mark hold 'bluez'
+
+# service-cups-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'cups-daemon=2.4.2-3+deb12u11'
+apt-mark hold 'cups-daemon'
+
+# service-dhcp-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kea-dhcp4-server=2.2.0-6'
+apt-mark hold 'kea-dhcp4-server'
+
+# service-dns-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'bind9=1:9.18.49-1~deb12u3'
+apt-mark hold 'bind9'
+
+# service-dnsmasq-off
+mkdir -p '/etc/dnsmasq.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/dnsmasq.d/seawall-range.conf'
+printf '%s' 'port=0
+' >'/etc/dnsmasq.d/seawall-range.conf'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'dnsmasq=2.90-4~deb12u2'
+apt-mark hold 'dnsmasq'
+
+# service-ftp-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'vsftpd=3.0.3-13+b2'
+apt-mark hold 'vsftpd'
+
+# service-inetd-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'inetutils-inetd=2:2.4-2+deb12u3'
+apt-mark hold 'inetutils-inetd'
+
+# service-ldap-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'slapd=2.5.13+dfsg-5'
+apt-mark hold 'slapd'
+
+# service-mail-imap-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'dovecot-imapd=1:2.3.19.1+dfsg1-2.1+deb12u7'
+apt-mark hold 'dovecot-imapd'
+
+# service-mta-local-only
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'postfix=3.7.11-0+deb12u1'
+apt-mark hold 'postfix'
+
+# service-nfs-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'nfs-kernel-server=1:2.6.2-4+deb12u1'
+apt-mark hold 'nfs-kernel-server'
+
+# service-nis-server-off
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/defaultdomain'
+printf '%s' 'seawall-range
+' >'/etc/defaultdomain'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ypserv=4.2-1+b2'
+apt-mark hold 'ypserv'
+systemctl daemon-reload
+systemctl enable --now -- 'ypserv.service'
+
+# service-rpcbind-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rpcbind=1.2.6-6+b1'
+apt-mark hold 'rpcbind'
+
+# service-rsync-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsync=3.5.0+ds1-0+deb12u1'
+apt-mark hold 'rsync'
+systemctl daemon-reload
+systemctl enable --now -- 'rsync.service'
+
+# service-samba-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'samba=2:4.17.12+dfsg-0+deb12u4'
+apt-mark hold 'samba'
+
+# service-snmp-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'snmpd=5.9.3+dfsg-2+deb12u1'
+apt-mark hold 'snmpd'
+
+# service-telnet-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'inetutils-telnetd=2:2.4-2+deb12u3'
+apt-mark hold 'inetutils-telnetd'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/inetutils-telnetd.socket'
+printf '%s' '[Unit]
+Description=Seawall range: the planted telnet server on port 23
+
+[Socket]
+ListenStream=23
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+' >'/etc/systemd/system/inetutils-telnetd.socket'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/inetutils-telnetd@.service'
+printf '%s' '[Unit]
+Description=Seawall range: one connection of the planted telnet server
+
+[Service]
+ExecStart=-/usr/sbin/telnetd
+StandardInput=socket
+' >'/etc/systemd/system/inetutils-telnetd@.service'
+systemctl daemon-reload
+systemctl enable --now -- 'inetutils-telnetd.socket'
+
+# service-tftp-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'tftpd-hpa=5.2+20150808-1.4'
+apt-mark hold 'tftpd-hpa'
+
+# service-web-proxy-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'squid=5.7-2+deb12u6'
+apt-mark hold 'squid'
+
+# service-web-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'nginx=1.22.1-9+deb12u12'
+apt-mark hold 'nginx'
+
+# service-x-display-manager-off
+mkdir -p '/etc/lightdm/lightdm.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/lightdm/lightdm.conf.d/90-seawall-range.conf'
+printf '%s' '[LightDM]
+start-default-seat=false
+' >'/etc/lightdm/lightdm.conf.d/90-seawall-range.conf'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'lightdm=1.26.0-8+deb12u1'
+apt-mark hold 'lightdm'
+systemctl daemon-reload
+systemctl enable --now -- 'lightdm.service'
+
+# package-prelink-absent
+mkdir -p '/var/lib/dpkg/info'
+install -o 'root' -g 'root' -m '0644' /dev/null '/var/lib/dpkg/info/prelink.list'
+printf '%s' '' >'/var/lib/dpkg/info/prelink.list'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Package: prelink' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Status: install ok installed' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Priority: optional' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Section: misc' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Maintainer: Seawall range <range@invalid>' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Architecture: all' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Version: 0.0.20131005-1' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'Description: Seawall range stand-in: an installed prelink' >>'/var/lib/dpkg/status'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' '' >>'/var/lib/dpkg/status'
+
+# service-failed-units
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-failed.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted service that fails
+
+[Service]
+ExecStart=/bin/false
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-failed.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-failed.service'
+
+# service-restart-loop
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-restart.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted service that keeps restarting
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/bin/false
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-restart.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-restart.service'
+
+# package-ldap-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ldap-utils=2.5.13+dfsg-5'
+apt-mark hold 'ldap-utils'
+
+# package-talk-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'talk=0.17-18'
+apt-mark hold 'talk'
+
+# service-apport-off
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/apport.service'
+printf '%s' '[Unit]
+Description=Seawall range: a stand-in for the crash reporter
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/apport.service'
+systemctl daemon-reload
+systemctl enable --now -- 'apport.service'
+
+# service-autofs-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'autofs=5.1.8-2+deb12u2'
+apt-mark hold 'autofs'
+
+# service-ctrl-alt-del-off
+systemctl daemon-reload
+systemctl unmask -- 'ctrl-alt-del.target'
+
+# service-kdump-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kdump-tools=1:1.8.1'
+apt-mark hold 'kdump-tools'
+
+# accounts-empty-password
+useradd --create-home --uid '2002' --shell '/bin/bash' 'guest2'
+passwd -d 'guest2'
+
+# firewall-ufw-rate-limit
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ufw=0.36.2-1'
+apt-mark hold 'ufw'
+mkdir -p '/etc/ufw'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/ufw/user.rules'
+printf '%s' '*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+' >'/etc/ufw/user.rules'
+mkdir -p '/etc/ufw'
+install -o 'root' -g 'root' -m '0640' /dev/null '/etc/ufw/user6.rules'
+printf '%s' '*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+' >'/etc/ufw/user6.rules'
+mkdir -p '/etc/ufw'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ufw/ufw.conf'
+printf '%s' 'ENABLED=yes
+LOGLEVEL=low
+' >'/etc/ufw/ufw.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ufw.service'
+
+# accounts-password-shadowed
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest3:seawall-range-no-password:2003:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-root-locked
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='root' -v field=2 -v value='seawall-range-no-password' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-duplicate-name
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'dupname:x:2008:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'dupname:x:2009:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-duplicate-uid
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest4:x:2000:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-encrypt-method
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'ENCRYPT_METHOD MD5' >>'/etc/login.defs'
+
+# accounts-home-owner-mode
+chmod '0777' '/home/guest2'
+
+# accounts-invalid-shell-locked
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'svcplant:x:2007:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+if [ -s '/etc/shadow' ] && [ -n "$(tail -c 1 '/etc/shadow')" ]; then printf '\n' >>'/etc/shadow'; fi
+printf '%s\n' 'svcplant:seawall-range-no-password:20000:1:365:7:30::' >>'/etc/shadow'
+
+# accounts-root-path
+if [ -s '/etc/environment' ] && [ -n "$(tail -c 1 '/etc/environment')" ]; then printf '\n' >>'/etc/environment'; fi
+printf '%s\n' 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/tmp"' >>'/etc/environment'
+
+# accounts-shadow-group-empty
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='shadow' -v field=4 -v value='svcplant' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/group' >"$entries"
+cat "$entries" >'/etc/group'
+rm -f "$entries"
+
+# accounts-system-no-shell
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='daemon' -v field=7 -v value='/bin/bash' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/passwd' >"$entries"
+cat "$entries" >'/etc/passwd'
+rm -f "$entries"
+
+# accounts-uid0-only-root
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'toor:x:0:0::/root:/usr/sbin/nologin' >>'/etc/passwd'
+
+# groups-gid0-only-root
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'wheel0:x:0:' >>'/etc/group'
+
+# accounts-existing-max-age
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='svcplant' -v field=5 -v value='99999' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-existing-min-age
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='svcplant' -v field=4 -v value='0' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-existing-inactive
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='svcplant' -v field=7 -v value='' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-gid-exists
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest5:x:2005:4242::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-home-exists
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest6:x:2006:100::/home/guest6:/bin/bash' >>'/etc/passwd'
+
+# accounts-inactive
+if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi
+printf '%s\n' 'INACTIVE=-1' >>'/etc/default/useradd'
+
+# accounts-last-change-past
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='guest2' -v field=3 -v value='29000' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-nologin-not-in-shells
+if [ -s '/etc/shells' ] && [ -n "$(tail -c 1 '/etc/shells')" ]; then printf '\n' >>'/etc/shells'; fi
+printf '%s\n' '/usr/sbin/nologin' >>'/etc/shells'
+
+# accounts-pass-max-days
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_MAX_DAYS 99999' >>'/etc/login.defs'
+
+# accounts-pass-min-days
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_MIN_DAYS 0' >>'/etc/login.defs'
+
+# accounts-pass-warn-age
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_WARN_AGE 0' >>'/etc/login.defs'
+
+# accounts-root-umask
+if [ -s '/root/.bashrc' ] && [ -n "$(tail -c 1 '/root/.bashrc')" ]; then printf '\n' >>'/root/.bashrc'; fi
+printf '%s\n' 'umask 022' >>'/root/.bashrc'
+
+# accounts-shell-timeout
+mkdir -p '/etc/profile.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/profile.d/seawall-range-tmout.sh'
+printf '%s' 'TMOUT=0
+' >'/etc/profile.d/seawall-range-tmout.sh'
+
+# accounts-umask-login-defs
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'UMASK 022' >>'/etc/login.defs'
+
+# groups-duplicate-gid
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'dupgrp:x:100:' >>'/etc/group'
+
+# groups-duplicate-name
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'dupgroup:x:2101:' >>'/etc/group'
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'dupgroup:x:2102:' >>'/etc/group'

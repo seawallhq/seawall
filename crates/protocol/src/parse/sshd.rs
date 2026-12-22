@@ -188,7 +188,8 @@ where
 
 /// The old names that sshd takes in a `Match` block, each with its name in newer OpenSSH releases.
 /// OpenSSH 8.2 and 8.4 refuse `SKeyAuthentication` there, and their `sshd -T` still prints the last
-/// two old names.
+/// two old names. OpenSSH 8.2 and 8.4 also refuse `ChallengeResponseAuthentication` in a `Match`
+/// block.
 const OLD_NAMES: [(&str, &str); 4] = [
     (
         "challengeresponseauthentication",

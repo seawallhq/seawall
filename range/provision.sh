@@ -10,8 +10,8 @@
 #
 # The role of the machine (range/machines.toml) sets the apt sources:
 #   clean, planted  the sources become the dated snapshot of the image, and python3 is installed
-#                   for the planted listener. On Ubuntu, they also have the suite noble-updates
-#                   of the snapshot: the image has libraries from it, and some plant packages
+#                   for the planted listener. On Ubuntu, they also have the suite
+#                   <codename>-updates of the snapshot (noble-updates or jammy-updates): the image has libraries from it, and some plant packages
 #                   install only with a package of the same version.
 #   default         /etc/apt stays as the image has it. The apt calls of this script keep their
 #                   package lists and cache in folders of their own under
@@ -327,11 +327,11 @@ step plants
 sh "$seed/plants.sh"
 
 # The fixture of the failing helper command of the case helper-fails of seawall-range-test
-# (crates/range-test), on debian-planted only: a
+# (crates/range-test), on debian-planted, the planted machine of Debian 13, only: a
 # dpkg status entry for the package seawall-range-broken in the state half-installed, which
 # "inspect package_version" cannot read (helper/install.md). No apt or dpkg command runs after
 # it, and no shipped check names the package, so the checks of the machine read as before.
-if [ "$ID" = debian ] && [ "$SEAWALL_ROLE" = planted ]; then
+if [ "$ID $VERSION_ID" = "debian 13" ] && [ "$SEAWALL_ROLE" = planted ]; then
   printf '\n%s\n' 'Package: seawall-range-broken
 Status: install ok half-installed
 Priority: optional

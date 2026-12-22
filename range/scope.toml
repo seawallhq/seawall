@@ -48,3 +48,45 @@ host = "127.0.0.1"
 port = 2206
 host_key = ""
 profile = "strict"
+
+[[target]]
+name = "debian12-planted"
+host = "127.0.0.1"
+port = 2207
+host_key = ""
+profile = "strict"
+
+[[target]]
+name = "debian12-clean"
+host = "127.0.0.1"
+port = 2208
+host_key = ""
+profile = "strict"
+
+[[target]]
+name = "debian12-default"
+host = "127.0.0.1"
+port = 2209
+host_key = ""
+profile = "strict"
+
+[[target]]
+name = "ubuntu2204-planted"
+host = "127.0.0.1"
+port = 2210
+host_key = ""
+profile = "strict"
+
+[[target]]
+name = "ubuntu2204-clean"
+host = "127.0.0.1"
+port = 2211
+host_key = ""
+profile = "strict"
+
+[[target]]
+name = "ubuntu2204-default"
+host = "127.0.0.1"
+port = 2212
+host_key = ""
+profile = "strict"

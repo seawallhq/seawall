@@ -53,6 +53,8 @@ pub fn write(distribution: Distribution, states: &BTreeMap<String, String>) -> S
     let machine = match distribution {
         Distribution::Debian13 => "debian-default",
         Distribution::Ubuntu2404 => "ubuntu-default",
+        Distribution::Debian12 => "debian12-default",
+        Distribution::Ubuntu2204 => "ubuntu2204-default",
     };
     let mut out = format!(
         "# The expected state of each check on {machine}, the default machine of {}.
@@ -595,19 +597,21 @@ mod tests {
         assert!(time(&good, machine, &BTreeSet::new(), fast, &entries(1)).is_err());
     }
 
-    /// The committed expected files parse, and name the same checks.
+    /// The committed expected file of each distribution is what `--bless-expected` writes for its
+    /// states, and names every check.
     #[test]
     fn the_committed_files() {
-        let debian = parse(include_str!(
-            "../../../checks-library/expected/debian-13.toml"
-        ))
-        .unwrap();
-        let ubuntu = parse(include_str!(
-            "../../../checks-library/expected/ubuntu-24.04.toml"
-        ))
-        .unwrap();
-        let ids = |s: &BTreeMap<String, String>| s.keys().cloned().collect::<Vec<_>>();
-        assert_eq!(ids(&debian), ids(&ubuntu));
-        assert_eq!(ids(&debian), crate::inspect::CHECKS.map(str::to_string));
+        for distribution in Distribution::ALL {
+            let path = format!(
+                "{}/../../{}",
+                env!("CARGO_MANIFEST_DIR"),
+                file_of(distribution)
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            let states = parse(&text).unwrap();
+            assert_eq!(write(distribution, &states), text, "{path}");
+            let ids: Vec<String> = states.into_keys().collect();
+            assert_eq!(ids, crate::inspect::CHECKS.map(str::to_string), "{path}");
+        }
     }
 }

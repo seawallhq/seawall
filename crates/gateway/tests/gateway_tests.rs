@@ -1702,15 +1702,15 @@ fn a_target_of_another_distribution_gets_the_target_line() {
         "non-local firewall=allowed",
         "1.0.15-1+deb13u2",
     );
-    server.set_reply("inspect os_release", Reply::value("debian 12"));
+    server.set_reply("inspect os_release", Reply::value("ubuntu 26.04"));
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let mut client = gw.connect();
     let response = run_check(&mut client, r#"{"op":"check","target":"web-1"}"#);
     assert_eq!(response["ok"], true, "{response}");
     let lines = check_lines(&gw, &response);
     assert_eq!(lines.len(), 2);
-    assert_target_line(&response, &lines[0], "debian 12", 2);
-    assert_release_line(&lines[1], "debian 12");
+    assert_target_line(&response, &lines[0], "ubuntu 26.04", 2);
+    assert_release_line(&lines[1], "ubuntu 26.04");
     // One call reads everything before the distribution is known.
     assert_batches(&server, 1);
 
@@ -1721,7 +1721,7 @@ fn a_target_of_another_distribution_gets_the_target_line() {
     let lines = gw.records()[from..].to_vec();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["action"], "fix_plan");
-    assert_target_line(&response, &lines[0], "debian 12", 1);
+    assert_target_line(&response, &lines[0], "ubuntu 26.04", 1);
 }
 
 /// A release long past its free support: `check`, `status`, `report` and `retest` give the
@@ -1792,15 +1792,15 @@ fn retest_of_a_target_of_another_distribution_gets_the_target_line() {
         "not-listening",
         "1.1.3-0+deb13u1",
     );
-    server.set_reply("inspect os_release", Reply::value("debian 12"));
+    server.set_reply("inspect os_release", Reply::value("ubuntu 26.04"));
     let dir = prepare(Some(&server.target("web-1", &server.host_key)), Some(&key));
     checked_record(&dir, &closed("web-1", "ssh-password-login"));
     let gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let response = run_retest(&mut gw.connect());
     let lines = retest_lines(&gw, &response, 2);
     assert_eq!(lines.len(), 2);
-    assert_target_line(&response, &lines[0], "debian 12", 2);
-    assert_release_line(&lines[1], "debian 12");
+    assert_target_line(&response, &lines[0], "ubuntu 26.04", 2);
+    assert_release_line(&lines[1], "ubuntu 26.04");
 }
 
 #[test]
@@ -2787,20 +2787,20 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
         ),
         // The release check still has to run after the target line, and needs it.
         (
-            vec![read("web-2"), target_line("web-2", "ubuntu 22.04")],
+            vec![read("web-2"), target_line("web-2", "ubuntu 26.04")],
             "partial",
             1,
         ),
         (
-            vec![read("web-2"), release_line("web-2", "ubuntu 22.04")],
+            vec![read("web-2"), release_line("web-2", "ubuntu 26.04")],
             "partial",
             1,
         ),
         (
             vec![
                 read("web-2"),
-                target_line("web-2", "ubuntu 22.04"),
-                release_line("web-2", "ubuntu 22.04"),
+                target_line("web-2", "ubuntu 26.04"),
+                release_line("web-2", "ubuntu 26.04"),
             ],
             "done",
             2,

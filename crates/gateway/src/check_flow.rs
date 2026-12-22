@@ -835,7 +835,7 @@ mod tests {
     #[test]
     fn another_distribution_gives_the_target_line() {
         let library = library();
-        let mut fake = Fake::new(&[("os_release", Ok("debian 12"))]);
+        let mut fake = Fake::new(&[("os_release", Ok("debian 10"))]);
         let lines = run_ids(&library, &ALL, &mut fake);
         assert_eq!(
             lines,
@@ -848,7 +848,7 @@ mod tests {
                     "check": null,
                     "checks": 0,
                     "reason": "no_checks_for_distribution",
-                    "os_release": "debian 12",
+                    "os_release": "debian 10",
                 }),
                 reads: vec![os_release_key()],
             }]
@@ -1294,16 +1294,16 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let library = library();
         let checks = library.profile("strict").unwrap();
         let reads = batch_reads(&library, &checks);
-        let results = batch_results(&reads, &[("os_release", Ok("debian 12"))]);
+        let results = batch_results(&reads, &[("os_release", Ok("debian 10"))]);
         let lines = run_batch(&library, &checks, Some("strict"), &reads, results, TODAY);
         assert_eq!(
             states(&lines),
-            [(None, "not_checked"), (Some(RELEASE), "clean")]
+            [(None, "not_checked"), (Some(RELEASE), "finding")]
         );
         assert_eq!(lines[0].reason.as_deref(), Some(NO_CHECKS_FOR_DISTRIBUTION));
         for line in &lines {
             assert_eq!(line.outputs["profile"], "strict");
-            assert_eq!(line.outputs["os_release"], "debian 12");
+            assert_eq!(line.outputs["os_release"], "debian 10");
             assert_eq!(line.reads, [os_release_key()]);
         }
     }
@@ -1339,7 +1339,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             [target, (Some(RELEASE), "finding")]
         );
         assert_eq!(
-            states(&on("ubuntu 22.04", &both)),
+            states(&on("ubuntu 26.04", &both)),
             [target, (Some(RELEASE), "clean")]
         );
         let lines = on("debian 99", &both);
@@ -1386,11 +1386,11 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let ids: Vec<&str> = checks.iter().map(|c| c.id()).collect();
         assert!(ids.contains(&RELEASE), "{ids:?}");
         for (today, state) in [
-            ("2027-05-30", "clean"),
-            ("2027-05-31", "finding"),
-            ("2027-06-01", "finding"),
+            ("2031-05-30", "clean"),
+            ("2031-05-31", "finding"),
+            ("2031-06-01", "finding"),
         ] {
-            let mut fake = Fake::new(&[("os_release", Ok("ubuntu 22.04"))]);
+            let mut fake = Fake::new(&[("os_release", Ok("ubuntu 26.04"))]);
             let lines = run_ids_on(&library, &ids, &mut fake, today);
             assert_eq!(
                 states(&lines),
@@ -1399,7 +1399,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             );
         }
         // A clock that is too early is never clean.
-        let mut fake = Fake::new(&[("os_release", Ok("ubuntu 22.04"))]);
+        let mut fake = Fake::new(&[("os_release", Ok("ubuntu 26.04"))]);
         let lines = run_ids_on(&library, &[RELEASE], &mut fake, "1970-01-01");
         assert_eq!(lines[0].state, "check_failed");
         assert_eq!(lines[0].reason.as_deref(), Some("clock_too_early"));
@@ -1413,7 +1413,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             let written = written.iter().copied().collect();
             has_every_line(&library, &checks, distribution, &written, target_line)
         };
-        for release in ["ubuntu 22.04", "debian 10", "debian 99"] {
+        for release in ["ubuntu 26.04", "debian 10", "debian 99"] {
             assert!(every(Some(release), &[RELEASE], true), "{release}");
             assert!(!every(Some(release), &[RELEASE], false), "{release}");
             assert!(!every(Some(release), &[], true), "{release}");
@@ -1423,7 +1423,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         assert!(!every(Some("fedora 40"), &[], false));
         // Every check line, and no target line, without a distribution and on a listed release.
         let all: Vec<&str> = checks.iter().map(|c| c.id()).collect();
-        for distribution in [None, Some("debian 13")] {
+        for distribution in [None, Some("debian 13"), Some("ubuntu 22.04")] {
             assert!(every(distribution, &all, false));
             assert!(!every(distribution, &all, true));
         }
@@ -1512,14 +1512,14 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         assert!(!has_every_line(
             &library,
             &library.profile("strict").unwrap(),
-            Some("debian 12"),
+            Some("debian 10"),
             &BTreeSet::new(),
             false
         ));
         assert!(has_every_line(
             &library,
             &library.profile("strict").unwrap(),
-            Some("debian 12"),
+            Some("debian 10"),
             &BTreeSet::new(),
             true
         ));

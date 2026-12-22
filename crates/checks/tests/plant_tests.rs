@@ -13,6 +13,9 @@ use checks::{Check, Context, Library, ReadKey, ReadOutcome, RequirementState, St
 /// The day of each evaluation. On a later day, a clean value of a release can be a finding.
 const TODAY: &str = "2026-12-22";
 
+/// The releases that every check lists.
+const RELEASES: [&str; 4] = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"];
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -89,7 +92,7 @@ fn every_check_has_a_plant_for_each_distribution() {
         .filter(|c| c.names_exact_releases())
         .flat_map(|c| c.distributions())
         .collect();
-    assert_eq!(releases.len(), 2);
+    assert_eq!(releases.len(), RELEASES.len());
     for check in every_check(&library) {
         for distribution in releases.iter().copied().filter(|r| check.runs_on(r)) {
             let base = plants
@@ -153,7 +156,7 @@ fn dpkg_unreadable_makes_the_package_check_fail() {
         .flat_map(|p| p.distributions())
         .map(String::as_str)
         .collect();
-    assert_eq!(distributions, BTreeSet::from(["debian 13", "ubuntu 24.04"]));
+    assert_eq!(distributions, BTreeSet::from(RELEASES));
     for plant in variants {
         assert_eq!(plant.check(), "package-below-fixed");
         let check = library.check(plant.check()).unwrap();
@@ -290,7 +293,7 @@ fn machine_selection() {
             .collect()
     };
     // A default machine runs no action, also on a distribution that no plant lists.
-    for distribution in ["debian 13", "debian 12", "ubuntu 26.04"] {
+    for distribution in ["debian 13", "debian 12", "debian 11", "ubuntu 26.04"] {
         assert!(
             plants
                 .actions(Role::Default, distribution, None)
@@ -400,8 +403,11 @@ fn machine_selection() {
         "groups-duplicate-gid",
         "groups-duplicate-name",
     ];
-    assert_eq!(checks_of(Role::Planted, "debian 13", None), base);
-    assert_eq!(checks_of(Role::Clean, "ubuntu 24.04", None), base);
+    for distribution in RELEASES {
+        for role in [Role::Planted, Role::Clean] {
+            assert_eq!(checks_of(role, distribution, None), base, "{distribution}");
+        }
+    }
     // The checks that only a variant plants have no base plant on a machine.
     // The variant comes before the first plant that writes an entry of an account file.
     let at = base
@@ -413,7 +419,7 @@ fn machine_selection() {
         ("two-managers", "firewall-one-manager"),
         ("os-release-old", "boot-os-supported"),
     ] {
-        for distribution in ["debian 13", "ubuntu 24.04"] {
+        for distribution in RELEASES {
             let checks = checks_of(Role::Planted, distribution, Some(variant));
             assert_eq!(checks[..at], base[..at], "{variant} {distribution}");
             assert_eq!(checks[at], check, "{variant} {distribution}");
@@ -444,9 +450,9 @@ fn machine_selection() {
         (Role::Clean, "debian 13", Some("dpkg-unreadable")),
         (Role::Default, "debian 13", Some("dpkg-unreadable")),
         (Role::Planted, "debian 13", Some("no-such-variant")),
-        (Role::Planted, "debian 12", None),
-        (Role::Clean, "debian 12", None),
-        (Role::Default, "debian 12", Some("dpkg-unreadable")),
+        (Role::Planted, "debian 11", None),
+        (Role::Clean, "debian 11", None),
+        (Role::Default, "debian 11", Some("dpkg-unreadable")),
     ] {
         assert!(
             plants.actions(role, distribution, variant).is_err(),
@@ -468,7 +474,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));
     for (role, variant) in machines {
-        for distribution in ["debian 13", "ubuntu 24.04"] {
+        for distribution in RELEASES {
             let at = format!("{role:?} {distribution} {variant:?}");
             let actions = plants.actions(role, distribution, variant).unwrap();
             let last = actions.iter().rposition(|a| {
@@ -538,10 +544,7 @@ fn format_refusals() {
     let lib = &library;
     // A good file loads, with the distributions of the check by default.
     let good = Plants::parse(&ssh_plant(SSH_GOOD), lib).unwrap();
-    assert_eq!(
-        good.plants()[0].distributions(),
-        ["debian 13", "ubuntu 24.04"]
-    );
+    assert_eq!(good.plants()[0].distributions(), RELEASES);
     refused(lib, "other = 1\n", "unknown field");
     refused(
         lib,
@@ -555,8 +558,8 @@ fn format_refusals() {
     );
     refused(
         lib,
-        &ssh_plant(&format!("distributions = [\"debian 12\"]\n{SSH_VALUES}")),
-        "distributions: the check does not run on \"debian 12\"",
+        &ssh_plant(&format!("distributions = [\"debian 11\"]\n{SSH_VALUES}")),
+        "distributions: the check does not run on \"debian 11\"",
     );
     refused(
         lib,

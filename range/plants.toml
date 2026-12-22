@@ -64,7 +64,7 @@ values = [{ fact = "sshd_option", argument = "ciphers", planted_value = "chacha2
 
 [[plant]]
 check = "ssh-ciphers-fips"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 planted = [
   { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers +aes256-cbc\n", mode = "0644", owner = "root", group = "root" },
   { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
@@ -90,7 +90,7 @@ values = [{ fact = "sshd_option", argument = "ciphers", planted_value = "chacha2
 
 [[plant]]
 check = "ssh-ciphers-no-weak"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "debian 12", "ubuntu 22.04"]
 planted = [
   { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers +aes256-cbc\n", mode = "0644", owner = "root", group = "root" },
   { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
@@ -176,6 +176,32 @@ clean = [
 values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
 
 [[plant]]
+check = "ssh-kex-fips"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-kex-fips"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,sntrup761x25519-sha512@openssh.com,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
 check = "ssh-kex-no-weak"
 distributions = ["debian 13"]
 planted = [
@@ -200,6 +226,32 @@ clean = [
   { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
 ]
 values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-kex-no-weak"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-kex-no-weak"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,sntrup761x25519-sha512@openssh.com,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
 
 [[plant]]
 check = "ssh-login-grace-time"
@@ -459,6 +511,20 @@ planted = [{ action = "install_package", name = "libde265-0", version = "1.0.15-
 clean = [{ action = "install_package", name = "libde265-0", version = "1.0.15-1ubuntu0.2" }]
 values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.15-1build3", clean_value = "1.0.15-1ubuntu0.2" }]
 
+[[plant]]
+check = "package-below-fixed"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "libde265-0", version = "1.0.11-1+deb12u2" }]
+clean = [{ action = "install_package", name = "libde265-0", version = "1.0.11-1+deb12u4" }]
+values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.11-1+deb12u2", clean_value = "1.0.11-1+deb12u4" }]
+
+[[plant]]
+check = "package-below-fixed"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "libde265-0", version = "1.0.8-1" }]
+clean = [{ action = "install_package", name = "libde265-0", version = "1.0.8-1ubuntu0.3" }]
+values = [{ fact = "package_version", argument = "libde265-0", planted_value = "1.0.8-1", clean_value = "1.0.8-1ubuntu0.3" }]
+
 # The stock file of nftables.service has three chains that filter nothing, so the ruleset stays as
 # open as without it. A clean machine loads the table of the step firewall_default_drop at each
 # boot. It accepts the ports that listen on a clean machine: 22, and 5355 of systemd-resolved,
@@ -511,7 +577,7 @@ values = [{ fact = "firewall_input", planted_value = "none accept no no", clean_
 # systemd-networkd.
 [[plant]]
 check = "firewall-open-ports-ruled"
-distributions = ["debian 13"]
+distributions = ["debian 13", "debian 12"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/seawall-range-8081.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -531,7 +597,7 @@ values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.serv
 
 [[plant]]
 check = "firewall-open-ports-ruled"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/seawall-range-8081.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -551,7 +617,7 @@ values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.serv
 
 [[plant]]
 check = "firewall-unexpected-listener"
-distributions = ["debian 13"]
+distributions = ["debian 13", "debian 12"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/seawall-range-9999.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -571,7 +637,7 @@ values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.serv
 
 [[plant]]
 check = "firewall-unexpected-listener"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/seawall-range-9999.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -620,7 +686,7 @@ values = [{ fact = "firewall_input", planted_value = "mixed drop yes no", clean_
 # only. A service check needs a unit that is active or enabled, and most packages turn their unit
 # on when they are installed. A file that a service reads at its first start is written before its
 # package. A clean machine has no package of the area, except for rsync and apport, which the
-# Ubuntu image has.
+# Ubuntu images have.
 
 [[plant]]
 check = "package-ftp-client-absent"
@@ -647,6 +713,28 @@ values = [
 ]
 
 [[plant]]
+check = "package-ftp-client-absent"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "ftp", version = "20210827-4" }]
+values = [
+  { fact = "package_version", argument = "ftp", planted_value = "20210827-4", clean_value = "not-installed" },
+  { fact = "package_version", argument = "tnftp", planted_value = "20210827-4+b1", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-ftp-client-absent"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "ftp", version = "20210827-4build1" }]
+clean = [
+  { action = "remove_package", name = "ftp" },
+  { action = "remove_package", name = "tnftp" },
+]
+values = [
+  { fact = "package_version", argument = "ftp", planted_value = "20210827-4build1", clean_value = "not-installed" },
+  { fact = "package_version", argument = "tnftp", planted_value = "20210827-4build1", clean_value = "not-installed" },
+]
+
+[[plant]]
 check = "package-nis-client-absent"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "nis", version = "4.5" }]
@@ -662,6 +750,24 @@ planted = [{ action = "install_package", name = "nis", version = "4.5" }]
 values = [
   { fact = "package_version", argument = "nis", planted_value = "4.5", clean_value = "not-installed" },
   { fact = "package_version", argument = "ypbind-mt", planted_value = "2.7.2-3build1", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-nis-client-absent"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "nis", version = "4.5" }]
+values = [
+  { fact = "package_version", argument = "nis", planted_value = "4.5", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ypbind-mt", planted_value = "2.7.2-2+b1", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-nis-client-absent"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "nis", version = "4.4" }]
+values = [
+  { fact = "package_version", argument = "nis", planted_value = "4.4", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ypbind-mt", planted_value = "2.7.2-2", clean_value = "not-installed" },
 ]
 
 [[plant]]
@@ -696,6 +802,24 @@ values = [
 ]
 
 [[plant]]
+check = "package-rsh-client-absent"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "rsh-client", version = "0.17-24" }]
+values = [
+  { fact = "package_version", argument = "rsh-client", planted_value = "0.17-24", clean_value = "not-installed" },
+  { fact = "package_version", argument = "rsh-redone-client", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-rsh-client-absent"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "rsh-client", version = "0.17-22" }]
+values = [
+  { fact = "package_version", argument = "rsh-client", planted_value = "0.17-22", clean_value = "not-installed" },
+  { fact = "package_version", argument = "rsh-redone-client", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
 check = "package-telnet-client-absent"
 # telnet is an empty package that installs inetutils-telnet.
 distributions = ["debian 13"]
@@ -719,6 +843,26 @@ values = [
 ]
 
 [[plant]]
+check = "package-telnet-client-absent"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "telnet", version = "0.17+2.4-2+deb12u3" }]
+values = [
+  { fact = "package_version", argument = "telnet", planted_value = "0.17+2.4-2+deb12u3", clean_value = "not-installed" },
+  { fact = "package_version", argument = "inetutils-telnet", planted_value = "2:2.4-2+deb12u3", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-telnet-client-absent"
+# telnet is a package of its own here and does not install inetutils-telnet.
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "telnet", version = "0.17-44build1" }]
+clean = [{ action = "remove_package", name = "telnet" }]
+values = [
+  { fact = "package_version", argument = "telnet", planted_value = "0.17-44build1", clean_value = "not-installed" },
+  { fact = "package_version", argument = "inetutils-telnet", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
 check = "service-avahi-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "avahi-daemon", version = "0.8-16" }]
@@ -731,6 +875,24 @@ values = [
 check = "service-avahi-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "avahi-daemon", version = "0.8-13ubuntu6.2" }]
+values = [
+  { fact = "unit", argument = "avahi-daemon.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "avahi-daemon.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-avahi-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "avahi-daemon", version = "0.8-10+deb12u1" }]
+values = [
+  { fact = "unit", argument = "avahi-daemon.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "avahi-daemon.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-avahi-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "avahi-daemon", version = "0.8-5ubuntu5.6" }]
 values = [
   { fact = "unit", argument = "avahi-daemon.service", planted_value = "enabled active", clean_value = "not-found" },
   { fact = "unit", argument = "avahi-daemon.socket", planted_value = "enabled active", clean_value = "not-found" },
@@ -750,6 +912,18 @@ planted = [{ action = "install_package", name = "bluez", version = "5.72-0ubuntu
 values = [{ fact = "unit", argument = "bluetooth.service", planted_value = "enabled inactive", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-bluetooth-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "bluez", version = "5.66-1+deb12u3" }]
+values = [{ fact = "unit", argument = "bluetooth.service", planted_value = "enabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-bluetooth-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "bluez", version = "5.64-0ubuntu1.6" }]
+values = [{ fact = "unit", argument = "bluetooth.service", planted_value = "enabled inactive", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-cups-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "cups-daemon", version = "2.4.10-3+deb13u2" }]
@@ -762,6 +936,24 @@ values = [
 check = "service-cups-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "cups-daemon", version = "2.4.7-1.2ubuntu7.17" }]
+values = [
+  { fact = "unit", argument = "cups.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "cups.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-cups-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "cups-daemon", version = "2.4.2-3+deb12u11" }]
+values = [
+  { fact = "unit", argument = "cups.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "cups.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-cups-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "cups-daemon", version = "2.4.1op1-1ubuntu4.24" }]
 values = [
   { fact = "unit", argument = "cups.service", planted_value = "enabled active", clean_value = "not-found" },
   { fact = "unit", argument = "cups.socket", planted_value = "enabled active", clean_value = "not-found" },
@@ -790,6 +982,28 @@ values = [
 ]
 
 [[plant]]
+check = "service-dhcp-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "kea-dhcp4-server", version = "2.2.0-6" }]
+values = [
+  { fact = "unit", argument = "isc-dhcp-server.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "isc-dhcp-server6.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp4-server.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp6-server.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-dhcp-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "kea-dhcp4-server", version = "2.0.2-1ubuntu0.1" }]
+values = [
+  { fact = "unit", argument = "isc-dhcp-server.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "isc-dhcp-server6.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp4-server.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "kea-dhcp6-server.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
 check = "service-dns-server-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "bind9", version = "1:9.20.30-1~deb13u1" }]
@@ -799,6 +1013,18 @@ values = [{ fact = "unit", argument = "named.service", planted_value = "enabled 
 check = "service-dns-server-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "bind9", version = "1:9.18.39-0ubuntu0.24.04.9" }]
+values = [{ fact = "unit", argument = "named.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-dns-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "bind9", version = "1:9.18.49-1~deb12u3" }]
+values = [{ fact = "unit", argument = "named.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-dns-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "bind9", version = "1:9.18.39-0ubuntu0.22.04.8" }]
 values = [{ fact = "unit", argument = "named.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
@@ -821,6 +1047,24 @@ planted = [
 values = [{ fact = "unit", argument = "dnsmasq.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-dnsmasq-off"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/dnsmasq.d/seawall-range.conf", content = "port=0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "dnsmasq", version = "2.90-4~deb12u2" },
+]
+values = [{ fact = "unit", argument = "dnsmasq.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-dnsmasq-off"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/dnsmasq.d/seawall-range.conf", content = "port=0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "dnsmasq", version = "2.91-0ubuntu0.22.04.2" },
+]
+values = [{ fact = "unit", argument = "dnsmasq.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-ftp-server-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "vsftpd", version = "3.0.5-0.2" }]
@@ -835,6 +1079,28 @@ values = [
 check = "service-ftp-server-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "vsftpd", version = "3.0.5-0ubuntu3.1" }]
+values = [
+  { fact = "unit", argument = "proftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "proftpd.socket", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "pure-ftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "vsftpd.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-ftp-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "vsftpd", version = "3.0.3-13+b2" }]
+values = [
+  { fact = "unit", argument = "proftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "proftpd.socket", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "pure-ftpd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "vsftpd.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-ftp-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "vsftpd", version = "3.0.5-0ubuntu1.1" }]
 values = [
   { fact = "unit", argument = "proftpd.service", planted_value = "not-found", clean_value = "not-found" },
   { fact = "unit", argument = "proftpd.socket", planted_value = "not-found", clean_value = "not-found" },
@@ -865,6 +1131,28 @@ values = [
 ]
 
 [[plant]]
+check = "service-inetd-off"
+# The package has no unit file and no alias, so systemd makes the unit from its init script, and it
+# is active.
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "inetutils-inetd", version = "2:2.4-2+deb12u3" }]
+values = [
+  { fact = "unit", argument = "inetd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "inetutils-inetd.service", planted_value = "generated active", clean_value = "not-found" },
+  { fact = "unit", argument = "xinetd.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-inetd-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "inetutils-inetd", version = "2:2.2-2ubuntu0.2" }]
+values = [
+  { fact = "unit", argument = "inetd.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "inetutils-inetd.service", planted_value = "generated active", clean_value = "not-found" },
+  { fact = "unit", argument = "xinetd.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
 check = "service-ldap-server-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "slapd", version = "2.6.10+dfsg-1" }]
@@ -874,6 +1162,18 @@ values = [{ fact = "unit", argument = "slapd.service", planted_value = "enabled 
 check = "service-ldap-server-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "slapd", version = "2.6.10+dfsg-0ubuntu0.24.04.1" }]
+values = [{ fact = "unit", argument = "slapd.service", planted_value = "generated active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-ldap-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "slapd", version = "2.5.13+dfsg-5" }]
+values = [{ fact = "unit", argument = "slapd.service", planted_value = "generated active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-ldap-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "slapd", version = "2.5.20+dfsg-0ubuntu0.22.04.1" }]
 values = [{ fact = "unit", argument = "slapd.service", planted_value = "generated active", clean_value = "not-found" }]
 
 [[plant]]
@@ -895,6 +1195,24 @@ values = [
 ]
 
 [[plant]]
+check = "service-mail-imap-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "dovecot-imapd", version = "1:2.3.19.1+dfsg1-2.1+deb12u7" }]
+values = [
+  { fact = "unit", argument = "dovecot.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "dovecot.socket", planted_value = "disabled inactive", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-mail-imap-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "dovecot-imapd", version = "1:2.3.16+dfsg1-3ubuntu2.9" }]
+values = [
+  { fact = "unit", argument = "dovecot.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "dovecot.socket", planted_value = "disabled inactive", clean_value = "not-found" },
+]
+
+[[plant]]
 check = "service-mta-local-only"
 # An unattended install of postfix sets inet_interfaces = all.
 distributions = ["debian 13"]
@@ -908,6 +1226,18 @@ planted = [{ action = "install_package", name = "postfix", version = "3.8.6-1ubu
 values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 25 non-local postfix@-.service no", clean_value = "tcp 22 non-local ssh.service no" }]
 
 [[plant]]
+check = "service-mta-local-only"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "postfix", version = "3.7.11-0+deb12u1" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 25 non-local postfix@-.service no", clean_value = "tcp 22 non-local ssh.service no" }]
+
+[[plant]]
+check = "service-mta-local-only"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "postfix", version = "3.6.4-1ubuntu1.4" }]
+values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 25 non-local postfix@-.service no", clean_value = "tcp 22 non-local ssh.service no" }]
+
+[[plant]]
 check = "service-nfs-server-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "nfs-kernel-server", version = "1:2.8.3-1" }]
@@ -917,6 +1247,18 @@ values = [{ fact = "unit", argument = "nfs-server.service", planted_value = "ena
 check = "service-nfs-server-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "nfs-kernel-server", version = "1:2.6.4-3ubuntu5.1" }]
+values = [{ fact = "unit", argument = "nfs-server.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-nfs-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "nfs-kernel-server", version = "1:2.6.2-4+deb12u1" }]
+values = [{ fact = "unit", argument = "nfs-server.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-nfs-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "nfs-kernel-server", version = "1:2.6.1-1ubuntu1.2" }]
 values = [{ fact = "unit", argument = "nfs-server.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
@@ -941,6 +1283,26 @@ planted = [
 values = [{ fact = "unit", argument = "ypserv.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-nis-server-off"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/defaultdomain", content = "seawall-range\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "ypserv", version = "4.2-1+b2" },
+  { action = "systemctl", verb = "enable-now", unit = "ypserv.service" },
+]
+values = [{ fact = "unit", argument = "ypserv.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-nis-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/defaultdomain", content = "seawall-range\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "ypserv", version = "4.1-2" },
+  { action = "systemctl", verb = "enable-now", unit = "ypserv.service" },
+]
+values = [{ fact = "unit", argument = "ypserv.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-rpcbind-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "rpcbind", version = "1.2.7-1" }]
@@ -953,6 +1315,24 @@ values = [
 check = "service-rpcbind-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "rpcbind", version = "1.2.6-7ubuntu2" }]
+values = [
+  { fact = "unit", argument = "rpcbind.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "rpcbind.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-rpcbind-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "rpcbind", version = "1.2.6-6+b1" }]
+values = [
+  { fact = "unit", argument = "rpcbind.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "rpcbind.socket", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-rpcbind-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "rpcbind", version = "1.2.6-2build1" }]
 values = [
   { fact = "unit", argument = "rpcbind.service", planted_value = "enabled active", clean_value = "not-found" },
   { fact = "unit", argument = "rpcbind.socket", planted_value = "enabled active", clean_value = "not-found" },
@@ -979,6 +1359,24 @@ planted = [
 values = [{ fact = "unit", argument = "rsync.service", planted_value = "enabled inactive", clean_value = "disabled inactive" }]
 
 [[plant]]
+check = "service-rsync-server-off"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "rsync", version = "3.5.0+ds1-0+deb12u1" },
+  { action = "systemctl", verb = "enable-now", unit = "rsync.service" },
+]
+values = [{ fact = "unit", argument = "rsync.service", planted_value = "enabled inactive", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-rsync-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "install_package", name = "rsync", version = "3.2.8-0ubuntu0.22.04.2" },
+  { action = "systemctl", verb = "enable-now", unit = "rsync.service" },
+]
+values = [{ fact = "unit", argument = "rsync.service", planted_value = "enabled inactive", clean_value = "disabled inactive" }]
+
+[[plant]]
 check = "service-samba-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "samba", version = "2:4.22.11+dfsg-0+deb13u2" }]
@@ -1000,6 +1398,27 @@ values = [
 ]
 
 [[plant]]
+check = "service-samba-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "samba", version = "2:4.17.12+dfsg-0+deb12u4" }]
+values = [
+  { fact = "unit", argument = "smbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "nmbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "samba-ad-dc.service", planted_value = "enabled inactive", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-samba-off"
+# The package masks the unit of the domain controller.
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "samba", version = "2:4.15.13+dfsg-0ubuntu1.17" }]
+values = [
+  { fact = "unit", argument = "smbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "nmbd.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "samba-ad-dc.service", planted_value = "masked inactive", clean_value = "not-found" },
+]
+
+[[plant]]
 check = "service-snmp-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "snmpd", version = "5.9.4+dfsg-2+deb13u1" }]
@@ -1012,8 +1431,20 @@ planted = [{ action = "install_package", name = "snmpd", version = "5.9.4+dfsg-1
 values = [{ fact = "unit", argument = "snmpd.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-snmp-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "snmpd", version = "5.9.3+dfsg-2+deb12u1" }]
+values = [{ fact = "unit", argument = "snmpd.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-snmp-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "snmpd", version = "5.9.1+dfsg-1ubuntu2.10" }]
+values = [{ fact = "unit", argument = "snmpd.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-ssh-active"
-distributions = ["debian 13"]
+distributions = ["debian 13", "debian 12", "ubuntu 22.04"]
 not_on_range = "the tool signs in to the machine through this service, so a planted machine would refuse every read"
 values = [{ fact = "unit", argument = "ssh.service", planted_value = "disabled inactive", clean_value = "enabled active" }]
 
@@ -1083,6 +1514,62 @@ StandardInput=socket
 values = [{ fact = "unit", argument = "inetutils-telnetd.socket", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-telnet-server-off"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "inetutils-telnetd", version = "2:2.4-2+deb12u3" },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd.socket", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted telnet server on port 23
+
+[Socket]
+ListenStream=23
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+''' },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd@.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: one connection of the planted telnet server
+
+[Service]
+ExecStart=-/usr/sbin/telnetd
+StandardInput=socket
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "inetutils-telnetd.socket" },
+]
+values = [{ fact = "unit", argument = "inetutils-telnetd.socket", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-telnet-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "install_package", name = "inetutils-telnetd", version = "2:2.2-2ubuntu0.2" },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd.socket", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the planted telnet server on port 23
+
+[Socket]
+ListenStream=23
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+''' },
+  { action = "write_file", path = "/etc/systemd/system/inetutils-telnetd@.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: one connection of the planted telnet server
+
+[Service]
+ExecStart=-/usr/sbin/telnetd
+StandardInput=socket
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "inetutils-telnetd.socket" },
+]
+values = [{ fact = "unit", argument = "inetutils-telnetd.socket", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-tftp-server-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "tftpd-hpa", version = "5.2+20240610-3" }]
@@ -1092,6 +1579,18 @@ values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "enab
 check = "service-tftp-server-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "tftpd-hpa", version = "5.2+20150808-1.4build1" }]
+values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "generated active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-tftp-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "tftpd-hpa", version = "5.2+20150808-1.4" }]
+values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "generated active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-tftp-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "tftpd-hpa", version = "5.2+20150808-1.2build2" }]
 values = [{ fact = "unit", argument = "tftpd-hpa.service", planted_value = "generated active", clean_value = "not-found" }]
 
 [[plant]]
@@ -1107,6 +1606,18 @@ planted = [{ action = "install_package", name = "squid", version = "6.14-0ubuntu
 values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-web-proxy-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "squid", version = "5.7-2+deb12u6" }]
+values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-web-proxy-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "squid", version = "5.9-0ubuntu0.22.04.8" }]
+values = [{ fact = "unit", argument = "squid.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-web-server-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "nginx", version = "1.26.3-3+deb13u12" }]
@@ -1119,6 +1630,24 @@ values = [
 check = "service-web-server-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "nginx", version = "1.24.0-2ubuntu7.23" }]
+values = [
+  { fact = "unit", argument = "apache2.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "nginx.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-web-server-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "nginx", version = "1.22.1-9+deb12u12" }]
+values = [
+  { fact = "unit", argument = "apache2.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "nginx.service", planted_value = "enabled active", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-web-server-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "nginx", version = "1.18.0-6ubuntu14.25" }]
 values = [
   { fact = "unit", argument = "apache2.service", planted_value = "not-found", clean_value = "not-found" },
   { fact = "unit", argument = "nginx.service", planted_value = "enabled active", clean_value = "not-found" },
@@ -1156,9 +1685,39 @@ values = [
 ]
 
 [[plant]]
+check = "service-x-display-manager-off"
+distributions = ["debian 12"]
+planted = [
+  { action = "write_file", path = "/etc/lightdm/lightdm.conf.d/90-seawall-range.conf", content = "[LightDM]\nstart-default-seat=false\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "lightdm", version = "1.26.0-8+deb12u1" },
+  { action = "systemctl", verb = "enable-now", unit = "lightdm.service" },
+]
+values = [
+  { fact = "unit", argument = "gdm.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "gdm3.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "lightdm.service", planted_value = "enabled active", clean_value = "not-found" },
+  { fact = "unit", argument = "sddm.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
+check = "service-x-display-manager-off"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "write_file", path = "/etc/lightdm/lightdm.conf.d/90-seawall-range.conf", content = "[LightDM]\nstart-default-seat=false\n", mode = "0644", owner = "root", group = "root" },
+  { action = "install_package", name = "lightdm", version = "1.30.0-0ubuntu5" },
+  { action = "systemctl", verb = "enable-now", unit = "lightdm.service" },
+]
+values = [
+  { fact = "unit", argument = "gdm.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "gdm3.service", planted_value = "not-found", clean_value = "not-found" },
+  { fact = "unit", argument = "lightdm.service", planted_value = "indirect active", clean_value = "not-found" },
+  { fact = "unit", argument = "sddm.service", planted_value = "not-found", clean_value = "not-found" },
+]
+
+[[plant]]
 check = "package-prelink-absent"
 # The archive has no prelink. An entry of the dpkg status file stands in for it, as for rsh-client.
-distributions = ["debian 13"]
+distributions = ["debian 13", "debian 12"]
 planted = [
   { action = "write_file", path = "/var/lib/dpkg/info/prelink.list", content = "", mode = "0644", owner = "root", group = "root" },
   { action = "append_line", path = "/var/lib/dpkg/status", line = "Package: prelink" },
@@ -1178,6 +1737,12 @@ check = "package-prelink-absent"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "prelink", version = "0.0.20131005-1.1ubuntu1" }]
 values = [{ fact = "package_version", argument = "prelink", planted_value = "0.0.20131005-1.1ubuntu1", clean_value = "not-installed" }]
+
+[[plant]]
+check = "package-prelink-absent"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "prelink", version = "0.0.20131005-1.1" }]
+values = [{ fact = "package_version", argument = "prelink", planted_value = "0.0.20131005-1.1", clean_value = "not-installed" }]
 
 [[plant]]
 check = "service-failed-units"
@@ -1231,6 +1796,18 @@ planted = [{ action = "install_package", name = "ldap-utils", version = "2.6.10+
 values = [{ fact = "package_version", argument = "ldap-utils", planted_value = "2.6.10+dfsg-0ubuntu0.24.04.1", clean_value = "not-installed" }]
 
 [[plant]]
+check = "package-ldap-client-absent"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "ldap-utils", version = "2.5.13+dfsg-5" }]
+values = [{ fact = "package_version", argument = "ldap-utils", planted_value = "2.5.13+dfsg-5", clean_value = "not-installed" }]
+
+[[plant]]
+check = "package-ldap-client-absent"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "ldap-utils", version = "2.5.20+dfsg-0ubuntu0.22.04.1" }]
+values = [{ fact = "package_version", argument = "ldap-utils", planted_value = "2.5.20+dfsg-0ubuntu0.22.04.1", clean_value = "not-installed" }]
+
+[[plant]]
 check = "package-talk-absent"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "talk", version = "0.17-19" }]
@@ -1249,9 +1826,27 @@ values = [
 ]
 
 [[plant]]
+check = "package-talk-absent"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "talk", version = "0.17-18" }]
+values = [
+  { fact = "package_version", argument = "talk", planted_value = "0.17-18", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ntalk", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
+check = "package-talk-absent"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "talk", version = "0.17-17" }]
+values = [
+  { fact = "package_version", argument = "talk", planted_value = "0.17-17", clean_value = "not-installed" },
+  { fact = "package_version", argument = "ntalk", planted_value = "not-installed", clean_value = "not-installed" },
+]
+
+[[plant]]
 check = "service-apport-off"
 # The archive has no apport, so a unit that does nothing stands in for it.
-distributions = ["debian 13"]
+distributions = ["debian 13", "debian 12"]
 planted = [
   { action = "write_file", path = "/etc/systemd/system/apport.service", mode = "0644", owner = "root", group = "root", content = '''
 [Unit]
@@ -1278,6 +1873,14 @@ clean = [{ action = "systemctl", verb = "mask-now", unit = "apport.service" }]
 values = [{ fact = "unit", argument = "apport.service", planted_value = "enabled active", clean_value = "masked inactive" }]
 
 [[plant]]
+check = "service-apport-off"
+# systemd makes the unit from the init script of the package.
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "systemctl", verb = "enable-now", unit = "apport.service" }]
+clean = [{ action = "systemctl", verb = "mask-now", unit = "apport.service" }]
+values = [{ fact = "unit", argument = "apport.service", planted_value = "generated active", clean_value = "masked inactive" }]
+
+[[plant]]
 check = "service-autofs-off"
 distributions = ["debian 13"]
 planted = [{ action = "install_package", name = "autofs", version = "5.1.9-1.2+b1" }]
@@ -1290,8 +1893,20 @@ planted = [{ action = "install_package", name = "autofs", version = "5.1.9-1ubun
 values = [{ fact = "unit", argument = "autofs.service", planted_value = "enabled active", clean_value = "not-found" }]
 
 [[plant]]
+check = "service-autofs-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "autofs", version = "5.1.8-2+deb12u2" }]
+values = [{ fact = "unit", argument = "autofs.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-autofs-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "autofs", version = "5.1.8-1ubuntu1.3" }]
+values = [{ fact = "unit", argument = "autofs.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
 check = "service-ctrl-alt-del-off"
-# The default of both images is the planted state. enable-now would start the target, which reboots
+# The default of every image is the planted state. enable-now would start the target, which reboots
 # the machine, so the planted action is unmask.
 planted = [{ action = "systemctl", verb = "unmask", unit = "ctrl-alt-del.target" }]
 clean = [{ action = "systemctl", verb = "mask-now", unit = "ctrl-alt-del.target" }]
@@ -1308,6 +1923,19 @@ check = "service-kdump-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.10.3ubuntu2" }]
 values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-kdump-off"
+distributions = ["debian 12"]
+planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.8.1" }]
+values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+
+[[plant]]
+check = "service-kdump-off"
+distributions = ["ubuntu 22.04"]
+planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.6.10ubuntu2.2" }]
+values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+
 # The checks of the accounts. They come after every base plant that installs a package or starts a
 # service, because an odd entry of /etc/passwd can stop the scripts of a package. guest and guest2
 # have an empty password. No password opens any other planted account: a password field holds
@@ -1515,6 +2143,18 @@ distributions = ["ubuntu 24.04"]
 not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
 values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "ubuntu 24.04" }]
 
+[[plant]]
+check = "boot-os-supported"
+distributions = ["debian 12"]
+not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
+values = [{ fact = "os_release", planted_value = "debian 10", clean_value = "debian 12" }]
+
+[[plant]]
+check = "boot-os-supported"
+distributions = ["ubuntu 22.04"]
+not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
+values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "ubuntu 22.04" }]
+
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails.
@@ -1538,8 +2178,28 @@ planted = [
 ]
 values = [{ fact = "package_version", argument = "libde265-0" }]
 
+[[plant]]
+check = "package-below-fixed"
+variant = "dpkg-unreadable"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "libde265-0", version = "1.0.11-1+deb12u2" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
+]
+values = [{ fact = "package_version", argument = "libde265-0" }]
+
+[[plant]]
+check = "package-below-fixed"
+variant = "dpkg-unreadable"
+distributions = ["ubuntu 22.04"]
+planted = [
+  { action = "install_package", name = "libde265-0", version = "1.0.8-1" },
+  { action = "append_line", path = "/var/lib/dpkg/status", line = "seawall-range not a dpkg field" },
+]
+values = [{ fact = "package_version", argument = "libde265-0" }]
+
 # The variant ufw-allow-ssh: ufw is on, denies incoming traffic by default and allows port 22 with
-# no limit. The rules files are those that `ufw allow 22/tcp` writes. The Ubuntu image has ufw.
+# no limit. The rules files are those that `ufw allow 22/tcp` writes. The Ubuntu images have ufw.
 [[plant]]
 check = "firewall-ufw-rate-limit"
 variant = "ufw-allow-ssh"
@@ -1634,8 +2294,99 @@ values = [{ fact = "firewall_input", planted_value = "ufw drop no no" }]
 [[plant]]
 check = "firewall-ufw-rate-limit"
 variant = "ufw-allow-ssh"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
 planted = [
+  { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/user6.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/ufw.conf", mode = "0644", owner = "root", group = "root", content = "ENABLED=yes\nLOGLEVEL=low\n" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ufw.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "ufw drop no no" }]
+
+[[plant]]
+check = "firewall-ufw-rate-limit"
+variant = "ufw-allow-ssh"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "ufw", version = "0.36.2-1" },
   { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
 *filter
 :ufw-user-input - [0:0]
@@ -1847,8 +2598,129 @@ values = [{ fact = "firewall_input", planted_value = "mixed drop yes no" }]
 [[plant]]
 check = "firewall-one-manager"
 variant = "two-managers"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
 planted = [
+  { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw-user-input - [0:0]
+:ufw-user-output - [0:0]
+:ufw-user-forward - [0:0]
+:ufw-before-logging-input - [0:0]
+:ufw-before-logging-output - [0:0]
+:ufw-before-logging-forward - [0:0]
+:ufw-user-logging-input - [0:0]
+:ufw-user-logging-output - [0:0]
+:ufw-user-logging-forward - [0:0]
+:ufw-after-logging-input - [0:0]
+:ufw-after-logging-output - [0:0]
+:ufw-after-logging-forward - [0:0]
+:ufw-logging-deny - [0:0]
+:ufw-logging-allow - [0:0]
+:ufw-user-limit - [0:0]
+:ufw-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 0.0.0.0/0 any 0.0.0.0/0 in
+-A ufw-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw-user-limit -j REJECT
+-A ufw-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/user6.rules", mode = "0640", owner = "root", group = "root", content = '''
+*filter
+:ufw6-user-input - [0:0]
+:ufw6-user-output - [0:0]
+:ufw6-user-forward - [0:0]
+:ufw6-before-logging-input - [0:0]
+:ufw6-before-logging-output - [0:0]
+:ufw6-before-logging-forward - [0:0]
+:ufw6-user-logging-input - [0:0]
+:ufw6-user-logging-output - [0:0]
+:ufw6-user-logging-forward - [0:0]
+:ufw6-after-logging-input - [0:0]
+:ufw6-after-logging-output - [0:0]
+:ufw6-after-logging-forward - [0:0]
+:ufw6-logging-deny - [0:0]
+:ufw6-logging-allow - [0:0]
+:ufw6-user-limit - [0:0]
+:ufw6-user-limit-accept - [0:0]
+### RULES ###
+
+### tuple ### allow tcp 22 ::/0 any ::/0 in
+-A ufw6-user-input -p tcp --dport 22 -j ACCEPT
+
+### END RULES ###
+
+### LOGGING ###
+-A ufw6-after-logging-input -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-after-logging-forward -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-I ufw6-logging-deny -m conntrack --ctstate INVALID -j RETURN -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-deny -j LOG --log-prefix "[UFW BLOCK] " -m limit --limit 3/min --limit-burst 10
+-A ufw6-logging-allow -j LOG --log-prefix "[UFW ALLOW] " -m limit --limit 3/min --limit-burst 10
+### END LOGGING ###
+
+### RATE LIMITING ###
+-A ufw6-user-limit -m limit --limit 3/minute -j LOG --log-prefix "[UFW LIMIT BLOCK] "
+-A ufw6-user-limit -j REJECT
+-A ufw6-user-limit-accept -j ACCEPT
+### END RATE LIMITING ###
+COMMIT
+''' },
+  { action = "write_file", path = "/etc/ufw/ufw.conf", mode = "0644", owner = "root", group = "root", content = "ENABLED=yes\nLOGLEVEL=low\n" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ufw.service" },
+  { action = "write_file", path = "/etc/seawall-target/nftables/seawall-default.nft", mode = "0644", owner = "root", group = "root", content = '''
+table inet seawall-default {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+		ct state established,related accept
+		ip protocol icmp accept
+		icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport { 22, 5355 } accept
+		udp dport 5355 accept
+	}
+}
+''' },
+  { action = "write_file", path = "/etc/systemd/system/seawall-range-firewall.service", mode = "0644", owner = "root", group = "root", content = '''
+[Unit]
+Description=Seawall range: the firewall table of a clean machine
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/seawall-target/nftables/seawall-default.nft
+
+[Install]
+WantedBy=multi-user.target
+''' },
+  { action = "systemctl", verb = "enable-now", unit = "seawall-range-firewall.service" },
+]
+values = [{ fact = "firewall_input", planted_value = "mixed drop yes no" }]
+
+[[plant]]
+check = "firewall-one-manager"
+variant = "two-managers"
+distributions = ["debian 12"]
+planted = [
+  { action = "install_package", name = "ufw", version = "0.36.2-1" },
   { action = "write_file", path = "/etc/ufw/user.rules", mode = "0640", owner = "root", group = "root", content = '''
 *filter
 :ufw-user-input - [0:0]
@@ -1969,7 +2841,7 @@ values = [{ fact = "firewall_input", planted_value = "mixed drop yes no" }]
 [[plant]]
 check = "boot-os-supported"
 variant = "os-release-old"
-distributions = ["debian 13"]
+distributions = ["debian 13", "debian 12"]
 planted = [
   { action = "write_file", path = "/etc/os-release", mode = "0644", owner = "root", group = "root", content = '''
 PRETTY_NAME="Debian GNU/Linux 10 (buster)"
@@ -1983,7 +2855,7 @@ values = [{ fact = "os_release", planted_value = "debian 10" }]
 [[plant]]
 check = "boot-os-supported"
 variant = "os-release-old"
-distributions = ["ubuntu 24.04"]
+distributions = ["ubuntu 24.04", "ubuntu 22.04"]
 planted = [
   { action = "write_file", path = "/etc/os-release", mode = "0644", owner = "root", group = "root", content = '''
 PRETTY_NAME="Ubuntu 18.04 LTS"

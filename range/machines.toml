@@ -56,6 +56,26 @@ fixed_version = "1.0.15-1ubuntu0.2"
 apt_snapshot = "20261216T000000Z"
 codename = "noble"
 
+# Debian 12 (bookworm), release build 20261217-2695. The SHA-256 was computed after the file
+# matched the build's published SHA512SUMS.
+[image.debian12]
+url = "https://cloud.debian.org/images/cloud/bookworm/20261217-2695/debian-12-genericcloud-amd64-20261217-2695.qcow2"
+sha256 = "bb108e06add4bcab69b0a4d2129d5cdb9024c51a996d9b8c0ff83993e07db3cb"
+planted_package = "libde265-0"
+planted_version = "1.0.11-1+deb12u2"
+fixed_version = "1.0.11-1+deb12u4"
+apt_snapshot = "20261221T000000Z"
+
+# Ubuntu 22.04 LTS (jammy), release build 20261213. The SHA-256 is the one of the build's
+# published SHA256SUMS, checked against the downloaded file.
+[image.ubuntu2204]
+url = "https://cloud-images.ubuntu.com/releases/jammy/release-20261213/ubuntu-22.04-server-cloudimg-amd64.img"
+sha256 = "3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143"
+planted_package = "libde265-0"
+planted_version = "1.0.8-1"
+fixed_version = "1.0.8-1ubuntu0.3"
+apt_snapshot = "20261221T000000Z"
+
 [[machine]]
 name = "debian-planted"
 image = "debian"
@@ -99,3 +119,47 @@ image = "ubuntu"
 distribution = "ubuntu 24.04"
 role = "default"
 ssh_port = 2206
+
+[[machine]]
+name = "debian12-planted"
+image = "debian12"
+distribution = "debian 12"
+role = "planted"
+ssh_port = 2207
+address = "127.0.0.4"
+
+[[machine]]
+name = "debian12-clean"
+image = "debian12"
+distribution = "debian 12"
+role = "clean"
+ssh_port = 2208
+
+[[machine]]
+name = "debian12-default"
+image = "debian12"
+distribution = "debian 12"
+role = "default"
+ssh_port = 2209
+
+[[machine]]
+name = "ubuntu2204-planted"
+image = "ubuntu2204"
+distribution = "ubuntu 22.04"
+role = "planted"
+ssh_port = 2210
+address = "127.0.0.5"
+
+[[machine]]
+name = "ubuntu2204-clean"
+image = "ubuntu2204"
+distribution = "ubuntu 22.04"
+role = "clean"
+ssh_port = 2211
+
+[[machine]]
+name = "ubuntu2204-default"
+image = "ubuntu2204"
+distribution = "ubuntu 22.04"
+role = "default"
+ssh_port = 2212

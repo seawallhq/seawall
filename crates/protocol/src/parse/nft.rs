@@ -569,7 +569,8 @@ fn set_elements(block: &str) -> Vec<String> {
 /// or other blocks, and `flags dormant`. nftables 1.1.3 can write a comment after the brace of a
 /// table line, from a word that starts with `#`, which is not read. Of the other blocks, only the
 /// elements of named sets are kept. In a chain, the `type ... hook ...` line, `comment` and
-/// `devices` lines, and rules, which can span lines while their braces are open. Braces inside
+/// `devices` lines, and rules, which can span lines while their braces are open. A line that starts
+/// with `#` is a rule in a chain and is not read anywhere else. Braces inside
 /// quoted strings do not count. Any other structure is refused.
 pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
     let mut out = Structure::default();
@@ -585,7 +586,9 @@ pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
         let line = raw
             .trim_start_matches([' ', '\t'])
             .trim_end_matches([' ', '\t']);
-        if line.is_empty() || line.starts_with('#') {
+        // A rule of a chain starts with `#` when nftables 1.0.2 prints its first match as a comment.
+        let rule_line = depth == 2 && !in_rule && skip <= 0;
+        if line.is_empty() || (line.starts_with('#') && !rule_line) {
             continue;
         }
         if in_rule {
