@@ -1808,9 +1808,12 @@ fn comparisons_fit_the_value_forms() {
     for (text, fits) in cases {
         let c = comparison(text);
         for (fact, form) in forms {
-            if c.fits(form) != fits.contains(&fact) {
-                eprintln!("MM {} {text} on {}", c.fits(form), fact.name());
-            }
+            assert_eq!(
+                c.fits(form),
+                fits.contains(&fact),
+                "{text} on {}",
+                fact.name()
+            );
         }
     }
 }
