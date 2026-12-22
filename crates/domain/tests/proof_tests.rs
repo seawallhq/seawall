@@ -828,6 +828,17 @@ async fn a_cname_is_followed_once() {
     assert_eq!(target(&proof), ("t.other.test", expected.to_vec()));
     assert_proved(&proof);
 
+    // The code of a reply with a CNAME speaks of the target, so NXDOMAIN does not undo the link.
+    let mut world = linked(&[LINK], &[&token], &[&token]).await;
+    let mut no_name = answer(&[LINK]);
+    no_name.metadata.response_code = ResponseCode::NXDomain;
+    let handler = serves_but(&z(&[]), on(RrType::TXT, Act::Send(no_name)));
+    world.server(Z2, handler).await;
+    let proof = world.prove("z.test").await;
+    assert_eq!(list(&proof.servers), both("cname", "cname"));
+    assert_eq!(target(&proof), ("t.other.test", expected.to_vec()));
+    assert_proved(&proof);
+
     // One server of the target without the token.
     let world = linked(&[LINK], &[&token], &[]).await;
     let proof = world.prove("z.test").await;
@@ -1066,6 +1077,41 @@ async fn a_failed_question_for_the_servers_is_never_a_proof() {
     assert_proved(&world.prove("z.test").await);
     assert_proved(&world.prove("sub.z.test").await);
     assert_proved(&world.prove("link.z.test").await);
+}
+
+#[tokio::test]
+async fn a_zone_that_lists_no_servers_of_its_own_is_never_a_proof() {
+    // Its servers give the token, and an empty answer to the NS question.
+    let (own, sub) = (z_token(), token_at("_seawall-proof.sub.z.test"));
+    let link = "_seawall-proof.link.z.test CNAME t.other.test";
+    let without_ns = [Z_GLUE[0], Z_GLUE[1], &own, &sub];
+    let mut world = two_zones().await;
+    for address in [Z1, Z2] {
+        world.server(address, serves(&without_ns)).await;
+    }
+    for domain in ["z.test", "sub.z.test"] {
+        let proof = world.prove(domain).await;
+        // The servers of the delegation are asked all the same.
+        assert_error(&proof, ProofError::Servfail, &both("token", "token"));
+        assert_eq!(without_token(&proof), [""; 0]);
+    }
+
+    // The same for the zone of the CNAME target.
+    let mut world = two_zones().await;
+    for address in [Z1, Z2] {
+        world.server(address, serves(&z(&[link]))).await;
+    }
+    let of_target = [O_GLUE[0], O_GLUE[1], &token_at("t.other.test")];
+    for address in [O1, O2] {
+        world.server(address, serves(&of_target)).await;
+    }
+    let proof = world.prove("link.z.test").await;
+    assert_error(&proof, ProofError::Servfail, &both("cname", "cname"));
+    let expected = [
+        format!("ns1.other.test {O1} token"),
+        format!("ns2.other.test {O2} token"),
+    ];
+    assert_eq!(target(&proof), ("t.other.test", expected.to_vec()));
 }
 
 #[tokio::test]

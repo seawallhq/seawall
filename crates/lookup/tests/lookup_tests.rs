@@ -290,6 +290,10 @@ fn reply(address: &str, query: &Message, name: &str, tcp: bool) -> Option<Vec<u8
                 reply.answers.push(record(name, RData::TXT(data)));
             }
         }
+        ("test", RrType::NS) => {
+            let ns = Name::from_labels(["ns", "test"].map(str::as_bytes)).expect("name");
+            reply.answers.push(record(name, RData::NS(NS(ns))));
+        }
         // The address that the root server gives as glue.
         ("ns.test", RrType::A) => {
             let data = RData::A(A(ZONE.parse().expect("address")));

@@ -211,7 +211,7 @@ pub enum ProofError {
     Malformed,
     /// A limit ended the search, or there are too many servers.
     Limit,
-    /// Servers replied, and none gave a usable reply.
+    /// Servers replied, and none gave a usable reply, or a zone named no servers of its own.
     Servfail,
 }
 

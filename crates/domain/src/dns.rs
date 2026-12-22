@@ -797,7 +797,8 @@ impl Resolver {
     ///
     /// The referrals end in a zone Z. It can still serve a zone below it, whose cut no referral
     /// shows, so its servers are asked for the NS records of the name and of each parent up to Z.
-    /// The first name that has some is the zone.
+    /// The first name that has some is the zone. When not even Z has some, the names of its
+    /// delegation are all that is known, and they can be incomplete.
     pub(crate) async fn name_servers(&self, name: &Name, budget: &mut Budget) -> NameServers {
         let mut zone = self.closest_zone(name);
         let mut asked = name.clone();
@@ -836,6 +837,10 @@ impl Resolver {
             {
                 servers.names.push(name);
             }
+        }
+        // The servers of a zone below the root replied, and named no server of it.
+        if servers.names.is_empty() && !servers.zone.is_root() {
+            servers.error.get_or_insert(ProofError::Servfail);
         }
         if servers.zone == zone.name {
             for name in &zone.ns {
