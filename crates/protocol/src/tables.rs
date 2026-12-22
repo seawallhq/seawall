@@ -1041,6 +1041,11 @@ pub const LISTENING_VALUES: [&str; 5] = [
     "non-local firewall=blocked",
 ];
 
+/// The settings whose value `sudo_defaults` prints, because a check reads it. Every other setting
+/// with a value prints `set`: `env_keep`, `passprompt` and others are free text that can hold a
+/// secret.
+pub const SUDO_DEFAULT_VALUES: [&str; 2] = ["logfile", "timestamp_timeout"];
+
 /// A program that the helper runs, by its absolute path. docs/designs/check_library.md, "The
 /// Rust helper", "Code rules", lists them. The table holds the programs of both sides, read and
 /// write. The paths are those of the packages of Debian 13 and Ubuntu 24.04, both merged-`/usr`.
@@ -1066,11 +1071,13 @@ pub enum Program {
     Usermod,
     /// `/usr/bin/chage`, package `passwd`.
     Chage,
+    /// `/usr/bin/cvtsudoers`, package `sudo`.
+    Cvtsudoers,
 }
 
 impl Program {
     /// Every program, in the order of the enum.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Sshd,
         Self::Systemctl,
         Self::Ss,
@@ -1081,6 +1088,7 @@ impl Program {
         Self::SystemdRun,
         Self::Usermod,
         Self::Chage,
+        Self::Cvtsudoers,
     ];
 
     /// The name of the program, as a reason line names it.
@@ -1096,6 +1104,7 @@ impl Program {
             Self::SystemdRun => "systemd-run",
             Self::Usermod => "usermod",
             Self::Chage => "chage",
+            Self::Cvtsudoers => "cvtsudoers",
         }
     }
 
@@ -1112,6 +1121,7 @@ impl Program {
             Self::SystemdRun => "/usr/bin/systemd-run",
             Self::Usermod => "/usr/sbin/usermod",
             Self::Chage => "/usr/bin/chage",
+            Self::Cvtsudoers => "/usr/bin/cvtsudoers",
         }
     }
 }

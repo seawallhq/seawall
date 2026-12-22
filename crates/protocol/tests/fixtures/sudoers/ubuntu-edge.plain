@@ -1,0 +1,55 @@
+Defaults env_reset
+Defaults mail_badpass
+Defaults\
+    secure_path=/usr/local/sbin\:/usr/local/bin\:/usr/sbin\:/usr/bin\:/sbin\:/bin\:/snap/bin
+Defaults use_pty
+Defaults !use_pty
+Defaults:guest !authenticate
+Defaults:ADM timestamp_timeout=60
+Defaults@H logfile="/var/log/a b.log"
+Defaults>root env_keep+="TOKEN=seawall-fixture-secret-1 B"
+Defaults!SH log_output
+Defaults!/usr/bin/foo !authenticate, passwd_tries=5
+Defaults:guest, ADM !requiretty
+Defaults:guest env_check-=X, !logfile, umask=0077, logfile="/x y"
+Defaults timestamp_timeout=-1, badpass_message="hello, this is a very long\
+    message with commas, and blanks and \"quotes\" and\
+    seawall-fixture-secret-2 so that the folding happens within quotes yes"
+
+User_Alias ADM = guest, %ops
+Host_Alias H = web1, 10.0.0.0/8
+Runas_Alias RA = root, daemon
+Cmnd_Alias SH = /bin/sh, /usr/bin/bash -c "a b"
+
+root ALL = (ALL : ALL) ALL
+
+%admin ALL = (ALL) ALL
+
+%sudo ALL = (ALL : ALL) ALL
+
+ADM ALL = (RA) NOPASSWD: SH, PASSWD: /bin/ls /root, !/bin/su
+
+guest ALL = (ALL) NOPASSWD: ALL
+
+guest ALL = (ALL) NOPASSWD: ALL
+
+guest web1 = /bin/cat : web2 = SETENV: NOEXEC: /bin/tac x\,y\
+    --password\=seawall-fixture-secret-3
+
+#1001 ALL = sudoedit /etc/hosts,\
+    sha224:0GomF8mNN3wlDt1HD9XldjJ3SNgpFdbjO1+NsQ== /bin/ls, list
+
+"dom user" ALL = /usr/bin/a\ b c, ^/usr/bin/(x|y) z$, /usr/bin/m\
+    ^--token=seawall-fixture-secret-4.*$
+
+!guest, +ng, %#33, %:nug ALL = ( : adm) ROLE=x CWD=/tmp TIMEOUT=300 /bin/date,\
+    NOTBEFORE=20200101000000Z ALL
+
+seawall-read ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper inspect,\
+    /usr/local/sbin/seawall-helper inspect *
+
+seawall-write ALL = (root) NOPASSWD: /usr/local/sbin/seawall-helper apply,\
+    /usr/local/sbin/seawall-helper apply *, /usr/local/sbin/seawall-helper\
+    confirm, /usr/local/sbin/seawall-helper confirm *,\
+    /usr/local/sbin/seawall-helper reverse, /usr/local/sbin/seawall-helper\
+    reverse *, /usr/local/sbin/seawall-helper inspect helper_checksum

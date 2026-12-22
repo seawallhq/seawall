@@ -383,7 +383,8 @@ impl Check {
     /// Whether a finding of the check can have the item that `key` names, on any distribution.
     /// `Some` is the key of the item: the line of `has_line`, a name that field 1 of the fact's
     /// lines can print for `any_line`, the shared value of `duplicate_field`, the
-    /// `<protocol>/<port>` of a line of `listening_ports`, or the argument words of the read. `None` is the item of a read that takes no argument, whose
+    /// `<protocol>/<port>` of a line of `listening_ports`, a whole line of `sudo_rules`, or the
+    /// argument words of the read. `None` is the item of a read that takes no argument, whose
     /// key is the fact's name.
     pub fn can_have_item(&self, key: Option<&str>) -> bool {
         self.reads.iter().any(|read| {
@@ -399,6 +400,9 @@ impl Check {
                     Comparison::HasLine(line) => key == Some(line.as_str()),
                     Comparison::AnyLine(_) if form == ValueForm::ListeningPorts => {
                         key.is_some_and(is_socket_key)
+                    }
+                    Comparison::AnyLine(_) if form == ValueForm::SudoRules => {
+                        key.is_some_and(is_sudo_rule)
                     }
                     Comparison::DuplicateField(number) => {
                         key.is_some_and(|k| form.check_field(*number, k))
@@ -561,12 +565,16 @@ impl Check {
 
 /// Whether field 1 of a line of this form names what the line is about, so that it keys an
 /// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state, in a
-/// line of [`ValueForm::ListeningPorts`] it is only the protocol, and in a line of
-/// [`ValueForm::PamStack`] only the type of the rule.
+/// line of [`ValueForm::ListeningPorts`] it is only the protocol, in a line of
+/// [`ValueForm::PamStack`] only the type of the rule, and in a line of [`ValueForm::SudoRules`]
+/// only the file of the rule.
 fn lines_have_names(form: ValueForm) -> bool {
     !matches!(
         form,
-        ValueForm::UnitState | ValueForm::ListeningPorts | ValueForm::PamStack
+        ValueForm::UnitState
+            | ValueForm::ListeningPorts
+            | ValueForm::PamStack
+            | ValueForm::SudoRules
     )
 }
 
@@ -578,8 +586,13 @@ fn is_socket_key(key: &str) -> bool {
         .is_some_and(|(protocol, port)| form.check_field(1, protocol) && form.check_field(2, port))
 }
 
+/// Whether `key` is one line of [`ValueForm::SudoRules`], the key of its `any_line` item.
+fn is_sudo_rule(key: &str) -> bool {
+    key != "none" && !key.contains('\n') && ValueForm::SudoRules.check(key)
+}
+
 /// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
-/// has the key of its line's field 1, except for three forms:
+/// has the key of its line's field 1, except for four forms:
 ///
 /// *   In a line of [`ValueForm::UnitState`] that field is the unit file state, so the item gets
 ///     the key of the read, the unit: two units with the same value stay two items, and an
@@ -589,6 +602,9 @@ fn is_socket_key(key: &str) -> bool {
 ///     accept every port of the protocol.
 /// *   In a line of [`ValueForm::PamStack`] that field is only the type of the rule. The whole stack
 ///     is one item with the key of the read, the service, and each matching rule is one field.
+/// *   In a line of [`ValueForm::SudoRules`] that field is only the file of the rule, so the item
+///     gets the whole line as its key: with the file as the key, one accepted rule would accept
+///     every rule of the file.
 fn finding_items(
     read: &Read,
     comparison: &Comparison,
@@ -613,6 +629,7 @@ fn finding_items(
                 };
                 item.key = format!("{protocol}/{port}");
             }
+            ValueForm::SudoRules => item.key = item.fields.join(" "),
             _ => {}
         }
     }

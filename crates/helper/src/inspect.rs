@@ -1,4 +1,4 @@
-//! `inspect`: reads one of the helper's 25 facts, or each fact of a batch ([`batch_on`]). The
+//! `inspect`: reads one of the helper's 27 facts, or each fact of a batch ([`batch_on`]). The
 //! first 7 read as `run_fact` and the `fact_*` functions of `helper/seawall-helper` read them.
 //! `approver_keys` reads the approvers file with the file checks of a signed `apply`
 //! ([`crate::signature`]). `sshd_option` runs `sshd -T`, and `sshd_match_keywords` reads
@@ -7,6 +7,7 @@
 //! `systemctl show`. `file_meta` and `glob_meta` print the `lstat` of the paths behind a table
 //! key. `crate::files` reads `config_value`, `pam_stack` and `limits`. `accounts`, `groups`,
 //! `shells`, `root_path` and `shell_settings` read the account and login files and run no program.
+//! `sudo_defaults` and `sudo_rules` read the output of `cvtsudoers`.
 //! The programs run through [`crate::run`] and the files are read through [`crate::fsops`], behind
 //! the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of
 //! `protocol::parse` turn the outputs into the values.
@@ -23,7 +24,7 @@ use protocol::facts::{Fact, escape};
 use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::{
     FileMeta, ParseError, cgroup, dpkg_status, nft, nft_input, os_release, passwd_shadow,
-    shell_settings, ss, sshd, systemd_show,
+    shell_settings, ss, sshd, sudoers, systemd_show,
 };
 use protocol::tables::{Program, path_of, patterns_of};
 use rustix::fs::FileType;
@@ -67,6 +68,10 @@ pub const PROFILE_D: &str = "/etc/profile.d/*.sh";
 pub const ROOT_PROFILES: [&str; 3] = ["/root/.bash_profile", "/root/.bash_login", "/root/.profile"];
 /// The file that root's profile sources.
 pub const ROOT_BASHRC: &str = "/root/.bashrc";
+/// The main sudoers file.
+pub const SUDOERS: &str = "/etc/sudoers";
+/// The drop-ins of the sudoers file.
+pub const SUDOERS_DROP_INS: &str = "/etc/sudoers.d/*";
 
 /// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +244,8 @@ pub fn run_on<T: AsRef<str>>(
         Fact::Shells => shell_settings::shells(&optional(host, SHELLS)?),
         Fact::RootPath => root_path(host)?,
         Fact::ShellSettings => shell_settings(host)?,
+        Fact::SudoDefaults => sudo_defaults(host)?,
+        Fact::SudoRules => sudo_rules(host)?,
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -595,6 +602,46 @@ fn active_units(host: &dyn Host) -> Result<String, Cannot> {
         SYSTEMCTL_SHOW,
     )?;
     Ok(systemd_show::active_units(&out)?)
+}
+
+/// The output of `cvtsudoers` for the file and the files that it includes. `-c ''` ignores
+/// `/etc/cvtsudoers.conf`, which can leave rules out. With `expand`, the aliases are expanded.
+fn cvtsudoers(host: &dyn Host, file: &str, expand: bool) -> Result<String, Cannot> {
+    let args: &[&str] = if expand {
+        &["-c", "", "-e", "-f", "sudoers", file]
+    } else {
+        &["-c", "", "-f", "sudoers", file]
+    };
+    run_ok(host, Program::Cvtsudoers, args, "cvtsudoers failed")
+}
+
+fn sudo_defaults(host: &dyn Host) -> Result<String, Cannot> {
+    Ok(sudoers::defaults(&cvtsudoers(host, SUDOERS, false)?)?)
+}
+
+fn sudo_rules(host: &dyn Host) -> Result<String, Cannot> {
+    let plain = cvtsudoers(host, SUDOERS, false)?;
+    let expanded = cvtsudoers(host, SUDOERS, true)?;
+    let mut drop_ins = Vec::new();
+    for path in host.glob(SUDOERS_DROP_INS) {
+        // A pattern without a match comes back as itself.
+        if !host.exists_or_link(&path) {
+            continue;
+        }
+        let Some(path) = path.to_str() else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if !sudoers::is_drop_in(name) {
+            continue;
+        }
+        // The rules of a drop-in that cannot be read are in the merged output, so they stay in the
+        // value, under the main file.
+        if let Ok(output) = cvtsudoers(host, path, false) {
+            drop_ins.push((name.to_string(), output));
+        }
+    }
+    Ok(sudoers::rules(&plain, &expanded, &drop_ins)?)
 }
 
 fn os_release(host: &dyn Host) -> Result<String, Cannot> {
@@ -3616,6 +3663,174 @@ mod tests {
             fake.read(Fact::Accounts, None).unwrap_err(),
             "the value has an unexpected form"
         );
+    }
+
+    // --- sudo_defaults and sudo_rules --------------------------------------------------------
+
+    // The empty word after -c leaves two blanks in the key of the fake.
+    const PLAIN: &str = "cvtsudoers -c  -f sudoers /etc/sudoers";
+    const EXPANDED: &str = "cvtsudoers -c  -e -f sudoers /etc/sudoers";
+
+    fn drop_in_call(name: &str) -> String {
+        format!("{PLAIN}.d/{name}")
+    }
+
+    /// The recorded outputs of a machine with the drop-ins 10-a and seawall.
+    fn sudo_host(distribution: &str) -> Fake {
+        let output = |part: &str| fixture("sudoers", &format!("{distribution}-edge.{part}"));
+        Fake::new()
+            .program(PLAIN, 0, &output("plain"))
+            .program(EXPANDED, 0, &output("expanded"))
+            .program(&drop_in_call("10-a"), 0, &output("10-a"))
+            .program(&drop_in_call("seawall"), 0, &output("seawall"))
+            .file("/etc/sudoers.d/10-a", "")
+            .file("/etc/sudoers.d/seawall", "")
+            .glob_to(
+                SUDOERS_DROP_INS,
+                &["/etc/sudoers.d/10-a", "/etc/sudoers.d/seawall"],
+            )
+    }
+
+    #[test]
+    fn sudo_facts_run_the_exact_commands() {
+        for distribution in ["debian", "ubuntu"] {
+            let fake = sudo_host(distribution);
+            let value = fake.read(Fact::SudoDefaults, None).unwrap();
+            assert!(value.contains("!use_pty - all"), "{value}");
+            assert_eq!(*fake.ran.borrow(), [PLAIN]);
+            fake.ran.borrow_mut().clear();
+            let value = fake.read(Fact::SudoRules, None).unwrap();
+            assert!(
+                value.contains("/etc/sudoers.d/10-a guest ALL NOPASSWD ALL"),
+                "{value}"
+            );
+            assert!(!value.contains("seawall"), "{value}");
+            assert_eq!(
+                *fake.ran.borrow(),
+                [
+                    PLAIN.to_string(),
+                    EXPANDED.to_string(),
+                    drop_in_call("10-a"),
+                    drop_in_call("seawall"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn sudo_facts_when_cvtsudoers_fails() {
+        for fact in [Fact::SudoDefaults, Fact::SudoRules] {
+            for fake in [
+                Fake::new(),
+                Fake::new().program(PLAIN, 1, "Defaults use_pty\n"),
+                Fake::new().signal(PLAIN),
+            ] {
+                assert_eq!(fake.read(fact, None).unwrap_err(), "cvtsudoers failed");
+            }
+            let empty = Fake::new().program(PLAIN, 0, "").program(EXPANDED, 0, "");
+            assert_eq!(empty.read(fact, None).unwrap(), "none");
+            let odd = Fake::new()
+                .program(PLAIN, 0, "guest\n")
+                .program(EXPANDED, 0, "guest\n");
+            assert_eq!(
+                odd.read(fact, None).unwrap_err(),
+                "cvtsudoers printed a line of an unexpected form"
+            );
+        }
+        for fake in [
+            Fake::new().program(PLAIN, 0, "guest ALL = ALL\n"),
+            Fake::new()
+                .program(PLAIN, 0, "guest ALL = ALL\n")
+                .program(EXPANDED, 1, ""),
+        ] {
+            assert_eq!(
+                fake.read(Fact::SudoRules, None).unwrap_err(),
+                "cvtsudoers failed"
+            );
+        }
+        let differ = Fake::new()
+            .program(PLAIN, 0, "guest ALL = ALL\n")
+            .program(EXPANDED, 0, "");
+        assert_eq!(
+            differ.read(Fact::SudoRules, None).unwrap_err(),
+            "the plain and the expanded output of cvtsudoers differ in their statements"
+        );
+    }
+
+    #[test]
+    fn a_sudo_drop_in_that_cannot_be_read_loses_no_rule() {
+        let all = sudo_host("debian").read(Fact::SudoRules, None).unwrap();
+        let failed = sudo_host("debian")
+            .program(&drop_in_call("10-a"), 1, "")
+            .read(Fact::SudoRules, None)
+            .unwrap();
+        assert_eq!(failed, all.replace("/etc/sudoers.d/10-a ", "/etc/sudoers "));
+        // Seawall's own rules show when its file cannot be read.
+        let own = sudo_host("debian")
+            .signal(&drop_in_call("seawall"))
+            .read(Fact::SudoRules, None)
+            .unwrap();
+        assert!(own.starts_with(&all));
+        assert!(own.contains("\n/etc/sudoers seawall-read root NOPASSWD "));
+    }
+
+    #[test]
+    fn sudo_rules_skips_the_names_that_sudo_skips() {
+        let mut fake = Fake::new().program(PLAIN, 0, "guest ALL = /x\n").program(
+            EXPANDED,
+            0,
+            "guest ALL = /x\n",
+        );
+        let names = ["a.bak", "a~", "b", "gone"];
+        for name in &names[..3] {
+            fake = fake.file(&format!("/etc/sudoers.d/{name}"), "").program(
+                &drop_in_call(name),
+                0,
+                "guest ALL = /x\n",
+            );
+        }
+        let paths = names.map(|n| format!("/etc/sudoers.d/{n}"));
+        fake = fake.glob_to(SUDOERS_DROP_INS, &paths.each_ref().map(String::as_str));
+        assert_eq!(
+            fake.read(Fact::SudoRules, None).unwrap(),
+            "/etc/sudoers.d/b guest - - /x"
+        );
+        assert_eq!(
+            fake.ran.borrow()[2..],
+            [drop_in_call("b")],
+            "only b is converted"
+        );
+        // No drop-in: the pattern comes back as itself and does not exist.
+        let none = Fake::new().program(PLAIN, 0, "guest ALL = /x\n").program(
+            EXPANDED,
+            0,
+            "guest ALL = /x\n",
+        );
+        assert_eq!(
+            none.read(Fact::SudoRules, None).unwrap(),
+            "/etc/sudoers guest - - /x"
+        );
+        assert_eq!(none.ran.borrow().len(), 2);
+    }
+
+    #[test]
+    fn a_sudo_value_over_the_limit_is_not_printed() {
+        let rules = |n: usize| {
+            (0..n)
+                .map(|i| format!("guest ALL = /usr/bin/program-{i:05}\n\n"))
+                .collect::<String>()
+        };
+        for (n, fits) in [(1000, true), (3000, false)] {
+            let fake = Fake::new()
+                .program(PLAIN, 0, &rules(n))
+                .program(EXPANDED, 0, &rules(n));
+            let value = fake.read(Fact::SudoRules, None);
+            if fits {
+                assert_eq!(value.unwrap().lines().count(), n);
+            } else {
+                assert_eq!(value.unwrap_err(), "the value has an unexpected form");
+            }
+        }
     }
 
     // --- the value check -------------------------------------------------------------------

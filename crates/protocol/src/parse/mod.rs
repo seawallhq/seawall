@@ -33,6 +33,7 @@ pub mod passwd_shadow;
 pub mod shell_settings;
 pub mod ss;
 pub mod sshd;
+pub mod sudoers;
 pub mod systemd_show;
 
 /// The input cannot be read as the fact needs it. The reason is a fixed text: the same as the

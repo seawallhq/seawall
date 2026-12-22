@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
 use protocol::facts::{FieldForm, ValueForm};
+use protocol::parse::sudoers::is_tag;
 
 use crate::format::FormatError;
 use crate::library::FindingItem;
@@ -343,7 +344,8 @@ impl Comparison {
     /// `equals`, `not_equals`, `in` and `not_in` must be words that the field can print, so a
     /// misspelled word is refused at load and cannot make a check always clean. A number
     /// comparison needs a bound that the field can have, with a number of the field on the side
-    /// that it finds. `word_missing` and `word_present` read the arguments of a PAM rule,
+    /// that it finds. `word_missing` and `word_present` read the arguments of a PAM rule
+    /// or the tags of a sudo rule, and there the word must be a tag ([`is_tag`]),
     /// `mode_exceeds` a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
     fn fits_field(&self, form: FieldForm) -> bool {
         match self {
@@ -356,7 +358,8 @@ impl Comparison {
                 .numbers()
                 .is_some_and(|(min, max)| min <= *bound && *bound < max),
             Self::WordMissing(word) | Self::WordPresent(word) => {
-                form == FieldForm::PamArguments && is_one_word(word)
+                (form == FieldForm::PamArguments && is_one_word(word))
+                    || (form == FieldForm::SudoTags && is_tag(word))
             }
             Self::ModeExceeds(_) => matches!(form, FieldForm::ModeOr(_)),
             Self::OwnerNot(name) => form == FieldForm::NameOrNone && form.check(name),
@@ -374,8 +377,8 @@ impl Comparison {
     /// *   `has_line`: one item per matching line, keyed by the line.
     /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
     ///     value form with no name in field 1, `finding_items` of `library.rs` replaces this key:
-    ///     by the key of the read, or for `listening_ports` by `<protocol>/<port>`. The matching
-    ///     rules of a `pam_stack` become one item there.
+    ///     by the key of the read, for `listening_ports` by `<protocol>/<port>`, or for `sudo_rules`
+    ///     by the whole line. The matching rules of a `pam_stack` become one item there.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the

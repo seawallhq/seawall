@@ -1055,6 +1055,9 @@ fn a_false_field_settles_the_line() {
     let c = comparison("{ any_line = { 1 = { int_above = 1 }, 2 = { equals = \"b\" } } }");
     assert_eq!(c.evaluate("k", "x a"), Ok(Vec::new()));
     assert_eq!(c.evaluate("k", "x b"), Err(Unexpected));
+    let c = comparison("{ no_line = { 1 = { int_above = 1 }, 2 = { equals = \"b\" } } }");
+    assert_eq!(c.evaluate("k", "x a"), Ok(vec![item("k", &["1", "2"])]));
+    assert_eq!(c.evaluate("k", "x b"), Err(Unexpected));
     // A missing field stays an error, beside a false comparison on either side.
     for table in [
         "{ 1 = { equals = \"b\" }, 3 = { equals = \"c\" } }",
@@ -1250,13 +1253,15 @@ fn comparisons_fit_the_value_forms() {
         Fact::Shells,
         Fact::RootPath,
         Fact::ShellSettings,
+        Fact::SudoDefaults,
+        Fact::SudoRules,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 25. A single word such as `enabled` is
+    // The facts that each comparison fits, of today's 27. A single word such as `enabled` is
     // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
     // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
-    let cases: [(&str, &[Fact]); 138] = [
+    let cases: [(&str, &[Fact]); 149] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -1279,6 +1284,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::ConfigValue,
                 Fact::PamStack,
                 Fact::Shells,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
             ],
         ),
         (
@@ -1376,6 +1383,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SeawallTables,
                 Fact::PamStack,
                 Fact::Shells,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
             ],
         ),
         ("{ has_line = \"plan 1\" }", &[Fact::SshdOption]),
@@ -1393,6 +1402,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::RootPath,
+                Fact::SudoDefaults,
             ],
         ),
         (
@@ -1402,17 +1412,18 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::RootPath,
+                Fact::SudoDefaults,
             ],
         ),
         // The control, the module and the arguments of a PAM rule can be any word, and a value of
         // a configuration file any line.
         (
             "{ any_line = { 2 = { equals = \"banner\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
         ),
         (
             "{ any_line = { 1 = { equals = \"banner\" }, 2 = { equals = \"port\" } } }",
-            &[],
+            &[Fact::SudoDefaults],
         ),
         ("{ any_line = { 1 = { int_above = 1 } } }", &[]),
         (
@@ -1430,15 +1441,27 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SeawallTables,
                 Fact::PamStack,
                 Fact::Shells,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
             ],
         ),
         (
             "{ any_line = { 1 = { equals = \"a\" } } }",
-            &[Fact::Accounts, Fact::Groups, Fact::RootPath],
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+                Fact::SudoDefaults,
+            ],
         ),
         (
             "{ no_line = { 1 = { equals = \"a\" } } }",
-            &[Fact::Accounts, Fact::Groups, Fact::RootPath],
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+                Fact::SudoDefaults,
+            ],
         ),
         // Each field number must exist, and each field must be able to have the word.
         (
@@ -1449,6 +1472,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::RootPath,
+                Fact::SudoDefaults,
             ],
         ),
         (
@@ -1459,11 +1483,17 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::RootPath,
+                Fact::SudoDefaults,
             ],
         ),
         (
             "{ no_line = { 2 = { equals = \"loaded\" } } }",
-            &[Fact::SeawallTables, Fact::PamStack],
+            &[
+                Fact::SeawallTables,
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+            ],
         ),
         (
             "{ no_line = { 1 = { equals = \"seawall-p1\" } } }",
@@ -1476,7 +1506,7 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 2 = { equals = \"gone\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
         ),
         (
             "{ any_line = { 3 = { equals = \"non-local\" }, 5 = { equals = \"no\" } } }",
@@ -1523,6 +1553,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::ShellSettings,
+                Fact::SudoDefaults,
             ],
         ),
         (
@@ -1532,16 +1563,27 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::ShellSettings,
+                Fact::SudoDefaults,
             ],
         ),
         // No port is below 1 or above 65535.
         (
             "{ any_line = { 2 = { int_below = 1 } } }",
-            &[Fact::Accounts, Fact::Groups, Fact::ShellSettings],
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::ShellSettings,
+                Fact::SudoDefaults,
+            ],
         ),
         (
             "{ any_line = { 2 = { int_above = 65535 } } }",
-            &[Fact::Accounts, Fact::Groups, Fact::ShellSettings],
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::ShellSettings,
+                Fact::SudoDefaults,
+            ],
         ),
         ("{ any_line = { 1 = { int_below = 1024 } } }", &[]),
         (
@@ -1649,22 +1691,87 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 2 = { equals = \"link\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
         ),
         ("{ any_line = { 1 = { owner_not = \"root\" } } }", &[]),
         (
             "{ any_line = { 2 = { not_in = [\"027\", \"0\", \"unset\"] } } }",
-            &[Fact::PamStack, Fact::ShellSettings],
+            &[
+                Fact::PamStack,
+                Fact::ShellSettings,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+            ],
         ),
         (
             "{ any_line = { 2 = { equals = \"0027\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
         ),
         // Only the lines of accounts and groups can repeat a field.
         ("{ duplicate_field = 1 }", &[Fact::Accounts, Fact::Groups]),
         ("{ duplicate_field = 3 }", &[Fact::Accounts, Fact::Groups]),
         ("{ duplicate_field = 15 }", &[Fact::Accounts]),
         ("{ duplicate_field = 16 }", &[]),
+        // A line of sudo_defaults is a setting, and one of sudo_rules a command of a rule.
+        (
+            "{ has_line = \"use_pty - all\" }",
+            &[Fact::SshdOption, Fact::SudoDefaults],
+        ),
+        ("{ lacks_line = \"use_pty set\" }", &[Fact::SshdOption]),
+        (
+            "{ has_line = \"/etc/sudoers root ALL - ALL\" }",
+            &[Fact::SshdOption, Fact::SudoRules],
+        ),
+        (
+            "{ any_line = { 1 = { equals = \"!use_pty\" } } }",
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+                Fact::SudoDefaults,
+            ],
+        ),
+        (
+            "{ any_line = { 1 = { equals = \"/etc/sudoers\" } } }",
+            &[
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::Shells,
+                Fact::RootPath,
+                Fact::SudoRules,
+            ],
+        ),
+        (
+            "{ any_line = { 1 = { equals = \"/etc/sudoers.d/a.b\" } } }",
+            &[Fact::Accounts, Fact::Groups, Fact::Shells, Fact::RootPath],
+        ),
+        (
+            "{ any_line = { 3 = { equals = \"all\" } } }",
+            &[
+                Fact::PamStack,
+                Fact::Groups,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+            ],
+        ),
+        (
+            "{ any_line = { 5 = { equals = \"ALL\" } } }",
+            &[Fact::RootPath, Fact::SudoRules],
+        ),
+        // The timeout of a sudo time stamp can be negative, and no other field 2 is below 0.
+        (
+            "{ any_line = { 2 = { int_below = -1 } } }",
+            &[Fact::SudoDefaults],
+        ),
+        // A word that is no tag can never be in field 4 of a sudo rule.
+        (
+            "{ any_line = { 4 = { word_present = \"NOPASSWD\" } } }",
+            &[Fact::PamStack, Fact::SudoRules],
+        ),
+        (
+            "{ any_line = { 4 = { word_present = \"!authenticate\" } } }",
+            &[Fact::PamStack],
+        ),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),
         (
@@ -1720,19 +1827,29 @@ fn comparisons_fit_the_value_forms() {
         // Field 2 of unit is its active state, field 2 of active_units the service type.
         (
             "{ any_line = { 2 = { equals = \"active\" } } }",
-            &[Fact::Unit, Fact::PamStack],
+            &[
+                Fact::Unit,
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+            ],
         ),
         (
             "{ no_line = { 2 = { not_equals = \"active\" } } }",
-            &[Fact::Unit, Fact::PamStack],
+            &[
+                Fact::Unit,
+                Fact::PamStack,
+                Fact::SudoDefaults,
+                Fact::SudoRules,
+            ],
         ),
         (
             "{ any_line = { 1 = { in = [\"enabled\", \"static\"] }, 2 = { equals = \"active\" } } }",
-            &[Fact::Unit],
+            &[Fact::Unit, Fact::SudoDefaults],
         ),
         (
             "{ any_line = { 2 = { equals = \"actve\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::SudoDefaults, Fact::SudoRules],
         ),
         // Each word is also a keyword.
         (
@@ -1742,24 +1859,40 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Accounts,
                 Fact::Groups,
                 Fact::RootPath,
+                Fact::SudoDefaults,
             ],
         ),
         (
             "{ any_line = { 3 = { equals = \"active\" } } }",
-            &[Fact::ActiveUnits, Fact::PamStack, Fact::Groups],
+            &[
+                Fact::ActiveUnits,
+                Fact::PamStack,
+                Fact::Groups,
+                Fact::SudoRules,
+            ],
         ),
         (
             "{ any_line = { 3 = { equals = \"failed\" } } }",
-            &[Fact::ActiveUnits, Fact::PamStack, Fact::Groups],
+            &[
+                Fact::ActiveUnits,
+                Fact::PamStack,
+                Fact::Groups,
+                Fact::SudoRules,
+            ],
         ),
         (
             "{ no_line = { 3 = { not_in = [\"active\", \"activating\"] } } }",
-            &[Fact::ActiveUnits, Fact::PamStack, Fact::Groups],
+            &[
+                Fact::ActiveUnits,
+                Fact::PamStack,
+                Fact::Groups,
+                Fact::SudoRules,
+            ],
         ),
         // The fact lists no inactive service.
         (
             "{ any_line = { 3 = { equals = \"inactive\" } } }",
-            &[Fact::PamStack, Fact::Groups],
+            &[Fact::PamStack, Fact::Groups, Fact::SudoRules],
         ),
         (
             "{ any_line = { 5 = { int_above = 0 } } }",
@@ -1816,6 +1949,199 @@ fn comparisons_fit_the_value_forms() {
             );
         }
     }
+}
+
+/// The field comparisons on the facts of sudo, in `any_line` and `no_line` alike.
+#[test]
+fn field_comparisons_fit_the_sudo_facts() {
+    let defaults: &[&str] = &[
+        r#"1 = { equals = "use_pty" }, 3 = { equals = "all" }"#,
+        r#"1 = { equals = "!authenticate" }"#,
+        r#"1 = { equals = "timestamp_timeout" }, 2 = { int_above = 15 }"#,
+        r#"1 = { equals = "timestamp_timeout" }, 2 = { int_below = 0 }"#,
+        r#"1 = { equals = "logfile" }, 2 = { not_equals = "-" }, 3 = { equals = "all" }"#,
+        r#"1 = { equals = "use_pty" }, 3 = { not_in = ["user", "host", "runas", "command"] }"#,
+    ];
+    let rules: &[&str] = &[
+        r#"4 = { word_present = "NOPASSWD" }"#,
+        r#"4 = { word_missing = "NOEXEC" }"#,
+        r#"5 = { equals = "ALL" }, 2 = { not_in = ["%sudo", "%admin", "root"] }"#,
+        r#"1 = { equals = "/etc/sudoers.d/90-cloud-init-users" }"#,
+        r#"1 = { equals = "/etc/sudoers.d/seawall" }"#,
+        r#"3 = { in = ["ALL", "ALL:ALL", "()"] }"#,
+    ];
+    let neither: &[&str] = &[
+        // A word that is misspelled, or that the field never prints.
+        r#"1 = { equals = "Use_pty" }"#,
+        r#"1 = { equals = "use_pty" }, 3 = { equals = "global" }"#,
+        r#"4 = { word_present = "NOPASWD" }"#,
+        r#"4 = { word_present = "!authenticate" }"#,
+        r#"4 = { word_present = "NOEXEC,NOPASSWD" }"#,
+        r#"5 = { equals = "all" }"#,
+        r#"5 = { in = ["ALL", "bin/ls"] }"#,
+        // A field that no line has, and a comparison that cannot read the field.
+        r#"6 = { equals = "ALL" }"#,
+        r#"1 = { word_present = "NOPASSWD" }"#,
+        r#"1 = { int_above = 15 }"#,
+        r#"5 = { int_above = 15 }"#,
+        r#"2 = { list_has_any = ["root"] }"#,
+        r#"2 = { mode_exceeds = "0644" }"#,
+        // One field that does not fit refuses the whole table.
+        r#"1 = { equals = "use_pty" }, 3 = { equals = "ALL:ALL:ALL" }"#,
+    ];
+    for (tables, fact) in [
+        (defaults, Some(Fact::SudoDefaults)),
+        (rules, Some(Fact::SudoRules)),
+        (neither, None),
+    ] {
+        for table in tables {
+            for name in ["any_line", "no_line"] {
+                let c = comparison(&format!("{{ {name} = {{ {table} }} }}"));
+                for form in [Fact::SudoDefaults, Fact::SudoRules] {
+                    assert_eq!(
+                        c.fits(form.value_form()),
+                        Some(form) == fact,
+                        "{name} {table} on {}",
+                        form.name()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The readings of the sudo facts that a check needs.
+#[test]
+fn field_comparisons_read_the_sudo_facts() {
+    let rules = "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers.d/10-a guest ALL NOPASSWD ALL\n/etc/sudoers.d/10-a guest () NOEXEC,NOPASSWD /bin/ls";
+    let c = comparison(r#"{ any_line = { 4 = { word_present = "NOPASSWD" } } }"#);
+    assert_eq!(c.evaluate("sudo_rules", rules).unwrap().len(), 2);
+    let c = comparison(r#"{ no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }"#);
+    assert_eq!(
+        c.evaluate("sudo_defaults", "use_pty - user").unwrap().len(),
+        1
+    );
+    assert_eq!(
+        c.evaluate("sudo_defaults", "env_reset - all\nuse_pty - all"),
+        Ok(Vec::new())
+    );
+    // The number of one setting, next to settings whose field 2 is no number.
+    let c = comparison(
+        r#"{ any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_above = 15 } } }"#,
+    );
+    let settings = |timeout: &str| {
+        format!("env_reset - all\nsecure_path set all\ntimestamp_timeout {timeout} all")
+    };
+    assert_eq!(
+        c.evaluate("sudo_defaults", &settings("60")),
+        Ok(vec![item(
+            "timestamp_timeout",
+            &["timestamp_timeout", "60", "all"]
+        )])
+    );
+    assert_eq!(c.evaluate("sudo_defaults", &settings("15")), Ok(Vec::new()));
+    assert_eq!(
+        c.evaluate("sudo_defaults", "env_reset - all\nuse_pty - all"),
+        Ok(Vec::new())
+    );
+    // A timeout that is no number is never clean.
+    assert_eq!(
+        c.evaluate("sudo_defaults", &settings("set")),
+        Err(Unexpected)
+    );
+}
+
+/// Two rules of one file are two items with their own keys, so an exception for one does not cover
+/// the other.
+#[test]
+fn an_item_of_sudo_rules_has_the_whole_line_as_its_key() {
+    let read = |fact: &str, table: &str| {
+        format!(
+            "{{ fact = \"{fact}\", finding_when = {{ any_line = {table} }}, unset_is = \"clean\" }}"
+        )
+    };
+    let nopasswd = read("sudo_rules", "{ 4 = { word_present = \"NOPASSWD\" } }");
+    let library = Library::parse_area("ssh", &ssh_check("a-check", "", &[&nopasswd])).unwrap();
+    let check = library.check("a-check").unwrap();
+    let first = "/etc/sudoers.d/90-cloud-init-users debian ALL NOPASSWD ALL";
+    let second = "/etc/sudoers.d/90-cloud-init-users guest ALL NOPASSWD ALL";
+    let keys = |outcome: ReadOutcome| {
+        let evaluation = evaluate(
+            check,
+            Some("debian 13"),
+            &[(key(Fact::SudoRules, &[]), outcome)],
+            &[],
+        );
+        assert_eq!(evaluation.state, State::Finding);
+        evaluation
+            .items
+            .iter()
+            .map(|i| {
+                assert_eq!(i.fields.join(" "), i.key);
+                i.key.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = keys(complete(&format!("{first}\n{second}")));
+    assert_eq!(both, [first, second]);
+    // A partial value too: its last line can be cut.
+    let partial = ReadOutcome::Partial {
+        value: format!("{first}\n{second}\n/etc/sud"),
+        reason: "deadline".to_string(),
+    };
+    assert!(!Fact::SudoRules.can_print("/etc/sud"));
+    assert_eq!(keys(partial), [first, second]);
+    let line = |items: &[String]| CheckLine {
+        check: "a-check".to_string(),
+        state: State::Finding,
+        reason: None,
+        items: items.to_vec(),
+        requirement: None,
+    };
+    let mut covers = Covers::default();
+    covers.insert(
+        "a-check",
+        Cover {
+            all: false,
+            items: [first.to_string()].into(),
+        },
+    );
+    assert!(counts_as_accepted(
+        &line(&both[..1]),
+        &BTreeMap::new(),
+        &covers
+    ));
+    assert!(!counts_as_accepted(&line(&both), &BTreeMap::new(), &covers));
+    // An item can be any one line of the fact, and nothing else.
+    for (item, can) in [
+        (Some(first), true),
+        (Some("/etc/sudoers root ALL - ALL"), true),
+        (Some("/etc/sudoers.d/90-cloud-init-users"), false),
+        (Some("none"), false),
+        (
+            Some("/etc/sudoers root ALL - ALL\n/etc/sudoers bob ALL - ALL"),
+            false,
+        ),
+        (Some(""), false),
+    ] {
+        assert_eq!(check.can_have_item(item), can, "{item:?}");
+    }
+    // An item of `sudo_defaults` has the setting, field 1, as its key.
+    let settings = read("sudo_defaults", "{ 1 = { equals = \"!authenticate\" } }");
+    let library = Library::parse_area("ssh", &ssh_check("b-check", "", &[&settings])).unwrap();
+    let evaluation = evaluate(
+        library.check("b-check").unwrap(),
+        Some("debian 13"),
+        &[(
+            key(Fact::SudoDefaults, &[]),
+            complete("!authenticate - user\nuse_pty - all"),
+        )],
+        &[],
+    );
+    assert_eq!(
+        evaluation.items,
+        [item("!authenticate", &["!authenticate", "-", "user"])]
+    );
 }
 
 /// An area file of `ssh` for the evaluation tests, with the reads and keys given.

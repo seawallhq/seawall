@@ -928,6 +928,8 @@ mod tests {
             "shells",
             "root_path",
             "shell_settings",
+            "sudo_defaults",
+            "sudo_rules",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -952,7 +954,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 25);
+        assert_eq!(FACTS.len(), 27);
         for fact in FACTS {
             let ok = [
                 "root",
@@ -1206,6 +1208,18 @@ mod tests {
             ),
             Ok(units.to_string())
         );
+        for (fact, value) in [
+            ("sudo_defaults", "env_reset - all\nuse_pty - all"),
+            (
+                "sudo_rules",
+                "/etc/sudoers root ALL:ALL - ALL\n/etc/sudoers %sudo ALL:ALL - ALL",
+            ),
+        ] {
+            assert_eq!(
+                outcome(fact, Some(0), format!("{value}\n").as_bytes(), b""),
+                Ok(value.to_string())
+            );
+        }
         assert_eq!(
             outcome("unit", Some(0), b"enabled active\nenabled active\n", b"")
                 .unwrap_err()
@@ -1251,6 +1265,8 @@ mod tests {
             "shells",
             "root_path",
             "shell_settings",
+            "sudo_defaults",
+            "sudo_rules",
         ];
         for fact in FACTS {
             let value = outcome(fact, Some(0), b"a\nb\n", b"");
