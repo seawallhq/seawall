@@ -25,7 +25,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
 1.  Find or add the row of the check in [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md). "How to read a row" explains the columns. Every check of the library has a row, and no test compares the rows with the area files.
     *   When the row exists, use its id.
     *   When the row is new, update the count in the area heading, the "Summary" table and the totals in the text. Update the counts of `docs/designs/check_library.md` too.
-    *   In both cases, update the sentence of the catalogue's "Overview" that names the built rows. Also update the number of shipped checks in "Overview" of `docs/designs/check_library.md`.
+    *   In both cases, update the sentence of the catalogue's "Overview" that names the built rows.
 2.  Add a `[[check]]` entry to `checks-library/<area>.toml`. "Check format" in `docs/designs/check_library.md` gives the keys.
     *   An id never changes and is never reused.
     *   `distributions` lists exact releases, such as `debian 13`. Each release needs a row in `SUPPORTED_RELEASES` of `crates/checks/src/tables.rs`. A pattern such as `debian *` is only for a check that reads nothing but `os_release`.
@@ -36,7 +36,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   A new check covers every release that `[defaults]` lists, from the start. When a value differs between releases, put it in `finding_when_by_distribution`. Take it from the package or the document of that release.
     *   When the check cannot hold on a release, give it a `distributions` list without that release. Write the reason in [checks-library/README.md](checks-library/README.md), and add the check and the release to `LEFT_OUT` in [crates/checks/src/tables.rs](crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
     *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
-3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. "Range formats" in `docs/designs/check_library.md` gives the format and the built actions.
+3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. "Range formats" in `docs/designs/check_library.md` gives the format, and `crates/checks/src/plants.rs` lists the actions that are not built yet.
     *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
     *   `values` holds the planted value and the clean value of each read.
     *   When the range cannot plant the check, write `not_on_range` with the reason, and `values` only.
