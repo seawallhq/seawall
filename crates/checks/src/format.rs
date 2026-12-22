@@ -45,8 +45,9 @@ pub enum FormatError {
     /// The `argument` of a read is missing, extra or breaks the helper's form.
     BadArgument(String),
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
-    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`,
-    /// `firewall_default_drop` or `service_disable`, which the helper does not perform yet.
+    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, `config_set`,
+    /// `account_lock_empty`, `account_nologin`, `firewall_default_drop` or `service_disable`,
+    /// which the helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -513,14 +514,17 @@ fn parse_read(
 
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
-/// `sshd_set`, `firewall_default_drop` and `service_disable` yet, so a finding of their checks gets
-/// the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
+/// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop` and
+/// `service_disable` yet, so a finding of their checks gets the advice and no plan:
+/// [`Check::no_plan`] gives `NotYetAvailable`.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
         StepType::AccountLock => Some(Fact::AccountState),
         StepType::FirewallRestrictPort => Some(Fact::Listening),
         StepType::SshdSet => Some(Fact::SshdOption),
+        StepType::ConfigSet => Some(Fact::ConfigValue),
+        StepType::AccountLockEmpty | StepType::AccountNologin => Some(Fact::Accounts),
         StepType::FirewallDefaultDrop => Some(Fact::FirewallInput),
         StepType::ServiceDisable => Some(Fact::Unit),
         _ => None,
@@ -582,6 +586,9 @@ fn parse_fix(
             StepType::SshDisablePasswordLogin
             | StepType::AccountLock
             | StepType::SshdSet
+            | StepType::ConfigSet
+            | StepType::AccountLockEmpty
+            | StepType::AccountNologin
             | StepType::FirewallDefaultDrop
             | StepType::ServiceDisable,
             Some(_),
@@ -627,9 +634,9 @@ fn parse_fix(
     }))
 }
 
-/// Checks `fix.setting`: `sshd_set` needs it, and no other step type takes it. It is an entry of
-/// the step's table, and its keyword, the part before the first `-`, is the argument of one of the
-/// reads of `sshd_option`.
+/// Checks `fix.setting`: `sshd_set` and `config_set` need it, and no other step type takes it. It
+/// is an entry of the step's table. The part before the first `-` is the argument of one of the
+/// `reads`: the keyword of `sshd_option`, or the file id and the key of `config_value`.
 fn check_setting(
     at: &At<'_>,
     step: StepType,
@@ -638,17 +645,20 @@ fn check_setting(
 ) -> Result<(), FormatError> {
     let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.setting", detail)));
     let setting = match (step, setting) {
-        (StepType::SshdSet, Some(setting)) => setting,
-        (StepType::SshdSet, None) => return refused("sshd_set needs a setting".into()),
+        (StepType::SshdSet | StepType::ConfigSet, Some(setting)) => setting,
+        (StepType::SshdSet | StepType::ConfigSet, None) => {
+            return refused(format!("{} needs a setting", step.name()));
+        }
         (_, Some(_)) => return refused(format!("{} takes no setting", step.name())),
         (_, None) => return Ok(()),
     };
-    if step.check_words(&[setting]).is_err() {
-        return refused(format!("{setting:?} is not a setting of sshd_set"));
+    let words: Vec<&str> = setting.split(' ').collect();
+    if step.check_words(&words).is_err() {
+        return refused(format!("{setting:?} is not a setting of {}", step.name()));
     }
-    let keyword = setting.split('-').next().unwrap_or_default();
-    if !reads.iter().any(|k| k.words == [keyword]) {
-        return refused(format!("the check does not read sshd_option {keyword}"));
+    let argument = setting.split('-').next().unwrap_or_default();
+    if !reads.iter().any(|k| k.words.join(" ") == argument) {
+        return refused(format!("the check does not read {argument}"));
     }
     Ok(())
 }

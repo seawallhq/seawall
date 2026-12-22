@@ -266,3 +266,35 @@ systemctl mask --now -- 'apport.service'
 # service-ctrl-alt-del-off
 systemctl daemon-reload
 systemctl mask --now -- 'ctrl-alt-del.target'
+
+# accounts-inactive
+if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi
+printf '%s\n' 'INACTIVE=45' >>'/etc/default/useradd'
+
+# accounts-pass-max-days
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_MAX_DAYS 365' >>'/etc/login.defs'
+
+# accounts-pass-min-days
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_MIN_DAYS 1' >>'/etc/login.defs'
+
+# accounts-pass-warn-age
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_WARN_AGE 7' >>'/etc/login.defs'
+
+# accounts-root-umask
+if [ -s '/root/.bashrc' ] && [ -n "$(tail -c 1 '/root/.bashrc')" ]; then printf '\n' >>'/root/.bashrc'; fi
+printf '%s\n' 'umask 027' >>'/root/.bashrc'
+
+# accounts-shell-timeout
+mkdir -p '/etc/profile.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/profile.d/seawall-range-tmout.sh'
+printf '%s' 'TMOUT=900
+readonly TMOUT
+export TMOUT
+' >'/etc/profile.d/seawall-range-tmout.sh'
+
+# accounts-umask-login-defs
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'UMASK 027' >>'/etc/login.defs'

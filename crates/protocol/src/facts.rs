@@ -790,13 +790,11 @@ fn valid_umask(word: &str) -> bool {
 }
 
 /// The fields of a line of [`ValueForm::RootPath`], each of its own form: an absolute folder with
-/// its metadata or `absent`, or a relative one.
+/// its metadata, or those of its nearest existing parent for `absent`, or a relative one.
 fn valid_folder(fields: &[&str]) -> bool {
     let absolute = fields[0].starts_with('/');
-    let no_meta = fields[2..].iter().all(|f| *f == "-");
     match fields[1] {
-        "absent" => absolute && no_meta,
-        "relative" => !absolute && no_meta,
+        "relative" => !absolute && fields[2..].iter().all(|f| *f == "-"),
         _ => absolute && !fields[2..].contains(&"-"),
     }
 }
@@ -1632,19 +1630,24 @@ mod tests {
             good,
             &[
                 (1, &["/", "/a\\040b"], &[".", "bin", "-"]),
-                (2, &FOLDER_TYPES[2..], &["absent", "relative", "link", "-"]),
+                (2, &FOLDER_TYPES[2..], &["relative", "link", "-"]),
                 (3, &["0000", "7777"], &["755", "0855", "-"]),
                 (4, &["1000", "alice"], &["-"]),
                 (5, &["1000", "staff"], &["-"]),
             ],
         );
-        for value in ["/x absent - - -", ". relative - - -", "bin relative - - -"] {
+        for value in [
+            "/x absent 0755 root root",
+            ". relative - - -",
+            "bin relative - - -",
+        ] {
             assert!(ValueForm::RootPath.check(value), "{value:?}");
         }
         for value in [
             "none",
             "/x relative - - -",
-            ". absent - - -",
+            ". absent 0755 root root",
+            "/x absent - - -",
             "/x absent 0755 - -",
             "/x absent - root -",
             "/x absent - - root",

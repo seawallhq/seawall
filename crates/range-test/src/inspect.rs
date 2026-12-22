@@ -14,7 +14,35 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 75] = [
+pub const CHECKS: [&str; 106] = [
+    "accounts-duplicate-name",
+    "accounts-duplicate-uid",
+    "accounts-empty-password",
+    "accounts-encrypt-method",
+    "accounts-existing-inactive",
+    "accounts-existing-max-age",
+    "accounts-existing-min-age",
+    "accounts-gid-exists",
+    "accounts-home-exists",
+    "accounts-home-owner-mode",
+    "accounts-inactive",
+    "accounts-invalid-shell-locked",
+    "accounts-last-change-past",
+    "accounts-nologin-not-in-shells",
+    "accounts-pass-max-days",
+    "accounts-pass-min-days",
+    "accounts-pass-warn-age",
+    "accounts-password-shadowed",
+    "accounts-root-gid0",
+    "accounts-root-locked",
+    "accounts-root-locked-or-set",
+    "accounts-root-path",
+    "accounts-root-umask",
+    "accounts-shadow-group-empty",
+    "accounts-shell-timeout",
+    "accounts-system-no-shell",
+    "accounts-uid0-only-root",
+    "accounts-umask-login-defs",
     "boot-os-supported",
     "default-account-unlocked",
     "firewall-default-drop",
@@ -24,6 +52,9 @@ pub const CHECKS: [&str; 75] = [
     "firewall-seawall-tables-loaded",
     "firewall-ufw-rate-limit",
     "firewall-unexpected-listener",
+    "groups-duplicate-gid",
+    "groups-duplicate-name",
+    "groups-gid0-only-root",
     "management-port-public",
     "package-below-fixed",
     "package-ftp-client-absent",
@@ -94,7 +125,12 @@ pub const CHECKS: [&str; 75] = [
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
 /// `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 2] = ["service-ssh-active", "ssh-pubkey-auth"];
+pub const NOT_PLANTED: [&str; 4] = [
+    "accounts-root-gid0",
+    "accounts-root-locked-or-set",
+    "service-ssh-active",
+    "ssh-pubkey-auth",
+];
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
@@ -808,11 +844,10 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("299 lines, not 300")
+                .contains("423 lines, not 424")
         );
         let mut lines = full(&p, &c);
-        assert_eq!(lines[1]["check"], "default-account-unlocked");
-        lines[1]["state"] = json!("clean");
+        lines[0]["state"] = json!("clean");
         assert!(full_check(&response(lines), &p, &c).is_err());
         // A check that only a variant plants is not a finding on the base planted machine.
         for id in VARIANT_ONLY {
@@ -906,8 +941,7 @@ mod tests {
         let printed = format!("{}\n", text.join("\n"));
         assert_eq!(check_text(&printed, &PLANTED, &CLEAN, &out).unwrap(), "r2");
 
-        // Lines 1 to 4 are the targets, the checks start at 5 with `boot-os-supported`, which is clean,
-        // and the last is the fingerprint.
+        // Lines 1 to 4 are the targets, the checks start at 5, and the last is the fingerprint.
         type Change = fn(&mut Vec<String>);
         let changes: [(&str, Change); 14] = [
             ("the text ends before `run: <corr>`", |t| t.clear()),
@@ -923,17 +957,17 @@ mod tests {
             }),
             ("not `debian-clean strict ...`", |t| t.swap(2, 3)),
             (
-                "is \"debian-planted firewall-default-drop finding\", not `debian-planted default-account-unlocked finding`",
+                "is \"debian-planted accounts-duplicate-uid finding\", not `debian-planted accounts-duplicate-name finding`",
                 |t| {
-                    t.remove(6);
+                    t.remove(5);
                 },
             ),
-            ("not `debian-planted firewall-default-drop finding`", |t| {
-                t.insert(6, t[6].clone());
+            ("not `debian-planted accounts-duplicate-uid finding`", |t| {
+                t.insert(5, t[5].clone());
             }),
             (
-                "is \"debian-planted default-account-unlocked clean\", not",
-                |t| t[6] = "debian-planted default-account-unlocked clean".into(),
+                "is \"debian-planted accounts-duplicate-name clean\", not",
+                |t| t[5] = "debian-planted accounts-duplicate-name clean".into(),
             ),
             (
                 "is \"debian-planted - refused host_key_mismatch\", not",
@@ -1168,8 +1202,8 @@ mod tests {
         assert_eq!(detect(&response(good()), &machines), Ok(()));
 
         let mut lines = good();
-        lines[1]["state"] = json!("clean");
-        assert!(error(lines).contains("debian-planted default-account-unlocked is"));
+        lines[0]["state"] = json!("clean");
+        assert!(error(lines).contains("debian-planted accounts-duplicate-name is"));
         let mut lines = good();
         lines.last_mut().unwrap()["state"] = json!("finding");
         assert!(error(lines).contains("not clean"));

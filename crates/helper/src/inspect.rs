@@ -114,6 +114,8 @@ pub trait Host {
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
     /// The metadata of a path after links: [`fsops::stat_meta`].
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
+    /// The target of a link: [`fsops::read_link`].
+    fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError>;
     /// The plan folders of `pending`: [`fsops::plan_dirs`].
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// The clock.
@@ -181,6 +183,10 @@ impl Host for RealHost {
 
     fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
         fsops::stat_meta(path)
+    }
+
+    fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+        fsops::read_link(path)
     }
 
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
@@ -678,8 +684,8 @@ fn groups(host: &dyn Host) -> Result<Vec<passwd_shadow::Group>, Cannot> {
 }
 
 /// The metadata of a path after links, as the parsers read it.
-fn stat(host: &dyn Host, path: &str) -> Result<Option<FileMeta>, FsError> {
-    Ok(host.stat(Path::new(path))?.map(|meta| FileMeta {
+fn stat(host: &dyn Host, path: impl AsRef<Path>) -> Result<Option<FileMeta>, FsError> {
+    Ok(host.stat(path.as_ref())?.map(|meta| FileMeta {
         kind: type_word(meta.kind),
         mode: meta.mode,
         uid: meta.uid,
@@ -701,13 +707,48 @@ fn accounts(host: &dyn Host) -> Result<String, Cannot> {
     )?)
 }
 
+/// The most links that [`nearest_folder`] follows, as many as the kernel does for one path.
+const MAX_LINKS: usize = 40;
+
+/// The metadata after links of the nearest folder above `path` that exists: a user who can write to
+/// it can make the absent `path`. A link to nothing leads to the place that it names, because that
+/// is where the missing folder would be. `None` when there is no such folder, or too many links.
+fn nearest_folder(host: &dyn Host, path: &str) -> Result<Option<FileMeta>, FsError> {
+    // Without a slash at its end, a path names the link itself.
+    let mut path: PathBuf = Path::new(path).components().collect();
+    let mut links = 0;
+    loop {
+        if let Some(target) = host.read_link(&path)? {
+            links += 1;
+            if links > MAX_LINKS {
+                return Ok(None);
+            }
+            // An absolute target takes the place of the whole path.
+            path.pop();
+            path = path.join(target).components().collect();
+        } else if !path.pop() {
+            return Ok(None);
+        }
+        if let Some(meta) = stat(host, &path)? {
+            return Ok(Some(meta));
+        }
+    }
+}
+
 fn root_path(host: &dyn Host) -> Result<String, Cannot> {
+    let unreadable = || Cannot::new("a folder of PATH cannot be read");
     let (accounts, groups) = (passwd(host)?, groups(host)?);
     let folders =
         shell_settings::root_folders(&optional(host, LOGIN_DEFS)?, &optional(host, ENVIRONMENT)?)?;
     shell_settings::root_path_value(
         &folders,
-        |folder| stat(host, folder).map_err(|_| Cannot::new("a folder of PATH cannot be read")),
+        |folder| stat(host, folder).map_err(|_| unreadable()),
+        |folder| {
+            nearest_folder(host, folder)
+                .ok()
+                .flatten()
+                .ok_or_else(unreadable)
+        },
         |uid| passwd_shadow::owner_name(&accounts, uid),
         |gid| passwd_shadow::group_name(&groups, gid),
     )
@@ -931,6 +972,8 @@ mod tests {
         /// The metadata after links of each path, or the error of its `stat`. Any other is absent.
         stats: HashMap<PathBuf, Result<Meta, io::ErrorKind>>,
         stated: RefCell<Vec<PathBuf>>,
+        /// The target of each link, or the error of its `readlink`. Any other path is no link.
+        links: HashMap<PathBuf, Result<PathBuf, io::ErrorKind>>,
         globs: HashMap<String, Vec<PathBuf>>,
         helper: Option<Vec<u8>>,
         plans: Option<Vec<String>>,
@@ -966,6 +1009,7 @@ mod tests {
                 no_mode: HashSet::new(),
                 stats: HashMap::new(),
                 stated: RefCell::new(Vec::new()),
+                links: HashMap::new(),
                 globs: HashMap::new(),
                 helper: None,
                 plans: Some(Vec::new()),
@@ -1044,6 +1088,13 @@ mod tests {
 
         fn stat_error(mut self, path: &str, kind: io::ErrorKind) -> Self {
             self.stats.insert(PathBuf::from(path), Err(kind));
+            self
+        }
+
+        /// A link to nothing: a `stat` of the path finds no file.
+        fn link(mut self, path: &str, target: Result<&str, io::ErrorKind>) -> Self {
+            self.links
+                .insert(PathBuf::from(path), target.map(PathBuf::from));
             self
         }
 
@@ -1199,6 +1250,14 @@ mod tests {
             match self.stats.get(path) {
                 None => Ok(None),
                 Some(Ok(meta)) => Ok(Some(*meta)),
+                Some(Err(kind)) => Err(io::Error::from(*kind).into()),
+            }
+        }
+
+        fn read_link(&self, path: &Path) -> Result<Option<PathBuf>, FsError> {
+            match self.links.get(path) {
+                None => Ok(None),
+                Some(Ok(target)) => Ok(Some(target.clone())),
                 Some(Err(kind)) => Err(io::Error::from(*kind).into()),
             }
         }
@@ -3357,6 +3416,7 @@ mod tests {
         let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         fake = fake
             .glob_to(PROFILE_D, &paths)
+            .directory("/", 0o755, 0, 0)
             .directory("/root", 0o700, 0, 0);
         for folder in [
             "/usr/local/sbin",
@@ -3398,8 +3458,9 @@ mod tests {
                             /bin directory 0755 root root"
                 .to_string();
             if distribution == "ubuntu-24.04" {
-                path += "\n/usr/games absent - - -\n/usr/local/games absent - - -\n\
-                         /snap/bin absent - - -";
+                path += "\n/usr/games absent 0755 root root\n\
+                         /usr/local/games absent 0755 root root\n\
+                         /snap/bin absent 0755 root root";
             }
             assert_eq!(read(Fact::RootPath), path, "{distribution}");
             assert_eq!(
@@ -3452,7 +3513,8 @@ mod tests {
         let fake = Fake::new()
             .file(PASSWD, "a:x:999:0::/a:/bin/sh\nb:x:1000:0::/b:/bin/sh\n")
             .file(SHADOW, "")
-            .file(GROUP, "root:x:0:\n");
+            .file(GROUP, "root:x:0:\n")
+            .directory("/", 0o755, 0, 0);
         let accounts = fake.read(Fact::Accounts, None).unwrap();
         let system: Vec<&str> = accounts
             .lines()
@@ -3463,9 +3525,16 @@ mod tests {
         // The built-in folders of su and login, which this host does not have.
         assert_eq!(
             fake.read(Fact::RootPath, None).unwrap(),
-            "/usr/local/sbin absent - - -\n/usr/local/bin absent - - -\n\
-             /usr/sbin absent - - -\n/usr/bin absent - - -\n/sbin absent - - -\n\
-             /bin absent - - -"
+            [
+                "/usr/local/sbin",
+                "/usr/local/bin",
+                "/usr/sbin",
+                "/usr/bin",
+                "/sbin",
+                "/bin"
+            ]
+            .map(|folder| format!("{folder} absent 0755 root root"))
+            .join("\n")
         );
         assert_eq!(
             fake.read(Fact::ShellSettings, None).unwrap(),
@@ -3562,13 +3631,14 @@ mod tests {
                 .file(GROUP, "staff:x:50:\n")
                 .file(LOGIN_DEFS, "ENV_SUPATH PATH=/a\n")
                 .file(ENVIRONMENT, "PATH=/a:/b::rel:/gone\n")
+                .directory("/", 0o755, 0, 0)
                 .directory("/a", 0o755, 0, 0)
                 .directory("/b", 0o2775, 7, 50)
         };
         assert_eq!(
             machine().read(Fact::RootPath, None).unwrap(),
             "/a directory 0755 root root\n/b directory 2775 ann staff\n. relative - - -\n\
-             rel relative - - -\n/gone absent - - -"
+             rel relative - - -\n/gone absent 0755 root root"
         );
         let unnamed = machine().directory("/a", 0o755, 1234, 4321);
         assert!(
@@ -3590,6 +3660,69 @@ mod tests {
                 assert!(fake.stated.borrow().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn a_folder_that_does_not_exist_shows_its_nearest_parent() {
+        let machine = |path: &str| {
+            Fake::new()
+                .file(PASSWD, "root:x:0:0::/:/s\nann:x:7:7::/:/s\n")
+                .file(GROUP, "root:x:0:\nstaff:x:50:\n")
+                .file(LOGIN_DEFS, &format!("ENV_SUPATH {path}\n"))
+                .directory("/", 0o755, 0, 0)
+                .directory("/open", 0o1777, 0, 0)
+                .directory("/opt", 0o755, 0, 0)
+                .directory("/opt/ann", 0o755, 7, 50)
+        };
+        let read = |fake: Fake| fake.read(Fact::RootPath, None);
+        let error = Err("a folder of PATH cannot be read".to_string());
+        for (path, parent) in [
+            ("/gone", "0755 root root"),
+            ("/open/bin", "1777 root root"),
+            ("/open/tools/bin/", "1777 root root"),
+            ("/opt/ann/a/b/c", "0755 ann staff"),
+            ("/opt/gone/bin", "0755 root root"),
+        ] {
+            assert_eq!(read(machine(path)), Ok(format!("{path} absent {parent}")));
+        }
+        // A link to nothing: the folder that it names is the one that a user can make.
+        for (path, link, target, parent) in [
+            ("/opt/x", "/opt/x", "/open/x", "1777 root root"),
+            ("/opt/x/", "/opt/x", "/open/x", "1777 root root"),
+            ("/opt/x/bin", "/opt/x", "/open/x", "1777 root root"),
+            ("/opt/x", "/opt/x", "ann/x", "0755 ann staff"),
+            ("/open/x", "/open/x", "/opt/gone", "0755 root root"),
+        ] {
+            let fake = machine(path).link(link, Ok(target));
+            assert_eq!(
+                read(fake),
+                Ok(format!("{path} absent {parent}")),
+                "{path} {target}"
+            );
+        }
+        // A chain of 40 links is followed, and one more is refused, as a loop is.
+        let chain = |count: usize| {
+            (0..count).fold(machine("/opt/0"), |fake, n| {
+                let target = if n + 1 == count {
+                    "/open/x".to_string()
+                } else {
+                    format!("/opt/{}", n + 1)
+                };
+                fake.link(&format!("/opt/{n}"), Ok(&target))
+            })
+        };
+        assert_eq!(
+            read(chain(MAX_LINKS)),
+            Ok("/opt/0 absent 1777 root root".to_string())
+        );
+        assert_eq!(read(chain(MAX_LINKS + 1)), error);
+        // A link or a parent that cannot be read, and no root folder.
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(read(machine("/opt/x").link("/opt/x", Err(denied))), error);
+        assert_eq!(read(machine("/opt/x").stat_error("/opt", denied)), error);
+        let mut empty = machine("/x");
+        empty.stats.clear();
+        assert_eq!(read(empty), error);
     }
 
     #[test]

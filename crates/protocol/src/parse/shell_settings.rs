@@ -101,14 +101,37 @@ pub fn environment_path(text: &str) -> Result<Option<String>, ParseError> {
 /// and of `login` on Debian 13, then the two that only `login` on Ubuntu 24.04 adds.
 const DEFAULT_SUPATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+/// Whether the last entry `name` of `/etc/login.defs` is the name alone, with no value.
+fn login_defs_name_alone(text: &str, name: &str) -> bool {
+    text.split('\n')
+        .map(|line| {
+            line.trim_end_matches(is_space)
+                .trim_start_matches([' ', '\t'])
+        })
+        .filter_map(|line| match line.split_once([' ', '\t']) {
+            Some((key, _)) => (key == name).then_some(false),
+            None => (line == name).then_some(true),
+        })
+        .next_back()
+        .unwrap_or(false)
+}
+
 /// The folders of `root_path`, each once: those of `ENV_SUPATH` in `/etc/login.defs`, with or
 /// without `PATH=`, or the built-in ones with no such entry, then those of `PATH` in
 /// `/etc/environment`. An empty element is the current folder, `.`.
+///
+/// With the name `ENV_SUPATH` alone in its last entry, `su` gives root an empty `PATH`, which is
+/// the current folder, so `.` comes first. A `PATH` in `/etc/environment` replaces the empty one for
+/// a login through `su`. The `.` stays in that case, as the folders of an `ENV_SUPATH` with a value
+/// do: the entry takes effect as soon as that `PATH` goes away. The folders of an entry before it, or
+/// the built-in ones, stay too, because the programs that read the file do not all treat the name
+/// alone in the same way. So the list can hold too much, and never too little.
 pub fn root_folders(login_defs: &str, environment: &str) -> Result<Vec<String>, ParseError> {
+    let current = login_defs_name_alone(login_defs, "ENV_SUPATH").then(|| ".".to_string());
     let supath = login_defs_value(login_defs, "ENV_SUPATH").unwrap_or(DEFAULT_SUPATH);
     let supath = supath.strip_prefix("PATH=").unwrap_or(supath).to_string();
     let mut folders: Vec<String> = Vec::new();
-    for path in [Some(supath), environment_path(environment)?]
+    for path in [current, Some(supath), environment_path(environment)?]
         .into_iter()
         .flatten()
     {
@@ -123,11 +146,13 @@ pub fn root_folders(login_defs: &str, environment: &str) -> Result<Vec<String>, 
 }
 
 /// The value of `root_path`: one line per folder of [`root_folders`]. `stat` gives a folder
-/// after links, or `None` when the path is absent. It is called only with a path that starts with
-/// `/`. `owner` and `group` give the names of a UID and a GID.
+/// after links, or `None` when the path is absent. `parent` then gives the nearest folder that
+/// exists, where a user who can write to it can make the absent one. Both are called only with a
+/// path that starts with `/`. `owner` and `group` give the names of a UID and a GID.
 pub fn root_path_value<E>(
     folders: &[String],
     mut stat: impl FnMut(&str) -> Result<Option<FileMeta>, E>,
+    mut parent: impl FnMut(&str) -> Result<FileMeta, E>,
     owner: impl Fn(u32) -> String,
     group: impl Fn(u32) -> String,
 ) -> Result<String, E> {
@@ -136,16 +161,16 @@ pub fn root_path_value<E>(
         let rest = if !folder.starts_with('/') {
             "relative - - -".to_string()
         } else {
-            match stat(folder)? {
-                None => "absent - - -".to_string(),
-                Some(meta) => format!(
-                    "{} {:04o} {} {}",
-                    meta.kind,
-                    meta.mode,
-                    owner(meta.uid),
-                    group(meta.gid)
-                ),
-            }
+            let (kind, meta) = match stat(folder)? {
+                Some(meta) => (meta.kind, meta),
+                None => ("absent", parent(folder)?),
+            };
+            format!(
+                "{kind} {:04o} {} {}",
+                meta.mode,
+                owner(meta.uid),
+                group(meta.gid)
+            )
         };
         lines.push(format!("{} {rest}", word(folder)));
     }

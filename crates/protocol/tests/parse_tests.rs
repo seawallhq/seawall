@@ -2913,6 +2913,7 @@ fn root_folders_and_root_path() {
         "/sbin",
         "/bin",
     ];
+    let current = [vec!["."], default.clone()].concat();
     for (login_defs, environment, want) in [
         // With no ENV_SUPATH, the built-in folders of su and login.
         ("", "", default.clone()),
@@ -2945,6 +2946,16 @@ fn root_folders_and_root_path() {
             vec!["/s", "bin", "../x", "~/y"],
         ),
         ("ENV_SUPATH /s", "PATH=/a b:/a/", vec!["/s", "/a b", "/a/"]),
+        // The name alone: the current folder, then the folders without that entry.
+        ("ENV_SUPATH", "", current.clone()),
+        ("\tENV_SUPATH \t\r\n", "", current.clone()),
+        ("ENV_SUPATH /a\nENV_SUPATH\n", "", vec![".", "/a"]),
+        ("ENV_SUPATH\nENV_SUPATH /a\n", "", vec!["/a"]),
+        (
+            "ENV_SUPATH\nENV_SUPATHX\n#ENV_SUPATH /no\n",
+            "PATH=/bin:/c",
+            [current, vec!["/c"]].concat(),
+        ),
     ] {
         assert_eq!(
             root_folders(login_defs, environment).unwrap(),
@@ -2971,13 +2982,17 @@ fn root_folders_and_root_path() {
                 }),
             })
         },
+        |path| {
+            assert_eq!(path, "/gone");
+            Ok(home(9, 0o1777).unwrap())
+        },
         |uid| format!("u{uid}"),
         |gid| format!("g{gid}"),
     )
     .unwrap();
     assert_eq!(
         value,
-        "/a directory 0755 u0 g0\n/gone absent - - -\n. relative - - -\nbin relative - - -\n\
+        "/a directory 0755 u0 g0\n/gone absent 1777 u9 g0\n. relative - - -\nbin relative - - -\n\
          /b\\040c file 1777 u7 g8"
     );
     assert_eq!(asked, ["/a", "/gone", "/b c"]);
@@ -2985,10 +3000,20 @@ fn root_folders_and_root_path() {
     let failed = root_path_value(
         &folders,
         |_| Err(ParseError("stat")),
+        |_| panic!("no folder is absent"),
         |_| String::new(),
         |_| String::new(),
     );
     assert_eq!(failed, Err(ParseError("stat")));
+    // An absent folder whose parent cannot be read.
+    let failed = root_path_value(
+        &folders,
+        |_| Ok(None),
+        |_| Err(ParseError("parent")),
+        |_| String::new(),
+        |_| String::new(),
+    );
+    assert_eq!(failed, Err(ParseError("parent")));
 }
 
 #[test]

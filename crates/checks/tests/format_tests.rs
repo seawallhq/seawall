@@ -1150,6 +1150,123 @@ fn area_fix_with_a_unit() {
     assert!(matches!(error, FormatError::BadParameter(_)));
 }
 
+/// An area file of accounts with one reversible check, whose fix the helper does not perform yet.
+fn account_step_area(read: &str, fix: &str) -> String {
+    format!(
+        "[[check]]\nid = \"c\"\narea = \"accounts\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+         exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+         advice = \"Some advice.\"\nread = [{{ {read} }}]\nfix = {{ {fix} }}\n"
+    )
+}
+
+/// The refusal of a plan for a finding of the one check of the area.
+fn no_plan(text: &str) -> Option<checks::NoPlan> {
+    let library = Library::parse_area("accounts", text).unwrap();
+    let check = library.check("c").unwrap();
+    assert_eq!(check.class(), Class::Reversible);
+    check.no_plan()
+}
+
+#[test]
+fn area_fix_config_set() {
+    let read = "fact = \"config_value\", argument = \"login_defs PASS_MAX_DAYS\", finding_when = { int_above = 365 }, unset_is = \"finding\"";
+    let setting = |text: &str| format!("step = \"config_set\", setting = \"{text}\"");
+    let good = account_step_area(read, &setting("login_defs PASS_MAX_DAYS-365"));
+    assert_eq!(no_plan(&good), Some(checks::NoPlan::NotYetAvailable));
+    let library = Library::parse_area("accounts", &good).unwrap();
+    let check = library.check("c").unwrap();
+    assert_eq!(check.setting(), Some("login_defs PASS_MAX_DAYS-365"));
+
+    for (fix, key, message) in [
+        (
+            "step = \"config_set\"".to_string(),
+            "fix.setting",
+            "needs a setting",
+        ),
+        (setting(""), "fix.setting", "is not a setting of config_set"),
+        // One word, or a third one.
+        (
+            setting("PASS_MAX_DAYS-365"),
+            "fix.setting",
+            "is not a setting of config_set",
+        ),
+        (
+            setting("login_defs PASS_MAX_DAYS-365 x"),
+            "fix.setting",
+            "is not a setting of config_set",
+        ),
+        (
+            setting("login_defs  PASS_MAX_DAYS-365"),
+            "fix.setting",
+            "is not a setting of config_set",
+        ),
+        // Not in the table: another value, another file.
+        (
+            setting("login_defs PASS_MAX_DAYS-366"),
+            "fix.setting",
+            "is not a setting of config_set",
+        ),
+        (
+            setting("faillock PASS_MAX_DAYS-365"),
+            "fix.setting",
+            "is not a setting of config_set",
+        ),
+        // A key that the check does not read.
+        (
+            setting("login_defs PASS_MIN_DAYS-1"),
+            "fix.setting",
+            "does not read login_defs PASS_MIN_DAYS",
+        ),
+        (
+            format!(
+                "{}, allowed = \"10.0.0.0/8\"",
+                setting("login_defs PASS_MAX_DAYS-365")
+            ),
+            "fix.allowed",
+            "",
+        ),
+    ] {
+        let error = area_refused(
+            "accounts",
+            &account_step_area(read, &fix),
+            &["accounts", "c", key, message],
+        );
+        assert!(matches!(error, FormatError::BadParameter(_)), "{fix}");
+    }
+    let other = "fact = \"accounts\", finding_when = { duplicate_field = 1 }";
+    let text = account_step_area(other, &setting("login_defs PASS_MAX_DAYS-365"));
+    let error = area_refused("accounts", &text, &["c", "fix.step", "config_value"]);
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+}
+
+#[test]
+fn area_fix_of_the_account_steps() {
+    let read = "fact = \"accounts\", finding_when = { any_line = { 5 = { equals = \"empty\" } } }";
+    let other = "fact = \"groups\", finding_when = { duplicate_field = 1 }";
+    for step in ["account_lock_empty", "account_nologin"] {
+        let fix = format!("step = \"{step}\"");
+        assert_eq!(
+            no_plan(&account_step_area(read, &fix)),
+            Some(checks::NoPlan::NotYetAvailable),
+            "{step}"
+        );
+        let text = account_step_area(other, &fix);
+        let error = area_refused("accounts", &text, &["c", "fix.step", "accounts"]);
+        assert!(matches!(error, FormatError::StepMismatch(_)), "{step}");
+        for (more, key) in [
+            ("setting = \"login_defs PASS_MAX_DAYS-365\"", "fix.setting"),
+            ("allowed = \"10.0.0.0/8\"", "fix.allowed"),
+        ] {
+            let text = account_step_area(read, &format!("{fix}, {more}"));
+            let error = area_refused("accounts", &text, &["c", key]);
+            assert!(
+                matches!(error, FormatError::BadParameter(_)),
+                "{step} {more}"
+            );
+        }
+    }
+}
+
 #[test]
 fn area_fix_arguments() {
     for account in ["root", "nobody"] {

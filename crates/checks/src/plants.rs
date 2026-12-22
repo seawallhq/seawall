@@ -20,8 +20,7 @@ use crate::library::{Check, Library, ReadKey};
 
 /// The actions of the closed list of "Range formats" that the loader does not build yet. Each
 /// is refused with "not built yet".
-const NOT_BUILT: [&str; 11] = [
-    "chmod",
+const NOT_BUILT: [&str; 10] = [
     "chown",
     "remove",
     "sysctl",
@@ -33,6 +32,21 @@ const NOT_BUILT: [&str; 11] = [
     "move_aside",
     "crash_unit",
 ];
+
+/// The files that `set_field` changes, each with the number of its fields. Field 1 of each is the
+/// name of the entry.
+const FIELD_FILES: [(&str, usize); 3] = [("/etc/passwd", 7), ("/etc/shadow", 9), ("/etc/group", 4)];
+
+/// Whether the action writes an account file itself, so that an odd entry can be in it. `useradd`
+/// makes a normal account.
+fn writes_an_account_file(action: &Action) -> bool {
+    match action {
+        Action::WriteFile { path, .. }
+        | Action::AppendLine { path, .. }
+        | Action::SetField { path, .. } => FIELD_FILES.iter().any(|(file, _)| file == path),
+        _ => false,
+    }
+}
 
 /// The lowest and highest uid of an account that `useradd` plants.
 const UIDS: std::ops::RangeInclusive<u32> = 1000..=59_999;
@@ -143,6 +157,25 @@ pub enum Action {
         path: String,
         /// The line, with no line feed in it.
         line: String,
+    },
+    /// Sets the mode of a file or folder that exists.
+    Chmod {
+        /// The absolute path.
+        path: String,
+        /// Four octal digits, such as `0777`.
+        mode: String,
+    },
+    /// Changes one field of each entry of a name in `/etc/passwd`, `/etc/shadow` or `/etc/group`.
+    /// The file keeps its owner and mode. A name with no entry stops the plant script.
+    SetField {
+        /// The file.
+        path: String,
+        /// The account or the group, field 1 of the entry.
+        name: String,
+        /// The number of the field, from 2.
+        field: usize,
+        /// The new value, which can be empty.
+        value: String,
     },
     /// Runs `systemctl daemon-reload`, then the verb on the unit.
     Systemctl {
@@ -294,6 +327,22 @@ struct RawAppendLine {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RawChmod {
+    path: String,
+    mode: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSetField {
+    path: String,
+    name: String,
+    field: usize,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RawSystemctl {
     verb: String,
     unit: String,
@@ -396,8 +445,9 @@ impl Plants {
     /// there, in the order the script runs them. `default` runs none. `clean` runs the clean
     /// actions of every base plant that lists the distribution, in file order. `planted` runs
     /// their planted actions. With a variant, the variant's plants replace the base plants of
-    /// their checks and come after every base plant, so no later action runs after the variant
-    /// breaks something. A variant on a machine that is not planted, a variant that no plant of
+    /// their checks. They come before the first base plant that writes an entry of an account file,
+    /// because an odd entry can stop the scripts of a package that the variant installs. Without
+    /// such a plant, they come last. A variant on a machine that is not planted, a variant that no plant of
     /// the distribution has, and a distribution that no plant lists are refused. A `default`
     /// machine without a variant runs no action on any distribution, so it is never refused.
     pub fn selected(
@@ -448,14 +498,23 @@ impl Plants {
                 .filter(base)
                 .map(|p| (p, p.clean.as_slice()))
                 .collect(),
-            Role::Planted => self
-                .plants
-                .iter()
-                .filter(base)
-                .filter(|p| !variants.iter().any(|v| v.check == p.check))
-                .chain(variants.iter().copied())
-                .map(|p| (p, p.planted.as_slice()))
-                .collect(),
+            Role::Planted => {
+                let mut plants: Vec<&Plant> = self
+                    .plants
+                    .iter()
+                    .filter(base)
+                    .filter(|p| !variants.iter().any(|v| v.check == p.check))
+                    .collect();
+                let at = plants
+                    .iter()
+                    .position(|p| p.planted.iter().any(writes_an_account_file))
+                    .unwrap_or(plants.len());
+                plants.splice(at..at, variants);
+                plants
+                    .into_iter()
+                    .map(|p| (p, p.planted.as_slice()))
+                    .collect()
+            }
         })
     }
 
@@ -697,6 +756,41 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
             Ok(Action::AppendLine {
                 path: f.path,
                 line: f.line,
+            })
+        }
+        "chmod" => {
+            let f: RawChmod = fields(at, key, table)?;
+            if !valid_file_path(&f.path) {
+                return refused("path", file_rule);
+            }
+            if !valid_mode(&f.mode) {
+                return refused("mode", "needs four octal digits");
+            }
+            Ok(Action::Chmod {
+                path: f.path,
+                mode: f.mode,
+            })
+        }
+        "set_field" => {
+            let f: RawSetField = fields(at, key, table)?;
+            let Some((_, count)) = FIELD_FILES.iter().find(|(path, _)| *path == f.path) else {
+                return refused("path", "is not /etc/passwd, /etc/shadow or /etc/group");
+            };
+            if !valid_account_name(&f.name) {
+                return refused("name", "does not match ^[a-z_][a-z0-9_-]{0,31}$");
+            }
+            if !(2..=*count).contains(&f.field) {
+                return refused("field", &format!("needs a field from 2 to {count}"));
+            }
+            // awk reads a backslash in the value as an escape.
+            if f.value.contains([':', '\\']) || f.value.chars().any(char::is_control) {
+                return refused("value", "has a colon, a backslash or a control character");
+            }
+            Ok(Action::SetField {
+                path: f.path,
+                name: f.name,
+                field: f.field,
+                value: f.value,
             })
         }
         "systemctl" => {
