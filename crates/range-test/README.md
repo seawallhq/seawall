@@ -61,7 +61,7 @@ The case `build` runs `cargo build --release --locked -p gateway -p executor -p 
 
 Each change must match exactly once, or the case fails before the build. The copies build in `<build folder>/range-test-copies`, so that they never replace a binary of the tree's own build. Each copied file gets a new modification time, so that Cargo builds each copy again. The four gateways must be four different binaries.
 
-A case starts the gateway that it needs and stops the one before, with SIGTERM. A process that still runs 10 seconds later gets SIGKILL, and one line on standard error gives its process id. A fix gateway also has the executor, on the same scope file. Each waits up to 30 seconds for its socket. Each gateway gives both roles to the primary group of the user that runs the test, and the executor serves that user. A socket path over 107 bytes fails the case before the start: set a shorter `TMPDIR`.
+A case starts the gateway that it needs and stops the one before, with SIGTERM. A process that still runs 10 seconds later gets SIGKILL, and one line on standard error gives its process id. A fix gateway also has the executor, on the same scope file. The test waits up to 30 seconds for each of them, until a connection to its socket succeeds. Each gateway gives both roles to the primary group of the user that runs the test, and the executor serves that user. A socket path over 107 bytes fails the case before the start: set a shorter `TMPDIR`.
 
 ## The scope files
 
@@ -240,7 +240,7 @@ An empty answer prints as `unknown`. The read has 15 seconds for each machine. W
 ## Files
 
 *   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH client. These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal. So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. The SSH client and the cases are Linux only.
-*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy and the stop of a process have unit tests.
+*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy, and the start and the stop of a process have unit tests.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON as unit-tested functions. The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo`, `time` and `--bless-expected`. The file format, the comparison, the count of the journal lines and the limits of `time` have unit tests.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON and the guard plan blocks as unit-tested functions.

@@ -240,7 +240,12 @@ struct Client {
 impl Client {
     fn new(socket: &Path) -> Client {
         let stream = UnixStream::connect(socket).unwrap();
-        stream.set_read_timeout(Some(TIMEOUT)).unwrap();
+        // macOS refuses the option with `InvalidInput` when the gateway has already closed the
+        // connection. A read then returns what was sent before and the end, without a wait, so
+        // it needs no timeout. A zero timeout gives the same error, and `TIMEOUT` is not zero.
+        if let Err(e) = stream.set_read_timeout(Some(TIMEOUT)) {
+            assert_eq!(e.kind(), ErrorKind::InvalidInput, "{e}");
+        }
         let reader = BufReader::new(stream.try_clone().unwrap());
         Client { stream, reader }
     }

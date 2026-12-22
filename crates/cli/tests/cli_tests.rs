@@ -4,7 +4,7 @@
 //! key of the user.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -2037,6 +2037,32 @@ fn assert_signed(block: &str, signature: &Value, seed: u8) {
     assert_eq!(id.as_str(), "test-approver");
 }
 
+/// Runs the command with `input` on standard input and returns its output. A command can end
+/// before it reads its input, and the write then fails with `BrokenPipe`. The caller judges the
+/// exit code and the error text of such a command, so this is not a failure here.
+fn run_with_input(command: &mut Command, input: &str) -> Output {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let written = stdin.write_all(input.as_bytes());
+    drop(stdin);
+    let out = child.wait_with_output().unwrap();
+    if let Err(e) = written
+        && e.kind() != ErrorKind::BrokenPipe
+    {
+        panic!(
+            "the write to standard input failed: {e}; {}: {}",
+            out.status,
+            stderr(&out)
+        );
+    }
+    out
+}
+
 /// A test folder with a socket path and the unencrypted test key `key`.
 struct Approve {
     dir: TempDir,
@@ -2068,20 +2094,7 @@ impl Approve {
         let mut args: Vec<&str> = words.to_vec();
         args.extend_from_slice(&["--socket", socket.to_str().unwrap()]);
         args.extend_from_slice(extra);
-        let mut child = Command::new(BIN)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = run_with_input(Command::new(BIN).args(&args), input);
         (out, gateway.requests())
     }
 
@@ -2273,21 +2286,10 @@ fn fix_approve_refuses_a_block_that_does_not_match() {
 fn fix_approve_with_an_encrypted_key_asks_once_for_several_plans() {
     let t = Approve::new();
     let key = t.dir.path("enc").display().to_string();
-    let out = Command::new(BIN)
-        .args(["key", "create", "--id", "test-approver", "--key", &key])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(b"test pass\ntest pass\n")?;
-            child.wait_with_output()
-        })
-        .unwrap();
+    let out = run_with_input(
+        Command::new(BIN).args(["key", "create", "--id", "test-approver", "--key", &key]),
+        "test pass\ntest pass\n",
+    );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let second = "p1111111111111111";
     let applied = |plan: &str| {
@@ -2333,8 +2335,8 @@ fn fix_approve_with_an_encrypted_key_asks_once_for_several_plans() {
         &["--key", &key],
         "wrong\n",
     );
-    assert_eq!(requests.len(), 1);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(requests.len(), 1, "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(
         stderr(&out).starts_with("seawall: key_invalid: "),
         "{}",
@@ -2481,22 +2483,7 @@ fn fix_export_writes_each_block() {
 
 /// Runs `seawall key <words> --key <dir>/<name>` with `input` on standard input.
 fn key_command(words: &[&str], key: &Path, input: &str) -> Output {
-    let mut child = Command::new(BIN)
-        .args(words)
-        .arg("--key")
-        .arg(key)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
+    run_with_input(Command::new(BIN).args(words).arg("--key").arg(key), input)
 }
 
 #[test]
@@ -2541,10 +2528,15 @@ fn key_create_writes_an_encrypted_key_pair() {
     assert_eq!(json["user"], user);
     assert_eq!(json["fingerprint"], Value::Null);
 
-    // The key exists: nothing changes.
+    // The key exists: nothing changes. The command ends without reading its input. The input is
+    // more than a pipe holds, so its write always meets the closed pipe.
     let before = fs::read(&key).unwrap();
-    let again = key_command(&["key", "create", "--id", "alice-laptop"], &key, "a\na\n");
-    assert_eq!(again.status.code(), Some(1));
+    let again = key_command(
+        &["key", "create", "--id", "alice-laptop"],
+        &key,
+        &"a\n".repeat(64 * 1024),
+    );
+    assert_eq!(again.status.code(), Some(1), "{}", stderr(&again));
     assert!(
         stderr(&again).starts_with("seawall: key_exists: "),
         "{}",
@@ -2563,7 +2555,7 @@ fn key_create_refuses_an_empty_or_mismatched_passphrase() {
         ("one\n", "passphrase_unreadable"),
     ] {
         let out = key_command(&["key", "create", "--id", "a"], &key, input);
-        assert_eq!(out.status.code(), Some(1), "{input:?}");
+        assert_eq!(out.status.code(), Some(1), "{input:?}: {}", stderr(&out));
         assert!(
             stderr(&out).starts_with(&format!("seawall: {reason}: ")),
             "{}",
