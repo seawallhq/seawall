@@ -67,6 +67,26 @@ exec /bin/sleep "$@"
 EOF
 chmod +x "$tmp/noted-sleep/sleep"
 
+# A sleep for the limits of 900 to 1000 seconds of down.sh. It ends once a docker call hangs and
+# $STUB_CALLS.held is gone, so the limit comes neither before the call hangs nor to another call. The
+# process id of that call is then in $STUB_CALLS.hung. $STUB_CALLS.limiting says that the watcher of that
+# call runs. A sleep that outlives the watcher of an earlier call does nothing. It gives up after about a
+# minute.
+mkdir -p "$tmp/held-sleep"
+cat >"$tmp/held-sleep/sleep" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in 9[0-9][0-9] | 1000) ;; *) exec /bin/sleep "$@" ;; esac
+for _ in {1..600}; do
+  if [ -s "$STUB_CALLS.hanging" ]; then
+    kill -0 "$PPID" 2>/dev/null || exit
+    : >"$STUB_CALLS.limiting"
+    [ -e "$STUB_CALLS.held" ] || exec mv "$STUB_CALLS.hanging" "$STUB_CALLS.hung"
+  fi
+  /bin/sleep 0.1
+done
+EOF
+chmod +x "$tmp/held-sleep/sleep"
+
 failures=0
 name=""
 # case_of <name>: starts a case with a new run folder.
@@ -75,7 +95,8 @@ case_of() {
   dir="$tmp/range $((++cases))"
   export STUB_RUN="$dir/run"
   : >"$tmp/calls"
-  rm -f "$tmp/calls.hanging" "$tmp/calls.sleeps" "$tmp/calls.term"
+  rm -f "$tmp/calls.hanging" "$tmp/calls.sleeps" "$tmp/calls.term" "$tmp/calls.held" "$tmp/calls.hung" \
+    "$tmp/calls.limiting"
 }
 cases=0
 # check <what> <command>...: fails the case when the command fails.
@@ -114,6 +135,7 @@ wait_for() {
   return 1
 }
 hanging_gone() { ! kill -0 "$(cat "$tmp/calls.hanging")" 2>/dev/null; }
+hung_gone() { ! kill -0 "$(cat "$tmp/calls.hung")" 2>/dev/null; }
 # sleeps_gone: whether no noted sleep is left. A watcher can end before it starts its sleep.
 sleeps_gone() {
   local pid
@@ -380,30 +402,38 @@ check "run/ and run.lock are gone" gone
 
 started "a down that hangs"
 start=$SECONDS
-ends 1 "$stays$dir/run stays: run $down $dir again" env STUB_HANG=down SEAWALL_DOWN_LIMIT=2 "$down" "$dir"
+ends 1 "$stays$dir/run stays: run $down $dir again" env PATH="$tmp/held-sleep:$PATH" STUB_HANG=down \
+  SEAWALL_DOWN_LIMIT=1000 "$down" "$dir"
 check "in time" in_time 15 "$start"
-check "the call is gone" wait_for hanging_gone
+check "the limit came to the call" test -s "$tmp/calls.hung"
+check "the call is gone" wait_for hung_gone
 check "run/ stays, with no run.lock" range_alone
 
 for step in ps logs; do
   started "a $step call that hangs"
   start=$SECONDS
-  ends 0 "$(down_line)" env STUB_HANG=$step SEAWALL_DOWN_LIMIT=2 "$down" "$dir"
+  ends 0 "$(down_line)" env PATH="$tmp/held-sleep:$PATH" STUB_HANG=$step SEAWALL_DOWN_LIMIT=1000 "$down" "$dir"
   check "a warning" grep -q "down.sh: warning" "$tmp/out"
   check "in time" in_time 15 "$start"
+  check "the limit came to the call" test -s "$tmp/calls.hung"
+  check "the call is gone" wait_for hung_gone
   check "run/ and run.lock are gone" gone
 done
 
 started "KILL to the group of a down.sh whose docker hangs"
+: >"$tmp/calls.held"
 set -m
-STUB_HANG=down SEAWALL_DOWN_LIMIT=3 "$down" "$dir" >"$tmp/out" 2>&1 &
+PATH="$tmp/held-sleep:$PATH" STUB_HANG=down SEAWALL_DOWN_LIMIT=1000 "$down" "$dir" >"$tmp/out" 2>&1 &
 pid=$!
 set +m
 check "the call hangs" wait_for test -s "$tmp/calls.hanging"
+check "its watcher runs" wait_for test -e "$tmp/calls.limiting"
 kill -KILL -- "-$pid"
 wait "$pid" 2>/dev/null
 check "the call outlives down.sh" not hanging_gone
-check "the watcher ends it" wait_for hanging_gone
+rm "$tmp/calls.held"
+check "the limit comes to the call" wait_for test -s "$tmp/calls.hung"
+check "the watcher ends it" wait_for hung_gone
 check "run/ stays, with no run.lock" range_alone
 
 # An rm that fails, as for the files of another user on Linux. The container then empties run/.

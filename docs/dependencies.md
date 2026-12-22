@@ -9,7 +9,7 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm`, `kex-ecdh` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.66.2 |
-| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service. The tests of `gateway` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel, and `macros`, `process`, `signal` and `sync` for the domain suite. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests. In `range-stubs` those six | `gateway`, `executor`, `range-test`, `range-stubs`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
+| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service. The tests of `gateway`, `range-test` and `range-stubs` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel, and `macros`, `process`, `signal` and `sync` for the domain suite. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests. In `range-stubs` those six | `gateway`, `executor`, `range-test`, `range-stubs`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
 | DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain` | MIT OR Apache-2.0 | 0.26.4 |
 | TLS of the stub servers of the domain range | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `range-stubs` | Apache-2.0 OR ISC OR MIT | 0.23.49 |
 | TLS over a socket, for the same servers | `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12` | `range-stubs` | MIT OR Apache-2.0 | 0.26.6 |
@@ -72,7 +72,7 @@ The helper uses these tools on a target. [helper/install.md](../helper/install.m
 
 Each range machine installs `qemu-guest-agent` from its pinned apt snapshot, for the range's admin channel ([range/README.md](../range/README.md), "The admin channel").
 
-The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`, with the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution.
+The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`. It installs the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution.
 
 The domain range needs Docker with Compose v2 and `openssl` ([range/domain/README.md](../range/domain/README.md)). On 2026-12-22 the runner image had Docker 29.4.2 and Compose 5.1.3. The range passed with Compose 2.40.3, 5.1.3 and 5.8.1. When Compose is missing, the workflow installs the Ubuntu packages `docker.io` and `docker-compose-v2`. The two base images and the date of the Debian packages are pins in [range/domain/pins.env](../range/domain/pins.env).
 

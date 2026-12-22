@@ -3825,7 +3825,7 @@ mod tests {
         // One byte every 50 ms never completes a line, so each read alone would not time out.
         let sender = thread::spawn(move || {
             let mut client = &client;
-            for _ in 0..60 {
+            for _ in 0..400 {
                 if client.write_all(b"{").is_err() {
                     break;
                 }
@@ -3840,9 +3840,11 @@ mod tests {
         assert!(read_line(&mut reader).is_err());
         let took = start.elapsed();
         assert!(took >= Duration::from_millis(300), "{took:?}");
-        assert!(took < Duration::from_secs(2), "{took:?}");
+        // The sender goes on for 20 seconds.
+        assert!(took < Duration::from_secs(10), "{took:?}");
         drop(reader);
-        server.shutdown(std::net::Shutdown::Both).unwrap();
+        // The next write of the sender fails.
+        drop(server);
         sender.join().unwrap();
     }
 

@@ -8,7 +8,13 @@ use super::*;
 mod script;
 
 /// How long a test waits for something that must happen.
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(super) const PATIENCE: Duration = Duration::from_secs(20);
+
+/// The limit that a test reaches with `pass_limit`. No test runs this long, so a stub always has the
+/// time to get ready first, however busy the machine is.
+const LIMIT: Duration = Duration::from_secs(60 * 60);
+/// Every other limit. `pass_limit` does not reach it.
+const FAR: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// A folder that is removed at the end of the test. Its path is short, for the path of a socket.
 pub(super) struct Folder(pub PathBuf);
@@ -132,7 +138,7 @@ struct Stubs {
 const UP: &str = r#"echo up >>"${0%/*}/calls"; mkdir -p "$1/run"; : >"$1/run/compose.env""#;
 const DOWN: &str = r#"echo down >>"${0%/*}/calls"; rm -rf "$1/run""#;
 /// Waits until it is killed, and leaves a child in its group.
-const HANG: &str = r#"echo $$ >"${0%/*}/hanging"; sleep 60 & wait"#;
+const HANG: &str = r#"/bin/sleep 60 & echo $$ >"${0%/*}/hanging"; wait"#;
 
 impl Stubs {
     fn new(up: &str, down: &str, docker: &str) -> Self {
@@ -145,10 +151,10 @@ impl Stubs {
             docker: folder.script("docker", docker),
             verify_chain: folder.0.join("none"),
             limits: Limits {
-                up: PATIENCE,
-                cleanup: PATIENCE,
-                down: PATIENCE,
-                call: PATIENCE,
+                up: FAR,
+                cleanup: FAR,
+                down: FAR,
+                call: FAR,
             },
         };
         let signal = watch::Sender::new(false);
@@ -160,18 +166,35 @@ impl Stubs {
     }
 
     async fn run(&self) -> Result<(), String> {
-        let run = self.suite.run(&["lookup-resolve"], self.signal.subscribe());
-        timeout(PATIENCE, run).await.expect("an end in time")
+        // The patience is real time, which `pass_limit` does not move.
+        tokio::select! {
+            result = self.suite.run(&["lookup-resolve"], self.signal.subscribe()) => result,
+            () = wait_for(|| false) => unreachable!("wait_for panics"),
+        }
+    }
+
+    /// Waits until a stub has written the file.
+    async fn ready(&self, file: &str) {
+        let path = self.folder.0.join(file);
+        wait_for(|| fs::read_to_string(&path).is_ok_and(|text| text.ends_with('\n'))).await;
     }
 
     /// Runs, and sends the signal once the file is there.
     async fn run_until(&self, file: &str) -> Result<(), String> {
-        let path = self.folder.0.join(file);
         let send = async {
-            wait_for(|| fs::read_to_string(&path).is_ok_and(|text| text.ends_with('\n'))).await;
+            self.ready(file).await;
             self.signal.send_replace(true);
         };
         tokio::join!(self.run(), send).0
+    }
+
+    /// Runs, and passes the limit `LIMIT` once the file is there.
+    async fn run_over_limit(&self, file: &str) -> Result<(), String> {
+        let pass = async {
+            self.ready(file).await;
+            pass_limit().await;
+        };
+        tokio::join!(self.run(), pass).0
     }
 
     fn calls(&self) -> String {
@@ -182,19 +205,27 @@ impl Stubs {
         self.suite.run_folder().exists()
     }
 
+    /// Whether the process whose id is in the file, or another one of its group, still runs.
+    fn alive(&self, file: &str) -> bool {
+        let id = fs::read_to_string(self.folder.0.join(file)).expect("an id");
+        let alive = std::process::Command::new("kill")
+            .args(["-0", "--", &format!("-{}", id.trim())])
+            .stderr(Stdio::null())
+            .status();
+        alive.expect("kill").success()
+    }
+
     /// Waits until the process whose id is in the file, and its group, are gone.
     async fn gone(&self, file: &str) {
-        let id = fs::read_to_string(self.folder.0.join(file)).expect("an id");
-        let group = format!("-{}", id.trim());
-        wait_for(|| {
-            let alive = std::process::Command::new("kill")
-                .args(["-0", "--", &group])
-                .stderr(Stdio::null())
-                .status();
-            !alive.expect("kill").success()
-        })
-        .await;
+        wait_for(|| !self.alive(file)).await;
     }
+}
+
+/// Moves the clock of tokio, so that a limit `LIMIT` that runs already is over.
+async fn pass_limit() {
+    tokio::time::pause();
+    tokio::time::advance(LIMIT).await;
+    tokio::time::resume();
 }
 
 async fn wait_for(done: impl Fn() -> bool) {
@@ -251,14 +282,17 @@ async fn a_failed_down_fails_and_keeps_an_earlier_failure() {
 #[tokio::test]
 async fn a_call_over_its_limit_is_killed() {
     let mut stubs = Stubs::new(UP, DOWN, HANG);
-    stubs.suite.limits.call = Duration::from_millis(500);
-    assert_eq!(stubs.run().await, failed("lookup-resolve"));
+    stubs.suite.limits.call = LIMIT;
+    assert_eq!(
+        stubs.run_over_limit("hanging").await,
+        failed("lookup-resolve")
+    );
     assert_eq!(stubs.calls(), "up\ndown\n");
     stubs.gone("hanging").await;
 
     let mut stubs = Stubs::new(UP, HANG, ANSWER);
-    stubs.suite.limits.down = Duration::from_millis(500);
-    assert_eq!(stubs.run().await, failed("down"));
+    stubs.suite.limits.down = LIMIT;
+    assert_eq!(stubs.run_over_limit("hanging").await, failed("down"));
     assert!(stubs.run_stays());
     stubs.gone("hanging").await;
 }
@@ -301,8 +335,8 @@ async fn a_signal_during_up_waits_for_its_cleanup() {
 #[tokio::test]
 async fn an_up_over_its_limit_gets_term() {
     let mut stubs = Stubs::new(&slow_up(r#"rm -rf "$1/run"; exit 1"#), DOWN, ANSWER);
-    stubs.suite.limits.up = Duration::from_millis(500);
-    assert_eq!(stubs.run().await, failed("up"));
+    stubs.suite.limits.up = LIMIT;
+    assert_eq!(stubs.run_over_limit("upping").await, failed("up"));
     assert!(!stubs.run_stays());
 }
 
@@ -311,25 +345,40 @@ async fn an_up_over_its_limit_gets_term() {
 async fn a_cleanup_without_an_end_is_killed_and_its_docker_call_ends_later() {
     let down = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../range/domain/down.sh");
     let cleanup = format!(
-        r#"PATH="${{0%/*}}:$PATH" SEAWALL_DOWN_LIMIT=4 "{}" "$1"; exit 1"#,
+        r#"PATH="${{0%/*}}:$PATH" "{}" "$1"; exit 1"#,
         down.display()
     );
     let docker = format!("trap '' TERM; {HANG}");
     for signal in [true, false] {
         let mut stubs = Stubs::new(&slow_up(&cleanup), DOWN, &docker);
-        stubs.suite.limits.cleanup = Duration::from_secs(1);
-        let result = if signal {
-            stubs.run_until("upping").await
-        } else {
-            stubs.suite.limits.up = Duration::from_millis(500);
-            stubs.run().await
+        // down.sh starts its docker call, and then a watcher that limits it with a `sleep`. This one
+        // says that it runs, and ends when the file is gone, or after a minute.
+        let held = stubs.folder.0.join("held");
+        fs::write(&held, "").expect("write");
+        let sleep = r#"echo x >"${0%/*}/limiting"; for _ in {1..600}; do [ -e "${0%/*}/held" ] || break; /bin/sleep 0.1; done"#;
+        stubs.folder.script("sleep", sleep);
+        stubs.suite.limits.cleanup = LIMIT;
+        stubs.suite.limits.up = LIMIT;
+        let end = async {
+            stubs.ready("upping").await;
+            if signal {
+                stubs.signal.send_replace(true);
+            } else {
+                pass_limit().await;
+            }
+            stubs.ready("hanging").await;
+            stubs.ready("limiting").await;
+            pass_limit().await;
         };
+        let result = tokio::join!(stubs.run(), end).0;
         let case = if signal { "interrupted" } else { "up" };
         assert_eq!(result, failed(case));
         assert_eq!(stubs.calls(), "up\n");
         assert!(stubs.run_stays());
         stubs.gone("upping").await;
         // The call is in a group of its own, so only its limit ends it.
+        assert!(stubs.alive("hanging"));
+        fs::remove_file(&held).expect("remove");
         stubs.gone("hanging").await;
     }
 }
