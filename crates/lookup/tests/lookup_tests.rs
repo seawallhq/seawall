@@ -55,7 +55,7 @@ impl World {
         World::with(|config| config, Policy::loopback_for_tests()).await
     }
 
-    /// A world where a silent server holds a run for longer than `PATIENCE`.
+    /// A world where a query without a reply holds its run for longer than `PATIENCE`.
     async fn patient() -> Self {
         let times = |config: ResolverConfig| config.with_times(3 * PATIENCE, 4 * PATIENCE);
         World::with(times, Policy::loopback_for_tests()).await
@@ -353,7 +353,7 @@ async fn a_run_keeps_its_cache_until_it_ends() {
 
 #[tokio::test]
 async fn a_second_run_is_busy_while_the_first_has_an_open_request() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
     let first = world.send(&request).await;
     world.wait_for("slow.test").await;
@@ -374,7 +374,7 @@ async fn a_second_run_is_busy_while_the_first_has_an_open_request() {
 
 #[tokio::test]
 async fn end_run_during_an_open_request_drops_the_cache_and_not_the_request() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
     let first = world.send(&request).await;
     world.wait_for("slow.test").await;
@@ -429,7 +429,7 @@ async fn two_requests_of_one_run_both_get_their_answer() {
 /// The caller gives up after 90 seconds, so a request cannot wait for the 80 seconds of another.
 #[tokio::test]
 async fn a_request_does_not_wait_for_a_slow_one_of_its_run() {
-    let world = World::new().await;
+    let world = World::patient().await;
     let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
     let slow = world.send(&request).await;
     world.wait_for("slow.test").await;
@@ -549,7 +549,7 @@ async fn an_open_proof_and_an_open_resolve_hold_the_run() {
         resolve(RUN_A, "slow.test", &[RecordType::A]),
     ];
     for request in open {
-        let world = World::new().await;
+        let world = World::patient().await;
         let first = world.send(&request).await;
         world.wait_for("slow.test").await;
         assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
