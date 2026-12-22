@@ -17,9 +17,9 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
-| JSON | `serde` | 1.0.230 | `derive` | `checks`, `domain`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
-| JSON | `serde_json` | 1.0.157 | `float_roundtrip`, and Default in `domain` and `range-stubs` | `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
-| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
+| JSON | `serde` | 1.0.230 | `derive` | `advisories`, `checks`, `domain`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
+| JSON | `serde_json` | 1.0.157 | `float_roundtrip`, and Default in `advisories`, `domain` and `range-stubs` | `advisories`, `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
+| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
 | Command line | `clap` | 4.6.10 | `derive` | `cli`, `lookup`, `range-stubs` | MIT OR Apache-2.0 | 4.6.10 |
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519`, and in `cli` `encryption` for the passphrase of `key create` and `fix approve` (`bcrypt-pbkdf` and AES). The CLI passes `rand::rng()`, whose `rand_core` 0.10 is the one of `ssh-key` 0.7.0 | `cli`, `russh`, and `range-test` through `russh::keys` for the signatures of its signed plans | Apache-2.0 OR MIT | 0.7.1 |
 | Passphrase prompt without echo | `rpassword` | 7.5.5 | Default | `cli` | Apache-2.0 | 7.5.5 |

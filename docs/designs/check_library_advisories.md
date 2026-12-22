@@ -8,17 +8,18 @@
 
 ## Overview
 
-This document designs the `packages` area of the check library: every installed package below a version that its distribution has published as a security fix is a finding. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the Rust helper and `crates/protocol`, signed plans, the record version, the check format and the range. Nothing in this document is built yet.
+This document designs the `packages` area of the check library: every installed package below a version that its distribution has published as a security fix is a finding. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the Rust helper and `crates/protocol`, signed plans, the record version, the check format and the range. The crate `crates/advisories` is built: Seawall's form, the releases, the loader of the `[advisories]` table and the index. No program uses it yet. The rest of this document is not built yet: the feed parsers, `seawall-fetch` and its units, the two facts, the evaluators and the five checks, the import of the gateway, the commands of the command line, the fixture builder and the feed job.
 
 The base design's check `package-below-fixed` ([seawall.md](seawall.md)) names one package, with its fixed versions written in the check file. The core document moves it into `checks-library/packages.toml` unchanged. This document keeps the check id and replaces its data with the full security data of each distribution, fetched daily on the tool's machine.
 
 ## Vocabulary
 
-*   **Feed:** a distribution's published security data: the Debian Security Tracker's JSON, and Ubuntu's security notices in OSV form.
-*   **Advisory data:** Seawall's own bounded form of a feed: per release, each source package with its fixed versions, advisory ids, CVE ids and, for Ubuntu, whether the fix is in Ubuntu Pro only.
+*   **Feed:** a distribution's published security data: the Debian Security Tracker's JSON, and Ubuntu's security notices and CVE records in OSV form.
+*   **Advisory data:** Seawall's own bounded form of a feed: per release, each source package with its fixed versions, the channel of each fix, and its advisory and CVE ids.
+*   **Channel:** the archive that has a fix: `free` for the distribution's free archive, `ubuntu-pro` for a fix that only Ubuntu Pro gives, and `debian-elts` for a fix that only the paid extended support of Debian gives. A **subscription fix** has one of the last two.
 *   **Generation:** one conversion of the feeds by `seawall-fetch`, in its own folder, made current by one atomic rename.
 *   **Data time:** the time of a generation's data: the earlier of the fetch time and the feed's own generation time, when the feed states one.
-*   **Source alias:** a table entry that maps an installed source package name, such as `linux-signed-amd64`, to the name the feed uses, such as `linux`.
+*   **Source alias:** the rule that maps the source package name of a signed kernel, such as `linux-signed-amd64`, to the name the feed uses, such as `linux`.
 
 ## The Problem
 
@@ -55,11 +56,11 @@ Three things make the data hard:
 
 ### Assumptions
 
-*   **AA1.** The Debian Security Tracker's JSON at `https://security-tracker.debian.org/tracker/data/json` lists, per source package and CVE, the fixed version for each release.
-*   **AA2.** Ubuntu publishes its security notices in OSV form as one archive of one JSON file per notice, and each record lists affected packages per release with a fixed version. If the feed has another form, the Ubuntu parser follows it, and the archive reader follows that form.
+*   **AA1.** The Debian Security Tracker's JSON at `https://security-tracker.debian.org/tracker/data/json` lists, per source package and CVE, the fixed version for each release. It lists Debian 12 and 13, and no longer Debian 11.
+*   **AA2.** Ubuntu publishes its security data in OSV form as one archive, `https://security-metadata.canonical.com/osv/osv-all.tar.xz`, with one JSON file per notice under `osv/usn/` and one per CVE under `osv/cve/`. Each record lists affected packages per release with a fixed version, and gives its CVE ids in `upstream` with the prefix `UBUNTU-`, such as `UBUNTU-CVE-2026-0001`. If the feed has another form, the Ubuntu parser follows it, and the archive reader follows that form.
 *   **AA3.** On both distributions, the running kernel's binary package is `linux-image-<uname release>` or one of the two unsigned spellings, and its binary version equals the version of the `linux` (or `linux-hwe-*`) source that the feeds list, even when the signed source's own version differs.
 *   **AA4.** Neither feed states its own generation time in a way that the parser can read. If one does, the data time uses it.
-*   **AA5.** A converted generation for both releases is below 64 MiB.
+*   **AA5.** The converted file of each release is below 64 MiB. From the feeds of 2026-12-22, the largest one has about 5.6 MB.
 
 ## Critical User Journeys (CUJs)
 
@@ -112,33 +113,45 @@ The core document's `kernel_release` gives the running kernel. The evaluators co
 
 ### The `[advisories]` table
 
-One loader, `AdvisoriesConfig::from_table` in `crates/advisories/src/config.rs`, reads the table for both the gateway (its `config.rs` hands the table over) and the fetcher. Unknown keys are refused, as in the rest of the file.
+One loader, `AdvisoriesConfig::from_table` in `crates/advisories/src/config.rs`, reads the table for both the gateway (its `config.rs` hands the table over) and the fetcher. Unknown keys are refused, as in the rest of the file. The loader is built. The gateway does not hand the table over yet, so it still refuses a configuration that has one.
 
 ```toml
 [advisories]
 max_age_days = 7
 feed_dir = "/var/lib/seawall-feed"
 sources = [
+  { release = "debian-12", format = "debian-tracker", url = "https://security-tracker.debian.org/tracker/data/json" },
   { release = "debian-13", format = "debian-tracker", url = "https://security-tracker.debian.org/tracker/data/json" },
-  { release = "ubuntu-24.04", format = "ubuntu-osv", url = "<the URL of the Ubuntu feed>" },
+  { release = "ubuntu-20.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+  { release = "ubuntu-22.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
+  { release = "ubuntu-24.04", format = "ubuntu-osv", url = "https://security-metadata.canonical.com/osv/osv-all.tar.xz" },
 ]
 ```
 
 | Key | Type and range | Default | Required |
 | --- | --- | --- | --- |
 | `max_age_days` | Integer, 1 to 60 | 7 | No |
-| `feed_dir` | Absolute path, at most 200 bytes, no `..` | `/var/lib/seawall-feed` | No |
-| `sources` | 1 to 8 entries. `release` from "Releases", `format` `debian-tracker` or `ubuntu-osv`, `url` starting with `https://`, at most 512 bytes | The two entries above | No |
+| `feed_dir` | Absolute path, at most 200 bytes, no part `..`, no NUL | `/var/lib/seawall-feed` | No |
+| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII | The five entries above | No |
 
 A missing table gives every default. `/etc/seawall/config.toml` holds no secret and is installed `0644 root root`, so the fetcher can read it.
 
 ### Releases
 
-| Release id | `os_release` | Suite | Debian tracker key | OSV ecosystems |
-| --- | --- | --- | --- | --- |
-| `debian-13` | `debian 13` | `trixie` | `trixie` | none |
-| `ubuntu-24.04` | `ubuntu 24.04` | `noble` | none | `Ubuntu:24.04:LTS`, and `Ubuntu:Pro:24.04:LTS` for Pro-only fixes [Assumption AA2] |
-| `ubuntu-26.04` | `ubuntu 26.04` | The suite of Ubuntu 26.04 | none | Those of Ubuntu 26.04 |
+| Release id | `os_release` | Suite | Debian tracker key | OSV ecosystem, free | OSV ecosystems, Ubuntu Pro | Default source | Status |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `debian-11` | `debian 11` | `bullseye` | `bullseye` | none | none | No | built |
+| `debian-12` | `debian 12` | `bookworm` | `bookworm` | none | none | Yes | built |
+| `debian-13` | `debian 13` | `trixie` | `trixie` | none | none | Yes | built |
+| `ubuntu-20.04` | `ubuntu 20.04` | `focal` | none | `Ubuntu:20.04:LTS` | `Ubuntu:Pro:20.04:LTS`, `Ubuntu:Pro:FIPS-updates:20.04:LTS` | Yes | built |
+| `ubuntu-22.04` | `ubuntu 22.04` | `jammy` | none | `Ubuntu:22.04:LTS` | `Ubuntu:Pro:22.04:LTS`, `Ubuntu:Pro:FIPS-updates:22.04:LTS`, `Ubuntu:Pro:Realtime:22.04:LTS` | Yes | built |
+| `ubuntu-24.04` | `ubuntu 24.04` | `noble` | none | `Ubuntu:24.04:LTS` | `Ubuntu:Pro:24.04:LTS`, `Ubuntu:Pro:FIPS-updates:24.04:LTS`, `Ubuntu:Pro:Realtime:24.04:LTS` | Yes | built |
+| `ubuntu-26.04` | `ubuntu 26.04` | The suite of Ubuntu 26.04 | none | That of Ubuntu 26.04 | Those of Ubuntu 26.04 | No | not built yet |
+
+`crates/advisories/src/releases.rs` holds the built rows. It has no date of support: `crates/checks/src/tables.rs` holds those.
+
+*   **Debian 11 has no default source.** Debian's own tracker no longer lists it. The extended-support tracker of Freexian does, but it belongs to a third party, and its records do not say which fix is in the paid channel only. An operator can add a source for `debian-11`. Without one, the release has no data, which is `no_advisory_data` and never `clean`.
+*   **The ecosystems of FIPS and Realtime count as Ubuntu Pro.** Without them, a server with such a kernel looks clean, because no other ecosystem has the later fixes of these kernels.
 
 ### Seawall's form
 
@@ -147,7 +160,8 @@ A generation is a folder `<feed_dir>/generations/<name>/`, where the name matche
 ```rust
 pub const FORM_VERSION: u32 = 1;
 pub struct ReleaseFile { pub form_version: u32, pub release: String, pub entries: Vec<Entry> }
-pub struct Entry { pub source: String, pub version: String, pub pro_only: bool, pub ids: Vec<String> }
+pub enum Channel { Free, UbuntuPro, DebianElts } // "free", "ubuntu-pro", "debian-elts"
+pub struct Entry { pub source: String, pub version: String, pub channel: Channel, pub ids: Vec<String> }
 pub struct Meta { pub form_version: u32, pub generation: String, pub releases: BTreeMap<String, ReleaseMeta> }
 pub struct ReleaseMeta {
     pub url: String, pub fetch_time: String, pub feed_time: Option<String>, pub data_time: String,
@@ -155,14 +169,28 @@ pub struct ReleaseMeta {
 }
 ```
 
-*   **One entry per source package and fixed version.** `source` matches `^[a-z0-9][a-z0-9+.-]{0,99}$`. `version` passes `protocol::debver::valid_debian_version`. `ids` holds 1 to 64 advisory ids, each `^[A-Z]{2,8}-[0-9A-Za-z.:-]{1,40}$` (CVE, DSA, DLA or USN numbers). Two fixes of one source at two versions are two entries.
-*   **Limits.** A release file of at most 64 MiB and 200000 entries. `meta.json` of at most 64 KiB. Times in RFC 3339 UTC. `form_version` other than 1 is refused.
-*   **Per-feed filter.** The fetcher keeps:
+*   **One entry per source package and fixed version.** `source` matches `^[a-z0-9][a-z0-9+.-]{0,99}$`. `version` passes `protocol::debver::valid_debian_version`. `ids` holds 1 to 10000 advisory ids, each `^[A-Z]{2,8}-[0-9A-Za-z.:-]{1,40}$` (CVE, DSA, DLA or USN numbers). Two fixes of one source at two versions are two entries, and a source, version and channel come together only once in a file.
+*   **Channel.** `ubuntu-pro` is refused in the file of a Debian release, and `debian-elts` in the file of an Ubuntu release. For a `debian-11` source that an operator adds, an entry is `free` when the newest version of the source in the free archive (release, security and updates suites) is equal to or above the entry's version, and `debian-elts` otherwise, also when the free archive does not have the source. An archive index keeps only the newest version, so a test for the exact version marks a replaced free fix as paid. No converter applies this rule yet.
+*   **Limits.** A release file of at most 64 MiB and 200000 entries. `meta.json` of at most 64 KiB. A `form_version` other than 1 is refused, and it is read first, so a later form is named as such and not as an unknown key.
+*   **`meta.json`.** Each key of `releases` is a built release of "Releases". `url` has the form of the `[advisories]` table. Times are `YYYY-MM-DDTHH:MM:SSZ`, and `data_time` is the earlier of `fetch_time` and `feed_time`. Both checksums are 64 lower-case hexadecimal digits. `entries` is 0 to 200000: a release with 0 entries is missing data for that release only.
+*   **Refusals.** Each one is a `DataError` with a reason of the record and a message of at most 200 printable ASCII characters, because the message can quote the file:
+
+| `DataError` | When | Reason |
+| --- | --- | --- |
+| `Missing` | No bytes, a release file with no entry, a `meta.json` with no release or without the release of the file, a FIPS version with no entry to compare it with | `no_advisory_data` |
+| `Stale` | Data older than `max_age_days`, or dated more than one hour in the future | `advisory_data_stale` |
+| `TooLarge` | More bytes, entries or ids than a limit | `advisory_parse_failed` |
+| `UnknownForm` | `form_version` is not 1 | `advisory_parse_failed` |
+| `Invalid` | Any other break of the form | `advisory_parse_failed` |
+
+The fetcher, not built yet, filters each feed. It keeps:
 
 | Feed | Kept | Left out |
 | --- | --- | --- |
 | Debian tracker | Per source package and CVE, the release's entry with `status` `resolved` and a `fixed_version` | `fixed_version` `0` (never affected), urgency `unimportant`, `open` and `undetermined` entries, other releases |
-| Ubuntu OSV | Each `affected` entry whose ecosystem is in the release's row, with an `ECOSYSTEM` range whose events hold a `fixed` version. `pro_only` is `true` for the Pro ecosystem. Ids: the notice id and its CVE aliases | Entries without a fixed version, other ecosystems |
+| Ubuntu OSV | From `osv/usn/` and `osv/cve/`, each `affected` entry whose ecosystem is in the release's row, with an `ECOSYSTEM` range whose events hold a `fixed` version. `channel` is `free` for the free ecosystem and `ubuntu-pro` for the others. Ids: the notice id, and the CVE ids of `upstream` without the prefix `UBUNTU-`. Entries of the same source, version and channel become one, with the ids of all | Entries without a fixed version. The live-patch notices of `osv/lsn/`, which add no version. Other ecosystems, among them `Ubuntu:Pro:FIPS:20.04:LTS` and `Ubuntu:Pro:FIPS-preview:22.04:LTS`, because FIPS-updates has an equal or higher fix for each of their sources, and `Ubuntu:Nvidia-BlueField:22.04:LTS` and `:24.04:LTS`, because the feed does not say in which channel their fixes are |
+
+Both folders of the Ubuntu archive are needed, because each has fixes that the other lacks. The FIPS fixes of `openssl`, `openssh` and the other userland sources are only under `osv/cve/`. `linux-bluefield` on Ubuntu 22.04 and 24.04 is only in the BlueField ecosystems, so it has no entry, and an empty answer for it proves nothing.
 
 The rows that depend on the feeds' forms rely on AA1 and AA2, and a difference in a feed changes this table.
 
@@ -171,29 +199,52 @@ The rows that depend on the feeds' forms rely on AA1 and AA2, and a difference i
 `crates/advisories/src/index.rs`:
 
 ```rust
-pub struct AdvisoryIndex { /* release, data time, entries by source after aliases */ }
+pub struct AdvisoryIndex { /* release, data time, entries by source */ }
 impl AdvisoryIndex {
-    pub fn build(file: &ReleaseFile, meta: &ReleaseMeta) -> Result<AdvisoryIndex, FormError>;
-    pub fn release(&self) -> &str;
-    pub fn data_time(&self) -> i64; // Unix seconds
-    pub fn fixes_above(&self, source: &str, installed: &str) -> Fixes<'_>;
+    pub fn build(file: ReleaseFile, meta: &Meta) -> Result<AdvisoryIndex, DataError>;
+    pub fn release(&self) -> &'static Release;
+    pub fn data_time(&self) -> u64; // Unix seconds
+    pub fn fresh(&self, now: u64, max_age_days: u32) -> Result<FreshIndex<'_>, DataError>;
 }
-pub struct Fixes<'a> { pub free: Vec<&'a Entry>, pub pro: Vec<&'a Entry> }
+pub struct FreshIndex<'a> { /* the index */ }
+impl<'a> FreshIndex<'a> {
+    pub fn fixes_above(&self, source: &str, installed: &str) -> Result<Fixes<'a>, DataError>;
+}
+pub struct Fixes<'a> { pub free: Vec<&'a Entry>, pub subscription: Vec<&'a Entry> }
 ```
 
-`fixes_above` maps `source` through `aliases.rs` and returns the entries whose version is above `installed` in Debian version order. A Pro entry is in `pro` only when no free entry has an equal or higher version.
+`build` checks the release file again and refuses an entry count that differs from `meta.json`. It does not compare `file_sha256`: the import does.
 
-The crate edges: `crates/advisories` depends on `protocol`, `serde` and `serde_json`. `crates/checks`, `crates/gateway`, `crates/fetch` and `crates/library-tool` depend on `crates/advisories`. `crates/advisories` depends on none of them.
+`fresh` is the only way to `fixes_above`, so no caller can skip the age check. It refuses data older than `max_age_days`, and data dated more than one hour in the future, which otherwise stays fresh for years.
 
-The core document's `Context` gets the field `advisories: Option<AdvisoryView<'a>>`, where `AdvisoryView` has `index: &AdvisoryIndex` (the one of the target's release), `now: i64` (Unix seconds, from the gateway's clock) and `max_age_days: u32`. The evaluators of `crates/checks/src/advisory_checks.rs`:
+`fixes_above` maps `source` through `aliases.rs` and returns the entries whose version is above `installed` in Debian version order, the highest first. A subscription fix is in `subscription` only when no free entry has an equal or higher version. Two empty lists mean that the data lists no fix above the version. An installed version that is not a Debian version is an error.
+
+**Signed kernels.** `aliases.rs` holds a rule and no list, so it covers later kernel lines too:
+
+*   Debian: `linux-signed-<architecture>` gives `linux`, and `linux-signed-<line>-<architecture>` gives `linux-<line>`, for `amd64`, `arm64` and `i386`.
+*   Ubuntu: `linux-signed` gives `linux`, and `linux-signed-<rest>` gives `linux-<rest>`.
+
+For such a source, the caller passes the version of the binary package. The signed source's own version can sort above the feed's: `5.10.262+1` of `linux-signed-amd64` is the kernel `5.10.262-1`.
+
+**FIPS versions.** A version of an Ubuntu release that contains `fips`, in any letter case, comes from a FIPS archive. It is compared with FIPS versions only, because its order against a normal version of the same source means nothing:
+
+*   For a source whose name, after the alias, ends in `-fips`, every entry counts. Such a source exists only in the FIPS archives, and some of its versions have no marker.
+*   For any other source, an installed FIPS version is compared with the FIPS entries, and any other version with the other entries.
+*   An installed FIPS version with no entry left to compare it with is `Missing`, never two empty lists. The FIPS archives ship sources that the feed does not list with a FIPS version, such as `gmp` on Ubuntu 22.04. The error is for one package, so a caller can report it and go on with the others.
+
+So `no_advisory_data` also covers one FIPS package with no entry to compare it with, and `advisory_data_stale` also covers data dated more than one hour in the future. No check writes these lines yet. The change that first writes them also updates their rows in `docs/evidence-schema.md`.
+
+The crate edges: `crates/advisories` depends on `protocol`, `serde`, `serde_json` and `toml`. `crates/checks`, `crates/gateway`, `crates/fetch` and `crates/library-tool` will depend on `crates/advisories` (not built yet). `crates/advisories` depends on none of them.
+
+The evaluators are not built yet. The core document's `Context` gets the field `advisories: Option<AdvisoryView<'a>>`, where `AdvisoryView` has `index: &AdvisoryIndex` (the one of the target's release), `now: u64` (Unix seconds, from the gateway's clock) and `max_age_days: u32`. The evaluators of `crates/checks/src/advisory_checks.rs`:
 
 | Evaluator | `needed_reads` | Item key | Fields, in order |
 | --- | --- | --- | --- |
 | `advisories_below_fixed` | `package_versions`, `kernel_release` | Binary package name | Architecture, installed version, source, source version, highest free fixed version, ids joined by commas, `running` or `-` |
-| `ubuntu_pro_only` | `package_versions` | Binary package name | The same, with the highest Pro fixed version and without `running` |
+| `ubuntu_pro_only` | `package_versions` | Binary package name | The same, with the highest version of `Fixes.subscription` and without `running` |
 | `kernel_reboot_pending` | `package_versions`, `kernel_release` | The running kernel release | Running package version, newest installed package of the same flavour, its version |
 
-Each evaluator first checks the data: no `AdvisoryView`, `check_failed` with `no_advisory_data`. `now - data_time` above `max_age_days`, `check_failed` with `advisory_data_stale`. Staleness is computed in `crates/checks`, at evaluation, with the gateway's clock (`now()` of `crates/gateway/src/clock.rs`, which [check_library_profiles.md](check_library_profiles.md) extends).
+Each evaluator first checks the data: no `AdvisoryView`, `check_failed` with `no_advisory_data`. Then it calls `AdvisoryIndex::fresh`, whose `Stale` gives `check_failed` with `advisory_data_stale`. Staleness is computed at evaluation, with the gateway's clock (`now()` of `crates/gateway/src/clock.rs`, which [check_library_profiles.md](check_library_profiles.md) extends).
 
 ### Fetch and conversion
 
@@ -276,7 +327,7 @@ read = [
 advice = "Finish the interrupted install or removal, for example with dpkg --configure -a, then check again."
 ```
 
-**The running kernel.** The running kernel's package is the installed line whose name is exactly `linux-image-<kernel_release>`, `linux-image-unsigned-<kernel_release>` (Ubuntu) or `linux-image-<kernel_release>-unsigned` (Debian). Meta packages such as `linux-image-generic`, `linux-image-amd64` and `linux-image-cloud-amd64` never match, because their names hold no release. For the advisory comparison, a kernel package's binary version is compared with the fixed versions of the source that `aliases.rs` maps it to (`linux-signed-amd64` and `linux-signed-arm64` to `linux` on Debian, `linux-signed` and its `-hwe-*` forms to `linux` or the matching `linux-hwe-*` on Ubuntu), because the signed source's own version can differ from the kernel's [Assumption AA3]. `advisories_below_fixed` marks that package's result `running`. `kernel_reboot_pending` compares the binary versions of the installed `linux-image-*` packages whose name ends in the same flavour as `kernel_release` (`-amd64`, `-cloud-amd64`, `-generic`, and so on) and that are not meta packages. Tests cover a meta package, both unsigned spellings and a signed source whose version differs.
+**The running kernel.** The running kernel's package is the installed line whose name is exactly `linux-image-<kernel_release>`, `linux-image-unsigned-<kernel_release>` (Ubuntu) or `linux-image-<kernel_release>-unsigned` (Debian). Meta packages such as `linux-image-generic`, `linux-image-amd64` and `linux-image-cloud-amd64` never match, because their names hold no release. For the advisory comparison, a kernel package's binary version is compared with the fixed versions of the source that `aliases.rs` maps it to ("The index and the evaluators"), because the signed source's own version can differ from the kernel's [Assumption AA3]. `advisories_below_fixed` marks that package's result `running`. `kernel_reboot_pending` compares the binary versions of the installed `linux-image-*` packages whose name ends in the same flavour as `kernel_release` (`-amd64`, `-cloud-amd64`, `-generic`, and so on) and that are not meta packages. Tests cover a meta package, both unsigned spellings and a signed source whose version differs.
 
 **States.** No import for the target's release: `check_failed` with `no_advisory_data`. A data time older than `max_age_days`: `check_failed` with `advisory_data_stale`. A failed or partial `package_versions` read: `check_failed` with `read_failed`, or `finding` when the part read already holds a result (the core document's evidence rule). Otherwise `finding` or `clean`. A finding keeps at most 500 results and the count.
 
@@ -292,8 +343,10 @@ Each import's checksum is in the record, so a reviewer can tell which data a fin
 
 ### Testing
 
-*   `crates/advisories/tests/form_tests.rs`, `index_tests.rs`, `config_tests.rs`: the form's refusals and limits, `fixes_above` with several fixes, Pro and free entries, aliases, and every key of the table at its edges.
-*   `crates/advisories/tests/parse_tests.rs`: the parsers on synthetic feed files in `crates/advisories/tests/fixtures/` (a fixed entry, an unfixed one, `fixed_version` `0`, an `unimportant` entry, a release not supported, a Pro-only fix, a kernel under an alias, a malformed file), one case per row of the filter table.
+The first item is built. The others are not built yet.
+
+*   `crates/advisories/tests/form_tests.rs`, `releases_tests.rs`, `aliases_tests.rs`, `index_tests.rs`, `config_tests.rs`: the form's refusals and limits, the rows of "Releases", the signed kernel sources of each release, `fixes_above` with several fixes, free and subscription entries and FIPS versions, the age of the data, and every key of the table at its edges.
+*   `crates/advisories/tests/parse_tests.rs`: the parsers on synthetic feed files in `crates/advisories/tests/fixtures/` (a fixed entry, an unfixed one, `fixed_version` `0`, an `unimportant` entry, a release not supported, a fix in a subscription channel only, a kernel under an alias, a malformed file), one case per row of the filter table.
 *   `crates/fetch/tests/fetch_tests.rs`: the generation folder, the switch of `current`, each size limit, the failure that keeps the previous generation, `--from-file`, and each exit code, against a local HTTPS server with a test authority.
 *   `crates/checks/tests/advisory_checks_tests.rs`: the three evaluators, stale, missing and partial data, the running kernel, meta packages, both unsigned spellings, a signed source with another version, `package-state-incomplete`.
 *   `crates/gateway/tests/gateway_tests.rs`: import, the kept copy at start, stale, missing, `bad_current` (a link outside `generations/`), `too_large`, `checksum`, `form`, an import during a run that waits for the run's end, `data_import` only on a changed checksum, both operations' answers and roles.
@@ -347,7 +400,9 @@ Each import's checksum is in the record, so a reviewer can tell which data a fin
 | Risk | Effect | Mitigation | What remains |
 | --- | --- | --- | --- |
 | A feed changes form | `advisory_parse_failed` in the fetcher, then `advisory_data_stale` after 7 days | The weekly feed job and its issue | Days without package findings, shown as `check_failed` |
-| The alias table misses a kernel flavour | A false clean for that kernel | The range plant, a survey of both images | A flavour that neither image has |
+| The alias rule does not fit a signed kernel source | A false clean for that kernel | A rule in place of a list. On 2026-12-22 it gave an existing source for every signed kernel source of the free and the subscription archives of the six releases. The range plant | A later source with another form of name |
+| A FIPS package has no FIPS entry in the feed | No answer for that package | The error `Missing` for that package, never an empty answer | The operator checks the package by hand |
+| `linux-bluefield` on Ubuntu 22.04 and 24.04 has no entry | A false clean for that kernel | None yet. The limit is stated here and in [crates/advisories/README.md](../../crates/advisories/README.md) | The kernel, until its ecosystems are in "Releases" or the check reports it as not judged |
 | A Pro-only fix confuses the operator | Wasted effort on an upgrade that cannot work | `ubuntu-pro-fix-available` | None |
 
 ## Additional Resources
@@ -362,9 +417,13 @@ Each import's checksum is in the record, so a reviewer can tell which data a fin
 
 ### Target Files
 
-Not built yet. Paths are relative to the repository root.
+Paths are relative to the repository root. Built:
 
-*   `crates/advisories/`: Seawall's form, the releases, the configuration, the index, the kernel aliases and the feed parsers (`debian.rs`, `ubuntu.rs`).
+*   `crates/advisories/`: Seawall's form (`form.rs`), the releases (`releases.rs`), the configuration (`config.rs`), the index (`index.rs`) and the kernel aliases (`aliases.rs`).
+
+Not built yet:
+
+*   `crates/advisories/`: the feed parsers (`debian.rs`, `ubuntu.rs`).
 *   `crates/fetch/`: `seawall-fetch`, with `packaging/seawall-fetch.service`, `packaging/seawall-fetch.timer`, the user `seawall-feed` in `packaging/sysusers.conf` and the `[advisories]` table in `packaging/config.toml`.
 *   `crates/protocol/src/facts.rs` and `crates/protocol/src/parse/apt_sources.rs`: the facts `package_versions` and `apt_sources`, with the states and source fields in `parse/dpkg_status.rs`.
 *   `crates/checks/src/advisory_checks.rs`: the three evaluators.
