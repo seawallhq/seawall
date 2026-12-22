@@ -587,8 +587,15 @@ fn a_malformed_debian_feed_gives_no_file() {
         ("null", "an object of source packages"),
         (r#"{"alpha": []}"#, "an object of CVEs"),
         (r#"{"alpha": null}"#, "an object of CVEs"),
-        (r#"{"alpha": {"CVE-2026-1": {}}}"#, "releases"),
-        (r#"{"alpha": {"CVE-2026-1": []}}"#, "Cve"),
+        (
+            r#"{"alpha": {"CVE-2026-1": {}}}"#,
+            "missing field `releases`",
+        ),
+        (r#"{"alpha": {"CVE-2026-1": []}}"#, "an object of one CVE"),
+        (
+            r#"{"alpha": {"CVE-2026-1": {"releases": {}, "releases": {}}}}"#,
+            "duplicate field `releases`",
+        ),
         (
             r#"{"alpha": {"CVE-2026-1": {"releases": null}}}"#,
             "an object of releases",
@@ -609,6 +616,23 @@ fn a_malformed_debian_feed_gives_no_file() {
         invalid(&debian(&whole[..cut], &DEBIANS), "the Debian feed: ");
     }
     invalid(&debian::convert(&b"{\"\xff\": {}}"[..], &[]), "unicode");
+}
+
+#[test]
+fn a_debian_state_that_nobody_asked_for_is_skipped() {
+    let good = r#"{"status": "resolved", "fixed_version": "1.0", "urgency": "low"}"#;
+    let others = (0..10_000).map(|n| format!(r#""r{n}": [{n}, null], "#));
+    let feed = format!(
+        r#"{{"alpha": {{"CVE-1-1": {{"releases": {{{}"trixie": {good}}}}}}}}}"#,
+        others.collect::<String>()
+    );
+    let files = debian(&feed, &["debian-13"]).unwrap();
+    check_rows(&files[0], &[("alpha", "1.0", Free, "CVE-1-1")]);
+    // The same state of an asked release is an error of that release.
+    let asked = feed.replace("\"r5\"", "\"bookworm\"");
+    let files = debian(&asked, &DEBIANS).unwrap();
+    invalid(&files[0].file, "not an object");
+    files[1].file.as_ref().unwrap();
 }
 
 #[test]
@@ -881,6 +905,14 @@ fn an_unexpected_member_gives_no_file() {
         "OSV/usn/USN-1-1.json",
     ] {
         invalid(&with_member(EntryType::Regular, path), "unexpected member");
+    }
+
+    // A folder has no data. Without this check, the record in it would be lost.
+    for path in [NEW, "osv/usn/", "other/"] {
+        invalid(
+            &with_member(EntryType::Directory, path),
+            "a folder with data",
+        );
     }
 
     // A path over 100 bytes comes as a member of its own type before the file.

@@ -1,14 +1,14 @@
 //! The converter of the Debian Security Tracker's JSON.
 //!
 //! The feed is one object: source package, then CVE, then `releases`, then the state of each
-//! release. It is read as a stream that holds one CVE at a time.
+//! release. It is read as a stream that holds one state at a time.
 
 use std::cell::Cell;
 use std::fmt;
 use std::io::{BufReader, Read};
 
 use serde::Deserialize;
-use serde::de::{DeserializeSeed, Deserializer, MapAccess, Visitor};
+use serde::de::{DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::convert::{
@@ -116,15 +116,111 @@ impl<'de> Visitor<'de> for Package<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some((id, cve)) = map.next_entry::<String, Cve>()? {
-            for (key, state) in &cve.releases.0 {
-                for collector in &mut *self.collectors {
-                    if !collector.is_refused() && is_called(collector.release(), key) {
-                        collector.saw(key);
-                        collect(collector, self.source, &id, state);
-                    }
+        while let Some(id) = map.next_key::<String>()? {
+            map.next_value_seed(Cve {
+                source: self.source,
+                id: &id,
+                collectors: &mut *self.collectors,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+/// Reads one CVE of a source package. Only its key `releases` counts.
+struct Cve<'a> {
+    source: &'a str,
+    id: &'a str,
+    collectors: &'a mut [Collector],
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum CveKey {
+    Releases,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de> DeserializeSeed<'de> for Cve<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Cve<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object of one CVE")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        let mut seen = false;
+        while let Some(key) = map.next_key()? {
+            match key {
+                CveKey::Releases if seen => return Err(A::Error::duplicate_field("releases")),
+                CveKey::Releases => {
+                    seen = true;
+                    map.next_value_seed(States {
+                        source: self.source,
+                        id: self.id,
+                        collectors: &mut *self.collectors,
+                    })?;
+                }
+                CveKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
                 }
             }
+        }
+        if seen {
+            Ok(())
+        } else {
+            Err(A::Error::missing_field("releases"))
+        }
+    }
+}
+
+/// Reads the states of one CVE by release. The state of an asked release is converted as soon as
+/// it is read, and every other one is skipped, so a CVE with many releases takes no memory.
+struct States<'a> {
+    source: &'a str,
+    id: &'a str,
+    collectors: &'a mut [Collector],
+}
+
+impl<'de> DeserializeSeed<'de> for States<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for States<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object of releases")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        while let Some(key) = map.next_key::<String>()? {
+            // A release that is asked twice has its error already, so at most one is found.
+            let asked = self
+                .collectors
+                .iter_mut()
+                .find(|c| !c.is_refused() && is_called(c.release(), &key));
+            let Some(collector) = asked else {
+                map.next_value::<IgnoredAny>()?;
+                continue;
+            };
+            // As JSON text, so that an error in the state belongs to its release.
+            let state: Box<RawValue> = map.next_value()?;
+            collector.saw(&key);
+            collect(collector, self.source, self.id, &state);
         }
         Ok(())
     }
@@ -132,39 +228,6 @@ impl<'de> Visitor<'de> for Package<'_> {
 
 fn is_called(release: &Release, name: &str) -> bool {
     matches!(release.feed, Feed::DebianTracker { key } if key == name)
-}
-
-#[derive(Deserialize)]
-struct Cve {
-    releases: States,
-}
-
-/// The state of each release, as JSON text. Only an asked release's state is read further, so an
-/// error in a state belongs to its release.
-struct States(Vec<(String, Box<RawValue>)>);
-
-impl<'de> Deserialize<'de> for States {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Releases;
-
-        impl<'de> Visitor<'de> for Releases {
-            type Value = States;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("an object of releases")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<States, A::Error> {
-                let mut states = Vec::new();
-                while let Some(state) = map.next_entry()? {
-                    states.push(state);
-                }
-                Ok(States(states))
-            }
-        }
-
-        deserializer.deserialize_map(Releases)
-    }
 }
 
 #[derive(Deserialize)]

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::net::Ipv6Addr;
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
 use protocol::plan_block::parse_utc;
@@ -379,7 +380,7 @@ fn valid_source(s: &str) -> bool {
 }
 
 /// An advisory id: `^[A-Z]{2,8}-[0-9A-Za-z.:-]{1,40}$`.
-fn valid_id(s: &str) -> bool {
+pub(crate) fn valid_id(s: &str) -> bool {
     s.split_once('-').is_some_and(|(kind, number)| {
         (2..=8).contains(&kind.len())
             && kind.bytes().all(|c| c.is_ascii_uppercase())
@@ -431,6 +432,13 @@ pub(crate) fn check_url(url: &str) -> Result<(), String> {
     let (host, port) = authority.split_at(host_end);
     if matches!(host, "" | "[]") {
         return Err("has no host".to_string());
+    }
+    let address = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    if address.is_some_and(|address| address.parse::<Ipv6Addr>().is_err()) {
+        return Err("has a host in [...] that is not an IPv6 address".to_string());
+    }
+    if address.is_none() && host.contains(['[', ']']) {
+        return Err("has a [ or ] in a host that is not an IPv6 address".to_string());
     }
     if !port.is_empty() && !port.strip_prefix(':').is_some_and(valid_port) {
         return Err("has a port that is not 1 to 65535".to_string());

@@ -132,7 +132,7 @@ sources = [
 | --- | --- | --- | --- |
 | `max_age_days` | Integer, 1 to 60 | 7 | No |
 | `feed_dir` | Absolute path, at most 200 bytes, no part `..`, no NUL | `/var/lib/seawall-feed` | No |
-| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password. A port after the host is 1 to 5 digits with a value of 1 to 65535. An IPv6 address stands in `[...]` | The five entries above | No |
+| `sources` | 1 to 8 entries, at most one per release. `release` is a built one from "Releases". `format` is `debian-tracker` for Debian and `ubuntu-osv` for Ubuntu. `url` starts with `https://`, has a host and at most 512 bytes, all visible ASCII, and has no user name or password. A port after the host is 1 to 5 digits with a value of 1 to 65535. A host in `[...]` is an IPv6 address without a zone, and no other host has a `[` or `]` | The five entries above | No |
 
 A missing table gives every default. `/etc/seawall/config.toml` holds no secret and is installed `0644 root root`, so the fetcher can read it.
 
@@ -271,9 +271,9 @@ pub struct Converted { pub release: &'static Release, pub file: Result<ReleaseFi
 
 *   **One pass per feed.** One call converts every asked release, because a pass over the Ubuntu archive takes about one minute. The answer has one `Converted` per asked release, in the same order. A release of the other distribution, and a release that is asked again, is `Invalid`.
 *   **What an error refuses.** An error that belongs to no single release gives no file at all: a reader that fails, a cut stream, bad JSON, a record without a key that it needs, an unexpected member of the archive, a limit of the feed, or an archive with no record that is not withdrawn in `osv/usn/` or in `osv/cve/`. An error in the data of one release refuses that release, and the others convert. A release never comes back without a part of its data.
-*   **Memory.** The Debian feed is read with a `serde` visitor that holds one CVE at a time, and the Ubuntu archive with one record at a time. On 2026-12-22, the Debian feed took 0.5 seconds and 30 MB of memory, and the Ubuntu feed 56 seconds and 160 MB.
+*   **Memory.** The Debian feed is read with `serde` visitors that hold one state of an asked release at a time and skip the states of the other releases. The Ubuntu archive is read with one record at a time. On 2026-12-22, the Debian feed took 0.5 seconds and 30 MB of memory, and the Ubuntu feed 56 seconds and 160 MB.
 *   **Repeated keys.** A package, CVE or release that comes twice in the Debian feed is read each time, so no value replaces another.
-*   **The archive.** A member is a folder, or a regular file under `osv/usn/`, `osv/cve/` or `osv/lsn/`. Any other member refuses the feed, also one that only extends the next member, such as a long name. After the end marker of the tar, two blocks of zeros, only zeros can follow. A tar without the marker is refused, because it can lack members.
+*   **The archive.** A member is a folder without data, or a regular file under `osv/usn/`, `osv/cve/` or `osv/lsn/`. Any other member refuses the feed, also one that only extends the next member, such as a long name. After the end marker of the tar, two blocks of zeros, only zeros can follow. A tar without the marker is refused, because it can lack members.
 *   **Order.** Entries are sorted by source, then version from the highest, then channel, so the same feed gives the same file.
 
 The limits, each `TooLarge`:
@@ -287,15 +287,15 @@ The limits, each `TooLarge`:
 | Memory of the xz decoder | 256 MiB | 67175032 bytes |
 | Entries of a release | 200000 | 12740 |
 | Ids of an entry | 10000 | 3859 |
-| Sources, versions and ids of a release while they are collected | 64 MiB | below the finished file |
+| Memory of the stored fixes of a release: sources, versions and ids, with 512 bytes more for each fix and 80 for each id | 128 MiB | 31273321 bytes |
 | Sources, versions and ids that a feed adds to a release, repeats counted | 256 MiB | 16575328 |
 | Finished file of a release as compact JSON | 64 MiB | 5558474 |
 
 Unknown values of any depth are skipped without recursion.
 
-**What bounds the time.** The converters set no time limit. A repeated fix adds no entry, id or text, but it takes work for each id of its record, and a small archive can hold many repeats. So the limit of the added bytes counts repeats too. After its first error, a release takes no more work. The work between two reads is bounded, so a caller stops a conversion with an error from its reader.
+**What bounds the time.** The converters set no time limit. A repeated fix adds no entry, id or memory, but it takes work for each id of its record, and a small archive can hold many repeats. So the limit of the added bytes counts repeats too. After its first error, a release takes no more work. The work between two reads is bounded, so a caller stops a conversion with an error from its reader.
 
-**One Debian CVE** has no limit of its own. The converter keeps the states of all releases of a CVE until it has read the CVE, and only the 512 MiB of the feed bound them. A feed of 511 MiB with one CVE and a hundred million release keys needed 4.6 GB of memory.
+**What bounds the memory.** The overhead for each stored fix and id is an estimate from above of what the maps and strings take, because a short id takes much more memory than its text. A malformed id refuses its release before it is stored. One Debian state has no limit of its own: a feed of 510 MiB with one state of that size needed 1.6 GB of memory. An Ubuntu record of 64 MiB that holds only empty ids needed 1 GB.
 
 **The fetcher** is not built yet. `seawall-fetch [--config <file>] [--from-file <release id>=<file>]...` reads the `[advisories]` table of `--config` (default `/etc/seawall/config.toml`). Exit codes: 0 when every source gave a generation or the data did not change, 1 when a source failed and the previous generation is kept, 2 when the configuration is invalid, 64 for a usage error.
 

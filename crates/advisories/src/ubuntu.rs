@@ -129,6 +129,11 @@ fn read_archive(
         }
         let path = String::from_utf8_lossy(&member.path_bytes()).into_owned();
         let kind = member.header().entry_type();
+        if kind.is_dir() && member.size() != 0 {
+            return Err(DataError::invalid(format_args!(
+                "the Ubuntu feed has a folder with data: {path}"
+            )));
+        }
         if kind.is_dir() || (kind.is_file() && path.starts_with(LIVE_PATCHES)) {
             continue;
         }

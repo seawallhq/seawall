@@ -2,6 +2,7 @@
 //! fixes of one release.
 
 use std::cell::Cell;
+use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
@@ -11,12 +12,18 @@ use serde::{Deserialize, Deserializer};
 
 use crate::form::{
     Channel, DataError, Entry, FORM_VERSION, MAX_ENTRIES, MAX_IDS, MAX_RELEASE_FILE_BYTES,
-    ReleaseFile,
+    ReleaseFile, valid_id,
 };
 use crate::releases::Release;
 
 /// The most bytes of a feed as the publisher sends it.
 pub(crate) const MAX_FEED_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The bytes that a stored fix takes beside its text: its place in the map, the set of its ids and
+/// the allocations of its two strings. An estimate from above for a 64-bit system.
+const FIX_OVERHEAD: usize = 512;
+/// The bytes that a stored id takes beside its text: its place in the set and its allocation.
+const ID_OVERHEAD: usize = 80;
 
 /// What a feed gives for one release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +39,9 @@ pub(crate) struct ReleaseLimits {
     pub entries: usize,
     /// The advisory ids of one entry.
     pub ids: usize,
-    /// The bytes of the sources, versions and ids while they are collected. It bounds the memory.
-    pub text: usize,
+    /// The bytes of memory for the stored fixes and their ids: their text, and a fixed overhead
+    /// for each, so that short ids count for what they take.
+    pub memory: usize,
     /// The bytes of the sources, versions and ids of every added fix, repeats counted. It bounds
     /// the time: a repeat takes work and adds nothing to the other limits.
     pub added: usize,
@@ -45,7 +53,7 @@ impl ReleaseLimits {
     pub const FORM: Self = Self {
         entries: MAX_ENTRIES,
         ids: MAX_IDS,
-        text: MAX_RELEASE_FILE_BYTES,
+        memory: 128 * 1024 * 1024,
         added: 256 * 1024 * 1024,
         file: MAX_RELEASE_FILE_BYTES,
     };
@@ -59,7 +67,7 @@ pub(crate) struct Collector {
     /// The names of the release that the feed has not used yet.
     unseen: Vec<&'static str>,
     fixes: HashMap<Fix, BTreeSet<String>>,
-    text: usize,
+    memory: usize,
     added: usize,
     error: Option<DataError>,
 }
@@ -80,7 +88,7 @@ impl Collector {
             limits,
             unseen: names,
             fixes: HashMap::new(),
-            text: 0,
+            memory: 0,
             added: 0,
             error: None,
         }
@@ -107,8 +115,8 @@ impl Collector {
         self.fixes = HashMap::new();
     }
 
-    /// Adds a fix. The source and the ids are checked in [`Collector::finish`]. The version is
-    /// checked here, because only valid versions have an order.
+    /// Adds a fix. The source is checked in [`Collector::finish`]. The version is checked here,
+    /// because only valid versions have an order, and each id before it is stored.
     pub fn add<'a>(
         &mut self,
         source: &str,
@@ -136,12 +144,24 @@ impl Collector {
                 "bad version of {source}: {version}"
             )));
         }
+        let (limits, release) = (self.limits, self.release.id);
         let mut count = |bytes: usize| {
             self.added += bytes;
-            if self.added > self.limits.added {
+            if self.added > limits.added {
                 return Err(DataError::too_large(format_args!(
-                    "the feed adds more than {} bytes to {}, repeats counted",
-                    self.limits.added, self.release.id
+                    "the feed adds more than {} bytes to {release}, repeats counted",
+                    limits.added
+                )));
+            }
+            Ok(())
+        };
+        // Called before a fix or an id is stored, so that nothing over the limit is.
+        let mut reserve = |bytes: usize| {
+            self.memory += bytes;
+            if self.memory > limits.memory {
+                return Err(DataError::too_large(format_args!(
+                    "the fixes of {release} need more than {} bytes of memory",
+                    limits.memory
                 )));
             }
             Ok(())
@@ -152,34 +172,38 @@ impl Collector {
             version: version.to_string(),
             channel,
         };
-        if !self.fixes.contains_key(&fix) {
-            self.text += source.len() + version.len();
-        }
-        let known = self.fixes.entry(fix).or_default();
+        let stored = self.fixes.len();
+        let known = match self.fixes.entry(fix) {
+            MapEntry::Occupied(known) => known.into_mut(),
+            MapEntry::Vacant(new) => {
+                if stored >= limits.entries {
+                    return Err(DataError::too_large(format_args!(
+                        "{release} has more than {} fixes",
+                        limits.entries
+                    )));
+                }
+                reserve(source.len() + version.len() + FIX_OVERHEAD)?;
+                new.insert(BTreeSet::new())
+            }
+        };
         for id in ids {
             count(id.len())?;
-            if !known.contains(id) {
-                self.text += id.len();
-                known.insert(id.to_string());
+            if known.contains(id) {
+                continue;
             }
-        }
-        if known.len() > self.limits.ids {
-            return Err(DataError::too_large(format_args!(
-                "{source} {version} has more than {} advisory ids",
-                self.limits.ids
-            )));
-        }
-        if self.fixes.len() > self.limits.entries {
-            return Err(DataError::too_large(format_args!(
-                "{} has more than {} fixes",
-                self.release.id, self.limits.entries
-            )));
-        }
-        if self.text > self.limits.text {
-            return Err(DataError::too_large(format_args!(
-                "the fixes of {} have more than {} bytes",
-                self.release.id, self.limits.text
-            )));
+            if !valid_id(id) {
+                return Err(DataError::invalid(format_args!(
+                    "bad advisory id of {source} {version}: {id}"
+                )));
+            }
+            if known.len() >= limits.ids {
+                return Err(DataError::too_large(format_args!(
+                    "{source} {version} has more than {} advisory ids",
+                    limits.ids
+                )));
+            }
+            reserve(id.len() + ID_OVERHEAD)?;
+            known.insert(id.to_string());
         }
         Ok(())
     }
@@ -382,12 +406,14 @@ mod tests {
         too_large(three);
     }
 
+    /// The memory of the fix `alpha 1.0` with the id `CVE-2026-1`.
+    const ONE: usize = 5 + 3 + FIX_OVERHEAD + 10 + ID_OVERHEAD;
+
     #[test]
-    fn a_byte_of_text_over_the_limit_is_too_large() {
-        // 5 + 3 + 10 bytes.
-        for (text, fits) in [(18, true), (17, false)] {
+    fn a_byte_of_memory_over_the_limit_is_too_large() {
+        for (memory, fits) in [(ONE, true), (ONE - 1, false)] {
             let mut one = collector(ReleaseLimits {
-                text,
+                memory,
                 ..ReleaseLimits::FORM
             });
             one.add("alpha", "1.0", Channel::Free, ["CVE-2026-1"]);
@@ -400,12 +426,42 @@ mod tests {
         }
     }
 
+    /// Short ids have little text and take much more memory than that.
+    #[test]
+    fn a_short_id_counts_for_more_than_its_text() {
+        let ids: Vec<String> = (0..1000).map(|n| format!("AB-{n}")).collect();
+        let mut one = collector(ReleaseLimits {
+            memory: 64 * 1024,
+            ..ReleaseLimits::FORM
+        });
+        one.add(
+            "alpha",
+            "1.0",
+            Channel::Free,
+            ids.iter().map(String::as_str),
+        );
+        assert!(ids.iter().map(String::len).sum::<usize>() < 8 * 1024);
+        too_large(one);
+    }
+
+    #[test]
+    fn a_malformed_id_is_refused_before_it_is_stored() {
+        // With no room for an id, a stored one gives `TooLarge`.
+        let mut one = collector(ReleaseLimits {
+            memory: 5 + 3 + FIX_OVERHEAD,
+            ..ReleaseLimits::FORM
+        });
+        one.add("alpha", "1.0", Channel::Free, ["1"]);
+        let file = one.finish().file;
+        assert!(matches!(file, Err(DataError::Invalid(_))), "{file:?}");
+    }
+
     #[test]
     fn a_repeat_counts_for_the_limit_of_added_bytes() {
-        // Two times 5 + 3 + 10 bytes, of which the second 18 add no text.
+        // Two times 5 + 3 + 10 bytes, of which the second 18 take no memory.
         for (added, fits) in [(36, true), (35, false)] {
             let mut one = collector(ReleaseLimits {
-                text: 18,
+                memory: ONE,
                 added,
                 ..ReleaseLimits::FORM
             });
@@ -424,7 +480,7 @@ mod tests {
     fn a_byte_of_the_file_over_the_limit_is_too_large() {
         let convert = |file: usize| {
             let mut one = collector(ReleaseLimits {
-                text: 18,
+                memory: ONE,
                 file,
                 ..ReleaseLimits::FORM
             });
@@ -433,7 +489,6 @@ mod tests {
         };
         let file = convert(MAX_RELEASE_FILE_BYTES).finish().file.unwrap();
         let size = serde_json::to_vec(&file).unwrap().len();
-        assert!(size > 18);
         assert_eq!(convert(size).finish().file, Ok(file));
         too_large(convert(size - 1));
     }
