@@ -934,7 +934,7 @@ The record lines and the response entries are those of `check`, with action `ret
 {"ok":true,"lines":[{"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","items":[],"results":[],"fingerprint":"<fp>"}],"skipped":["<name>"],"skipped_checks":[{"target":"<name>","check":"<id>"}],"fingerprint":"<fp of the last line>"}
 ```
 
-If the scope file holds no target, the gateway writes one line, as `check` does: kind `check`, action `retest`, `target` null, state `clean`, and `outputs` `{"targets":0,"skipped":[<names>],"skipped_checks":[<pairs>]}`. The response then has `"lines":[]`.
+If the scope file holds no target, the gateway writes one line, as `scope_check` does: kind `check`, action `retest`, `target` null, state `clean`, and `outputs` `{"targets":0,"skipped":[<names>],"skipped_checks":[<pairs>]}`. The response then has `"lines":[]`.
 
 The refusals:
 
