@@ -161,6 +161,7 @@ fn a_bad_line_is_refused() {
     for line in [
         &br#"{"op":"end_run","run":"r0123456789abcdef","extra":1}"#[..],
         br#"{"op":"ct","run":null,"domain":"example.org"}"#,
+        br#"{"op":"proof_dns","run":null,"domain":"example.org","token":"ab"}"#,
         b"text",
         b"",
         &long,

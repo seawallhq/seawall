@@ -2,7 +2,8 @@
 //! gateway over a Unix socket.
 //!
 //! One connection carries one request line and one response line, in the messages of
-//! [`domain::lookup`]. The resolver of [`domain::dns`] does the work of `resolve`. The service
+//! [`domain::lookup`]. The resolver of [`domain::dns`] does the work of `resolve`, and
+//! [`domain::proof`] that of `proof_dns`, which is no verdict: the caller judges it. The service
 //! keeps the delegation cache of one run, in memory only. It holds no key, opens no file and logs
 //! no name and no answer. docs/designs/domain_assessment.md, "The lookup service", gives its rules.
 
@@ -17,9 +18,8 @@ use std::time::Duration;
 
 use domain::dns::{Resolver, ResolverConfig};
 use domain::line::{Line, read_line, write_line};
-use domain::lookup::{
-    MAX_REQUEST, MAX_RESPONSE, RecordType, Refusal, Request, Resolved, Response, parse_request,
-};
+use domain::lookup::{MAX_REQUEST, MAX_RESPONSE, Refusal, Request, Response, parse_request};
+use domain::proof;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
@@ -97,15 +97,12 @@ struct Run {
 }
 
 /// An open request of the current run. It counts until it is dropped, also by a dropped future.
-struct Open {
-    service: Service,
-    resolver: Arc<Resolver>,
-}
+struct Open(Service);
 
 impl Drop for Open {
     fn drop(&mut self) {
         // The run of an open request is never replaced or forgotten, so this is still its count.
-        if let Some(run) = self.service.current().as_mut() {
+        if let Some(run) = self.0.current().as_mut() {
             run.open -= 1;
         }
     }
@@ -126,13 +123,18 @@ impl Service {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn resolver(&self) -> Resolver {
-        Resolver::new(self.config.clone())
+    fn resolver(&self) -> Arc<Resolver> {
+        Arc::new(Resolver::new(self.config.clone()))
     }
 
-    /// Opens a request of the run. Another run than the current one takes over with an empty cache,
-    /// or gets `None` while the current one has an open request.
-    fn open(&self, id: &str) -> Option<Open> {
+    /// The resolver for a request. The request of a run is open until the caller drops the second
+    /// value. The requests of one run share its cache and do not wait for each other. Another run
+    /// than the current one takes over with an empty cache, or gets `None` while the current one has
+    /// an open request. A request without a run keeps no cache.
+    fn open(&self, run: Option<&str>) -> Option<(Arc<Resolver>, Option<Open>)> {
+        let Some(id) = run else {
+            return Some((self.resolver(), None));
+        };
         let mut current = self.current();
         if current
             .as_ref()
@@ -144,16 +146,13 @@ impl Service {
             Some(run) if run.id == id => run,
             _ => Run {
                 id: id.to_owned(),
-                resolver: Arc::new(self.resolver()),
+                resolver: self.resolver(),
                 open: 0,
             },
         };
         let run = current.insert(run);
         run.open += 1;
-        Some(Open {
-            service: self.clone(),
-            resolver: run.resolver.clone(),
-        })
+        Some((run.resolver.clone(), Some(Open(self.clone()))))
     }
 
     /// Drops the cache of the run when it is the current one. Its open requests finish, and the run
@@ -169,36 +168,25 @@ impl Service {
 
     /// Runs a request. The request is no longer open when this returns.
     async fn answer(&self, request: Request) -> Response {
+        let busy = || Response::refused(Refusal::Busy, Some("another run has an open request"));
         match request {
             Request::Resolve { run, name, types } => {
-                match self.resolve(run.as_deref(), &name, &types).await {
-                    Some(resolved) => Response::Resolved(resolved),
-                    None => {
-                        Response::refused(Refusal::Busy, Some("another run has an open request"))
-                    }
-                }
+                let Some((resolver, _open)) = self.open(run.as_deref()) else {
+                    return busy();
+                };
+                Response::Resolved(resolver.resolve(&name, &types).await)
+            }
+            Request::ProofDns { run, domain, token } => {
+                let Some((resolver, _open)) = self.open(run.as_deref()) else {
+                    return busy();
+                };
+                Response::Proof(proof::prove(&resolver, &domain, &token).await)
             }
             Request::EndRun { run } => {
                 self.end_run(&run);
                 Response::Ended
             }
         }
-    }
-
-    /// The values of a `resolve`, or `None` when another run has an open request. The requests of
-    /// one run share its cache and do not wait for each other. A request without a run keeps no
-    /// cache.
-    async fn resolve(
-        &self,
-        run: Option<&str>,
-        name: &str,
-        types: &[RecordType],
-    ) -> Option<Resolved> {
-        let Some(id) = run else {
-            return Some(self.resolver().resolve(name, types).await);
-        };
-        let open = self.open(id)?;
-        Some(open.resolver.resolve(name, types).await)
     }
 }
 
