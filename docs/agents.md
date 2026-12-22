@@ -27,7 +27,7 @@ The program is `seawall`. Its code is in [crates/cli/](../crates/cli/README.md),
 | `seawall scope check` | Asks the gateway to check each target, or one |
 | `seawall check` | Asks the gateway to run its checks against each target, or one, and follows the run until it ends |
 | `seawall status` | Prints the latest state of each check and target from the record, or the state of one run of `check` |
-| `seawall report` | Asks the gateway for the state of each target, or one, from its latest complete run of `check`: the findings by rank, and the counts by exposure and area |
+| `seawall report` | Asks the gateway for the state of each target, or one, from its latest complete run of `check` with its own profile: the findings by rank, and the counts by exposure and area |
 | `seawall evidence verify` | Checks the chain of the record |
 | `seawall evidence export <dir>` | Copies the record files to a new folder and checks the copy |
 | `seawall evidence anchor <file>` | Writes the last fingerprint of the record to a file |
@@ -247,13 +247,15 @@ seawall report [--target <name>] [--socket <path>]
 | `--target <name>` | Every target | The name of one target of the scope file |
 | `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
 
-The command sends one `report` request to the gateway, such as `{"op":"report"}` or `{"op":"report","target":"<name>"}`. The gateway answers with the current state of each target: the lines of the latest complete run of `check` that lists the target. The command starts no check. The request has a read timeout of 60 seconds and a response line of at most 16 MiB.
+The command sends one `report` request to the gateway, such as `{"op":"report"}` or `{"op":"report","target":"<name>"}`. The gateway answers with the current state of each target: the lines of the latest complete run of `check` that lists the target with its own profile. The command starts no check. The request has a read timeout of 60 seconds and a response line of at most 16 MiB.
+
+The target's own profile is its `profile` key in the scope file, or `baseline` without the key. A run with another profile, such as a one-off `seawall check --profile baseline` of a `strict` target, does not count. After you change the `profile` key, the target shows `no_complete_run` until a run with the new profile completes, unless the record already has one.
 
 A finding that was fixed after that run still shows until the next `seawall check`. A weakness that `retest` found again after that run does not show until then, and the exit code can be 0. `seawall status` without `--run` shows it, because it also counts the lines of `retest`. A run counts only while the target keeps the `host`, `port` and `host_key` that it had in the run. After you change one of them in the scope file, run `seawall check` again.
 
 The text output has these lines for each target, in this order:
 
-*   `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`. `<time>` is the end of the run. A target with no check line has `<target> <profile> <state> <reason> time=<time>` instead. When no complete run lists the target, the profile and the time are `-`.
+*   `<target> <profile> clean=<n> finding=<n> check_failed=<n> not_checked=<n> time=<time>`. `<time>` is the end of the run. A target with no check line has `<target> <profile> <state> <reason> time=<time>` instead. When no complete run counts for the target, the profile and the time are `-`.
 *   One line for each finding, by rank and then check id: `<target> <check> rank=<n> items=<n>`. "The report operation" gives the ranks.
 *   One line for each exposure, by rank: `<target> exposure <exposure> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.
 *   One line for each area, by name: `<target> area <area> clean=<n> finding=<n> check_failed=<n> not_checked=<n>`.
@@ -797,9 +799,9 @@ With `results`, the answer also has `target` and `lines`, the entries of that ta
 
 `{"op":"report"}` gives the current state of every target of the scope file, in file order. `{"op":"report","target":"<name>"}` gives that of one target. The gateway reads the scope file and the record. It connects to no target and writes no line.
 
-The current state of a target is its lines in the latest complete run of `check` that lists it. A run that is `running`, `stopped` or `interrupted` does not count. The lines of `retest` and `fix_plan` do not count either. So a finding that was fixed after that run still shows until the next `check`. A weakness that `retest` found again after that run does not show until then, and `exit` can be 0. `seawall status` without `--run` shows it, because it reads the record itself and also counts the lines of `retest`.
+The current state of a target is its lines in the latest complete run of `check` that lists it with the profile that the scope file gives it. A run with another profile does not count, in either direction, and neither does a run whose `started` line has no profile for the target. A run that is `running`, `stopped` or `interrupted` does not count. The lines of `retest` and `fix_plan` do not count either. So a finding that was fixed after that run still shows until the next `check`. A weakness that `retest` found again after that run does not show until then, and `exit` can be 0. `seawall status` without `--run` shows it, because it reads the record itself and also counts the lines of `retest`.
 
-The gateway compares the `host`, `port` and `host_key` of the target in the scope file with `hosts` in the `started` line of that run. When one differs, or the line has no `hosts`, the target counts as one that no complete run lists, because the same name can then be another server.
+The gateway compares the `host`, `port` and `host_key` of the target in the scope file with `hosts` in the `started` line of that run. When one differs, or the line has no `hosts`, no complete run counts for the target, because the same name can then be another server.
 
 ```json
 {"ok":true,"targets":[{"target":"<name>","profile":"<profile>","corr":"<corr>","time":"<time>","no_checks":null,"by_area":{"<area>":{"clean":<n>,"finding":<n>,"check_failed":<n>,"not_checked":<n>}},"by_exposure":{"<exposure>":{"clean":<n>,"finding":<n>,"check_failed":<n>,"not_checked":<n>}},"findings":[{"check":"<id>","rank":<1 to 5>,"items":<n>}]}],"exit":<0 or 1>,"fingerprint":"<fp>"}
@@ -807,8 +809,8 @@ The gateway compares the `host`, `port` and `host_key` of the target in the scop
 
 | Field | Meaning |
 | --- | --- |
-| `profile`, `corr` | The target's profile in the run, and the run's id. Null when no complete run lists the target. |
-| `time` | The time of the run's `complete` line. Null when no complete run lists the target. |
+| `profile`, `corr` | The target's profile, and the run's id. Null when no complete run counts for the target. |
+| `time` | The time of the run's `complete` line. Null when no complete run counts for the target. |
 | `no_checks` | Null for a target with check lines. Otherwise `{"state":"<state>","reason":"<reason>"}`: `refused` or `check_failed` with the reason of the gate line, `not_checked` with `no_checks_for_distribution`, or `not_checked` with `no_complete_run`. |
 | `by_area`, `by_exposure` | The check lines by state, for each area and each exposure that has a line |
 | `findings` | The checks whose state is `finding`, by rank and then check id. `items` is the number of items of the finding. |

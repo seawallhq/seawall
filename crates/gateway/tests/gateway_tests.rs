@@ -1941,6 +1941,14 @@ fn never_checked(target: &str) -> Value {
     })
 }
 
+/// The scope-file entry of the server with the profile `strict`.
+fn strict_target(server: &SshServer, name: &str) -> String {
+    format!(
+        "{}profile = \"strict\"\n",
+        server.target(name, &server.host_key)
+    )
+}
+
 /// The `time` of the last `run` line of the record.
 fn run_end_time(gw: &Gateway) -> Value {
     let records = gw.records();
@@ -1953,11 +1961,11 @@ fn run_end_time(gw: &Gateway) -> Value {
 fn report_gives_the_current_state_by_area_and_exposure() {
     let key = random_key();
     let server = one_finding_server(&key);
-    let scope = server.target("web-1", &server.host_key);
+    let scope = strict_target(&server, "web-1");
     let dir = prepare(Some(&scope), Some(&key));
     let mut gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
     let mut client = gw.connect();
-    let run = run_check(&mut client, r#"{"op":"check","profile":"strict"}"#);
+    let run = run_check(&mut client, r#"{"op":"check"}"#);
     let count = gw.records().len();
     let connections = server.connections();
     let expected = json!({
@@ -1988,6 +1996,24 @@ fn report_gives_the_current_state_by_area_and_exposure() {
     // It writes no line and connects to no target.
     assert_eq!(gw.records().len(), count);
     assert_eq!(server.connections(), connections);
+}
+
+#[test]
+fn a_run_of_another_profile_leaves_the_report() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
+    let mut client = gw.connect();
+    let strict = run_check(&mut client, r#"{"op":"check"}"#);
+    let before = client.send(r#"{"op":"report"}"#);
+    assert_eq!(before["exit"], 1, "{before}");
+    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    let baseline = run_check(&mut client, r#"{"op":"check","profile":"baseline"}"#);
+    assert_ne!(baseline["corr"], strict["corr"]);
+    let after = client.send(r#"{"op":"report"}"#);
+    assert_eq!(after["targets"], before["targets"]);
+    assert_eq!(after["targets"][0]["corr"], strict["corr"]);
+    assert_eq!(after["exit"], 1, "{after}");
 }
 
 #[test]

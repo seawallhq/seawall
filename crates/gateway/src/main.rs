@@ -16,8 +16,9 @@
 //! and `check` lines with the run's `corr`. One run goes at a time. `status` with a `corr`
 //! answers with the state of that run from the record, and writes no line. A `status`
 //! without a `corr` is still refused as `not_available`. `report` answers with the current state of
-//! each target of the scope file, from its latest complete run in the record: counts by area and
-//! exposure, and the findings by rank (`report.rs`). It writes no line.
+//! each target of the scope file, from its latest complete run in the record with the profile that
+//! the scope file gives it: counts by area and exposure, and the findings by rank (`report.rs`).
+//! It writes no line.
 //! `fix_plan` runs the gate and one check on one target and keeps a plan of the finding,
 //! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
 //! line. `fix_approve` checks the approver's signature of the block against the approvers files
@@ -591,8 +592,9 @@ struct Entry {
 }
 
 /// The `outputs` of a `run` line: the phase, the targets in run order and the profile of each.
-/// The `started` line also holds the identity of each target under `hosts`, so that `report`
-/// never takes the run of one machine for the state of another under the same name.
+/// `report` counts a run only for the profile that it holds. The `started` line also holds the
+/// identity of each target under `hosts`, so that `report` never takes the run of one machine for
+/// the state of another under the same name.
 fn run_outputs(phase: &str, runs: &[(scope::Target, String)]) -> Value {
     let targets: Vec<&str> = runs.iter().map(|(t, _)| t.name.as_str()).collect();
     let profiles: Map<String, Value> = runs
@@ -1878,8 +1880,8 @@ impl Gateway {
     }
 
     /// Answers `report` for the named target, or for every target of the scope file in file
-    /// order: the current state of each target from its latest complete run (`report.rs`),
-    /// `exit` by the rule of "Exit codes", and the last fingerprint of the record. It writes no
+    /// order: the current state of each target from its latest complete run with the profile
+    /// that the scope file gives it (`report.rs`), `exit` by the rule of "Exit codes", and the last fingerprint of the record. It writes no
     /// line, except for a scope file that does not load and a name that it does not hold, which
     /// are refused as in `check`.
     fn report(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
@@ -1894,7 +1896,9 @@ impl Gateway {
                 return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
             }
         };
-        let wanted = targets.iter().map(|t| (t.name.as_str(), t.identity()));
+        let wanted = targets
+            .iter()
+            .map(|t| (t.name.as_str(), t.profile.as_str(), t.identity()));
         let (targets, accepted) = scanner.finish(wanted, &self.library);
         json!({
             "ok": true,

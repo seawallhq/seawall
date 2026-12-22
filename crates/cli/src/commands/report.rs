@@ -1,5 +1,5 @@
 //! `report`: asks the gateway for the current state of each target, from its latest complete run
-//! of `check`: counts by exposure and area, and the findings by rank.
+//! of `check` with the profile that the scope file gives it: counts by exposure and area, and the findings by rank.
 
 use std::path::Path;
 use std::time::Duration;

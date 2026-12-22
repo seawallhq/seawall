@@ -122,8 +122,9 @@ enum Command {
         #[arg(long, requires = "run")]
         socket: Option<PathBuf>,
     },
-    /// Print the state of each target, or the one named, from its latest complete run of check:
-    /// its findings by rank, and its counts by exposure and area.
+    /// Print the state of each target, or the one named, from its latest complete run of check
+    /// with the profile of the scope file: its findings by rank, and its counts by exposure and
+    /// area.
     Report {
         /// The name of one target. Without it, every target of the scope file.
         #[arg(long)]
