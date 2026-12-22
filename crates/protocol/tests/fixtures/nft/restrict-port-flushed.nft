@@ -1,0 +1,6 @@
+# seawall-fixture-secret-7: a comment added to the captured output.
+table inet seawall-p1 {
+	chain input {
+		type filter hook input priority filter - 10; policy drop;
+	}
+}

@@ -1,7 +1,7 @@
 //! The parsers of the helper's facts: each on the captured outputs of the four range machines,
 //! and each rule of the shell helper it ports on inline cases.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,11 +9,13 @@ use ed25519_dalek::SigningKey;
 use protocol::facts::{Fact, MAX_OUTPUT, ValueForm};
 use protocol::parse::ParseError;
 use protocol::parse::approvers::{self, ApproversError};
+use protocol::parse::cgroup::unit;
 use protocol::parse::dpkg_status::{PackageVersion, package_version};
 use protocol::parse::nft::{Firewall, firewall};
+use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 use protocol::parse::os_release;
 use protocol::parse::passwd_shadow::{Letter, account_state, expiry, status_letter};
-use protocol::parse::ss::{Listening, listening};
+use protocol::parse::ss::{Listening, Socket, listening, sockets};
 use protocol::parse::sshd::{
     Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, match_flags, match_keywords, option,
     password_login,
@@ -349,6 +351,11 @@ fn fixtures_hold_no_secret_in_any_output() {
                 format!("{:?}", package_version(&text)),
                 format!("{:?}", listening(&text, 22)),
                 format!("{:?}", firewall(&text, 22, true, true)),
+                format!("{:?}", sockets(&text)),
+                format!("{:?}", unit(&text)),
+                format!("{:?}", firewall_input(&text)),
+                format!("{:?}", RuledPorts::read(&text).map(|r| r.has("tcp", 22))),
+                format!("{:?}", seawall_tables(&text, &tables(&["seawall-p1"]))),
             ];
             if let Err(e) = os_release::parse(&text) {
                 outputs.push(e.to_string());
@@ -1041,6 +1048,184 @@ fn ss_refuses() {
     }
 }
 
+const SOCKET_FORM: ParseError = ParseError("ss printed a socket of an unexpected form");
+
+fn socket(protocol: &'static str, port: u16, local: bool, pids: &[u32]) -> Socket {
+    Socket {
+        protocol,
+        port,
+        local,
+        pids: pids.to_vec(),
+    }
+}
+
+#[test]
+fn fixtures_sockets() {
+    let read = |name| {
+        let mut s = sockets(&fixture("ss", name)).unwrap();
+        s.sort_by_key(|s| (s.protocol, s.port, s.local));
+        s.dedup();
+        s
+    };
+    assert_eq!(
+        read("debian-clean.ss-Hlntup"),
+        [
+            socket("tcp", 22, false, &[771]),
+            socket("tcp", 53, true, &[365]),
+            socket("tcp", 5355, false, &[365]),
+            socket("udp", 53, true, &[365]),
+            socket("udp", 68, false, &[649]),
+            socket("udp", 5355, false, &[365]),
+        ]
+    );
+    assert_eq!(
+        read("ubuntu-clean.ss-Hlntup"),
+        [
+            socket("tcp", 22, false, &[1, 995]),
+            socket("tcp", 53, true, &[494]),
+            socket("udp", 53, true, &[494]),
+            socket("udp", 68, false, &[666]),
+        ]
+    );
+}
+
+#[test]
+fn sockets_owners() {
+    let one = |users: &str| {
+        let text = format!(
+            "tcp   LISTEN 0      128   0.0.0.0:22 0.0.0.0:* {users}\nudp UNCONN 0 0 [::1]:53 [::]:*\n"
+        );
+        let s = sockets(&text).unwrap_or_else(|e| panic!("{users:?}: {e}"));
+        assert_eq!(s.len(), 2, "{users:?}");
+        assert_eq!(s[1], socket("udp", 53, true, &[]), "{users:?}");
+        assert!(!s[0].local);
+        s[0].pids.clone()
+    };
+    for (users, want) in [
+        ("users:((\"sshd\",pid=7,fd=3))", &[7][..]),
+        ("users:((\"sshd\",pid=7,fd=3))  ", &[7]),
+        ("users:((\"a b\",pid=7,fd=3))", &[7]),
+        ("users:((\"a),(b\",pid=7,fd=3))", &[7]),
+        (
+            "users:((\"b\",pid=9,fd=3),(\"a\",pid=7,fd=3),(\"a\",pid=7,fd=4))",
+            &[7, 9],
+        ),
+        ("", &[]),
+        // The process name `",pid=1,fd=3`, as `ss` prints it.
+        ("users:((\"\",pid=1,fd=3\",pid=560,fd=3))", &[]),
+        ("users:((\"a\",pid=1,fd=3),\",pid=560,fd=3))", &[]),
+        ("users:((\"a\"b\",pid=7,fd=3))", &[]),
+        ("users:((\"a\",pid=7,fd=3)", &[]),
+        ("users:((\"a\",pid=7", &[]),
+        ("users:((\"a\",pid=,fd=3))", &[]),
+        ("users:((\"a\",pid=99999999999,fd=3))", &[]),
+        ("users:((\"a\",pid=7,fd=3)) x", &[]),
+        ("ino:5", &[]),
+        // A line feed in a name. The rest of the name looks like the start of a line of `ss`.
+        ("users:((\"x\ny\",pid=7,fd=3))", &[]),
+        ("users:((\"\ntcp LISTEN\",pid=7,fd=3))", &[]),
+        ("users:((\"\ntcp LISTEN 0 0\",pid=7,fd=3))", &[]),
+        ("users:((\"\n\n\",pid=7,fd=3))", &[]),
+    ] {
+        assert_eq!(one(users), want, "{users:?}");
+    }
+}
+
+#[test]
+fn sockets_addresses() {
+    for (local, port, want) in [
+        ("0.0.0.0:22", 22, false),
+        ("10.0.2.15%eth0:68", 68, false),
+        ("127.0.0.53%lo:53", 53, true),
+        ("*:80", 80, false),
+        ("[::]:80", 80, false),
+        ("[::1]:80", 80, true),
+        ("[::ffff:127.0.0.1]:80", 80, true),
+        ("[fe80::1]%eth0:546", 546, false),
+        ("[fe80::1%eth0]:546", 546, false),
+        ("0.0.0.0:65535", 65_535, false),
+    ] {
+        let text = format!("tcp LISTEN 0 128 {local} *:*\n");
+        assert_eq!(
+            sockets(&text),
+            Ok(vec![socket("tcp", port, want, &[])]),
+            "{local}"
+        );
+    }
+    assert_eq!(sockets(""), Ok(Vec::new()));
+    assert_eq!(sockets("\n"), Ok(Vec::new()));
+}
+
+#[test]
+fn sockets_refuses() {
+    for text in [
+        "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n",
+        "tcp ESTAB 0 128 0.0.0.0:22 0.0.0.0:*\n",
+        "udp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n",
+        "tcp LISTEN 0 x 0.0.0.0:22 0.0.0.0:*\n",
+        "tcp LISTEN 0 128\n",
+        // Cut off after the local address.
+        "tcp LISTEN 0 128 0.0.0.0:22\n",
+        "tcp LISTEN 0 128 0.0.0.0:0 0.0.0.0:*\n",
+        "tcp LISTEN 0 128 0.0.0.0:65536 0.0.0.0:*\n",
+    ] {
+        assert_eq!(sockets(text), Err(SOCKET_FORM), "{text:?}");
+    }
+    for local in ["0.0.0.0:http", "0.0.0.0", "host:22", "[::1:22", ":22"] {
+        assert_eq!(
+            sockets(&format!("tcp LISTEN 0 128 {local} 0.0.0.0:*\n")),
+            Err(ParseError(
+                "ss printed a local address of an unexpected form"
+            )),
+            "{local}"
+        );
+    }
+}
+
+// --- cgroup -------------------------------------------------------------------------------------
+
+#[test]
+fn cgroup_units() {
+    let long = format!("0::/{}.service\n", "a".repeat(248));
+    for (text, want) in [
+        ("0::/system.slice/ssh.service\n", Some("ssh.service")),
+        ("0::/init.scope\n", Some("init.scope")),
+        (
+            "0::/system.slice/system-getty.slice/getty@tty1.service",
+            Some("getty@tty1.service"),
+        ),
+        (
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.service\n",
+            Some("user@1000.service"),
+        ),
+        (
+            "0::/user.slice/user-1000.slice/session-3.scope\n",
+            Some("session-3.scope"),
+        ),
+        // A service that names an inner folder after another service.
+        (
+            "0::/system.slice/evil.service/ssh.service\n",
+            Some("evil.service"),
+        ),
+        (
+            "1:name=systemd:/system.slice/a.service\n0::/system.slice/b.service\n",
+            Some("b.service"),
+        ),
+        ("0::/a\\x2db.service\n", Some("a\\x2db.service")),
+        // A bad outer name is not passed over for an inner one.
+        ("0::/a b.service/ssh.service\n", None),
+        ("0::/.service\n", None),
+        ("0::/\n", None),
+        ("0::/user.slice\n", None),
+        ("0::/docker/ssh.service.d\n", None),
+        ("12:pids:/system.slice/ssh.service\n", None),
+        ("", None),
+        (long.as_str(), None),
+    ] {
+        assert_eq!(unit(text), want, "{text:?}");
+    }
+}
+
 // --- nft ----------------------------------------------------------------------------------------
 
 /// A ruleset of one inet table with a drop-policy input chain that holds the rules.
@@ -1220,8 +1405,491 @@ fn nft_refuses() {
         input("tcp dport { 22 accept"),
         input("tcp dport 22 } accept"),
         "table \"a b\" filter {\n}\n".to_string(),
+        "table inet filter { x\n}\n".to_string(),
+        "table inet filter x { # progname a\n}\n".to_string(),
     ] {
         assert_eq!(fw(&text, 22), form, "{text:?}");
+    }
+}
+
+/// nftables 1.1.3 writes the program that owns a table after the brace of its line.
+#[test]
+fn nft_reads_the_comment_of_a_table_line() {
+    let ruleset = fixture("nft", "debian-firewalld.nft");
+    assert!(ruleset.starts_with("table inet firewalld { # progname firewalld\n"));
+    assert_eq!(fw(&ruleset, 22), Ok(Firewall::Allowed));
+    let text = input("").replace("filter {\n\tchain", "filter { # { x\n\tchain");
+    assert_eq!(fw(&text, 22), Ok(Firewall::Blocked));
+}
+
+// --- nft_input ----------------------------------------------------------------------------------
+
+fn tables(names: &[&str]) -> BTreeSet<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+/// The value of `firewall_input`, which must have its form.
+fn fi(ruleset: &str) -> String {
+    let value = firewall_input(ruleset).unwrap_or_else(|e| panic!("{e}: {ruleset}"));
+    assert!(ValueForm::FirewallInput.check(&value), "{value:?}");
+    value
+}
+
+/// One field of the value of `firewall_input`, from 1.
+fn field(ruleset: &str, number: usize) -> String {
+    fi(ruleset).split(' ').nth(number - 1).unwrap().to_string()
+}
+
+/// The ports of the list that the ruleset names, for a protocol.
+fn ruled(ruleset: &str, protocol: &str, ports: &[u16]) -> Vec<u16> {
+    let r = RuledPorts::read(ruleset).unwrap();
+    ports
+        .iter()
+        .copied()
+        .filter(|p| r.has(protocol, *p))
+        .collect()
+}
+
+#[test]
+fn fixtures_firewall_input() {
+    let ports = [
+        21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 9005,
+    ];
+    let cases: [(&str, &str, &[u16], &[u16]); 18] = [
+        ("debian-clean", "none accept no no", &[], &[]),
+        ("debian-planted", "none accept no no", &[], &[]),
+        ("ubuntu-clean", "none accept no no", &[], &[]),
+        ("ubuntu-planted", "none accept no no", &[], &[]),
+        (
+            "ufw-allow",
+            "ufw drop no no",
+            &[22, 80, 443, 5432],
+            &[22, 68, 5353],
+        ),
+        // 80 and 443 are open before the rule that drops loopback sources.
+        (
+            "ufw-limit",
+            "ufw drop no yes",
+            &[22, 80, 443, 5432],
+            &[68, 5353],
+        ),
+        ("ufw-guard", "ufw drop yes yes", &[22, 80, 443], &[68, 5353]),
+        ("ufw-ipv6-no", "ufw drop no yes", &[22], &[68, 5353]),
+        ("ufw-limit-interface", "ufw drop no no", &[22], &[68, 5353]),
+        ("ufw-limit-source", "ufw drop no no", &[22], &[68, 5353]),
+        ("ufw-deny-narrow", "ufw drop no no", &[22], &[68, 5353]),
+        (
+            "ufw-allow-interface",
+            "ufw accept no no",
+            &[22],
+            &[68, 5353],
+        ),
+        ("ufw-disabled", "none accept no no", &[], &[]),
+        ("debian-firewalld", "firewalld accept no no", &[22], &[]),
+        ("ubuntu-firewalld", "firewalld accept no no", &[22], &[]),
+        // The table of firewall_restrict_port accepts every port but one from everywhere.
+        ("restrict-port", "nftables accept no no", &[22], &[]),
+        ("restrict-port-flushed", "nftables drop yes no", &[], &[]),
+        (
+            "native",
+            "nftables drop yes no",
+            &[22, 25, 443, 5353, 8005, 9005],
+            &[53, 68, 5353],
+        ),
+    ];
+    let mut names: Vec<String> = cases.iter().map(|c| format!("{}.nft", c.0)).collect();
+    names.sort();
+    assert_eq!(names, fixture_names("nft", ""));
+    for (name, want, tcp, udp) in cases {
+        let ruleset = fixture("nft", &format!("{name}.nft"));
+        assert_eq!(fi(&ruleset), want, "{name}");
+        assert_eq!(ruled(&ruleset, "tcp", &ports), tcp, "{name}: tcp");
+        assert_eq!(ruled(&ruleset, "udp", &ports), udp, "{name}: udp");
+    }
+}
+
+/// The chain of the user's rules, with one line moved to its start.
+fn moved_first(ruleset: &str, chain: &str, line: &str) -> String {
+    let start = format!("\tchain {chain} {{\n");
+    let rule = format!("\t\t{line}\n");
+    assert!(ruleset.contains(&start) && ruleset.contains(&rule));
+    ruleset
+        .replace(&rule, "")
+        .replace(&start, &format!("{start}{rule}"))
+}
+
+#[test]
+fn firewall_input_of_ufw() {
+    let no_v6 = fixture("nft", "ufw-ipv6-no.nft");
+    let deny = "ip saddr 127.0.0.0/8 counter packets 0 bytes 0 drop";
+    let first = moved_first(&no_v6, "ufw-user-input", deny);
+    assert_eq!(fi(&first), "ufw drop yes yes");
+
+    // An accept before the limit rule. One for a source is an exemption, one for another port or
+    // for established connections does not matter.
+    let guard = fixture("nft", "ufw-guard.nft");
+    let start = "\tchain ufw-user-input {\n";
+    for (rule, want) in [
+        ("tcp dport 22 accept", "no"),
+        ("tcp dport { 20-30 } accept", "no"),
+        ("iifname \"eth0\" accept", "no"),
+        ("ct state new accept", "no"),
+        ("ip saddr 0.0.0.0/0 tcp dport 22 accept", "no"),
+        ("ip saddr 10.0.0.0/8 tcp dport 22 accept", "yes"),
+        ("tcp dport 23 accept", "yes"),
+        ("udp dport 22 accept", "yes"),
+        ("ct state established accept", "yes"),
+        // It can take the packet past the limit rule.
+        ("tcp dport 22 return", "no"),
+        ("tcp dport 23 return", "yes"),
+    ] {
+        let text = guard.replace(start, &format!("{start}\t\t{rule}\n"));
+        assert_eq!(field(&text, 4), want, "{rule}");
+    }
+    // An accept after the limit rule does not matter. A second rule of the same family does.
+    let limit = "tcp dport 22 ct state new xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+    for (extra, want) in [
+        ("ip saddr 10.0.0.0/8 ", "no"),
+        ("ip daddr 10.0.0.1 ", "no"),
+        ("iifname \"eth1\" ", "no"),
+        ("limit rate 1/second ", "no"),
+        ("meta l4proto tcp ", "yes"),
+    ] {
+        let text = guard.replace(limit, &format!("{extra}{limit}"));
+        assert_ne!(text, guard);
+        assert_eq!(field(&text, 4), want, "{extra}");
+    }
+    // One family without a limit rule, and SSH let in there.
+    let v6_only = guard.replace(limit, "");
+    assert_eq!(field(&v6_only, 4), "no");
+
+    // ufw beside another manager.
+    let with_table = format!("{guard}{}", fixture("nft", "restrict-port.nft"));
+    assert_eq!(field(&with_table, 1), "mixed");
+    let with_drop = format!(
+        "{guard}table inet f2b {{\n\tchain input {{\n\t\ttype filter hook input priority filter - 1; policy accept;\n\t\ttcp dport 22 ip saddr @banned reject with icmp port-unreachable\n\t\tip saddr 10.9.9.9 drop\n\t}}\n}}\n"
+    );
+    assert_eq!(fi(&with_drop), "ufw drop yes yes");
+}
+
+#[test]
+fn firewall_input_narrowing_matches() {
+    // Each kind of the closed list keeps the policy `drop`.
+    for rule in [
+        "iif \"lo\" accept",
+        "iifname \"lo\" accept",
+        "iifname { \"lo\" } accept",
+        "ip saddr 10.0.0.0/8 accept",
+        "ip6 saddr fe80::/10 accept",
+        "ip saddr @office accept",
+        "ip daddr 224.0.0.251 accept",
+        "ip daddr 255.255.255.255 accept",
+        "ip6 daddr ff02::fb accept",
+        "fib daddr type multicast accept",
+        "fib daddr type { broadcast, multicast } accept",
+        "tcp dport 22 accept",
+        "tcp dport { 22, 80-90 } accept",
+        "tcp dport 0-32767 accept",
+        "tcp dport @tcp_ports accept",
+        "tcp dport vmap { 22 : accept, 23 : drop }",
+        "ip protocol icmp accept",
+        "meta l4proto { icmp, 58 } accept",
+        "icmp type echo-request accept",
+        "ct state established,related accept",
+        "ct state vmap { established : accept, invalid : drop }",
+        "tcp dport 22 counter packets 1 bytes 2 log prefix \"a, { accept\" level warn accept",
+        "tcp dport 22 goto open",
+    ] {
+        let text = open_chain(rule);
+        assert_eq!(field(&text, 2), "drop", "{rule}");
+    }
+    // No other match narrows an accept.
+    for rule in [
+        "accept",
+        "counter packets 0 bytes 0 accept",
+        "ct state new accept",
+        "ct state established,new accept",
+        "ct state untracked accept",
+        "ct state != invalid accept",
+        "iifname \"eth0\" accept",
+        "iifname \"wg0\" accept",
+        "iifname { \"lo\", \"eth0\" } accept",
+        "iifname != \"lo\" accept",
+        "udp sport 53 accept",
+        "tcp sport 1024-65535 accept",
+        "limit rate 10/second accept",
+        "xt match \"recent\" accept",
+        "ip daddr 10.0.0.1 accept",
+        "ip daddr 224.0.0.0/3 accept",
+        "fib daddr type local accept",
+        "ip saddr 0.0.0.0/0 accept",
+        "ip saddr { 0.0.0.0/1, 128.0.0.0/1 } accept",
+        "ip saddr != 10.0.0.1 accept",
+        "ip saddr & 255.0.0.0 == 10.0.0.0 accept",
+        "tcp dport != 22 accept",
+        "tcp dport > 1024 accept",
+        "tcp dport 0-32768 accept",
+        "tcp dport { 0-21, 23-65535 } accept",
+        "tcp dport @absent accept",
+        "tcp dport 9-1 accept",
+        "meta l4proto tcp accept",
+        "meta l4proto { tcp, udp } accept",
+        "meta l4proto != tcp accept",
+        "meta mark 0x1 accept",
+        "ip saddr . tcp dport { 10.0.0.1 . 22 } accept",
+        "ct state vmap { new : accept }",
+        "ct state vmap @states",
+        "queue to 1",
+        "jump open",
+        "goto open",
+        "jump absent",
+        "jump loop",
+    ] {
+        assert_eq!(field(&open_chain(rule), 2), "accept", "{rule}");
+    }
+}
+
+/// A drop-policy input chain with one rule, beside named sets, an open chain and a loop.
+fn open_chain(rule: &str) -> String {
+    input(rule).replace(
+        "table inet filter {\n",
+        "table inet filter {\n\tset office {\n\t\ttype ipv4_addr\n\t\telements = { 10.1.1.1 comment \"a, b\", 10.1.1.2 }\n\t}\n\tset tcp_ports {\n\t\ttype inet_service\n\t\telements = { 22, 80,\n\t\t\t     443 }\n\t}\n\tchain open {\n\t\taccept\n\t}\n\tchain loop {\n\t\tjump loop\n\t}\n",
+    )
+}
+
+#[test]
+fn firewall_input_policy_and_manager() {
+    let drop = input("iif \"lo\" accept\ntcp dport 22 accept");
+    assert_eq!(fi(&drop), "nftables drop no no");
+    for (text, want) in [
+        // One family only.
+        (drop.replace("table inet", "table ip"), "nftables accept"),
+        (drop.replace("table inet", "table ip6"), "nftables accept"),
+        // Two tables, one for each family.
+        (
+            format!(
+                "{}{}",
+                drop.replace("table inet", "table ip"),
+                drop.replace("table inet", "table ip6")
+            ),
+            "nftables drop",
+        ),
+        // Tables that filter no IP packet of this host's input.
+        (drop.replace("table inet", "table bridge"), "none accept"),
+        (drop.replace("table inet", "table netdev"), "none accept"),
+        (drop.replace("hook input", "hook forward"), "none accept"),
+        (
+            drop.replace("filter {\n\tchain", "filter {\n\tflags dormant\n\tchain"),
+            "none accept",
+        ),
+        (
+            drop.replace("policy drop", "policy accept"),
+            "nftables accept",
+        ),
+        // A chain that only drops or rejects is no manager.
+        (
+            input("ip saddr 10.0.0.1 drop\ntcp dport 23 reject with tcp reset")
+                .replace("policy drop", "policy accept"),
+            "none accept",
+        ),
+        (
+            input("").replace("policy drop", "policy accept"),
+            "none accept",
+        ),
+        (input(""), "nftables drop"),
+        // One chain that drops is enough, whatever another chain accepts.
+        (
+            format!(
+                "{}{}",
+                input("accept").replace("inet filter", "inet other"),
+                input("")
+            ),
+            "nftables drop",
+        ),
+        (
+            format!(
+                "{}{}",
+                input("").replace("inet filter", "inet firewalld"),
+                input("")
+            ),
+            "mixed drop",
+        ),
+        (String::new(), "none accept"),
+    ] {
+        let value = fi(&text);
+        assert!(value.starts_with(&format!("{want} ")), "{value}: {text}");
+    }
+    // Deep and long walks end, and count as an accept.
+    let mut deep = String::from("table inet filter {\n");
+    for i in 0..20 {
+        deep.push_str(&format!("\tchain c{i} {{\n\t\tjump c{}\n\t}}\n", i + 1));
+    }
+    deep.push_str("\tchain c20 {\n\t}\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t\tjump c0\n\t}\n}\n");
+    assert_eq!(fi(&deep), "nftables accept no no");
+    let mut wide = String::from("table inet filter {\n");
+    for i in 0..10 {
+        let jumps = format!("\t\tjump c{}\n", i + 1).repeat(10);
+        wide.push_str(&format!("\tchain c{i} {{\n{jumps}\t}}\n"));
+    }
+    wide.push_str("\tchain c10 {\n\t}\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t\tjump c0\n\t}\n}\n");
+    assert_eq!(fi(&wide), "nftables accept no no");
+}
+
+#[test]
+fn firewall_input_loopback_guard() {
+    let v6 = "ip6 saddr ::1 drop";
+    let v4 = "ip saddr 127.0.0.0/8 drop";
+    let guard = |before: &str, v4: &str, v6: &str| {
+        field(
+            &input(&format!(
+                "iif \"lo\" accept\n{before}\n{v4}\n{v6}\ntcp dport 22 accept"
+            )),
+            3,
+        )
+    };
+    assert_eq!(guard("", v4, v6), "yes");
+    assert_eq!(guard("", v4, ""), "no");
+    assert_eq!(guard("", "", v6), "no");
+    // Accepts before the drops.
+    for (accept, want) in [
+        ("ct state established,related accept", "yes"),
+        ("ip protocol icmp accept", "yes"),
+        ("icmpv6 type nd-router-advert accept", "yes"),
+        ("ip saddr 10.0.0.0/8 accept", "yes"),
+        (
+            "ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept",
+            "yes",
+        ),
+        ("ip saddr != 127.0.0.0/8 accept", "yes"),
+        ("udp sport 67 udp dport 68 accept", "yes"),
+        ("ip daddr 224.0.0.251 udp dport 5353 accept", "yes"),
+        ("ip6 daddr ff02::fb udp dport 5353 accept", "yes"),
+        ("tcp dport 23 drop", "yes"),
+        ("udp dport 5353 accept", "no"),
+        ("udp dport 68 accept", "no"),
+        ("tcp sport 67 tcp dport 68 accept", "no"),
+        ("tcp dport 80 accept", "no"),
+        ("ip saddr 0.0.0.0/0 accept", "no"),
+        ("ip saddr 126.0.0.0/7 accept", "no"),
+        ("ip saddr != 10.0.0.0/8 accept", "no"),
+        ("ip6 saddr ::/64 accept", "no"),
+        ("iifname \"eth0\" accept", "no"),
+        ("ct state new accept", "no"),
+        ("jump absent", "no"),
+        // It can take the packet past the drops, to the accept after them.
+        ("tcp dport 22 return", "no"),
+        ("ct state established return", "yes"),
+    ] {
+        assert_eq!(guard(accept, v4, v6), want, "{accept}");
+    }
+    // The drops that count.
+    for (drop, want) in [
+        ("iif != \"lo\" ip saddr 127.0.0.0/8 drop", "yes"),
+        (
+            "iifname != \"lo\" ip saddr 127.0.0.0/8 counter packets 0 bytes 0 drop",
+            "yes",
+        ),
+        ("ip saddr { 127.0.0.0/8, 10.0.0.0/8 } drop", "yes"),
+        ("ip saddr 127.0.0.1 drop", "no"),
+        ("ip saddr 127.0.0.0/9 drop", "no"),
+        ("ip saddr 127.0.0.0/8 tcp dport 80 drop", "no"),
+        ("ip saddr 127.0.0.0/8 iifname \"eth0\" drop", "no"),
+        ("ip saddr 127.0.0.0/8 ip protocol tcp drop", "no"),
+        ("ip saddr 127.0.0.0/8 ct state new drop", "no"),
+        ("ip saddr 127.0.0.0/8 limit rate 1/second drop", "no"),
+        ("ip saddr 127.0.0.0/8 xt match \"recent\" drop", "no"),
+        ("ip saddr 127.0.0.0/8 log prefix \"x\"", "no"),
+    ] {
+        assert_eq!(guard("", drop, v6), want, "{drop}");
+    }
+    // A chain that lets in no loopback source needs no drop rule.
+    let closed = input("iif \"lo\" accept\nip saddr 10.0.0.0/8 tcp dport 22 accept");
+    assert_eq!(field(&closed, 3), "yes");
+    let open = closed.replace("policy drop", "policy accept");
+    assert_eq!(field(&open, 3), "no");
+}
+
+#[test]
+fn ruled_ports() {
+    let r = |rule: &str, protocol: &str| ruled(&open_chain(rule), protocol, &[22, 80, 443, 9000]);
+    for (rule, tcp, udp) in [
+        ("tcp dport 22 accept", &[22][..], &[][..]),
+        ("udp dport 22 accept", &[], &[22]),
+        ("tcp dport { 22, 400-500 } accept", &[22, 443], &[]),
+        ("tcp dport @tcp_ports accept", &[22, 80, 443], &[]),
+        (
+            "tcp dport vmap { 22 : accept, 80 : drop, 443 : jump open }",
+            &[22, 443],
+            &[],
+        ),
+        ("meta l4proto { tcp, udp } th dport 80 accept", &[80], &[80]),
+        ("meta l4proto udp th dport 80 accept", &[], &[80]),
+        ("tcp dport 22 jump open", &[22], &[]),
+        ("tcp dport 22 goto open", &[22], &[]),
+        ("ip saddr 10.0.0.0/8 tcp dport 22 accept", &[22], &[]),
+        ("iifname \"eth0\" tcp dport 22 accept", &[22], &[]),
+        ("tcp dport { 22, 80 } tcp dport != 80 accept", &[22], &[]),
+        ("accept", &[], &[]),
+        ("tcp dport != 1 accept", &[], &[]),
+        ("tcp dport { 0-21, 23-65535 } accept", &[], &[]),
+        ("tcp dport > 21 accept", &[], &[]),
+        ("tcp dport @absent accept", &[], &[]),
+        ("tcp sport 22 accept", &[], &[]),
+        ("tcp dport 22 drop", &[], &[]),
+        ("tcp dport 22 reject", &[], &[]),
+        ("tcp dport 22 jump absent", &[], &[]),
+        ("iif \"lo\" tcp dport 22 accept", &[], &[]),
+        ("ct state established tcp dport 22 accept", &[], &[]),
+    ] {
+        assert_eq!(r(rule, "tcp"), tcp, "{rule}: tcp");
+        assert_eq!(r(rule, "udp"), udp, "{rule}: udp");
+    }
+    let rule = open_chain("tcp dport 22 accept");
+    for other in [
+        rule.replace("hook input", "hook output"),
+        rule.replace("filter {\n\tset", "filter {\n\tflags dormant\n\tset"),
+        rule.replace("table inet", "table bridge"),
+    ] {
+        assert_eq!(ruled(&other, "tcp", &[22]), [0u16; 0], "{other}");
+    }
+}
+
+#[test]
+fn seawall_tables_of_a_ruleset() {
+    let loaded = fixture("nft", "restrict-port.nft");
+    let flushed = fixture("nft", "restrict-port-flushed.nft");
+    let read = |ruleset: &str, names: &[&str]| {
+        let value = seawall_tables(ruleset, &tables(names)).unwrap();
+        assert!(ValueForm::SeawallTables.check(&value), "{value:?}");
+        value
+    };
+    assert_eq!(read(&loaded, &["seawall-p1"]), "seawall-p1 loaded");
+    assert_eq!(read(&flushed, &["seawall-p1"]), "seawall-p1 missing");
+    assert_eq!(
+        read(&loaded, &["seawall-p2", "seawall-p1", "seawall-a"]),
+        "seawall-a missing\nseawall-p1 loaded\nseawall-p2 missing"
+    );
+    assert_eq!(read(&loaded, &[]), "none");
+    assert_eq!(read("", &["seawall-p1"]), "seawall-p1 missing");
+    for other in [
+        loaded.replace("table inet", "table ip"),
+        loaded.replace("hook input", "hook output"),
+        loaded.replace("seawall-p1 {\n", "seawall-p1 {\n\tflags dormant\n"),
+    ] {
+        assert_eq!(read(&other, &["seawall-p1"]), "seawall-p1 missing");
+    }
+}
+
+/// A ruleset that is cut off, or that has another structure, gives no value.
+#[test]
+fn nft_input_refuses() {
+    let whole = fixture("nft", "ufw-limit.nft");
+    let cut = &whole[..whole.len() / 2];
+    for text in [cut, "table inet filter {\n", "x\n", "table inet filter\n"] {
+        let form = ParseError("nft printed a ruleset of an unexpected form");
+        assert_eq!(firewall_input(text), Err(form));
+        assert_eq!(RuledPorts::read(text), Err(form));
+        assert_eq!(seawall_tables(text, &tables(&["seawall-p1"])), Err(form));
     }
 }
 

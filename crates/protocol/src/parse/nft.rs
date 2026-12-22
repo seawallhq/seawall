@@ -5,9 +5,9 @@
 //! reach by `jump` or `goto`, count. A rule that cannot be fully classified counts as matching
 //! the port, so that the answer errs toward `allowed`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::{ParseError, all_digits, decimal, lines};
+use super::{ParseError, all_digits, decimal, fields, lines};
 
 /// How the firewall treats a new connection to the port.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,13 +31,13 @@ impl Firewall {
     }
 }
 
-const FORM: ParseError = ParseError("nft printed a ruleset of an unexpected form");
+pub(super) const FORM: ParseError = ParseError("nft printed a ruleset of an unexpected form");
 
 /// The deepest `jump` and `goto` walk. A deeper walk counts as an open accept.
-const MAX_JUMP_DEPTH: usize = 16;
+pub(super) const MAX_JUMP_DEPTH: usize = 16;
 
 /// Removes one pair of double quotes around the whole token.
-fn unq(s: &str) -> &str {
+pub(super) fn unq(s: &str) -> &str {
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
         &s[1..s.len() - 1]
     } else {
@@ -73,7 +73,7 @@ fn bal(s: &str) -> i64 {
 /// Replaces each quoted string with one token, so that a brace, a comma or a blank inside it does
 /// not change how the rule is split. A string of plain name characters, such as `"lo"` or a chain
 /// name, is kept, so that `iif`, `iifname`, `jump` and `goto` still read their values.
-fn quoted(s: &str) -> String {
+pub(super) fn quoted(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find('"') {
@@ -99,7 +99,7 @@ fn quoted(s: &str) -> String {
 }
 
 /// Removes each `comment "..."`, as `gsub(/comment "[^"]*"/, "")` does.
-fn drop_comments(s: &str) -> String {
+pub(super) fn drop_comments(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(start) = rest.find("comment \"") {
@@ -264,7 +264,7 @@ fn tcp_in(e: &[&str]) -> bool {
 
 /// The fields of the ip and ip6 headers. A match on one of them limits a rule to IPv4 (`ip`) or
 /// IPv6 (`ip6`).
-fn hfield(f: &str) -> bool {
+pub(super) fn hfield(f: &str) -> bool {
     matches!(
         f,
         "saddr"
@@ -309,7 +309,7 @@ struct Rule {
 }
 
 /// A chain: family, table and name.
-type ChainKey = (String, String, String);
+pub(super) type ChainKey = (String, String, String);
 
 #[derive(Debug, Default)]
 struct Chain {
@@ -531,25 +531,48 @@ impl Ruleset {
     }
 }
 
-/// Splits a trimmed line on blanks and tabs.
-fn words(line: &str) -> Vec<&str> {
-    line.split([' ', '\t']).filter(|x| !x.is_empty()).collect()
+/// A chain as the ruleset writes it.
+#[derive(Debug, Default)]
+pub(super) struct ChainText {
+    /// The chain is a base chain with `hook input`.
+    pub(super) input: bool,
+    /// The base chain has `policy drop`.
+    pub(super) drop: bool,
+    /// The text of each rule, in order. A rule that spans lines is one text.
+    pub(super) rules: Vec<String>,
 }
 
-/// Reads the output of `nft list ruleset` for `port` and the families that listen beyond the
-/// loopback (`v4`, `v6`, from [`super::ss::listening`]). Per family, `blocked` when a drop-policy
-/// input chain has no counted accept, `restricted` when every counted accept carries a
-/// source-address match. Over the families: `blocked` when all are blocked, `restricted` when
-/// each is blocked or restricted, else `allowed`. Both families false is refused.
-///
-/// The structure is that of `nft list ruleset`: `table <family> <name> {`, then `chain <name> {`
-/// or other blocks such as sets, which are skipped, and `flags dormant`. In a chain, the
-/// `type ... hook ...` line, `comment` and `devices` lines, and rules, which can span lines while
-/// their braces are open. Braces inside quoted strings do not count. Any other structure is
-/// refused.
-pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall, ParseError> {
-    let port = u64::from(port);
-    let mut rs = Ruleset::default();
+/// The structure of a ruleset.
+#[derive(Debug, Default)]
+pub(super) struct Structure {
+    pub(super) chains: BTreeMap<ChainKey, ChainText>,
+    /// The tables with `flags dormant`, by family and name. They filter no packet.
+    pub(super) dormant: HashSet<(String, String)>,
+    /// The elements of each named set, without their options, by family, table and name.
+    pub(super) sets: HashMap<ChainKey, Vec<String>>,
+}
+
+/// The elements in the text of a set's block: the first word of each part of
+/// `elements = { a, b }`. Empty for a set with no such line.
+fn set_elements(block: &str) -> Vec<String> {
+    let text = quoted(&drop_comments(block));
+    let Some((_, rest)) = text.split_once("elements = {") else {
+        return Vec::new();
+    };
+    let list = rest.split('}').next().unwrap_or(rest);
+    list.split(',')
+        .filter_map(|element| fields(element).first().map(|word| unq(word).to_string()))
+        .collect()
+}
+
+/// Reads the structure of `nft list ruleset`: `table <family> <name> {`, then `chain <name> {`
+/// or other blocks, and `flags dormant`. nftables 1.1.3 can write a comment after the brace of a
+/// table line, from a word that starts with `#`, which is not read. Of the other blocks, only the
+/// elements of named sets are kept. In a chain, the `type ... hook ...` line, `comment` and
+/// `devices` lines, and rules, which can span lines while their braces are open. Braces inside
+/// quoted strings do not count. Any other structure is refused.
+pub(super) fn structure(ruleset: &str) -> Result<Structure, ParseError> {
+    let mut out = Structure::default();
     let mut depth = 0;
     let (mut fam, mut tab) = (String::new(), String::new());
     let mut cur: Option<ChainKey> = None;
@@ -557,6 +580,7 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
     let mut buf = String::new();
     let mut rb: i64 = 0;
     let mut skip: i64 = 0;
+    let mut set: Option<(ChainKey, String)> = None;
     for raw in lines(ruleset) {
         let line = raw
             .trim_start_matches([' ', '\t'])
@@ -572,19 +596,32 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
                 continue;
             }
             in_rule = false;
-            let rule = classify(&buf, port);
             if let Some(c) = &cur {
-                rs.chains.entry(c.clone()).or_default().rules.push(rule);
+                let rule = std::mem::take(&mut buf);
+                out.chains.entry(c.clone()).or_default().rules.push(rule);
             }
             continue;
         }
         if skip > 0 {
             skip += bal(line);
+            if let Some((_, block)) = &mut set {
+                block.push(' ');
+                block.push_str(line);
+            }
+            if skip <= 0
+                && let Some((key, block)) = set.take()
+            {
+                out.sets.insert(key, set_elements(&block));
+            }
             continue;
         }
         if depth == 0 {
-            let w = words(line);
-            if w.len() == 4 && w[0] == "table" && w[3] == "{" {
+            let w = fields(line);
+            if w.len() >= 4
+                && w[0] == "table"
+                && w[3] == "{"
+                && w.get(4).is_none_or(|x| x.starts_with('#'))
+            {
                 fam = w[1].to_string();
                 tab = unq(w[2]).to_string();
                 depth = 1;
@@ -597,13 +634,13 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
                 depth = 0;
                 continue;
             }
-            let w = words(line);
+            let w = fields(line);
             if w[0] == "chain" {
                 if w.len() != 3 || w[2] != "{" {
                     return Err(FORM);
                 }
                 let key = (fam.clone(), tab.clone(), unq(w[1]).to_string());
-                rs.chains.entry(key.clone()).or_default();
+                out.chains.entry(key.clone()).or_default();
                 cur = Some(key);
                 depth = 2;
                 continue;
@@ -612,13 +649,17 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
             if w[0] == "flags" {
                 let t = line.replace([',', ';'], " ");
                 if format!(" {t} ").contains(" dormant ") {
-                    rs.dormant.insert((fam.clone(), tab.clone()));
+                    out.dormant.insert((fam.clone(), tab.clone()));
                 }
                 continue;
             }
             let b = bal(line);
             if b > 0 {
                 skip = b;
+                if w[0] == "set" && w.len() == 3 {
+                    let key = (fam.clone(), tab.clone(), unq(w[1]).to_string());
+                    set = Some((key, String::new()));
+                }
             } else if b < 0 {
                 return Err(FORM);
             }
@@ -630,7 +671,7 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
         }
         if is_hook_line(line) {
             if let Some(c) = &cur {
-                let chain = rs.chains.entry(c.clone()).or_default();
+                let chain = out.chains.entry(c.clone()).or_default();
                 if line.contains(" hook input ") {
                     chain.input = true;
                 }
@@ -653,14 +694,35 @@ pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall
         if b < 0 {
             return Err(FORM);
         }
-        let rule = classify(line, port);
         if let Some(c) = &cur {
-            rs.chains.entry(c.clone()).or_default().rules.push(rule);
+            let rules = &mut out.chains.entry(c.clone()).or_default().rules;
+            rules.push(line.to_string());
         }
     }
     if depth != 0 || in_rule || skip > 0 {
         return Err(FORM);
     }
+    Ok(out)
+}
+
+/// Reads the output of `nft list ruleset` for `port` and the families that listen beyond the
+/// loopback (`v4`, `v6`, from [`super::ss::listening`]). Per family, `blocked` when a drop-policy
+/// input chain has no counted accept, `restricted` when every counted accept carries a
+/// source-address match. Over the families: `blocked` when all are blocked, `restricted` when
+/// each is blocked or restricted, else `allowed`. Both families false is refused, and so is a
+/// ruleset of another structure than that of `nft list ruleset`.
+pub fn firewall(ruleset: &str, port: u16, v4: bool, v6: bool) -> Result<Firewall, ParseError> {
+    let port = u64::from(port);
+    let text = structure(ruleset)?;
+    let chains = text.chains.into_iter().map(|(key, chain)| {
+        let rules = chain.rules.iter().map(|r| classify(r, port)).collect();
+        let (input, drop) = (chain.input, chain.drop);
+        (key, Chain { rules, input, drop })
+    });
+    let rs = Ruleset {
+        chains: chains.collect(),
+        dormant: text.dormant,
+    };
     let mut states = Vec::new();
     if v4 {
         states.push(rs.family_state(4));

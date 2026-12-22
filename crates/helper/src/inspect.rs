@@ -1,20 +1,23 @@
-//! `inspect`: reads one of the helper's 10 facts, or each fact of a batch ([`batch_on`]). The first 7 read as `run_fact` and the `fact_*`
+//! `inspect`: reads one of the helper's 13 facts, or each fact of a batch ([`batch_on`]). The first 7 read as `run_fact` and the `fact_*`
 //! functions of `helper/seawall-helper` read them, and `approver_keys` reads the approvers file
 //! with the file checks of a signed `apply` ([`crate::signature`]). `sshd_option` runs `sshd -T`,
-//! and `sshd_match_keywords` reads `sshd_config` and its `Include` files. The programs run through [`crate::run`] and the files are read
+//! and `sshd_match_keywords` reads `sshd_config` and its `Include` files. `listening_ports`,
+//! `firewall_input` and `seawall_tables` read the sockets and the ruleset. The programs run through [`crate::run`] and the files are read
 //! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
 //! a fake host. The parsers of `protocol::parse` turn the outputs into the values.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protocol::args::valid_plan_id;
+use protocol::args::{valid_plan_id, valid_seawall_table};
 use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::Fact;
 use protocol::parse::approvers::{self, ApproversError};
-use protocol::parse::{ParseError, dpkg_status, nft, os_release, passwd_shadow, ss, sshd};
+use protocol::parse::{
+    ParseError, cgroup, dpkg_status, nft, nft_input, os_release, passwd_shadow, ss, sshd,
+};
 use protocol::tables::Program;
 use sha2::{Digest, Sha256};
 
@@ -31,6 +34,8 @@ pub const STATE_DIR: &str = "/var/lib/seawall-target";
 pub const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 /// The file that `os_release` reads.
 pub const OS_RELEASE: &str = "/etc/os-release";
+/// The folder of the Seawall firewall files, one `<table>.nft` for each table.
+pub const TABLES_DIR: &str = "/etc/seawall-target/nftables";
 
 /// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +72,10 @@ pub trait Host {
     fn now(&self) -> SystemTime;
     /// The approvers file after its file checks: [`signature::read_approvers`].
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError>;
+    /// The text of `/proc/<pid>/cgroup`. An error when the process has gone.
+    fn cgroup(&self, pid: u32) -> Result<String, FsError>;
+    /// The names in a folder with no link on its path: [`fsops::list_names`].
+    fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError>;
 }
 
 /// The machine the helper runs on.
@@ -113,6 +122,14 @@ impl Host for RealHost {
     fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
         signature::read_approvers(Path::new(APPROVERS_FILE), 0)
     }
+
+    fn cgroup(&self, pid: u32) -> Result<String, FsError> {
+        fsops::read_config(Path::new(&format!("/proc/{pid}/cgroup")))
+    }
+
+    fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+        fsops::list_names(dir)
+    }
 }
 
 /// Reads the fact on this machine. The argument is the one that [`crate::parse_args`] checked.
@@ -135,6 +152,9 @@ pub fn run_on(host: &dyn Host, fact: Fact, argument: Option<&str>) -> Result<Str
         Fact::ApproverKeys => approver_keys(host),
         Fact::SshdOption => sshd_option(host, arg)?,
         Fact::SshdMatchKeywords => sshd_match_keywords(host)?,
+        Fact::ListeningPorts => listening_ports(host)?,
+        Fact::FirewallInput => nft_input::firewall_input(&ruleset(host)?)?,
+        Fact::SeawallTables => seawall_tables(host)?,
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -282,14 +302,92 @@ fn listening(host: &dyn Host, port: &str) -> Result<String, Cannot> {
         ss::Listening::LocalOnly => return Ok("local-only".to_string()),
         ss::Listening::NonLocal { v4, v6 } => (v4, v6),
     };
-    let ruleset = run_ok(
+    let firewall = nft::firewall(&ruleset(host)?, port, v4, v6)?;
+    Ok(format!("non-local firewall={}", firewall.name()))
+}
+
+/// The output of `nft list ruleset`.
+fn ruleset(host: &dyn Host) -> Result<String, Cannot> {
+    run_ok(
         host,
         Program::Nft,
         &["list", "ruleset"],
         "nft list ruleset failed",
-    )?;
-    let firewall = nft::firewall(&ruleset, port, v4, v6)?;
-    Ok(format!("non-local firewall={}", firewall.name()))
+    )
+}
+
+/// One line for each distinct listening socket, sorted, or `none`.
+fn listening_ports(host: &dyn Host) -> Result<String, Cannot> {
+    let sockets = ss::sockets(&run_ok(host, Program::Ss, &["-Hlntup"], "ss failed")?)?;
+    if sockets.is_empty() {
+        return Ok("none".to_string());
+    }
+    // Each process is read once, right after `ss` named it.
+    let mut units: BTreeMap<u32, Option<String>> = BTreeMap::new();
+    for pid in sockets.iter().flat_map(|s| &s.pids) {
+        units.entry(*pid).or_insert_with(|| {
+            let text = host.cgroup(*pid).ok()?;
+            cgroup::unit(&text).map(str::to_string)
+        });
+    }
+    let ruled = nft_input::RuledPorts::read(&ruleset(host)?)?;
+    let lines: BTreeSet<(&str, u16, &str, &str, &str)> = sockets
+        .iter()
+        .map(|s| {
+            (
+                s.protocol,
+                s.port,
+                if s.local { "local" } else { "non-local" },
+                owner(&s.pids, &units).unwrap_or("-"),
+                if ruled.has(s.protocol, s.port) {
+                    "yes"
+                } else {
+                    "no"
+                },
+            )
+        })
+        .collect();
+    Ok(lines
+        .into_iter()
+        .map(|(protocol, port, scope, unit, ruled)| {
+            format!("{protocol} {port} {scope} {unit} {ruled}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// The one unit of the processes that hold a socket. systemd, pid 1, also holds the socket of a
+/// service that it starts on the first connection, so it counts only when it is alone.
+fn owner<'a>(pids: &[u32], units: &'a BTreeMap<u32, Option<String>>) -> Option<&'a str> {
+    let mut found = None;
+    for pid in pids.iter().filter(|pid| **pid != 1 || pids.len() == 1) {
+        let unit = units.get(pid)?.as_deref()?;
+        if found.is_some_and(|f| f != unit) {
+            return None;
+        }
+        found = Some(unit);
+    }
+    found
+}
+
+/// The table of each file in [`TABLES_DIR`], and whether the running ruleset has it. The name of a
+/// file gives its table, and a file of another name is left out.
+fn seawall_tables(host: &dyn Host) -> Result<String, Cannot> {
+    let names = match host.list_names(Path::new(TABLES_DIR)) {
+        Ok(names) => names,
+        Err(FsError::Io(e)) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(_) => return Err(Cannot(format!("{TABLES_DIR} cannot be listed"))),
+    };
+    let tables: BTreeSet<String> = names
+        .iter()
+        .filter_map(|name| name.strip_suffix(".nft"))
+        .filter(|table| valid_seawall_table(table))
+        .map(str::to_string)
+        .collect();
+    if tables.is_empty() {
+        return Ok("none".to_string());
+    }
+    Ok(nft_input::seawall_tables(&ruleset(host)?, &tables)?)
 }
 
 /// The format of `dpkg-query`, as the shell passes it in one word.
@@ -441,6 +539,14 @@ mod tests {
         now: SystemTime,
         read: RefCell<Vec<PathBuf>>,
         approvers: Result<Vec<u8>, ApproversError>,
+        /// The cgroup file of each process.
+        cgroups: HashMap<u32, String>,
+        /// The pids whose cgroup file was read, in order.
+        cgroups_read: RefCell<Vec<u32>>,
+        /// The names in the tables folder, or how it fails.
+        tables: Result<Vec<String>, fn() -> FsError>,
+        /// The programs that ran, in order.
+        ran: RefCell<Vec<String>>,
     }
 
     impl Fake {
@@ -455,6 +561,10 @@ mod tests {
                 now: UNIX_EPOCH + Duration::from_secs(20_806 * 86_400 + 3600),
                 read: RefCell::new(Vec::new()),
                 approvers: Err(ApproversError::Missing),
+                cgroups: HashMap::new(),
+                cgroups_read: RefCell::new(Vec::new()),
+                tables: Err(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound))),
+                ran: RefCell::new(Vec::new()),
             }
         }
 
@@ -498,6 +608,7 @@ mod tests {
                 .chain(args.iter().copied())
                 .collect::<Vec<_>>()
                 .join(" ");
+            self.ran.borrow_mut().push(key.clone());
             match self.programs.get(&key) {
                 Some(Exit::Code(code, out)) => Ok(Output {
                     code: Some(*code),
@@ -550,6 +661,19 @@ mod tests {
 
         fn approvers_file(&self) -> Result<Vec<u8>, ApproversError> {
             self.approvers.clone()
+        }
+
+        fn cgroup(&self, pid: u32) -> Result<String, FsError> {
+            self.cgroups_read.borrow_mut().push(pid);
+            self.cgroups
+                .get(&pid)
+                .cloned()
+                .ok_or_else(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound)))
+        }
+
+        fn list_names(&self, dir: &Path) -> Result<Vec<String>, FsError> {
+            assert_eq!(dir, Path::new(TABLES_DIR));
+            self.tables.clone().map_err(|e| e())
         }
     }
 
@@ -1141,6 +1265,289 @@ mod tests {
             .unwrap(),
             "non-local firewall=allowed"
         );
+    }
+
+    // --- listening_ports, firewall_input and seawall_tables ---------------------------------
+
+    const RULESET: &str = "nft list ruleset";
+
+    fn unit_line(unit: &str) -> String {
+        format!("0::/system.slice/{unit}\n")
+    }
+
+    #[test]
+    fn listening_ports_reads_the_range_recordings() {
+        // The processes of the recordings, and the units that the images run them in.
+        type Machine<'a> = (&'a str, &'a [(u32, &'a str)], &'a str);
+        let machines: [Machine<'_>; 2] = [
+            (
+                "debian-clean",
+                &[
+                    (365, "systemd-resolved.service"),
+                    (649, "systemd-networkd.service"),
+                    (771, "ssh.service"),
+                ],
+                "tcp 22 non-local ssh.service no\n\
+                 tcp 53 local systemd-resolved.service no\n\
+                 tcp 5355 non-local systemd-resolved.service no\n\
+                 udp 53 local systemd-resolved.service no\n\
+                 udp 68 non-local systemd-networkd.service no\n\
+                 udp 5355 non-local systemd-resolved.service no",
+            ),
+            (
+                "ubuntu-clean",
+                &[
+                    (494, "systemd-resolved.service"),
+                    (666, "systemd-networkd.service"),
+                    (995, "ssh.service"),
+                ],
+                "tcp 22 non-local ssh.service no\n\
+                 tcp 53 local systemd-resolved.service no\n\
+                 udp 53 local systemd-resolved.service no\n\
+                 udp 68 non-local systemd-networkd.service no",
+            ),
+        ];
+        for (machine, processes, want) in machines {
+            let mut fake = Fake::new()
+                .program(
+                    "ss -Hlntup",
+                    0,
+                    &fixture("ss", &format!("{machine}.ss-Hlntup")),
+                )
+                .program(RULESET, 0, &fixture("nft", &format!("{machine}.nft")));
+            for (pid, unit) in processes {
+                fake.cgroups.insert(*pid, unit_line(unit));
+            }
+            fake.cgroups.insert(1, "0::/init.scope\n".to_string());
+            assert_eq!(fake.read(Fact::ListeningPorts, None).unwrap(), want);
+            // One read for each process, not for each socket.
+            let mut read = fake.cgroups_read.borrow().clone();
+            read.sort_unstable();
+            let mut pids: Vec<u32> = processes.iter().map(|(pid, _)| *pid).collect();
+            if machine.starts_with("ubuntu") {
+                pids.insert(0, 1);
+            }
+            assert_eq!(read, pids, "{machine}");
+            assert_eq!(*fake.ran.borrow(), ["ss -Hlntup", RULESET]);
+            // A second read is a new read of the state at that time.
+            fake.cgroups.clear();
+            let gone = fake.read(Fact::ListeningPorts, None).unwrap();
+            assert!(gone.lines().all(|l| l.ends_with(" - no")), "{gone}");
+        }
+    }
+
+    #[test]
+    fn listening_ports_owners() {
+        let read = |users: &str, cgroups: &[(u32, &str)]| {
+            let mut fake = Fake::new()
+                .program(
+                    "ss -Hlntup",
+                    0,
+                    &format!("tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* {users}\n"),
+                )
+                .program(RULESET, 0, &fixture("nft", "ufw-allow.nft"));
+            for (pid, unit) in cgroups {
+                fake.cgroups.insert(*pid, unit_line(unit));
+            }
+            fake.read(Fact::ListeningPorts, None).unwrap()
+        };
+        let two = "users:((\"a\",pid=7,fd=3),(\"b\",pid=8,fd=3))";
+        let with_systemd = "users:((\"a\",pid=7,fd=3),(\"systemd\",pid=1,fd=9))";
+        let systemd = "users:((\"systemd\",pid=1,fd=9))";
+        for (users, cgroups, owner) in [
+            (two, &[(7, "x.service"), (8, "x.service")][..], "x.service"),
+            (two, &[(7, "x.service"), (8, "y.service")], "-"),
+            (two, &[(7, "x.service")], "-"),
+            (
+                with_systemd,
+                &[(1, "init.scope"), (7, "x.service")],
+                "x.service",
+            ),
+            (with_systemd, &[(1, "init.scope")], "-"),
+            (systemd, &[(1, "init.scope")], "init.scope"),
+            ("", &[(1, "init.scope")], "-"),
+        ] {
+            assert_eq!(
+                read(users, cgroups),
+                format!("tcp 22 non-local {owner} yes"),
+                "{users} {cgroups:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn listening_ports_without_a_socket_and_over_the_limit() {
+        let none = Fake::new().program("ss -Hlntup", 0, "");
+        assert_eq!(none.read(Fact::ListeningPorts, None).unwrap(), "none");
+        let many = |n: u32| {
+            let sockets: String = (0..n)
+                .flat_map(|i| ["tcp LISTEN", "udp UNCONN"].map(|s| (s, i)))
+                .map(|(s, i)| format!("{s} 0 0 10.0.0.1:{} 0.0.0.0:*\n", 10_000 + i))
+                .collect();
+            Fake::new()
+                .program("ss -Hlntup", 0, &sockets)
+                .program(RULESET, 0, "")
+                .read(Fact::ListeningPorts, None)
+        };
+        // `tcp 10000 non-local - no` and its line feed have 25 bytes.
+        let most = 262_144 / 25 / 2;
+        let value = many(most).unwrap();
+        assert!(value.len() > 65_536 && value.len() < 262_144);
+        assert_eq!(
+            many(most + 1).unwrap_err(),
+            "the value has an unexpected form"
+        );
+    }
+
+    #[test]
+    fn listening_ports_reasons() {
+        let ss = "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n";
+        let read = |fake: Fake| fake.read(Fact::ListeningPorts, None).unwrap_err();
+        for fake in [
+            Fake::new(),
+            Fake::new().program("ss -Hlntup", 1, ss),
+            Fake::new().signal("ss -Hlntup"),
+        ] {
+            assert_eq!(read(fake), "ss failed");
+        }
+        assert_eq!(
+            read(Fake::new().program("ss -Hlntup", 0, "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n")),
+            "ss printed a socket of an unexpected form"
+        );
+        for fake in [
+            Fake::new(),
+            Fake::new().program(RULESET, 1, ""),
+            Fake::new().signal(RULESET),
+        ] {
+            assert_eq!(
+                read(fake.program("ss -Hlntup", 0, ss)),
+                "nft list ruleset failed"
+            );
+        }
+        assert_eq!(
+            read(
+                Fake::new()
+                    .program("ss -Hlntup", 0, ss)
+                    .program(RULESET, 0, "table inet f {\n")
+            ),
+            "nft printed a ruleset of an unexpected form"
+        );
+    }
+
+    #[test]
+    fn firewall_input_values_and_reasons() {
+        let read = |fake: Fake| fake.read(Fact::FirewallInput, None);
+        assert_eq!(
+            read(Fake::new().program(RULESET, 0, "")).unwrap(),
+            "none accept no no"
+        );
+        let fake = Fake::new().program(RULESET, 0, &fixture("nft", "ufw-guard.nft"));
+        for _ in 0..2 {
+            assert_eq!(
+                fake.read(Fact::FirewallInput, None).unwrap(),
+                "ufw drop yes yes"
+            );
+        }
+        for fake in [
+            Fake::new(),
+            Fake::new().program(RULESET, 1, ""),
+            Fake::new().signal(RULESET),
+        ] {
+            assert_eq!(read(fake).unwrap_err(), "nft list ruleset failed");
+        }
+        assert_eq!(
+            read(Fake::new().program(RULESET, 0, "table inet f {\n")).unwrap_err(),
+            "nft printed a ruleset of an unexpected form"
+        );
+    }
+
+    #[test]
+    fn seawall_tables_values_and_reasons() {
+        let read = |fake: &Fake| fake.read(Fact::SeawallTables, None);
+        let names = |names: &[&str]| Ok(names.iter().map(|n| n.to_string()).collect());
+        // No folder, an empty one and one with other names only: `nft` does not run.
+        let mut fake = Fake::new();
+        assert_eq!(read(&fake).unwrap(), "none");
+        for other in [
+            &[][..],
+            &[
+                ".seawall-p1.nft.new",
+                "seawall-p1",
+                "seawall-p1.nft.bak",
+                "seawall-0a.nft",
+                "p1.nft",
+                "README",
+            ],
+        ] {
+            fake.tables = names(other);
+            assert_eq!(read(&fake).unwrap(), "none", "{other:?}");
+        }
+        assert!(fake.ran.borrow().is_empty());
+
+        let mut fake = Fake::new().program(RULESET, 0, &fixture("nft", "restrict-port.nft"));
+        fake.tables = names(&["seawall-p2.nft", "seawall-p1.nft", "x.nft"]);
+        for _ in 0..2 {
+            assert_eq!(
+                read(&fake).unwrap(),
+                "seawall-p1 loaded\nseawall-p2 missing"
+            );
+        }
+        for mut fake in [
+            Fake::new(),
+            Fake::new().program(RULESET, 1, ""),
+            Fake::new().signal(RULESET),
+        ] {
+            fake.tables = names(&["seawall-p1.nft"]);
+            assert_eq!(read(&fake).unwrap_err(), "nft list ruleset failed");
+        }
+        // A link, a file or a folder that cannot be opened.
+        for kind in [
+            (|| FsError::NotDirectory) as fn() -> FsError,
+            || FsError::Io(io::Error::from(io::ErrorKind::NotADirectory)),
+            || {
+                FsError::Io(io::Error::from_raw_os_error(
+                    rustix::io::Errno::LOOP.raw_os_error(),
+                ))
+            },
+            || FsError::Io(io::Error::from(io::ErrorKind::PermissionDenied)),
+        ] {
+            let mut fake = Fake::new().program(RULESET, 0, "");
+            fake.tables = Err(kind);
+            assert_eq!(
+                read(&fake).unwrap_err(),
+                "/etc/seawall-target/nftables cannot be listed"
+            );
+        }
+    }
+
+    /// The real folder reads: this process has a cgroup, and a link in the place of the tables
+    /// folder is not followed.
+    #[test]
+    fn the_real_host_reads_a_cgroup_and_refuses_a_linked_folder() {
+        let text = RealHost.cgroup(std::process::id()).unwrap();
+        assert!(text.contains(":/"), "{text:?}");
+        assert!(RealHost.cgroup(u32::MAX).is_err());
+        let base = std::env::temp_dir().join(format!("seawall-tables-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("real")).unwrap();
+        let base = base.canonicalize().unwrap();
+        std::fs::write(base.join("real/seawall-p1.nft"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("real"), base.join("link")).unwrap();
+        assert_eq!(
+            RealHost.list_names(&base.join("real")).unwrap(),
+            ["seawall-p1.nft"]
+        );
+        for refused in ["link", "real/seawall-p1.nft"] {
+            let Err(FsError::Io(e)) = RealHost.list_names(&base.join(refused)) else {
+                panic!("{refused} was listed");
+            };
+            assert_ne!(e.kind(), io::ErrorKind::NotFound, "{refused}");
+        }
+        let Err(FsError::Io(e)) = RealHost.list_names(&base.join("absent")) else {
+            panic!("an absent folder was listed");
+        };
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     // --- helper_checksum -------------------------------------------------------------------

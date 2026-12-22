@@ -1,6 +1,6 @@
 //! The parsers of the helper's facts: each turns the raw output of a program, or the text of a
-//! file, into the value of a fact. Each parser ports one awk program or shell function of
-//! `helper/seawall-helper`, rule for rule, so the values stay the same.
+//! file, into the value of a fact. The parsers of the first 7 facts port one awk program or shell
+//! function of `helper/seawall-helper` each, rule for rule, so the values stay the same.
 //!
 //! Every parser is a pure function over text. It runs no program, reads no file and asks no clock,
 //! so `cargo test --workspace` runs it on every host. The Rust helper runs the programs, reads the
@@ -17,8 +17,10 @@
 use std::fmt;
 
 pub mod approvers;
+pub mod cgroup;
 pub mod dpkg_status;
 pub mod nft;
+pub mod nft_input;
 pub mod os_release;
 pub mod passwd_shadow;
 pub mod ss;

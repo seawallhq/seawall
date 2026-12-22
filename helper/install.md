@@ -201,7 +201,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option` and `sshd_match_keywords`. These print one plan id, key, value or keyword per line.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports` and `seawall_tables`. These print one plan id, key, value, keyword, socket or table per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -215,6 +215,9 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
 | `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
 | `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
+| `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that owns the socket, such as `ssh.service`, or `-` when the helper cannot tell. The last word is `yes` when an accept rule of the firewall names the port |
+| `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
+| `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 
 `account_state` is `locked` only when the account is password-locked and expired. Password-locked means the letter `L` of `passwd -S`. Expired means that field 8 of `getent shadow <name>` is 1 or more and that today's day number has reached it. Any other state of an existing account is `unlocked`, so a half-locked account is still a finding.
 
@@ -229,6 +232,14 @@ A check reads the words `unset`, `absent` and `not-found` as not set. When a val
 `sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name that `sshd -T` uses. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
+
+`firewall_input` describes all the rules for incoming traffic:
+
+*   The policy is `drop` when IPv4 and IPv6 each have an input chain with `policy drop` that no accept rule opens to all traffic. An accept rule for all traffic of one interface other than `lo`, such as a VPN interface, opens the chain. firewalld gives `accept`, because its chain ends in a reject.
+*   The loopback guard is `yes` when the firewall drops packets with a loopback source address that come from another interface than `lo`.
+*   The SSH limit is `yes` when ufw limits every new connection to TCP port 22, as `ufw limit 22/tcp` does. A limit for one source or one interface gives `no`.
+
+When the helper is unsure, it reports `accept` or `no`. Rules that ufw loads through `iptables-legacy` are not in `nft list ruleset`, so the helper does not see them. "Firewall values" in [docs/designs/check_library.md](../docs/designs/check_library.md) defines each value.
 
 The exit code tells the result:
 
@@ -250,6 +261,9 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
 | `sshd_option <keyword>` | `sshd -T` |
 | `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
+| `listening_ports` | `ss -Hlntup`, then `/proc/<pid>/cgroup` of each process that `ss` names, then `nft list ruleset` |
+| `firewall_input` | `nft list ruleset` |
+| `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` when the folder holds a table file |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 

@@ -1,0 +1,10 @@
+table inet seawall-p1 {
+	chain input {
+		type filter hook input priority filter - 10; policy drop;
+		iif "lo" accept comment "seawall-fixture-secret-7"
+		ct state established,related accept
+		meta l4proto { 0-5, 7-255 } accept
+		tcp dport { 0-21, 23-65535 } accept
+		tcp dport 22 ip saddr 10.0.0.1 accept
+	}
+}

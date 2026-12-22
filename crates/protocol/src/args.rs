@@ -127,6 +127,11 @@ pub fn valid_plan_id(s: &str) -> bool {
             .all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
 }
 
+/// Whether the word is the name of a Seawall firewall table: `seawall-<plan id>`.
+pub fn valid_seawall_table(name: &str) -> bool {
+    name.strip_prefix("seawall-").is_some_and(valid_plan_id)
+}
+
 /// A guard delay: a decimal number of seconds in [`GUARD_DELAY_SECONDS`], 30 to 3600, with no
 /// leading zero.
 pub fn valid_guard_delay(s: &str) -> bool {
