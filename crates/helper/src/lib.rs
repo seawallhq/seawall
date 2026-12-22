@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 17
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 20
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -22,6 +22,8 @@ use protocol::facts::Fact;
 use protocol::steps::StepType;
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
+#[cfg(target_os = "linux")]
+mod files;
 #[cfg(target_os = "linux")]
 pub mod fsops;
 #[cfg(target_os = "linux")]
@@ -48,12 +50,12 @@ impl Refusal {
 /// A call that passed the argument checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// `inspect <fact> [<argument>]`
+    /// `inspect <fact> [<argument>...]`
     Inspect {
         /// The fact to read.
         fact: Fact,
-        /// The argument word of the fact, for a fact that takes one.
-        argument: Option<String>,
+        /// The argument words of the fact, checked by [`Fact::check_arguments`].
+        arguments: Vec<String>,
     },
     /// `apply <step type> <parameter>... <plan id> [<guard delay>]`
     Apply {
@@ -137,27 +139,28 @@ fn parse_inspect(words: &[&str]) -> Result<Command, Refusal> {
         .map_err(|e| Refusal(argument_reason(fact, e)))?;
     Ok(Command::Inspect {
         fact,
-        argument: arguments.first().map(|a| a.to_string()),
+        arguments: arguments.iter().map(|a| a.to_string()).collect(),
     })
 }
 
 /// One entry of `inspect batch`: a line that passed its checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchEntry {
-    /// A known fact and its argument word, checked as for a single `inspect`.
+    /// A known fact and its argument words, checked as for a single `inspect`.
     Fact {
         /// The fact to read.
         fact: Fact,
-        /// The argument word of the fact, for a fact that takes one.
-        argument: Option<String>,
+        /// The argument words of the fact.
+        arguments: Vec<String>,
     },
     /// A line whose first word is no fact the helper knows. Its entry gets status 64, and the
     /// batch goes on.
     Unknown,
-    /// A known fact with an id that its table does not hold ([`Fact::is_unknown_id`]). Its entry
-    /// gets status 64 with the reason of a single `inspect`, and the batch goes on.
+    /// A known fact with an id, a key or a service that its table does not hold
+    /// ([`Fact::is_unknown_id`]). Its entry gets status 64 with the reason of a single `inspect`,
+    /// and the batch goes on.
     UnknownId {
-        /// The fact, `file_meta` or `glob_meta`.
+        /// The fact: `file_meta`, `glob_meta`, `config_value` or `pam_stack`.
         fact: Fact,
     },
 }
@@ -181,8 +184,8 @@ pub fn read_batch(reader: impl Read) -> Result<Vec<u8>, Refusal> {
 /// argument checks. The first line that fails refuses the whole batch with
 /// `batch line <n>: <reason>`. A line whose first word is no known fact is an
 /// [`BatchEntry::Unknown`] entry, not a refusal. So is a well-formed id that the table of
-/// `file_meta` or `glob_meta` does not hold, a [`BatchEntry::UnknownId`], because a later tool can
-/// know it.
+/// `file_meta`, `glob_meta`, `config_value` or `pam_stack` does not hold, a
+/// [`BatchEntry::UnknownId`], because a later tool can know it.
 pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
     let refused = |e: BatchError| Refusal(e.reason());
     let lines = batch::check_input(input).map_err(refused)?;
@@ -208,7 +211,7 @@ pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
             .map_err(|e| Refusal(batch::line_reason(number, &argument_reason(fact, e))))?;
         entries.push(BatchEntry::Fact {
             fact,
-            argument: arguments.first().map(|a| a.to_string()),
+            arguments: arguments.iter().map(|a| a.to_string()).collect(),
         });
     }
     Ok(entries)
@@ -334,6 +337,10 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         Fact::Unit => ("one unit name", "the unit name"),
         Fact::FileMeta => ("one path id", "the path id"),
         Fact::GlobMeta => ("one glob id", "the glob id"),
+        // One reason for a bad file id and a bad key: the two are checked as a pair.
+        Fact::ConfigValue => ("a file id and a key", "the file id with its key"),
+        Fact::PamStack => ("one PAM service", "the PAM service"),
+        Fact::Limits => ("one limit item", "the limit item"),
         Fact::SshPasswordLogin
         | Fact::HelperChecksum
         | Fact::Pending
@@ -390,6 +397,25 @@ mod tests {
             (Fact::FileMeta, form, "the path id is not valid"),
             (Fact::GlobMeta, count, "glob_meta takes one glob id"),
             (Fact::GlobMeta, form, "the glob id is not valid"),
+            (
+                Fact::ConfigValue,
+                count,
+                "config_value takes a file id and a key",
+            ),
+            (
+                Fact::ConfigValue,
+                form,
+                "the file id with its key is not valid",
+            ),
+            (
+                Fact::ConfigValue,
+                ArgError::Form { index: 2 },
+                "the file id with its key is not valid",
+            ),
+            (Fact::PamStack, count, "pam_stack takes one PAM service"),
+            (Fact::PamStack, form, "the PAM service is not valid"),
+            (Fact::Limits, count, "limits takes one limit item"),
+            (Fact::Limits, form, "the limit item is not valid"),
             (
                 Fact::SshPasswordLogin,
                 count,
@@ -487,19 +513,26 @@ mod tests {
     }
 
     #[test]
-    fn the_argument_is_kept() {
+    fn the_arguments_are_kept() {
         assert_eq!(
             parse_args(&["inspect", "listening", "22"]),
             Ok(Command::Inspect {
                 fact: Fact::Listening,
-                argument: Some("22".to_string()),
+                arguments: vec!["22".to_string()],
             })
         );
         assert_eq!(
             parse_args(&["inspect", "pending"]),
             Ok(Command::Inspect {
                 fact: Fact::Pending,
-                argument: None,
+                arguments: Vec::new(),
+            })
+        );
+        assert_eq!(
+            parse_args(&["inspect", "config_value", "faillock", "deny"]),
+            Ok(Command::Inspect {
+                fact: Fact::ConfigValue,
+                arguments: vec!["faillock".to_string(), "deny".to_string()],
             })
         );
     }

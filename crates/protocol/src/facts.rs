@@ -1,17 +1,20 @@
 //! The facts of the helper's `inspect`, with the forms of their arguments and of their values.
 
 use crate::args::{
-    ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id,
-    valid_port, valid_seawall_table, valid_sshd_keyword, valid_table_id, valid_unit_name,
+    ArgError, valid_account_name, valid_config_key, valid_distribution, valid_package_name,
+    valid_pam_service, valid_plan_id, valid_port, valid_seawall_table, valid_sshd_keyword,
+    valid_table_id, valid_unit_name,
 };
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
 use crate::parse::cgroup::valid_unit;
 use crate::sshsig::{valid_fingerprint, valid_key_id};
-use crate::tables::{LISTENING_VALUES, path_of, patterns_of};
+use crate::tables::{
+    CONFIG_FILES, CONFIG_KEYS, LISTENING_VALUES, PAM_SERVICES, path_of, patterns_of,
+};
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 17] = [
+pub const FACTS: [&str; 20] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -29,6 +32,9 @@ pub const FACTS: [&str; 17] = [
     "active_units",
     "file_meta",
     "glob_meta",
+    "config_value",
+    "pam_stack",
+    "limits",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
@@ -41,7 +47,7 @@ pub const APPROVER_KEYS: &str = "approver_keys";
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
 /// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports`,
-/// `active_units` and `glob_meta`.
+/// `active_units`, `glob_meta` and `pam_stack`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
 
 /// The unit file states of `systemctl --state=help`. `-` stands for a unit with no unit file,
@@ -106,6 +112,12 @@ pub const FILE_TYPES: [&str; 8] = [
     "unknown",
 ];
 
+/// The types of a PAM rule, as `pam_stack` prints them.
+pub(crate) const PAM_TYPES: [&str; 4] = ["auth", "account", "password", "session"];
+
+/// The most bytes of a value of [`ValueForm::ConfigValue`].
+pub const MAX_CONFIG_VALUE: usize = 4096;
+
 /// The form of the argument word of a fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgForm {
@@ -123,6 +135,14 @@ pub enum ArgForm {
     PathId,
     /// A glob id, a key of [`GLOB_PATTERNS`](crate::tables::GLOB_PATTERNS).
     GlobId,
+    /// The id of a file of [`CONFIG_FILES`].
+    ConfigFileId,
+    /// A key of [`CONFIG_KEYS`]. [`Fact::check_arguments`] checks that it is a key of the file.
+    ConfigKey,
+    /// A service of [`PAM_SERVICES`].
+    PamService,
+    /// An item of `limits.conf`: `^[a-z]{2,16}$`.
+    LimitItem,
 }
 
 impl ArgForm {
@@ -136,6 +156,12 @@ impl ArgForm {
             Self::UnitName => valid_unit_name(word),
             Self::PathId => path_of(word).is_some(),
             Self::GlobId => patterns_of(word).is_some(),
+            Self::ConfigFileId => CONFIG_FILES.iter().any(|f| f.id == word),
+            Self::ConfigKey => CONFIG_KEYS.iter().any(|(_, key)| *key == word),
+            Self::PamService => PAM_SERVICES.contains(&word),
+            Self::LimitItem => {
+                (2..=16).contains(&word.len()) && word.bytes().all(|c| c.is_ascii_lowercase())
+            }
         }
     }
 }
@@ -181,6 +207,14 @@ pub enum ValueForm {
     /// twice: an absolute path with escapes ([`valid_escaped`]), then the fields of
     /// [`ValueForm::FileMeta`].
     GlobMeta,
+    /// The value of a key, or `unset`: one line of 1 to [`MAX_CONFIG_VALUE`] bytes with no control
+    /// character.
+    ConfigValue,
+    /// `absent`, `none`, or the rules of a PAM stack, one per line: exactly four fields with one
+    /// space between, `<type> <control> <module> <arguments>`.
+    PamStack,
+    /// A whole number, `unlimited` or `unset`.
+    LimitOrUnset,
 }
 
 /// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
@@ -202,6 +236,10 @@ pub enum FieldForm {
     SubState,
     /// A decimal with no leading zero that fits in 32 bits.
     Count,
+    /// The control or the module of a PAM rule: any word with no blank and no control character.
+    PamWord,
+    /// The arguments of a PAM rule, one word: joined by commas, or `-` for none.
+    PamArguments,
 }
 
 impl FieldForm {
@@ -216,6 +254,9 @@ impl FieldForm {
             Self::Service => word.ends_with(".service") && valid_unit(word),
             Self::SubState => valid_sub_state(word),
             Self::Count => valid_count(word),
+            Self::PamWord | Self::PamArguments => {
+                !word.is_empty() && !word.contains(|c: char| c == ' ' || c.is_control())
+            }
         }
     }
 
@@ -230,7 +271,9 @@ impl FieldForm {
             | Self::SeawallTable
             | Self::SshdKeyword
             | Self::Service
-            | Self::SubState => None,
+            | Self::SubState
+            | Self::PamWord
+            | Self::PamArguments => None,
         }
     }
 }
@@ -284,6 +327,22 @@ impl ValueForm {
             Self::ActiveUnits => sorted_lines(value, |line| self.split_fields(line).map(|f| f[0])),
             Self::FileMeta => value == "absent" || valid_meta(value),
             Self::GlobMeta => value == "absent" || valid_glob_meta(value),
+            Self::ConfigValue => {
+                (1..=MAX_CONFIG_VALUE).contains(&value.len())
+                    && !value.chars().any(char::is_control)
+            }
+            Self::PamStack => {
+                matches!(value, "absent" | "none")
+                    || value
+                        .split('\n')
+                        .all(|line| self.split_fields(line).is_some())
+            }
+            Self::LimitOrUnset => {
+                matches!(value, "unset" | "unlimited") || {
+                    let digits = value.strip_prefix('-').unwrap_or(value);
+                    (1..=20).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
+                }
+            }
         }
     }
 
@@ -297,14 +356,41 @@ impl ValueForm {
             | Self::ListeningPorts
             | Self::SeawallTables
             | Self::ActiveUnits
-            | Self::GlobMeta => true,
+            | Self::GlobMeta
+            | Self::PamStack => true,
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
             | Self::Distribution
             | Self::FirewallInput
             | Self::UnitState
-            | Self::FileMeta => false,
+            | Self::FileMeta
+            | Self::ConfigValue
+            | Self::LimitOrUnset => false,
+        }
+    }
+
+    /// The words that say that the target does not have what the fact reads. Any other value of
+    /// the form is a plain value: `none` is a value that `config_value` can read from a file.
+    pub fn unset_words(self) -> &'static [&'static str] {
+        match self {
+            Self::ConfigValue | Self::LimitOrUnset => &["unset"],
+            Self::PamStack => &["absent", "none"],
+            Self::OneOf(_)
+            | Self::DebianVersionOrNotInstalled
+            | Self::Sha256Hex
+            | Self::PlanIdsOrNone
+            | Self::Distribution
+            | Self::ApproverKeys
+            | Self::SshdOption
+            | Self::SshdMatchKeywords
+            | Self::ListeningPorts
+            | Self::FirewallInput
+            | Self::SeawallTables
+            | Self::UnitState
+            | Self::ActiveUnits
+            | Self::FileMeta
+            | Self::GlobMeta => &["unset", "absent", "none", "not-found"],
         }
     }
 
@@ -343,6 +429,12 @@ impl ValueForm {
                 FieldForm::SubState,
                 FieldForm::Count,
             ],
+            Self::PamStack => &[
+                FieldForm::OneOf(&PAM_TYPES),
+                FieldForm::PamWord,
+                FieldForm::PamWord,
+                FieldForm::PamArguments,
+            ],
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
@@ -351,7 +443,9 @@ impl ValueForm {
             | Self::ApproverKeys
             | Self::SshdOption
             | Self::FileMeta
-            | Self::GlobMeta => &[],
+            | Self::GlobMeta
+            | Self::ConfigValue
+            | Self::LimitOrUnset => &[],
         }
     }
 
@@ -521,11 +615,17 @@ pub enum Fact {
     FileMeta,
     /// `glob_meta <glob id>`
     GlobMeta,
+    /// `config_value <file id> <key>`
+    ConfigValue,
+    /// `pam_stack <service>`
+    PamStack,
+    /// `limits <item>`
+    Limits,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 20] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -543,6 +643,9 @@ impl Fact {
         Self::ActiveUnits,
         Self::FileMeta,
         Self::GlobMeta,
+        Self::ConfigValue,
+        Self::PamStack,
+        Self::Limits,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -566,6 +669,9 @@ impl Fact {
             Self::Unit => &[ArgForm::UnitName],
             Self::FileMeta => &[ArgForm::PathId],
             Self::GlobMeta => &[ArgForm::GlobId],
+            Self::ConfigValue => &[ArgForm::ConfigFileId, ArgForm::ConfigKey],
+            Self::PamStack => &[ArgForm::PamService],
+            Self::Limits => &[ArgForm::LimitItem],
             Self::SshPasswordLogin
             | Self::HelperChecksum
             | Self::Pending
@@ -599,6 +705,9 @@ impl Fact {
             Self::ActiveUnits => ValueForm::ActiveUnits,
             Self::FileMeta => ValueForm::FileMeta,
             Self::GlobMeta => ValueForm::GlobMeta,
+            Self::ConfigValue => ValueForm::ConfigValue,
+            Self::PamStack => ValueForm::PamStack,
+            Self::Limits => ValueForm::LimitOrUnset,
         }
     }
 
@@ -610,7 +719,7 @@ impl Fact {
 
     /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
     /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports`,
-    /// `active_units` and `glob_meta`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
+    /// `active_units`, `glob_meta` and `pam_stack`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
     pub fn max_output(self) -> usize {
         match self {
             Self::SshPasswordLogin
@@ -626,23 +735,38 @@ impl Fact {
             | Self::FirewallInput
             | Self::SeawallTables
             | Self::Unit
-            | Self::FileMeta => MAX_OUTPUT,
-            Self::ListeningPorts | Self::ActiveUnits | Self::GlobMeta => MAX_LONG_OUTPUT,
+            | Self::FileMeta
+            | Self::ConfigValue
+            | Self::Limits => MAX_OUTPUT,
+            Self::ListeningPorts | Self::ActiveUnits | Self::GlobMeta | Self::PamStack => {
+                MAX_LONG_OUTPUT
+            }
         }
     }
 
-    /// Checks the argument words of the fact: first their number, then the form of each.
+    /// Checks the argument words of the fact: first their number, then the form of each. The words
+    /// of `config_value` must also be a pair of [`CONFIG_KEYS`]: a key of another file is refused.
     pub fn check_arguments(self, words: &[&str]) -> Result<(), ArgError> {
-        check_words(self.arguments(), words, |form, word| form.check(word))
+        check_words(self.arguments(), words, |form, word| form.check(word))?;
+        if self == Self::ConfigValue && !CONFIG_KEYS.iter().any(|(id, key)| words == [*id, *key]) {
+            return Err(ArgError::Form { index: 2 });
+        }
+        Ok(())
     }
 
-    /// Whether the words are one id in the form of a table id ([`valid_table_id`]) that the fact's
-    /// table does not hold. A later version can have such an id, so a batch gives it an entry of
-    /// its own, as it does for an unknown fact.
+    /// Whether the words have the form of the ids of the fact's table, and the table does not hold
+    /// them. That is one table id ([`valid_table_id`]) of `file_meta` or `glob_meta`, one service
+    /// ([`valid_pam_service`]) of `pam_stack`, or a file id with a key ([`valid_config_key`]) of
+    /// `config_value`. A later version can have such an id, so a batch gives it an entry of its
+    /// own, as it does for an unknown fact.
     pub fn is_unknown_id(self, words: &[&str]) -> bool {
         match (self.arguments(), words) {
             ([form @ (ArgForm::PathId | ArgForm::GlobId)], [word]) => {
                 valid_table_id(word) && !form.check(word)
+            }
+            ([form @ ArgForm::PamService], [word]) => valid_pam_service(word) && !form.check(word),
+            ([ArgForm::ConfigFileId, ArgForm::ConfigKey], [id, key]) => {
+                valid_table_id(id) && valid_config_key(key) && !CONFIG_KEYS.contains(&(*id, *key))
             }
             _ => false,
         }
@@ -697,6 +821,9 @@ mod tests {
                 "active_units",
                 "file_meta",
                 "glob_meta",
+                "config_value",
+                "pam_stack",
+                "limits",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -708,13 +835,80 @@ mod tests {
         for fact in Fact::ALL {
             let want = if matches!(
                 fact,
-                Fact::ListeningPorts | Fact::ActiveUnits | Fact::GlobMeta
+                Fact::ListeningPorts | Fact::ActiveUnits | Fact::GlobMeta | Fact::PamStack
             ) {
                 262_144
             } else {
                 65_536
             };
             assert_eq!(fact.max_output(), want, "{fact:?}");
+        }
+    }
+
+    #[test]
+    fn the_unset_words_of_each_form() {
+        for fact in Fact::ALL {
+            let want: &[&str] = match fact {
+                Fact::ConfigValue | Fact::Limits => &["unset"],
+                Fact::PamStack => &["absent", "none"],
+                _ => &["unset", "absent", "none", "not-found"],
+            };
+            assert_eq!(fact.value_form().unset_words(), want, "{fact:?}");
+        }
+    }
+
+    #[test]
+    fn the_forms_of_the_configuration_facts() {
+        let long = "x".repeat(MAX_CONFIG_VALUE);
+        let longer = "x".repeat(MAX_CONFIG_VALUE + 1);
+        let cases: [(Fact, &[&str], &[&str]); 3] = [
+            (
+                Fact::ConfigValue,
+                &["unset", "none", "0640", "a b", "é", &long],
+                &["", "a\nb", "a\n", "a\tb", "\u{7f}", "\u{85}", &longer],
+            ),
+            (
+                Fact::PamStack,
+                &[
+                    "absent",
+                    "none",
+                    "auth required pam_unix.so -",
+                    "auth [success=1,default=ignore] pam_unix.so nullok\naccount required x.so <blanked>",
+                ],
+                &[
+                    "",
+                    "auth required pam_unix.so",
+                    "auth required pam_unix.so - -",
+                    "auth  required pam_unix.so",
+                    "Auth required pam_unix.so -",
+                    "other required pam_unix.so -",
+                    "auth required pam_unix.so -\n",
+                    "none\nauth required pam_unix.so -",
+                    "auth required pam_unix.so\t-",
+                    "auth required pam_unix.so \u{1b}",
+                ],
+            ),
+            (
+                Fact::Limits,
+                &["unset", "unlimited", "0", "-20", "18446744073709551615"],
+                &[
+                    "",
+                    "-",
+                    "10k",
+                    "Unlimited",
+                    "1 2",
+                    "--1",
+                    "111111111111111111111",
+                ],
+            ),
+        ];
+        for (fact, good, bad) in cases {
+            for value in good {
+                assert!(fact.can_print(value), "{fact:?} {value:?}");
+            }
+            for value in bad {
+                assert!(!fact.can_print(value), "{fact:?} {value:?}");
+            }
         }
     }
 
@@ -769,6 +963,7 @@ mod tests {
                 Fact::SeawallTables,
                 Fact::ActiveUnits,
                 Fact::GlobMeta,
+                Fact::PamStack,
             ];
             assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
             let fields = match fact {
@@ -778,6 +973,7 @@ mod tests {
                 Fact::SeawallTables => 2,
                 Fact::Unit => 2,
                 Fact::ActiveUnits => 5,
+                Fact::PamStack => 4,
                 _ => 0,
             };
             assert_eq!(form.fields().len(), fields, "{fact:?}");
@@ -1248,6 +1444,12 @@ mod tests {
             assert!(good.iter().all(|w| form.check(w)), "{form:?}");
             assert!(!bad.iter().any(|w| form.check(w)), "{form:?}");
         }
+        assert_eq!(
+            Fact::ConfigValue.arguments(),
+            &[ArgForm::ConfigFileId, ArgForm::ConfigKey]
+        );
+        assert_eq!(Fact::PamStack.arguments(), &[ArgForm::PamService]);
+        assert_eq!(Fact::Limits.arguments(), &[ArgForm::LimitItem]);
         for fact in [
             Fact::SshPasswordLogin,
             Fact::HelperChecksum,
@@ -1288,7 +1490,52 @@ mod tests {
         // A key of the table is known. A key of the other table is not.
         assert!(!Fact::FileMeta.is_unknown_id(&["passwd"]));
         assert!(Fact::GlobMeta.is_unknown_id(&["passwd"]));
+        // The keys and services of today have the form that a later one has.
+        for (id, key) in CONFIG_KEYS {
+            assert!(valid_table_id(id) && valid_config_key(key), "{id} {key}");
+            assert!(!Fact::ConfigValue.is_unknown_id(&[id, key]), "{id} {key}");
+        }
+        for service in PAM_SERVICES {
+            assert!(valid_pam_service(service), "{service}");
+            assert!(!Fact::PamStack.is_unknown_id(&[service]), "{service}");
+        }
+        let long = "a".repeat(64);
+        let longer = "a".repeat(65);
+        for (id, key, unknown) in [
+            ("faillock", "dir", true),
+            ("faillock", "minlen", true),
+            ("limits", "core", true),
+            ("later", "$Key_1.a-b/c", true),
+            (&long, &long, true),
+            ("Later", "key", false),
+            ("later", "", false),
+            ("later", "1key", false),
+            ("later", "-key", false),
+            ("later", "key;id", false),
+            ("later", &longer, false),
+            (&longer, "key", false),
+        ] {
+            let got = Fact::ConfigValue.is_unknown_id(&[id, key]);
+            assert_eq!(got, unknown, "{id} {key}");
+        }
+        assert!(!Fact::ConfigValue.is_unknown_id(&["later"]));
+        assert!(!Fact::ConfigValue.is_unknown_id(&["later", "key", "key"]));
+        for (service, unknown) in [
+            ("sshd", true),
+            ("later-1_a", true),
+            (&long, true),
+            (&longer, false),
+            ("", false),
+            ("Login", false),
+            ("-login", false),
+            ("../login", false),
+            ("/etc/pam.d/login", false),
+        ] {
+            let got = Fact::PamStack.is_unknown_id(&[service]);
+            assert_eq!(got, unknown, "{service}");
+        }
         // The other facts take no table id.
+        assert!(!Fact::Limits.is_unknown_id(&["Core"]));
         assert!(!Fact::PackageVersion.is_unknown_id(&["nologin"]));
         assert!(!Fact::Pending.is_unknown_id(&["nologin"]));
     }

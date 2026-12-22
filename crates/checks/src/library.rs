@@ -18,10 +18,6 @@ use crate::format::{self, FormatError};
 /// The area files that build.rs embeds: the name of the area and the text of its file.
 const AREAS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/areas.rs"));
 
-/// The words that a fact prints when the thing it reads is not set. A read of a fact that can
-/// print one of them has `unset_is`.
-pub(crate) const UNSET_WORDS: [&str; 4] = ["unset", "absent", "none", "not-found"];
-
 /// The reason of a read whose fact is newer than the helper on the target, and of a check that such
 /// reads leave open.
 const HELPER_TOO_OLD: &str = "helper_too_old";
@@ -561,10 +557,14 @@ impl Check {
 }
 
 /// Whether field 1 of a line of this form names what the line is about, so that it keys an
-/// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state, and in
-/// a line of [`ValueForm::ListeningPorts`] it is only the protocol.
+/// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state, in a
+/// line of [`ValueForm::ListeningPorts`] it is only the protocol, and in a line of
+/// [`ValueForm::PamStack`] only the type of the rule.
 fn lines_have_names(form: ValueForm) -> bool {
-    !matches!(form, ValueForm::UnitState | ValueForm::ListeningPorts)
+    !matches!(
+        form,
+        ValueForm::UnitState | ValueForm::ListeningPorts | ValueForm::PamStack
+    )
 }
 
 /// Whether `key` is `<protocol>/<port>`, the key of an `any_line` item of
@@ -576,7 +576,7 @@ fn is_socket_key(key: &str) -> bool {
 }
 
 /// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
-/// has the key of its line's field 1, except for two forms:
+/// has the key of its line's field 1, except for three forms:
 ///
 /// *   In a line of [`ValueForm::UnitState`] that field is the unit file state, so the item gets
 ///     the key of the read, the unit: two units with the same value stay two items, and an
@@ -584,6 +584,8 @@ fn is_socket_key(key: &str) -> bool {
 /// *   In a line of [`ValueForm::ListeningPorts`] that field is only the protocol, so the item
 ///     gets the key `<protocol>/<port>`: with the protocol as the key, one accepted port would
 ///     accept every port of the protocol.
+/// *   In a line of [`ValueForm::PamStack`] that field is only the type of the rule. The whole stack
+///     is one item with the key of the read, the service, and each matching rule is one field.
 fn finding_items(
     read: &Read,
     comparison: &Comparison,
@@ -594,8 +596,13 @@ fn finding_items(
     if !matches!(comparison, Comparison::AnyLine(_)) {
         return Ok(items);
     }
+    let form = read.key.fact.value_form();
+    if form == ValueForm::PamStack && !items.is_empty() {
+        let fields = items.iter().map(|item| item.fields.join(" ")).collect();
+        return Ok(vec![FindingItem { key, fields }]);
+    }
     for item in &mut items {
-        match read.key.fact.value_form() {
+        match form {
             ValueForm::UnitState => item.key.clone_from(&key),
             ValueForm::ListeningPorts => {
                 let [protocol, port, ..] = item.fields.as_slice() else {
@@ -611,6 +618,7 @@ fn finding_items(
 
 /// The result of one read: its outcome against the comparison of the target's distribution.
 fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -> ReadResult {
+    let form = read.key.fact.value_form();
     let comparison = read
         .by_distribution
         .get(distribution)
@@ -624,7 +632,7 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
                 return ReadResult::Failed("unexpected_value".to_string());
             }
             if let Some(finding) = read.unset_is_finding
-                && UNSET_WORDS.contains(&value.as_str())
+                && form.unset_words().contains(&value.as_str())
             {
                 return if finding {
                     ReadResult::Finding(vec![FindingItem {
@@ -776,8 +784,8 @@ mod tests {
         }
     }
 
-    /// The loader refuses `any_line` on every fact that takes an argument, except `unit`, whose
-    /// lines have no name. So the read is built by hand here.
+    /// The loader refuses `any_line` on every fact that takes an argument, except `unit` and
+    /// `pam_stack`, whose lines have no name. So the read is built by hand here.
     #[test]
     fn an_any_line_read_with_an_argument_can_have_the_item_of_its_words() {
         let library = Library::built_in().unwrap();

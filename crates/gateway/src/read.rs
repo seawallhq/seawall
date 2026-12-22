@@ -125,12 +125,15 @@ impl ReadError {
 }
 
 /// The helper's words for a fact and its argument, checked with the forms of the helper in
-/// crates/protocol.
+/// crates/protocol. An argument of two words, as of `config_value`, has one space between them.
 pub fn command(fact: &str, argument: Option<&str>) -> Result<String, ReadError> {
     let Some(known) = Fact::from_name(fact) else {
         return Err(ReadError::InvalidFact(format!("unknown fact {fact:?}")));
     };
-    let words: Vec<&str> = argument.into_iter().collect();
+    let words: Vec<&str> = argument
+        .into_iter()
+        .flat_map(|words| words.split(' '))
+        .collect();
     known
         .check_arguments(&words)
         .map_err(|e| ReadError::InvalidFact(format!("{fact}: {e}")))?;
@@ -932,6 +935,10 @@ mod tests {
             ("unit", "ssh.service"),
             ("file_meta", "passwd"),
             ("glob_meta", "bin_dirs"),
+            ("config_value", "faillock deny"),
+            ("config_value", "rsyslog $FileCreateMode"),
+            ("pam_stack", "common-auth"),
+            ("limits", "core"),
         ] {
             assert_eq!(
                 command(fact, Some(arg)).unwrap(),
@@ -940,7 +947,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 17);
+        assert_eq!(FACTS.len(), 20);
         for fact in FACTS {
             let ok = [
                 "root",
@@ -950,6 +957,8 @@ mod tests {
                 "ssh.service",
                 "passwd",
                 "bin_dirs",
+                "faillock deny",
+                "su",
             ]
             .iter()
             .any(|arg| command(fact, Some(arg)).is_ok())
@@ -1053,6 +1062,24 @@ mod tests {
                 "the output is over 65536 bytes".into()
             ))
         );
+    }
+
+    #[test]
+    fn the_two_words_of_config_value() {
+        let config = |a: &str| command("config_value", Some(a)).is_ok();
+        assert!(config("coredump Storage"));
+        for bad in [
+            "coredump",
+            "coredump  Storage",
+            " coredump Storage",
+            "coredump Storage ",
+            "coredump\tStorage",
+            "coredump Storage x",
+            "coredump minlen",
+            "",
+        ] {
+            assert!(!config(bad), "{bad:?}");
+        }
     }
 
     #[test]
@@ -1317,6 +1344,7 @@ mod tests {
             262_176 + 65_568
         );
         assert_eq!(batch_output_limit(&[read(Fact::ActiveUnits)]), 262_176);
+        assert_eq!(batch_output_limit(&[read(Fact::PamStack)]), 262_176);
         let full = vec![read(Fact::Pending); batch::MAX_LINES];
         assert_eq!(batch_output_limit(&full), MAX_BATCH_OUTPUT);
         assert_eq!(MAX_BATCH_OUTPUT, 24 * 1024 * 1024);
@@ -1460,6 +1488,14 @@ mod tests {
         assert_eq!(
             batch_input(&reads).unwrap(),
             "helper_checksum\naccount_state root\n"
+        );
+        let two_words = ReadKey {
+            fact: Fact::ConfigValue,
+            words: vec!["coredump".into(), "Storage".into()],
+        };
+        assert_eq!(
+            batch_input(&[two_words]).unwrap(),
+            "config_value coredump Storage\n"
         );
         let refused = ReadKey {
             fact: Fact::AccountState,

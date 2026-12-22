@@ -51,7 +51,7 @@ fn main() -> ExitCode {
             line(false, &format!("{PREFIX}{reason}"));
             code(EXIT_REFUSED)
         }
-        Ok(Command::Inspect { fact, argument }) => match inspect::run(fact, argument.as_deref()) {
+        Ok(Command::Inspect { fact, arguments }) => match inspect::run(fact, &arguments) {
             Ok(value) => {
                 if line(true, &value) && std::io::stdout().flush().is_ok() {
                     code(EXIT_OK)

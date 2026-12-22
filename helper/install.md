@@ -233,7 +233,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units` and `glob_meta`. These print one plan id, key, value, keyword, socket, table, service or file per line.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta` and `pam_stack`. These print one plan id, key, value, keyword, socket, table, service, file or rule per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -254,6 +254,9 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `active_units` | None | One line `<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, sorted by name, such as `ssh.service notify active running 0`. The type is `-` for a unit that has none. A list with no service exits 1. The value has at most 256 KiB |
 | `file_meta` | A path id, such as `passwd` or `sshd_config`: a key of `PATH_FILES` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs) | `<type> <mode> <owner> <group>` of the path behind the id, such as `file 0640 root shadow`, or `absent` |
 | `glob_meta` | A glob id, such as `sudoers_d` or `bin_dirs`: a key of `GLOB_PATTERNS` in the same file | `<path> <type> <mode> <owner> <group>` for each file that matches the patterns behind the id, one per line and sorted by the path, or `absent` when none matches |
+| `config_value` | A file id and one of its keys, from the table in "Configuration files" | The value that the program of the file uses, `present` for a key that has no value of its own, or `unset` |
+| `pam_stack` | `common-auth`, `common-password`, `login` or `su` | The rules of the PAM service, one per line as `<type> <control> <module> <arguments>`, `absent` when the service has no file, or `none` when it has no rule |
+| `limits` | A limit item that matches `^[a-z]{2,16}$`, such as `core` | The hard limit for every user: a whole number, `unlimited` or `unset` |
 
 `file_meta` and `glob_meta` print the metadata of files, never their content:
 
@@ -318,10 +321,55 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
 | `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
 | `glob_meta <glob id>` | The folders of the patterns, then the same for each match. The helper looks up each id once |
+| `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include |
+| `pam_stack <service>` | `/etc/pam.d/<service>`, else `/usr/lib/pam.d/<service>`, and the files that it includes |
+| `limits <item>` | `/etc/security/limits.conf`, then `/etc/security/limits.d/*.conf` |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
 `ssh_password_login` and `sshd_option` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, both facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
+
+### Configuration files
+
+`config_value` reads only the keys of this table. The helper refuses any other file id or key with exit 64.
+
+| File id | Main file | Keys |
+| --- | --- | --- |
+| `login_defs` | `/etc/login.defs` | `ENCRYPT_METHOD`, `PASS_MAX_DAYS`, `PASS_MIN_DAYS`, `PASS_WARN_AGE`, `UMASK` |
+| `useradd_defaults` | `/etc/default/useradd` | `INACTIVE` |
+| `pwquality` | `/etc/security/pwquality.conf` | `minlen`, `minclass`, `dcredit`, `ucredit`, `lcredit`, `ocredit`, `dictcheck`, `difok`, `enforcing`, `maxrepeat`, `maxsequence`, `enforce_for_root` |
+| `faillock` | `/etc/security/faillock.conf` | `deny`, `audit`, `fail_interval`, `even_deny_root`, `unlock_time` |
+| `journald` | `/etc/systemd/journald.conf` | `Storage`, `Compress`, `ForwardToSyslog` |
+| `coredump` | `/etc/systemd/coredump.conf` | `Storage`, `ProcessSizeMax` |
+| `timesyncd` | `/etc/systemd/timesyncd.conf` | `NTP` |
+| `chrony` | `/etc/chrony/chrony.conf` | `server`, `user`, `maxpoll` |
+| `auditd` | `/etc/audit/auditd.conf` | `admin_space_left_action`, `disk_error_action`, `disk_full_action`, `max_log_file`, `max_log_file_action`, `space_left_action` |
+| `rsyslog` | `/etc/rsyslog.conf` | `$FileCreateMode`, `input_imtcp`, `input_imudp`, `action_omfwd` |
+| `ssh_client` | `/etc/ssh/ssh_config` | `Ciphers`, `MACs` |
+| `aide` | `/etc/aide/aide.conf` | `/usr/sbin/auditctl` |
+| `journal_upload` | `/etc/systemd/journal-upload.conf` | `URL` |
+
+When the main file does not exist, the helper reads it as empty. A key is then `unset`, unless a drop-in sets it. When the helper cannot read a file that exists, the fact exits 1. It also exits 1 when the program refuses the value.
+
+The four systemd files can also be in `/run/systemd`, `/usr/local/lib/systemd` or `/usr/lib/systemd`. The helper reads them and their drop-ins in the order of `systemd-analyze cat-config`.
+
+Rules for single keys:
+
+*   A value in `/etc/security/pwquality.conf` beats the same key in `/etc/security/pwquality.conf.d/`. The PAM module reads the main file last.
+*   `$FileCreateMode` applies to the log files that `rsyslog` names after it. When the files set several modes, the fact combines them, and each permission that one of them gives is in the result. The fact says nothing about the files of an `action(type="omfile")`, which has its own setting.
+*   `input_imtcp`, `input_imudp` and `action_omfwd` say whether `rsyslog` listens on TCP, listens on UDP or forwards. They print `present` or `unset`, never a host name.
+*   `Ciphers` and `MACs` can start with `+`, `^` or `-`, which changes the default list of `ssh`. The word `default` stands for that list. `+a` prints as `default,a`, `^a` as `a,default` and `-a` as `default,-a`.
+
+A configuration file can hold a password or a token, and the helper never prints one. Of `URL`, only the scheme, the host and the port print. The user, the password, the path and the query print as `<blanked>`. With a `/`, `?` or `#` between the scheme and the last `@`, the helper cannot tell where the host is. It then prints only the scheme and `<blanked>`.
+
+In `pam_stack`, only known arguments print, such as `nullok` or `remember=5`. Any other argument prints as `<blanked>`. The arguments are one field, with commas between them. A `-` stands for no argument:
+
+```text
+auth [success=1,default=ignore] pam_unix.so nullok
+auth requisite pam_deny.so -
+```
+
+When an included PAM file is missing, or a file has a rule that PAM cannot use, `pam_stack` exits 1.
 
 ### A batch of facts
 
@@ -347,9 +395,13 @@ The helper checks the whole input before it reads any fact. At the first check t
 | At most 512 lines | `the batch is over 512 lines` |
 | Each line, in order: words separated by one space, with no empty line, no leading, trailing or doubled space, no tab and no carriage return | `batch line <n>: the line is not words separated by one space` |
 | The same line: its fact is not `batch` | `batch line <n>: batch cannot nest` |
-| The same line: the argument words of a known fact pass the checks of a single `inspect`, or are one unknown id | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
+| The same line: the argument words of a known fact pass the checks of a single `inspect`, or are an unknown id | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
 
-`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. The same holds for an unknown id of `file_meta` or `glob_meta`. An unknown id is one word that matches `^[a-z][a-z0-9_]{0,63}$` and is not in the helper's table.
+`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. The same holds for an unknown id, which has the form of an id and is not in the helper's table:
+
+*   For `file_meta` and `glob_meta`, it is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+*   For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
+*   For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`. The table lacks the file id, or the key for that file.
 
 So a helper that has `inspect batch` reads every fact and id it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
 
@@ -362,7 +414,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<index>` is the line number of the fact, from 1.
 *   `<status>` is `0`, `1` or `64`, the exit code of a single `inspect` of the fact, or `skipped`.
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
-*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: the path id is not valid` or `seawall-helper: the glob id is not valid`. A `skipped` entry has no bytes.
+*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: <reason>`. The reason is `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid` or `the file id with its key is not valid`. A `skipped` entry has no bytes.
 
 A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
 

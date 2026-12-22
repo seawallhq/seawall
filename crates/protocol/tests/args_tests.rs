@@ -6,6 +6,7 @@ use protocol::args::{
     valid_sshd_keyword, valid_unit_name,
 };
 use protocol::facts::Fact;
+use protocol::tables::{CONFIG_FILES, CONFIG_KEYS, ConfigParser};
 use protocol::{GUARD_DELAY_SECONDS, PLAN_ID_MAX_LEN};
 
 #[test]
@@ -329,7 +330,7 @@ fn refused_address_lists() {
 fn fact_arguments() {
     let none: &[&str] = &[];
     let one = |w: &'static str| vec![w];
-    let cases: [(Fact, Option<&str>, &str); 17] = [
+    let cases: [(Fact, Option<&str>, &str); 19] = [
         (Fact::SshPasswordLogin, None, ""),
         (Fact::AccountState, Some("admin"), "Admin"),
         (Fact::Listening, Some("22"), "022"),
@@ -347,6 +348,8 @@ fn fact_arguments() {
         (Fact::ActiveUnits, None, ""),
         (Fact::FileMeta, Some("passwd"), "bin_dirs"),
         (Fact::GlobMeta, Some("bin_dirs"), "passwd"),
+        (Fact::PamStack, Some("login"), "sshd"),
+        (Fact::Limits, Some("core"), "Core"),
     ];
     for (fact, good, bad) in cases {
         match good {
@@ -394,6 +397,92 @@ fn fact_arguments() {
                 );
             }
         }
+    }
+}
+
+/// `config_value` takes a file id and one of the keys of that file, checked as a pair.
+#[test]
+fn config_value_arguments() {
+    let check = |words: &[&str]| Fact::ConfigValue.check_arguments(words);
+    for (id, key) in CONFIG_KEYS {
+        assert_eq!(check(&[id, key]), Ok(()), "{id} {key}");
+    }
+    for file in CONFIG_FILES {
+        for (_, key) in CONFIG_KEYS {
+            let listed = CONFIG_KEYS.contains(&(file.id, key));
+            assert_eq!(check(&[file.id, key]).is_ok(), listed, "{} {key}", file.id);
+        }
+        // Every file has a key but these two.
+        let has_key = CONFIG_KEYS.iter().any(|(id, _)| *id == file.id);
+        assert_eq!(has_key, !matches!(file.id, "grub_defaults" | "limits"));
+        assert_eq!(has_key, file.parser != ConfigParser::NoKey, "{}", file.id);
+    }
+    for (words, got) in [
+        (vec![], 0),
+        (vec!["faillock"], 1),
+        (vec!["faillock", "deny", "deny"], 3),
+    ] {
+        assert_eq!(check(&words), Err(ArgError::Count { expected: 2, got }));
+    }
+    for (id, key, index) in [
+        ("shadow", "deny", 1),
+        ("/etc/security/faillock.conf", "deny", 1),
+        ("Faillock", "deny", 1),
+        ("", "deny", 1),
+        ("faillock\t", "deny", 1),
+        ("faillock", "root_unlock_time", 2),
+        ("faillock", "Deny", 2),
+        ("faillock", "", 2),
+        ("faillock", "deny\t", 2),
+        ("faillock", "minlen", 2),
+        ("rsyslog", "$filecreatemode", 2),
+        ("aide", "/usr/sbin/auditd", 2),
+        ("limits", "core", 2),
+        ("grub_defaults", "GRUB_CMDLINE_LINUX", 2),
+    ] {
+        assert_eq!(
+            check(&[id, key]),
+            Err(ArgError::Form { index }),
+            "{id} {key}"
+        );
+    }
+}
+
+#[test]
+fn pam_stack_and_limits_arguments() {
+    for service in ["common-auth", "common-password", "login", "su"] {
+        assert_eq!(
+            Fact::PamStack.check_arguments(&[service]),
+            Ok(()),
+            "{service}"
+        );
+    }
+    for service in [
+        "",
+        "sshd",
+        "Login",
+        "../login",
+        "/etc/pam.d/login",
+        "login\t",
+    ] {
+        let got = Fact::PamStack.check_arguments(&[service]);
+        assert_eq!(got, Err(ArgError::Form { index: 1 }), "{service:?}");
+    }
+    for item in ["as", "core", "maxsyslogins", "abcdefghijklmnop"] {
+        assert_eq!(Fact::Limits.check_arguments(&[item]), Ok(()), "{item}");
+    }
+    for item in [
+        "",
+        "a",
+        "abcdefghijklmnopq",
+        "Core",
+        "c0re",
+        "co re",
+        "core\t",
+        "-core",
+    ] {
+        let got = Fact::Limits.check_arguments(&[item]);
+        assert_eq!(got, Err(ArgError::Form { index: 1 }), "{item:?}");
     }
 }
 

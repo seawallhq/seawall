@@ -1,0 +1,1413 @@
+//! `config_value`: each syntax on the fixtures and on inline cases, with an expand function over a
+//! map of files.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use protocol::facts::Fact;
+use protocol::parse::ParseError;
+use protocol::parse::config::{
+    Include, MAX_INCLUDE_DEPTH, Texts, by_name, drop_ins, name_matches, value,
+};
+use protocol::tables::{CONFIG_FILES, CONFIG_KEYS, ConfigParser, config_file};
+
+const TOKEN: &str = "seawall-fixture-secret";
+
+fn folder() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/config")
+}
+
+fn fixture(name: &str) -> String {
+    let path = folder().join(name);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The files that an include line reaches, by the path, the pattern or the folders that it names.
+type Files<'a> = HashMap<&'a str, Vec<String>>;
+
+fn named(include: &Include) -> String {
+    match include {
+        Include::Rsyslog { path, .. } | Include::SshClient(path) | Include::Chrony(path) => {
+            path.clone()
+        }
+        Include::ChronyFolders { folders, suffix } => format!("{} {suffix}", folders.join(" ")),
+        Include::Aide {
+            path, expression, ..
+        } => match expression {
+            Some(expression) => format!("{path} {expression}"),
+            None => path.clone(),
+        },
+    }
+}
+
+/// The value of a key. It must have the form of the fact's value.
+fn read_with(id: &str, key: &str, texts: &Texts, files: &Files) -> Result<String, ParseError> {
+    let read = value(
+        config_file(id).unwrap(),
+        key,
+        texts,
+        &mut |include: &Include| {
+            Ok(files
+                .get(named(include).as_str())
+                .cloned()
+                .unwrap_or_default())
+        },
+    );
+    if let Ok(value) = &read {
+        assert!(Fact::ConfigValue.can_print(value), "{id} {key}: {value:?}");
+    }
+    read
+}
+
+/// The value of a key from the text of a main file that includes nothing.
+fn read(id: &str, key: &str, main: &str) -> Result<String, ParseError> {
+    let texts = Texts {
+        main: Some(main.to_string()),
+        drop_ins: Vec::new(),
+    };
+    read_with(id, key, &texts, &Files::new())
+}
+
+/// Checks the value of a key for each main text. `None` is an error.
+fn check(id: &str, key: &str, cases: &[(&str, Option<&str>)]) {
+    for (main, want) in cases {
+        let got = read(id, key, main).ok();
+        assert_eq!(got.as_deref(), *want, "{id} {key}: {main:?}");
+    }
+}
+
+fn with_drop_ins(main: &str, drop_ins: &[&str]) -> Texts {
+    Texts {
+        main: Some(main.to_string()),
+        drop_ins: drop_ins.iter().map(|t| t.to_string()).collect(),
+    }
+}
+
+// --- The fixtures -----------------------------------------------------------------------------
+
+/// The main file, the drop-ins and the included files of a machine's fixtures.
+fn machine(id: &str, machine: &str) -> (Texts, Files<'static>) {
+    let main = |name: &str| Some(fixture(&format!("{machine}.{name}")));
+    let text = |name: &str| fixture(&format!("{machine}.{name}"));
+    let mut files = Files::new();
+    let mut drop_ins = Vec::new();
+    let main = match id {
+        "login_defs" => main("login.defs"),
+        "useradd_defaults" => main("useradd"),
+        "faillock" => main("faillock.conf"),
+        "auditd" => main("auditd.conf"),
+        "timesyncd" => main("timesyncd.conf"),
+        "journald" => {
+            drop_ins.push(text("journald.conf.d.syslog.conf"));
+            main("journald.conf")
+        }
+        "rsyslog" => {
+            if machine.starts_with("ubuntu") {
+                files.insert(
+                    "/etc/rsyslog.d/*.conf",
+                    vec![
+                        text("rsyslog.d.20-ufw.conf"),
+                        text("rsyslog.d.21-cloudinit.conf"),
+                        text("rsyslog.d.50-default.conf"),
+                    ],
+                );
+            }
+            main("rsyslog.conf")
+        }
+        "ssh_client" => {
+            if machine.starts_with("debian") {
+                files.insert(
+                    "/etc/ssh/ssh_config.d/*.conf",
+                    vec![text("ssh_config.d.20-systemd-ssh-proxy.conf")],
+                );
+            }
+            main("ssh_config")
+        }
+        _ => None,
+    };
+    (Texts { main, drop_ins }, files)
+}
+
+#[test]
+fn the_default_machines() {
+    let cases = [
+        ("login_defs", "ENCRYPT_METHOD", ["YESCRYPT", "SHA512"]),
+        ("login_defs", "PASS_MAX_DAYS", ["99999", "99999"]),
+        ("login_defs", "PASS_MIN_DAYS", ["0", "0"]),
+        ("login_defs", "PASS_WARN_AGE", ["7", "7"]),
+        ("login_defs", "UMASK", ["unset", "022"]),
+        ("useradd_defaults", "INACTIVE", ["unset", "unset"]),
+        ("faillock", "deny", ["unset", "unset"]),
+        ("faillock", "audit", ["unset", "unset"]),
+        ("journald", "Storage", ["unset", "unset"]),
+        ("journald", "ForwardToSyslog", ["yes", "yes"]),
+        ("coredump", "Storage", ["unset", "unset"]),
+        ("timesyncd", "NTP", ["unset", "unset"]),
+        ("auditd", "admin_space_left_action", ["suspend", "suspend"]),
+        ("auditd", "disk_error_action", ["suspend", "suspend"]),
+        ("auditd", "disk_full_action", ["suspend", "suspend"]),
+        ("auditd", "max_log_file", ["8", "8"]),
+        ("auditd", "max_log_file_action", ["rotate", "rotate"]),
+        ("auditd", "space_left_action", ["syslog", "syslog"]),
+        ("rsyslog", "$FileCreateMode", ["0640", "0640"]),
+        ("rsyslog", "input_imtcp", ["unset", "unset"]),
+        ("rsyslog", "input_imudp", ["unset", "unset"]),
+        ("rsyslog", "action_omfwd", ["unset", "unset"]),
+        ("ssh_client", "Ciphers", ["unset", "unset"]),
+        ("ssh_client", "MACs", ["unset", "unset"]),
+    ];
+    for (id, key, want) in cases {
+        for (name, want) in ["debian-13", "ubuntu-24.04"].into_iter().zip(want) {
+            let (texts, files) = machine(id, name);
+            let got = read_with(id, key, &texts, &files);
+            assert_eq!(got.as_deref(), Ok(want), "{name} {id} {key}");
+        }
+    }
+}
+
+/// The packaged main file ends with `$IncludeConfig /etc/rsyslog.d/*.conf`, whose `/*` starts no
+/// comment.
+#[test]
+fn an_input_and_a_forward_after_the_packaged_rsyslog_file() {
+    for name in ["debian-13", "ubuntu-24.04"] {
+        let (texts, mut files) = machine("rsyslog", name);
+        let included = files.entry("/etc/rsyslog.d/*.conf").or_default();
+        included.push(fixture("made.rsyslog.d.listen.conf"));
+        included.push(fixture("made.rsyslog.d.forward.conf"));
+        for (key, want) in [
+            ("input_imtcp", "present"),
+            ("input_imudp", "unset"),
+            ("action_omfwd", "present"),
+            ("$FileCreateMode", "0640"),
+        ] {
+            let got = read_with("rsyslog", key, &texts, &files);
+            assert_eq!(got.as_deref(), Ok(want), "{name} {key}");
+        }
+    }
+}
+
+#[test]
+fn the_files_that_the_images_do_not_have() {
+    let texts = |main: &str, drop_ins: &[&str]| Texts {
+        main: Some(fixture(main)),
+        drop_ins: drop_ins.iter().map(|name| fixture(name)).collect(),
+    };
+    let chrony = Files::from([
+        (
+            "/etc/chrony/conf.d .conf",
+            vec![fixture("made.chrony.conf.d.10-user.conf")],
+        ),
+        (
+            "/etc/chrony/sources.d .sources",
+            vec![fixture("made.chrony.sources.d.site.sources")],
+        ),
+    ]);
+    let aide = Files::from([(
+        "/etc/aide/aide.conf.d ^[a-zA-Z0-9_-]+$",
+        vec![fixture("made.aide.conf.d.audit_tools")],
+    )]);
+    let none = Files::new();
+    let pwquality = texts(
+        "made.pwquality.conf",
+        &["made.pwquality.conf.d.50-local.conf"],
+    );
+    let coredump = texts("made.coredump.conf", &[]);
+    let upload = texts("made.journal-upload.conf", &[]);
+    for (id, key, texts, files, want) in [
+        ("pwquality", "minlen", &pwquality, &none, "14"),
+        ("pwquality", "minclass", &pwquality, &none, "3"),
+        ("pwquality", "dcredit", &pwquality, &none, "-1"),
+        (
+            "pwquality",
+            "enforce_for_root",
+            &pwquality,
+            &none,
+            "present",
+        ),
+        ("pwquality", "difok", &pwquality, &none, "unset"),
+        ("coredump", "Storage", &coredump, &none, "none"),
+        ("coredump", "ProcessSizeMax", &coredump, &none, "0"),
+        (
+            "journal_upload",
+            "URL",
+            &upload,
+            &none,
+            "https://<blanked>@logs.example.com:19532",
+        ),
+        (
+            "chrony",
+            "server",
+            &texts("made.chrony.conf", &[]),
+            &chrony,
+            "2.debian.pool.ntp.org ntp1.example.com",
+        ),
+        (
+            "chrony",
+            "user",
+            &texts("made.chrony.conf", &[]),
+            &chrony,
+            "_chrony",
+        ),
+        (
+            "chrony",
+            "maxpoll",
+            &texts("made.chrony.conf", &[]),
+            &chrony,
+            "10",
+        ),
+        (
+            "aide",
+            "/usr/sbin/auditctl",
+            &texts("made.aide.conf", &[]),
+            &aide,
+            "present",
+        ),
+    ] {
+        let got = read_with(id, key, texts, files);
+        assert_eq!(got.as_deref(), Ok(want), "{id} {key}");
+    }
+}
+
+/// Every fixture holds a fake secret, and no value and no error of any key on any fixture holds one.
+#[test]
+fn fixtures_hold_no_secret_in_any_output() {
+    let mut files = 0;
+    for entry in fs::read_dir(folder()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        let text = fixture(&name);
+        assert!(text.contains(TOKEN), "{name} holds no {TOKEN}");
+        for (id, key) in CONFIG_KEYS {
+            let out = match read(id, key, &text) {
+                Ok(value) => value,
+                Err(e) => e.to_string(),
+            };
+            assert!(!out.contains(TOKEN), "{name} as {id} {key}: {out}");
+        }
+        files += 1;
+    }
+    assert!(files >= 30, "{files} fixture files");
+}
+
+#[test]
+fn every_key_is_unset_without_a_file() {
+    for (id, key) in CONFIG_KEYS {
+        let got = read_with(id, key, &Texts::default(), &Files::new());
+        assert_eq!(got.as_deref(), Ok("unset"), "{id} {key}");
+    }
+    for file in CONFIG_FILES
+        .iter()
+        .filter(|f| f.parser == ConfigParser::NoKey)
+    {
+        assert!(read(file.id, "core", "core 1").is_err(), "{}", file.id);
+    }
+}
+
+// --- The files of a folder ---------------------------------------------------------------------
+
+#[test]
+fn files_are_sorted_by_name_and_the_first_folder_wins() {
+    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let folders = [
+        ("/etc/a", names(&["20.conf", "x.sources", "conf"])),
+        ("/run/a/", names(&["10.conf", "20.conf", "30.conf"])),
+        ("/usr/a", names(&["05.conf", "30.conf"])),
+    ];
+    assert_eq!(
+        by_name(&folders, ".conf"),
+        [
+            "/usr/a/05.conf",
+            "/run/a/10.conf",
+            "/etc/a/20.conf",
+            "/run/a/30.conf"
+        ]
+    );
+    assert_eq!(by_name(&folders, ".sources"), ["/etc/a/x.sources"]);
+    assert!(by_name(&[], ".conf").is_empty());
+}
+
+/// libpwquality lists its folder itself and takes a hidden file. The others match `*.conf`.
+#[test]
+fn hidden_drop_ins() {
+    let names = [".conf", ".a.conf", "b.conf", "c.conf.conf", "d.conf.bak"];
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let listed = |id: &str| drop_ins(config_file(id).unwrap(), &[("/d", names.clone())]);
+    assert_eq!(listed("pwquality"), ["/d/.a.conf", "/d/.conf", "/d/b.conf"]);
+    for id in ["journald", "limits"] {
+        assert_eq!(listed(id), ["/d/b.conf", "/d/c.conf.conf"], "{id}");
+    }
+}
+
+// --- The simple syntaxes -----------------------------------------------------------------------
+
+#[test]
+fn login_defs() {
+    check(
+        "login_defs",
+        "PASS_MAX_DAYS",
+        &[
+            ("PASS_MAX_DAYS 90", Some("90")),
+            ("  PASS_MAX_DAYS\t\t90  \n", Some("90")),
+            ("PASS_MAX_DAYS \"90\"", Some("90")),
+            ("PASS_MAX_DAYS 90\nPASS_MAX_DAYS 30", Some("30")),
+            ("PASS_MAX_DAYS -1", Some("-1")),
+            ("#PASS_MAX_DAYS 90\n # PASS_MAX_DAYS 91", Some("unset")),
+            ("pass_max_days 90", Some("unset")),
+            ("PASS_MAX_DAYS_X 90", Some("unset")),
+            // A comment does not end a line, so this is no number to the program.
+            ("PASS_MAX_DAYS 90 # days", Some("90 # days")),
+            // The program reads these as octal and as hexadecimal.
+            ("PASS_MAX_DAYS 0365", None),
+            ("PASS_MAX_DAYS 0x10", None),
+            // A name alone is ignored, and an empty value sets the default.
+            ("PASS_MAX_DAYS", Some("unset")),
+            ("PASS_MAX_DAYS 90\nPASS_MAX_DAYS  ", Some("90")),
+            ("PASS_MAX_DAYS 90\nPASS_MAX_DAYS \"\"", Some("unset")),
+        ],
+    );
+    check(
+        "login_defs",
+        "UMASK",
+        &[
+            ("UMASK 027", Some("027")),
+            ("UMASK\t\"077\" x", Some("077")),
+            ("UMASK 0027", Some("027")),
+            ("UMASK 00077", Some("077")),
+            ("UMASK 0", Some("000")),
+            // The programs that read the key do not agree on these numbers.
+            ("UMASK 27", Some("27")),
+            ("UMASK 0x17", Some("0x17")),
+            ("UMASK 01027", Some("01027")),
+        ],
+    );
+    check(
+        "login_defs",
+        "ENCRYPT_METHOD",
+        &[("ENCRYPT_METHOD yescrypt", Some("yescrypt"))],
+    );
+}
+
+#[test]
+fn useradd_defaults() {
+    check(
+        "useradd_defaults",
+        "INACTIVE",
+        &[
+            ("INACTIVE=30", Some("30")),
+            ("INACTIVE=-1", Some("-1")),
+            ("INACTIVE=30\nINACTIVE=45", Some("45")),
+            ("# INACTIVE=30", Some("unset")),
+            (" INACTIVE=30", Some("unset")),
+            ("INACTIVE =30", Some("unset")),
+            // An empty value and one that is no number set the default.
+            ("INACTIVE=30\nINACTIVE=", Some("unset")),
+            ("INACTIVE=30\nINACTIVE=\"30\"", Some("unset")),
+            ("INACTIVE=-5", Some("unset")),
+            ("INACTIVE=030", None),
+        ],
+    );
+}
+
+#[test]
+fn pwquality() {
+    check(
+        "pwquality",
+        "minlen",
+        &[
+            ("minlen = 14", Some("14")),
+            ("minlen=14", Some("14")),
+            ("  MinLen 14 # characters", Some("14")),
+            ("minlen = 8\nminlen = 14", Some("14")),
+            ("minlen = +014", Some("14")),
+            ("# minlen = 14", Some("unset")),
+            ("minlen = 14\nbadwords = a b c", Some("14")),
+            // The library stops at each of these lines.
+            ("minlen =", None),
+            ("minlen = 30\nminlen =", None),
+            ("minlen = 14 characters", None),
+            ("minlen == 14", None),
+            ("minlen = 2147483648", None),
+            ("minlen = 14\nunknown = 1", None),
+            ("minlen = 14\ndifok = x", None),
+        ],
+    );
+    check(
+        "pwquality",
+        "enforce_for_root",
+        &[
+            ("enforce_for_root", Some("present")),
+            ("enforce_for_root =", Some("present")),
+            ("enforce_for_root = 0", Some("present")),
+            ("#enforce_for_root", Some("unset")),
+        ],
+    );
+}
+
+/// libpwquality reads the drop-ins before the main file, so the main file wins.
+#[test]
+fn the_pwquality_main_file_beats_its_drop_ins() {
+    let read = |main: &str, drop_ins: &[&str]| {
+        read_with(
+            "pwquality",
+            "minlen",
+            &with_drop_ins(main, drop_ins),
+            &Files::new(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read("minlen = 8", &["minlen = 30"]), "8");
+    assert_eq!(read("", &["minlen = 30"]), "30");
+    assert_eq!(read("", &["minlen = 30", "minlen = 20"]), "20");
+}
+
+#[test]
+fn faillock() {
+    check(
+        "faillock",
+        "deny",
+        &[
+            ("deny = 5", Some("5")),
+            ("deny=5", Some("5")),
+            ("deny 5 # tries", Some("5")),
+            ("deny = 5\ndeny = 3", Some("3")),
+            ("deny = 5x", Some("5")),
+            ("Deny = 5", Some("unset")),
+            ("# deny = 5", Some("unset")),
+            ("deny =", Some("unset")),
+            ("deny = 5\ndeny =", Some("5")),
+            ("deny = 5\ndeny = x", Some("5")),
+            // The program turns these into another number.
+            ("deny = -1", None),
+            ("deny = 65536", None),
+        ],
+    );
+    check(
+        "faillock",
+        "unlock_time",
+        &[
+            ("unlock_time = 900", Some("900")),
+            ("unlock_time = never", Some("0")),
+            ("unlock_time = 0", Some("0")),
+            ("unlock_time = 900\nunlock_time = 604801", Some("900")),
+            ("unlock_time = 604800", Some("604800")),
+            ("unlock_time = 900\nunlock_time =", Some("900")),
+        ],
+    );
+    check(
+        "faillock",
+        "fail_interval",
+        &[
+            ("fail_interval = 900", Some("900")),
+            ("fail_interval = never", Some("unset")),
+        ],
+    );
+    for key in ["audit", "even_deny_root"] {
+        check(
+            "faillock",
+            key,
+            &[
+                (key, Some("present")),
+                (&format!("{key} ="), Some("present")),
+                (&format!("# {key}"), Some("unset")),
+            ],
+        );
+    }
+}
+
+#[test]
+fn auditd() {
+    check(
+        "auditd",
+        "space_left_action",
+        &[
+            ("space_left_action = SYSLOG", Some("syslog")),
+            ("SPACE_LEFT_ACTION = email", Some("email")),
+            ("space_left_action = exec /usr/local/bin/x", Some("exec")),
+            (
+                "space_left_action = email\nspace_left_action = halt",
+                Some("halt"),
+            ),
+            ("#space_left_action = email", Some("unset")),
+            // auditd does not start with any of these lines.
+            ("space_left_action=email", None),
+            ("space_left_action =", None),
+            ("space_left_action = email\nspace_left_action =", None),
+            ("space_left_action = email\nfreq", None),
+            ("space_left_action = /bin/x", None),
+        ],
+    );
+    check(
+        "auditd",
+        "max_log_file",
+        &[
+            ("max_log_file = 32", Some("32")),
+            ("max_log_file = 032", Some("32")),
+            ("max_log_file = 32M", None),
+            ("max_log_file = 32 64", None),
+            ("max_log_file =", None),
+        ],
+    );
+    check(
+        "auditd",
+        "max_log_file_action",
+        &[
+            ("max_log_file_action = KEEP_LOGS", Some("keep_logs")),
+            ("max_log_file_action = rotate now", None),
+        ],
+    );
+}
+
+// --- systemd ----------------------------------------------------------------------------------
+
+#[test]
+fn systemd_lines() {
+    check(
+        "journald",
+        "Storage",
+        &[
+            ("[Journal]\nStorage=persistent", Some("persistent")),
+            ("[Journal]\n  Storage = persistent  ", Some("persistent")),
+            ("\u{feff}[Journal]\nStorage=none", Some("none")),
+            ("[Journal]\nStorage=volatile\nStorage=auto", Some("auto")),
+            ("Storage=persistent", Some("unset")),
+            ("[Other]\nStorage=persistent", Some("unset")),
+            ("[Journal]\n[Other]\nStorage=none\n[Journal]", Some("unset")),
+            ("[Journal]\n#Storage=none\n;Storage=none", Some("unset")),
+            ("[Journal]\nstorage=none", Some("unset")),
+            ("[Journal]\nStorage=\\\n# note\nnone", Some("none")),
+            ("[Journal]\nSeal=x \\\nStorage=none", Some("unset")),
+            // An empty or unknown value keeps the earlier one.
+            ("[Journal]\nStorage=none\nStorage=", Some("none")),
+            ("[Journal]\nStorage=none\nStorage=disk", Some("none")),
+            ("[Journal]\nStorage=", Some("unset")),
+            ("[Journal\nStorage=none", None),
+        ],
+    );
+    check(
+        "coredump",
+        "Storage",
+        &[
+            ("[Coredump]\nStorage=none", Some("none")),
+            ("[Coredump]\nStorage=external\nStorage=", Some("external")),
+            ("[Coredump]\nStorage=volatile", Some("unset")),
+        ],
+    );
+}
+
+#[test]
+fn systemd_values() {
+    for on in ["1", "yes", "Y", "TRUE", "t", "on"] {
+        let text = format!("[Journal]\nCompress={on}\nForwardToSyslog={on}");
+        check("journald", "Compress", &[(&text, Some("yes"))]);
+        check("journald", "ForwardToSyslog", &[(&text, Some("yes"))]);
+    }
+    for off in ["0", "no", "N", "False", "f", "off"] {
+        let text = format!("[Journal]\nCompress={off}\nForwardToSyslog={off}");
+        check("journald", "Compress", &[(&text, Some("no"))]);
+        check("journald", "ForwardToSyslog", &[(&text, Some("no"))]);
+    }
+    check(
+        "journald",
+        "Compress",
+        &[
+            ("[Journal]\nCompress=no\nCompress=", Some("yes")),
+            ("[Journal]\nCompress=1K", Some("1K")),
+            ("[Journal]\nCompress=no\nCompress=maybe", Some("no")),
+        ],
+    );
+    check(
+        "journald",
+        "ForwardToSyslog",
+        &[
+            (
+                "[Journal]\nForwardToSyslog=no\nForwardToSyslog=",
+                Some("no"),
+            ),
+            ("[Journal]\nForwardToSyslog=", Some("unset")),
+        ],
+    );
+    check(
+        "coredump",
+        "ProcessSizeMax",
+        &[
+            ("[Coredump]\nProcessSizeMax=0", Some("0")),
+            ("[Coredump]\nProcessSizeMax=0K", Some("0")),
+            ("[Coredump]\nProcessSizeMax=0B", Some("0")),
+            ("[Coredump]\nProcessSizeMax=0G 0.0M", Some("0")),
+            ("[Coredump]\nProcessSizeMax=10K", Some("10K")),
+            ("[Coredump]\nProcessSizeMax=2G\nProcessSizeMax=", Some("2G")),
+            ("[Coredump]\nProcessSizeMax=1.5G", Some("1.5G")),
+            // systemd takes several parts, from the largest unit to the smallest.
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1G 500M",
+                Some("1G 500M"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1G500M 3",
+                Some("1G500M 3"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=10.M",
+                Some("10.M"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=+5K",
+                Some("+5K"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=500M 1G",
+                Some("0"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1 5",
+                Some("0"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=1G x",
+                Some("0"),
+            ),
+            (
+                "[Coredump]\nProcessSizeMax=0\nProcessSizeMax=big",
+                Some("0"),
+            ),
+        ],
+    );
+    check(
+        "timesyncd",
+        "NTP",
+        &[
+            (
+                "[Time]\nNTP=a.example  b.example\nNTP=c.example",
+                Some("a.example b.example c.example"),
+            ),
+            (
+                "[Time]\nNTP=a.example\nNTP=\nNTP=c.example",
+                Some("c.example"),
+            ),
+            ("[Time]\nNTP=a.example\nNTP=", Some("unset")),
+            ("[Time]\nFallbackNTP=a.example", Some("unset")),
+        ],
+    );
+}
+
+#[test]
+fn the_secrets_of_a_url_are_blanked() {
+    for (url, want) in [
+        (
+            "https://logs.example.com:19532",
+            "https://logs.example.com:19532",
+        ),
+        (
+            "https://user@logs.example.com",
+            "https://<blanked>@logs.example.com",
+        ),
+        (
+            "https://user:pw@logs.example.com/x",
+            "https://<blanked>@logs.example.com/<blanked>",
+        ),
+        // The text after the last `@` can be the host or a secret, so no host prints.
+        ("https://user:p/w@logs.example.com", "https://<blanked>"),
+        (
+            "https://logs.example.com/?user=a@b&token=x",
+            "https://<blanked>",
+        ),
+        ("https://logs.example.com/ingest/@x", "https://<blanked>"),
+        ("https://user:pw@logs.example.com/x@y", "https://<blanked>"),
+        ("https://logs.example.com?a@x", "https://<blanked>"),
+        ("https://logs.example.com#a@x", "https://<blanked>"),
+        ("user:pw@logs.example.com", "<blanked>@logs.example.com"),
+        ("https://user:p://w@logs.example.com", "https://<blanked>"),
+        ("user:p://w@logs.example.com", "<blanked>"),
+        // Only the last `@` in front of the host ends the password.
+        (
+            "https://user:p@w@logs.example.com",
+            "https://<blanked>@logs.example.com",
+        ),
+        ("https://logs.example.com/", "https://logs.example.com/"),
+        (
+            "https://logs.example.com:19532/ingest/token",
+            "https://logs.example.com:19532/<blanked>",
+        ),
+        (
+            "https://logs.example.com/?token=x",
+            "https://logs.example.com/<blanked>",
+        ),
+        (
+            "https://logs.example.com?token=x",
+            "https://logs.example.com?<blanked>",
+        ),
+        (
+            "https://logs.example.com#x",
+            "https://logs.example.com#<blanked>",
+        ),
+        (
+            "logs.example.com/token?u=http://x",
+            "logs.example.com/<blanked>",
+        ),
+        ("http:/token", "http:/<blanked>"),
+    ] {
+        let text = format!("[Upload]\nURL={url}");
+        check("journal_upload", "URL", &[(&text, Some(want))]);
+    }
+    check(
+        "journal_upload",
+        "URL",
+        &[(
+            "[Upload]\nURL=https://logs.example.com\nURL=",
+            Some("unset"),
+        )],
+    );
+}
+
+#[test]
+fn a_systemd_drop_in_beats_the_main_file_and_a_later_one_the_earlier() {
+    let texts = with_drop_ins(
+        "[Journal]\nStorage=auto",
+        &[
+            "[Journal]\nStorage=volatile",
+            "[Journal]\nStorage=persistent",
+        ],
+    );
+    let got = read_with("journald", "Storage", &texts, &Files::new());
+    assert_eq!(got.as_deref(), Ok("persistent"));
+}
+
+// --- chrony -----------------------------------------------------------------------------------
+
+#[test]
+fn chrony_lines() {
+    check(
+        "chrony",
+        "server",
+        &[
+            (
+                "server b.example iburst\nPOOL a.example\n peer  c.example",
+                Some("a.example b.example c.example"),
+            ),
+            (
+                "! server a\n; server b\n# server c\n% server d",
+                Some("unset"),
+            ),
+            ("server", None),
+            ("server a.example\nserver", None),
+        ],
+    );
+    check(
+        "chrony",
+        "maxpoll",
+        &[
+            ("server a", Some("unset")),
+            ("server a maxpoll 9", Some("9")),
+            ("server a maxpoll 9\nserver b", Some("10")),
+            ("server a MaxPoll 9\npool b maxpoll 12 iburst", Some("12")),
+            ("server a maxpoll 9 maxpoll 8", Some("8")),
+            ("server a maxpoll", None),
+            ("server a maxpoll x", None),
+            ("maxpoll 9", Some("unset")),
+        ],
+    );
+    check(
+        "chrony",
+        "user",
+        &[
+            ("user root", Some("root")),
+            ("user root\nUser _chrony", Some("_chrony")),
+            ("user", None),
+            ("user root\nuser", None),
+            ("user a b", None),
+        ],
+    );
+}
+
+#[test]
+fn chrony_includes() {
+    let files = Files::from([
+        (
+            "/etc/chrony/x/*.conf",
+            vec!["server x maxpoll 6\nuser first".to_string()],
+        ),
+        (
+            "/a /b .conf",
+            vec!["server c1".to_string(), "server c2".to_string()],
+        ),
+        (
+            "/s .sources",
+            // A line that chrony cannot read is skipped, and so is a last line with no line feed.
+            vec!["server s1 maxpoll 12\nserver s2 maxpoll x\nuser ignored\nserver s3".to_string()],
+        ),
+    ]);
+    let main = "include /etc/chrony/x/*.conf\nconfdir /a /b\nsourcedir /s\nuser last";
+    let texts = with_drop_ins(main, &[]);
+    for (key, want) in [
+        ("server", "c1 c2 s1 x"),
+        ("maxpoll", "12"),
+        ("user", "last"),
+    ] {
+        let got = read_with("chrony", key, &texts, &files);
+        assert_eq!(got.as_deref(), Ok(want), "{key}");
+    }
+    let many = format!("confdir {}", "/d ".repeat(11));
+    check(
+        "chrony",
+        "user",
+        &[
+            ("confdir", None),
+            ("sourcedir", None),
+            (&many, None),
+            ("include", None),
+            ("include /a /b", None),
+        ],
+    );
+}
+
+// --- The SSH client ----------------------------------------------------------------------------
+
+#[test]
+fn ssh_client_blocks() {
+    check(
+        "ssh_client",
+        "Ciphers",
+        &[
+            ("Ciphers aes256-ctr", Some("aes256-ctr")),
+            ("  ciphers=aes256-ctr", Some("aes256-ctr")),
+            (
+                "Ciphers = \"aes256-ctr,aes128-ctr\" # two",
+                Some("aes256-ctr,aes128-ctr"),
+            ),
+            ("Ciphers a\nCiphers b", Some("a")),
+            ("Host foo\nCiphers a\nHost *\nCiphers b", Some("b")),
+            ("Host foo *\nCiphers a", Some("a")),
+            ("Host * !foo\nCiphers a", Some("unset")),
+            ("Match all\nCiphers a", Some("a")),
+            ("Match host foo\nCiphers a\nMatch ALL\nCiphers b", Some("b")),
+            ("Match final all\nCiphers a", Some("unset")),
+            ("#Ciphers a", Some("unset")),
+            // A prefix changes the default list, and holds for every item.
+            ("Ciphers +3des-cbc", Some("default,3des-cbc")),
+            (
+                "Ciphers +3des-cbc,aes128-cbc",
+                Some("default,3des-cbc,aes128-cbc"),
+            ),
+            (
+                "Ciphers ^3des-cbc,aes128-cbc",
+                Some("3des-cbc,aes128-cbc,default"),
+            ),
+            ("Ciphers -aes128-ctr", Some("default,-aes128-ctr")),
+            (
+                "Ciphers -aes128-cbc,3des-*",
+                Some("default,-aes128-cbc,-3des-*"),
+            ),
+            ("Ciphers -a\nCiphers b", Some("default,-a")),
+            // ssh does not start with any of these lines.
+            ("Ciphers", None),
+            ("Ciphers=", None),
+            ("Ciphers \"\"", None),
+            ("Ciphers +", None),
+            ("Ciphers ^", None),
+            ("Ciphers a\nCiphers", None),
+            ("Ciphers a b", None),
+            ("Ciphers \"a", None),
+        ],
+    );
+    check(
+        "ssh_client",
+        "MACs",
+        &[
+            ("macs hmac-sha2-256", Some("hmac-sha2-256")),
+            ("MACs \"\"", None),
+        ],
+    );
+}
+
+#[test]
+fn ssh_client_includes() {
+    let files = Files::from([
+        (
+            "/etc/ssh/x.conf",
+            vec!["Host foo\nCiphers x\nHost *\nCiphers y".to_string()],
+        ),
+        ("/a", vec!["Host foo".to_string()]),
+    ]);
+    for (main, want) in [
+        ("Include x.conf\nCiphers main", Some("y")),
+        ("Ciphers main\nInclude /etc/ssh/x.conf", Some("main")),
+        // In the block of another host, nothing in the file holds for every host.
+        ("Host bar\nInclude x.conf", Some("unset")),
+        // A block of the included file ends with the file.
+        ("Include /a\nCiphers main", Some("main")),
+        ("Include /none /etc/ssh/x.conf", Some("y")),
+        ("Include ~/x.conf", None),
+        ("Include /etc/%h.conf", None),
+        ("Include ${HOME}/x", None),
+    ] {
+        let got = read_with("ssh_client", "Ciphers", &with_drop_ins(main, &[]), &files);
+        assert_eq!(got.ok().as_deref(), want, "{main:?}");
+    }
+}
+
+// --- aide -------------------------------------------------------------------------------------
+
+#[test]
+fn aide_selection_lines() {
+    check(
+        "aide",
+        "/usr/sbin/auditctl",
+        &[
+            ("/usr/sbin/auditctl p+i", Some("present")),
+            (" /usr/sbin/auditctl$ p+i", Some("present")),
+            ("=/usr/sbin/auditctl p+i", Some("present")),
+            ("/usr/sbin/auditctl f p+i", Some("present")),
+            ("#/usr/sbin/auditctl p+i", Some("unset")),
+            ("!/usr/sbin/auditctl", Some("unset")),
+            ("-/usr/sbin/auditctl", Some("unset")),
+            ("/usr/sbin/auditctl", Some("unset")),
+            ("/usr/sbin p+i", Some("unset")),
+            ("/usr/sbin/auditctl2 p+i", Some("unset")),
+            ("/usr/sbin/audit.* p+i", Some("unset")),
+            ("@@define D /usr/sbin\n@@{D}/auditctl p+i", Some("unset")),
+            (
+                "@@if defined X\n/usr/sbin/auditctl p+i\n@@endif",
+                Some("unset"),
+            ),
+            (
+                "@@ifdef X\n@@else\n/usr/sbin/auditctl p+i\n@@endif",
+                Some("unset"),
+            ),
+            (
+                "@@ifdef X\n@@endif\n/usr/sbin/auditctl p+i",
+                Some("present"),
+            ),
+            ("@@endif", None),
+        ],
+    );
+}
+
+#[test]
+fn aide_includes() {
+    let selection = "/usr/sbin/auditctl p+i\n".to_string();
+    let files = Files::from([
+        ("/etc/aide/one", vec![selection.clone()]),
+        ("/etc/aide/a b", vec![selection.clone()]),
+        ("/etc/aide/script", vec![format!("#!/bin/sh\n{selection}")]),
+        ("/etc/aide/d ^[a-z]+$", vec![String::new(), selection]),
+    ]);
+    for (main, want) in [
+        ("@@include /etc/aide/one", Some("present")),
+        ("@@include /etc/aide/a\\ b", Some("present")),
+        ("@@x_include /etc/aide/d ^[a-z]+$", Some("present")),
+        // The expand function leaves out a file that aide runs. In any other, `#!` is a comment.
+        ("@@include /etc/aide/script", Some("present")),
+        ("@@x_include /etc/aide/script", Some("present")),
+        // The paths of the files stand under the prefix.
+        ("@@include /etc/aide/d ^[a-z]+$ /srv", Some("unset")),
+        ("@@ifdef X\n@@include /etc/aide/one\n@@endif", Some("unset")),
+        ("@@include /etc/aide/@@{NAME}", None),
+    ] {
+        let got = read_with(
+            "aide",
+            "/usr/sbin/auditctl",
+            &with_drop_ins(main, &[]),
+            &files,
+        );
+        assert_eq!(got.ok().as_deref(), want, "{main:?}");
+    }
+}
+
+#[test]
+fn expressions_of_aide_includes() {
+    for (expression, name, want) in [
+        ("^[a-zA-Z0-9_-]+$", "31_aide_apt", Some(true)),
+        ("^[a-zA-Z0-9_-]+$", "x.conf", Some(false)),
+        ("^[a-zA-Z0-9_-]+$", "", Some(false)),
+        ("\\.conf$", "x.conf", Some(true)),
+        ("\\.conf$", "xconf", Some(false)),
+        ("\\.conf$", "x.conf.old", Some(false)),
+        ("conf", "x.conf.old", Some(true)),
+        ("^x.?y*z$", "xz", Some(true)),
+        ("^x.?y*z$", "xayyz", Some(true)),
+        ("^x.?y*z$", "xabz", Some(false)),
+        ("^[^.]*$", "a-b", Some(true)),
+        ("^[^.]*$", "a.b", Some(false)),
+        ("^[]a]+$", "a]", Some(true)),
+        ("", "anything", Some(true)),
+        ("a|b", "a", None),
+        ("(a)", "a", None),
+        ("a{2}", "aa", None),
+        ("[[:alpha:]]", "a", None),
+        ("\\d", "1", None),
+        ("[a", "a", None),
+        ("*a", "a", None),
+    ] {
+        assert_eq!(name_matches(expression, name), want, "{expression} {name}");
+    }
+}
+
+// --- rsyslog ----------------------------------------------------------------------------------
+
+const IMTCP: &str = "input(type=\"imtcp\" port=\"514\")";
+
+/// Checks the value of a key for each text, once as the main file and once as an included file.
+fn check_rsyslog(key: &str, cases: &[(&str, &str)]) {
+    for (text, want) in cases {
+        let got = read("rsyslog", key, text);
+        assert_eq!(got.as_deref(), Ok(*want), "{key}: {text:?}");
+        let files = Files::from([("/etc/rsyslog.d/*.conf", vec![text.to_string()])]);
+        for include in [
+            "$IncludeConfig /etc/rsyslog.d/*.conf",
+            "include(file=\"/etc/rsyslog.d/*.conf\")",
+            "INCLUDE( mode=\"optional\" file=\"/etc/rsyslog.d/*.conf\" )",
+        ] {
+            let got = read_with("rsyslog", key, &with_drop_ins(include, &[]), &files);
+            assert_eq!(got.as_deref(), Ok(*want), "{key}, included: {text:?}");
+        }
+    }
+}
+
+#[test]
+fn rsyslog_inputs() {
+    check_rsyslog(
+        "input_imtcp",
+        &[
+            (IMTCP, "present"),
+            ("INPUT(TYPE=\"IMTCP\" PORT=\"514\")", "present"),
+            ("input( port = \"514\"\n  type = \"imtcp\"\n)", "present"),
+            ("input\n(type=\"imtcp\")", "present"),
+            ("input(type=\"imtcp\" port=\"0\")", "present"),
+            ("input(type=\"imtcp\" config.enabled=\"off\")", "present"),
+            ("input(type=\"im\\164cp\")", "present"),
+            ("input(address=[\"a\", \"b\"] type=\"imtcp\")", "present"),
+            ("$InputTCPServerRun 514", "present"),
+            ("$inputtcpserverrun 514", "present"),
+            ("module(load=\"imtcp\")", "unset"),
+            ("$ModLoad imtcp", "unset"),
+            ("input(type=\"imudp\" port=\"514\")", "unset"),
+            ("# input(type=\"imtcp\")", "unset"),
+            ("/* input(type=\"imtcp\") */", "unset"),
+            ("/* a\ninput(type=\"imtcp\")\n*/", "unset"),
+            ("# note \\\ninput(type=\"imtcp\")", "unset"),
+            ("#$InputTCPServerRun 514", "unset"),
+            ("module(load=\"x\" note=\"input(type='imtcp')\")", "unset"),
+        ],
+    );
+    check_rsyslog(
+        "input_imudp",
+        &[
+            ("input(type=\"imudp\" port=\"514\")", "present"),
+            ("$UDPServerRun 514", "present"),
+            ("$udpserverrun 514", "present"),
+            (IMTCP, "unset"),
+            ("$ModLoad imudp", "unset"),
+            ("module(load=\"imudp\")", "unset"),
+        ],
+    );
+}
+
+/// An input still counts after each line that holds the characters of a comment as plain text.
+#[test]
+fn an_rsyslog_input_after_text_that_looks_like_a_comment() {
+    for line in [
+        "$IncludeConfig /etc/rsyslog.d/*.list",
+        "$IncludeConfig /etc/none/*.conf # note",
+        "*.* /w/*x.out",
+        "*.* /w/a.out # b /* c",
+        "*.* -/w/*x.out",
+        "*.* |/w/*x.pipe",
+        "*.* :omusrmsg:/*",
+        "*.* ?Dyn/*",
+        "*.* @host /*",
+        "# note /var/log/*.log",
+        "if $msg contains 'zz' then /w/*b.out",
+        "if $msg contains '/*' then stop",
+        "if ($msg contains \"a \\\" /*\") then { stop }",
+        "if $!then == 1 then /w/*b.out",
+        "if $msg contains 'a' /* then */ then /w/*b.out",
+        ":msg, contains, \"/*\" /w/c.out",
+        "  :msg, !contains, \"a \\\" /*\" stop",
+        "*.* /* x */ /w/d.out",
+        "auth,authpriv.*;mail.none /w/*",
+        "template(name=\"a\" type=\"string\" string=\"/w/*q\")",
+        "template(name=\"a\" type=\"list\") { constant(value=\"/*\") property(name=\"msg\") }",
+        "module(load=\"a\" /* ) */ b=\"c\" # ) /*\n)",
+        "set $.x = \"/*\";",
+        "foreach ($.x in $!y) do { /w/*b.out\n}",
+        "call other /* a */",
+        "!prog\n*.* /w/*x.out",
+        "/* */",
+    ] {
+        check_rsyslog(
+            "input_imtcp",
+            &[
+                (&format!("{line}\n{IMTCP}"), "present"),
+                (&format!("{IMTCP}\n{line}"), "present"),
+            ],
+        );
+        check_rsyslog("input_imtcp", &[(line, "unset")]);
+    }
+    let inside = "input(type=\"imtcp\" /* ) */ port=\"514\")";
+    check_rsyslog("input_imtcp", &[(inside, "present")]);
+}
+
+/// An empty or blank line ends a line that goes on, so what follows it counts.
+#[test]
+fn an_empty_line_ends_a_continued_rsyslog_line() {
+    for first in ["# note \\", "*.* /w/x.out \\", "# note \\\n \\"] {
+        for middle in ["", "  \t", "\r"] {
+            check_rsyslog(
+                "input_imtcp",
+                &[(&format!("{first}\n{middle}\n{IMTCP}"), "present")],
+            );
+            check_rsyslog(
+                "$FileCreateMode",
+                &[(
+                    &format!(
+                        "$FileCreateMode 0600\n{first}\n{middle}\n$FileCreateMode 0644\n*.* /w/a"
+                    ),
+                    "0644",
+                )],
+            );
+        }
+        check_rsyslog("input_imtcp", &[(&format!("{first}\n{IMTCP}"), "unset")]);
+    }
+    let files = Files::from([("/a", vec![IMTCP.to_string()])]);
+    let main = with_drop_ins("# note \\\n\n$IncludeConfig /a", &[]);
+    let got = read_with("rsyslog", "input_imtcp", &main, &files);
+    assert_eq!(got.as_deref(), Ok("present"));
+}
+
+/// rsyslog splits a line that is longer than its buffer.
+#[test]
+fn a_long_rsyslog_line_is_refused() {
+    let comment = |length: usize| format!("#{}\n{IMTCP}", "x".repeat(length - 1));
+    let got = read("rsyslog", "input_imtcp", &comment(10_238));
+    assert_eq!(got.as_deref(), Ok("present"));
+    assert!(read("rsyslog", "input_imtcp", &comment(10_239)).is_err());
+}
+
+#[test]
+fn rsyslog_forwarding() {
+    check_rsyslog(
+        "action_omfwd",
+        &[
+            ("action(type=\"omfwd\" target=\"a\")", "present"),
+            ("*.* action(TYPE=\"OMFWD\" target=\"a\")", "present"),
+            ("action(type=\"omfwd\" config.enabled=\"on\")", "present"),
+            ("*.* @host", "present"),
+            ("*.* @@host", "present"),
+            ("*.* /w/a\n& @@host", "present"),
+            ("*.* @@(o)host:514", "present"),
+            ("*.* @[::1]", "present"),
+            ("*.* @@192.0.2.1:514;Format", "present"),
+            ("if $msg contains 'a' then @@host", "present"),
+            ("if $msg contains '@' then {\n  @@host\n}", "present"),
+            ("*.* \\\n    @@host", "present"),
+            ("action(type=\"omfwd\" config.enabled=\"off\")", "unset"),
+            (
+                "action(type=\"omfwd\" config.enabled=`echo on`)\n*.* @@host",
+                "present",
+            ),
+            ("action(type=\"omfile\" file=\"/w/a\")", "unset"),
+            ("# *.* @@host", "unset"),
+            ("/* *.* @@host */", "unset"),
+            ("#a \\\n*.* @@host", "unset"),
+            ("*.* /w/a @host", "unset"),
+            ("*.* /w/@host", "unset"),
+            ("*.* @", "unset"),
+            ("*.* @@(o", "unset"),
+            ("*.* @/host", "unset"),
+            (
+                "template(name=\"a\" type=\"string\" string=\"\n@host\")",
+                "unset",
+            ),
+            ("if $msg contains '@@host' then stop", "unset"),
+            (":msg, contains, \"@@host\" stop", "unset"),
+            ("$ActionName @@host", "unset"),
+        ],
+    );
+    // Whether this action forwards is not in the files. The other keys do not depend on it.
+    let unknown = "action(type=\"omfwd\" config.enabled=`echo on`)";
+    assert!(read("rsyslog", "action_omfwd", unknown).is_err());
+    let got = read("rsyslog", "input_imtcp", unknown);
+    assert_eq!(got.as_deref(), Ok("unset"));
+}
+
+#[test]
+fn rsyslog_file_mode() {
+    check_rsyslog(
+        "$FileCreateMode",
+        &[
+            ("", "unset"),
+            ("*.* /w/a", "unset"),
+            ("$FileCreateMode 0640", "0640"),
+            ("$filecreatemode   0640   # closed", "0640"),
+            ("$FileCreateMode 0600\n$FileCreateMode 0040", "0640"),
+            ("$FileCreateMode 0640\n*.* /w/a", "0640"),
+            // These actions create their files with the default mode, 0644.
+            ("*.* /w/a\n$FileCreateMode 0600", "0644"),
+            ("*.* -/w/a\n$FileCreateMode 0600", "0644"),
+            ("*.* ?Dyn\n$FileCreateMode 0600", "0644"),
+            ("*.* -?Dyn\n$FileCreateMode 0600", "0644"),
+            ("*.* :omfile:-/w/a\n$FileCreateMode 0600", "0644"),
+            (
+                "$FileCreateMode 0600\n$ResetConfigVariables\n*.* /w/a",
+                "0644",
+            ),
+            ("$FileCreateMode 0600\n$ResetConfigVariables", "0600"),
+            // These do not take their mode from the directive.
+            (
+                "action(type=\"omfile\" file=\"/w/a\")\n$FileCreateMode 0600",
+                "0600",
+            ),
+            (
+                "*.* @host\n*.* :omusrmsg:*\n*.* |/w/a\n$FileCreateMode 0600",
+                "0600",
+            ),
+            ("# *.* /w/a\n$FileCreateMode 0600", "0600"),
+        ],
+    );
+    for refused in [
+        "$FileCreateMode",
+        "$FileCreateMode ",
+        "$FileCreateMode 640",
+        "$FileCreateMode 1640",
+        "$FileCreateMode 0648",
+        "$FileCreateMode 00640",
+        "$FileCreateMode \"0640\"",
+        "$FileCreateMode 0640 x",
+        "$FileCreateMode 0640\n$FileCreateMode",
+    ] {
+        assert!(
+            read("rsyslog", "$FileCreateMode", refused).is_err(),
+            "{refused:?}"
+        );
+    }
+}
+
+/// The files share one state, in reading order.
+#[test]
+fn the_rsyslog_mode_holds_after_an_included_file() {
+    let files = Files::from([
+        ("/a", vec!["*.* /w/a\n$FileCreateMode 0600".to_string()]),
+        ("/b", vec!["*.* /w/b".to_string()]),
+    ]);
+    for (main, want) in [
+        ("$IncludeConfig /a\n$IncludeConfig /b\n*.* /w/c", "0644"),
+        (
+            "$FileCreateMode 0640\n$IncludeConfig /a\n$IncludeConfig /b",
+            "0640",
+        ),
+        ("$FileCreateMode 0600\n$IncludeConfig /a\n*.* /w/c", "0600"),
+    ] {
+        let got = read_with(
+            "rsyslog",
+            "$FileCreateMode",
+            &with_drop_ins(main, &[]),
+            &files,
+        );
+        assert_eq!(got.as_deref(), Ok(want), "{main:?}");
+    }
+}
+
+#[test]
+fn rsyslog_refuses_what_it_cannot_know() {
+    for text in [
+        "include(text=\"input(type='imtcp')\")",
+        "include(text=`echo $X`)",
+        "include(file=`echo $X`)",
+        "include(file=\"/a\" config.enabled=`echo $X`)",
+        "input(type=`echo $X`)",
+        // A comment, a text or a bracket with no end hides the rest.
+        "/* a",
+        "input(type=\"imtcp",
+        "input(type=\"imtcp\"",
+        "if $msg contains 'a",
+        "input(type='imtcp')",
+        "input(type=imtcp)",
+        "$IncludeConfig",
+    ] {
+        assert!(read("rsyslog", "input_imtcp", text).is_err(), "{text:?}");
+    }
+    let files = Files::from([("/a", vec![IMTCP.to_string()])]);
+    let off = with_drop_ins("include(file=\"/a\" config.enabled=\"off\")", &[]);
+    let got = read_with("rsyslog", "input_imtcp", &off, &files);
+    assert_eq!(got.as_deref(), Ok("unset"));
+}
+
+// --- The limits -------------------------------------------------------------------------------
+
+/// The value after a chain of included files, the last one at this depth.
+fn chain(id: &str, key: &str, line: &str, end: &str, depth: usize) -> Result<String, ParseError> {
+    let mut read_files = 0;
+    let texts = with_drop_ins(if depth == 0 { end } else { line }, &[]);
+    value(config_file(id).unwrap(), key, &texts, &mut |_: &Include| {
+        read_files += 1;
+        Ok(vec![
+            if read_files == depth { end } else { line }.to_string(),
+        ])
+    })
+}
+
+#[test]
+fn include_depth() {
+    for (id, key, line, end, want) in [
+        (
+            "rsyslog",
+            "input_imtcp",
+            "$IncludeConfig /a",
+            IMTCP,
+            "present",
+        ),
+        ("ssh_client", "Ciphers", "Include /a", "Ciphers a", "a"),
+        ("chrony", "user", "include /a", "user root", "root"),
+        (
+            "aide",
+            "/usr/sbin/auditctl",
+            "@@include /a",
+            "/usr/sbin/auditctl p",
+            "present",
+        ),
+    ] {
+        for depth in [0, 1, MAX_INCLUDE_DEPTH] {
+            let got = chain(id, key, line, end, depth);
+            assert_eq!(got.as_deref(), Ok(want), "{id} {depth}");
+        }
+        let too_deep = chain(id, key, line, end, MAX_INCLUDE_DEPTH + 1);
+        assert_eq!(
+            too_deep,
+            Err(ParseError("the included files are nested too deeply")),
+            "{id}"
+        );
+        // A file that includes itself twice does not read files without end.
+        let texts = with_drop_ins(line, &[]);
+        let twice = value(config_file(id).unwrap(), key, &texts, &mut |_: &Include| {
+            Ok(vec![line.to_string(), line.to_string()])
+        });
+        assert!(twice.is_err(), "{id}");
+        let wide = value(config_file(id).unwrap(), key, &texts, &mut |_: &Include| {
+            Ok(vec![String::new(); 1025])
+        });
+        assert_eq!(
+            wide,
+            Err(ParseError("the file includes too many files")),
+            "{id}"
+        );
+    }
+}
+
+/// An error of the expand function is the error of the value.
+#[test]
+fn an_include_that_cannot_be_read() {
+    for (id, key, line) in [
+        ("rsyslog", "input_imtcp", "include(file=\"/a\")"),
+        ("ssh_client", "Ciphers", "Include /a"),
+        ("chrony", "user", "sourcedir /a"),
+        ("aide", "/usr/sbin/auditctl", "@@include /a"),
+    ] {
+        let got = value(
+            config_file(id).unwrap(),
+            key,
+            &with_drop_ins(line, &[]),
+            &mut |_: &Include| Err(ParseError("reason")),
+        );
+        assert_eq!(got, Err(ParseError("reason")), "{id}");
+    }
+}

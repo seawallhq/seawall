@@ -1698,6 +1698,43 @@ read = [{ fact = "unit", argument = "b.service", finding_when = { any_line = { 2
         );
     }
 
+    /// The advice of a check that reads the lines of a PAM stack is found by the service.
+    #[test]
+    fn the_finding_item_of_a_pam_service() {
+        let library = Library::parse_area(
+            "pam",
+            r#"[[check]]
+id = "nullok"
+area = "pam"
+title = "PAM refuses empty passwords"
+class = "human-only"
+exposure = "hardening"
+distributions = ["debian 13"]
+profiles = ["strict"]
+advice = "Some advice."
+read = [
+{ fact = "pam_stack", argument = "common-auth", finding_when = { any_line = { 4 = { word_present = "nullok" } } }, unset_is = "clean" }
+]
+"#,
+        )
+        .unwrap();
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            (
+                "pam_stack common-auth",
+                Ok("auth required pam_unix.so nullok"),
+            ),
+        ]);
+        let lines = run_ids(&library, &["nullok"], &mut fake);
+        let check = library.check("nullok").unwrap();
+        assert!(fits(check, Some("common-auth")));
+        let items = finding_items(check, &lines[0], Some("common-auth"));
+        assert_eq!(
+            advice(check, &items),
+            "common-auth auth required pam_unix.so nullok: Some advice."
+        );
+    }
+
     #[test]
     fn the_advice_of_a_human_only_finding() {
         let library = library();

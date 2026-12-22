@@ -295,7 +295,20 @@ fn an_unknown_id_in_a_batch_is_status_64() {
             b"seawall-helper: the path id is not valid".to_vec()
         )
     );
-    assert_eq!(entries(&out.stdout), [os.clone(), path, glob, os]);
+    assert_eq!(entries(&out.stdout), [os.clone(), path, glob, os.clone()]);
+    let out = batch_with(b"config_value faillock later\npam_stack later\nos_release");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let key = single(&["config_value", "faillock", "later"]);
+    let service = single(&["pam_stack", "later"]);
+    assert_eq!(
+        key,
+        (
+            EntryStatus::Refused,
+            b"seawall-helper: the file id with its key is not valid".to_vec()
+        )
+    );
+    assert_eq!(entries(&out.stdout), [key, service, os]);
 }
 
 #[test]

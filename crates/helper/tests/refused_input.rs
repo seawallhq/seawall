@@ -33,8 +33,11 @@ fn the_shell_helpers_refusals() {
     assert!(failed.is_empty(), "{failed:#?}");
     // A dropped case changes a count.
     assert_eq!(refused.len(), common::REFUSED_COUNT);
-    assert_eq!(refused.len(), 423);
-    assert_eq!(read_only.len(), 10 + 7 + 1 + 3 + 2 + 3 + 7 + 31 + 14);
+    assert_eq!(refused.len(), 488);
+    assert_eq!(
+        read_only.len(),
+        10 + 7 + 1 + 3 + 2 + 3 + 7 + 31 + 14 + 46 + 4 + 4
+    );
     assert_eq!(write.len(), 14);
 }
 
@@ -44,7 +47,7 @@ fn approver_keys_takes_no_argument() {
         parse_args(&["inspect", "approver_keys"]),
         Ok(Command::Inspect {
             fact: Fact::ApproverKeys,
-            argument: None,
+            arguments: Vec::new(),
         })
     );
     assert_eq!(
@@ -76,14 +79,17 @@ fn the_signature_reasons_are_the_designs_table() {
 }
 
 #[test]
-fn an_accepted_call_keeps_its_fact_and_argument() {
-    let Ok(Command::Inspect { fact, argument }) =
-        parse_args(&["inspect", "package_version", "openssh-server"])
-    else {
-        panic!("refused");
-    };
-    assert_eq!(fact.name(), "package_version");
-    assert_eq!(argument.as_deref(), Some("openssh-server"));
+fn an_accepted_call_keeps_its_fact_and_arguments() {
+    for call in [
+        &["inspect", "package_version", "openssh-server"][..],
+        &["inspect", "config_value", "rsyslog", "$FileCreateMode"],
+    ] {
+        let Ok(Command::Inspect { fact, arguments }) = parse_args(call) else {
+            panic!("refused {call:?}");
+        };
+        assert_eq!(fact.name(), call[1]);
+        assert_eq!(arguments, call[2..]);
+    }
 }
 
 #[test]
@@ -287,16 +293,23 @@ fn the_batch_refusals() {
 #[test]
 fn an_unknown_fact_is_an_entry() {
     assert_eq!(
-        parse_batch(b"os_release\nscan all\nlistening 22"),
+        parse_batch(
+            b"os_release\nscan all\nlistening 22\nscan the disk\nconfig_value faillock deny"
+        ),
         Ok(vec![
             BatchEntry::Fact {
                 fact: Fact::OsRelease,
-                argument: None,
+                arguments: Vec::new(),
             },
             BatchEntry::Unknown,
             BatchEntry::Fact {
                 fact: Fact::Listening,
-                argument: Some("22".to_string()),
+                arguments: vec!["22".to_string()],
+            },
+            BatchEntry::Unknown,
+            BatchEntry::Fact {
+                fact: Fact::ConfigValue,
+                arguments: vec!["faillock".to_string(), "deny".to_string()],
             },
         ])
     );
@@ -341,7 +354,7 @@ fn an_unknown_fact_is_an_entry() {
         checked += 1;
     }
     // A dropped case changes the count.
-    assert_eq!((checked, unknown_ids), (116, 2));
+    assert_eq!((checked, unknown_ids), (166, 8));
     // Every accepted single inspect is an entry of a batch.
     let read_only = common::accepted_read_only();
     let lines: Vec<String> = read_only

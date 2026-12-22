@@ -1063,13 +1063,16 @@ fn comparisons_fit_the_value_forms() {
         Fact::ActiveUnits,
         Fact::FileMeta,
         Fact::GlobMeta,
+        Fact::ConfigValue,
+        Fact::PamStack,
+        Fact::Limits,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 17. A single word such as `enabled` is
-    // also a plan id, a value of an SSH option and a keyword, values that `pending`,
-    // `sshd_option` and `sshd_match_keywords` can print.
-    let cases: [(&str, &[Fact]); 98] = [
+    // The facts that each comparison fits, of today's 20. A single word such as `enabled` is
+    // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
+    // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
+    let cases: [(&str, &[Fact]); 114] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -1077,6 +1080,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Pending,
                 Fact::SshdOption,
                 Fact::SshdMatchKeywords,
+                Fact::ConfigValue,
             ],
         ),
         (
@@ -1088,6 +1092,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SshdMatchKeywords,
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
+                Fact::ConfigValue,
+                Fact::PamStack,
             ],
         ),
         (
@@ -1097,13 +1103,28 @@ fn comparisons_fit_the_value_forms() {
                 Fact::Pending,
                 Fact::SshdOption,
                 Fact::SshdMatchKeywords,
+                Fact::ConfigValue,
             ],
         ),
         (
             "{ not_in = [\"debian 13\"] }",
-            &[Fact::OsRelease, Fact::SshdOption],
+            &[Fact::OsRelease, Fact::SshdOption, Fact::ConfigValue],
         ),
-        ("{ equals = \" no\" }", &[]),
+        ("{ equals = \" no\" }", &[Fact::ConfigValue]),
+        // `0` is also a version.
+        (
+            "{ not_equals = \"0\" }",
+            &[
+                Fact::PackageVersion,
+                Fact::SshdOption,
+                Fact::ConfigValue,
+                Fact::Limits,
+            ],
+        ),
+        (
+            "{ in = [\"unlimited\", \"10\"] }",
+            &[Fact::SshdOption, Fact::ConfigValue, Fact::Limits],
+        ),
         (
             "{ equals = \"absent\" }",
             &[
@@ -1113,19 +1134,34 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SshdMatchKeywords,
                 Fact::FileMeta,
                 Fact::GlobMeta,
+                Fact::ConfigValue,
+                Fact::PamStack,
             ],
         ),
-        ("{ int_below = 1 }", &[Fact::SshdOption]),
-        ("{ int_above = 1 }", &[Fact::SshdOption]),
-        ("{ mode_exceeds = \"0644\" }", &[]),
+        (
+            "{ int_below = 1 }",
+            &[Fact::SshdOption, Fact::ConfigValue, Fact::Limits],
+        ),
+        (
+            "{ int_above = 1 }",
+            &[Fact::SshdOption, Fact::ConfigValue, Fact::Limits],
+        ),
+        ("{ mode_exceeds = \"0644\" }", &[Fact::ConfigValue]),
         ("{ owner_not = \"root\" }", &[]),
         ("{ group_not_in = [\"root\"] }", &[]),
-        ("{ word_missing = \"a\" }", &[]),
-        ("{ word_present = \"a\" }", &[]),
-        ("{ list_has_any = [\"a\"] }", &[Fact::SshdOption]),
+        ("{ word_missing = \"a\" }", &[Fact::ConfigValue]),
+        ("{ word_present = \"a\" }", &[Fact::ConfigValue]),
+        // A text that is not one word can never be in the value split on blanks and commas.
+        ("{ word_missing = \"\" }", &[]),
+        ("{ word_present = \"a b\" }", &[]),
+        ("{ word_present = \"a,b\" }", &[]),
+        (
+            "{ list_has_any = [\"a\"] }",
+            &[Fact::SshdOption, Fact::ConfigValue],
+        ),
         (
             "{ list_has_any = [\"a b\", \"LC_*\"] }",
-            &[Fact::SshdOption],
+            &[Fact::SshdOption, Fact::ConfigValue],
         ),
         // A word that can never be an element of the value split on commas and line feeds.
         ("{ list_has_any = [\"\"] }", &[]),
@@ -1153,6 +1189,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SshdMatchKeywords,
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
+                Fact::PamStack,
             ],
         ),
         ("{ has_line = \"plan 1\" }", &[Fact::SshdOption]),
@@ -1171,7 +1208,12 @@ fn comparisons_fit_the_value_forms() {
             "{ no_line = { 1 = { not_in = [\"banner\", \"port\"] } } }",
             &[Fact::SshdMatchKeywords],
         ),
-        ("{ any_line = { 2 = { equals = \"banner\" } } }", &[]),
+        // The control, the module and the arguments of a PAM rule can be any word, and a value of
+        // a configuration file any line.
+        (
+            "{ any_line = { 2 = { equals = \"banner\" } } }",
+            &[Fact::PamStack],
+        ),
         (
             "{ any_line = { 1 = { equals = \"banner\" }, 2 = { equals = \"port\" } } }",
             &[],
@@ -1190,6 +1232,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SshdMatchKeywords,
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
+                Fact::PamStack,
             ],
         ),
         ("{ any_line = { 1 = { equals = \"a\" } } }", &[]),
@@ -1205,29 +1248,32 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ no_line = { 2 = { equals = \"loaded\" } } }",
-            &[Fact::SeawallTables],
+            &[Fact::SeawallTables, Fact::PamStack],
         ),
         (
             "{ no_line = { 1 = { equals = \"seawall-p1\" } } }",
             &[Fact::SeawallTables],
         ),
-        ("{ any_line = { 2 = { equals = \"gone\" } } }", &[]),
+        (
+            "{ any_line = { 2 = { equals = \"gone\" } } }",
+            &[Fact::PamStack],
+        ),
         (
             "{ any_line = { 3 = { equals = \"non-local\" }, 5 = { equals = \"no\" } } }",
             &[Fact::ListeningPorts],
         ),
         (
             "{ any_line = { 4 = { not_in = [\"ssh.service\", \"-\"] } } }",
-            &[Fact::ListeningPorts],
+            &[Fact::ListeningPorts, Fact::PamStack],
         ),
         // Field 4 of active_units is a sub-state, which can be any lower-case word.
         (
             "{ any_line = { 4 = { not_in = [\"ssh\"] } } }",
-            &[Fact::ActiveUnits],
+            &[Fact::ActiveUnits, Fact::PamStack],
         ),
         (
             "{ any_line = { 4 = { equals = \"no\" } } }",
-            &[Fact::FirewallInput, Fact::ActiveUnits],
+            &[Fact::FirewallInput, Fact::ActiveUnits, Fact::PamStack],
         ),
         ("{ any_line = { 5 = { equals = \"maybe\" } } }", &[]),
         ("{ any_line = { 6 = { equals = \"no\" } } }", &[]),
@@ -1256,29 +1302,76 @@ fn comparisons_fit_the_value_forms() {
             "{ has_line = \"/bin link 0777 root root\" }",
             &[Fact::SshdOption, Fact::GlobMeta],
         ),
+        // A rule of a PAM stack has four fields, and the last one is its arguments.
+        (
+            "{ has_line = \"auth required pam_unix.so -\" }",
+            &[Fact::SshdOption, Fact::PamStack],
+        ),
+        (
+            "{ lacks_line = \"auth required pam_unix.so\" }",
+            &[Fact::SshdOption],
+        ),
+        (
+            "{ any_line = { 1 = { equals = \"auth\" }, 3 = { equals = \"pam_unix.so\" } } }",
+            &[Fact::PamStack],
+        ),
+        ("{ any_line = { 1 = { equals = \"AUTH\" } } }", &[]),
+        ("{ any_line = { 3 = { equals = \"pam unix.so\" } } }", &[]),
+        (
+            "{ no_line = { 1 = { equals = \"auth\" }, 4 = { word_present = \"nullok\" } } }",
+            &[Fact::PamStack],
+        ),
+        (
+            "{ any_line = { 4 = { word_missing = \"yescrypt\" } } }",
+            &[Fact::PamStack],
+        ),
+        ("{ any_line = { 4 = { word_present = \"a,b\" } } }", &[]),
+        ("{ any_line = { 4 = { word_present = \"\" } } }", &[]),
+        ("{ any_line = { 3 = { word_present = \"a\" } } }", &[]),
+        ("{ any_line = { 5 = { equals = \"pam_unix.so\" } } }", &[]),
         ("{ duplicate_field = 1 }", &[]),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),
         (
             "{ equals = \"maybe\" }",
-            &[Fact::Pending, Fact::SshdOption, Fact::SshdMatchKeywords],
+            &[
+                Fact::Pending,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+                Fact::ConfigValue,
+            ],
         ),
         (
             "{ equals = \"not-installed\" }",
-            &[Fact::PackageVersion, Fact::Pending, Fact::SshdOption],
+            &[
+                Fact::PackageVersion,
+                Fact::Pending,
+                Fact::SshdOption,
+                Fact::ConfigValue,
+            ],
         ),
         (
             "{ equals = \"not-found\" }",
-            &[Fact::Pending, Fact::SshdOption, Fact::Unit],
+            &[
+                Fact::Pending,
+                Fact::SshdOption,
+                Fact::Unit,
+                Fact::ConfigValue,
+            ],
         ),
         // Two words of this kind are also a distribution and a value of an SSH option.
         (
             "{ in = [\"enabled active\", \"- active\"] }",
-            &[Fact::OsRelease, Fact::SshdOption, Fact::Unit],
+            &[
+                Fact::OsRelease,
+                Fact::SshdOption,
+                Fact::Unit,
+                Fact::ConfigValue,
+            ],
         ),
         (
             "{ equals = \"enabled actve\" }",
-            &[Fact::OsRelease, Fact::SshdOption],
+            &[Fact::OsRelease, Fact::SshdOption, Fact::ConfigValue],
         ),
         (
             "{ has_line = \"a.service simple active running 0\" }",
@@ -1292,17 +1385,20 @@ fn comparisons_fit_the_value_forms() {
         // Field 2 of unit is its active state, field 2 of active_units the service type.
         (
             "{ any_line = { 2 = { equals = \"active\" } } }",
-            &[Fact::Unit],
+            &[Fact::Unit, Fact::PamStack],
         ),
         (
             "{ no_line = { 2 = { not_equals = \"active\" } } }",
-            &[Fact::Unit],
+            &[Fact::Unit, Fact::PamStack],
         ),
         (
             "{ any_line = { 1 = { in = [\"enabled\", \"static\"] }, 2 = { equals = \"active\" } } }",
             &[Fact::Unit],
         ),
-        ("{ any_line = { 2 = { equals = \"actve\" } } }", &[]),
+        (
+            "{ any_line = { 2 = { equals = \"actve\" } } }",
+            &[Fact::PamStack],
+        ),
         // Each word is also a keyword.
         (
             "{ any_line = { 1 = { in = [\"enabled\", \"enabeld\"] } } }",
@@ -1310,18 +1406,21 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 3 = { equals = \"active\" } } }",
-            &[Fact::ActiveUnits],
+            &[Fact::ActiveUnits, Fact::PamStack],
         ),
         (
             "{ any_line = { 3 = { equals = \"failed\" } } }",
-            &[Fact::ActiveUnits],
+            &[Fact::ActiveUnits, Fact::PamStack],
         ),
         (
             "{ no_line = { 3 = { not_in = [\"active\", \"activating\"] } } }",
-            &[Fact::ActiveUnits],
+            &[Fact::ActiveUnits, Fact::PamStack],
         ),
         // The fact lists no inactive service.
-        ("{ any_line = { 3 = { equals = \"inactive\" } } }", &[]),
+        (
+            "{ any_line = { 3 = { equals = \"inactive\" } } }",
+            &[Fact::PamStack],
+        ),
         (
             "{ any_line = { 5 = { int_above = 0 } } }",
             &[Fact::ActiveUnits],
@@ -1826,6 +1925,146 @@ fn evaluate_active_units() {
     let clean = "a.service simple active running 0";
     let e = evaluate_units(&[failed_unit, restarts], &[(units, clean)]);
     assert_eq!(e.state, State::Clean);
+}
+
+/// `none` is a plain value of a configuration file, and only `unset` is its unset word.
+#[test]
+fn evaluate_configuration_reads() {
+    const STORAGE: &str = "{ fact = \"config_value\", argument = \"coredump Storage\", finding_when = { not_equals = \"none\" }, unset_is = \"finding\" }";
+    const LOGINS: &str = "{ fact = \"limits\", argument = \"maxlogins\", finding_when = { int_above = 10 }, unset_is = \"finding\" }";
+    const STACK: &str = "{ fact = \"pam_stack\", argument = \"login\", finding_when = { no_line = { 3 = { equals = \"pam_unix.so\" } } }, unset_is = \"clean\" }";
+    let state = |read: &str, fact: Fact, words: &[&str], value: &str| {
+        let check = one_check(&ssh_check("c", "", &[read]), "c");
+        let reads = [(key(fact, words), complete(value))];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        (e.state, e.items.into_iter().map(|i| i.key).next())
+    };
+    let clean = (State::Clean, None);
+    let finding = |key: &str| (State::Finding, Some(key.to_string()));
+    let storage = |value| state(STORAGE, Fact::ConfigValue, &["coredump", "Storage"], value);
+    assert_eq!(storage("none"), clean);
+    assert_eq!(storage("external"), finding("coredump Storage"));
+    assert_eq!(storage("absent"), finding("coredump Storage"));
+    assert_eq!(storage("unset"), finding("coredump Storage"));
+    let logins = |value| state(LOGINS, Fact::Limits, &["maxlogins"], value);
+    assert_eq!(logins("10"), clean);
+    for value in ["11", "unlimited", "unset"] {
+        assert_eq!(logins(value), finding("maxlogins"), "{value}");
+    }
+    let stack = |value| state(STACK, Fact::PamStack, &["login"], value);
+    assert_eq!(stack("auth required pam_unix.so -"), clean);
+    assert_eq!(stack("auth required pam_deny.so -"), finding("login"));
+    for value in ["absent", "none"] {
+        assert_eq!(stack(value), clean, "{value}");
+    }
+    // any_line: one item for the stack, keyed by the service, with each matching rule.
+    const NULLOK: &str = "{ fact = \"pam_stack\", argument = \"common-auth\", finding_when = { any_line = { 3 = { equals = \"pam_unix.so\" }, 4 = { word_present = \"nullok\" } } }, unset_is = \"clean\" }";
+    let rules = [
+        "auth required pam_unix.so nullok",
+        "auth required pam_deny.so -",
+        "password required pam_unix.so nullok,yescrypt",
+    ]
+    .join("\n");
+    let check = one_check(&ssh_check("c", "", &[NULLOK]), "c");
+    let service = item(
+        "common-auth",
+        &[
+            "auth required pam_unix.so nullok",
+            "password required pam_unix.so nullok,yescrypt",
+        ],
+    );
+    for outcome in [complete(&rules), partial(&format!("{rules}\nauth req"))] {
+        let reads = [(key(Fact::PamStack, &["common-auth"]), outcome)];
+        let e = evaluate(&check, Some("debian 13"), &reads, &[]);
+        assert_eq!(e.items, std::slice::from_ref(&service));
+    }
+    // A read of each of them needs unset_is.
+    for read in [STORAGE, LOGINS, STACK] {
+        let text = read
+            .replace(", unset_is = \"finding\"", "")
+            .replace(", unset_is = \"clean\"", "");
+        assert_ne!(text, read);
+        let refused = Library::parse_area("ssh", &ssh_check("c", "", &[&text]));
+        assert!(
+            matches!(refused, Err(FormatError::BadUnsetIs(_))),
+            "{refused:?}"
+        );
+    }
+}
+
+/// The stack of a service of a default machine, from the fixtures of crates/protocol.
+fn pam_stack(machine: &str, service: &str) -> String {
+    protocol::parse::pam::stack(service, |name, _| {
+        let path = repo()
+            .join("crates/protocol/tests/fixtures/pam")
+            .join(format!("{machine}.{name}"));
+        Ok(fs::read_to_string(path).ok())
+    })
+    .unwrap()
+}
+
+/// The line comparisons find an argument at any place in field 4, and can read a rule with no
+/// argument.
+#[test]
+fn line_comparisons_on_pam_stacks() {
+    let finds = |text: &str, value: &str| {
+        !comparison(text)
+            .evaluate("login", value)
+            .unwrap()
+            .is_empty()
+    };
+    let nullok =
+        "{ any_line = { 3 = { equals = \"pam_unix.so\" }, 4 = { word_present = \"nullok\" } } }";
+    let weak =
+        "{ any_line = { 3 = { equals = \"pam_unix.so\" }, 4 = { word_missing = \"yescrypt\" } } }";
+    let no_unix = "{ no_line = { 3 = { equals = \"pam_unix.so\" } } }";
+    let no_quality = "{ no_line = { 3 = { equals = \"pam_pwquality.so\" } } }";
+    for machine in ["debian-13", "ubuntu-24.04"] {
+        let auth = pam_stack(machine, "common-auth");
+        assert!(finds(nullok, &auth), "{auth}");
+        assert!(!finds(no_unix, &auth), "{auth}");
+        let password = pam_stack(machine, "common-password");
+        assert!(!finds(nullok, &password), "{password}");
+        assert!(!finds(weak, &password), "{password}");
+        assert!(finds(no_quality, &password), "{password}");
+    }
+    for (arguments, found) in [
+        ("nullok", true),
+        ("nullok try_first_pass", true),
+        ("try_first_pass nullok", true),
+        ("db=x nullok audit", true),
+        ("nullok_secure", true),
+        ("", false),
+        ("try_first_pass", false),
+        ("db=nullok", false),
+    ] {
+        let text = format!("auth required pam_unix.so {arguments}");
+        let stack = protocol::parse::pam::stack("s", |_, _| Ok(Some(text.clone()))).unwrap();
+        assert_eq!(finds(nullok, &stack), found, "{stack}");
+    }
+}
+
+/// `unlimited` is above every bound.
+#[test]
+fn integer_comparisons_read_unlimited() {
+    compares(
+        "{ int_above = 10 }",
+        &["10", "0", "-1"],
+        // The last two are over the largest i64.
+        &[
+            "11",
+            "unlimited",
+            "9223372036854775808",
+            "18446744073709551614",
+        ],
+        &["", "Unlimited", "unset", "infinity"],
+    );
+    compares(
+        "{ int_below = 10 }",
+        &["10", "unlimited", "18446744073709551614"],
+        &["9", "-1"],
+        &["", "unset"],
+    );
 }
 
 #[test]
