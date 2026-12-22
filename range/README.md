@@ -176,7 +176,7 @@ The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read mac
 
 `seawall-range-test`, the crate [crates/range-test](../crates/range-test/README.md), is the range test. One run checks a running range from end to end:
 
-*   It runs the checks of the tool on the planted and clean machines. Each check must be `finding` on a planted machine and `clean` on a clean one.
+*   It runs the checks of the tool on the planted and clean machines. Each check that the range plants must be `finding` on a planted machine, and every check must be `clean` on a clean one.
 *   It compares every check on each `default` machine with the expected file of its distribution.
 *   It runs each fix of the tool on the planted machines, and its reverse.
 *   It sends refused inputs and signed plans to the helper of each machine.
@@ -198,7 +198,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine and `clean` on each clean one |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth`, which is `clean` there. Each check is `clean` on each clean machine |
 | `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
@@ -216,7 +216,7 @@ The cases, in order:
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
 
-The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives its four findings. A clean machine has no such entry, so it stays clean for every check that reads packages.
+The fixture of `helper-fails` is on `debian-planted`: `provision.sh` adds a `dpkg` status entry for the package `seawall-range-broken` in the state `half-installed`, after the plant script. `inspect package_version` exits 1 for that state, as [helper/install.md](../helper/install.md) says. No shipped check names the package, so the full check of `debian-planted` still gives a finding of every planted check. A clean machine has no such entry, so it stays clean for every check that reads packages.
 
 The fix cases change the planted machines and reverse each change. A run that fails in `fix-closes` can leave a fix applied, so end every run with `down.sh`. `signed-plans` runs after the fix cases, which leave `guest` unlocked, as it needs.
 
@@ -255,7 +255,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`. A clean machine has none of them. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
+Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth`, which is `clean` there. The tool signs in with a key, and a machine that refuses keys refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
@@ -263,6 +263,40 @@ Each planted machine has one weakness for each check of `checks-library/`. A cle
 | `default-account-unlocked` | Account `guest` with an empty password (`passwd -d`), which `passwd -S` shows as `NP` | `account_state guest`: `unlocked` | `absent` |
 | `management-port-public` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
 | `package-below-fixed` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite, not held |
+
+The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. The files hold these lines:
+
+| Check | Line on a planted machine | Fact and value on a planted machine | Line and value on a clean machine |
+| --- | --- | --- | --- |
+| `ssh-access-limited` | A comment only, so no list is set | `sshd_option` of `allowusers`, `allowgroups`, `denyusers` and `denygroups`: `unset` | `AllowGroups seawall-read seawall-write`, so `allowgroups` has the two groups |
+| `ssh-ciphers-fips` | `Ciphers +aes256-cbc` | `sshd_option ciphers`: the default list and `aes256-cbc` | The FIPS list: that list |
+| `ssh-ciphers-no-weak` | `Ciphers +aes256-cbc` | `sshd_option ciphers`: the default list and `aes256-cbc` | The FIPS list: that list |
+| `ssh-empty-passwords-off` | `PermitEmptyPasswords yes` | `sshd_option permitemptypasswords`: `yes` | `PermitEmptyPasswords no`: `no` |
+| `ssh-gssapi-off` | `GSSAPIAuthentication yes` | `sshd_option gssapiauthentication`: `yes` | `GSSAPIAuthentication no`: `no` |
+| `ssh-hostbased-off` | `HostbasedAuthentication yes` | `sshd_option hostbasedauthentication`: `yes` | `HostbasedAuthentication no`: `no` |
+| `ssh-ignore-rhosts` | `IgnoreRhosts no` | `sshd_option ignorerhosts`: `no` | `IgnoreRhosts yes`: `yes` |
+| `ssh-kex-fips` | `KexAlgorithms +diffie-hellman-group14-sha1` | `sshd_option kexalgorithms`: the default list and `diffie-hellman-group14-sha1` | The FIPS list: that list |
+| `ssh-kex-no-weak` | `KexAlgorithms +diffie-hellman-group14-sha1` | `sshd_option kexalgorithms`: the default list and `diffie-hellman-group14-sha1` | The FIPS list: that list |
+| `ssh-login-grace-time` | `LoginGraceTime 120` | `sshd_option logingracetime`: `120` | `LoginGraceTime 60`: `60` |
+| `ssh-macs-fips` | `MACs +hmac-sha1` | `sshd_option macs`: the default list, which holds `hmac-sha1` | The FIPS list: that list |
+| `ssh-macs-no-weak` | `MACs +hmac-sha1` | `sshd_option macs`: the default list, which holds `hmac-sha1` | The FIPS list: that list |
+| `ssh-match-overrides` | `Match User nobody` with `PermitRootLogin yes` | `sshd_match_keywords`: `permitrootlogin` | No `Match` block: `none` |
+| `ssh-max-auth-tries` | `MaxAuthTries 10` | `sshd_option maxauthtries`: `10` | `MaxAuthTries 4`: `4` |
+| `ssh-max-startups` | `MaxStartups 10:30:100` | `sshd_option maxstartups`: `10:30:100` | `MaxStartups 10:30:60`: `10:30:60` |
+| `ssh-pubkey-auth` | Not planted: the tool signs in with a key | `sshd_option pubkeyauthentication`: `yes` | The default: `yes` |
+| `ssh-root-login-off` | `PermitRootLogin yes` | `sshd_option permitrootlogin`: `yes` | `PermitRootLogin no`: `no` |
+| `ssh-tcp-forwarding-off` | `AllowTcpForwarding yes` | `sshd_option allowtcpforwarding`: `yes` | `AllowTcpForwarding no`: `no` |
+| `ssh-use-pam` | `UsePAM no` | `sshd_option usepam`: `no` | `UsePAM yes`: `yes` |
+| `ssh-x11-forwarding-off` | `X11Forwarding yes` | `sshd_option x11forwarding`: `yes` | `X11Forwarding no`: `no` |
+| `ssh-user-environment-off` | `PermitUserEnvironment yes` | `sshd_option permituserenvironment`: `yes` | `PermitUserEnvironment no`: `no` |
+| `ssh-log-level` | `LogLevel QUIET` | `sshd_option loglevel`: `SILENT` | `LogLevel VERBOSE`: `VERBOSE` |
+| `ssh-banner` | `Banner none` | `sshd_option banner`: `none` | `Banner /etc/issue.net`: `/etc/issue.net` |
+| `ssh-client-alive-count` | `ClientAliveCountMax 3` | `sshd_option clientalivecountmax`: `3` | `ClientAliveCountMax 1`: `1` |
+| `ssh-client-alive-interval` | `ClientAliveInterval 0` | `sshd_option clientaliveinterval`: `0` | `ClientAliveInterval 300`: `300` |
+| `ssh-max-sessions` | `MaxSessions 20` | `sshd_option maxsessions`: `20` | `MaxSessions 10`: `10` |
+| `ssh-x11-localhost` | `X11UseLocalhost no` | `sshd_option x11uselocalhost`: `no` | `X11UseLocalhost yes`: `yes` |
+
+The FIPS lists are those of the `-fips` checks in [checks-library/ssh.toml](../checks-library/ssh.toml). Two checks of one keyword, such as `ssh-ciphers-fips` and `ssh-ciphers-no-weak`, share one file. The default lists of ciphers and key exchanges differ between the two distributions. For those checks, `plants.toml` has one entry for each distribution.
 
 The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image. It has a security update after the release on both distributions. It depends only on libraries that the images have. Only a planted machine holds it. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
@@ -277,7 +311,7 @@ A `default` machine lets the checks read the state of a stock cloud image. It di
 *   The run's host key in place of the image's own host keys.
 *   The package lists and cache of the snapshot under `/var/lib/seawall-range/apt/`, which no apt command of the image reads.
 
-It keeps the image's apt sources, its apt timers, its default account (`debian` or `ubuntu`) and its `PasswordAuthentication` setting. It gets no `10-seawall-range.conf` and no plant. Its apt timers keep running after `up.sh` returns. So an upgrade from the image's own sources can restart a service during a test. The machine's console log shows such an upgrade. After a failed case, `seawall-range-test` prints the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on each `default` machine.
+It keeps the image's apt sources, its apt timers, its default account (`debian` or `ubuntu`) and its `PasswordAuthentication` setting. It gets no `10-seawall-range.conf`, no `11-seawall-range-*.conf` and no plant. Its apt timers keep running after `up.sh` returns. So an upgrade from the image's own sources can restart a service during a test. The machine's console log shows such an upgrade. After a failed case, `seawall-range-test` prints the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on each `default` machine.
 
 ## Move a pin
 

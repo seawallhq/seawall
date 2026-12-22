@@ -18,7 +18,7 @@ Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
 
 ## Add a check
 
-These steps are for a check that reads built facts and, when it has a fix, uses a built step type. The "Status" columns of [docs/designs/check_library.md](docs/designs/check_library.md), "Facts" and "Step types", name the built ones. Such a check needs no change to the helper.
+These steps are for a check that reads built facts and, when it has a fix, uses a built step type. The "Status" columns of [docs/designs/check_library.md](docs/designs/check_library.md), "Facts" and "Step types", name the built ones. Such a check needs no change to the helper. One step type that is not built yet is allowed too: `sshd_set`, with a setting of the table `sshd_settings`. A finding of such a check gives advice only, until the helper performs the step.
 
 A new fact, step type or entry in a closed list of the helper needs a task of its own. It changes `crates/protocol`, so it also changes `helper/SHA256SUMS`, as [AGENTS.md](AGENTS.md), "Build and test", says.
 
@@ -29,6 +29,8 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
 2.  Add a `[[check]]` entry to `checks-library/<area>.toml`. "Check format" in `docs/designs/check_library.md` gives the keys.
     *   An id never changes and is never reused.
     *   `profiles` always holds `strict`. "Profiles" gives the rule for `baseline`.
+    *   A fix with the step `sshd_set` also has the key `setting`, such as `fix = { step = "sshd_set", setting = "maxauthtries-4" }`. The check must read the `sshd_option` of that keyword. Add the keyword to the list of `ssh-match-overrides` too. The advice names the line to write, because a person makes the change today.
+    *   When the check has a new read, the limits of `seawall retest` can be too small. The unit test `the_retest_limits_hold_every_read_of_the_library` in `crates/cli/src/commands/check.rs` then fails. Raise `CHECK_LIMITS` there and `TimeoutStartSec` in `packaging/seawall-retest.service`, and correct the numbers in `docs/agents.md` and `docs/designs/seawall.md`.
     *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
 3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. "Range formats" in `docs/designs/check_library.md` gives the format and the built actions.
     *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
@@ -49,13 +51,12 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     ```
 
 6.  Add the check to the tests that hold a fixed list of the checks:
-    *   `four_checks_in_four_areas` in `crates/checks/tests/library_tests.rs`
+    *   `the_checks_of_each_profile` in `crates/checks/tests/library_tests.rs`, and `SSHD_CHECKS` in the same file for a check that reads `sshd_option` or `sshd_match_keywords`
     *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
     *   The unit tests of `crates/gateway/src/check_flow.rs`
-    *   In `crates/gateway/tests/gateway_tests.rs`: `CHECKS`, sorted by id, `check_server`, `check_batch`, and `assert_check_lines` with its callers
-    *   In the same file, the assertions that count the check lines or read one by its position, such as `lines[3]`
-    *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count and last index in its unit test `a_full_check`
-    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants, so that the fix cases run its fix. A check with `not_on_range` stays out of the list. For a check of one distribution only, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
+    *   In `crates/gateway/tests/gateway_tests.rs`: `CHECKS` for a check outside the SSH options, `check_server`, `check_batch`, and `assert_check_lines` with its callers. The SSH options come from `range/plants.toml`
+    *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with the step `sshd_set` stays out of the list. For a check of one distribution only, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
 7.  Update the documents that name or count the checks:
     *   [checks-library/README.md](checks-library/README.md)
     *   The table "What is planted where" of [range/README.md](range/README.md)
@@ -68,7 +69,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     cargo test --workspace --locked
     ```
 
-The range test expects every check to run on both distributions and to be a finding on every planted machine. A check with `not_on_range`, or for one distribution only, also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
+The range test expects every check to run on both distributions and to be a finding on every planted machine, except the checks of `NOT_PLANTED`. A check for one distribution only also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
 
 The workspace tests name a check without a plant. They do not find a check that is missing from both the expected files and `CHECKS` of the range test. The `integration` job finds it: `full-check` compares `CHECKS` with the library, and `default-expected` compares the expected files with a run.
 

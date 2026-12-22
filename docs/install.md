@@ -138,10 +138,10 @@ Follow these steps on a machine that already runs Seawall, with or without the l
 1.  Settle each open plan, as "Uninstall" says. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
 2.  Build and install the four programs as in step 1 of this guide.
 3.  Do step 2 of this guide again. It creates the user `seawall-lookup` when the machine does not have it.
-4.  Install the units of the gateway and the lookup service:
+4.  Install the units of the gateway, the lookup service and the re-test. The current `seawall retest` can wait longer than an older unit allows. With the older unit, systemd stops it early.
 
     ```sh
-    sudo install -o root -g root -m 0644 packaging/seawall-gatewayd.service packaging/seawall-lookupd.service /etc/systemd/system/
+    sudo install -o root -g root -m 0644 packaging/seawall-gatewayd.service packaging/seawall-lookupd.service packaging/seawall-retest.service /etc/systemd/system/
     sudo systemctl daemon-reload
     ```
 
