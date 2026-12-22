@@ -1,6 +1,6 @@
 //! Tests of the record: the line format, the chain, rotation, reopening, failed writes, the
-//! version of each line, and the fixed samples in `tests/sample/v1/`, `tests/sample/mixed/` and
-//! `tests/sample/v3/`.
+//! version of each line, and the fixed samples in `tests/sample/v1/`, `tests/sample/mixed/`,
+//! `tests/sample/v3/` and `tests/sample/v4/`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -11,7 +11,7 @@ use evidence::{
     Error, Event, Kind, REASONS, Snapshot, State, VERSION, Writer, ZERO_FINGERPRINT, fingerprint,
     read_all, read_chain, verify_chain,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -85,7 +85,7 @@ fn line_has_keys_in_order_no_whitespace_and_one_line_feed() {
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
     let fp = w.append(&event("host-a")).unwrap();
     let expected = concat!(
-        r#"{"v":3,"installation":"inst-1","seq":1,"time":"2026-12-17T10:00:00Z","corr":"c-1","#,
+        r#"{"v":4,"installation":"inst-1","seq":1,"time":"2026-12-17T10:00:00Z","corr":"c-1","#,
         r#""kind":"check","component":"gateway","target":"host-a","action":null,"#,
         r#""inputs":{"port":22,"step":"ssh"},"outputs":["x"],"state":"finding","#,
         r#""prev":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
@@ -730,11 +730,8 @@ fn v3_sample_events() -> Vec<Event> {
 /// `tests/sample/v3/record`, byte for byte, and the last fingerprint is in
 /// `tests/sample/v3/last-fingerprint`.
 ///
-/// The mixed sample is a byte prefix of the version 3 record, checked before anything else. With
-/// the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
-/// `tests/sample/v3/record` and the last fingerprint into `tests/sample/v3/last-fingerprint`
-/// instead of comparing them. So a bless rewrites only the version 3 part. Use it only after an
-/// intended change of the line format.
+/// The mixed sample is a byte prefix of the version 3 record, checked before anything else. The
+/// version 3 sample is frozen: no run rewrites it, also not under `EVIDENCE_BLESS=1`.
 #[test]
 fn v3_sample_written_by_the_crate() {
     let mixed = sample_dir().join("mixed").join("record");
@@ -762,16 +759,6 @@ fn v3_sample_written_by_the_crate() {
 
     let names = file_names(&dir);
     let sample = sample_dir().join("v3");
-    if blessing() {
-        let record = sample.join("record");
-        let _ = fs::remove_dir_all(&record);
-        fs::create_dir_all(&record).unwrap();
-        for name in &names {
-            fs::copy(dir.join(name), record.join(name)).unwrap();
-        }
-        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
-        return;
-    }
     assert_eq!(file_names(&sample.join("record")), names);
     for name in &names {
         assert_eq!(
@@ -790,10 +777,6 @@ fn v3_sample_written_by_the_crate() {
 /// the fingerprint in `tests/sample/v3/last-fingerprint`, and the lines keep their own `v`.
 #[test]
 fn v3_sample_verified_by_the_crate() {
-    // Under EVIDENCE_BLESS=1, the test above rewrites the version 3 sample on another thread.
-    if blessing() {
-        return;
-    }
     let sample = sample_dir().join("v3");
     let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
     let mut versions = Vec::new();
@@ -803,6 +786,336 @@ fn v3_sample_verified_by_the_crate() {
     .unwrap();
     assert_eq!(fp, expected.trim_end_matches('\n'));
     assert_eq!(versions, [[1; 7].as_slice(), &[2; 9], &[3; 7]].concat());
+}
+
+/// The size limit of the version 4 part of its sample. A `model_call` line has more than half of
+/// [`SAMPLE_MAX_BYTES`], so the larger limit puts more than one version 4 line into a file.
+const SAMPLE_V4_MAX_BYTES: u64 = 4096;
+
+/// The version 4 events that the version 4 sample appends to the version 3 sample: a `model_call`
+/// with each of its states, a `draft`, a `withdrawal` and an `evaluation`, and the `intent` of a
+/// call and the `approval` of a draft. The digests and the user are made up.
+fn v4_sample_events() -> Vec<Event> {
+    let base = |time: &str, kind: Kind, state: Option<State>, action: &str, request: Value| Event {
+        version: 4,
+        installation: "inst-sample".into(),
+        time: time.into(),
+        corr: Some("corr-6".into()),
+        kind,
+        component: Some("gateway".into()),
+        target: None,
+        action: Some(action.into()),
+        inputs: json!({
+            "caller": {"role": "approver", "uid": 1001, "user": "alice"},
+            "request": request,
+        }),
+        outputs: json!({}),
+        state,
+    };
+    // Adds the fields of `fields` to the inputs, beside the caller and the request.
+    let with_inputs = |mut e: Event, fields: Value| {
+        let inputs = e.inputs.as_object_mut().unwrap();
+        inputs.extend(fields.as_object().unwrap().clone());
+        e
+    };
+    let draft_new = json!({
+        "op": "draft_new",
+        "id": "libde265-dsa",
+        "map": {"libde265": ["libde265-0"]},
+        "route": "local",
+    });
+    let prompt = json!({
+        "task": "draft_check",
+        "route": "local",
+        "prompt_sha256": "1".repeat(64),
+        "prompt_bytes": 5834,
+        "template_sha256": "2".repeat(64),
+        "input_sha256": "3".repeat(64),
+        "config_sha256": "4".repeat(64),
+    });
+    let model = json!({
+        "url": "http://127.0.0.1:8080/v1",
+        "model": "gpt-oss-120b",
+        "model_sha256": "5".repeat(64),
+        "model_file": "matched",
+    });
+    let intent = with_inputs(
+        base(
+            "2026-12-20T09:00:00Z",
+            Kind::Intent,
+            None,
+            "model_call",
+            draft_new.clone(),
+        ),
+        prompt.clone(),
+    );
+    let call = |time: &str, corr: &str, state: State, outputs: Value| {
+        let e = base(
+            time,
+            Kind::ModelCall,
+            Some(state),
+            "draft_new",
+            draft_new.clone(),
+        );
+        let mut e = with_inputs(with_inputs(e, prompt.clone()), model.clone());
+        e.corr = Some(corr.into());
+        e.outputs = outputs;
+        e
+    };
+    let answered = call(
+        "2026-12-20T09:00:41Z",
+        "corr-6",
+        State::Answered,
+        json!({
+            "output_sha256": "6".repeat(64),
+            "output_bytes": 912,
+            "http_status": 200,
+            "elapsed_ms": 41230,
+            "input_tokens": 1611,
+            "output_tokens": 240,
+            "model_reported": "gpt-oss-120b",
+            "cost_microusd": 0,
+            "cost_source": "none",
+            "month_spent_microusd": null,
+            "reason": null,
+        }),
+    );
+    // A call without an answer has no output, no tokens and no model name.
+    let no_answer = |elapsed_ms: u64, reason: &str| {
+        json!({
+            "output_sha256": null,
+            "output_bytes": null,
+            "http_status": null,
+            "elapsed_ms": elapsed_ms,
+            "input_tokens": null,
+            "output_tokens": null,
+            "model_reported": null,
+            "cost_microusd": 0,
+            "cost_source": "none",
+            "month_spent_microusd": null,
+            "reason": reason,
+        })
+    };
+    let mut draft = with_inputs(
+        base(
+            "2026-12-20T09:00:42Z",
+            Kind::Draft,
+            None,
+            "draft_new",
+            draft_new.clone(),
+        ),
+        json!({
+            "id": "libde265-dsa",
+            "origin": "model",
+            "source": null,
+            "model_call": "7".repeat(64),
+        }),
+    );
+    draft.outputs = json!({
+        "digest": "8".repeat(64),
+        "valid": true,
+        "reason": null,
+        "packages": [{
+            "package": "libde265-0",
+            "distribution": "debian 13",
+            "fixed_version": "1.0.15-1+deb13u1",
+        }],
+        "marks": [{"package": "in_input", "fixed_version": "in_input"}],
+    });
+    let mut approval = with_inputs(
+        base(
+            "2026-12-20T09:10:00Z",
+            Kind::Approval,
+            None,
+            "check_approve",
+            json!({"op": "check_approve", "digest": "8".repeat(64)}),
+        ),
+        json!({"digest": "8".repeat(64)}),
+    );
+    approval.corr = None;
+    approval.outputs = json!({"id": "libde265-dsa", "class": "human-only", "origin": "model"});
+    let mut withdrawal = with_inputs(
+        base(
+            "2026-12-20T09:40:00Z",
+            Kind::Withdrawal,
+            None,
+            "check_withdraw",
+            json!({"op": "check_withdraw", "id": "libde265-dsa"}),
+        ),
+        json!({"id": "libde265-dsa"}),
+    );
+    withdrawal.corr = None;
+    withdrawal.outputs = json!({"digest": "8".repeat(64)});
+    let mut evaluation = with_inputs(
+        base(
+            "2026-12-20T10:00:00Z",
+            Kind::Evaluation,
+            None,
+            "model_evaluate",
+            json!({"op": "model_evaluate", "runs": 2, "route": "local"}),
+        ),
+        json!({
+            "runs": 2,
+            "route": "local",
+            "eval_set_sha256": "9".repeat(64),
+            "config_sha256": "4".repeat(64),
+        }),
+    );
+    evaluation = with_inputs(evaluation, model.clone());
+    evaluation.corr = Some("corr-9".into());
+    evaluation.outputs = json!({
+        "fixtures": {
+            "curl": {"accepted": 0, "failed": 2, "wrong_in_input": 0},
+            "libde265": {"accepted": 2, "failed": 0, "wrong_in_input": 0},
+        },
+        "meets_default_bar": false,
+        "meets_option_bar": false,
+    });
+    vec![
+        intent,
+        answered,
+        draft,
+        approval,
+        call(
+            "2026-12-20T09:30:00Z",
+            "corr-7",
+            State::Failed,
+            no_answer(600_000, "timeout"),
+        ),
+        call(
+            "2026-12-20T09:35:00Z",
+            "corr-8",
+            State::Refused,
+            no_answer(0, "model_digest_mismatch"),
+        ),
+        withdrawal,
+        evaluation,
+    ]
+}
+
+/// The version 4 sample written by the crate: a writer opened on a copy of the version 3 sample,
+/// with the limit `SAMPLE_V4_MAX_BYTES`, appends the version 4 events. The files are exactly those
+/// of `tests/sample/v4/record`, byte for byte, and the last fingerprint is in
+/// `tests/sample/v4/last-fingerprint`.
+///
+/// The version 3 sample is a byte prefix of the version 4 record, checked before anything else.
+/// With the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
+/// `tests/sample/v4/record` and the last fingerprint into `tests/sample/v4/last-fingerprint`
+/// instead of comparing them. So a bless rewrites only the version 4 part. Use it only after an
+/// intended change of the line format.
+#[test]
+fn v4_sample_written_by_the_crate() {
+    let v3 = sample_dir().join("v3").join("record");
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    fs::create_dir_all(&dir).unwrap();
+    for name in file_names(&v3) {
+        fs::copy(v3.join(&name), dir.join(&name)).unwrap();
+    }
+    // The writer goes on from the last version 3 line: the next `seq`, and its fingerprint in
+    // `prev`.
+    let v3_last = verify_chain(&v3).unwrap();
+    let mut w = Writer::open(&dir, SAMPLE_V4_MAX_BYTES).unwrap();
+    assert_eq!(w.seq(), 23);
+    let mut last = String::new();
+    for e in v4_sample_events() {
+        last = w.append(&e).unwrap();
+    }
+    drop(w);
+    assert!(concatenated(&dir).starts_with(&concatenated(&v3)));
+    let first = &read_all(&dir).unwrap()[23];
+    assert_eq!(first["v"], 4);
+    assert_eq!(first["seq"], 24);
+    assert_eq!(first["prev"], v3_last.as_str());
+
+    let names = file_names(&dir);
+    // A file with two version 4 lines lets an edited line break the chain inside its file.
+    let mut most = 0;
+    for name in &names {
+        let v4: Vec<String> = lines(&dir.join(name))
+            .into_iter()
+            .filter(|l| l.starts_with(r#"{"v":4,"#))
+            .collect();
+        assert!(v4.iter().all(|l| l.len() < 2048), "{name}");
+        most = most.max(v4.len());
+    }
+    assert!(most >= 2, "no file holds two version 4 lines");
+
+    let sample = sample_dir().join("v4");
+    if blessing() {
+        let record = sample.join("record");
+        let _ = fs::remove_dir_all(&record);
+        fs::create_dir_all(&record).unwrap();
+        for name in &names {
+            fs::copy(dir.join(name), record.join(name)).unwrap();
+        }
+        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
+        return;
+    }
+    assert_eq!(file_names(&sample.join("record")), names);
+    for name in &names {
+        assert_eq!(
+            fs::read(dir.join(name)).unwrap(),
+            fs::read(sample.join("record").join(name)).unwrap(),
+            "{name} differs from the version 4 sample"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(sample.join("last-fingerprint")).unwrap(),
+        format!("{last}\n")
+    );
+}
+
+/// The version 4 sample verified by the crate: `read_chain` on `tests/sample/v4/record` returns
+/// the fingerprint in `tests/sample/v4/last-fingerprint`, and the lines keep their own `v`.
+#[test]
+fn v4_sample_verified_by_the_crate() {
+    // Under EVIDENCE_BLESS=1, the test above rewrites the version 4 sample on another thread.
+    if blessing() {
+        return;
+    }
+    let sample = sample_dir().join("v4");
+    let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
+    let mut versions = Vec::new();
+    let fp = read_chain(sample.join("record"), |line| {
+        versions.push(line["v"].as_u64().unwrap());
+    })
+    .unwrap();
+    assert_eq!(fp, expected.trim_end_matches('\n'));
+    assert_eq!(
+        versions,
+        [[1; 7].as_slice(), &[2; 9], &[3; 7], &[4; 8]].concat()
+    );
+}
+
+/// One changed character in a version 4 line of the version 4 sample breaks the chain at the next
+/// line.
+#[test]
+fn edited_version_4_line_fails() {
+    // Under EVIDENCE_BLESS=1, a test above rewrites the version 4 sample on another thread.
+    if blessing() {
+        return;
+    }
+    let v4 = sample_dir().join("v4").join("record");
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    fs::create_dir_all(&dir).unwrap();
+    for name in file_names(&v4) {
+        fs::copy(v4.join(&name), dir.join(&name)).unwrap();
+    }
+    // The first version 4 line follows the three lines of the last file of the version 3 sample.
+    let path = file(&dir, 7);
+    let mut l = lines(&path);
+    assert!(l[3].starts_with(r#"{"v":4,"#) && l.len() > 4);
+    let edited = l[3].replace("2026-12-20T09:00:00Z", "2026-12-20T09:00:09Z");
+    assert_ne!(edited, l[3]);
+    l[3] = edited;
+    fs::write(&path, l.concat()).unwrap();
+    let err = verify_chain(&dir).unwrap_err();
+    assert!(
+        matches!(&err, Error::BrokenChain { line: 5, file, .. } if *file == path),
+        "{err}"
+    );
 }
 
 /// A record of one version 1 line and then `bad`, written with `to_line` and the right `prev`.
@@ -828,7 +1141,7 @@ fn reason_of(err: &Error) -> &str {
 
 /// Each line is checked under its own version: a kind and an outcome state are refused in a line
 /// of the version before the one that brings them, and pass in every version from that one on.
-/// `v` 0 and 4 are refused. The writer refuses the same events and writes nothing.
+/// `v` 0 and 5 are refused. The writer refuses the same events and writes nothing.
 #[test]
 fn lines_are_checked_under_their_own_version() {
     let with = |version: u64, kind: Kind, state: Option<State>| {
@@ -871,6 +1184,12 @@ fn lines_are_checked_under_their_own_version() {
     for state in [State::Completed, State::Stopped] {
         cases.push((3, Kind::Outcome, Some(state)));
     }
+    for state in [State::Answered, State::Failed, State::Refused] {
+        cases.push((4, Kind::ModelCall, Some(state)));
+    }
+    for kind in [Kind::Draft, Kind::Withdrawal, Kind::Evaluation] {
+        cases.push((4, kind, None));
+    }
     for (brought_by, kind, state) in cases {
         let before = brought_by - 1;
         let text = match (kind, state) {
@@ -889,7 +1208,7 @@ fn lines_are_checked_under_their_own_version() {
     }
 
     // A kind of an earlier version with a state that it does not take is still checked.
-    for version in [2, 3] {
+    for version in [2, 3, 4] {
         refused(
             version,
             Kind::Intent,
@@ -911,17 +1230,45 @@ fn lines_are_checked_under_their_own_version() {
         "kind discovery does not allow state proved in version 3",
     );
 
-    for v in [0, 4] {
+    // The new states are those of `model_call` alone, which always has one of its three.
+    for version in [3, 4] {
+        refused(
+            version,
+            Kind::Outcome,
+            Some(State::Answered),
+            &format!("kind outcome does not allow state answered in version {version}"),
+        );
+    }
+    refused(
+        4,
+        Kind::ModelCall,
+        None,
+        "kind model_call does not allow state null in version 4",
+    );
+    refused(
+        4,
+        Kind::ModelCall,
+        Some(State::Applied),
+        "kind model_call does not allow state applied in version 4",
+    );
+    refused(
+        4,
+        Kind::Draft,
+        Some(State::Answered),
+        "kind draft does not allow state answered in version 4",
+    );
+
+    for v in [0, 5] {
         refused(
             v,
             Kind::Check,
             Some(State::Clean),
-            &format!("v is {v}, not from 1 to 3"),
+            &format!("v is {v}, not from 1 to 4"),
         );
     }
 }
 
-/// Events of versions 1, 2 and 3, written with the writer, come back with their own `v`. A line
+/// Events of versions 1 to 4, written with the writer, come back with their own `v`. A line
 /// of a lower version than the line before it is refused by the reader, also across files, and by
 /// the writer, also after it opens the record again.
 #[test]
@@ -934,7 +1281,7 @@ fn event_version_round_trips() {
     let tmp = TempDir::new();
     let dir = tmp.record();
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
-    let versions = [1, 1, 2, 2, 3, 3];
+    let versions = [1, 1, 2, 2, 3, 3, 4, 4];
     for v in versions {
         w.append(&versioned("host-a", v)).unwrap();
     }
@@ -949,34 +1296,34 @@ fn event_version_round_trips() {
     assert_eq!(all, versions);
 
     // The writer refuses a lower version and writes nothing, also after a reopen.
-    for old in [1, 2] {
+    for old in [1, 2, 3] {
         let err = w.append(&versioned("host-b", old)).unwrap_err();
         assert!(
             matches!(
                 &err,
-                Error::VersionLowered { version, previous: 3 } if *version == old
+                Error::VersionLowered { version, previous: 4 } if *version == old
             ),
             "{err}"
         );
         assert_eq!(
             err.to_string(),
-            format!("v is {old}, lower than v 3 of the previous line")
+            format!("v is {old}, lower than v 4 of the previous line")
         );
     }
     drop(w);
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
-    for old in [1, 2] {
+    for old in [1, 2, 3] {
         assert!(matches!(
             w.append(&versioned("host-b", old)),
             Err(Error::VersionLowered { .. })
         ));
     }
     assert_eq!(verify_chain(&dir).unwrap(), fp);
-    assert_eq!(read_all(&dir).unwrap().len(), 6);
+    assert_eq!(read_all(&dir).unwrap().len(), 8);
 
     // The reader refuses a lower version after a higher one, in the same file and in the next
     // file.
-    for (old, previous) in [(1, 2), (1, 3), (2, 3)] {
+    for (old, previous) in [(1, 2), (1, 3), (2, 3), (1, 4), (2, 4), (3, 4)] {
         for next_file in [false, true] {
             let tmp = TempDir::new();
             let dir = tmp.record();

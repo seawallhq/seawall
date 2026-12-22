@@ -1,6 +1,6 @@
 # Evidence record format
 
-This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. Version 3 comes from the design section [Record](designs/domain_assessment.md#record) of domain assessment. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
+This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. Version 3 comes from the design section [Record](designs/domain_assessment.md#record) of domain assessment. Version 4 comes from the design section [Record](designs/models_local_operation.md#record) of models and local operation. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
 
 ## Files
 
@@ -16,7 +16,7 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 
 | Key | Type |
 | --- | --- |
-| `v` | integer from `1` to `3`, the version of the line |
+| `v` | integer from `1` to `4`, the version of the line |
 | `installation` | string |
 | `seq` | integer from 1, the previous line's `seq` plus 1 |
 | `time` | string, as the caller writes it |
@@ -36,26 +36,32 @@ The crate writes every value with `serde_json`. It sorts the object keys inside 
 
 ## Versions
 
-Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes new lines as version 3. A record that an older gateway wrote keeps its version 1 and version 2 lines, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of that older line in `prev`. So one record can hold version 1 lines, then version 2 lines and then version 3 lines. The keys, the fingerprints and the chain are the same in every version.
+Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes every new line as version 4, also a line of an earlier kind.
+
+A record that an older gateway wrote keeps its lines of versions 1 to 3, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of that older line in `prev`. So one record can hold lines of all four versions, in the order of the versions. The keys, the fingerprints and the chain are the same in every version.
 
 A line's `v` is never lower than the `v` of the line before it, also across files. A version 1 line after a version 2 line is malformed: `v is 1, lower than v 2 of the previous line`.
 
-A gateway, a command line or a verifier that knows only versions 1 and 2 refuses a record that has a version 3 line. Upgrade all three before you read such a record.
+A gateway, a command line or a verifier that knows only versions 1 to 3 refuses a record that has a version 4 line. The error gives the first such line and the reason `v is 4, not from 1 to 3`. An older gateway does not start on such a record.
+
+Upgrade all three before you read the record. A downgrade is not supported.
 
 ## Kinds and states
 
 | Kind | Versions | States |
 | --- | --- | --- |
-| `check` | 1 to 3 | `finding`, `clean`, `not_checked` or `check_failed` |
+| `check` | 1 to 4 | `finding`, `clean`, `not_checked` or `check_failed` |
 | `outcome` | 1 | `applied`, `reversed`, `failed` or `unknown` |
 | `outcome` | 2 | the four of version 1, and `not_started`, `watch_passed` or `watch_failed` |
-| `outcome` | 3 | the seven of version 2, and `completed` or `stopped` |
-| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 to 3 | `null` |
-| `run`, `read`, `exception`, `data_import` | 2 and 3 | `null` |
-| `proof` | 3 | `proved`, `not_proved` or `null` |
-| `discovery` | 3 | `null` |
+| `outcome` | 3 and 4 | the seven of version 2, and `completed` or `stopped` |
+| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 to 4 | `null` |
+| `run`, `read`, `exception`, `data_import` | 2 to 4 | `null` |
+| `proof` | 3 and 4 | `proved`, `not_proved` or `null` |
+| `discovery` | 3 and 4 | `null` |
+| `model_call` | 4 | `answered`, `failed` or `refused` |
+| `draft`, `withdrawal`, `evaluation` | 4 | `null` |
 
-A kind is malformed in a line of a version that does not have it, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 3 is malformed: `v is 4, not from 1 to 3`.
+A kind is malformed in a line of a version that does not have it, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 4 is malformed: `v is 5, not from 1 to 4`.
 
 What each kind of version 1 records is in the design section [Record](designs/seawall.md#record). The kinds of version 2 record these events:
 
@@ -69,11 +75,20 @@ The kinds of version 3 record these events:
 *   `proof`: the gateway made the token that proves control of a domain, or checked it. A line for a new token has state `null`. A line for a check has state `proved` or `not_proved`.
 *   `discovery`: a run found, changed or lost a host of a domain.
 
-The `outcome` states `completed` and `stopped` give the end of a run on domains. The readers accept the kinds and states that version 3 adds, but no part of the tool writes them (not built yet). The fields of these lines come with the code that writes them.
+The `outcome` states `completed` and `stopped` give the end of a run on domains. The fields of the version 3 lines come with the code that writes them.
+
+The kinds of version 4 record these events:
+
+*   `model_call`: a call to a model ended. The state is `answered` when the model gave a usable answer and `failed` when it did not. It is `refused` when the model service refused the call.
+*   `draft`: a draft of a check file was stored.
+*   `withdrawal`: an approver withdrew an approved check file.
+*   `evaluation`: an evaluation of a model ended.
+
+The readers accept the kinds and states that versions 3 and 4 add, but no part of the tool writes them, or a line with the fields of "Fields of the version 4 lines" (not built yet).
 
 ## Fields in outputs, version 2
 
-Version 2 adds no key to a line. Its new fields live in `outputs`, and version 3 lines have them too:
+Version 2 adds no key to a line. Its new fields live in `outputs`, and lines of versions 3 and 4 have them too:
 
 | Kind | Fields in `outputs` |
 | --- | --- |
@@ -103,9 +118,26 @@ The passing line also holds `host_key` and `helper_checksum`. The refusal lines 
 
 The passing line of `scope_check` also holds `approver_keys`: the approver keys of the tool's machine that the target lacks, and the revoked keys that it still enrolls. When the gateway did not compare the keys, the field gives the reason. It holds key ids and fingerprints only, and [agents.md](agents.md), "The scope_check operation", gives its fields. The passing lines of `check`, `retest` and `fix_plan` do not hold it.
 
+## Fields of the version 4 lines
+
+Version 4 adds no key to a line. Its new fields live in `inputs` and `outputs`. `inputs` also holds `caller` and `request`, as on every line of a request. Two earlier kinds, `intent` and `approval`, get a new action each.
+
+| Kind | `action` | Fields in `inputs` | Fields in `outputs` |
+| --- | --- | --- | --- |
+| `intent` | `model_call` | `task`, `route`, `prompt_sha256`, `prompt_bytes`, `template_sha256`, `input_sha256`, `config_sha256` | none |
+| `model_call` | `model_test`, `draft_new` or `model_evaluate` | the fields of the `intent` line, and `url`, `model`, `model_sha256`, `model_file` (`matched`, `not_checked` or `remote`). A call on the hosted route adds `kind`, `providers`, `request_fields`, `confirmed` | `output_sha256`, `output_bytes`, `http_status`, `elapsed_ms`, `input_tokens`, `output_tokens`, `model_reported`, `cost_microusd`, `cost_source`, `month_spent_microusd`, `reason` |
+| `draft` | `draft_add` or `draft_new` | `id`, `origin`, `source`, and for a model draft `model_call`, the fingerprint of the `model_call` line | `digest`, `valid`, `reason`, `packages`, `marks` |
+| `approval` | `check_approve` | `digest` | `id`, `class`, `origin` |
+| `withdrawal` | `check_withdraw` | `id` | `digest` |
+| `evaluation` | `model_evaluate` | `runs`, `route`, `url`, `eval_set_sha256`, `config_sha256`, `model`, `model_sha256`, `model_file` | for each fixture `accepted`, `failed` and `wrong_in_input`, then `meets_default_bar`, `meets_option_bar` |
+
+The `intent` line comes before the call starts, and the `model_call` line after it ends. A field whose name ends in `_sha256`, and `digest`, hold a SHA-256 value in lower-case hexadecimal. The line names a prompt, an advisory or an answer by its digest and does not hold the text. The design section [New and changed kinds](designs/models_local_operation.md#new-and-changed-kinds) gives the meaning of each field.
+
+The readers do not check these fields. The reasons of the `model_call` and `draft` lines come with the code that writes them.
+
 ## Reasons, version 2
 
-A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Version 3 lines use the same reasons. A reason can appear on more than one kind.
+A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Lines of versions 3 and 4 use the same reasons. A reason can appear on more than one kind.
 
 | Reason | Kinds | When |
 | --- | --- | --- |
@@ -222,18 +254,19 @@ Only an anchor that the operator stored off the machine shows them, as `ANCHOR M
 
 ## The fixed samples
 
-[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds three records, each with its last fingerprint in `last-fingerprint`:
+[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds four records, each with its last fingerprint in `last-fingerprint`:
 
 *   `v1/`, the version 1 sample: seven version 1 lines in two files, one line of each kind of version 1 but `control`. It is frozen: no test rewrites it.
 *   `mixed/`, the mixed sample: the version 1 sample, continued with version 2 lines. It adds one line of each kind and one `outcome` line with each state that version 2 brings. It also adds a `check` and an `approval` line with version 2 fields. The version 1 sample is a byte prefix of it. It is frozen too.
-*   `v3/`, the version 3 sample: the mixed sample, continued with seven version 3 lines. Three are `proof` lines: one for each state, `null` included. The others are a `discovery` line, a `check` line of a domain, and an `outcome` line each for `completed` and `stopped`. The mixed sample is a byte prefix of it.
+*   `v3/`, the version 3 sample: the mixed sample, continued with seven version 3 lines. Three are `proof` lines: one for each state, `null` included. The others are a `discovery` line, a `check` line of a domain, and an `outcome` line each for `completed` and `stopped`. The mixed sample is a byte prefix of it. The version 3 sample is frozen too.
+*   `v4/`, the version 4 sample: the version 3 sample, continued with eight version 4 lines. Three are `model_call` lines, one for each state. The others are a `draft`, a `withdrawal` and an `evaluation` line, the `intent` line of a call and the `approval` line of a draft. The version 3 sample is a byte prefix of it.
 
-The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate` and `v3_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate` and `v3_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the three samples and on edited copies of them.
+The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate`, `v3_sample_written_by_the_crate` and `v4_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate`, `v3_sample_verified_by_the_crate` and `v4_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the four samples and on edited copies of them.
 
-After an intended change of the line format, rebuild the version 3 lines of `v3/` and commit them:
+After an intended change of the line format, rebuild the version 4 lines of `v4/` and commit them:
 
 ```sh
-EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v3_sample_written_by_the_crate
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v4_sample_written_by_the_crate
 ```
 
-Before it writes anything, the test checks that the mixed sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 3 lines.
+Before it writes anything, the test checks that the version 3 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 4 lines.
