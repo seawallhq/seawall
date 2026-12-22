@@ -187,7 +187,8 @@ where
     Ok(flags)
 }
 
-/// The old names that sshd takes in a `Match` block, each with the name that `sshd -T` prints.
+/// The old names that sshd takes in a `Match` block, each with its name in newer OpenSSH releases.
+/// `sshd -T` of OpenSSH 8.2 and 8.4 still prints the last two old names.
 const OLD_NAMES: [(&str, &str); 4] = [
     (
         "challengeresponseauthentication",
@@ -199,7 +200,8 @@ const OLD_NAMES: [(&str, &str); 4] = [
 ];
 
 /// The value of `sshd_match_keywords`: the lower-case keyword of each line inside a `Match` block,
-/// one per line, sorted, each once, or `none`. An old name gives the name that `sshd -T` prints.
+/// one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH
+/// releases, on every release.
 /// The value holds no value of an option and no condition of a `Match` line.
 ///
 /// `main`, `expand` and the rules of the scan are those of [`match_flags`]. A keyword in a `Match`

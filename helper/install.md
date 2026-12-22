@@ -11,7 +11,7 @@ The operator installs the Seawall helper on each target server with their own ad
 
 The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
 
-The steps hold for Debian 13 and Ubuntu 24.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder.
+The steps hold for Debian 13 and Ubuntu 24.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder. "Older releases" gives the limits on Debian 11 and 12 and on Ubuntu 20.04 and 22.04 LTS.
 
 ## What you need
 
@@ -289,7 +289,7 @@ The value of an environment variable or a command can hold a credential, so `ssh
 
 A check reads the words `unset`, `absent` and `not-found` as not set. When a value is one of these words, such as in `AllowGroups absent`, `sshd_option` exits 1. The five keywords give `set` for these words. For `allowusers`, `allowgroups`, `denyusers` and `denygroups`, it exits 1 for the word `none` too. There, `none` is the name of a user or a group.
 
-`sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name that `sshd -T` uses. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
+`sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name of newer OpenSSH releases, on every release. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. On Ubuntu 20.04 and Debian 11, `sshd -T` still prints the old names of the last two. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
@@ -539,7 +539,7 @@ What each step type does:
 
 | Step type | The step | The saved prior state | The reverse |
 | --- | --- | --- | --- |
-| `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
+| `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with the lines `PasswordAuthentication no`, `KbdInteractiveAuthentication no` and `ChallengeResponseAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
 | `account_lock <name>` | Runs `usermod -L -e 1 <name>`, which locks the password and expires the account. sshd then refuses a password login and a key login to the account. Open sessions stay | The status letter of `passwd -S` (`L`, `P` or `NP`) and the prior expiry date, field 8 of `getent shadow <name>`, which is empty for never | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d`. Then `chage -E -1 <name>` puts back an empty expiry date, and `chage -E <days> <name>` any other |
 | `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves. The confirmed step also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which a reboot loads | The table name | Removes the table file, then deletes the table |
 
@@ -617,6 +617,19 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 *   A stop of `nftables.service`, which flushes every table.
 *   A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`.
 *   On Ubuntu 24.04, a start of `firewalld.service` while `nftables.service` runs. systemd then stops `nftables.service`.
+
+## Older releases
+
+The helper also runs on Debian 12, Debian 11, Ubuntu 22.04 LTS and Ubuntu 20.04 LTS. No check lists these releases yet, so `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target.
+
+The facts and the firewall boot unit ran in containers of the four releases. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
+
+The limits on these releases are:
+
+*   Ubuntu 20.04 has Linux 5.4, which has no `openat2` system call. The helper then opens a path one part at a time, and still refuses a link on it. The runs of this second way used a newer kernel with `openat2` turned off. No run on Linux 5.4 is done yet.
+*   On Ubuntu 20.04, `ufw` loads its rules through `iptables-legacy` by default, and the helper does not see them. `listening` can then give `firewall=allowed` for a port that `ufw` blocks, and `firewall_input` gives `none accept no no`. With these values, two checks can be `clean` by mistake. `firewall-ufw-rate-limit` can miss a `ufw` that does not limit SSH. `firewall-one-manager` can miss a `ufw` beside another firewall manager.
+*   On Ubuntu 20.04 and Debian 11, `sshd_option` gives `unset` for `pubkeyacceptedalgorithms` and `hostbasedacceptedalgorithms`. `sshd -T` prints them there as `pubkeyacceptedkeytypes` and `hostbasedacceptedkeytypes`.
+*   On Ubuntu 20.04, systemd uses control groups of version 1 and version 2 together. `listening_ports` reads the unit of a socket from the version 2 line of `/proc/<pid>/cgroup`. No run on such a system is done yet. If that line does not name the unit, the fact prints `-`. That can cause a false finding, never a false `clean`.
 
 ## The saved states, the lock and the timers
 

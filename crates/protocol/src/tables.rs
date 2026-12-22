@@ -1048,14 +1048,16 @@ pub const SUDO_DEFAULT_VALUES: [&str; 2] = ["logfile", "timestamp_timeout"];
 
 /// A program that the helper runs, by its absolute path. docs/designs/check_library.md, "The
 /// Rust helper", "Code rules", lists them. The table holds the programs of both sides, read and
-/// write. The paths are those of the packages of Debian 13 and Ubuntu 24.04, both merged-`/usr`.
+/// write. The paths are those of the packages. `systemctl` and `ss` are named in `/bin`: a system
+/// whose `/usr` is not merged, such as an upgraded Debian 11, has them only there, and on a merged
+/// one `/bin` is a link to `/usr/bin`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Program {
     /// `/usr/sbin/sshd`, package `openssh-server`.
     Sshd,
-    /// `/usr/bin/systemctl`, package `systemd`.
+    /// `/bin/systemctl`, package `systemd`.
     Systemctl,
-    /// `/usr/bin/ss`, package `iproute2`.
+    /// `/bin/ss`, package `iproute2`.
     Ss,
     /// `/usr/sbin/nft`, package `nftables`.
     Nft,
@@ -1112,8 +1114,8 @@ impl Program {
     pub fn path(self) -> &'static str {
         match self {
             Self::Sshd => "/usr/sbin/sshd",
-            Self::Systemctl => "/usr/bin/systemctl",
-            Self::Ss => "/usr/bin/ss",
+            Self::Systemctl => "/bin/systemctl",
+            Self::Ss => "/bin/ss",
             Self::Nft => "/usr/sbin/nft",
             Self::Passwd => "/usr/bin/passwd",
             Self::DpkgQuery => "/usr/bin/dpkg-query",
@@ -1138,5 +1140,12 @@ mod tests {
             assert!(!path.contains("//") && !path.ends_with('/'), "{program:?}");
             assert_eq!(path.rsplit('/').next(), Some(program.name()), "{program:?}");
         }
+    }
+
+    /// The two programs that a system whose `/usr` is not merged has only in `/bin`.
+    #[test]
+    fn systemctl_and_ss_are_named_in_bin() {
+        assert_eq!(Program::Systemctl.path(), "/bin/systemctl");
+        assert_eq!(Program::Ss.path(), "/bin/ss");
     }
 }
