@@ -151,7 +151,7 @@ Each check line must have a fingerprint of 64 hexadecimal digits.
 
 | Case | Gateway and target | What passes |
 | --- | --- | --- |
-| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. `firewall-ufw-rate-limit`, `firewall-one-manager` and `boot-os-supported` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be the 106 of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
+| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. `firewall-ufw-rate-limit`, `firewall-one-manager` and `boot-os-supported` are `clean` on the planted machines too, because only a variant plants them. The checks are those of the first clean machine's lines, which must be those of `CHECKS` in [src/inspect.rs](src/inspect.rs). The second call prints and exits as "The text form" says |
 | `clean-target` | `gateway-main`, `--target` the clean machine | Exit 0, and each check is `clean` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
 | `helper-checksum` | `gateway-helper`, `--target` the clean machine | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
@@ -527,12 +527,9 @@ The failed case and the exit code stay the same.
 ## Files
 
 *   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH sessions and their calls.
-    These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal.
-    So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks.
-    The SSH sessions and the cases are Linux only.
+    The SSH sessions and the cases are Linux only, and the other parts run on every host.
 *   [src/connect.rs](src/connect.rs): the SSH connection: the pinned host key, the sign-in and the attempts after a failed connection.
-    It has unit tests on every host.
-    The program itself uses it on Linux only.
+    The program uses it on Linux only, and its unit tests run on every host.
 *   [src/domain/mod.rs](src/domain/mod.rs): the domain suite: its arguments, the run of the scripts and the cases, the time limits and the signals.
     [src/domain/tests.rs](src/domain/tests.rs) runs it with stub scripts.
 *   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.
@@ -540,16 +537,12 @@ The failed case and the exit code stay the same.
 *   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
 *   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`.
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files.
-    The loader, the scope edits, the source edits, the tree copy, the text call, and the start and the stop of a process have unit tests.
-*   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as unit-tested functions.
+*   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON and of the text form as functions that the unit tests call.
     The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo`, `time` and `--bless-expected`.
-    The file format, the comparison, the count of the journal lines and the limits of `time` have unit tests.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id.
-    These functions have unit tests.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel.
-    The JSON commands and answers, the base64 of the agent and the match of the `guest-sync` answer run on every host, with unit tests.
-    The socket part is Linux only.
+    Its socket part is Linux only.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs`, with `#[path]`.
 The helper's tests `refused_input.rs` and `binary.rs` read the same file, so the three runs use one list.
