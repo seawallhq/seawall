@@ -199,7 +199,7 @@ fn parse_apply(words: &[&str]) -> Result<Command, Refusal> {
     let Some((&name, rest)) = words.split_first() else {
         return Err(Refusal::new("apply needs a step type"));
     };
-    let Some(step) = StepType::from_name(name) else {
+    let Some(step) = StepType::implemented(name) else {
         return Err(Refusal::new("unknown step type"));
     };
     let np = step.words().len();
@@ -275,6 +275,8 @@ pub fn check_step(step: StepType, words: &[&str]) -> Result<String, Refusal> {
                 return Err(Refusal::new("the list of allowed addresses is not valid"));
             }
         }
+        // A step type that the helper does not perform.
+        _ => return Err(Refusal::new("unknown step type")),
     }
     let mut line = step.name().to_string();
     for word in words {

@@ -255,7 +255,7 @@ fn parse_request(line: &Line) -> Result<Request, &'static str> {
         return Ok(request);
     }
     let step = string(object, "step")?;
-    let step = StepType::from_name(step).ok_or("malformed_request")?;
+    let step = StepType::implemented(step).ok_or("malformed_request")?;
     let params = object
         .get("params")
         .and_then(Value::as_array)
@@ -899,6 +899,9 @@ mod tests {
     fn wrong_steps_and_word_counts() {
         let bad = [
             ("fly", "[]"),
+            // Declared, and not performed by the helper.
+            ("sshd_set", r#"["permitrootlogin-no"]"#),
+            ("firewall_default_drop", r#"["22","-"]"#),
             ("ssh_disable_password_login", r#"["x"]"#),
             ("account_lock", "[]"),
             ("account_lock", r#"["a","b"]"#),

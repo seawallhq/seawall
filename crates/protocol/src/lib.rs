@@ -1,6 +1,6 @@
 //! What the helper and the tool must agree on: the closed lists of facts, step types and health
-//! types, the forms of their arguments, the tables of accounts and of `listening` values, the exit
-//! codes, Debian version order and the form of `helper/SHA256SUMS`. [`parse`] holds the parsers that
+//! types, the forms of their arguments, the tables of the step types, of accounts and of
+//! `listening` values, the exit codes, Debian version order and the form of `helper/SHA256SUMS`. [`parse`] holds the parsers that
 //! turn the raw outputs behind the helper's facts into their values, and the parser of the
 //! approvers file. [`plan_block`] writes and parses the plan block that an approver signs, and
 //! [`sshsig`] checks the approver's `SSHSIG` signature over it. [`SIGNED_PLANS_REQUIRED`] says

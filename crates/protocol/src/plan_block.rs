@@ -60,7 +60,7 @@ pub struct PlanBlock {
     pub host_key: String,
     /// The plan id: [`valid_plan_id`].
     pub plan_id: String,
-    /// The step type.
+    /// The step type, one that the helper performs: [`StepType::implemented`].
     pub step: StepType,
     /// The parameter words of the step, which pass [`StepType::check_words`]. Empty for a step
     /// that takes none, written `-`.
@@ -144,7 +144,7 @@ impl PlanBlock {
             not_after,
             nonce,
         ] = values;
-        let step = StepType::from_name(step).ok_or(PlanError)?;
+        let step = StepType::implemented(step).ok_or(PlanError)?;
         let args: Vec<&str> = if args == "-" {
             Vec::new()
         } else {

@@ -622,12 +622,17 @@ fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
     }
 }
 
+/// The reason for a step type outside `IMPLEMENTED_STEPS`. [`check_step`] refuses it first, so the
+/// arms below that give it only keep a step type without its code from doing anything.
+const NOT_PERFORMED: &str = "the helper does not perform this step type";
+
 /// Restores the prior state of the step type.
 fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
     match step.step {
         StepType::SshDisablePasswordLogin => restore_ssh(plan),
         StepType::AccountLock => restore_account(plan, step),
         StepType::FirewallRestrictPort => restore_firewall(plan),
+        _ => Some(NOT_PERFORMED.to_string()),
     }
 }
 
@@ -733,6 +738,7 @@ pub fn apply(
             }
             Table::Failed => return quit(EXIT_CANNOT, "nft list tables failed"),
         },
+        _ => return quit(EXIT_REFUSED, NOT_PERFORMED),
     }
 
     // The nonce of a signed block, after every check that changes nothing. A refusal before this
@@ -774,6 +780,7 @@ pub fn apply(
             StepType::SshDisablePasswordLogin => save_ssh(&plan, &tmp)?,
             StepType::AccountLock => save_account(&plan, &step, &tmp)?,
             StepType::FirewallRestrictPort => save_firewall(&plan, &tmp)?,
+            _ => return Err(NOT_PERFORMED.to_string()),
         }
         fsops::rename(&tmp, &plan.saved).map_err(|_| CANNOT.to_string())
     })();
@@ -812,6 +819,7 @@ pub fn apply(
         StepType::SshDisablePasswordLogin => perform_ssh(&plan),
         StepType::AccountLock => perform_account(&plan, &step),
         StepType::FirewallRestrictPort => perform_firewall(&plan, &step),
+        _ => Some(NOT_PERFORMED.to_string()),
     };
     let Some(step_why) = step_why else {
         return Ok(());
@@ -957,7 +965,7 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     if words.len() > 3 {
         return broken();
     }
-    let Some(step) = StepType::from_name(name)
+    let Some(step) = StepType::implemented(name)
         .and_then(|s| Step::new(s, parameters).ok())
         .filter(|s| s.line == line)
     else {
@@ -997,6 +1005,7 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
             }
         }
         StepType::SshDisablePasswordLogin => {}
+        _ => return broken(),
     }
     // Also when the timer started this reverse.
     if !stop_unit(target, &plan.timer()) {
@@ -1985,7 +1994,7 @@ mod tests {
 
     #[test]
     fn reverse_of_a_broken_saved_state_leaves_the_marker() {
-        let cases: [(&[(&str, &str)], &str); 14] = [
+        let cases: [(&[(&str, &str)], &str); 15] = [
             (&[], "the saved state of p1 has no step file"),
             (
                 &[("step", "ssh_disable_password_login\nx\n")],
@@ -2013,6 +2022,11 @@ mod tests {
             ),
             (
                 &[("step", "unknown_step\n")],
+                "the step file of p1 breaks the input rules",
+            ),
+            // A step type that the helper does not perform, with words that fit it.
+            (
+                &[("step", "sshd_set permitrootlogin-no\n")],
                 "the step file of p1 breaks the input rules",
             ),
             (

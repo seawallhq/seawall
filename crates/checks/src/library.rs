@@ -461,6 +461,7 @@ impl Check {
                 item.key.clone(),
                 fix.allowed.clone().ok_or(NoPlan::ArgumentRefused)?,
             ],
+            _ => return Err(NoPlan::NotYetAvailable),
         };
         let refs: Vec<&str> = words.iter().map(String::as_str).collect();
         step.check_words(&refs)
@@ -482,6 +483,7 @@ impl Check {
         let expected_closed_ports = match step {
             StepType::FirewallRestrictPort => vec![port()?],
             StepType::SshDisablePasswordLogin | StepType::AccountLock => Vec::new(),
+            _ => return Err(NoPlan::NotYetAvailable),
         };
         Ok(PlanSpec {
             step,
@@ -623,4 +625,37 @@ pub fn counts_as_accepted(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The loader refuses a step type that the helper does not perform, so the check is built by
+    /// hand here.
+    #[test]
+    fn a_step_that_is_not_performed_gives_no_plan() {
+        let library = Library::built_in().unwrap();
+        let mut check = library.check("ssh-password-login").unwrap().clone();
+        let item = FindingItem {
+            key: "ssh_password_login".to_string(),
+            fields: vec!["enabled".to_string()],
+        };
+        let inputs = PlanInputs::default();
+        assert!(check.plan(&item, &inputs).is_ok());
+        for step in StepType::ALL {
+            if IMPLEMENTED_STEPS.contains(&step) {
+                continue;
+            }
+            check.fix = Some(Fix {
+                step,
+                allowed: None,
+            });
+            assert_eq!(
+                check.plan(&item, &inputs),
+                Err(NoPlan::NotYetAvailable),
+                "{step:?}"
+            );
+        }
+    }
 }

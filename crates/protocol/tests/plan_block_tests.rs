@@ -122,6 +122,19 @@ fn a_block_with_a_field_out_of_its_form_is_not_written() {
     }
 }
 
+/// Nobody can sign a block for a step type that the helper does not perform.
+#[test]
+fn a_block_for_a_step_that_is_not_performed_is_refused() {
+    let mut staged = block();
+    staged.step = StepType::SshdSet;
+    staged.args = vec!["permitrootlogin-no".to_string()];
+    assert_eq!(staged.step.check_words(&["permitrootlogin-no"]), Ok(()));
+    assert_eq!(staged.to_bytes(), Err(PlanError));
+    let text = with_line("step", "step sshd_set").replace("22 10.0.0.0/8", "permitrootlogin-no");
+    assert!(text.contains("\nargs permitrootlogin-no\n"));
+    assert_eq!(PlanBlock::parse(text.as_bytes()), Err(PlanError));
+}
+
 #[test]
 fn each_refused_form_is_plan_malformed() {
     let mut cases: Vec<(&str, String)> = vec![

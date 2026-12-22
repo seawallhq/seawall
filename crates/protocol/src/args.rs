@@ -60,6 +60,30 @@ pub fn valid_port(s: &str) -> bool {
         && s.parse::<u32>().is_ok_and(|p| p <= 65_535)
 }
 
+/// A list of ports of `firewall_default_drop`: `-` for no port, or 1 to 64 ports of
+/// [`valid_port`] separated by commas, with no empty entry and no blank.
+pub fn valid_port_list(list: &str) -> bool {
+    list == "-" || (list.split(',').count() <= 64 && list.split(',').all(valid_port))
+}
+
+/// A log file of `logfile_restrict`: `^/var/log/[A-Za-z0-9._/-]{1,200}$` without `..`, with no
+/// empty and no `.` component, and with a last component that is not `wtmp`, `btmp` or `lastlog`.
+///
+/// Only the rules on the target itself are left to the helper's step: the file type, the open
+/// with no-follow at every folder, and the number of hard links.
+pub fn valid_log_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("/var/log/") else {
+        return false;
+    };
+    rest.len() <= 200
+        && rest
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'/' | b'-'))
+        && !rest.contains("..")
+        && rest.split('/').all(|part| !part.is_empty() && part != ".")
+        && !matches!(rest.rsplit('/').next(), Some("wtmp" | "btmp" | "lastlog"))
+}
+
 /// A package name: `^[a-z0-9][a-z0-9+.-]+$`.
 pub fn valid_package_name(s: &str) -> bool {
     let b = s.as_bytes();
