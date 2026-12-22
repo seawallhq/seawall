@@ -414,18 +414,25 @@ lists_name() {
 }
 
 # get_lists: runs package-lists.sh once for each folder of lists_name of this start, all within the same
-# 300 seconds. A failure is a line and does not end the start.
+# 300 seconds. Each run gets an equal share of the time left, so a release with a slow archive leaves time
+# for the ones after it. A failure is a line and does not end the start.
 get_lists() {
-  lists_deadline=$(($(date +%s) + 300))
-  lists_done=""
+  lists_end=$(($(date +%s) + 300))
+  lists_all=""
   for m in $machines; do
     lists=$(lists_name "$m")
-    case " $lists_done " in *" $lists "*) continue ;; esac
-    lists_done="$lists_done $lists"
     [ -n "$lists" ] || continue
-    rest=${lists#*-}
-    "$package_lists" "${lists%%-*}" "${rest%%-*}" "${rest#*-}" "$dir/package-lists/$lists" "$lists_deadline" ||
-      echo "up.sh: package-lists.sh failed for $lists, the machines read the snapshot archive" >&2
+    case " $lists_all " in *" $lists "*) ;; *) lists_all="$lists_all $lists" ;; esac
+  done
+  # shellcheck disable=SC2086
+  set -- $lists_all
+  while [ "$#" -gt 0 ]; do
+    rest=${1#*-}
+    now=$(date +%s)
+    "$package_lists" "${1%%-*}" "${rest%%-*}" "${rest#*-}" "$dir/package-lists/$1" \
+      "$((now + (lists_end - now) / $#))" ||
+      echo "up.sh: package-lists.sh failed for $1, the machines read the snapshot archive" >&2
+    shift
   done
 }
 

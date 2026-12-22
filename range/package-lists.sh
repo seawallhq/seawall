@@ -20,6 +20,9 @@
 # archive can give only the list that the snapshot has. This script does not check the signature of
 # InRelease: apt in the machine does, and checks each list again.
 #
+# A dated snapshot does not change. So a suite whose kept InRelease is whole and whose kept lists have the
+# checksums that it gives needs no download, and a slow archive cannot delay a start with a full folder.
+#
 # A missing list is no failure, because the machine then reads it from the snapshot. Exit 0 on every run
 # with valid arguments. Exit 2 on a wrong argument, with the usage.
 set -u
@@ -76,12 +79,12 @@ archive_urls() {
   esac
 }
 
-# download <url> <file>: fails when the download fails or no time is left. The snapshot archives answer
-# with a redirect.
+# download <url> <file> <seconds>: fails when the download fails, lasts longer than the seconds or has no
+# time left. The snapshot archives answer with a redirect.
 download() {
   left=$((deadline - $(date +%s)))
   [ "$left" -gt 0 ] || return 1
-  [ "$left" -le 120 ] || left=120
+  [ "$left" -le "$3" ] || left=$3
   curl -fsSL --connect-timeout 10 --max-time "$left" -o "$2" "$1" 2>/dev/null
 }
 
@@ -92,7 +95,7 @@ has_sum() {
 
 # whole_release <file>: an InRelease from its first to its last line, and no other page.
 whole_release() {
-  [ "$(head -n 1 "$1")" = '-----BEGIN PGP SIGNED MESSAGE-----' ] &&
+  [ -f "$1" ] && [ "$(head -n 1 "$1")" = '-----BEGIN PGP SIGNED MESSAGE-----' ] &&
     [ "$(tail -n 1 "$1")" = '-----END PGP SIGNATURE-----' ] &&
     grep -qx 'SHA256:' "$1"
 }
@@ -102,6 +105,15 @@ list_sum() {
   awk -v path="$2" '
     /^[^ ]/ { sums = ($0 == "SHA256:") }
     sums && $3 == path && length($1) == 64 && $1 !~ /[^0-9a-f]/ { print $1; exit }' "$1" 2>/dev/null
+}
+
+# suite_kept <folder of the suite>: its InRelease is whole, and each list that it names is there.
+suite_kept() {
+  whole_release "$1/InRelease" || return 1
+  for component in $components; do
+    sum=$(list_sum "$1/InRelease" "$component/binary-amd64/Packages.xz")
+    [ -n "$sum" ] && has_sum "$1/$component/binary-amd64/by-hash/SHA256/$sum" "$sum" || return 1
+  done
 }
 
 begin=$(date +%s)
@@ -114,7 +126,9 @@ for entry in $suites; do
   dir=$folder/${entry%%:*}/dists/$suite
   release=$dir/InRelease
   mkdir -p "$dir" 2>/dev/null
-  if download "$dated/dists/$suite/InRelease" "$release.part" && whole_release "$release.part"; then
+  if suite_kept "$dir"; then
+    rm -f "$release.part" 2>/dev/null
+  elif download "$dated/dists/$suite/InRelease" "$release.part" 30 && whole_release "$release.part"; then
     mv -f "$release.part" "$release"
   else
     rm -f "$release.part" 2>/dev/null
@@ -134,7 +148,7 @@ for entry in $suites; do
     rm -f "$list" 2>/dev/null
     mkdir -p "${list%/*}" 2>/dev/null
     for archive in "$live" "$dated"; do
-      if download "$archive/$path/$sum" "$list.part" && has_sum "$list.part" "$sum" &&
+      if download "$archive/$path/$sum" "$list.part" 120 && has_sum "$list.part" "$sum" &&
         mv -f "$list.part" "$list"; then
         arrived=$((arrived + 1))
         break

@@ -151,10 +151,10 @@ In an `integration` run of 2026-12-22 on a GitHub-hosted runner, `up.sh` took 25
 
 The snapshot archives that pin the package versions can be slow. A machine needs up to 23 MB of package lists before it installs a package. So `up.sh` gets the lists once for each release. It runs `package-lists.sh` for each image that has the key `codename`, and copies the lists to the seed of each machine:
 
-*   The signed file `InRelease` of each suite comes from the snapshot archive on every start. It names each list by its SHA-256.
+*   The signed file `InRelease` of each suite comes from the snapshot archive. It names each list by its SHA-256.
 *   Each list comes from the distribution's normal archive first and from the snapshot archive second. The script checks its SHA-256, so the normal archive can give only the list of the snapshot.
-*   A later start keeps each list whose SHA-256 is right, and gets any other list again.
-*   All downloads of a start end within 300 seconds. A list that is missing after that comes from the snapshot archive, on each machine that needs it.
+*   A later start checks the files that it has. When the `InRelease` of a suite is whole and each list has the right SHA-256, it downloads nothing for that suite. Otherwise it gets the `InRelease` and each missing or wrong list again.
+*   All downloads of a start end within 300 seconds. Each release gets an equal share of the time that is left. So one slow archive leaves time for the other releases. A list that is missing after that comes from the snapshot archive, on each machine that needs it.
 
 The script prints one line for each release:
 
@@ -162,7 +162,7 @@ The script prints one line for each release:
 package-lists.sh: <distribution> <codename>: <n> of <m> lists, <k> kept, <s> seconds
 ```
 
-A missing or damaged list makes a start slower and never changes a package version. `apt` in the machine checks the signature of `InRelease` and the SHA-256 of each list and package, as "How a machine is provisioned" says.
+A missing or damaged list makes a start slower and never changes a package version. `apt` in the machine checks the signature of `InRelease` and the SHA-256 of each list and package, as "How a machine is provisioned" says. When `apt` refuses the signature of a kept `InRelease`, delete the folder of that release. The next start gets its files again.
 
 ### What a run leaves in the range folder
 
@@ -286,8 +286,8 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   On a `clean` or `planted` machine, `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of four files under `/var/lib/seawall-range/`. These are the permission rule, the approvers file, `seawall-firewall.service` and `nftables-seawall.conf`. `runcmd` runs the script.
 *   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On Ubuntu, those sources also have the suite `noble-updates`. On a `default` machine, it leaves `/etc/apt` as it is, and keeps its package lists and cache under `/var/lib/seawall-range/apt/`. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
-*   The apt calls of the script use a source list of their own in `/var/lib/seawall-range/apt/`. `apt-get update` reads the lists on the seed first and the snapshot archive second. The packages then come from the distribution's normal archive first and from the snapshot archive second. The signed lists of the snapshot give the version and the SHA-256 of each package. So `apt` installs only packages of the snapshot. When a call fails, for example on a damaged list, the script runs it once more with the snapshot archive alone.
-*   The script gets all packages of the plants in one download, before it runs `plants.sh`.
+*   The apt calls of the script use a source list of their own in `/var/lib/seawall-range/apt/`. `apt-get update` reads the lists on the seed first and the snapshot archive second. The packages then come from the distribution's normal archive first and from the snapshot archive second. The signed lists of the snapshot give the version and the SHA-256 of each package. So `apt` installs only packages of the snapshot. When a call fails, for example on a damaged list, the script runs it once more with the snapshot archive alone. It first updates the lists from that archive, with up to three attempts.
+*   The script gets all packages of the plants in one download, before it runs `plants.sh`. When that download fails, `plants.sh` downloads each package.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
 *   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs and enables the firewall boot unit with its drop-in. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 

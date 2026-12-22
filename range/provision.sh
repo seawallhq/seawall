@@ -167,19 +167,36 @@ apt_get() {
   apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false "$@"
 }
 
-# use_snapshot: the snapshot archive alone from now on, with its lists.
+# use_snapshot <attempts>: the snapshot archive alone from now on, with its lists. The update gets that many
+# attempts, 10 seconds apart, because a short network error fails it.
 use_snapshot() {
   echo "provision.sh: an apt call failed, now with the snapshot archive alone" >&2
   write_sources snapshot
-  apt_get update
+  attempt=1
+  until apt_get update; do
+    [ "$attempt" -lt "$1" ] || return 1
+    attempt=$((attempt + 1))
+    sleep 10
+  done
 }
 
 # fetch_or_snapshot <apt-get argument>...: runs the call. When it fails, it runs it once more with the
 # snapshot archive alone. For an update, use_snapshot is that second run.
 fetch_or_snapshot() {
   apt_get "$@" && return 0
-  use_snapshot || return 1
+  use_snapshot 3 || return 1
   [ "$1" = update ] || apt_get "$@"
+}
+
+# prefetch <package>...: downloads the packages for plants.sh and never fails. After a failed download,
+# plants.sh gets each package from the snapshot archive. When that archive gives no lists, the sources of
+# before come back. Their lists are still there, because apt removes other lists only after a good update.
+prefetch() {
+  apt_get --no-install-recommends --download-only install "$@" && return 0
+  [ "$sources" = snapshot ] || use_snapshot 1 || {
+    echo "provision.sh: the snapshot archive gives no lists, back to both archives" >&2
+    write_sources live
+  }
 }
 
 # plant_packages <plant script>: the <name>=<version> of each package that the script installs, one a line.
@@ -298,12 +315,11 @@ install_key seawall-read "$SEAWALL_READ_KEY"
 install_key seawall-write "$SEAWALL_WRITE_KEY"
 
 step plant-packages
-# One download of every package that the plants install. When it fails, plants.sh downloads each package
-# from the snapshot archive.
+# One download of every package that the plants install. When it fails, plants.sh downloads each package.
 packages=$(plant_packages "$seed/plants.sh")
 if [ -n "$packages" ]; then
   # shellcheck disable=SC2086
-  apt_get --no-install-recommends --download-only install $packages || use_snapshot
+  prefetch $packages
 fi
 
 step plants

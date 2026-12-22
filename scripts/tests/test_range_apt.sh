@@ -33,10 +33,10 @@ take() {
     cat "$work/one.sh" >>"$work/functions.sh"
   done
 }
-take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot plant_packages
+take write_apt_conf source_lines write_sources apt_get use_snapshot fetch_or_snapshot prefetch plant_packages
 
 # The stub logs its arguments, and the URI scheme of the source list that it reads. It fails the calls whose
-# numbers are in STUB_FAIL.
+# numbers are in STUB_FAIL. The stub sleep logs its time.
 mkdir "$work/bin"
 cat >"$work/bin/apt-get" <<'EOF'
 #!/bin/sh
@@ -44,7 +44,8 @@ printf '%s | %s\n' "$*" "$(sed -n 's/^deb \([a-z+]*\):.*/\1/p' "$STAGE/apt/sourc
 n=$(wc -l <"$STAGE/calls" | tr -d ' ')
 case " ${STUB_FAIL:-} " in *" $n "*) exit 100 ;; esac
 EOF
-chmod +x "$work/bin/apt-get"
+printf '#!/bin/sh\necho "$*" >>"$STAGE/sleeps"\n' >"$work/bin/sleep"
+chmod +x "$work/bin/apt-get" "$work/bin/sleep"
 
 # machine <id> <codename> <role>: a new machine for run.
 machine() {
@@ -149,9 +150,15 @@ same "an update that passes: sources" "$(tail -n 1 "$work/out")" seed
 calls "an update that fails once" 0 "1" 'fetch_or_snapshot update; echo "$sources"' \
   "$update | mirror+file"$'\n'"$update | http"
 same "an update that fails once: sources" "$(tail -n 1 "$work/out")" snapshot
-calls "an update that fails twice" 1 "1 2" 'fetch_or_snapshot update; echo unreached' \
-  "$update | mirror+file"$'\n'"$update | http"
-lacks "an update that fails twice" "$work/out" unreached
+[ ! -e "$STAGE/sleeps" ] || fail "an update that fails once: it waits"
+again="$update | http"
+calls "an update that fails three times" 0 "1 2 3" 'fetch_or_snapshot update; echo "$sources"' \
+  "$update | mirror+file"$'\n'"$again"$'\n'"$again"$'\n'"$again"
+same "an update that fails three times: sources" "$(tail -n 1 "$work/out")" snapshot
+same "an update that fails three times: waits" "$(cat "$STAGE/sleeps")" $'10\n10'
+calls "an update that always fails" 1 "1 2 3 4" 'fetch_or_snapshot update; echo unreached' \
+  "$update | mirror+file"$'\n'"$again"$'\n'"$again"$'\n'"$again"
+lacks "an update that always fails" "$work/out" unreached
 calls "an install that passes" 0 "" 'write_sources live; fetch_or_snapshot install a b' \
   "$common install a b | mirror+file"
 calls "an install that fails once" 0 "1" 'write_sources live; fetch_or_snapshot install a b' \
@@ -159,15 +166,33 @@ calls "an install that fails once" 0 "1" 'write_sources live; fetch_or_snapshot 
 calls "an install that fails twice" 100 "1 3" 'write_sources live; fetch_or_snapshot install a b; echo unreached' \
   "$common install a b | mirror+file"$'\n'"$update | http"$'\n'"$common install a b | http"
 lacks "an install that fails twice" "$work/out" unreached
-calls "a fallback whose update fails" 1 "1 2" 'write_sources live; fetch_or_snapshot install a b; echo unreached' \
-  "$common install a b | mirror+file"$'\n'"$update | http"
+calls "a fallback whose update fails" 1 "1 2 3 4" 'write_sources live; fetch_or_snapshot install a b; echo unreached' \
+  "$common install a b | mirror+file"$'\n'"$again"$'\n'"$again"$'\n'"$again"
 lacks "a fallback whose update fails" "$work/out" unreached
+
+# The one download of the plant packages never ends the script.
+download="$common --no-install-recommends --download-only install a b"
+calls "a prefetch that passes" 0 "" 'write_sources live; prefetch a b; echo "$sources"' "$download | mirror+file"
+same "a prefetch that passes: sources" "$(tail -n 1 "$work/out")" live
+calls "a prefetch that fails" 0 "1" 'write_sources live; prefetch a b; echo "$sources"' \
+  "$download | mirror+file"$'\n'"$again"
+same "a prefetch that fails: sources" "$(tail -n 1 "$work/out")" snapshot
+calls "a prefetch whose update fails" 0 "1 2" 'write_sources live; prefetch a b; echo "$sources"' \
+  "$download | mirror+file"$'\n'"$again"
+same "a prefetch whose update fails: sources" "$(tail -n 1 "$work/out")" live
+has "a prefetch whose update fails" "$STAGE/apt/main.mirrors" "http://archive.ubuntu.com/ubuntu/${tab}priority:1"
+has "a prefetch whose update fails" "$STAGE/apt/sources.list" \
+  "deb mirror+file:$STAGE/apt/main.mirrors noble main universe"
+calls "a prefetch from the snapshot alone that fails" 0 "1" 'write_sources snapshot; prefetch a b; echo "$sources"' \
+  "$download | http"
+same "a prefetch from the snapshot alone that fails: sources" "$(tail -n 1 "$work/out")" snapshot
 
 # Every apt call of the script goes through these functions, and live comes only after the update.
 same "the calls of apt-get" "$(grep -cE '^ *apt-get ' "$root/range/provision.sh")" 1
-same "the updates" "$(grep -nE '^ *(fetch_or_snapshot|apt_get) update$|^ *\[ "\$sources" = snapshot \] \|\| write_sources live$|^ *write_sources (seed|live)$' \
+same "the calls of prefetch" "$(grep -cE '^ *prefetch \$packages$' "$root/range/provision.sh")" 1
+same "the updates" "$(grep -nE '^ *(fetch_or_snapshot|until apt_get) update(; do)?$|^ *\[ "\$sources" = snapshot \] \|\| write_sources live$|^ *write_sources (seed|live)$' \
   "$root/range/provision.sh" | sed 's/^[0-9]*: *//' | tr '\n' ';')" \
-  'apt_get update;write_sources seed;fetch_or_snapshot update;[ "$sources" = snapshot ] || write_sources live;'
+  'until apt_get update; do;write_sources live;write_sources seed;fetch_or_snapshot update;[ "$sources" = snapshot ] || write_sources live;'
 
 # The packages of each plant script that seawall-library writes.
 machine debian trixie planted

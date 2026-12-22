@@ -128,7 +128,15 @@ for suite in noble noble-updates noble-security; do
 done
 case_name="a second run"
 lists ubuntu noble 6 6
-want_urls "$(release noble)" "$(release noble-updates)" "$(release noble-security)"
+[ ! -s "$CALLS" ] || fail "$case_name: a download started"
+case_name="a second run with one wrong list"
+echo x >>"$(find "$folder/main/dists/noble-updates/main" -type f)"
+lists ubuntu noble 6 5
+want_urls "$(release noble-updates)" "http://$ubuntu/dists/noble-updates/main/$by/HASH"
+case_name="a second run, and no archive answers"
+rm -rf "$TREE"
+lists ubuntu noble 6 6
+[ ! -s "$CALLS" ] || fail "$case_name: a download started"
 
 new "an empty folder, debian"
 lists debian trixie 2 0
@@ -160,13 +168,17 @@ rm -rf "$TREE"
 lists ubuntu noble 0 0
 [ "$(count '*')" = 0 ] || fail "$case_name: a file is there"
 
-# An InRelease that does not arrive whole leaves the old copy and its lists.
+# An InRelease that does not arrive whole leaves the old copy and its lists. A wrong list makes the script ask
+# for the InRelease.
+damage() { echo x >>"$(find "$folder/main/dists/trixie/main" -type f)"; }
 new "an InRelease that fails"
 lists debian trixie 2 0
 published="$TREE/$debian_dated/dists/trixie/InRelease"
 cp "$published" "$work/InRelease"
 rm "$published"
-lists debian trixie 2 2
+damage
+lists debian trixie 2 1
+[ "$(urls | head -n 1)" = "http://$debian_dated/dists/trixie/InRelease" ] || fail "$case_name: it was not asked for"
 cmp -s "$folder/main/dists/trixie/InRelease" "$work/InRelease" || fail "$case_name: the old copy is gone"
 for body in html cut no-sums; do
   case "$body" in
@@ -175,7 +187,9 @@ for body in html cut no-sums; do
     no-sums) grep -vx 'SHA256:' "$work/InRelease" ;;
   esac >"$published"
   case_name="an InRelease with another body, $body"
-  lists debian trixie 2 2
+  damage
+  lists debian trixie 2 1
+  [ "$(urls | head -n 1)" = "http://$debian_dated/dists/trixie/InRelease" ] || fail "$case_name: it was not asked for"
   cmp -s "$folder/main/dists/trixie/InRelease" "$work/InRelease" || fail "$case_name: the old copy is gone"
 done
 # A kept InRelease that is damaged heals at the next run.
@@ -183,18 +197,25 @@ cp "$work/InRelease" "$published"
 echo damaged >"$folder/main/dists/trixie/InRelease"
 case_name="a damaged InRelease"
 lists debian trixie 2 2
+cmp -s "$folder/main/dists/trixie/InRelease" "$work/InRelease" || fail "$case_name: it stays"
 
 # The time limit.
 new "a deadline that is over"
 lists ubuntu noble 0 0 1000
 [ ! -s "$CALLS" ] || fail "$case_name: a download started"
-new "one deadline for two releases"
+# limits <want>: the time limit of each download of the last run.
+limits() {
+  local got
+  got="$(sed 's/.*--max-time \([0-9]*\) .*/\1/' "$CALLS" | tr '\n' ' ')"
+  [ "$got" = "$1" ] || fail "$case_name: the limits are $got"
+}
+new "a slow archive"
 STUB_COST=100
 lists ubuntu noble 2 0
-[ "$(sed 's/.*--max-time \([0-9]*\) .*/\1/' "$CALLS" | tr '\n' ' ')" = "120 120 100 " ] ||
-  fail "$case_name: the limits are $(sed 's/.*--max-time \([0-9]*\) .*/\1/' "$CALLS" | tr '\n' ' ')"
-lists debian trixie 0 0
-[ ! -s "$CALLS" ] || fail "$case_name: the second release started a download"
+limits "30 120 100 "
+new "little time"
+lists debian trixie 2 0 1010
+limits "10 10 10 10 "
 
 new "a folder that cannot be made"
 mkdir "$work/lists"
@@ -236,7 +257,8 @@ take() {
 }
 take get_optional get lists_name get_lists copy_lists
 
-# get_lists: one call for each folder, with one deadline, and the exit code of a call does not end the start.
+# get_lists: one call for each folder, and the exit code of a call does not end the start. The first of two
+# calls gets half of the 300 seconds, and the last one gets the rest.
 echo 1000 >"$CLOCK"
 cat >"$work/package-lists" <<'EOF'
 #!/bin/sh
@@ -265,7 +287,7 @@ for code in 0 1; do
     dir=/r package_lists="$work/package-lists" machines_file=m \
     sh -c '. "$1"; get_lists; echo end' sh "$work/functions.sh" 2>/dev/null)" || fail "get_lists, exit $code: it failed"
   [ "$got" = end ] || fail "get_lists, exit $code: it printed '$got'"
-  [ "$(cat "$CALLS")" = "debian trixie $snapshot /r/package-lists/debian-trixie-$snapshot 1300
+  [ "$(cat "$CALLS")" = "debian trixie $snapshot /r/package-lists/debian-trixie-$snapshot 1150
 debian bookworm $snapshot /r/package-lists/debian-bookworm-$snapshot 1300" ] || fail "get_lists: the calls are $(cat "$CALLS")"
 done
 
