@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use protocol::debver::{compare_debian_versions, valid_debian_version};
-use protocol::facts::ValueForm;
+use protocol::facts::{FieldForm, ValueForm};
 
 use crate::format::FormatError;
 use crate::library::FindingItem;
@@ -270,16 +270,10 @@ impl Comparison {
     /// `int_below`, `int_above` and `list_has_any` need [`ValueForm::SshdOption`]. Each word of
     /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
     /// no blank at either end.
-    /// `any_line` and `no_line` need [`ValueForm::SshdMatchKeywords`], whose lines have one
-    /// field: every field number is 1, with `equals`, `not_equals`, `in` or `not_in` and values
-    /// that are one line of the form. Every other comparison reads fields that no value form of
-    /// today's facts has, so it fits none of them.
+    /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
+    /// and each comparison must be able to match its field. Every other comparison reads a value
+    /// that no form of today's facts has, so it fits none of them.
     pub fn fits(&self, form: ValueForm) -> bool {
-        let several_or_none = matches!(
-            form,
-            ValueForm::PlanIdsOrNone | ValueForm::ApproverKeys | ValueForm::SshdMatchKeywords
-        );
-        let several = several_or_none || form == ValueForm::SshdOption;
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
         match self {
@@ -290,8 +284,8 @@ impl Comparison {
             }
             // The text of a line comparison is one line that the form can print, so a typo is
             // refused at load and cannot fix the result.
-            Self::HasLine(text) | Self::LacksLine(text) => several && one_line(text),
-            Self::NotEmpty => several_or_none,
+            Self::HasLine(text) | Self::LacksLine(text) => form.multi_line() && one_line(text),
+            Self::NotEmpty => form.multi_line() && form != ValueForm::SshdOption,
             Self::IntBelow(_) | Self::IntAbove(_) => form == ValueForm::SshdOption,
             // Another word can never equal an element, so the check would always be clean.
             Self::ListHasAny(words) => {
@@ -300,25 +294,29 @@ impl Comparison {
                         .iter()
                         .all(|w| one_line(w) && !w.contains(',') && w.trim() == w)
             }
-            Self::AnyLine(table) | Self::NoLine(table) => {
-                form == ValueForm::SshdMatchKeywords
-                    && table.iter().all(|(&number, field)| {
-                        number == 1
-                            && match field {
-                                Self::Equals(v) | Self::NotEquals(v) => one_line(v),
-                                Self::In(values) | Self::NotIn(values) => {
-                                    values.iter().all(one_line)
-                                }
-                                _ => false,
-                            }
-                    })
-            }
+            Self::AnyLine(table) | Self::NoLine(table) => table.iter().all(|(number, c)| {
+                let field = number.checked_sub(1).and_then(|i| form.fields().get(i));
+                field.is_some_and(|f| c.fits_field(*f))
+            }),
             Self::ModeExceeds(_)
             | Self::OwnerNot(_)
             | Self::GroupNotIn(_)
             | Self::WordMissing(_)
             | Self::WordPresent(_)
             | Self::DuplicateField(_) => false,
+        }
+    }
+
+    /// Whether the comparison can match, and can miss, a field of this form. The words of
+    /// `equals`, `not_equals`, `in` and `not_in` must be words that the field can print, and a
+    /// number comparison needs a port on each side of its bound.
+    fn fits_field(&self, form: FieldForm) -> bool {
+        match self {
+            Self::Equals(v) | Self::NotEquals(v) => form.check(v),
+            Self::In(values) | Self::NotIn(values) => values.iter().all(|v| form.check(v)),
+            Self::IntBelow(bound) => form == FieldForm::Port && (2..=65_535).contains(bound),
+            Self::IntAbove(bound) => form == FieldForm::Port && (1..=65_534).contains(bound),
+            _ => false,
         }
     }
 

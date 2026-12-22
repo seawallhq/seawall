@@ -2,15 +2,16 @@
 
 use crate::args::{
     ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id,
-    valid_port, valid_sshd_keyword,
+    valid_port, valid_seawall_table, valid_sshd_keyword,
 };
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
+use crate::parse::cgroup::valid_unit;
 use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::LISTENING_VALUES;
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 10] = [
+pub const FACTS: [&str; 13] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -21,15 +22,21 @@ pub const FACTS: [&str; 10] = [
     APPROVER_KEYS,
     "sshd_option",
     "sshd_match_keywords",
+    "listening_ports",
+    "firewall_input",
+    "seawall_tables",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
 /// keys of the target's approvers file.
 pub const APPROVER_KEYS: &str = "approver_keys";
 
-/// The most bytes that one `inspect` prints: [`Fact::max_output`] of every fact of [`FACTS`].
-/// The tool treats a longer output as `helper_failed`.
+/// The most bytes that one `inspect` prints: [`Fact::max_output`] of every fact of [`FACTS`] but
+/// `listening_ports`. The tool treats a longer output as `helper_failed`.
 pub const MAX_OUTPUT: usize = 64 * 1024;
+
+/// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports`.
+pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
 
 /// The form of the argument word of a fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +85,44 @@ pub enum ValueForm {
     /// `none`, or keywords of the SSH server ([`valid_sshd_keyword`]) other than `none`, one per
     /// line, sorted and with no repeat.
     SshdMatchKeywords,
+    /// `none`, or lines `<tcp|udp> <port> <local|non-local> <unit or -> <yes|no>` with no repeat,
+    /// sorted field by field, the port as a number.
+    ListeningPorts,
+    /// `<manager> <policy> <loopback_guard> <ssh_limit>`, each one word of a closed list.
+    FirewallInput,
+    /// `none`, or lines `seawall-<plan id> <loaded|missing>`, sorted and with no table twice.
+    SeawallTables,
 }
+
+/// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldForm {
+    /// One of these words.
+    OneOf(&'static [&'static str]),
+    /// A port: [`valid_port`].
+    Port,
+    /// The full name of a service or scope unit, or `-`.
+    UnitOrNone,
+    /// The name of a Seawall firewall table: [`valid_seawall_table`].
+    SeawallTable,
+    /// A keyword of the SSH server: [`valid_sshd_keyword`].
+    SshdKeyword,
+}
+
+impl FieldForm {
+    /// Whether the word has this form.
+    pub fn check(self, word: &str) -> bool {
+        match self {
+            Self::OneOf(words) => words.contains(&word),
+            Self::Port => valid_port(word),
+            Self::UnitOrNone => word == "-" || valid_unit(word),
+            Self::SeawallTable => valid_seawall_table(word),
+            Self::SshdKeyword => valid_sshd_keyword(word),
+        }
+    }
+}
+
+const YES_NO: FieldForm = FieldForm::OneOf(&["yes", "no"]);
 
 impl ValueForm {
     /// Whether the value has this form.
@@ -112,8 +156,85 @@ impl ValueForm {
                         && lines.windows(2).all(|w| w[0] < w[1])
                 }
             }
+            Self::ListeningPorts => {
+                value == "none"
+                    || sorted_lines(value, |line| {
+                        let f = self.split_fields(line)?;
+                        Some((f[0], f[1].parse::<u16>().ok()?, f[2], f[3], f[4]))
+                    })
+            }
+            Self::FirewallInput => self.split_fields(value).is_some(),
+            Self::SeawallTables => {
+                value == "none" || sorted_lines(value, |line| self.split_fields(line).map(|f| f[0]))
+            }
         }
     }
+
+    /// Whether a value of this form can have more than one line.
+    pub fn multi_line(self) -> bool {
+        match self {
+            Self::PlanIdsOrNone
+            | Self::ApproverKeys
+            | Self::SshdOption
+            | Self::SshdMatchKeywords
+            | Self::ListeningPorts
+            | Self::SeawallTables => true,
+            Self::OneOf(_)
+            | Self::DebianVersionOrNotInstalled
+            | Self::Sha256Hex
+            | Self::Distribution
+            | Self::FirewallInput => false,
+        }
+    }
+
+    /// The forms of the fields of a line, which one space separates. Empty for a form whose lines
+    /// have no fields to compare.
+    pub fn fields(self) -> &'static [FieldForm] {
+        match self {
+            Self::SshdMatchKeywords => &[FieldForm::SshdKeyword],
+            Self::ListeningPorts => &[
+                FieldForm::OneOf(&["tcp", "udp"]),
+                FieldForm::Port,
+                FieldForm::OneOf(&["local", "non-local"]),
+                FieldForm::UnitOrNone,
+                YES_NO,
+            ],
+            Self::FirewallInput => &[
+                FieldForm::OneOf(&["none", "ufw", "firewalld", "nftables", "mixed"]),
+                FieldForm::OneOf(&["drop", "accept"]),
+                YES_NO,
+                YES_NO,
+            ],
+            Self::SeawallTables => &[
+                FieldForm::SeawallTable,
+                FieldForm::OneOf(&["loaded", "missing"]),
+            ],
+            Self::OneOf(_)
+            | Self::DebianVersionOrNotInstalled
+            | Self::Sha256Hex
+            | Self::PlanIdsOrNone
+            | Self::Distribution
+            | Self::ApproverKeys
+            | Self::SshdOption => &[],
+        }
+    }
+
+    /// The fields of a line, when it has the number of [`ValueForm::fields`] and each has its form.
+    fn split_fields(self, line: &str) -> Option<Vec<&str>> {
+        let forms = self.fields();
+        let words: Vec<&str> = line.split(' ').collect();
+        let fits = words.len() == forms.len() && forms.iter().zip(&words).all(|(f, w)| f.check(w));
+        fits.then_some(words)
+    }
+}
+
+/// Whether each line has a key, and the keys rise with no repeat.
+fn sorted_lines<'a, K: PartialOrd>(value: &'a str, key: impl Fn(&'a str) -> Option<K>) -> bool {
+    value
+        .split('\n')
+        .map(key)
+        .collect::<Option<Vec<K>>>()
+        .is_some_and(|keys| keys.windows(2).all(|w| w[0] < w[1]))
 }
 
 /// A value of [`ValueForm::ApproverKeys`].
@@ -171,11 +292,17 @@ pub enum Fact {
     SshdOption,
     /// `sshd_match_keywords`
     SshdMatchKeywords,
+    /// `listening_ports`
+    ListeningPorts,
+    /// `firewall_input`
+    FirewallInput,
+    /// `seawall_tables`
+    SeawallTables,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -186,6 +313,9 @@ impl Fact {
         Self::ApproverKeys,
         Self::SshdOption,
         Self::SshdMatchKeywords,
+        Self::ListeningPorts,
+        Self::FirewallInput,
+        Self::SeawallTables,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -211,7 +341,10 @@ impl Fact {
             | Self::Pending
             | Self::OsRelease
             | Self::ApproverKeys
-            | Self::SshdMatchKeywords => &[],
+            | Self::SshdMatchKeywords
+            | Self::ListeningPorts
+            | Self::FirewallInput
+            | Self::SeawallTables => &[],
         }
     }
 
@@ -228,6 +361,9 @@ impl Fact {
             Self::ApproverKeys => ValueForm::ApproverKeys,
             Self::SshdOption => ValueForm::SshdOption,
             Self::SshdMatchKeywords => ValueForm::SshdMatchKeywords,
+            Self::ListeningPorts => ValueForm::ListeningPorts,
+            Self::FirewallInput => ValueForm::FirewallInput,
+            Self::SeawallTables => ValueForm::SeawallTables,
         }
     }
 
@@ -238,7 +374,8 @@ impl Fact {
     }
 
     /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
-    /// batch. A longer value cannot be read. Every fact of [`FACTS`] has [`MAX_OUTPUT`].
+    /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports`, and
+    /// [`MAX_OUTPUT`] for every other fact of [`FACTS`].
     pub fn max_output(self) -> usize {
         match self {
             Self::SshPasswordLogin
@@ -250,7 +387,10 @@ impl Fact {
             | Self::OsRelease
             | Self::ApproverKeys
             | Self::SshdOption
-            | Self::SshdMatchKeywords => MAX_OUTPUT,
+            | Self::SshdMatchKeywords
+            | Self::FirewallInput
+            | Self::SeawallTables => MAX_OUTPUT,
+            Self::ListeningPorts => MAX_LONG_OUTPUT,
         }
     }
 
@@ -301,6 +441,9 @@ mod tests {
                 "approver_keys",
                 "sshd_option",
                 "sshd_match_keywords",
+                "listening_ports",
+                "firewall_input",
+                "seawall_tables",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -309,7 +452,14 @@ mod tests {
         }
         assert_eq!(Fact::from_name("ssh_password"), None);
         assert_eq!(MAX_OUTPUT, 65_536);
-        assert!(Fact::ALL.iter().all(|f| f.max_output() == 65_536));
+        for fact in Fact::ALL {
+            let want = if fact == Fact::ListeningPorts {
+                262_144
+            } else {
+                65_536
+            };
+            assert_eq!(fact.max_output(), want, "{fact:?}");
+        }
     }
 
     #[test]
@@ -345,6 +495,113 @@ mod tests {
             Fact::SshdMatchKeywords.value_form(),
             ValueForm::SshdMatchKeywords
         );
+        assert_eq!(Fact::ListeningPorts.value_form(), ValueForm::ListeningPorts);
+        assert_eq!(Fact::FirewallInput.value_form(), ValueForm::FirewallInput);
+        assert_eq!(Fact::SeawallTables.value_form(), ValueForm::SeawallTables);
+        for fact in Fact::ALL {
+            let form = fact.value_form();
+            let several = [
+                Fact::Pending,
+                Fact::ApproverKeys,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+                Fact::ListeningPorts,
+                Fact::SeawallTables,
+            ];
+            assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
+            let fields = match fact {
+                Fact::SshdMatchKeywords => 1,
+                Fact::ListeningPorts => 5,
+                Fact::FirewallInput => 4,
+                Fact::SeawallTables => 2,
+                _ => 0,
+            };
+            assert_eq!(form.fields().len(), fields, "{fact:?}");
+        }
+    }
+
+    #[test]
+    fn network_value_forms() {
+        let longest = format!("seawall-{} loaded", "a".repeat(64));
+        let over = format!("seawall-{} loaded", "a".repeat(65));
+        let cases: [(Fact, &[&str], &[&str]); 3] = [
+            (
+                Fact::ListeningPorts,
+                &[
+                    "none",
+                    "tcp 22 non-local ssh.service yes",
+                    "tcp 1 local - no",
+                    "udp 65535 local user@1000.service no",
+                    "tcp 9 local - no\ntcp 10 local - no\ntcp 10 non-local - no\nudp 2 local - no",
+                    "tcp 22 local a.service no\ntcp 22 local b.scope no",
+                ],
+                &[
+                    "",
+                    "tcp 22 non-local ssh.service",
+                    "tcp 22 non-local ssh.service yes no",
+                    "tcp 0 local - no",
+                    "tcp 65536 local - no",
+                    "tcp 022 local - no",
+                    "sctp 22 local - no",
+                    "tcp 22 any - no",
+                    "tcp 22 local a b.service no",
+                    "tcp 22 local ssh no",
+                    "tcp 22 local .service no",
+                    "tcp 22 local - maybe",
+                    "tcp  22 local - no",
+                    "tcp 22 local - no\n",
+                    "none\ntcp 22 local - no",
+                    "tcp 22 local - no\nnone",
+                    "tcp 22 local - no\ntcp 22 local - no",
+                    "tcp 10 local - no\ntcp 9 local - no",
+                    "udp 1 local - no\ntcp 2 local - no",
+                ],
+            ),
+            (
+                Fact::FirewallInput,
+                &["none accept no no", "ufw drop yes yes", "mixed drop no no"],
+                &[
+                    "",
+                    "none",
+                    "none accept no",
+                    "none accept no no no",
+                    "iptables accept no no",
+                    "ufw reject no no",
+                    "ufw drop no maybe",
+                    "ufw drop no no\nufw drop no no",
+                ],
+            ),
+            (
+                Fact::SeawallTables,
+                &[
+                    "none",
+                    "seawall-p1 loaded",
+                    "seawall-a missing\nseawall-b loaded",
+                    longest.as_str(),
+                ],
+                &[
+                    "",
+                    "seawall-p1",
+                    "seawall-p1 loaded x",
+                    "seawall-p1 gone",
+                    "p1 loaded",
+                    "seawall- loaded",
+                    "seawall-0a loaded",
+                    "seawall-b loaded\nseawall-a loaded",
+                    "seawall-a loaded\nseawall-a missing",
+                    "none\nseawall-a loaded",
+                    over.as_str(),
+                ],
+            ),
+        ];
+        for (fact, good, bad) in cases {
+            for value in good {
+                assert!(fact.can_print(value), "{fact:?} {value:?}");
+            }
+            for value in bad {
+                assert!(!fact.can_print(value), "{fact:?} {value:?}");
+            }
+        }
     }
 
     #[test]
@@ -500,6 +757,9 @@ mod tests {
             Fact::OsRelease,
             Fact::ApproverKeys,
             Fact::SshdMatchKeywords,
+            Fact::ListeningPorts,
+            Fact::FirewallInput,
+            Fact::SeawallTables,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }

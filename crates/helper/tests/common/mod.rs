@@ -19,8 +19,9 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 
 /// The number of refused cases: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
-/// delays, 13 extra and missing arguments, 11 x 20 metacharacter cases and 25 inspect refusals.
-pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 20 + 25;
+/// delays, 13 extra and missing arguments, 11 x 20 metacharacter cases and 25 inspect refusals. Then one
+/// refusal for each of the 3 facts of the network and the firewall.
+pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 20 + 25 + 3;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -295,6 +296,12 @@ pub fn refused() -> Vec<Refused> {
         &["inspect", "sshd_match_keywords", "extra"],
         "sshd_match_keywords takes no argument",
     );
+    for fact in ["listening_ports", "firewall_input", "seawall_tables"] {
+        add(
+            &["inspect", fact, "extra"],
+            &format!("{fact} takes no argument"),
+        );
+    }
     cases
 }
 
@@ -313,6 +320,9 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
         "pending",
         "approver_keys",
         "sshd_match_keywords",
+        "listening_ports",
+        "firewall_input",
+        "seawall_tables",
     ] {
         calls.push(owned(&["inspect", fact]));
     }

@@ -1,0 +1,38 @@
+table inet seawall-default {
+	set tcp_ports {
+		type inet_service
+		flags interval
+		elements = { 22, 8000-8010 }
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+		iifname "lo" accept
+		iifname != "lo" ip saddr 127.0.0.0/8 drop
+		iifname != "lo" ip6 saddr ::1 drop
+		ct state established,related accept
+		ct state vmap { invalid : drop, established : accept }
+		ip protocol icmp accept
+		icmpv6 type { nd-router-advert, nd-neighbor-solicit } accept
+		udp sport 67 udp dport 68 accept
+		ip6 saddr fe80::/10 udp sport 547 udp dport 546 accept
+		tcp dport { 22, 443 } accept
+		tcp dport @tcp_ports accept
+		tcp dport vmap { 25 : accept, 26 : drop }
+		udp dport 53 accept comment "seawall-fixture-secret-7"
+		meta l4proto { tcp, udp } th dport 5353 accept
+		tcp dport 9000-9010 counter packets 0 bytes 0 jump extra
+		tcp dport != 1 reject
+	}
+
+	chain extra {
+		ip saddr 10.0.0.0/8 accept
+	}
+}
+table ip dormant_one {
+	flags dormant
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+	}
+}

@@ -529,13 +529,16 @@ fn comparisons_fit_the_value_forms() {
         Fact::ApproverKeys,
         Fact::SshdOption,
         Fact::SshdMatchKeywords,
+        Fact::ListeningPorts,
+        Fact::FirewallInput,
+        Fact::SeawallTables,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 10. A single word such as `enabled` is
+    // The facts that each comparison fits, of today's 13. A single word such as `enabled` is
     // also a plan id, a value of an SSH option and a keyword, values that `pending`,
     // `sshd_option` and `sshd_match_keywords` can print.
-    let cases: [(&str, &[Fact]); 43] = [
+    let cases: [(&str, &[Fact]); 64] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -552,6 +555,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::ApproverKeys,
                 Fact::SshdOption,
                 Fact::SshdMatchKeywords,
+                Fact::ListeningPorts,
+                Fact::SeawallTables,
             ],
         ),
         (
@@ -604,6 +609,8 @@ fn comparisons_fit_the_value_forms() {
                 Fact::ApproverKeys,
                 Fact::SshdOption,
                 Fact::SshdMatchKeywords,
+                Fact::ListeningPorts,
+                Fact::SeawallTables,
             ],
         ),
         ("{ has_line = \"plan 1\" }", &[Fact::SshdOption]),
@@ -635,8 +642,70 @@ fn comparisons_fit_the_value_forms() {
         ("{ no_line = { 1 = { equals = \"banner\\nport\" } } }", &[]),
         (
             "{ not_empty = true }",
-            &[Fact::Pending, Fact::ApproverKeys, Fact::SshdMatchKeywords],
+            &[
+                Fact::Pending,
+                Fact::ApproverKeys,
+                Fact::SshdMatchKeywords,
+                Fact::ListeningPorts,
+                Fact::SeawallTables,
+            ],
         ),
+        ("{ any_line = { 1 = { equals = \"a\" } } }", &[]),
+        ("{ no_line = { 1 = { equals = \"a\" } } }", &[]),
+        // Each field number must exist, and each field must be able to have the word.
+        (
+            "{ any_line = { 1 = { equals = \"tcp\" } } }",
+            &[Fact::SshdMatchKeywords, Fact::ListeningPorts],
+        ),
+        (
+            "{ any_line = { 1 = { equals = \"ufw\" } } }",
+            &[Fact::SshdMatchKeywords, Fact::FirewallInput],
+        ),
+        (
+            "{ no_line = { 2 = { equals = \"loaded\" } } }",
+            &[Fact::SeawallTables],
+        ),
+        (
+            "{ no_line = { 1 = { equals = \"seawall-p1\" } } }",
+            &[Fact::SeawallTables],
+        ),
+        ("{ any_line = { 2 = { equals = \"gone\" } } }", &[]),
+        (
+            "{ any_line = { 3 = { equals = \"non-local\" }, 5 = { equals = \"no\" } } }",
+            &[Fact::ListeningPorts],
+        ),
+        (
+            "{ any_line = { 4 = { not_in = [\"ssh.service\", \"-\"] } } }",
+            &[Fact::ListeningPorts],
+        ),
+        ("{ any_line = { 4 = { not_in = [\"ssh\"] } } }", &[]),
+        (
+            "{ any_line = { 4 = { equals = \"no\" } } }",
+            &[Fact::FirewallInput],
+        ),
+        ("{ any_line = { 5 = { equals = \"maybe\" } } }", &[]),
+        ("{ any_line = { 6 = { equals = \"no\" } } }", &[]),
+        (
+            "{ any_line = { 2 = { int_below = 1024 } } }",
+            &[Fact::ListeningPorts],
+        ),
+        (
+            "{ any_line = { 2 = { int_above = 1024 } } }",
+            &[Fact::ListeningPorts],
+        ),
+        // No port is below 1 or above 65535.
+        ("{ any_line = { 2 = { int_below = 1 } } }", &[]),
+        ("{ any_line = { 2 = { int_above = 65535 } } }", &[]),
+        ("{ any_line = { 1 = { int_below = 1024 } } }", &[]),
+        (
+            "{ has_line = \"seawall-p1 missing\" }",
+            &[Fact::SshdOption, Fact::SeawallTables],
+        ),
+        (
+            "{ has_line = \"tcp 22 non-local ssh.service no\" }",
+            &[Fact::SshdOption, Fact::ListeningPorts],
+        ),
+        ("{ has_line = \"ufw drop yes yes\" }", &[Fact::SshdOption]),
         ("{ duplicate_field = 1 }", &[]),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),
@@ -935,6 +1004,89 @@ fn evaluate_reads() {
         &[],
     );
     assert_eq!(e.reason.as_deref(), Some("unexpected_value"));
+}
+
+/// The facts with fields, as whole checks. `unset_is` decides the value `none` before the
+/// comparison reads fields.
+#[test]
+fn evaluate_lines_with_fields() {
+    let read = |fact: &str, comparison: &str, unset: &str| {
+        format!("{{ fact = \"{fact}\", finding_when = {comparison}{unset} }}")
+    };
+    let run = |fact: Fact, comparison: &str, unset: &str, value: &str| {
+        let text = ssh_check("c", "", &[&read(fact.name(), comparison, unset)]);
+        evaluate(
+            &one_check(&text, "c"),
+            Some("debian 13"),
+            &[(key(fact, &[]), complete(value))],
+            &[],
+        )
+    };
+    let clean = ", unset_is = \"clean\"";
+    let finding = ", unset_is = \"finding\"";
+
+    let missing = "{ any_line = { 2 = { equals = \"missing\" } } }";
+    for value in [
+        "none",
+        "seawall-p1 loaded",
+        "seawall-p1 loaded\nseawall-p2 loaded",
+    ] {
+        let e = run(Fact::SeawallTables, missing, clean, value);
+        assert_eq!(e.state, library::State::Clean, "{value:?}");
+    }
+    let e = run(
+        Fact::SeawallTables,
+        missing,
+        clean,
+        "seawall-p1 loaded\nseawall-p2 missing",
+    );
+    assert_eq!(e.state, library::State::Finding);
+    assert_eq!(e.items, [item("seawall-p2", &["seawall-p2", "missing"])]);
+
+    let open = "{ any_line = { 3 = { equals = \"non-local\" }, 5 = { equals = \"no\" } } }";
+    for value in [
+        "none",
+        "tcp 22 non-local ssh.service yes",
+        "tcp 22 non-local ssh.service yes\ntcp 53 local - no",
+    ] {
+        let e = run(Fact::ListeningPorts, open, clean, value);
+        assert_eq!(e.state, library::State::Clean, "{value:?}");
+    }
+    let e = run(
+        Fact::ListeningPorts,
+        open,
+        clean,
+        "tcp 22 non-local ssh.service yes\ntcp 80 non-local - no",
+    );
+    assert_eq!(
+        e.items,
+        [item("tcp", &["tcp", "80", "non-local", "-", "no"])]
+    );
+
+    // `no_line` with `none` as a finding: one item.
+    for (fact, comparison) in [
+        (
+            Fact::SeawallTables,
+            "{ no_line = { 2 = { equals = \"loaded\" } } }",
+        ),
+        (
+            Fact::ListeningPorts,
+            "{ no_line = { 2 = { equals = \"22\" } } }",
+        ),
+    ] {
+        let e = run(fact, comparison, finding, "none");
+        assert_eq!(e.state, library::State::Finding, "{comparison}");
+        assert_eq!(e.items.len(), 1, "{comparison}");
+    }
+
+    // A read of a fact that can print `none` must say what `none` means.
+    for (fact, comparison) in [("seawall_tables", missing), ("listening_ports", open)] {
+        let text = ssh_check("c", "", &[&read(fact, comparison, "")]);
+        assert!(Library::parse_area("ssh", &text).is_err(), "{fact}");
+    }
+    let guard = "{ any_line = { 3 = { equals = \"no\" } } }";
+    let e = run(Fact::FirewallInput, guard, "", "ufw drop no yes");
+    assert_eq!(e.items, [item("ufw", &["ufw", "drop", "no", "yes"])]);
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 8
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 11
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -315,7 +315,10 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         | Fact::Pending
         | Fact::OsRelease
         | Fact::ApproverKeys
-        | Fact::SshdMatchKeywords => {
+        | Fact::SshdMatchKeywords
+        | Fact::ListeningPorts
+        | Fact::FirewallInput
+        | Fact::SeawallTables => {
             return format!("{} takes no argument", fact.name());
         }
     };
@@ -377,6 +380,21 @@ mod tests {
                 Fact::SshdMatchKeywords,
                 count,
                 "sshd_match_keywords takes no argument",
+            ),
+            (
+                Fact::ListeningPorts,
+                count,
+                "listening_ports takes no argument",
+            ),
+            (
+                Fact::FirewallInput,
+                count,
+                "firewall_input takes no argument",
+            ),
+            (
+                Fact::SeawallTables,
+                count,
+                "seawall_tables takes no argument",
             ),
         ];
         for (fact, error, want) in cases {

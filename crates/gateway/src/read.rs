@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use checks::ReadKey;
 use protocol::batch::{self, EntryStatus};
-use protocol::facts::{Fact, ValueForm};
+use protocol::facts::Fact;
 use russh::client::{self, Handle};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect};
@@ -142,18 +142,9 @@ fn first_line(stderr: &[u8]) -> String {
     }
 }
 
-/// Whether the value of the fact can have more than one line: the forms of `pending`,
-/// `approver_keys`, `sshd_option` and `sshd_match_keywords`.
+/// Whether the value of the fact can have more than one line: [`ValueForm::multi_line`].
 fn multi_line(fact: &str) -> bool {
-    Fact::from_name(fact).is_some_and(|f| {
-        matches!(
-            f.value_form(),
-            ValueForm::PlanIdsOrNone
-                | ValueForm::ApproverKeys
-                | ValueForm::SshdOption
-                | ValueForm::SshdMatchKeywords
-        )
-    })
+    Fact::from_name(fact).is_some_and(|f| f.value_form().multi_line())
 }
 
 /// The value of a finished call from the exit status and the output of the helper. Only the
@@ -896,7 +887,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 10);
+        assert_eq!(FACTS.len(), 13);
         for fact in FACTS {
             let ok = ["root", "22", "libc6", "banner"]
                 .iter()
@@ -1014,6 +1005,19 @@ mod tests {
             outcome("sshd_match_keywords", Some(0), b"banner\nport\n", b""),
             Ok("banner\nport".to_string())
         );
+        for fact in ["listening_ports", "seawall_tables"] {
+            assert_eq!(
+                outcome(fact, Some(0), b"a x\nb y\n", b""),
+                Ok("a x\nb y".to_string()),
+                "{fact}"
+            );
+        }
+        assert_eq!(
+            outcome("firewall_input", Some(0), b"a x\nb y\n", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
     }
 
     /// A test SSH server on `127.0.0.1` that accepts only `seawall-write` with `key`. It
@@ -1126,6 +1130,10 @@ mod tests {
     #[test]
     fn the_output_limit_of_a_batch() {
         assert_eq!(batch_output_limit(&[read(Fact::Pending)]), 65_568);
+        assert_eq!(
+            batch_output_limit(&[read(Fact::ListeningPorts), read(Fact::Pending)]),
+            262_176 + 65_568
+        );
         let full = vec![read(Fact::Pending); batch::MAX_LINES];
         assert_eq!(batch_output_limit(&full), MAX_BATCH_OUTPUT);
         assert_eq!(MAX_BATCH_OUTPUT, 24 * 1024 * 1024);
@@ -1203,6 +1211,13 @@ mod tests {
             error.detail(),
             format!("the output is over {MAX_OUTPUT} bytes")
         );
+        // The limit is the fact's own.
+        let long: &'static [u8] = Box::leak(vec![b'a'; 262_144].into_boxed_slice());
+        let read = |bytes| entry_value(Fact::ListeningPorts, &entry(EntryStatus::Ok, bytes));
+        assert_eq!(read(&long[..262_143]).unwrap().len(), 262_143);
+        let error = read(long).unwrap_err();
+        assert_eq!(error.reason(), "helper_failed");
+        assert_eq!(error.detail(), "the output is over 262144 bytes");
         assert_eq!(
             entry_value(Fact::SshPasswordLogin, &entry(EntryStatus::Ok, b"yes\nno"))
                 .unwrap_err()
