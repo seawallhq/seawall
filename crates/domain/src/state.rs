@@ -22,9 +22,9 @@ pub struct DomainState {
     pub token: String,
     /// The latest result with this token.
     pub latest: Option<ProofResult>,
-    /// A failed proof came at least [`LAPSE`] after the first failed one, with no good one since.
+    /// A failed proof came at least [`LAPSE`] after the earliest failed one, with no good one since.
     pub lapsed: bool,
-    /// The time of the first failed proof since the latest good one, or since the token.
+    /// The earliest time of the failed proofs since the latest good one, or since the token.
     failing_since: Option<i64>,
 }
 
@@ -130,10 +130,10 @@ impl DomainState {
             self.lapsed = false;
             return;
         }
-        let first = *self.failing_since.get_or_insert(result.time);
-        // A clock that went back gives a negative time.
-        let failing = result.time - first;
-        self.lapsed |= u64::try_from(failing).is_ok_and(|seconds| seconds >= LAPSE.as_secs());
+        // After a clock that was ahead, a later result can have the earliest time.
+        let since = self.failing_since.unwrap_or(result.time).min(result.time);
+        self.failing_since = Some(since);
+        self.lapsed |= result.time.abs_diff(since) >= LAPSE.as_secs();
     }
 }
 

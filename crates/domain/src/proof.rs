@@ -19,7 +19,7 @@ use crate::lookup::{
     Answer, CnameProof, DnsProof, MAX_PROOF_SERVERS, ProofError, ServerAnswer, valid_name,
 };
 
-/// How long after the first failed proof another failed one makes the domain lapse.
+/// How long after the earliest failed proof another failed one makes the domain lapse.
 pub const LAPSE: Duration = Duration::from_secs(3600);
 
 /// A new token: 32 random bytes as 64 lower-case hex digits.

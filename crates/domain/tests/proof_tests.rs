@@ -675,9 +675,12 @@ async fn a_failed_address_lookup_fails_the_server() {
 async fn a_reply_that_cannot_be_trusted_is_no_token() {
     let mut not_authoritative = answer(&[z_token()]);
     not_authoritative.metadata.authoritative = false;
+    let mut no_name = answer(&[z_token()]);
+    no_name.metadata.response_code = ResponseCode::NXDomain;
     for act in [
         Act::Send(code(ResponseCode::ServFail)),
         refused(),
+        Act::Send(no_name),
         Act::Send(not_authoritative),
         referral(
             &["_seawall-proof.z.test NS ns1.z.test"],
@@ -1131,7 +1134,7 @@ async fn a_name_of_another_form_is_malformed() {
 // ---------------------------------------------------------------------------------------------
 // Limits and time.
 
-/// The records of a zone with one server name of `count` addresses, `198.51.<net>.<n>`.
+/// The records of a zone with one server name of `count` addresses, `203.0.<net>.<n>`.
 fn addresses(zone: &str, net: u8, count: usize) -> Vec<String> {
     let mut records = vec![format!("{zone} NS ns1.{zone}")];
     records.extend((1..=count).map(|n| format!("ns1.{zone} A 203.0.{net}.{n}")));

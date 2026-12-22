@@ -161,10 +161,20 @@ fn a_domain_lapses_after_an_hour_of_failures() {
             ],
             vec![false, false, false, false, true],
         ),
-        // A clock that goes back starts no lapse and ends none.
+        // A time that goes back starts no lapse and ends none. The hour then counts from it, so a
+        // clock that was ahead does not delay the lapse.
         (
             vec![("03:00:00", NO), ("01:00:00", NO), ("03:59:59", NO)],
-            vec![false, false, false],
+            vec![false, false, true],
+        ),
+        (
+            vec![
+                ("23:00:00", NO),
+                ("01:00:00", NO),
+                ("01:59:59", NO),
+                ("02:00:00", NO),
+            ],
+            vec![false, false, false, true],
         ),
         (
             vec![("01:00:00", NO), ("02:00:00", NO), ("00:30:00", NO)],

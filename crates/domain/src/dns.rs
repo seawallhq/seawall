@@ -905,6 +905,10 @@ impl Resolver {
         if let Some(link) = links.first() {
             return name_text(link).map_or(TxtReply::Texts(Vec::new()), TxtReply::Link);
         }
+        // A record in a reply that denies its name proves nothing.
+        if reply.metadata.response_code == ResponseCode::NXDomain {
+            return TxtReply::Texts(Vec::new());
+        }
         let Some(End::Records(values)) = end else {
             return TxtReply::Texts(Vec::new());
         };
