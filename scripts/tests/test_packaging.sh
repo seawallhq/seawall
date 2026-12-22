@@ -126,25 +126,20 @@ for line in '^u seawall-gw ' '^u seawall-exec ' '^u seawall-retest ' '^g seawall
   grep -q "$line" "$pkg/sysusers.conf" || fail "sysusers.conf has no line $line"
 done
 
-# The re-test service runs seawall retest as seawall-retest, after the gateway, and waits longer
-# than the read timeout of retest in the command line.
+# The re-test service runs seawall retest as seawall-retest, after the gateway, and sets no time
+# limit, because the command bounds itself by the number of targets.
 [ "$(unit_value "$rt" User)" = seawall-retest ] || fail "the retest User= is not seawall-retest"
 [ "$(unit_value "$rt" Type)" = oneshot ] || fail "the retest Type= is not oneshot"
 [ "$(unit_value "$rt" ExecStart)" = "/usr/local/bin/seawall retest" ] ||
   fail "the retest ExecStart= is not /usr/local/bin/seawall retest"
 [ "$(unit_value "$rt" After)" = seawall-gatewayd.service ] ||
   fail "the retest After= is not seawall-gatewayd.service"
-read_timeout="$(sed -n '/^pub(crate) const CHECK_LIMITS: Limits = Limits {$/,/^};$/s/^ *read_timeout: Duration::from_secs(\([0-9]*\)),$/\1/p' \
-  "$root/crates/cli/src/commands/check.rs")"
-[ -n "$read_timeout" ] || fail "no read_timeout in the CLI's CHECK_LIMITS, which retest uses"
-grep -qxF '    ask(socket, request, &CHECK_LIMITS, retest_outcome)' "$root/crates/cli/src/commands/retest.rs" ||
-  fail "the CLI's retest does not use CHECK_LIMITS"
-start_timeout="$(unit_value "$rt" TimeoutStartSec)"
-case "$start_timeout" in
-  '' | *[!0-9]*) fail "the retest TimeoutStartSec= is not a number of seconds" ;;
-esac
-[ "$start_timeout" -gt "$read_timeout" ] ||
-  fail "the retest TimeoutStartSec= $start_timeout is not above the read timeout $read_timeout"
+[ "$(unit_value "$rt" TimeoutStartSec)" = infinity ] ||
+  fail "the retest TimeoutStartSec= is not infinity"
+grep -qxF '    retest_within(socket, as_json, &TIMING)' "$root/crates/cli/src/commands/retest.rs" ||
+  fail "the CLI's retest does not use the bounds of TIMING"
+grep -qxF '    follow: follow_bound,' "$root/crates/cli/src/commands/check.rs" ||
+  fail "the CLI's TIMING does not follow a run for follow_bound"
 
 # The timer starts the re-test service.
 [ "$(unit_value "$tm" Unit)" = seawall-retest.service ] ||

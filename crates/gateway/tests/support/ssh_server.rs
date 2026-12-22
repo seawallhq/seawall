@@ -457,7 +457,13 @@ impl SshServer {
                         continue;
                     }
                     let config = Arc::clone(&config);
-                    let handler = handler.clone();
+                    // Two connections can use the same channel id, so each has its own channels.
+                    let handler = TestHandler {
+                        waiting: Arc::default(),
+                        input_of: Arc::default(),
+                        batches: Arc::default(),
+                        ..handler.clone()
+                    };
                     tokio::spawn(async move {
                         if let Ok(session) = server::run_stream(config, socket, handler).await {
                             let _ = session.await;

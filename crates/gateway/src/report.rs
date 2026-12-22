@@ -4,9 +4,9 @@
 //! that lists it with the profile that the scope file gives the target. A run of another profile
 //! does not count, so `check --profile baseline` cannot hide a finding of a check that only the
 //! profile `strict` has. A run that stopped, was interrupted or still goes does not count, and neither
-//! do the lines of `retest` and `fix_plan`, which belong to no run. So a finding that was fixed
-//! since the last run still shows until the next one, and a weakness that `retest` found again
-//! does not show until then: `seawall status` shows it.
+//! do the lines of a run of `retest` and of `fix_plan`. So a finding that was fixed since the last
+//! run still shows until the next one, and a weakness that `retest` found again does not show until
+//! then: `seawall status` shows it.
 //!
 //! A run counts only for the machine that it checked. Its `started` line holds the host, the
 //! port and the host key of each target, and a target whose scope-file entry now has others, or
@@ -544,6 +544,24 @@ mod tests {
         assert_eq!(targets[1]["corr"], "r1");
         assert_eq!(exit, 1);
         assert_eq!(report(&lines, &["web-1"]).1, 0);
+    }
+
+    /// A finding takes some hundred bytes, whatever the size of its results, so the answer needs no
+    /// pages: far more checks and the most targets stay below the limit of the command line.
+    #[test]
+    fn an_answer_with_400_findings_on_each_of_20_targets_stays_below_16_mib() {
+        let checks: Vec<String> = (0..400).map(|n| format!("{n:0>64}")).collect();
+        let checks: Vec<(&str, &str)> = checks.iter().map(|id| (id.as_str(), "finding")).collect();
+        let names: Vec<String> = (0..20).map(|n| format!("{n:0>64}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let lines: Vec<Value> = names
+            .iter()
+            .flat_map(|name| complete(&format!("r{name}"), name, &checks))
+            .collect();
+        let (targets, _) = report(&lines, &names);
+        assert_eq!(targets[19]["findings"].as_array().unwrap().len(), 400);
+        let bytes = json!(targets).to_string().len();
+        assert!(bytes < 2 * 1024 * 1024, "{bytes}");
     }
 
     #[test]

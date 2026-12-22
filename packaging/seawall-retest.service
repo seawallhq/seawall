@@ -16,8 +16,9 @@ User=seawall-retest
 Group=seawall-retest
 UMask=0077
 ExecStart=/usr/local/bin/seawall retest
-# The read timeout of seawall retest, 66060 seconds, plus a minute.
-TimeoutStartSec=66120
+# seawall retest bounds its own time by the number of targets, so a fixed limit here would be wrong
+# for a larger scope file.
+TimeoutStartSec=infinity
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

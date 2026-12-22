@@ -10,7 +10,7 @@
 //! gateway's `fix_approve`. `config` reads the configuration file. It lives in the library so
 //! that the integration tests reach it, as `scope` and `approvers` do. `lookup_client` asks the
 //! lookup service `seawall-lookupd` over its socket. No operation of the gateway uses it yet.
-//! `limits` holds the bounds of the answers to `retest` and `fix_plan`, which the command line
+//! `limits` holds the bounds of the answers to `status` and `fix_plan`, which the command line
 //! uses.
 
 pub mod approvers;

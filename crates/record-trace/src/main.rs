@@ -183,8 +183,8 @@ fn trace_line(step: &Step) -> String {
 }
 
 /// Converts the lines of a record, in write order. A line with a `corr` belongs to that plan;
-/// a line with none, such as a gate line of `retest`, and a line of a check run (action
-/// `check`, whose `corr` is the run's id), belong to no plan and are counted and skipped.
+/// a line with none, such as a gate line of `fix_plan`, and a line of a run (action `check` or
+/// `retest`, whose `corr` is the run's id), belong to no plan and are counted and skipped.
 fn convert(lines: &[Value]) -> Result<Converted, String> {
     let mut plans: Vec<PlanTrace> = Vec::new();
     let mut logs: Vec<Vec<Value>> = Vec::new();
@@ -199,8 +199,8 @@ fn convert(lines: &[Value]) -> Result<Converted, String> {
             no_plan += 1;
             continue;
         };
-        // The `run`, `read`, gate, `check` and refusal lines of a check run.
-        if text(line, "action").map_err(at)? == Some("check") {
+        // The `run`, `read`, gate, `check` and refusal lines of a run.
+        if matches!(text(line, "action").map_err(at)?, Some("check" | "retest")) {
             no_plan += 1;
             continue;
         }
@@ -824,6 +824,18 @@ mod tests {
         lines.push(line(run, "run", "check", None));
         let c = convert(&lines).unwrap();
         assert_eq!(c.no_plan, 6);
+        // The lines of a re-test beside the plan are skipped too.
+        let retest: Vec<Value> = lines
+            .iter()
+            .cloned()
+            .map(|mut line| {
+                if line["action"] == "check" {
+                    line["action"] = json!("retest");
+                }
+                line
+            })
+            .collect();
+        assert_eq!(convert(&retest).unwrap(), c);
         assert_eq!(c.plans.len(), 1);
         assert_eq!(c.plans[0].plan, "p0r");
         assert_eq!(

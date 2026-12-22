@@ -915,6 +915,55 @@ fn area_requires() {
     assert!(matches!(error, FormatError::BadRequires(_)));
 }
 
+/// A check and all its requirements, direct and through another check, have at most 12 reads. A
+/// read that two of them share counts in each.
+#[test]
+fn area_requires_total_reads() {
+    let check = |id: &str, ports: std::ops::Range<u32>, requires: &[&str]| {
+        let reads: Vec<String> = ports
+            .map(|port| {
+                format!("{{ fact = \"listening\", argument = \"{port}\", finding_when = {{ equals = \"non-local firewall=allowed\" }} }}")
+            })
+            .collect();
+        format!(
+            "\n[[check]]\nid = \"{id}\"\ntitle = \"The ports are closed\"\nadvice = \"Some advice.\"\nrequires = {requires:?}\nread = [{}]\n",
+            reads.join(", ")
+        )
+    };
+    let area = |checks: &[String]| {
+        format!(
+            "[defaults]\narea = \"ssh\"\nclass = \"human-only\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\nexposure = \"hardening\"\n{}",
+            checks.concat()
+        )
+    };
+    for last in [5, 6] {
+        let direct = area(&[
+            check("one", 1..5, &[]),
+            check("two", 1..5, &[]),
+            check("top", 1..last, &["one", "two"]),
+        ]);
+        let chain = area(&[
+            check("one", 1..5, &[]),
+            check("two", 1..5, &["one"]),
+            check("top", 1..last, &["two"]),
+        ]);
+        // Both ways to `one` count its reads once.
+        let both = area(&[
+            check("one", 1..5, &[]),
+            check("two", 1..5, &["one"]),
+            check("top", 1..last, &["one", "two"]),
+        ]);
+        for text in [direct, chain, both] {
+            if last == 5 {
+                assert!(Library::parse_area("ssh", &text).is_ok(), "{text}");
+            } else {
+                let error = area_refused("ssh", &text, &["top", "requires", "13 reads", "12"]);
+                assert!(matches!(error, FormatError::BadRequires(_)));
+            }
+        }
+    }
+}
+
 #[test]
 fn area_fix() {
     let names = ["ssh", "ssh-password-login", "fix"];

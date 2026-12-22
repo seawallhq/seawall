@@ -11,7 +11,7 @@ Other files in the folder are left out. A gap in the numbers is not an error her
 *   `<out>/<plan id>.record.jsonl`, in the actions of [specs/Record.tla](../../specs/Record.tla).
 *   `<out>/<plan id>.fixflow.jsonl`, in the actions of [specs/FixFlow.tla](../../specs/FixFlow.tla).
 
-A trace names the actions of one spec, so each plan gets one trace for each spec. Every plan becomes `p1` in its traces, the one plan of the conform configs. The lines with no `corr`, such as the gate lines of `retest`, belong to no plan. So do the lines of a check run, whose `corr` is the run's id and whose action is `check`. These are the `run`, `read`, gate, `check` and refusal lines. The program counts and skips both.
+A trace names the actions of one spec, so each plan gets one trace for each spec. Every plan becomes `p1` in its traces, the one plan of the conform configs. The lines with no `corr`, such as the lines of `scope_check`, belong to no plan. So do the lines of a run, whose `corr` is the run's id and whose action is `check` or `retest`. These are the `run`, `read`, gate, `check` and refusal lines. The program counts and skips both.
 
 The table of "Trace conformance" in [specs/README.md](../../specs/README.md) maps each record line to its action in each spec. It also gives the state that each trace line carries. Any other kind or action of a plan line stops the program with exit 1. FixFlow does not model a restart of the gateway. So a FixFlow trace ends before the first recovery line of its plan, and the program prints one line for it.
 

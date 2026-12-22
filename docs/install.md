@@ -113,10 +113,11 @@ sudo systemctl enable --now seawall-retest.timer
 systemctl list-timers seawall-retest.timer
 ```
 
-A failed run of `seawall-retest.service` shows in the system journal. The failure has one or both of these causes:
+A failed run of `seawall-retest.service` shows in the system journal. The failure has one or more of these causes:
 
 *   A finding is open, has returned or is human-only, or a check gave no result. Run `seawall status` to see which. A human-only finding fails the unit at every run until a person fixes it.
 *   A target failed its gate, for example because the gateway cannot reach it. `seawall status` does not count gate lines or refusals. Run `journalctl -u seawall-retest.service` to read the output of `seawall retest`, which names the target.
+*   The re-test did not complete, for example because of `seawall stop` or a restart of the gateway. The journal names its run, and `seawall status --run <corr>` shows it.
 
 ## 9. Start the lookup service
 
@@ -138,7 +139,7 @@ Follow these steps on a machine that already runs Seawall, with or without the l
 1.  Settle each open plan, as "Uninstall" says. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
 2.  Build and install the four programs as in step 1 of this guide.
 3.  Do step 2 of this guide again. It creates the user `seawall-lookup` when the machine does not have it.
-4.  Install the units of the gateway, the lookup service and the re-test. The current `seawall retest` can wait longer than an older unit allows. With the older unit, systemd stops it early.
+4.  Install the units of the gateway, the lookup service and the re-test. The unit of the re-test has no time limit, because `seawall retest` ends by itself. With an older unit, systemd can stop `seawall retest` early.
 
     ```sh
     sudo install -o root -g root -m 0644 packaging/seawall-gatewayd.service packaging/seawall-lookupd.service packaging/seawall-retest.service /etc/systemd/system/

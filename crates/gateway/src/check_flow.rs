@@ -8,13 +8,13 @@
 //! `checks::Library::built_in()` once at start. A run of `check` gives the reads of a target
 //! to one batch (`batch_reads`, then `read::inspect_batch` in `main.rs`) and evaluates the
 //! checks of the target's profile from the batch's results (`run_batch`). Each check line then
-//! carries the profile, or `requirement` for a required check outside it. `retest` runs the
-//! checks that `retest_checks` picks for a target, whatever its profile. `retest` and
-//! `fix_plan` read one fact per call through `run`: it reads `os_release` first, then each
-//! read of the checks once, in check-id order and read order. Both evaluate the checks with
-//! `Check::evaluate`, a required check before the checks that require it. `run` takes the read
-//! as a function, so the unit tests give it a fake read with no SSH. After a read ends as
-//! `unreachable` or `host_key_mismatch`, `run` connects to the target no more: each
+//! carries the profile, or `requirement` for a required check outside it. A run of `retest` takes
+//! the same way for the checks that `retest_checks` picks for a target, whatever its profile, and
+//! its lines carry no profile. `fix_plan` reads one fact per call through `run`: it reads
+//! `os_release` first, then each read of the checks once, in check-id order and read order. Both
+//! evaluate the checks with `Check::evaluate`, a required check before the checks that require it.
+//! `run` takes the read as a function, so the unit tests give it a fake read with no SSH. After a
+//! read ends as `unreachable` or `host_key_mismatch`, `run` connects to the target no more: each
 //! remaining read fails with the cut-off reason, so an unreachable target costs one timeout. When
 //! `os_release` gives no distribution, `run` tries no read of a check either, because no check
 //! can be evaluated.
@@ -269,15 +269,15 @@ where
     evaluate(order, &reader.values, None, today)
 }
 
-/// Runs the checks of a profile on one target from the results of one batch: `reads` as
-/// [`batch_reads`] gives them, and one result per read, in the same order. Each line's
-/// `outputs` holds `profile`: the given profile, or `requirement` for a check that is
-/// outside `checks` and runs because a check of `checks` requires it. `today` is the day of the
-/// run in UTC, `YYYY-MM-DD`.
+/// Runs the checks on one target from the results of one batch: `reads` as [`batch_reads`] gives
+/// them, and one result per read, in the same order. With a profile, each line's `outputs` holds
+/// `profile`: the given profile, or `requirement` for a check that is outside `checks` and runs
+/// because a check of `checks` requires it. Without one, as in a re-test, the lines have none.
+/// `today` is the day of the run in UTC, `YYYY-MM-DD`.
 pub fn run_batch(
     library: &Library,
     checks: &[&Check],
-    profile: &str,
+    profile: Option<&str>,
     reads: &[ReadKey],
     results: Vec<Result<String, ReadError>>,
     today: &str,
@@ -294,7 +294,7 @@ pub fn run_batch(
         }))
         .collect();
     let given: BTreeSet<&str> = checks.iter().map(|c| c.id()).collect();
-    evaluate(order, &values, Some((profile, &given)), today)
+    evaluate(order, &values, profile.map(|name| (name, &given)), today)
 }
 
 /// Whether a run of these checks gives the target line on this distribution: no check of the run
@@ -311,20 +311,19 @@ fn gets_target_line(order: &[&Check], distribution: Option<&str>) -> bool {
         .any(|c| c.names_exact_releases() == any_exact && c.runs_on(distribution))
 }
 
-/// Whether the lines of one target of a run are those that [`run_batch`] gives for the profile on
+/// Whether the lines of one target of a run are those that [`run_batch`] gives for these checks on
 /// this distribution, or on a target with no known distribution: `written` holds the ids of its
 /// check lines, and `target_line` is whether it has the target line. An id that the library does
 /// not expect gives false too: another version of the library wrote the lines, so nothing shows
 /// that they are all there.
 pub fn has_every_line(
     library: &Library,
-    profile: &str,
+    checks: &[&Check],
     distribution: Option<&str>,
     written: &BTreeSet<&str>,
     target_line: bool,
 ) -> bool {
-    let checks = library.profile(profile).unwrap_or_default();
-    let order = requirement_order(library, &checks);
+    let order = requirement_order(library, checks);
     let expected: BTreeSet<&str> = order
         .iter()
         // Without a distribution, every check has a `check_failed` line.
@@ -1243,7 +1242,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 ),
             ],
         );
-        let lines = run_batch(&library, &checks, "baseline", &reads, results, TODAY);
+        let lines = run_batch(&library, &checks, Some("baseline"), &reads, results, TODAY);
         let states: Vec<(&str, &str, Option<&str>)> = lines
             .iter()
             .map(|l| (l.check.as_deref().unwrap(), l.state, l.reason.as_deref()))
@@ -1296,7 +1295,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let checks = library.profile("strict").unwrap();
         let reads = batch_reads(&library, &checks);
         let results = batch_results(&reads, &[("os_release", Ok("debian 12"))]);
-        let lines = run_batch(&library, &checks, "strict", &reads, results, TODAY);
+        let lines = run_batch(&library, &checks, Some("strict"), &reads, results, TODAY);
         assert_eq!(
             states(&lines),
             [(None, "not_checked"), (Some(RELEASE), "clean")]
@@ -1409,9 +1408,10 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     #[test]
     fn a_target_with_a_target_line_has_every_line_only_with_both() {
         let library = library();
+        let checks = library.profile("strict").unwrap();
         let every = |distribution, written: &[&str], target_line| {
             let written = written.iter().copied().collect();
-            has_every_line(&library, "strict", distribution, &written, target_line)
+            has_every_line(&library, &checks, distribution, &written, target_line)
         };
         for release in ["ubuntu 22.04", "debian 10", "debian 99"] {
             assert!(every(Some(release), &[RELEASE], true), "{release}");
@@ -1422,12 +1422,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         assert!(every(Some("fedora 40"), &[], true));
         assert!(!every(Some("fedora 40"), &[], false));
         // Every check line, and no target line, without a distribution and on a listed release.
-        let all: Vec<&str> = library
-            .profile("strict")
-            .unwrap()
-            .iter()
-            .map(|c| c.id())
-            .collect();
+        let all: Vec<&str> = checks.iter().map(|c| c.id()).collect();
         for distribution in [None, Some("debian 13")] {
             assert!(every(distribution, &all, false));
             assert!(!every(distribution, &all, true));
@@ -1447,19 +1442,25 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 ("listening 8080", Ok("non-local firewall=allowed")),
             ],
         );
-        let lines = run_batch(&library, &checks, "baseline", &reads, results, TODAY);
+        let lines = run_batch(&library, &checks, Some("baseline"), &reads, results, TODAY);
         assert_eq!(lines[0].check.as_deref(), Some("base"));
         assert_eq!(lines[0].outputs["profile"], REQUIREMENT_PROFILE);
         assert_eq!(lines[1].check.as_deref(), Some("needs-base"));
         assert_eq!(lines[1].outputs["profile"], "baseline");
         assert_eq!(lines[1].state, "finding");
-        // The per-fact run of retest and fix_plan writes no profile.
-        let mut fake = Fake::new(&[
+        // The per-fact run of fix_plan and the batch of retest write no profile, and give the same
+        // lines.
+        let replies = [
             ("os_release", Ok("debian 13")),
             ("ssh_password_login", Ok("disabled")),
-        ]);
-        let lines = run_ids(&library, &["needs-base"], &mut fake);
+        ];
+        let lines = run_ids(&library, &["needs-base"], &mut Fake::new(&replies));
         assert!(lines.iter().all(|l| l.outputs.get("profile").is_none()));
+        let results = batch_results(&reads, &replies);
+        assert_eq!(
+            run_batch(&library, &checks, None, &reads, results, TODAY),
+            lines
+        );
     }
 
     #[test]
@@ -1484,11 +1485,11 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                 let checks = library.profile(profile).unwrap();
                 let reads = batch_reads(&library, &checks);
                 let results = batch_results(&reads, &[("os_release", os_release.clone())]);
-                let lines = run_batch(&library, &checks, profile, &reads, results, TODAY);
+                let lines = run_batch(&library, &checks, Some(profile), &reads, results, TODAY);
                 let mut written: BTreeSet<&str> =
                     lines.iter().filter_map(|l| l.check.as_deref()).collect();
                 let every = |written: &BTreeSet<&str>| {
-                    has_every_line(&library, profile, distribution, written, false)
+                    has_every_line(&library, &checks, distribution, written, false)
                 };
                 assert!(every(&written), "{profile} {distribution:?} {written:?}");
                 // A line of a check that the library does not have.
@@ -1502,7 +1503,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let written = BTreeSet::from(["base", "needs-base"]);
         assert!(!has_every_line(
             &library,
-            "gone",
+            &[],
             Some("debian 13"),
             &written,
             false
@@ -1510,14 +1511,14 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         // No check line is expected, so the target line is the one that is missing.
         assert!(!has_every_line(
             &library,
-            "strict",
+            &library.profile("strict").unwrap(),
             Some("debian 12"),
             &BTreeSet::new(),
             false
         ));
         assert!(has_every_line(
             &library,
-            "strict",
+            &library.profile("strict").unwrap(),
             Some("debian 12"),
             &BTreeSet::new(),
             true
@@ -2005,34 +2006,128 @@ read = [
         assert!(!all.contains("tcp/21"), "{all}");
     }
 
-    /// The bounds of `gateway::limits` hold for the built-in library: a new area that passes one
-    /// fails here.
-    #[test]
-    fn the_answers_of_the_library_stay_within_the_limits() {
+    /// Asserts that the bounds of `gateway::limits` hold for every check of the library.
+    fn assert_limits(library: &Library) {
         use gateway::limits::*;
-        let library = library();
-        let checks = library.profile("strict").unwrap();
-        // The gate is one call, and batch_reads holds os_release.
-        let calls = 1 + batch_reads(&library, &checks).len() as u64;
-        assert_eq!(calls, RETEST_CALLS);
-        let one = |check: &&Check| {
-            let calls = 1 + batch_reads(&library, &[*check]).len() as u64;
+        // The room for the keys around the results, the advice and the fingerprint of a line.
+        let room = 64 * 1024;
+        let size = |check: &Check| {
             let bytes: u64 = check
                 .needed_reads()
                 .iter()
                 .map(|key| key.fact.max_output() as u64 * result_factor(key.fact))
                 .sum();
-            (calls, bytes)
+            bytes + room
         };
-        let checks: Vec<(u64, u64)> = checks.iter().map(one).collect();
-        assert_eq!(checks.iter().map(|c| c.0).max(), Some(FIX_PLAN_CALLS));
-        // The room for the keys around the results, the advice and the lines' fingerprints.
-        let room = 64 * 1024;
-        let largest = checks.iter().map(|c| c.1).max().unwrap();
-        assert!(largest + room <= FIX_PLAN_MAX_RESPONSE, "{largest}");
-        let target: u64 = checks.iter().map(|c| c.1).sum::<u64>() + room;
-        assert!(target <= RESULTS_MAX_RESPONSE, "{target}");
-        assert!(TARGETS * target <= RETEST_MAX_RESPONSE, "{target}");
+        for check in library.profile("strict").unwrap() {
+            let id = check.id();
+            assert!(size(check) <= MAX_LINE_BYTES, "{id}: {}", size(check));
+            // `fix_plan` answers with the lines of the check and of all its requirements. The gate
+            // is one call, and batch_reads holds os_release.
+            let answer: u64 = requirement_order(library, &[check])
+                .into_iter()
+                .map(size)
+                .sum();
+            assert!(answer <= MAX_RESPONSE, "{id}: {answer}");
+            let calls = 1 + batch_reads(library, &[check]).len() as u64;
+            assert!(calls <= FIX_PLAN_CALLS, "{id}: {calls}");
+        }
+    }
+
+    #[test]
+    fn the_lines_of_the_library_stay_within_the_limits() {
+        use gateway::limits::*;
+        assert_limits(&library());
+        const { assert!(PAGE_BYTES < MAX_LINE_BYTES && MAX_LINE_BYTES < MAX_RESPONSE) };
+    }
+
+    /// An area of 400 checks with the most reads of the facts with the longest output, and one
+    /// check with two requirements, one with a chain of two and one with a chain that reads
+    /// `groups`, the fact with the largest factor, in each check. Each of the three has the most
+    /// reads that the loader accepts with its requirements.
+    fn largest_area() -> String {
+        let mut reads: Vec<String> = [
+            "\"listening_ports\", finding_when = { any_line = { 3 = { equals = \"non-local\" } } }, unset_is = \"clean\"",
+            "\"active_units\", finding_when = { any_line = { 3 = { equals = \"failed\" } } }",
+            "\"accounts\", finding_when = { duplicate_field = 1 }",
+            "\"groups\", finding_when = { duplicate_field = 1 }",
+        ]
+        .map(|read| format!("{{ fact = {read} }}"))
+        .into();
+        reads.extend(protocol::tables::PAM_SERVICES.map(|service| {
+            format!(
+                "{{ fact = \"pam_stack\", argument = \"{service}\", finding_when = {{ any_line = {{ 4 = {{ word_present = \"nullok\" }} }} }}, unset_is = \"clean\" }}"
+            )
+        }));
+        assert_eq!(reads.len(), 8);
+        let check_of = |id: &str, own: &[String], requires: &[&str]| {
+            format!(
+                "\n[[check]]\nid = \"{id}\"\ntitle = \"The files are right\"\nadvice = \"Some advice.\"\nrequires = {requires:?}\nread = [{}]\n",
+                own.join(", ")
+            )
+        };
+        let check =
+            |id: &str, count: usize, requires: &[&str]| check_of(id, &reads[..count], requires);
+        let mut text = "[defaults]\narea = \"files\"\nclass = \"human-only\"\ndistributions = [\"debian 13\"]\nprofiles = [\"baseline\", \"strict\"]\nexposure = \"hardening\"\n".to_string();
+        for n in 0..400 {
+            text.push_str(&check(&format!("check-{n}"), 8, &[]));
+        }
+        text.push_str(&check("one", 4, &[]));
+        text.push_str(&check("two", 4, &[]));
+        text.push_str(&check("needs-both", 4, &["one", "two"]));
+        text.push_str(&check("chain", 4, &["one"]));
+        text.push_str(&check("needs-chain", 4, &["chain"]));
+        text.push_str(&check_of("groups-1", &reads[3..4], &[]));
+        for n in 2..=checks::MAX_TOTAL_READS {
+            let required = format!("groups-{}", n - 1);
+            text.push_str(&check_of(
+                &format!("groups-{n}"),
+                &reads[3..4],
+                &[&required],
+            ));
+        }
+        text
+    }
+
+    /// A new check raises no limit: a library with hundreds of the largest checks passes with the
+    /// constants that the built-in library has.
+    #[test]
+    fn four_hundred_of_the_largest_checks_stay_within_the_limits() {
+        let library = Library::parse_area("files", &largest_area()).unwrap();
+        let count = library.profile("strict").unwrap().len();
+        assert_eq!(count, 405 + checks::MAX_TOTAL_READS);
+        assert_limits(&library);
+        for id in ["needs-both", "needs-chain", "groups-12"] {
+            let order = requirement_order(&library, &[library.check(id).unwrap()]);
+            let reads: usize = order.iter().map(|c| c.needed_reads().len()).sum();
+            assert_eq!(reads, checks::MAX_TOTAL_READS, "{id}");
+        }
+    }
+
+    /// The line of the largest check for a hostile helper: values and texts of control characters,
+    /// each of which takes 6 bytes in JSON.
+    #[test]
+    fn a_line_of_a_hostile_helper_stays_within_the_limit() {
+        let library = Library::parse_area("files", &largest_area()).unwrap();
+        let checks = [library.check("check-0").unwrap()];
+        let longest = checks[0].needed_reads();
+        let longest = longest.iter().map(|key| key.fact.max_output());
+        assert_eq!(longest.sum::<usize>(), 8 * 256 * 1024);
+        let reads = batch_reads(&library, &checks);
+        let max = usize::try_from(gateway::limits::MAX_LINE_BYTES).unwrap();
+        let value = "\u{1}".repeat(Fact::ListeningPorts.max_output() - 1);
+        let detail = "\u{1}".repeat(gateway::read::MAX_DETAIL);
+        for hostile in [Ok(value), Err(ReadError::CannotRead(detail))] {
+            for os_release in [Ok("debian 13".to_string()), hostile.clone()] {
+                let mut results = vec![hostile.clone(); reads.len()];
+                results[0] = os_release;
+                let lines = run_batch(&library, &checks, Some("strict"), &reads, results, TODAY);
+                assert_eq!(lines.len(), 1);
+                assert_eq!(lines[0].state, "check_failed");
+                let bytes = lines[0].entry("web-1", "fp").to_string().len();
+                assert!(bytes <= max, "{bytes}");
+            }
+        }
     }
 
     /// The `n`th of the shortest names, each a different one, that a group and a relative folder can

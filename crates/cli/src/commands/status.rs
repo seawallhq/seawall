@@ -1,36 +1,52 @@
 //! `status`: reads the latest state of each check from the record, without the gateway. With
-//! `--run <corr>`, it asks the gateway instead about one run of `check`: the run's state, each
-//! target's line and, with `--results --target <name>`, that target's lines. `check` follows
-//! its run with the same request.
+//! `--run <corr>`, it asks the gateway instead about one run of `check` or `retest`: the run's
+//! state, each target's line and, with `--results --target <name>`, that target's lines. `check`
+//! and `retest` follow their run with the same request.
+//!
+//! The gateway gives the lines of a target in pages. [`Pages`] asks for them one after the other
+//! and holds the gateway to the number of lines that it gave first, so a gateway that repeats a
+//! page, goes back or never ends gives `bad_response`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use checks::Library;
-use gateway::limits::RESULTS_MAX_RESPONSE;
 use serde_json::{Map, Value};
 
 use crate::commands::check::{check_check_item, check_line};
 use crate::gateway::{Limits, ask_map, refusal, str_of, with_reason};
-use crate::output::Outcome;
+use crate::output::{Outcome, print_line};
 use crate::record::{RETRY_DELAY, record_failure};
+
+/// The read timeout of a request that makes the gateway read its whole record. One read of a
+/// record of 1 GiB takes up to a minute on a laptop. It does not depend on the checks.
+pub(crate) const RECORD_READ_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// `status` of a run without results: a few lines per target.
 pub(crate) const STATUS_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(60),
+    read_timeout: RECORD_READ_TIMEOUT,
     max_response: 1024 * 1024,
     timeout_hint: "The gateway can still be reading the record",
 };
 
-/// `status` of a run with the results of one target. The gateway crate gives the size, from the
-/// values of the library.
-const RESULTS_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(60),
-    max_response: RESULTS_MAX_RESPONSE,
+/// `status` of a run with a page of the results of one target.
+const PAGE_LIMITS: Limits = Limits {
+    read_timeout: RECORD_READ_TIMEOUT,
+    max_response: gateway::limits::MAX_RESPONSE,
     timeout_hint: "The gateway can still be reading the record",
 };
+
+/// The most lines of one target that the command line takes from a gateway. A library has some
+/// hundred checks.
+const MAX_TARGET_LINES: u64 = 10_000;
+
+/// How long the command line reads the pages of `targets` targets before it gives up: one hour,
+/// plus one request at its read timeout for each target.
+pub(crate) fn pages_bound(targets: usize) -> Duration {
+    Duration::from_secs(3600) + RECORD_READ_TIMEOUT * u32::try_from(targets).unwrap_or(u32::MAX)
+}
 
 /// The answer to `status` of a run, in the form that [`parse_run_status`] checked.
 #[derive(Debug)]
@@ -69,24 +85,236 @@ impl RunStatus {
             .and_then(Value::as_str)
             .map(str::to_string)
     }
+
+    /// The index of the line after this page, or `None` when the target has no further line now.
+    /// The error is the text for `bad_response`: the page is not the one from `from` on, or it
+    /// says that lines follow and holds none, or `next` is not the index after its lines.
+    fn next(&self, from: usize) -> Result<Option<usize>, String> {
+        let index = |key: &str| {
+            let value = self.0.get(key)?;
+            Some(value.as_u64().and_then(|n| usize::try_from(n).ok()))
+        };
+        if index("from") != Some(Some(from)) {
+            return Err(format!("the page does not start at the line {from}"));
+        }
+        if !self.0.get("lines").is_some_and(Value::is_array) {
+            return Err("the page has no lines array".into());
+        }
+        match (self.0.get("next"), index("next")) {
+            (Some(Value::Null), _) => Ok(None),
+            (_, Some(Some(next))) if next > from && next == from + self.lines().len() => {
+                Ok(Some(next))
+            }
+            _ => Err(format!(
+                "the next of the page from the line {from} is not the line after it"
+            )),
+        }
+    }
+
+    /// Takes the entries out of a page.
+    pub(crate) fn take_lines(&mut self) -> Vec<Value> {
+        match self.0.get_mut("lines") {
+            Some(Value::Array(lines)) => std::mem::take(lines),
+            _ => Vec::new(),
+        }
+    }
 }
 
-/// Asks the gateway `status` of the run `corr`, with the results of `target` when given. The
-/// error is the outcome of a refusal, such as `unknown_run`, of a failed exchange or of a bad
-/// response.
+/// The number of lines of a target of a run: the sum of its `counts`. The error is the text for
+/// `bad_response`.
+pub(crate) fn line_count(item: &Value) -> Result<usize, String> {
+    let name = str_of(item.get("target"));
+    let sum = item
+        .get("counts")
+        .and_then(Value::as_object)
+        .and_then(|counts| {
+            counts
+                .values()
+                .try_fold(0u64, |sum, n| Some(sum.saturating_add(n.as_u64()?)))
+        })
+        .ok_or_else(|| format!("the target {name} has no counts"))?;
+    if sum > MAX_TARGET_LINES {
+        return Err(format!(
+            "the target {name} has {sum} lines, and {MAX_TARGET_LINES} is the most"
+        ));
+    }
+    usize::try_from(sum).map_err(|e| e.to_string())
+}
+
+fn bad_response(detail: String) -> Outcome {
+    Outcome::failure("bad_response", detail, None)
+}
+
+/// The end of the time that a command has for its pages.
+#[derive(Clone, Copy)]
+pub(crate) struct PagesEnd {
+    at: Instant,
+    bound: Duration,
+}
+
+impl PagesEnd {
+    pub(crate) fn after(bound: Duration) -> PagesEnd {
+        PagesEnd {
+            at: Instant::now() + bound,
+            bound,
+        }
+    }
+}
+
+/// The results of one target of a run, page by page. The number of lines is fixed before the
+/// second request, so the loop ends whatever the gateway answers.
+pub(crate) struct Pages<'a> {
+    socket: &'a Path,
+    corr: &'a str,
+    target: &'a str,
+    /// The number of lines still to come, or `None` before a first page that gives the count.
+    left: Option<usize>,
+    /// Whether the first page was asked for.
+    asked: bool,
+    /// The index of the next wanted line.
+    from: usize,
+    /// The run was going when the count was given, so the target can have more lines than that.
+    /// The pages end at the count.
+    running: bool,
+    /// The fingerprints of the lines so far. No two lines of a record have the same one.
+    seen: HashSet<String>,
+    end: PagesEnd,
+}
+
+impl<'a> Pages<'a> {
+    /// The pages of a target of a run that has ended, with the number of its lines from
+    /// [`line_count`]. With `None`, the first page gives the number.
+    pub(crate) fn new(
+        socket: &'a Path,
+        corr: &'a str,
+        target: &'a str,
+        count: Option<usize>,
+        end: PagesEnd,
+    ) -> Pages<'a> {
+        Pages {
+            socket,
+            corr,
+            target,
+            left: count,
+            asked: false,
+            from: 0,
+            running: false,
+            seen: HashSet::new(),
+            end,
+        }
+    }
+
+    /// The next page, or `None` after the last one. There is always a first page, also for a
+    /// target with no line.
+    pub(crate) fn next(&mut self) -> Result<Option<RunStatus>, Outcome> {
+        if self.asked && self.left == Some(0) {
+            return Ok(None);
+        }
+        self.asked = true;
+        if Instant::now() >= self.end.at {
+            let detail = format!(
+                "the results did not arrive within {} seconds",
+                self.end.bound.as_secs()
+            );
+            return Err(Outcome::failure("run_timeout", detail, None));
+        }
+        let page = run_status(self.socket, self.corr, Some((self.target, self.from)))?;
+        self.checked(page).map(Some).map_err(bad_response)
+    }
+
+    /// Holds a page to the count and to the pages before it, and cuts the lines past the count of
+    /// a run that was going.
+    fn checked(&mut self, mut page: RunStatus) -> Result<RunStatus, String> {
+        let next = page.next(self.from)?;
+        let left = match self.left {
+            Some(left) => left,
+            None => {
+                self.running = page.state() == "running";
+                let item = page
+                    .targets()
+                    .iter()
+                    .find(|item| str_of(item.get("target")) == self.target);
+                line_count(item.ok_or("the page does not list its target")?)?
+            }
+        };
+        let mut lines = page.take_lines();
+        if !self.running && (lines.len() > left || (lines.len() == left && next.is_some())) {
+            return Err("the target has more lines than its counts".into());
+        }
+        lines.truncate(left);
+        if lines.len() < left && next.is_none() {
+            return Err("the target has fewer lines than its counts".into());
+        }
+        for line in &lines {
+            let fingerprint = line.get("fingerprint").and_then(Value::as_str);
+            let fingerprint = fingerprint.ok_or("a line has no string fingerprint")?;
+            if !self.seen.insert(fingerprint.to_string()) {
+                return Err("a line came twice".into());
+            }
+        }
+        self.left = Some(left - lines.len());
+        self.from += lines.len();
+        page.0.insert("lines".into(), Value::Array(lines));
+        Ok(page)
+    }
+}
+
+/// The results that a command got so far. As text, each page is printed and dropped. For
+/// `--json`, which prints one object at the end, all entries are kept.
+pub(crate) struct Results {
+    as_json: bool,
+    /// The entries of all pages, for `--json` only.
+    pub(crate) entries: Vec<Value>,
+    /// Whether every line so far is `clean`.
+    pub(crate) all_clean: bool,
+    /// The fingerprint of the last line.
+    pub(crate) last_line: Option<String>,
+    /// The fingerprint of the last answer.
+    pub(crate) last_answer: Option<String>,
+}
+
+impl Results {
+    pub(crate) fn new(as_json: bool) -> Results {
+        Results {
+            as_json,
+            entries: Vec::new(),
+            all_clean: true,
+            last_line: None,
+            last_answer: None,
+        }
+    }
+
+    pub(crate) fn add(&mut self, page: &mut RunStatus) {
+        self.last_answer = page.fingerprint();
+        for line in page.take_lines() {
+            self.all_clean &= str_of(line.get("state")) == "clean";
+            self.last_line = Some(str_of(line.get("fingerprint")).to_string());
+            if self.as_json {
+                self.entries.push(line);
+            } else {
+                print_line(&check_line(&line));
+            }
+        }
+    }
+}
+
+/// Asks the gateway `status` of the run `corr`, with the page of the results of a target from a
+/// line on when `page` gives both. The error is the outcome of a refusal, such as `unknown_run`,
+/// of a failed exchange or of a bad response.
 pub(crate) fn run_status(
     socket: &Path,
     corr: &str,
-    target: Option<&str>,
+    page: Option<(&str, usize)>,
 ) -> Result<RunStatus, Outcome> {
     let mut request = Map::new();
     request.insert("op".into(), Value::from("status"));
     request.insert("corr".into(), Value::from(corr));
-    let limits = match target {
-        Some(name) => {
+    let limits = match page {
+        Some((name, from)) => {
             request.insert("results".into(), Value::Bool(true));
             request.insert("target".into(), Value::from(name));
-            &RESULTS_LIMITS
+            request.insert("from".into(), Value::from(from));
+            &PAGE_LIMITS
         }
         None => &STATUS_LIMITS,
     };
@@ -94,7 +322,7 @@ pub(crate) fn run_status(
     if let Some(outcome) = refusal(&response, "status") {
         return Err(outcome);
     }
-    check_run_status(response).map_err(|detail| Outcome::failure("bad_response", detail, None))
+    check_run_status(response).map_err(bad_response)
 }
 
 /// Parses an answer to `status` of a run and checks its form.
@@ -172,16 +400,26 @@ pub(crate) fn target_text(item: &Value) -> String {
     }
 }
 
-/// `status --run <corr>`: one `status` request to the gateway. It prints `run <corr> <state>`,
-/// each target's line and, with a target, that target's lines, and exits with the run's `exit`.
-pub(crate) fn run(socket: &Path, corr: &str, target: Option<&str>) -> Outcome {
-    let status = match run_status(socket, corr, target) {
+/// `status --run <corr>`: one `status` request to the gateway, or one for each page of the
+/// results of a target. It prints `run <corr> <state>`, each target's line and, with a target,
+/// that target's lines, and exits with the run's `exit`.
+pub(crate) fn run(socket: &Path, corr: &str, target: Option<&str>, as_json: bool) -> Outcome {
+    let result = match target {
+        None => run_status(socket, corr, None),
+        Some(name) => {
+            let end = PagesEnd::after(pages_bound(1));
+            run_results(&mut Pages::new(socket, corr, name, None, end), as_json)
+        }
+    };
+    let status = match result {
         Ok(status) => status,
         Err(outcome) => return outcome,
     };
-    let mut lines = vec![format!("run {corr} {}", status.state())];
-    lines.extend(status.targets().iter().map(target_text));
-    lines.extend(status.lines().iter().map(check_line));
+    // With results, the text is printed already.
+    let lines = match target {
+        None => head(&status),
+        Some(_) => Vec::new(),
+    };
     let fingerprint = status.fingerprint();
     let code = status.exit();
     Outcome {
@@ -191,6 +429,35 @@ pub(crate) fn run(socket: &Path, corr: &str, target: Option<&str>) -> Outcome {
         fingerprint,
         code,
     }
+}
+
+/// The text lines of a run before its results: `run <corr> <state>` and each target's line.
+fn head(status: &RunStatus) -> Vec<String> {
+    let corr = str_of(status.0.get("corr"));
+    let mut lines = vec![format!("run {corr} {}", status.state())];
+    lines.extend(status.targets().iter().map(target_text));
+    lines
+}
+
+/// The first page of a run's results with the entries of every page: what one page would give, so
+/// it has no `from` and no `next`. As text, it prints the lines of each page as it arrives, and
+/// the entries stay empty.
+fn run_results(pages: &mut Pages, as_json: bool) -> Result<RunStatus, Outcome> {
+    let mut results = Results::new(as_json);
+    let mut first: Option<RunStatus> = None;
+    while let Some(mut page) = pages.next()? {
+        if first.is_none() && !as_json {
+            head(&page).iter().for_each(|line| print_line(line));
+        }
+        results.add(&mut page);
+        first.get_or_insert(page);
+    }
+    // There is always a first page.
+    let mut status = first.ok_or_else(|| bad_response("no page".into()))?;
+    status.0.remove("from");
+    status.0.remove("next");
+    status.0.insert("lines".into(), results.entries.into());
+    Ok(status)
 }
 
 /// The latest state of one check on one target, from its record line.

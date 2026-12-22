@@ -4,7 +4,7 @@
 //! A check inherits each key of `[defaults]` that it does not set. Every level refuses an
 //! unknown key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use protocol::args::{valid_addresses, valid_distribution};
@@ -32,6 +32,11 @@ const EXPOSURES: [&str; 4] = [
 
 /// The most reads of one check.
 pub(crate) const MAX_READS: usize = 8;
+
+/// The most reads of one check and of every check that it requires, directly or through another.
+/// Each check counts its own reads, so a read that two of them share counts twice, as its value is
+/// in the lines of both. It bounds the time and the answer of a `fix_plan` of any check.
+pub const MAX_TOTAL_READS: usize = 12;
 
 /// Why an area file was refused. The message names the area, the check id and the key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -683,7 +688,8 @@ fn check_unit(at: &At<'_>, step: StepType, unit: Option<&str>) -> Result<(), For
 }
 
 /// Checks `requires` over the whole library: every id exists, is not the check itself and lists
-/// each distribution of the check that requires it, and the requirements form no cycle.
+/// each distribution of the check that requires it, the requirements form no cycle, and no check
+/// has more than `MAX_TOTAL_READS` reads together with all its requirements.
 pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), FormatError> {
     for check in checks.values() {
         for id in &check.requires {
@@ -754,6 +760,31 @@ pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), For
     let mut marks = BTreeMap::new();
     for id in checks.keys() {
         visit(id, checks, &mut marks)?;
+    }
+    for check in checks.values() {
+        let mut all = BTreeSet::from([check.id.as_str()]);
+        let mut open = vec![check];
+        let mut reads = 0;
+        while let Some(next) = open.pop() {
+            reads += next.needed_reads().len();
+            for id in &next.requires {
+                if all.insert(id) {
+                    open.push(&checks[id]);
+                }
+            }
+        }
+        if reads > MAX_TOTAL_READS {
+            let at = At {
+                area: &check.area,
+                id: &check.id,
+            };
+            return Err(FormatError::BadRequires(at.key(
+                "requires",
+                format_args!(
+                    "the check and its requirements have {reads} reads, and {MAX_TOTAL_READS} is the most"
+                ),
+            )));
+        }
     }
     Ok(())
 }

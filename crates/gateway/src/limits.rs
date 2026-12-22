@@ -1,30 +1,27 @@
-//! The bounds of the answers to `retest`, `fix_plan` and `status` with the results of one target,
-//! which the command line uses for its read timeouts and its longest response lines. They live here
-//! because the command line depends on this crate and not on `checks`. The tests of `check_flow.rs`
-//! compute them from the built-in library, so a new area that passes a bound fails a test.
+//! The bounds of the answers to `status` and `fix_plan`, which the command line uses for its read
+//! timeouts and its longest response line. They live here because the command line depends on this
+//! crate and not on `checks`. None of them follows from the number of the checks: the tests of
+//! `check_flow.rs` hold a library of 400 checks to them, and the built-in library.
 //!
-//! The size rule: an answer repeats a value once for each check that reads it, and one result takes
-//! at most [`result_factor`] times the `max_output` of its fact. That factor covers the escaped
-//! value and the `items` of the finding. It does not cover the `detail` of a failed read or a value
-//! that the fact cannot print, where a control character takes 6 bytes in JSON. Only a broken or
-//! hostile helper gives such a text, and then the command line refuses the response.
+//! `status` gives the results of a target in pages of whole lines, so its longest answer follows
+//! from the largest single check.
 //!
-//! The sizes are for hostile values. The command line reads up to a bound and does not reserve it.
+//! The size rule: a line holds the value of each read of its check once, and one result takes at
+//! most [`result_factor`] times the `max_output` of its fact. That factor covers the escaped
+//! value and the `items` of the finding. A value of the wrong form gives no items, and each of its
+//! bytes takes at most 6 bytes in JSON. The text of a failed read is cut to
+//! `gateway::read::MAX_DETAIL`. So 8 reads of facts of 256 KiB stay below [`MAX_LINE_BYTES`] for
+//! any helper, also a hostile one. A fact of 4 MiB, which is not built yet, could pass it when
+//! every byte of its value is escaped. The command line then refuses the response and ends.
 
 use protocol::facts::Fact;
-
-/// The most targets of a scope file that the bounds are for: the design size.
-pub const TARGETS: u64 = 20;
 
 /// The seconds that one helper call takes at most.
 pub const CALL_SECONDS: u64 = 30;
 
-/// The most helper calls of `retest` on one target: the gate, `os_release` and each distinct read
-/// of the library.
-pub const RETEST_CALLS: u64 = 110;
-
-/// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check.
-pub const FIX_PLAN_CALLS: u64 = 9;
+/// The most helper calls of one `fix_plan`: the gate, `os_release` and the reads of one check and
+/// of all its requirements, which the library loader bounds.
+pub const FIX_PLAN_CALLS: u64 = 2 + checks::MAX_TOTAL_READS as u64;
 
 /// The most bytes of one result in an answer, as a multiple of the `max_output` of its fact.
 ///
@@ -41,12 +38,16 @@ pub fn result_factor(fact: Fact) -> u64 {
     }
 }
 
-/// The longest answer to `status` with the results of one target, which take at most 69.2 MiB.
-pub const RESULTS_MAX_RESPONSE: u64 = 96 * 1024 * 1024;
+/// The size of a page of `status` with results: the entries of its lines and the commas between
+/// them. An entry that is larger is a page of its own.
+pub const PAGE_BYTES: u64 = 4 * 1024 * 1024;
 
-/// The longest answer to `retest`: the results of each target.
-pub const RETEST_MAX_RESPONSE: u64 = TARGETS * RESULTS_MAX_RESPONSE;
+/// The most bytes of the entry of one check line: one read of 4 MiB, the largest fact limit of the
+/// design, times its [`result_factor`] of 4, and 4 MiB of room.
+pub const MAX_LINE_BYTES: u64 = 20 * 1024 * 1024;
 
-/// The longest answer to `fix_plan`. The largest check reads `groups` and `accounts` once each and
-/// takes at most 3.5 MiB.
-pub const FIX_PLAN_MAX_RESPONSE: u64 = 4 * 1024 * 1024;
+/// The longest answer to `status` with results and to `fix_plan`. The longest one is that of a
+/// `fix_plan` whose reads, the most that the library loader accepts, are all of 256 KiB with the
+/// largest [`result_factor`]: 24 MiB. It is larger than a page and than a line. 1 MiB is for the
+/// targets, the counts and the keys around the lines.
+pub const MAX_RESPONSE: u64 = checks::MAX_TOTAL_READS as u64 * 8 * 256 * 1024 + 1024 * 1024;
