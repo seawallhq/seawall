@@ -215,7 +215,8 @@ install -d -o root -g root -m 0755 /etc/seawall-target
 install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
 
 # The boot unit of the firewall tables and the drop-in of nftables.service. The unit is only
-# enabled: it runs the helper, which comes last, and there is no table yet.
+# enabled, not started: it runs the helper, which comes last, and the table file of a planted
+# machine must stay unloaded.
 install -o root -g root -m 0644 "$stage/seawall-firewall.service" \
   /etc/systemd/system/seawall-firewall.service
 install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d

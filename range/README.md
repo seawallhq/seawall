@@ -212,7 +212,7 @@ The cases, in order:
 | `reverse` | The reverse of each of those plans ends `reversed`, and the fact equals its value before the plan |
 | `health-fails` | With a gateway whose `ssh_reconnect` limit is 1 millisecond, each fix ends `reversed`, and the fact equals its value before the plan |
 | `guard-reverse` | Two signed steps with a guard delay of 30 seconds and no `confirm` change their facts, and each planted machine reverses them by itself within 120 seconds |
-| `firewall-persist` | On each planted machine, a reboot before `confirm` removes the firewall rule. A confirmed rule is in force after a reboot, and after a start, a reload and a restart of `nftables.service`. After its reverse and a reboot, nothing of it is left |
+| `firewall-persist` | On each planted machine, a reboot before `confirm` removes the firewall rule. A confirmed rule is in force after a reboot, and after a start, a reload and a restart of `nftables.service`. After its reverse and a reboot, nothing of it is left. The case sets the plants of `nftables.service` and `seawall-range.nft` aside and puts them back |
 | `refused-forced` | Every refused case of the helper's tests, sent through the forced commands of both accounts, is refused. `pending` is unchanged, and `none` on each clean machine |
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
@@ -268,7 +268,7 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 | `firewall-loopback-only-local` | The same service | `firewall_input`: `none accept no no` | `nftables drop yes no`, from the same table |
 | `firewall-open-ports-ruled` | A listener on port 8081 of every address, as the unit `seawall-range-8081.service` | A line of `listening_ports`: `tcp 8081 non-local seawall-range-8081.service no` | No such line. The table names each port that listens on a non-local address, so each has `yes` |
 | `firewall-unexpected-listener` | A listener on port 9999 of every address, as the unit `seawall-range-9999.service` | A line of `listening_ports`: `tcp 9999 non-local seawall-range-9999.service no` | No such line. Each service that listens is on the list of expected services |
-| `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
+| `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads until the machine reboots | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
 
 The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. The files hold these lines:
 

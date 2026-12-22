@@ -40,11 +40,11 @@ advice = "A port listens on a non-local address, and no firewall rule names it. 
 
 [[check]]
 id = "firewall-seawall-tables-loaded"
-title = "Every Seawall firewall table with a file on the server is loaded"
+title = "Every confirmed Seawall firewall table is loaded"
 class = "human-only"
 retest = "always"
 read = [{ fact = "seawall_tables", finding_when = { any_line = { 2 = { equals = "missing" } } }, unset_is = "clean" }]
-advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. A reboot or a flush of the ruleset removes a table. Read the file, then load it with nft -f /etc/seawall-target/nftables/<table>.nft. The check covers only tables with a file in that folder. It does not see a table that seawall fix approve loaded, because that fix writes no file."
+advice = "A firewall table of Seawall has a file on the server but is not loaded, so its rules do not protect the server. A stop of nftables.service or a flush of the ruleset removes a table. Read the files in /etc/seawall-target/nftables/, then load them with systemctl restart seawall-firewall.service. If the restart fails, the journal of that unit names the table. A fix of seawall fix approve has a file once it is confirmed. An unconfirmed fix has none, so the check does not see its table."
 
 [[check]]
 id = "firewall-ufw-rate-limit"

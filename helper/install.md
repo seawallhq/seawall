@@ -461,9 +461,9 @@ journalctl -u seawall-firewall.service -u nftables.service
 
 After you repair the cause, run `systemctl restart seawall-firewall.service`.
 
-`load-tables` waits up to 5 minutes for another run of the helper to end. A start or reload of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. The unit and the drop-in stop a load that takes longer than 7 minutes, and that service then fails.
+`load-tables` waits up to 5 minutes for another run of the helper to end. A start or reload of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. The unit and the drop-in stop a load that takes longer than 7 minutes. After a start or a restart, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`.
 
-If the other run takes longer than 5 minutes, `load-tables` loads nothing, and nothing tries again. The journal then has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
+If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload or a restart of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
 
 The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. These actions remove the tables until the next restart of the unit or the next reboot:
 

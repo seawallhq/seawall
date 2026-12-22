@@ -22,7 +22,7 @@ Each check runs on Debian 13 and Ubuntu 24.04. All 38 checks are in the profile 
 | `firewall-default-drop` | The input firewall lets in traffic that no rule allows | Reversible, the fix is not built yet |
 | `firewall-loopback-only-local` | The firewall does not drop a packet from outside that claims a loopback address | Reversible, the fix is not built yet |
 | `firewall-open-ports-ruled` | A port listens on a non-local address and no firewall rule names it | Human-only |
-| `firewall-seawall-tables-loaded` | A firewall table of Seawall has a file on the target but is not loaded. A table without a file is not covered | Human-only, `retest = "always"` |
+| `firewall-seawall-tables-loaded` | A firewall table of Seawall has a file on the target but is not loaded | Human-only, `retest = "always"` |
 | `firewall-ufw-rate-limit` | The firewall manager is `ufw` or `mixed`, and ufw does not limit new SSH connections | Human-only |
 | `firewall-unexpected-listener` | A service outside the list of expected services listens on a non-local address | Human-only |
 | `management-port-public` | Port 8080 listens on a non-local address and the firewall lets every network reach it | Reversible: the fix lets only the private address ranges reach the port |
@@ -30,7 +30,7 @@ Each check runs on Debian 13 and Ubuntu 24.04. All 38 checks are in the profile 
 
 *   The step of the first two checks is `firewall_default_drop`, which the helper does not perform yet. `seawall fix plan` gives the advice of the check and makes no plan.
 *   `firewall-unexpected-listener` leaves out the UDP ports 68 and 546 of DHCP clients, whatever the service. It does not see another program that listens on one of them.
-*   `firewall-seawall-tables-loaded` covers only tables with a file in `/etc/seawall-target/nftables/`. The fix of `management-port-public` loads its table and writes no file. So the check stays clean when a reboot removes a table that `seawall fix approve` loaded.
+*   `firewall-seawall-tables-loaded` covers each table with a file in `/etc/seawall-target/nftables/`. The fix of `management-port-public` gets its file when it is confirmed, after its health checks pass. An unconfirmed fix has no file, so the check does not see its table. A reboot removes that table, and the check stays clean.
 *   `firewall-ufw-rate-limit` is also a finding for the manager `mixed`, which means two or more managers. The value does not name them. When ufw is not one of them, the finding does not apply.
 *   `firewall-default-drop` stays a finding on a target with firewalld. The base chain of firewalld accepts, and a rule at its end rejects.
 *   A stock cloud image of either distribution has no firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on it.

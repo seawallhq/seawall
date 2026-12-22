@@ -588,7 +588,8 @@ WantedBy=multi-user.target
 ]
 values = [{ fact = "listening_ports", planted_value = "tcp 22 non-local ssh.service no\ntcp 53 local systemd-resolved.service no\ntcp 8080 non-local seawall-range-www.service no\ntcp 8081 non-local seawall-range-8081.service no\ntcp 9999 non-local seawall-range-9999.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service no", clean_value = "tcp 22 non-local ssh.service yes\ntcp 53 local systemd-resolved.service no\nudp 53 local systemd-resolved.service no\nudp 68 non-local systemd-networkd.service yes" }]
 
-# The file of a table that nothing loads.
+# The file of a table that nothing loads until a reboot, when seawall-firewall.service loads it. The
+# range test reboots a planted machine only in firewall-persist, which sets the file aside.
 [[plant]]
 check = "firewall-seawall-tables-loaded"
 planted = [

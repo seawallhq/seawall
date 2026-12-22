@@ -139,7 +139,9 @@ The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspe
 
 `firewall-persist` builds and signs its blocks the same way, with the guard delay 600 and the plan ids `persist-open-<16 hexadecimal digits>` and `persist-kept-<16 hexadecimal digits>`. The record holds no line of it. The guard delay is longer than a reboot, so the timer cannot be what removed the rule. For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the admin channel and runs `systemctl --no-block reboot`. It then waits up to 180 seconds for a new boot id and for the planted listener. A machine that does not come back fails the case with its name.
 
-After the second reboot, the case first checks that `seawall-firewall.service` is `active` and that the fact `seawall_tables` gives `loaded`. `nftables.service` is not enabled on the machines and did not start yet, so the boot unit alone loaded the table. The case then starts, reloads and restarts `nftables.service`. After that, it puts a bad table file beside the good one:
+A planted machine has `nftables.service` enabled and the table file `seawall-range.nft`, which a boot loads. Before the first reboot, the case disables the service and moves the file out of the folder. At its end, it enables and starts the service, then moves the file back. The fact `seawall_tables` must then have its first value again.
+
+After the second reboot, the case first checks that `seawall-firewall.service` is `active` and that the fact `seawall_tables` gives `loaded`. `nftables.service` is disabled and did not start yet, so the boot unit alone loaded the table. The case then starts, reloads and restarts `nftables.service`. After that, it puts a bad table file beside the good one:
 
 *   A restart of `seawall-firewall.service` fails, the unit is `failed`, and the port stays restricted.
 *   A reload fails, the unit stays `active`, and the good table is loaded again after the case deleted it.

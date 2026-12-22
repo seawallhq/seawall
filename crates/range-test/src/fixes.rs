@@ -1,8 +1,8 @@
 //! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and
-//! `firewall-persist`. They plan, approve and reverse the fixes of the three checks of [`REVERSIBLE`] on the planted machines, through
-//! the gateway and the executor of the tree, and read each fact as `seawall-read` over SSH, as the
-//! tool sees it. The assertions on the JSON and the guard plan blocks are portable, with unit
-//! tests. The cases are Linux only, as the range is.
+//! `firewall-persist`. They plan, approve and reverse the fixes of the three checks of
+//! [`REVERSIBLE`] on the planted machines, through the gateway and the executor of the tree, and
+//! read each fact as `seawall-read` over SSH, as the tool sees it. The assertions on the JSON and
+//! the guard plan blocks are portable, with unit tests. The cases are Linux only, as the range is.
 
 use protocol::plan_block::PlanBlock;
 use protocol::steps::StepType;
@@ -579,6 +579,10 @@ pub mod linux {
     const TABLES_DIR: &str = "/etc/seawall-target/nftables";
     /// A table file that nft refuses. Its name sorts before the file of the plan.
     const BAD_FILE: &str = "/etc/seawall-target/nftables/seawall-a0.nft";
+    /// The planted table file of `firewall-seawall-tables-loaded`, which a boot would load.
+    const PLANTED_FILE: &str = "/etc/seawall-target/nftables/seawall-range.nft";
+    /// Where the case keeps [`PLANTED_FILE`] while it runs.
+    const ASIDE_FILE: &str = "/var/lib/seawall-range/seawall-range.nft";
 
     /// One planted machine of `firewall-persist`.
     struct Persist<'a> {
@@ -642,6 +646,36 @@ pub mod linux {
                 return Err(format!(
                     "{}: {BOOT_UNIT} is {state}, not {want}",
                     self.machine
+                ));
+            }
+            Ok(())
+        }
+
+        /// Sets the firewall plants of the machine aside, so that the boot unit alone loads tables
+        /// at a boot, and only those of the case. Returns the fact `seawall_tables` from before.
+        async fn set_plants_aside(&self) -> Result<Vec<u8>, String> {
+            let before = self.tables().await?;
+            self.systemctl("disable", NFTABLES).await?;
+            self.root("/usr/bin/mv", &[PLANTED_FILE, ASIDE_FILE])
+                .await?;
+            self.no_table_file("without the planted file").await?;
+            Ok(before)
+        }
+
+        /// Puts the plants back. The file comes last, because a start of `nftables.service` loads
+        /// every table file, and the planted table must not be loaded.
+        async fn put_plants_back(&self, before: &[u8]) -> Result<(), String> {
+            self.systemctl("enable", NFTABLES).await?;
+            self.systemctl("start", NFTABLES).await?;
+            self.root("/usr/bin/mv", &[ASIDE_FILE, PLANTED_FILE])
+                .await?;
+            let now = self.tables().await?;
+            if now != before {
+                return Err(format!(
+                    "{}: seawall_tables is {:?} with the plants back, not {:?}",
+                    self.machine,
+                    shown(&now),
+                    shown(before)
                 ));
             }
             Ok(())
@@ -902,8 +936,9 @@ pub mod linux {
     /// signed with the range's approver key and applied as `seawall-write` with a guard delay of
     /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule
     /// outlasts a restart, and a start, a reload and a restart of `nftables.service`. After
-    /// `reverse` and a restart, neither the table nor its file is left. The record holds no line of
-    /// this case.
+    /// `reverse` and a restart, neither the table nor its file is left. The case sets the firewall
+    /// plants of the machine aside and puts them back at its end. The record holds no line of this
+    /// case.
     pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
@@ -922,8 +957,10 @@ pub mod linux {
             if restricted(&case.open) {
                 return Err(format!("{machine}: the port is restricted before the case"));
             }
+            let tables = case.set_plants_aside().await?;
             case.unconfirmed(&approver).await?;
             case.confirmed(&approver).await?;
+            case.put_plants_back(&tables).await?;
         }
         Ok(Outcome::Done)
     }

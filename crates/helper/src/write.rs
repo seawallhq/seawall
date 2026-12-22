@@ -1244,8 +1244,8 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
 ///
 /// It takes the lock of the write modes, so that it never loads a table between the two removals
 /// of a reverse. It waits longer than the other modes, because nothing retries it. When the wait
-/// ends, it loads nothing and exits 1. Only `apply` creates the folder of the lock, so without that folder no write mode
-/// runs, and the tables load without the lock.
+/// ends, it loads nothing and exits 1. Only `apply` creates the folder of the lock, so without that
+/// folder no write mode runs, and the tables load without the lock.
 pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
     enter_write_mode();
     let _lock = if fsops::is_directory(&target.state_dir()) {
