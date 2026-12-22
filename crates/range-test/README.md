@@ -134,10 +134,10 @@ A run that fails in `fix-closes` can leave a fix applied on a planted machine. E
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check", gives every step. In this crate, a new check changes these lists:
 
-*   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check. `full-check` and `clean-target` fail when it differs from the checks of a clean machine's lines. A unit test holds the ids of both expected files to it.
-*   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check. The cases `check`, `fix-closes`, `reverse` and `health-fails` run only the checks of this list.
+*   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check, sorted by id. `full-check` and `clean-target` fail when it differs from the checks of a clean machine's lines. A unit test holds the ids of both expected files to it. The unit test `a_full_check` has the line count and the last index of four checks, so change both numbers.
+*   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check that the range plants. The cases `check`, `fix-closes`, `reverse` and `health-fails` run every check of this list on every planted machine. Keep a check with `not_on_range` out of the list. A reversible check for one distribution only needs a change to these four cases.
 
-`full-check` expects a finding of every check on each planted machine. `helper-fails` expects a finding of every check but `package-below-fixed` on `debian-planted`. A check that the range does not plant also needs a change to these cases. A check for one distribution only needs a change to them, to `clean-target` and to the unit test of the expected files.
+`full-check` expects a finding of every check on each planted machine. `helper-fails` expects a finding of every check but `package-below-fixed` on `debian-planted`. A check that the range does not plant also needs a change to `full-check` and `helper-fails`. A check for one distribution only needs a change to both, to `clean-target` and to the unit test of the expected files.
 
 ## The case refused-forced
 

@@ -34,6 +34,8 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
     *   `values` holds the planted value and the clean value of each read.
     *   When the range cannot plant the check, write `not_on_range` with the reason, and `values` only.
+    *   When the plant installs a package other than `libde265-0`, also change `package_plants_install_the_versions_of_the_images` in `crates/checks/tests/plant_tests.rs` and the image keys of `range/machines.toml`. Today each image names one package, `planted_package`, with its planted and fixed versions.
+    *   When the fix is `firewall_restrict_port` on a port other than 8080, add a forward of that port to `range/up.sh`. The health check `tcp_connect` of the fix cases connects to the port through the address of the planted machine.
 4.  Write the committed plant scripts again with the command that follows. Then read their diff.
 
     ```sh
@@ -50,10 +52,16 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   `four_checks_in_four_areas` in `crates/checks/tests/library_tests.rs`
     *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
     *   The unit tests of `crates/gateway/src/check_flow.rs`
-    *   `CHECKS` and the answers of `check_server` in `crates/gateway/tests/gateway_tests.rs`
-    *   `CHECKS` in `crates/range-test/src/inspect.rs`
-    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check, so that the fix cases run its fix
-7.  Update [checks-library/README.md](checks-library/README.md) and the table "What is planted where" of [range/README.md](range/README.md).
+    *   In `crates/gateway/tests/gateway_tests.rs`: `CHECKS`, sorted by id, `check_server`, `check_batch`, and `assert_check_lines` with its callers
+    *   In the same file, the assertions that count the check lines or read one by its position, such as `lines[3]`
+    *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count and last index in its unit test `a_full_check`
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants, so that the fix cases run its fix. A check with `not_on_range` stays out of the list. For a check of one distribution only, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
+7.  Update the documents that name or count the checks:
+    *   [checks-library/README.md](checks-library/README.md)
+    *   The table "What is planted where" of [range/README.md](range/README.md)
+    *   "Areas" in [README.md](README.md)
+    *   [docs/agents.md](docs/agents.md)
+    *   The case tables of [crates/range-test/README.md](crates/range-test/README.md)
 8.  Run the tests:
 
     ```sh
