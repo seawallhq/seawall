@@ -103,6 +103,24 @@ pub fn valid_sshd_keyword(s: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit())
 }
 
+/// The suffixes of a unit name that the fact `unit` takes.
+const UNIT_SUFFIXES: [&str; 6] = ["service", "socket", "timer", "mount", "path", "target"];
+
+/// A unit name: `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path|target)$`, with no
+/// `@` right before the suffix. Such a name, as `getty@.service`, is a template with no instance,
+/// and `systemctl show` refuses it. A name can start with `-`, as the root mount `-.mount` does,
+/// so a command gives it after `--`.
+pub fn valid_unit_name(s: &str) -> bool {
+    s.rsplit_once('.').is_some_and(|(name, suffix)| {
+        UNIT_SUFFIXES.contains(&suffix)
+            && (1..=128).contains(&name.len())
+            && !name.ends_with('@')
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'@' | b'.' | b'_' | b':' | b'-'))
+    })
+}
+
 /// A value of `os_release`, also a distribution key of `detect.below`: `<id> <version>`, two
 /// parts of `^[a-z0-9._-]+$` separated by one space.
 pub fn valid_distribution(s: &str) -> bool {

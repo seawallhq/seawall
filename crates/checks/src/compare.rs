@@ -266,13 +266,14 @@ impl Comparison {
     /// `version_below` needs [`ValueForm::DebianVersionOrNotInstalled`] and a Debian version.
     /// `has_line` and `lacks_line` need a form of several lines, and their text must be one line
     /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
-    /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, does not fit it.
+    /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, and
+    /// [`ValueForm::ActiveUnits`], which always has a line, do not fit it.
     /// `int_below`, `int_above` and `list_has_any` need [`ValueForm::SshdOption`]. Each word of
     /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
     /// no blank at either end.
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
-    /// and each comparison must be able to match its field. Every other comparison reads a value
-    /// that no form of today's facts has, so it fits none of them.
+    /// and each comparison must be able to match its field ([`Self::fits_field`]). Every other
+    /// comparison reads a value that no form of today's facts has, so it fits none of them.
     pub fn fits(&self, form: ValueForm) -> bool {
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
@@ -285,7 +286,9 @@ impl Comparison {
             // The text of a line comparison is one line that the form can print, so a typo is
             // refused at load and cannot fix the result.
             Self::HasLine(text) | Self::LacksLine(text) => form.multi_line() && one_line(text),
-            Self::NotEmpty => form.multi_line() && form != ValueForm::SshdOption,
+            Self::NotEmpty => {
+                form.multi_line() && !matches!(form, ValueForm::SshdOption | ValueForm::ActiveUnits)
+            }
             Self::IntBelow(_) | Self::IntAbove(_) => form == ValueForm::SshdOption,
             // Another word can never equal an element, so the check would always be clean.
             Self::ListHasAny(words) => {
@@ -308,14 +311,20 @@ impl Comparison {
     }
 
     /// Whether the comparison can match, and can miss, a field of this form. The words of
-    /// `equals`, `not_equals`, `in` and `not_in` must be words that the field can print, and a
-    /// number comparison needs a port on each side of its bound.
+    /// `equals`, `not_equals`, `in` and `not_in` must be words that the field can print, so a
+    /// misspelled word is refused at load and cannot make a check always clean. A number
+    /// comparison needs a bound that the field can have, with a number of the field on the side
+    /// that it finds.
     fn fits_field(&self, form: FieldForm) -> bool {
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
             Self::In(values) | Self::NotIn(values) => values.iter().all(|v| form.check(v)),
-            Self::IntBelow(bound) => form == FieldForm::Port && (2..=65_535).contains(bound),
-            Self::IntAbove(bound) => form == FieldForm::Port && (1..=65_534).contains(bound),
+            Self::IntBelow(bound) => form
+                .numbers()
+                .is_some_and(|(min, max)| min < *bound && *bound <= max),
+            Self::IntAbove(bound) => form
+                .numbers()
+                .is_some_and(|(min, max)| min <= *bound && *bound < max),
             _ => false,
         }
     }
@@ -325,7 +334,9 @@ impl Comparison {
     /// clean value and holds the items of a finding:
     ///
     /// *   `has_line`: one item per matching line, keyed by the line.
-    /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields.
+    /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
+    ///     value form with no name in field 1, `read_result` of `library.rs` replaces this key by
+    ///     the key of the read.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the

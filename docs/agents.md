@@ -313,7 +313,7 @@ seawall fix plan <target> <check> [<argument>] [--socket <path>]
 | --- | --- | --- |
 | `<target>` | Required | The name of the target of the finding |
 | `<check>` | Required | The check id of the finding, such as `ssh-password-login` |
-| `<argument>` | None | The key of the item of the finding, such as an account name, a port or a keyword of the SSH server. Leave it out when the key is the name of a fact. |
+| `<argument>` | None | The key of the item of the finding, such as an account name, a port, a keyword of the SSH server or a service. Leave it out when the key is the name of a fact. |
 | `--socket` | `/run/seawall/gateway.sock` | The gateway's socket |
 
 A finding is one target, one check id and one argument. The command takes them as three words. To find the argument of a finding, run `seawall check --json`. Each entry of `lines` with state `finding` has `items`, one for each account, port, package or matching line of the finding. The `key` of an item is the argument to give. When the key is the name of the fact, as `ssh_password_login` of `ssh-password-login`, leave the argument out. The text output of `seawall check` does not print the items.
@@ -678,7 +678,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
 | `check_failed` | `helper_refused` | The helper exited 64. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports` and 64 KiB for every other fact. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports` and `active_units`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`. `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line. The checksum matched no line, so `helper_arch` and `helper_version` are `none`. A clean target gets a line of kind `check`, with `host_key`, `helper_checksum`, `expected`, `helper_arch` (`x86_64` or `aarch64`) and `helper_version` in `outputs`. `helper_version` is `current`, or `previous` for a target on the previous helper. [evidence-schema.md](evidence-schema.md), "Gate lines", gives the fields.
 
@@ -752,7 +752,7 @@ A check that does not list the target's distribution writes no line. The state o
 *   `deadline`: a read passed its deadline, and no read is a finding.
 *   `unexpected_value`: the helper printed a value that the fact cannot print.
 
-The `items` of a finding hold one entry for each account, port, package or matching line of the finding: `{"key":"<key>","fields":["<field>"]}`. The `key` is the argument of the read, such as `guest`, `8080` or `libde265-0`. For a read that takes no argument, it is the name of the fact, such as `ssh_password_login`. The fields are the value that made the finding. A check that looks for lines in a value has other items. With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords`. Its `fields` are all fields of the line. With `has_line`, the key is the whole line, and `fields` is `[]`. Any other state has `"items":[]`.
+The `items` of a finding hold one entry for each account, port, package or matching line of the finding: `{"key":"<key>","fields":["<field>"]}`. The `key` is the argument of the read, such as `guest`, `8080` or `libde265-0`. For a read that takes no argument, it is the name of the fact, such as `ssh_password_login`. The fields are the value that made the finding. A check that looks for lines in a value has other items. With `any_line`, the key is the first field of the matching line, such as a keyword of `sshd_match_keywords` or a service of `active_units`. For `unit`, the key is the unit, the argument of the read. The `fields` are all fields of the line. With `has_line`, the key is the whole line, and `fields` is `[]`. Any other state has `"items":[]`.
 
 The `results` of a check line hold one entry for each read of the check, in read order:
 
@@ -821,7 +821,7 @@ A scope file that does not load is refused as `scope_file_invalid`, and a `targe
 
 ### The fix_plan operation
 
-`{"op":"fix_plan","target":"<name>","check":"<check id>","argument":"<argument>"}` plans the fix of one finding on one target. `argument` is the `key` of the finding item, such as an account name, a port or a keyword of `sshd_match_keywords`. When the key is the name of the fact, as for `ssh-password-login`, leave `argument` out or give `null`. An operator and an approver can run it.
+`{"op":"fix_plan","target":"<name>","check":"<check id>","argument":"<argument>"}` plans the fix of one finding on one target. `argument` is the `key` of the finding item, such as an account name, a port, a keyword of `sshd_match_keywords` or a service of `active_units`. When the key is the name of the fact, as for `ssh-password-login`, leave `argument` out or give `null`. An operator and an approver can run it.
 
 The gateway reads the configuration file of `--config` (`/etc/seawall/config.toml` by default) and the scope file at each `fix_plan`. It refuses the request before any connection, with the refusal form, for these reasons, in this order:
 

@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 11
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 15
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -303,13 +303,14 @@ fn check_account(name: &str) -> Result<(), Refusal> {
     )))
 }
 
-/// The shell's reason for an argument error of a fact.
+/// The reason for an argument error of a fact, in the words of the shell helper's reasons.
 pub fn argument_reason(fact: Fact, error: ArgError) -> String {
     let what = match fact {
         Fact::AccountState => ("one account name", "the account name"),
         Fact::Listening => ("one port", "the port"),
         Fact::PackageVersion => ("one package name", "the package name"),
         Fact::SshdOption => ("one keyword", "the keyword"),
+        Fact::Unit => ("one unit name", "the unit name"),
         Fact::SshPasswordLogin
         | Fact::HelperChecksum
         | Fact::Pending
@@ -318,7 +319,8 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         | Fact::SshdMatchKeywords
         | Fact::ListeningPorts
         | Fact::FirewallInput
-        | Fact::SeawallTables => {
+        | Fact::SeawallTables
+        | Fact::ActiveUnits => {
             return format!("{} takes no argument", fact.name());
         }
     };
@@ -396,6 +398,9 @@ mod tests {
                 count,
                 "seawall_tables takes no argument",
             ),
+            (Fact::Unit, count, "unit takes one unit name"),
+            (Fact::Unit, form, "the unit name is not valid"),
+            (Fact::ActiveUnits, count, "active_units takes no argument"),
         ];
         for (fact, error, want) in cases {
             assert_eq!(argument_reason(fact, error), want, "{fact:?} {error:?}");
@@ -406,7 +411,7 @@ mod tests {
     #[test]
     fn a_replaced_character_is_refused_in_each_position() {
         let r = "\u{FFFD}";
-        let cases: [(&[&str], &str); 9] = [
+        let cases: [(&[&str], &str); 10] = [
             (&[r], "unknown mode"),
             (&["inspect", r], "unknown fact"),
             (&["inspect", "pending", r], "pending takes no argument"),
@@ -429,6 +434,10 @@ mod tests {
             (
                 &["inspect", "sshd_option", "banner\u{FFFD}"],
                 "the keyword is not valid",
+            ),
+            (
+                &["inspect", "unit", "ssh\u{FFFD}.service"],
+                "the unit name is not valid",
             ),
             (&["\u{FFFD}inspect", "pending"], "unknown mode"),
         ];

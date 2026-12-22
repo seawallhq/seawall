@@ -475,8 +475,8 @@ fn add_os_release(outputs: &mut Value, os_release: &Result<String, Failure>) {
 }
 
 /// Whether the argument of a `fix_plan` fits the check: the key that an item of its finding can
-/// have, such as the words of one of its reads or a keyword of `sshd_match_keywords`, or `None`
-/// for the item of a read that takes no argument.
+/// have, such as the words of one of its reads, a keyword of `sshd_match_keywords` or a service of
+/// `active_units`, or `None` for the item of a read that takes no argument.
 pub fn fits(check: &Check, argument: Option<&str>) -> bool {
     check.can_have_item(argument)
 }
@@ -1401,6 +1401,128 @@ read = [{ fact = "sshd_option", argument = "port", finding_when = { has_line = "
         assert_eq!(result["detail"], "seawall-helper: unknown fact");
         assert_eq!(lines[1].state, "finding");
         assert_eq!(lines[2].state, "clean");
+    }
+
+    /// An area file of `services` with human-only checks of `active_units`.
+    const UNITS: &str = r#"
+[defaults]
+area = "services"
+class = "human-only"
+distributions = ["debian 13"]
+profiles = ["strict"]
+exposure = "hardening"
+
+[[check]]
+id = "failed-units"
+title = "No service is in a failed state"
+advice = "Read why it failed."
+read = [{ fact = "active_units", finding_when = { any_line = { 3 = { equals = "failed" } } } }]
+
+[[check]]
+id = "failed-or-password"
+title = "No failed service and no password login"
+advice = "Read why it failed."
+read = [
+    { fact = "active_units", finding_when = { any_line = { 3 = { equals = "failed" } } } },
+    { fact = "ssh_password_login", finding_when = { equals = "enabled" } },
+]
+
+[[check]]
+id = "listed"
+title = "The service is not listed as failed"
+advice = "Read why it failed."
+read = [{ fact = "active_units", finding_when = { has_line = "b.service oneshot failed failed 0" } }]
+
+[[check]]
+id = "unit-active"
+title = "The unit is off"
+advice = "Read why it failed."
+read = [{ fact = "unit", argument = "b.service", finding_when = { any_line = { 2 = { equals = "failed" } } }, unset_is = "clean" }]
+"#;
+
+    #[test]
+    fn the_item_of_a_line_is_named_by_its_key() {
+        let library = Library::parse_area("services", UNITS).unwrap();
+        let check = |id| library.check(id).unwrap();
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            (
+                "active_units",
+                Ok("a.service simple active running 0\nb.service oneshot failed failed 0"),
+            ),
+            ("ssh_password_login", Ok("enabled")),
+            ("unit b.service", Ok("static failed")),
+        ]);
+        let ids = [
+            "failed-units",
+            "listed",
+            "failed-or-password",
+            "unit-active",
+        ];
+        let lines = run_ids(&library, &ids, &mut fake);
+        let key = |id: &str, argument: Option<&str>| {
+            let line = lines
+                .iter()
+                .find(|l| l.check.as_deref() == Some(id))
+                .unwrap();
+            assert_eq!(line.state, "finding", "{id}");
+            finding_item(library.check(id).unwrap(), line, argument).map(|i| i.key.clone())
+        };
+
+        // A service of the list fits, and only the failed one is an item.
+        let failed = check("failed-units");
+        for (argument, want) in [
+            (Some("b.service"), true),
+            (Some("a.service"), true),
+            (Some("b"), false),
+            (Some("b.socket"), false),
+            (Some("active_units"), false),
+            (None, false),
+        ] {
+            assert_eq!(fits(failed, argument), want, "{argument:?}");
+        }
+        assert_eq!(
+            key("failed-units", Some("b.service")).as_deref(),
+            Some("b.service")
+        );
+        assert_eq!(key("failed-units", Some("a.service")), None);
+        assert_eq!(key("failed-units", None), None);
+        let line = lines
+            .iter()
+            .find(|l| l.check.as_deref() == Some("failed-units"))
+            .unwrap();
+        let item = finding_item(failed, line, Some("b.service")).unwrap();
+        assert_eq!(
+            advice(failed, item),
+            "b.service b.service oneshot failed failed 0: Read why it failed."
+        );
+
+        // With a second read that takes no argument, None is the item of that read.
+        assert!(fits(check("failed-or-password"), Some("b.service")));
+        assert!(fits(check("failed-or-password"), None));
+        assert_eq!(
+            key("failed-or-password", Some("b.service")).as_deref(),
+            Some("b.service")
+        );
+        assert_eq!(
+            key("failed-or-password", None).as_deref(),
+            Some("ssh_password_login")
+        );
+
+        // The item of has_line is the line.
+        let line = "b.service oneshot failed failed 0";
+        assert!(fits(check("listed"), Some(line)));
+        assert!(!fits(check("listed"), Some("b.service")));
+        assert!(!fits(check("listed"), None));
+        assert_eq!(key("listed", Some(line)).as_deref(), Some(line));
+
+        // The item of unit is the unit, and its unit file state is no argument.
+        assert!(fits(check("unit-active"), Some("b.service")));
+        assert!(!fits(check("unit-active"), Some("static")));
+        assert_eq!(
+            key("unit-active", Some("b.service")).as_deref(),
+            Some("b.service")
+        );
     }
 
     #[test]

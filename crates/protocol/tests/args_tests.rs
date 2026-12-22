@@ -3,7 +3,7 @@
 use protocol::args::{
     ArgError, valid_account_name, valid_addresses, valid_distribution, valid_guard_delay,
     valid_log_path, valid_package_name, valid_plan_id, valid_port, valid_port_list,
-    valid_sshd_keyword,
+    valid_sshd_keyword, valid_unit_name,
 };
 use protocol::facts::Fact;
 use protocol::{GUARD_DELAY_SECONDS, PLAN_ID_MAX_LEN};
@@ -153,6 +153,51 @@ fn sshd_keywords() {
 }
 
 #[test]
+fn unit_names() {
+    let longest = format!("{}.service", "a".repeat(128));
+    let over = format!("{}.service", "a".repeat(129));
+    for name in [
+        "a.service",
+        "x.socket",
+        "x.timer",
+        "x.mount",
+        "x.path",
+        "ctrl-alt-del.target",
+        "-.mount",
+        "getty@tty1.service",
+        "a:b_C.9.service",
+        "a.target.service",
+        "a@b@c.service",
+        longest.as_str(),
+    ] {
+        assert!(valid_unit_name(name), "{name:?}");
+    }
+    for name in [
+        "",
+        "service",
+        ".service",
+        "ssh",
+        "ssh.",
+        "ssh.slice",
+        "ssh.Service",
+        "ssh.service.d",
+        // A template with no instance.
+        "getty@.service",
+        "@.service",
+        "ssh.service ",
+        "a/b.service",
+        "a\\x2db.service",
+        "a b.service",
+        "a\nb.service",
+        "ssh.service\n",
+        "caf\u{e9}.service",
+        over.as_str(),
+    ] {
+        assert!(!valid_unit_name(name), "{name:?}");
+    }
+}
+
+#[test]
 fn plan_ids() {
     let longest = "a".repeat(PLAN_ID_MAX_LEN);
     let over = "a".repeat(PLAN_ID_MAX_LEN + 1);
@@ -284,7 +329,7 @@ fn refused_address_lists() {
 fn fact_arguments() {
     let none: &[&str] = &[];
     let one = |w: &'static str| vec![w];
-    let cases: [(Fact, Option<&str>, &str); 13] = [
+    let cases: [(Fact, Option<&str>, &str); 15] = [
         (Fact::SshPasswordLogin, None, ""),
         (Fact::AccountState, Some("admin"), "Admin"),
         (Fact::Listening, Some("22"), "022"),
@@ -298,6 +343,8 @@ fn fact_arguments() {
         (Fact::ListeningPorts, None, ""),
         (Fact::FirewallInput, None, ""),
         (Fact::SeawallTables, None, ""),
+        (Fact::Unit, Some("ssh.service"), "ssh"),
+        (Fact::ActiveUnits, None, ""),
     ];
     for (fact, good, bad) in cases {
         match good {
