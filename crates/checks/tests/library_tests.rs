@@ -98,58 +98,264 @@ const SSHD_CHECKS: [SshRow; 27] = [
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
-    let ids = |profile: &str| -> Vec<String> {
-        library
-            .profile(profile)
-            .unwrap()
-            .iter()
-            .map(|c| c.id().to_string())
-            .collect()
-    };
-    let mut expected: Vec<&str> = vec![
-        "default-account-unlocked",
-        "management-port-public",
-        "package-below-fixed",
-        "ssh-password-login",
-    ];
-    expected.extend(SSHD_CHECKS.iter().map(|row| row.0));
-    expected.sort_unstable();
-    assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 31);
-    expected.retain(|id| !SSHD_CHECKS.iter().any(|row| row.0 == *id && !row.2));
-    assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 23);
-    for (id, area, class, retest) in [
-        ("ssh-password-login", "ssh", Class::Reversible, "findings"),
+    // The checks that are not in `SSHD_CHECKS`.
+    const BOTH: &[&str] = &["baseline", "strict"];
+    const STRICT: &[&str] = &["strict"];
+    let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
+    let (access, hardening) = ("initial-access", "hardening");
+    let (findings, always) = ("findings", "always");
+    // The id, the area, the class, the profiles, the exposure and the retest key, in id order.
+    let rows = [
         (
             "default-account-unlocked",
             "accounts",
-            Class::Reversible,
-            "findings",
+            reversible,
+            BOTH,
+            access,
+            findings,
+        ),
+        (
+            "firewall-default-drop",
+            "firewall",
+            reversible,
+            BOTH,
+            access,
+            findings,
+        ),
+        (
+            "firewall-loopback-only-local",
+            "firewall",
+            reversible,
+            BOTH,
+            access,
+            findings,
+        ),
+        (
+            "firewall-one-manager",
+            "firewall",
+            human_only,
+            BOTH,
+            hardening,
+            findings,
+        ),
+        (
+            "firewall-open-ports-ruled",
+            "firewall",
+            human_only,
+            STRICT,
+            access,
+            findings,
+        ),
+        (
+            "firewall-seawall-tables-loaded",
+            "firewall",
+            human_only,
+            BOTH,
+            access,
+            always,
+        ),
+        (
+            "firewall-ufw-rate-limit",
+            "firewall",
+            human_only,
+            STRICT,
+            access,
+            findings,
+        ),
+        (
+            "firewall-unexpected-listener",
+            "firewall",
+            human_only,
+            BOTH,
+            access,
+            findings,
         ),
         (
             "management-port-public",
             "firewall",
-            Class::Reversible,
-            "findings",
+            reversible,
+            BOTH,
+            access,
+            findings,
         ),
         (
             "package-below-fixed",
             "packages",
-            Class::HumanOnly,
-            "always",
+            human_only,
+            BOTH,
+            access,
+            always,
         ),
-    ] {
+        (
+            "ssh-password-login",
+            "ssh",
+            reversible,
+            BOTH,
+            access,
+            findings,
+        ),
+    ];
+    let ids = |profile: &str| -> Vec<String> {
+        let checks = library.profile(profile).unwrap();
+        checks.iter().map(|c| c.id().to_string()).collect()
+    };
+    let mut expected: Vec<&str> = rows.iter().map(|r| r.0).collect();
+    expected.extend(SSHD_CHECKS.iter().map(|row| row.0));
+    expected.sort_unstable();
+    assert_eq!(ids("strict"), expected);
+    assert_eq!(expected.len(), 38);
+    let strict_only = |id: &str| {
+        rows.iter().any(|r| r.0 == id && r.3 == STRICT)
+            || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
+    };
+    expected.retain(|id| !strict_only(id));
+    assert_eq!(ids("baseline"), expected);
+    assert_eq!(expected.len(), 28);
+    for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
         assert_eq!(check.class(), class, "{id}");
-        assert_eq!(check.profiles(), ["baseline", "strict"], "{id}");
+        assert_eq!(check.profiles(), profiles, "{id}");
         assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
-        assert_eq!(check.exposure(), "initial-access", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), retest, "{id}");
         assert_eq!(check.setting(), None, "{id}");
     }
+}
+
+/// The state and the item keys of a built-in check that reads one fact without an argument.
+fn state_of_value(id: &str, fact: Fact, value: &str) -> (State, Vec<String>) {
+    let check = get(&built_in(), id);
+    assert_eq!(check.needed_reads(), [key(fact, &[])], "{id}");
+    let (state, reason, items) = state_of(&check, "debian 13", &[(key(fact, &[]), value)]);
+    assert_eq!(reason, None, "{id} {value:?}");
+    (state, items)
+}
+
+#[test]
+fn firewall_input_checks() {
+    // Each value, and the checks that find it. The key of the item is the manager.
+    let ids = [
+        "firewall-default-drop",
+        "firewall-loopback-only-local",
+        "firewall-one-manager",
+        "firewall-ufw-rate-limit",
+    ];
+    let cases: [(&str, &[&str]); 7] = [
+        ("none accept no no", &ids[..2]),
+        ("nftables drop yes no", &[]),
+        ("ufw drop yes yes", &[]),
+        ("ufw drop no no", &[ids[1], ids[3]]),
+        ("firewalld accept no no", &ids[..2]),
+        ("mixed drop yes no", &[ids[2]]),
+        ("mixed accept no yes", &ids[..3]),
+    ];
+    for (value, finds) in cases {
+        for id in ids {
+            let want = if finds.contains(&id) {
+                let manager = value.split(' ').next().unwrap();
+                (State::Finding, vec![manager.to_string()])
+            } else {
+                (State::Clean, vec![])
+            };
+            assert_eq!(
+                state_of_value(id, Fact::FirewallInput, value),
+                want,
+                "{id} {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn listening_ports_checks() {
+    let open =
+        |value: &str| state_of_value("firewall-open-ports-ruled", Fact::ListeningPorts, value);
+    let unexpected =
+        |value: &str| state_of_value("firewall-unexpected-listener", Fact::ListeningPorts, value);
+    let clean = (State::Clean, vec![]);
+    let finding = |keys: &[&str]| {
+        let keys: Vec<String> = keys.iter().map(|k| k.to_string()).collect();
+        (State::Finding, keys)
+    };
+    assert_eq!(open("none"), clean);
+    assert_eq!(open("tcp 8081 non-local a.service yes"), clean);
+    assert_eq!(open("tcp 8081 local a.service no"), clean);
+    assert_eq!(
+        open("tcp 8081 non-local a.service no\nudp 5355 non-local systemd-resolved.service no"),
+        finding(&["tcp/8081", "udp/5355"])
+    );
+
+    assert_eq!(unexpected("none"), clean);
+    for unit in checks::tables::EXPECTED_LISTENERS {
+        for protocol in ["tcp", "udp"] {
+            let value = format!("{protocol} 1000 non-local {unit} no");
+            assert_eq!(unexpected(&value), clean, "{value}");
+        }
+    }
+    // The ports of a DHCP client count for no unit, and only for UDP.
+    for port in ["68", "546"] {
+        for unit in ["ifup@eth0.service", "-"] {
+            let value = format!("udp {port} non-local {unit} no");
+            assert_eq!(unexpected(&value), clean, "{value}");
+            let value = format!("tcp {port} non-local {unit} no");
+            assert_eq!(unexpected(&value), finding(&[&format!("tcp/{port}")]));
+        }
+    }
+    assert_eq!(unexpected("tcp 9999 local a.service yes"), clean);
+    // A rule for the port does not make the service expected, and an unknown unit is a finding.
+    assert_eq!(
+        unexpected(
+            "tcp 22 non-local ssh.service no\ntcp 9999 non-local - yes\nudp 53 non-local a.service yes"
+        ),
+        finding(&["tcp/9999", "udp/53"])
+    );
+}
+
+#[test]
+fn seawall_tables_check() {
+    let state =
+        |value: &str| state_of_value("firewall-seawall-tables-loaded", Fact::SeawallTables, value);
+    assert_eq!(state("none"), (State::Clean, vec![]));
+    assert_eq!(state("seawall-default loaded"), (State::Clean, vec![]));
+    assert_eq!(
+        state("seawall-default loaded\nseawall-p1 missing"),
+        (State::Finding, vec!["seawall-p1".to_string()])
+    );
+}
+
+/// The items of sockets: the key names the protocol and the port, also for a partial value, and two
+/// units on one port stay two items with one key.
+#[test]
+fn socket_items() {
+    let check = get(&built_in(), "firewall-open-ports-ruled");
+    let run = |outcome: ReadOutcome| {
+        let reads = [(key(Fact::ListeningPorts, &[]), outcome)];
+        evaluate(&check, Some("debian 13"), &reads, &[])
+    };
+    let one = "tcp 8081 non-local a.service no\ntcp 8081 non-local b.service no";
+    let items = [
+        item("tcp/8081", &["tcp", "8081", "non-local", "a.service", "no"]),
+        item("tcp/8081", &["tcp", "8081", "non-local", "b.service", "no"]),
+    ];
+    let e = run(complete(one));
+    assert_eq!(e.state, library::State::Finding);
+    assert_eq!(e.items, items);
+    // The last line of a partial value can be cut, so it proves nothing.
+    let e = run(partial(&format!("{one}\nudp 5355 non-lo")));
+    assert_eq!(e.state, library::State::Finding);
+    assert_eq!(e.items, items);
+
+    // An exception for one port covers both units on it, and no other port.
+    let accepted = |keys: &[&str], covered: &[&str]| {
+        let mut covers = Covers::default();
+        covers.insert(check.id(), cover(false, covered));
+        let line = line(check.id(), library::State::Finding, None, keys, None);
+        counts_as_accepted(&line, &BTreeMap::new(), &covers)
+    };
+    assert!(accepted(&["tcp/8081", "tcp/8081"], &["tcp/8081"]));
+    assert!(!accepted(&["tcp/8081", "udp/5355"], &["tcp/8081"]));
 }
 
 #[test]
@@ -615,6 +821,17 @@ fn reversible_checks_plan_the_apply_words() {
         get(&library, "package-below-fixed").plan(&item("libde265-0", "1.0.0"), &inputs),
         Err(NoPlan::HumanOnly)
     );
+    // The fix of these checks is a step type that the helper does not perform yet.
+    for id in ["firewall-default-drop", "firewall-loopback-only-local"] {
+        let check = get(&library, id);
+        assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{id}");
+        assert_eq!(
+            check.plan(&item("none", "none"), &inputs),
+            Err(NoPlan::NotYetAvailable),
+            "{id}"
+        );
+    }
+    assert_eq!(get(&library, "ssh-password-login").no_plan(), None);
 }
 
 // --- The library API ---------------------------------------------------------------------------
@@ -1485,7 +1702,7 @@ fn evaluate_lines_with_fields() {
     );
     assert_eq!(
         e.items,
-        [item("tcp", &["tcp", "80", "non-local", "-", "no"])]
+        [item("tcp/80", &["tcp", "80", "non-local", "-", "no"])]
     );
 
     // `no_line` with `none` as a finding: one item.
@@ -1880,14 +2097,15 @@ fn items_of_the_built_in_checks() {
     }
 }
 
-/// An item of `any_line` has field 1 of its line as the key, never the whole line.
+/// An item of `any_line` has field 1 of its line as the key, or for a socket its protocol and port,
+/// never the whole line.
 #[test]
 fn items_of_a_line_with_fields() {
     for (fact, field, keys, line) in [
         (
             "listening_ports",
             "5 = { equals = \"no\" }",
-            ["tcp", "udp"],
+            ["tcp/80", "udp/65535"],
             "tcp 80 non-local - no",
         ),
         (
@@ -1915,7 +2133,7 @@ fn items_of_a_line_with_fields() {
         for key in keys {
             assert!(check.can_have_item(Some(key)), "{fact} {key}");
         }
-        for key in [line, "80", "missing", fact, ""] {
+        for key in [line, "80", "tcp", "tcp/", "tcp/no", "missing", fact, ""] {
             assert!(!check.can_have_item(Some(key)), "{fact} {key:?}");
         }
         assert!(!check.can_have_item(None), "{fact}");

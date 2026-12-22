@@ -481,34 +481,52 @@ pub fn fits(check: &Check, argument: Option<&str>) -> bool {
     check.can_have_item(argument)
 }
 
-/// The item of a finding line for the argument of a `fix_plan`: the item whose key is the
+/// The items of a finding line for the argument of a `fix_plan`: every item whose key is the
 /// argument, or for `None` the item of a read of the check that takes no argument, whose key is
-/// the fact's name. `None` when the line is not a finding or has no such item.
-pub fn finding_item<'a>(
+/// the fact's name. Two services on one port give two items with one key. Empty when the line is
+/// not a finding or has no such item.
+pub fn finding_items<'a>(
     check: &Check,
     line: &'a Line,
     argument: Option<&str>,
-) -> Option<&'a FindingItem> {
+) -> Vec<&'a FindingItem> {
     if line.state != State::Finding.as_str() {
-        return None;
+        return Vec::new();
     }
     let reads = check.needed_reads();
-    line.items.iter().find(|item| match argument {
-        Some(a) => item.key == a,
-        None => reads
-            .iter()
-            .any(|k| k.words.is_empty() && k.fact.name() == item.key),
-    })
+    line.items
+        .iter()
+        .filter(|item| match argument {
+            Some(a) => item.key == a,
+            None => reads
+                .iter()
+                .any(|k| k.words.is_empty() && k.fact.name() == item.key),
+        })
+        .collect()
 }
 
-/// The advice of an item of a finding that gets no plan: `<item key> <item fields>: <advice of the check>`.
-pub fn advice(check: &Check, item: &FindingItem) -> String {
-    let mut head = item.key.clone();
-    for field in &item.fields {
-        head.push(' ');
-        head.push_str(field);
+/// The most items that an advice names.
+const ADVICE_ITEMS: usize = 20;
+
+/// The advice of a finding that gets no plan: `<item key> <item fields>: <advice of the check>`,
+/// with `; ` between two items. After `ADVICE_ITEMS` items it says `and <n> more`.
+pub fn advice(check: &Check, items: &[&FindingItem]) -> String {
+    let mut heads: Vec<String> = items
+        .iter()
+        .take(ADVICE_ITEMS)
+        .map(|item| {
+            let mut head = item.key.clone();
+            for field in &item.fields {
+                head.push(' ');
+                head.push_str(field);
+            }
+            head
+        })
+        .collect();
+    if items.len() > ADVICE_ITEMS {
+        heads.push(format!("and {} more", items.len() - ADVICE_ITEMS));
     }
-    format!("{head}: {}", check.advice())
+    format!("{}: {}", heads.join("; "), check.advice())
 }
 
 #[cfg(test)]
@@ -558,13 +576,25 @@ mod tests {
         run(library, &checks, |f: &str, a: Option<&str>| fake.read(f, a))
     }
 
-    /// The checks that read no `sshd` fact.
-    const ALL: [&str; 4] = [
+    /// The checks that read no `sshd` fact, in id order.
+    const ALL: [&str; 11] = [
         "default-account-unlocked",
+        "firewall-default-drop",
+        "firewall-loopback-only-local",
+        "firewall-one-manager",
+        "firewall-open-ports-ruled",
+        "firewall-seawall-tables-loaded",
+        "firewall-ufw-rate-limit",
+        "firewall-unexpected-listener",
         "management-port-public",
         "package-below-fixed",
         "ssh-password-login",
     ];
+
+    /// The place of a check in the lines of [`ALL`].
+    fn at(id: &str) -> usize {
+        ALL.iter().position(|i| *i == id).unwrap()
+    }
 
     #[test]
     fn a_line_holds_each_read() {
@@ -643,14 +673,22 @@ mod tests {
         let library = library();
         let mut fake = Fake::new(&[("os_release", Ok("ubuntu 24.04"))]);
         let lines = run_ids(&library, &ALL, &mut fake);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), ALL.len());
         let mut expected = vec!["os_release".to_string()];
         for account in checks::ACCOUNTS {
             expected.push(format!("account_state {account}"));
         }
-        expected.push("listening 8080".into());
-        expected.push("package_version libde265-0".into());
-        expected.push("ssh_password_login".into());
+        expected.extend(
+            [
+                "firewall_input",
+                "listening_ports",
+                "seawall_tables",
+                "listening 8080",
+                "package_version libde265-0",
+                "ssh_password_login",
+            ]
+            .map(String::from),
+        );
         assert_eq!(fake.calls, expected);
     }
 
@@ -724,7 +762,7 @@ mod tests {
                 ("ssh_password_login", Ok("enabled")),
             ]);
             let lines = run_ids(&library, &ALL, &mut fake);
-            assert_eq!(lines.len(), 4);
+            assert_eq!(lines.len(), ALL.len());
             for line in &lines {
                 assert_eq!(line.state, "check_failed", "{}", line.outputs);
                 assert_eq!(line.reason.as_deref(), Some("no_distribution"));
@@ -745,7 +783,7 @@ mod tests {
                     assert_eq!(result["detail"], "not tried without a distribution");
                 }
             }
-            let ssh = &lines[3].outputs;
+            let ssh = &lines[at("ssh-password-login")].outputs;
             match os_release {
                 Err(_) => {
                     assert_eq!(ssh["os_release"], Value::Null);
@@ -925,7 +963,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             Err(ReadError::Unreachable("connection refused".into())),
         )]);
         let lines = run_ids(&library, &ALL, &mut fake);
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), ALL.len());
         for line in &lines {
             assert_eq!(line.state, "check_failed", "{}", line.outputs);
             assert_eq!(line.reason.as_deref(), Some("no_distribution"));
@@ -979,8 +1017,9 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             assert_eq!(result["detail"], "not tried after a host key mismatch");
             count += 1;
         }
-        // Five accounts, listening 8080, package_version and ssh_password_login.
-        assert_eq!(count, 8);
+        // Five accounts, firewall_input in four checks, listening_ports in two, seawall_tables,
+        // listening 8080, package_version and ssh_password_login.
+        assert_eq!(count, 15);
         for line in &lines {
             assert_eq!(line.state, "check_failed");
             assert_eq!(line.reason.as_deref(), Some("read_failed"));
@@ -988,12 +1027,14 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         }
     }
 
-    /// The batch input of the checks of `baseline`, without `helper_checksum`.
+    /// The batch input of the built-in checks of `baseline`, without `helper_checksum`: the
+    /// firewall facts come in the order of the first check that reads each.
     fn all_reads() -> Vec<String> {
         let mut expected = vec!["os_release".to_string()];
         for account in checks::ACCOUNTS {
             expected.push(format!("account_state {account}"));
         }
+        expected.extend(["firewall_input", "seawall_tables", "listening_ports"].map(String::from));
         expected.push("listening 8080".into());
         expected.push("package_version libde265-0".into());
         expected.extend(
@@ -1081,7 +1122,8 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     #[test]
     fn a_batch_run_gives_the_lines_of_its_results() {
         let library = library();
-        let checks = ALL.map(|id| library.check(id).unwrap());
+        let mut checks = library.profile("baseline").unwrap();
+        checks.retain(|check| ALL.contains(&check.id()));
         let reads = batch_reads(&library, &checks);
         let results = batch_results(
             &reads,
@@ -1094,6 +1136,13 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
                     Err(ReadError::Deadline("the deadline passed".into())),
                 ),
                 ("package_version libde265-0", Ok("1.1.3-0+deb13u1")),
+                ("firewall_input", Ok("ufw drop yes yes")),
+                ("seawall_tables", Ok("none")),
+                // A refused entry with another text than that of an unknown fact.
+                (
+                    "listening_ports",
+                    Err(ReadError::HelperRefused("refused".into())),
+                ),
             ],
         );
         let lines = run_batch(&library, &checks, "baseline", &reads, results);
@@ -1106,6 +1155,15 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             [
                 (
                     "default-account-unlocked",
+                    "check_failed",
+                    Some("read_failed")
+                ),
+                ("firewall-default-drop", "clean", None),
+                ("firewall-loopback-only-local", "clean", None),
+                ("firewall-one-manager", "clean", None),
+                ("firewall-seawall-tables-loaded", "clean", None),
+                (
+                    "firewall-unexpected-listener",
                     "check_failed",
                     Some("read_failed")
                 ),
@@ -1123,10 +1181,14 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         assert_eq!(accounts[0]["value"], "absent");
         assert_eq!(accounts[1]["read_reason"], "cannot_read");
         assert_eq!(accounts[1]["detail"], "no such fact");
-        let port = &lines[1].outputs["results"][0];
+        // The two reads of listening_ports are one result.
+        let sockets = lines[5].outputs["results"].as_array().unwrap();
+        assert_eq!(sockets.len(), 1);
+        assert_eq!(sockets[0]["read_reason"], "helper_refused");
+        let port = &lines[6].outputs["results"][0];
         assert_eq!(port["read_reason"], "deadline");
         assert_eq!(port["detail"], "the deadline passed");
-        assert_eq!(words(&lines[3].reads), ["os_release", "ssh_password_login"]);
+        assert_eq!(words(&lines[8].reads), ["os_release", "ssh_password_login"]);
         assert_eq!(words(&lines[0].reads).len(), 1 + checks::ACCOUNTS.len());
     }
 
@@ -1275,6 +1337,17 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         ] {
             assert!(!fits(overrides, refused), "{refused:?}");
         }
+        // The key of a socket is its protocol and its port.
+        let listener = check("firewall-unexpected-listener");
+        for argument in ["tcp/8081", "udp/53"] {
+            assert!(fits(listener, Some(argument)), "{argument}");
+        }
+        for argument in ["tcp", "8081", "tcp/", "tcp/0x1", "sctp/1", "tcp/1/2"] {
+            assert!(!fits(listener, Some(argument)), "{argument}");
+        }
+        assert!(!fits(listener, None));
+        assert!(fits(check("firewall-default-drop"), Some("none")));
+        assert!(!fits(check("firewall-default-drop"), None));
     }
 
     #[test]
@@ -1287,19 +1360,20 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         let lines = run_ids(&library, &["ssh-match-overrides"], &mut fake);
         let check = library.check("ssh-match-overrides").unwrap();
         for keyword in ["permitrootlogin", "x11forwarding"] {
-            let item = finding_item(check, &lines[0], Some(keyword)).unwrap();
-            assert_eq!(item.key, keyword);
+            let items = finding_items(check, &lines[0], Some(keyword));
+            assert_eq!(items.len(), 1);
+            assert_eq!(items[0].key, keyword);
             assert_eq!(
-                advice(check, item),
+                advice(check, &items),
                 format!("{keyword} {keyword}: {}", check.advice())
             );
         }
-        assert_eq!(finding_item(check, &lines[0], Some("usepam")), None);
-        assert_eq!(finding_item(check, &lines[0], None), None);
+        assert!(finding_items(check, &lines[0], Some("usepam")).is_empty());
+        assert!(finding_items(check, &lines[0], None).is_empty());
     }
 
     #[test]
-    fn the_finding_item_of_an_argument() {
+    fn the_finding_items_of_an_argument() {
         let library = library();
         let mut fake = Fake::new(&[
             ("os_release", Ok("debian 13")),
@@ -1314,17 +1388,45 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         );
         let accounts = library.check("default-account-unlocked").unwrap();
         let ssh = library.check("ssh-password-login").unwrap();
-        let key = |item: Option<&FindingItem>| item.map(|i| i.key.clone());
+        let keys = |items: Vec<&FindingItem>| -> Vec<String> {
+            items.iter().map(|i| i.key.clone()).collect()
+        };
         assert_eq!(
-            key(finding_item(accounts, &lines[0], Some("guest"))).as_deref(),
-            Some("guest")
+            keys(finding_items(accounts, &lines[0], Some("guest"))),
+            ["guest"]
         );
-        assert_eq!(finding_item(accounts, &lines[0], Some("pi")), None);
-        assert_eq!(finding_item(accounts, &lines[0], None), None);
+        assert!(finding_items(accounts, &lines[0], Some("pi")).is_empty());
+        assert!(finding_items(accounts, &lines[0], None).is_empty());
         assert_eq!(
-            key(finding_item(ssh, &lines[1], None)).as_deref(),
-            Some("ssh_password_login")
+            keys(finding_items(ssh, &lines[1], None)),
+            ["ssh_password_login"]
         );
+
+        // The items of a fact with lines have the key of their line. Two services on one port share
+        // the key.
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            ("firewall_input", Ok("none accept no no")),
+            (
+                "listening_ports",
+                Ok(
+                    "tcp 9998 non-local a.service no\ntcp 9999 non-local - no\ntcp 9999 non-local b.service no",
+                ),
+            ),
+        ]);
+        let ids = ["firewall-default-drop", "firewall-unexpected-listener"];
+        let lines = run_ids(&library, &ids, &mut fake);
+        let of = |i: usize, argument| {
+            keys(finding_items(
+                library.check(ids[i]).unwrap(),
+                &lines[i],
+                argument,
+            ))
+        };
+        assert_eq!(of(0, Some("none")), ["none"]);
+        assert_eq!(of(1, Some("tcp/9998")), ["tcp/9998"]);
+        assert_eq!(of(1, Some("tcp/9999")), ["tcp/9999", "tcp/9999"]);
+        assert!(of(0, None).is_empty() && of(1, None).is_empty());
     }
 
     /// An area file of `ssh` with human-only checks of line comparisons.
@@ -1391,7 +1493,8 @@ read = [{ fact = "sshd_option", argument = "port", finding_when = { has_line = "
                 .find(|l| l.check.as_deref() == Some(id))
                 .unwrap();
             assert_eq!(line.state, "finding", "{id}");
-            finding_item(check, line, argument).map(|item| advice(check, item))
+            let items = finding_items(check, line, argument);
+            (!items.is_empty()).then(|| advice(check, &items))
         };
         let fits = |id: &str, argument: Option<&str>| fits(library.check(id).unwrap(), argument);
 
@@ -1534,7 +1637,9 @@ read = [{ fact = "unit", argument = "b.service", finding_when = { any_line = { 2
                 .find(|l| l.check.as_deref() == Some(id))
                 .unwrap();
             assert_eq!(line.state, "finding", "{id}");
-            finding_item(library.check(id).unwrap(), line, argument).map(|i| i.key.clone())
+            finding_items(library.check(id).unwrap(), line, argument)
+                .first()
+                .map(|i| i.key.clone())
         };
 
         // A service of the list fits, and only the failed one is an item.
@@ -1559,9 +1664,9 @@ read = [{ fact = "unit", argument = "b.service", finding_when = { any_line = { 2
             .iter()
             .find(|l| l.check.as_deref() == Some("failed-units"))
             .unwrap();
-        let item = finding_item(failed, line, Some("b.service")).unwrap();
+        let items = finding_items(failed, line, Some("b.service"));
         assert_eq!(
-            advice(failed, item),
+            advice(failed, &items),
             "b.service b.service oneshot failed failed 0: Read why it failed."
         );
 
@@ -1601,9 +1706,102 @@ read = [{ fact = "unit", argument = "b.service", finding_when = { any_line = { 2
             key: "libde265-0".into(),
             fields: vec!["1.0.11-1".into()],
         };
-        let advice = advice(package, &item);
+        let advice = advice(package, &[&item]);
         assert_eq!(advice, format!("libde265-0 1.0.11-1: {}", package.advice()));
         assert!(advice.contains("1.1.3-0+deb13u1"));
         assert!(advice.contains("1.0.15-1ubuntu0.2"));
+    }
+
+    #[test]
+    fn the_advice_names_at_most_20_items() {
+        let library = library();
+        let check = library.check("firewall-unexpected-listener").unwrap();
+        let items: Vec<FindingItem> = (1..=22)
+            .map(|port| FindingItem {
+                key: format!("tcp/{port}"),
+                fields: vec!["tcp".into(), port.to_string()],
+            })
+            .collect();
+        let refs: Vec<&FindingItem> = items.iter().collect();
+        let two = advice(check, &refs[..2]);
+        assert_eq!(two, format!("tcp/1 tcp 1; tcp/2 tcp 2: {}", check.advice()));
+        assert!(!advice(check, &refs[..20]).contains(" more"));
+        let all = advice(check, &refs);
+        assert!(all.contains("; tcp/20 tcp 20; and 2 more: "), "{all}");
+        assert!(!all.contains("tcp/21"), "{all}");
+    }
+
+    /// The bounds of `gateway::limits` hold for the built-in library: a new area that passes one
+    /// fails here.
+    #[test]
+    fn the_answers_of_the_library_stay_within_the_limits() {
+        use gateway::limits::*;
+        let library = library();
+        let checks = library.profile("strict").unwrap();
+        // The gate is one call, and batch_reads holds os_release.
+        let calls = 1 + batch_reads(&library, &checks).len() as u64;
+        assert_eq!(calls, RETEST_CALLS);
+        let one = |check: &&Check| {
+            let calls = 1 + batch_reads(&library, &[*check]).len() as u64;
+            let bytes: usize = check
+                .needed_reads()
+                .iter()
+                .map(|key| key.fact.max_output())
+                .sum();
+            (calls, bytes as u64 * RESULT_FACTOR)
+        };
+        let checks: Vec<(u64, u64)> = checks.iter().map(one).collect();
+        assert_eq!(checks.iter().map(|c| c.0).max(), Some(FIX_PLAN_CALLS));
+        // The room for the keys around the results, the advice and the lines' fingerprints.
+        let room = 64 * 1024;
+        let largest = checks.iter().map(|c| c.1).max().unwrap();
+        assert!(largest + room <= FIX_PLAN_MAX_RESPONSE, "{largest}");
+        let target: u64 = checks.iter().map(|c| c.1).sum::<u64>() + room;
+        assert!(TARGETS * target <= RETEST_MAX_RESPONSE, "{target}");
+        // The command line reads the results of one target with a limit of 16 MiB.
+        assert!(target <= 16 * 1024 * 1024, "{target}");
+    }
+
+    /// One result of `listening_ports` in which every line is an item takes at most
+    /// `RESULT_FACTOR` times its value.
+    #[test]
+    fn a_result_of_listening_ports_stays_within_its_factor() {
+        let library = library();
+        let check = library.check("firewall-open-ports-ruled").unwrap();
+        let unit = format!("{}.service", "\\".repeat(255 - ".service".len()));
+        for unit in ["-", unit.as_str()] {
+            let max = Fact::ListeningPorts.max_output();
+            let mut value = String::new();
+            // The shortest lines come first: the ports of one digit, over and over.
+            for port in (1..=9).cycle() {
+                let line = format!("tcp {port} non-local {unit} no\n");
+                if value.len() + line.len() > max {
+                    break;
+                }
+                value.push_str(&line);
+            }
+            let value = value.trim_end();
+            assert!(Fact::ListeningPorts.can_print("tcp 1 non-local - no"));
+            let items: Vec<Value> = value
+                .lines()
+                .map(|line| {
+                    let fields: Vec<&str> = line.split(' ').collect();
+                    json!({"key": format!("{}/{}", fields[0], fields[1]), "fields": fields})
+                })
+                .collect();
+            let bytes = json!({"items": items, "results": [{"value": value}]})
+                .to_string()
+                .len();
+            let bound = max * usize::try_from(gateway::limits::RESULT_FACTOR).unwrap();
+            assert!(bytes <= bound, "{bytes} > {bound}");
+            // The first line is an item of the real check, in the form that is measured.
+            let first = value.lines().next().unwrap();
+            let mut fake = Fake::new(&[
+                ("os_release", Ok("debian 13")),
+                ("listening_ports", Ok(first)),
+            ]);
+            let lines = run_ids(&library, &[check.id()], &mut fake);
+            assert_eq!(lines[0].outputs["items"], json!([items[0]]));
+        }
     }
 }

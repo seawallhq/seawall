@@ -954,6 +954,34 @@ fn area_fix_with_a_setting() {
     assert!(matches!(error, FormatError::BadParameter(_)));
 }
 
+/// An area file can name `firewall_default_drop`, which the helper does not perform yet.
+#[test]
+fn area_fix_firewall_default_drop() {
+    let area = |fact: &str, finding: &str, fix: &str| {
+        format!(
+            "[[check]]\nid = \"c\"\narea = \"firewall\"\ntitle = \"A check\"\nclass = \"reversible\"\n\
+             exposure = \"hardening\"\ndistributions = [\"debian 13\"]\nprofiles = [\"strict\"]\n\
+             advice = \"Some advice.\"\nread = [{{ fact = \"{fact}\", finding_when = {finding} }}]\n\
+             fix = {{ {fix} }}\n"
+        )
+    };
+    let step = "step = \"firewall_default_drop\"";
+    let input = "{ any_line = { 2 = { not_equals = \"drop\" } } }";
+    let library = Library::parse_area("firewall", &area("firewall_input", input, step)).unwrap();
+    assert_eq!(library.check("c").unwrap().class(), Class::Reversible);
+
+    let text = area(
+        "firewall_input",
+        input,
+        &format!("{step}, allowed = \"10.0.0.0/8\""),
+    );
+    let error = area_refused("firewall", &text, &["firewall", "c", "fix.allowed"]);
+    assert!(matches!(error, FormatError::BadParameter(_)));
+    let text = area("ssh_password_login", "{ equals = \"enabled\" }", step);
+    let error = area_refused("firewall", &text, &["c", "fix.step", "firewall_input"]);
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+}
+
 #[test]
 fn area_fix_arguments() {
     for account in ["root", "nobody"] {

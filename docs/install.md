@@ -104,7 +104,7 @@ systemctl status seawall-executord.service
 
 ## 8. Start the re-test timer
 
-The timer runs `seawall retest` once a day. It re-runs the checks behind each closed finding. It also runs the checks of each open human-only finding, such as a package below its fixed version. It runs the checks with `retest = "always"`, such as the package check, on every target of the scope file. Those checks need no earlier finding.
+The timer runs `seawall retest` once a day. It re-runs the checks behind each closed finding. It also runs the checks of each open human-only finding, such as a package below its fixed version. It runs the checks with `retest = "always"`, the package check and the check of the Seawall firewall tables, on every target of the scope file. Those checks need no earlier finding.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/seawall-retest.service packaging/seawall-retest.timer /etc/systemd/system/

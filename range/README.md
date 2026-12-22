@@ -22,7 +22,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the six machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`.
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variant `dpkg-unreadable`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh` and `two-managers`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
@@ -198,7 +198,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth`, which is `clean` there. Each check is `clean` on each clean machine |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth` and the two checks that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine |
 | `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
@@ -243,7 +243,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   On a `clean` or `planted` machine, `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of the permission rule and of the approvers file under `/var/lib/seawall-range/`, and `runcmd` runs the script.
 *   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On a `default` machine, it leaves `/etc/apt` as it is. Each of its apt calls reads the snapshot list from `/var/lib/seawall-range/snapshot.list`. Each keeps its package lists and cache under `/var/lib/seawall-range/apt/`. So the packages come from the same snapshot. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
-*   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listener.
+*   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
 *   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Two keys of a machine in `machines.toml` are optional, and no machine sets them today:
@@ -255,7 +255,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth`, which is `clean` there. The tool signs in with a key, and a machine that refuses keys refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
+Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth` and the two checks that only a variant plants, which are `clean` there. The tool signs in with a key, and a machine that refuses keys refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
@@ -263,6 +263,11 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 | `default-account-unlocked` | Account `guest` with an empty password (`passwd -d`), which `passwd -S` shows as `NP` | `account_state guest`: `unlocked` | `absent` |
 | `management-port-public` | A listener on port 8080 of every address: `python3 -m http.server` on an empty folder, as a systemd service with `DynamicUser=yes`, with no firewall rules | `listening 8080`: `non-local firewall=allowed` | `not-listening` |
 | `package-below-fixed` | `libde265-0` at the version of the release suite, held with `apt-mark hold` | `package_version libde265-0`: `1.0.15-1+deb13u2` (Debian), `1.0.15-1build3` (Ubuntu) | `1.1.3-0+deb13u1` (Debian), `1.0.15-1ubuntu0.2` (Ubuntu), from the security suite, not held |
+| `firewall-default-drop` | `nftables.service` with the stock file, whose chains filter nothing | `firewall_input`: `none accept no no` | `nftables drop yes no`: the table `seawall-default`, which the unit `seawall-range-firewall.service` loads at each boot |
+| `firewall-loopback-only-local` | The same service | `firewall_input`: `none accept no no` | `nftables drop yes no`, from the same table |
+| `firewall-open-ports-ruled` | A listener on port 8081 of every address, as the unit `seawall-range-8081.service` | A line of `listening_ports`: `tcp 8081 non-local seawall-range-8081.service no` | No such line. The table names each port that listens on a non-local address, so each has `yes` |
+| `firewall-unexpected-listener` | A listener on port 9999 of every address, as the unit `seawall-range-9999.service` | A line of `listening_ports`: `tcp 9999 non-local seawall-range-9999.service no` | No such line. Each service that listens is on the list of expected services |
+| `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
 
 The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. The files hold these lines:
 
@@ -301,6 +306,13 @@ The FIPS lists are those of the `-fips` checks in [checks-library/ssh.toml](../c
 The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image. It has a security update after the release on both distributions. It depends only on libraries that the images have. Only a planted machine holds it. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
 
 The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on `debian-planted` and `ubuntu-planted`. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. No apt or `dpkg` command runs on the machine after it.
+
+ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on `debian-planted` and `ubuntu-planted`:
+
+*   `ufw-allow-ssh` plants `firewall-ufw-rate-limit`. ufw is on, denies incoming traffic by default and allows port 22 with no limit. `firewall_input` is `ufw drop no no`.
+*   `two-managers` plants `firewall-one-manager`. ufw is on as in `ufw-allow-ssh`, beside the table of a clean machine. `firewall_input` is `mixed drop yes no`.
+
+The Ubuntu image has ufw, and a variant installs it on Debian.
 
 ## The default role
 

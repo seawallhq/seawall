@@ -1868,6 +1868,38 @@ fn fix_plan_of_a_fix_that_is_not_available_yet() {
 }
 
 #[test]
+fn fix_plan_of_a_fix_that_is_not_performed_yet() {
+    let detail = "none none accept no no: Drop incoming traffic by default.";
+    let response = json!({
+        "ok": false,
+        "error": "fix_not_yet_available",
+        "detail": detail,
+        "lines": [check_entry("web-1", Some("firewall-default-drop"), "finding", None)],
+        "fingerprint": FP2,
+    })
+    .to_string();
+    let words = ["fix", "plan", "web-1", "firewall-default-drop", "none"];
+    let (out, _) = ask_gateway(&words, response.clone(), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 firewall-default-drop finding\nadvice: {detail}\na person must fix this: seawall does not apply this fix yet. Run seawall check after the change\nfingerprint: {FP2}\n"
+        )
+    );
+    assert_eq!(
+        stderr(&out),
+        "seawall: fix plan refused: fix_not_yet_available\n"
+    );
+
+    let (out, _) = ask_gateway(&words, response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["target"] = json!("web-1");
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
 fn fix_plan_refusals() {
     for reason in ["stopped", "target_busy"] {
         let response = format!(r#"{{"ok":false,"error":"{reason}","fingerprint":"{FP}"}}"#);

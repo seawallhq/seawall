@@ -14,19 +14,21 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use gateway::limits::RETEST_MAX_RESPONSE;
 use serde_json::{Map, Value};
 
 use crate::commands::status::{RunStatus, run_status, target_text};
 use crate::gateway::{Limits, ask_map, refusal, str_of, string_or_null, with_reason};
 use crate::output::Outcome;
 
-/// `retest`, which makes one call for each read: 20 targets × 39 calls at 30 seconds each, plus a
-/// minute. The calls of a target are the gate, `os_release` and each read of the library once. The
-/// size is 20 targets × 39 calls × 64 KiB of `detail`, 48.75 MiB, plus room for the JSON. The
-/// test `the_retest_limits_hold_every_read_of_the_library` fails when the library outgrows them.
+/// `retest`, which answers when its checks are done and makes one call for each read: 20 targets at
+/// 42 calls of 30 seconds each, 1260 seconds, plus a minute. The calls of a target are the gate,
+/// `os_release` and each read of the library once. The gateway crate gives the size, from the values
+/// of the library. The test `the_retest_limits_hold_every_read_of_the_library` fails when the
+/// library outgrows them.
 pub(crate) const CHECK_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(23460),
-    max_response: 64 * 1024 * 1024,
+    read_timeout: Duration::from_secs(25260),
+    max_response: RETEST_MAX_RESPONSE,
     timeout_hint: "The gateway can still be checking: seawall status shows the states that the \
                    gateway has written so far",
 };
@@ -254,6 +256,14 @@ mod tests {
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const FP2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// The limit of `retest` is the longest run of the gateway, plus a minute.
+    #[test]
+    fn the_retest_limit_covers_the_gateway() {
+        use gateway::limits::{CALL_SECONDS, RETEST_CALLS, TARGETS};
+        let longest = TARGETS * RETEST_CALLS * CALL_SECONDS + 60;
+        assert_eq!(CHECK_LIMITS.read_timeout, Duration::from_secs(longest));
+    }
+
     fn status(state: &str, exit: u8, targets: &str) -> RunStatus {
         parse_run_status(
             format!(
@@ -392,7 +402,7 @@ mod tests {
         let reads: BTreeSet<_> = checks.iter().flat_map(|c| c.needed_reads()).collect();
         // The gate and os_release come before the reads of the checks.
         let calls = 2 + reads.len();
-        assert_eq!(calls, 39);
+        assert_eq!(calls, 42);
         let time = CALL_TIMEOUT * u32::try_from(TARGETS * calls).unwrap();
         assert!(time < CHECK_LIMITS.read_timeout, "{time:?}");
         let size = TARGETS * calls * 64 * 1024;

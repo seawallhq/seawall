@@ -13,6 +13,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use gateway::limits::FIX_PLAN_MAX_RESPONSE;
 use serde_json::{Map, Value};
 
 use super::check::{check_check_item, check_line};
@@ -22,8 +23,8 @@ use crate::gateway::{
 };
 use crate::output::Outcome;
 
-/// The longest response line of each fix command. One check on one target reads at most
-/// 9 facts of 64 KiB of `detail`.
+/// The longest response line of each fix and control command but `fix plan`: a plan, the states of
+/// its health checks or a reason.
 pub(crate) const MAX_RESPONSE: u64 = 1024 * 1024;
 
 /// The text after a timeout of a request that writes record lines and runs no plan.
@@ -35,11 +36,11 @@ const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome 
                          id in the record gives its end: see seawall evidence verify and the \
                          record files";
 
-/// `fix plan`: the gate, `os_release` and the reads of one check, at 30 seconds a call, take
-/// less than 360 seconds, plus a minute. A test in `check.rs` holds the bound.
+/// `fix plan`: the gate and one check on one target take at most 9 calls of 30 seconds, 270
+/// seconds, so 420 leaves room. The gateway crate gives the size, from the values of one check.
 const FIX_PLAN_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(420),
-    max_response: MAX_RESPONSE,
+    max_response: FIX_PLAN_MAX_RESPONSE,
     timeout_hint: REQUEST_HINT,
 };
 
@@ -633,6 +634,14 @@ mod tests {
             let response = json!({"ok": false, "error": error, "fingerprint": FP});
             assert!(plan_of(&response.to_string()).lines.is_empty());
         }
+    }
+
+    /// The limit is at least the longest `fix_plan`, plus a minute.
+    #[test]
+    fn the_plan_limit_covers_the_gateway() {
+        use gateway::limits::{CALL_SECONDS, FIX_PLAN_CALLS};
+        let longest = Duration::from_secs(FIX_PLAN_CALLS * CALL_SECONDS + 60);
+        assert!(FIX_PLAN_LIMITS.read_timeout >= longest);
     }
 
     #[test]

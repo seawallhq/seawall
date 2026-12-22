@@ -243,7 +243,9 @@ pub struct Evaluation {
     pub requirement: Option<String>,
     /// The reads of the check, in read order. Empty for `skipped` and `no_distribution`.
     pub reads: Vec<ReadKey>,
-    /// The items of a finding, with no key twice.
+    /// The items of a finding, with no item twice. Two items can share a key when their fields
+    /// differ, such as two units that listen on one port of two addresses. An accepted key covers
+    /// each of them.
     pub items: Vec<FindingItem>,
 }
 
@@ -379,15 +381,14 @@ impl Check {
     /// check never becomes a plan: [`Check::plan`] gives [`NoPlan::HumanOnly`] or
     /// [`NoPlan::NotYetAvailable`].
     pub fn step_is_performed(&self) -> bool {
-        self.fix
-            .as_ref()
-            .is_some_and(|fix| IMPLEMENTED_STEPS.contains(&fix.step))
+        self.no_plan().is_none()
     }
 
     /// Whether a finding of the check can have the item that `key` names, on any distribution.
     /// `Some` is the key of the item: the line of `has_line`, a name that field 1 of the fact's
-    /// lines can print for `any_line`, or the argument words of the read. `None` is the item of a
-    /// read that takes no argument, whose key is the fact's name.
+    /// lines can print for `any_line`, the `<protocol>/<port>` of a line of `listening_ports`, or
+    /// the argument words of the read. `None` is the item of a read that takes no argument, whose
+    /// key is the fact's name.
     pub fn can_have_item(&self, key: Option<&str>) -> bool {
         self.reads.iter().any(|read| {
             let of_the_read = match key {
@@ -400,6 +401,9 @@ impl Check {
             (of_the_read && read.unset_is_finding == Some(true))
                 || comparisons.any(|comparison| match comparison {
                     Comparison::HasLine(line) => key == Some(line.as_str()),
+                    Comparison::AnyLine(_) if form == ValueForm::ListeningPorts => {
+                        key.is_some_and(is_socket_key)
+                    }
                     Comparison::AnyLine(_) if lines_have_names(form) => {
                         key.is_some_and(|k| form.check_field(1, k) || of_the_read)
                     }
@@ -497,14 +501,24 @@ impl Check {
         }
     }
 
+    /// Why no finding of the check gets a plan: the check is human-only, or the helper does not
+    /// perform the step type of its fix yet. `None` for a check whose findings get plans.
+    pub fn no_plan(&self) -> Option<NoPlan> {
+        match &self.fix {
+            None => Some(NoPlan::HumanOnly),
+            Some(fix) if !IMPLEMENTED_STEPS.contains(&fix.step) => Some(NoPlan::NotYetAvailable),
+            Some(_) => None,
+        }
+    }
+
     /// The plan of a finding item: the step of the fix, its words from the item, and the health
     /// checks of the step type.
     pub fn plan(&self, item: &FindingItem, _inputs: &PlanInputs) -> Result<PlanSpec, NoPlan> {
+        if let Some(reason) = self.no_plan() {
+            return Err(reason);
+        }
         let fix = self.fix.as_ref().ok_or(NoPlan::HumanOnly)?;
         let step = fix.step;
-        if !IMPLEMENTED_STEPS.contains(&step) {
-            return Err(NoPlan::NotYetAvailable);
-        }
         let words = match step {
             StepType::SshDisablePasswordLogin => Vec::new(),
             StepType::AccountLock => vec![item.key.clone()],
@@ -547,15 +561,29 @@ impl Check {
 }
 
 /// Whether field 1 of a line of this form names what the line is about, so that it keys an
-/// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state.
+/// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state, and in
+/// a line of [`ValueForm::ListeningPorts`] it is only the protocol.
 fn lines_have_names(form: ValueForm) -> bool {
-    form != ValueForm::UnitState
+    !matches!(form, ValueForm::UnitState | ValueForm::ListeningPorts)
+}
+
+/// Whether `key` is `<protocol>/<port>`, the key of an `any_line` item of
+/// [`ValueForm::ListeningPorts`].
+fn is_socket_key(key: &str) -> bool {
+    let form = ValueForm::ListeningPorts;
+    key.split_once('/')
+        .is_some_and(|(protocol, port)| form.check_field(1, protocol) && form.check_field(2, port))
 }
 
 /// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
-/// has the key of its line's field 1. In a line of [`ValueForm::UnitState`] that field is the unit
-/// file state, so the item gets the key of the read, the unit: two units with the same value stay
-/// two items, and an exception for one never covers the other.
+/// has the key of its line's field 1, except for two forms:
+///
+/// *   In a line of [`ValueForm::UnitState`] that field is the unit file state, so the item gets
+///     the key of the read, the unit: two units with the same value stay two items, and an
+///     exception for one never covers the other.
+/// *   In a line of [`ValueForm::ListeningPorts`] that field is only the protocol, so the item
+///     gets the key `<protocol>/<port>`: with the protocol as the key, one accepted port would
+///     accept every port of the protocol.
 fn finding_items(
     read: &Read,
     comparison: &Comparison,
@@ -563,10 +591,19 @@ fn finding_items(
 ) -> Result<Vec<FindingItem>, Unexpected> {
     let key = read.key.item_key();
     let mut items = comparison.evaluate(&key, value)?;
-    if matches!(comparison, Comparison::AnyLine(_)) && !lines_have_names(read.key.fact.value_form())
-    {
-        for item in &mut items {
-            item.key.clone_from(&key);
+    if !matches!(comparison, Comparison::AnyLine(_)) {
+        return Ok(items);
+    }
+    for item in &mut items {
+        match read.key.fact.value_form() {
+            ValueForm::UnitState => item.key.clone_from(&key),
+            ValueForm::ListeningPorts => {
+                let [protocol, port, ..] = item.fields.as_slice() else {
+                    return Err(Unexpected);
+                };
+                item.key = format!("{protocol}/{port}");
+            }
+            _ => {}
         }
     }
     Ok(items)
@@ -707,8 +744,8 @@ pub fn counts_as_accepted(
 mod tests {
     use super::*;
 
-    /// Of the step types that the helper does not perform, the loader takes `sshd_set` only, so the
-    /// check is built by hand here.
+    /// Of the step types that the helper does not perform, the loader takes only `sshd_set` and
+    /// `firewall_default_drop`, so the check is built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();
@@ -730,6 +767,7 @@ mod tests {
                 setting: None,
             });
             assert!(!check.step_is_performed(), "{step:?}");
+            assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{step:?}");
             assert_eq!(
                 check.plan(&item, &inputs),
                 Err(NoPlan::NotYetAvailable),
