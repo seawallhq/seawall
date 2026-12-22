@@ -39,20 +39,25 @@ const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 ///
 /// A socket at the path that another process listens on is an error. One that refuses connections
 /// is stale and is removed. Any other file at the path is an error and stays.
-pub fn bind(socket: &Path) -> io::Result<UnixListener> {
+///
+/// The connect to an existing socket never waits: tokio connects without blocking, so a full
+/// backlog of a process that accepts nothing is `WouldBlock` at once.
+pub async fn bind(socket: &Path) -> io::Result<UnixListener> {
     let shown = socket.display();
     let fail = |doing: String| {
         move |error: io::Error| io::Error::new(error.kind(), format!("{doing}: {error}"))
     };
     match fs::symlink_metadata(socket) {
         Ok(meta) if meta.file_type().is_socket() => {
-            match std::os::unix::net::UnixStream::connect(socket) {
-                Ok(_) => {
-                    return Err(io::Error::new(
-                        ErrorKind::AddrInUse,
-                        format!("{shown} is in use by another process"),
-                    ));
-                }
+            let in_use = || {
+                io::Error::new(
+                    ErrorKind::AddrInUse,
+                    format!("{shown} is in use by another process"),
+                )
+            };
+            match UnixStream::connect(socket).await {
+                Ok(_) => return Err(in_use()),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => return Err(in_use()),
                 Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
                     fs::remove_file(socket)
                         .map_err(fail(format!("removing the stale socket {shown}")))?;

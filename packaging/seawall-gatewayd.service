@@ -7,6 +7,9 @@ Description=Seawall gateway
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
 Wants=network-online.target
 After=network-online.target
+# The gateway also runs without the lookup service.
+Wants=seawall-lookupd.service
+After=seawall-lookupd.service
 AssertPathExists=/etc/seawall/installation
 
 [Service]

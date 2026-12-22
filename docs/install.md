@@ -78,6 +78,8 @@ host_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA..."
 
 On the target, `cat /etc/ssh/ssh_host_ed25519_key.pub` prints its host key line. The design gives the rules of the file in "Processes on the tool's machine", under "Scope file".
 
+The file can also hold up to five `[[domain]]` tables for domain assessment. Nothing reads them yet, so you can leave them out. The gateway checks them, and one bad table makes the whole file invalid. A gateway or an executor from before these tables refuses a file that has one, so replace all programs first. [docs/designs/domain_assessment.md](designs/domain_assessment.md), "Scope file", gives the rules.
+
 ## 6. Start the gateway
 
 ```sh
@@ -127,22 +129,38 @@ sudo systemctl enable --now seawall-lookupd.service
 systemctl status seawall-lookupd.service
 ```
 
-The unit hides `/etc/seawall` and `/var/lib/seawall` from the service, so both folders must exist. Steps 3 and 4 create them. Without one of them, the start fails with `status=226/NAMESPACE`.
+The unit hides `/etc/seawall` and `/var/lib/seawall` from the service, so both folders must exist. Steps 3 and 4 create them. Without one of them, the start fails with `status=226/NAMESPACE`. The unit also hides `/run`, except the folder of the service's own socket. So the service cannot use the sockets that other daemons have there.
 
-To add the service to a machine that already runs Seawall, replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
+Each start or restart of the gateway also starts the lookup service, even when you have stopped or disabled it. The gateway runs without the lookup service too.
 
-1.  Build and install the four programs as in step 1.
-2.  Do step 2 again. It creates the user `seawall-lookup`.
-3.  Restart the two services that are running:
+Follow these steps on a machine that already runs Seawall, with or without the lookup service. Replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
+
+1.  Settle each open plan, as "Uninstall" says. Then make and approve no plan until the services have restarted in step 6. A restart of the gateway drops each pending plan.
+2.  Build and install the four programs as in step 1 of this guide.
+3.  Do step 2 of this guide again. It creates the user `seawall-lookup` when the machine does not have it.
+4.  Install the units of the gateway and the lookup service:
+
+    ```sh
+    sudo install -o root -g root -m 0644 packaging/seawall-gatewayd.service packaging/seawall-lookupd.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    ```
+
+5.  Enable the lookup service and restart it. The restart also starts it when it is not running:
+
+    ```sh
+    sudo systemctl enable seawall-lookupd.service
+    sudo systemctl restart seawall-lookupd.service
+    ```
+
+6.  Restart the gateway and the executor:
 
     ```sh
     sudo systemctl restart seawall-gatewayd.service seawall-executord.service
     ```
 
-4.  Run the commands at the start of this step.
-5.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
+7.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
 
-The restart starts the new gateway and the new executor. It also gives the gateway its new group, which nothing needs yet.
+The restarts start the new programs. Until its restart, a running lookup service keeps the program and the view of `/run` that it started with. The gateway gets the group `seawall-lookup` at its restart, and nothing needs that group yet.
 
 ## 10. Give people their roles
 

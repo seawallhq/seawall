@@ -1,6 +1,6 @@
 # crates/domain
 
-This crate is the shared library of domain assessment. It holds what the programs that look at a domain from the outside must agree on. [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design, and "Overview" there says which parts are built. The lookup service, [crates/lookup](../lookup/README.md), calls it. `crates/cli` depends on it only for the feature `test-ranges`.
+This crate is the shared library of domain assessment. It holds what the programs that look at a domain from the outside must agree on. [docs/designs/domain_assessment.md](../../docs/designs/domain_assessment.md) is its design, and "Overview" there says which parts are built. The lookup service, [crates/lookup](../lookup/README.md), and the gateway, [crates/gateway](../gateway/README.md), call it. The gateway uses the messages, the line reader and the address policy, and never the resolver. `crates/cli` depends on it only for the feature `test-ranges`.
 
 The crate opens no file and writes no record line. Only the resolver opens a network connection, and it asks the address policy first. An input from the network never causes a panic: every failure is a value.
 

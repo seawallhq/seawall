@@ -4,6 +4,9 @@
 //! read of `gateway::read` directly. The fix cases answer the gateway from a
 //! fake executor on a Unix socket in the same folder, never the real executor.
 
+#[cfg(target_os = "linux")]
+#[path = "support/backlog.rs"]
+mod backlog;
 #[path = "support/signing.rs"]
 mod signing;
 #[path = "support/ssh_server.rs"]
@@ -74,8 +77,16 @@ fn primary_group() -> String {
 }
 
 fn spawn(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Child {
+    command(socket, record, operators, approvers)
+        .spawn()
+        .unwrap()
+}
+
+/// The command that starts a gateway, with every argument in the folder of the socket.
+fn command(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Command {
     let dir = socket.parent().unwrap();
-    Command::new(BIN)
+    let mut command = Command::new(BIN);
+    command
         .arg("--socket")
         .arg(socket)
         .arg("--record")
@@ -95,9 +106,8 @@ fn spawn(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Chil
         .arg(dir.join("x.sock"))
         .args(["--operators-group", operators])
         .args(["--approvers-group", approvers])
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap()
+        .stdin(Stdio::null());
+    command
 }
 
 /// Waits for the process to exit, at most `TIMEOUT`.
@@ -481,6 +491,34 @@ fn second_gateway_on_the_same_socket_exits() {
     let mut second = spawn(&gw.socket, &dir.path("record"), NO_GROUP, NO_GROUP);
     assert_eq!(wait_exit(&mut second).code(), Some(1));
     refused(&gw.connect().send(r#"{"op":"status"}"#), "not_available");
+}
+
+/// A socket whose process accepts nothing and whose backlog is full is in use. The start neither
+/// waits nor removes it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_socket_with_a_full_backlog_stops_the_start_at_once() {
+    let dir = prepare(Some(""), None);
+    let socket = dir.path("s.sock");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let _full = runtime.block_on(backlog::full_backlog(&socket));
+    let mut child = command(&socket, &dir.path("record"), NO_GROUP, NO_GROUP)
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(wait_exit(&mut child).code(), Some(1));
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(stderr, "seawall-gatewayd: socket in use\n");
+    assert!(socket.exists());
 }
 
 #[test]

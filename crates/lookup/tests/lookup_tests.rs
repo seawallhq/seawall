@@ -67,7 +67,7 @@ impl World {
             let socket = world.server(server).await;
             config = config.with_server(server.parse().expect("address"), socket);
         }
-        let listener = lookup::bind(&world.folder.socket()).expect("bind");
+        let listener = lookup::bind(&world.folder.socket()).await.expect("bind");
         tokio::spawn(lookup::serve(listener, Service::new(change(config))));
         world
     }
