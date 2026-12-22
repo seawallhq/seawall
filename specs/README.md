@@ -81,7 +81,7 @@ java -cp tla2tools.jar tlc2.TLC -deadlock -config specs/FixFlow.cfg specs/FixFlo
 
 ## Trace conformance
 
-The integration job checks the record of the fix range test against Record.tla and FixFlow.tla. It also checks the helper calls of the `signed-plans` range case against SignedPlans.tla, as "The signed-plans trace" below says. [crates/record-trace](../crates/record-trace/README.md) (`seawall-record-trace`) converts the record into two JSON Lines traces for each plan: `<plan>.record.jsonl` and `<plan>.fixflow.jsonl`. A trace names the actions of one spec. `scripts/check-integration.sh` then runs, for each plan:
+The integration job checks the record of the fix cases of the range test against Record.tla and FixFlow.tla. It also checks the helper calls of the `signed-plans` range case against SignedPlans.tla, as "The signed-plans trace" below says. [crates/record-trace](../crates/record-trace/README.md) (`seawall-record-trace`) converts the record into two JSON Lines traces for each plan: `<plan>.record.jsonl` and `<plan>.fixflow.jsonl`. A trace names the actions of one spec. `scripts/check-integration.sh` then runs, for each plan:
 
 ```sh
 everystate conform -config specs/Record.conform.cfg -hidden 3 -trace <plan>.record.jsonl specs/Record.tla

@@ -1,5 +1,4 @@
-//! Runs the built `seawall-helper` on every case of `helper/tests/refused_input.sh`, from
-//! `common`. Each refused case must exit 64 with no stdout and exactly one stderr line,
+//! Runs the built `seawall-helper` on every case of the refused-input list of `common`. Each refused case must exit 64 with no stdout and exactly one stderr line,
 //! `seawall-helper: <reason>`. Each accepted case must pass the checks of its words: an accepted
 //! `apply`, which gets no standard input here, is then refused with exactly
 //! `seawall-helper: refused: signature_missing`, and every other accepted case exits with another

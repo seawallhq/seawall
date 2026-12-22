@@ -667,7 +667,7 @@ The remaining harm of a wrong approved file is a wrong state. The worst case is 
 ### Test range and CI
 
 *   **CI** (GitHub-hosted runner, `scripts/check.sh`): the stub runs on loopback and serves both routes. Unit tests of `modeld` reach it through `env!("CARGO_BIN_EXE_seawall-model-stub")`, because the stub is a second binary of the `modeld` package. The hosted route's tests run a model service built with the feature `test-endpoints`, whose `--endpoint-override` takes an `http` loopback URL for every hosted kind, so each kind reaches the stub with no TLS and no network. `scripts/check.sh` builds the workspace and that second build before the tests. `crates/systemtests/tests/model_flow.rs` starts the stub, the model service and the gateway with temporary folders and a test scope file whose target names, host names, addresses and keys are canaries. The stub writes every request body it receives, with its path, to a folder. The test fails when a canary appears in any body, when a hosted body lacks its kind's request fields, and when a path is not `/<mode>/v1/chat/completions`. The stub's fault mode is the first path segment of the URL, such as `http://127.0.0.1:<port>/slow/v1`. No secret and no network are needed, so a fork's pull request runs it too.
-*   **Range**: `seawall-rangetest import` (no model) and `seawall-rangetest drafts` (the stub on the range host), from the Rust crate `crates/rangetest`, run with the real gateway, helper and range machines, through `scripts/check-integration.sh` on a GitHub-hosted runner, after the base design's `range/test-inspect.sh`.
+*   **Range**: `seawall-rangetest import` (no model) and `seawall-rangetest drafts` (the stub on the range host), from the Rust crate `crates/rangetest`, run with the real gateway, helper and range machines, through `scripts/check-integration.sh` on a GitHub-hosted runner, after the range test `seawall-range-test`.
 *   **Not in CI**: the real models and the real endpoints. A GitHub-hosted runner has no GPU and 16 GB of memory (assumption A7), and CI holds no endpoint key. The owner runs the OpenRouter run and the evaluation) by hand.
 
 ## Alternatives Considered
@@ -986,7 +986,7 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ch
 *   `verify_chain.py` (Modify): versions 1 to 4, kinds and states by version, no lower `v`. Nothing more: the content and manifest checks are Rust (`seawall evidence verify`).
 *   `tests/test_verify_chain.sh` (Modify): the `v` 4 sample and edited copies.
 *   `check.sh` (Modify): in the Rust block, a `build` step before `test`: `cargo build --workspace --locked`, and `cargo build -p modeld --features test-endpoints --locked --target-dir target/test-endpoints`. With the hosted route, after the existing steps of the same name, `cargo clippy -p modeld --all-targets --features test-endpoints --locked -- -D warnings` and `cargo test -p modeld --features test-endpoints --locked`. It is not a gate file.
-*   `check-integration.sh` (Modify): after `range/test-inspect.sh`, runs `target/debug/seawall-rangetest import <dir>/run` and then `target/debug/seawall-rangetest drafts <dir>/run`, built by the same `cargo build --workspace --locked` that the range already uses. It is a gate file (rule 8): the pull request body names it under `## Gate changes` and the owner posts the comment `Accepted by: owner <full sha>`.
+*   `check-integration.sh` (Modify): after `seawall-range-test`, runs `target/debug/seawall-rangetest import <dir>/run` and then `target/debug/seawall-rangetest drafts <dir>/run`, built by the same `cargo build --workspace --locked` that the range already uses. It is a gate file (rule 8): the pull request body names it under `## Gate changes` and the owner posts the comment `Accepted by: owner <full sha>`.
 *   `tests/test_check_integration.sh` (Modify): the new steps, with a stub `seawall-rangetest`.
 *   `README.md` (Modify): the new steps.
 
@@ -1001,7 +1001,7 @@ A test-only package (`publish = false`) whose integration tests start the real b
 
 #### 11. `crates/rangetest/` (Create)
 
-A tool-only package (`publish = false`) with the binary `seawall-rangetest`, which replaces new range scripts. It reads the run folder that `range/up.sh` writes, as `range/test-inspect.sh` does, runs `seawall` commands with `--json`, and checks their output.
+A tool-only package (`publish = false`) with the binary `seawall-rangetest`, which replaces new range scripts. It reads the run folder that `range/up.sh` writes, as `seawall-range-test` does, runs `seawall` commands with `--json`, and checks their output.
 
 *   `src/main.rs`: subcommands `import <run dir>`, `drafts <run dir>` and `evaluate --out <file>`.
 *   `src/import.rs`, `src/drafts.rs`: the checks of "Range tests" in "Verification Plan", asserting on the `check --json` entries whose check id is the approved id.

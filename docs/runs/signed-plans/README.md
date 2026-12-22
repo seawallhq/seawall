@@ -1,6 +1,6 @@
 # The record of a range run with signed plans
 
-This folder holds the record of one CI run of the range with approver-signed plans. In that run, the fix range test, `range/test-fixes.sh`, signed every approval with the range's approver key. The `signed-plans` case of the Rust range test then sent the helper plans that it must refuse, each with its reason. [range/README.md](../../../range/README.md), "The fix range test" and "The Rust range test", describes both tests. [crates/range-test/README.md](../../../crates/range-test/README.md), "The case signed-plans", says what each call of that case must return.
+This folder holds the record of one CI run of the range with approver-signed plans. In that run, the fix range test signed every approval with the range's approver key. The `signed-plans` case of the Rust range test then sent the helper plans that it must refuse, each with its reason. That run used the earlier shell form of the fix range test, `range/test-fixes.sh`. Today the fix cases and the case `signed-plans` are cases of the one program `seawall-range-test`, which [range/README.md](../../../range/README.md), "The range test", describes. [crates/range-test/README.md](../../../crates/range-test/README.md), "The case signed-plans", says what each call of that case must return.
 
 ## The run
 
@@ -15,7 +15,7 @@ This folder holds the record of one CI run of the range with approver-signed pla
 
 The last fingerprint of the record is `d4c8c0d05768c762ceac63ea1a08803693687a7e82f610dffdf241c6fa519345`.
 
-The record has no line of the `guard-reverse` and `refused-input` cases. In those cases, the test calls the helper over SSH itself, with no gateway.
+The record has no line of the `guard-reverse` and `refused-input` cases. In those cases, the test called the helper over SSH itself, with no gateway.
 
 ## The signed approvals
 

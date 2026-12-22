@@ -193,7 +193,8 @@ mount -o ro /dev/disk/by-label/CIDATA "$seed"
 # The plants of the machine's role, from range/plants.toml.
 sh "$seed/plants.sh"
 
-# The fixture of the failing helper command of range/test-inspect.sh, on debian-planted only: a
+# The fixture of the failing helper command of the case helper-fails of seawall-range-test
+# (crates/range-test), on debian-planted only: a
 # dpkg status entry for the package seawall-range-broken in the state half-installed, which
 # "inspect package_version" cannot read (helper/install.md). No apt or dpkg command runs after
 # it, and no shipped check names the package, so the checks of the machine read as before.

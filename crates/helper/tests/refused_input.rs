@@ -1,5 +1,5 @@
-//! Every case of `helper/tests/refused_input.sh`, run on [`helper::parse_args`] on every host:
-//! each refused case must be refused with the shell helper's reason, and each accepted case,
+//! Every case of the refused-input list of `common`, run on [`helper::parse_args`] on every host:
+//! each refused case must be refused with its reason, and each accepted case,
 //! read-only or write, must pass. The accepted cases show that the refusals come from the rules
 //! and not from a check that refuses everything. `binary.rs` runs the same cases on the built
 //! binary on Linux.

@@ -1,6 +1,6 @@
 # The record of a fix range test run
 
-This folder holds the record of one run of the fix range test, `range/test-fixes.sh`, in CI. [range/README.md](../../../range/README.md), "The fix range test", describes the test. [docs/designs/seawall.md](../../designs/seawall.md), "Verification Plan", says what the run checked.
+This folder holds the record of one run of the fix range test in CI. That run used the earlier shell form of the test, `range/test-fixes.sh`. Today the fix cases of `seawall-range-test` write this record: [range/README.md](../../../range/README.md), "The range test", and [crates/range-test/README.md](../../../crates/range-test/README.md), "The fix cases", describe them. [docs/designs/seawall.md](../../designs/seawall.md), "Verification Plan", says what the run checked.
 
 ## The run
 
@@ -17,7 +17,7 @@ The last fingerprint of the record is `d8c22b4437cfd83e651e8da1d1070aa95850fda71
 
 This run came before approvals were signed, so its `approval` lines hold no signature. [docs/runs/signed-plans/](../signed-plans/README.md) holds the record of a run with signed plans.
 
-The record has no line of the `guard-reverse` and `refused-input` cases. In those cases, the test calls the helper over SSH itself, with no gateway.
+The record has no line of the `guard-reverse` and `refused-input` cases. In those cases, the test called the helper over SSH itself, with no gateway. Today the case `refused-forced` of `seawall-range-test` sends the refused inputs.
 
 ## Check the record
 

@@ -2,9 +2,10 @@
 // `cargo clippy --all-targets -- -D warnings` fails on the rest, so dead code is allowed here.
 #![allow(dead_code)]
 
-//! The cases of `helper/tests/refused_input.sh`, in one place for `refused_input.rs` and
-//! `binary.rs`, so that the two runs cannot drift apart. Each refused case has its words and the
-//! shell helper's reason. The accepted cases are split into read-only calls and write calls.
+//! The refused-input list of the helper, in one place for `refused_input.rs`, `binary.rs` and the
+//! case `refused-forced` of `crates/range-test`, so that the three runs cannot drift apart. Each
+//! refused case has its words and the reason of the helper's refusal. The accepted cases are
+//! split into read-only calls and write calls.
 
 /// A call that the helper refuses with exit 64, and the reason of its one stderr line, without
 /// the prefix.

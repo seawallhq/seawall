@@ -1,24 +1,37 @@
-//! `seawall-range-test`: the Rust range test of check_library.md, "Testing", "On the range".
+//! `seawall-range-test`: the range test of check_library.md, "Testing", "On the range".
 //!
-//! It runs its cases against the machines of one run of `range/up.sh`, over SSH, with the
-//! keys and the pinned host keys of the run folder, and reads machine state through the admin
-//! channel, the QEMU guest agent of [`agent`]. It has two cases:
+//! It runs every range case against the machines of one run of `range/up.sh`. It builds the
+//! gateway, the executor and the command line of the tree, and three gateways from changed
+//! copies of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
+//! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
+//! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
+//! `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only
+//! `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest
+//! agent of [`agent`]. The cases, in the order of [`CASES`]:
 //!
+//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`
+//!     and `helper-fails` ([`inspect`]).
+//! *   `default-expected` and `one-sudo` on the default machines ([`expected`]).
+//! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`
+//!     ([`fixes`]).
 //! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
 //!     commands of `seawall-read` and `seawall-write` on each machine, must be refused.
-//! *   `signed-plans`: on `debian-planted`, a plan of `account_lock guest` signed with the range's
-//!     approver key applies and reverses, and an unsigned plan, a plan with changed words, an
-//!     expired plan, a plan signed by a key that is not enrolled, a plan for another target's host
-//!     key and the signed plan sent again are each refused with their reason, with `/etc/shadow`
-//!     unchanged. With `--out <folder>`, it writes one line per helper call to
+//! *   `signed-plans`: on the planted machine, a plan of `account_lock guest` signed with the
+//!     range's approver key applies and reverses, and an unsigned plan, a plan with changed words,
+//!     an expired plan, a plan signed by a key that is not enrolled, a plan for another target's
+//!     host key and the signed plan sent again are each refused with their reason, with
+//!     `/etc/shadow` unchanged. With `--out <folder>`, it writes one line per helper call to
 //!     `<folder>/signed-plans.jsonl`, which `seawall-record-trace --signed-plans` converts into a
 //!     trace of `specs/SignedPlans.tla`.
+//! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
+//!     each.
 //!
 //! The README gives the usage, the exit codes and the last lines.
 //!
-//! The argument parsing, the sendable filter, the expected outcome, the scope loader, the signed
-//! plans, the call lines and the object checks are portable and have unit tests on every host. The SSH and agent
-//! parts are Linux only, as the range is.
+//! The argument parsing, the case order, the sendable filter, the expected outcome, the scope
+//! loader, the signed plans, the call lines, the object checks and the assertions of each case
+//! are portable and have unit tests on every host. The SSH and agent parts and the cases are
+//! Linux only, as the range is.
 
 // Off Linux, `main` stops before the portable parts, so the compiler sees them as unused.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -35,6 +48,12 @@ use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use serde::Deserialize;
 
 mod agent;
+mod expected;
+mod fixes;
+mod inspect;
+mod tools;
+
+use tools::Distribution;
 
 /// The refused cases of `crates/helper/tests/refused_input.rs` and `binary.rs`, from the same
 /// file, so the three runs cannot drift apart. The module may use only `protocol` and the
@@ -43,17 +62,64 @@ mod agent;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 2] = ["refused-forced", "signed-plans"];
+const CASES: [&str; 16] = [
+    "build",
+    "full-check",
+    "clean-target",
+    "host-key",
+    "helper-checksum",
+    "helper-fails",
+    "default-expected",
+    "one-sudo",
+    "check",
+    "fix-closes",
+    "reverse",
+    "health-fails",
+    "guard-reverse",
+    "refused-forced",
+    "signed-plans",
+    "verify-chain",
+];
+
+/// The cases that use a gateway of the build, so that `--case` runs `build` first.
+const GATEWAY_CASES: [&str; 11] = [
+    "full-check",
+    "clean-target",
+    "host-key",
+    "helper-checksum",
+    "helper-fails",
+    "default-expected",
+    "one-sudo",
+    "check",
+    "fix-closes",
+    "reverse",
+    "health-fails",
+];
+
+/// The cases that `--case <case>` runs before the case itself, in order.
+fn needs(case: &str) -> &'static [&'static str] {
+    match case {
+        "reverse" => &["build", "check", "fix-closes"],
+        c if GATEWAY_CASES.contains(&c) => &["build"],
+        _ => &[],
+    }
+}
 
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-range-test --run <run folder> [--case <name>] [--out <folder>]";
+const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]";
 
 /// The file of the case `signed-plans` in the `--out` folder: one line per helper call.
 const CALLS_FILE: &str = "signed-plans.jsonl";
 
 /// The files of the run folder that a run needs. The case `signed-plans` also needs the socket of
 /// the admin channel, `<machine>.qga`, which it checks itself.
-const RUN_FILES: [&str; 4] = ["scope.toml", "read_key", "write_key", "approver_ed25519"];
+const RUN_FILES: [&str; 5] = [
+    "scope.toml",
+    "read_key",
+    "write_key",
+    "approver_ed25519",
+    "approvers",
+];
 
 /// The arguments of a run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +129,12 @@ struct Args {
     cases: Vec<&'static str>,
     /// The folder of the call lines of `signed-plans`, when given.
     out: Option<PathBuf>,
+    /// The folder that `verify-chain` copies the checked export of the fix record to, when given.
+    export: Option<PathBuf>,
+    /// The distribution of `--distribution`, when given.
+    distribution: Option<Distribution>,
+    /// `--bless-expected`: write the expected files instead of running the cases.
+    bless: bool,
 }
 
 /// Parses the arguments after the program name. An error is the one line of a usage error.
@@ -70,12 +142,24 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let mut run = None;
     let mut case = None;
     let mut out = None;
+    let mut export = None;
+    let mut distribution = None;
+    let mut bless = false;
     let mut rest = args.iter();
     while let Some(flag) = rest.next() {
         let slot = match flag.as_str() {
             "--run" => &mut run,
             "--case" => &mut case,
             "--out" => &mut out,
+            "--export" => &mut export,
+            "--distribution" => &mut distribution,
+            "--bless-expected" => {
+                if bless {
+                    return Err(format!("{flag} is given twice"));
+                }
+                bless = true;
+                continue;
+            }
             _ => return Err(format!("unknown argument {flag:?}")),
         };
         if slot.is_some() {
@@ -89,18 +173,62 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let Some(run) = run else {
         return Err("--run is missing".to_string());
     };
-    let cases = match case {
-        None => CASES.to_vec(),
-        Some(name) => match CASES.iter().find(|c| **c == name) {
-            Some(c) => vec![*c],
-            None => return Err(format!("unknown case {name:?}")),
-        },
+    let distribution = match distribution {
+        None => None,
+        Some(d) => Some(
+            Distribution::from_flag(&d)
+                .ok_or_else(|| format!("unknown distribution {d:?}: debian-13 or ubuntu-24.04"))?,
+        ),
+    };
+    if bless && (case.is_some() || export.is_some() || out.is_some()) {
+        return Err("--bless-expected takes no --case, --export or --out".to_string());
+    }
+    if export.is_some() && case.is_some() {
+        return Err(
+            "--export takes no --case: only a run of every case runs verify-chain".to_string(),
+        );
+    }
+    let cases = if bless {
+        vec!["build"]
+    } else {
+        match case {
+            None => CASES.to_vec(),
+            Some(name) if name == "verify-chain" => {
+                return Err(
+                    "--case verify-chain is refused: it checks the records of a run of every case"
+                        .to_string(),
+                );
+            }
+            Some(name) => match CASES.iter().find(|c| **c == name) {
+                Some(c) => {
+                    let mut cases = needs(c).to_vec();
+                    cases.push(*c);
+                    cases
+                }
+                None => return Err(format!("unknown case {name:?}")),
+            },
+        }
     };
     Ok(Args {
         run: PathBuf::from(run),
         cases,
         out: out.map(PathBuf::from),
+        export: export.map(PathBuf::from),
+        distribution,
+        bless,
     })
+}
+
+/// Checks the folders of the arguments before any case runs: the run folder holds its files,
+/// and the export folder does not exist yet.
+fn check_folders(args: &Args) -> Result<(), String> {
+    check_run_folder(&args.run)?;
+    if let Some(export) = &args.export
+        && std::fs::symlink_metadata(export).is_ok()
+    {
+        return Err(format!("the export folder {} exists", export.display()));
+    }
+    Ok(())
 }
 
 /// Checks that the run folder holds a readable file of each name of `RUN_FILES`.
@@ -295,14 +423,10 @@ fn sent_cases() -> (Vec<Sent>, usize) {
     (sent, not_sent)
 }
 
-/// The machine of the case `signed-plans`: a planted machine with the account [`LOCKED`].
-const SIGNED_MACHINE: &str = "debian-planted";
-
-/// Another target of the scope file, whose host key a block for [`SIGNED_MACHINE`] must not carry.
-const OTHER_MACHINE: &str = "debian-clean";
-
-/// The account that the signed step locks. It is planted unlocked, and `range/test-fixes.sh`
-/// leaves it unlocked when it reverses its fix.
+/// The account that the signed step locks. It is planted unlocked, and the fix cases leave it
+/// unlocked when they reverse their fixes. The case `signed-plans` sends its plans to the planted
+/// machine of the first chosen distribution, and takes the host key of the clean machine of that
+/// distribution as another target's.
 const LOCKED: &str = "guest";
 
 /// Another lockable account of `protocol::tables::ACCOUNTS`: the words of the plan that the block does
@@ -387,9 +511,14 @@ fn random_hex(bytes: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A fresh plan id.
+/// A fresh plan id: the prefix, a dash and 16 random hexadecimal digits.
+fn plan_id(prefix: &str) -> String {
+    format!("{prefix}-{}", random_hex(8))
+}
+
+/// A fresh plan id of the case `signed-plans`.
 fn new_plan_id() -> String {
-    format!("signed-{}", random_hex(8))
+    plan_id("signed")
 }
 
 /// The command of `apply account_lock <account> <plan id>`.
@@ -638,6 +767,7 @@ fn shadow_difference(before: &[u8], after: &[u8], account: &str) -> String {
 /// owner, and the inode when asked. A different SHA-256 also names the fields of the [`LOCKED`] line
 /// that differ.
 fn compare(
+    machine: &str,
     after_what: &str,
     before: &Snapshot,
     after: &Snapshot,
@@ -648,7 +778,7 @@ fn compare(
         return Ok(());
     }
     let mut message = format!(
-        "{SIGNED_MACHINE}: after {after_what}, the {} of {OBJECT} changed: {:?} before, {:?} after",
+        "{machine}: after {after_what}, the {} of {OBJECT} changed: {:?} before, {:?} after",
         names.join(", "),
         before.state,
         after.state
@@ -669,7 +799,7 @@ fn main() {
 #[cfg(target_os = "linux")]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args = match parse_args(&args).and_then(|a| check_run_folder(&a.run).map(|()| a)) {
+    let args = match parse_args(&args).and_then(|a| check_folders(&a).map(|()| a)) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("seawall-range-test: {e}");
@@ -689,19 +819,42 @@ fn main() {
             std::process::exit(1);
         }
     };
-    for case in &args.cases {
-        let result = match *case {
-            "refused-forced" => runtime.block_on(linux::refused_forced(&args.run)),
-            "signed-plans" => runtime.block_on(linux::signed_plans(&args.run, args.out.as_deref())),
-            other => Err(format!("no code for the case {other}")),
-        };
-        if let Err(e) = result {
-            println!("FAIL {case}: {e}");
-            println!("range-test: FAIL {case}");
+    let mut ctx = match tools::Ctx::new(&args.run, args.distribution) {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            println!("FAIL setup: {e}");
+            println!("range-test: FAIL setup");
             std::process::exit(1);
         }
-        println!("ok {case}");
+    };
+    let fail = |ctx: tools::Ctx, case: &str, e: String| -> ! {
+        println!("FAIL {case}: {e}");
+        for line in ctx.log_tails() {
+            println!("{line}");
+        }
+        // Stops the services and removes the scratch folder before the exit.
+        drop(ctx);
+        println!("range-test: FAIL {case}");
+        std::process::exit(1);
+    };
+    for case in &args.cases {
+        match runtime.block_on(linux::run_case(&mut ctx, case, &args)) {
+            Ok(tools::Outcome::Done) => println!("ok {case}"),
+            Ok(tools::Outcome::Skip(why)) => println!("skip {case}: {why}"),
+            Err(e) => fail(ctx, case, e),
+        }
     }
+    if args.bless {
+        match expected::linux::bless(&mut ctx) {
+            Ok(paths) => {
+                for path in paths {
+                    println!("range-test: wrote {}", path.display());
+                }
+            }
+            Err(e) => fail(ctx, "bless-expected", e),
+        }
+    }
+    drop(ctx);
     println!("range-test: PASS");
 }
 
@@ -721,16 +874,17 @@ mod linux {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use super::agent::Agent;
+    use super::tools::{Ctx, Outcome, Role};
     use super::{
-        Account, CallRecord, LOCKED, OBJECT, OTHER_MACHINE, ObjectState, Refuser, SIGNED_MACHINE,
-        Snapshot, Target, VALID_FOR, account_lock_block, apply_command, call_line, check_done,
-        check_refusal, compare, expected, host_key_fingerprint, load_scope, new_plan_id,
-        refused_plans, sent_cases, signed_input,
+        Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, Refuser, Snapshot, Target,
+        VALID_FOR, account_lock_block, apply_command, call_line, check_done, check_refusal,
+        compare, expected, host_key_fingerprint, load_scope, new_plan_id, refused_plans,
+        sent_cases, signed_input,
     };
 
     /// How long the TCP connect, the SSH handshake and the sign-in may take.
     const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-    /// How long one call may take, as `target_ssh` of `range/test-fixes.sh`.
+    /// How long one call may take.
     const CALL_TIMEOUT: Duration = Duration::from_secs(120);
     /// The most bytes of standard output, and of standard error, that a call keeps.
     const MAX_OUTPUT: usize = 64 * 1024;
@@ -766,20 +920,20 @@ mod linux {
     }
 
     /// A signed-in session to one machine as one account.
-    struct Session {
+    pub(crate) struct Session {
         handle: Handle<Pin>,
         what: String,
     }
 
     /// The exit status and the output of one call.
-    struct Output {
-        exit: Option<u32>,
-        stdout: Vec<u8>,
-        stderr: Vec<u8>,
+    pub(crate) struct Output {
+        pub(crate) exit: Option<u32>,
+        pub(crate) stdout: Vec<u8>,
+        pub(crate) stderr: Vec<u8>,
     }
 
     impl Session {
-        async fn connect(
+        pub(crate) async fn connect(
             target: &Target,
             account: Account,
             key: Arc<PrivateKey>,
@@ -831,7 +985,11 @@ mod linux {
         /// Runs one command on its own channel and reads it until the channel closes. The bytes of
         /// `stdin` go to the command's standard input, and the end of input follows them, as the
         /// executor sends a signed plan to `apply`. With `None`, the end of input follows at once.
-        async fn call(&mut self, command: &str, stdin: Option<&[u8]>) -> Result<Output, String> {
+        pub(crate) async fn call(
+            &mut self,
+            command: &str,
+            stdin: Option<&[u8]>,
+        ) -> Result<Output, String> {
             let call = async {
                 let mut channel = self
                     .handle
@@ -881,7 +1039,7 @@ mod linux {
             }
         }
 
-        async fn disconnect(self) {
+        pub(crate) async fn disconnect(self) {
             let _ = self
                 .handle
                 .disconnect(Disconnect::ByApplication, "", "en")
@@ -889,7 +1047,7 @@ mod linux {
         }
     }
 
-    fn load_key(run: &Path, account: Account) -> Result<Arc<PrivateKey>, String> {
+    pub(crate) fn load_key(run: &Path, account: Account) -> Result<Arc<PrivateKey>, String> {
         let path = run.join(account.key_file());
         russh::keys::load_secret_key(&path, None)
             .map(Arc::new)
@@ -904,7 +1062,7 @@ mod linux {
 
     /// One `inspect` command as `seawall-read` on one machine: the standard output of a call
     /// that exits 0.
-    async fn inspect(
+    pub(crate) async fn inspect(
         target: &Target,
         key: Arc<PrivateKey>,
         command: &str,
@@ -925,10 +1083,21 @@ mod linux {
     }
 
     /// The case `refused-forced`: each sendable refused case, through the forced command of
-    /// each account on each machine, is refused by the helper or by sudo as `expected` says,
-    /// and `inspect pending` reads the same on each machine before and after.
-    pub async fn refused_forced(run: &Path) -> Result<(), String> {
-        let targets = read_scope(run)?;
+    /// each account on each machine of the chosen distributions, is refused by the helper or by
+    /// sudo as `expected` says, and `inspect pending` reads the same on each machine before and
+    /// after. On each clean machine, it reads `none`.
+    pub async fn refused_forced(ctx: &Ctx) -> Result<Outcome, String> {
+        let run = ctx.run.as_path();
+        let all = read_scope(run)?;
+        let mut targets = Vec::new();
+        for machine in ctx.of(&[Role::Default, Role::Clean, Role::Planted]) {
+            targets.push(find(&all, &machine.name)?.clone());
+        }
+        let clean: Vec<&str> = ctx
+            .of(&[Role::Clean])
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
         let read_key = load_key(run, Account::Read)?;
         let write_key = load_key(run, Account::Write)?;
         let (sent, not_sent) = sent_cases();
@@ -942,7 +1111,17 @@ mod linux {
         }
         let mut before = Vec::new();
         for target in &targets {
-            before.push(pending(target, Arc::clone(&read_key)).await?);
+            let pending = pending(target, Arc::clone(&read_key)).await?;
+            if clean.contains(&target.name.as_str())
+                && String::from_utf8_lossy(&pending).trim_end_matches('\n') != "none"
+            {
+                return Err(format!(
+                    "pending on the clean machine {} is {:?}, not none",
+                    target.name,
+                    String::from_utf8_lossy(&pending)
+                ));
+            }
+            before.push(pending);
         }
         for target in &targets {
             for account in Account::ALL {
@@ -980,11 +1159,11 @@ mod linux {
                 ));
             }
         }
-        Ok(())
+        Ok(Outcome::Done)
     }
 
     /// The targets of the run's `scope.toml`.
-    fn read_scope(run: &Path) -> Result<Vec<Target>, String> {
+    pub(crate) fn read_scope(run: &Path) -> Result<Vec<Target>, String> {
         let path = run.join("scope.toml");
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("reading {}: {e}", path.display()))?;
@@ -1012,19 +1191,19 @@ mod linux {
 
     /// Checks the admin channel before the case uses it: a file written through it reads back
     /// the same, and a program run through it removes the file.
-    async fn probe(agent: &mut Agent) -> Result<(), String> {
+    async fn probe(agent: &mut Agent, machine: &str) -> Result<(), String> {
         let bytes = format!("seawall-range-test {}\n", super::random_hex(16));
         agent.write_file(PROBE_FILE, bytes.as_bytes()).await?;
         let back = agent.read_file(PROBE_FILE).await?;
         let removed = agent.exec("/usr/bin/rm", &["-f", PROBE_FILE]).await?;
         if back != bytes.as_bytes() {
             return Err(format!(
-                "{SIGNED_MACHINE}: the admin channel read back other bytes from {PROBE_FILE}"
+                "{machine}: the admin channel read back other bytes from {PROBE_FILE}"
             ));
         }
         if removed.exit != 0 {
             return Err(format!(
-                "{SIGNED_MACHINE}: rm -f {PROBE_FILE} exited {}",
+                "{machine}: rm -f {PROBE_FILE} exited {}",
                 removed.exit
             ));
         }
@@ -1033,7 +1212,7 @@ mod linux {
 
     /// The step's object through the admin channel: `sha256sum` and `stat` of it, and its bytes,
     /// which stay in memory.
-    async fn snapshot(agent: &mut Agent) -> Result<Snapshot, String> {
+    async fn snapshot(agent: &mut Agent, machine: &str) -> Result<Snapshot, String> {
         let sum = agent.exec("/usr/bin/sha256sum", &[OBJECT]).await?;
         let stat = agent
             .exec("/usr/bin/stat", &["-c", "%a %u:%g %i", OBJECT])
@@ -1041,29 +1220,32 @@ mod linux {
         for (program, run) in [("sha256sum", &sum), ("stat", &stat)] {
             if run.exit != 0 {
                 return Err(format!(
-                    "{SIGNED_MACHINE}: {program} {OBJECT} exited {}: {}",
+                    "{machine}: {program} {OBJECT} exited {}: {}",
                     run.exit,
                     String::from_utf8_lossy(&run.stderr[..run.stderr.len().min(300)])
                 ));
             }
         }
-        let state = ObjectState::parse(&sum.stdout, &stat.stdout)
-            .map_err(|e| format!("{SIGNED_MACHINE}: {e}"))?;
+        let state =
+            ObjectState::parse(&sum.stdout, &stat.stdout).map_err(|e| format!("{machine}: {e}"))?;
         let shadow = agent.read_file(OBJECT).await?;
         Ok(Snapshot { state, shadow })
     }
 
-    /// The case `signed-plans` on [`SIGNED_MACHINE`]: each refused plan is refused with its
+    /// The case `signed-plans` on the planted machine of the first chosen distribution, with the
+    /// host key of the clean machine of that distribution as another target's: each refused plan
+    /// is refused with its
     /// reason and leaves the object as it was, the signed plan applies and its reverse restores
     /// the object, the same signed plan sent again is refused as replayed, and `inspect pending`
     /// reads the same before and after. With `out`, each call writes its line to
     /// `<out>/signed-plans.jsonl` as soon as the case has what the line needs.
-    pub async fn signed_plans(run: &Path, out: Option<&Path>) -> Result<(), String> {
+    pub async fn signed_plans(ctx: &Ctx, out: Option<&Path>) -> Result<Outcome, String> {
         // Emptied first, so that a run that fails before its first call leaves no earlier lines.
         let mut record = CallRecord::open(out)?;
+        let run = ctx.run.as_path();
         let targets = read_scope(run)?;
-        let machine = find(&targets, SIGNED_MACHINE)?;
-        let other = find(&targets, OTHER_MACHINE)?;
+        let machine = find(&targets, &ctx.first(Role::Planted)?.name)?;
+        let other = find(&targets, &ctx.first(Role::Clean)?.name)?;
         let read_key = load_key(run, Account::Read)?;
         let write_key = load_key(run, Account::Write)?;
         let path = run.join("approver_ed25519");
@@ -1096,9 +1278,9 @@ mod linux {
         );
 
         let mut agent = Agent::connect(&socket, &machine.name).await?;
-        probe(&mut agent).await?;
+        probe(&mut agent, &machine.name).await?;
         let before = pending(machine, Arc::clone(&read_key)).await?;
-        let first = snapshot(&mut agent).await?;
+        let first = snapshot(&mut agent, &machine.name).await?;
         let mut session = Session::connect(machine, Account::Write, write_key).await?;
         let result = signed_steps(
             &mut session,
@@ -1123,7 +1305,82 @@ mod linux {
                 String::from_utf8_lossy(&after)
             ));
         }
-        Ok(())
+        Ok(Outcome::Done)
+    }
+
+    /// Runs one case of the run.
+    pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
+        use super::{expected as exp, fixes, inspect};
+        match case {
+            "build" => {
+                let bins = super::tools::build(&ctx.places, &ctx.scratch.path)?;
+                ctx.bins = Some(bins);
+                Ok(Outcome::Done)
+            }
+            "full-check" => inspect::linux::full_check(ctx),
+            "clean-target" => inspect::linux::clean_target(ctx),
+            "host-key" => inspect::linux::host_key(ctx),
+            "helper-checksum" => inspect::linux::helper_checksum(ctx),
+            "helper-fails" => inspect::linux::helper_fails(ctx),
+            "default-expected" => exp::linux::default_expected(ctx),
+            "one-sudo" => exp::linux::one_sudo(ctx).await,
+            "check" => fixes::linux::check(ctx),
+            "fix-closes" => fixes::linux::fix_closes(ctx).await,
+            "reverse" => fixes::linux::reverse(ctx).await,
+            "health-fails" => fixes::linux::health_fails(ctx).await,
+            "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
+            "refused-forced" => refused_forced(ctx).await,
+            "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
+            "verify-chain" => verify_chain(ctx, args.export.as_deref()),
+            other => Err(format!("no code for the case {other}")),
+        }
+    }
+
+    /// The case `verify-chain`: `seawall evidence export` of each record of the run, then
+    /// `scripts/verify_chain.py` on each export. With `export`, the checked export of the fix
+    /// record is copied there.
+    fn verify_chain(ctx: &mut Ctx, export: Option<&Path>) -> Result<Outcome, String> {
+        use super::tools::{Record, copy_tree, seawall};
+        ctx.stop();
+        let bin = ctx.bins()?.seawall();
+        for record in [Record::Inspect, Record::Fixes] {
+            let folder = ctx.path(&format!("export-{}", record.file()));
+            let record_path = ctx.path(record.file());
+            let (folder_text, record_text) = (
+                folder.to_string_lossy().into_owned(),
+                record_path.to_string_lossy().into_owned(),
+            );
+            let out = seawall(
+                &bin,
+                &["evidence", "export", &folder_text, "--record", &record_text],
+                None,
+            )?;
+            out.expect_exit(&[0])?;
+            let script = ctx.places.tree.join("scripts/verify_chain.py");
+            let checked = std::process::Command::new("python3")
+                .arg(&script)
+                .arg(&folder)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .map_err(|e| format!("cannot run python3: {e}"))?;
+            if !checked.status.success() {
+                let text = String::from_utf8_lossy(&checked.stdout).into_owned()
+                    + &String::from_utf8_lossy(&checked.stderr);
+                let last: Vec<&str> = text.lines().rev().take(5).collect();
+                return Err(format!(
+                    "scripts/verify_chain.py failed on the export of {}: {}",
+                    record.file(),
+                    last.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                ));
+            }
+            if record == Record::Fixes
+                && let Some(export) = export
+            {
+                copy_tree(&folder, export, &[])
+                    .map_err(|e| format!("the copy to {} failed: {e}", export.display()))?;
+            }
+        }
+        Ok(Outcome::Done)
     }
 
     /// The calls of `signed-plans` as `seawall-write`, with the object read after each. The line
@@ -1142,7 +1399,7 @@ mod linux {
     ) -> Result<(), String> {
         for plan in refused {
             let out = session.call(&plan.command, plan.input.as_deref()).await?;
-            let now = snapshot(agent).await;
+            let now = snapshot(agent, &machine.name).await;
             let changed = now
                 .as_ref()
                 .ok()
@@ -1165,7 +1422,13 @@ mod linux {
             )
             .map_err(|e| format!("{}: {:?}: {e}", session.what, plan.command))?;
             let now = now?;
-            compare(&format!("the {} refusal", plan.reason), first, &now, true)?;
+            compare(
+                &machine.name,
+                &format!("the {} refusal", plan.reason),
+                first,
+                &now,
+                true,
+            )?;
             println!("range-test: signed-plans: {} refused", plan.reason);
         }
 
@@ -1211,7 +1474,7 @@ mod linux {
         let reverse = format!("reverse {plan_id}");
         let sent = session.call(&reverse, None).await;
         let after_reverse = match &sent {
-            Ok(_) => Some(snapshot(agent).await),
+            Ok(_) => Some(snapshot(agent, &machine.name).await),
             Err(_) => None,
         };
         // The line of the reverse: an object equal to the one before the apply gives changed
@@ -1248,12 +1511,18 @@ mod linux {
             ));
         }
         let reversed = after_reverse.expect("the object is read after a reverse that returned")?;
-        compare("the reverse of the signed plan", first, &reversed, false)?;
+        compare(
+            &machine.name,
+            "the reverse of the signed plan",
+            first,
+            &reversed,
+            false,
+        )?;
         println!("range-test: signed-plans: the signed plan applied and reversed");
 
         // The same signed plan again, after its reverse.
         let out = session.call(&apply, Some(signed)).await?;
-        let again = snapshot(agent).await;
+        let again = snapshot(agent, &machine.name).await;
         let changed = again
             .as_ref()
             .ok()
@@ -1276,7 +1545,13 @@ mod linux {
         )
         .map_err(|e| format!("{}: {apply:?} again: {e}", session.what))?;
         let again = again?;
-        compare("the plan_replayed refusal", &reversed, &again, true)?;
+        compare(
+            &machine.name,
+            "the plan_replayed refusal",
+            &reversed,
+            &again,
+            true,
+        )?;
         println!("range-test: signed-plans: plan_replayed refused");
         Ok(())
     }
@@ -1302,7 +1577,11 @@ mod tests {
     fn arguments() {
         let ok = parse_args(&strings(&["--run", "/r"])).unwrap();
         assert_eq!(ok.run, PathBuf::from("/r"));
-        assert_eq!(ok.cases, vec!["refused-forced", "signed-plans"]);
+        assert_eq!(ok.cases, CASES.to_vec());
+        assert_eq!(
+            (ok.out, ok.export, ok.distribution, ok.bless),
+            (None, None, None, false)
+        );
         let ok = parse_args(&strings(&["--case", "refused-forced", "--run", "/r"])).unwrap();
         assert_eq!(ok.cases, vec!["refused-forced"]);
         let ok = parse_args(&strings(&["--run", "/r", "--case", "signed-plans"])).unwrap();
@@ -1310,6 +1589,25 @@ mod tests {
         assert_eq!(ok.out, None);
         let ok = parse_args(&strings(&["--out", "/o", "--run", "/r"])).unwrap();
         assert_eq!(ok.out, Some(PathBuf::from("/o")));
+        let ok = parse_args(&strings(&["--run", "/r", "--export", "/e"])).unwrap();
+        assert_eq!(ok.export, Some(PathBuf::from("/e")));
+        let ok = parse_args(&strings(&["--distribution", "ubuntu-24.04", "--run", "/r"])).unwrap();
+        assert_eq!(ok.distribution, Some(Distribution::Ubuntu2404));
+        let ok = parse_args(&strings(&["--run", "/r", "--distribution", "debian-13"])).unwrap();
+        assert_eq!(ok.distribution, Some(Distribution::Debian13));
+        let ok = parse_args(&strings(&["--run", "/r", "--bless-expected"])).unwrap();
+        assert!(ok.bless);
+        assert_eq!(ok.cases, vec!["build"]);
+        let ok = parse_args(&strings(&[
+            "--bless-expected",
+            "--run",
+            "/r",
+            "--distribution",
+            "debian-13",
+        ]))
+        .unwrap();
+        assert!(ok.bless);
+        assert_eq!(ok.distribution, Some(Distribution::Debian13));
         for bad in [
             &[][..],
             &["--case", "refused-forced"][..],
@@ -1328,9 +1626,102 @@ mod tests {
             &["--run", "/r", "--out"][..],
             &["--run", "/r", "--out", "/o", "--out", "/p"][..],
             &["/r"][..],
+            &["--run", "/r", "--export"][..],
+            &["--run", "/r", "--export", "/e", "--export", "/f"][..],
+            &["--run", "/r", "--distribution"][..],
+            &["--run", "/r", "--distribution", "ubuntu-26.04"][..],
+            &["--run", "/r", "--distribution", "debian 13"][..],
+            &[
+                "--run",
+                "/r",
+                "--distribution",
+                "debian-13",
+                "--distribution",
+                "debian-13",
+            ][..],
+            &["--run", "/r", "--bless-expected", "--bless-expected"][..],
+            &["--run", "/r", "--bless-expected", "--case", "build"][..],
+            &["--run", "/r", "--bless-expected", "--export", "/e"][..],
+            &["--run", "/r", "--bless-expected", "--out", "/o"][..],
+            &["--run", "/r", "--case", "verify-chain"][..],
+            &["--run", "/r", "--export", "/e", "--case", "build"][..],
         ] {
             assert!(parse_args(&strings(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// The order of a run, and what `--case` runs before a case.
+    #[test]
+    fn the_case_order_and_the_needs() {
+        assert_eq!(
+            CASES,
+            [
+                "build",
+                "full-check",
+                "clean-target",
+                "host-key",
+                "helper-checksum",
+                "helper-fails",
+                "default-expected",
+                "one-sudo",
+                "check",
+                "fix-closes",
+                "reverse",
+                "health-fails",
+                "guard-reverse",
+                "refused-forced",
+                "signed-plans",
+                "verify-chain",
+            ]
+        );
+        let cases_of = |case: &str| {
+            parse_args(&strings(&["--run", "/r", "--case", case]))
+                .unwrap()
+                .cases
+        };
+        assert_eq!(cases_of("build"), ["build"]);
+        for case in GATEWAY_CASES {
+            if case != "reverse" {
+                assert_eq!(cases_of(case), ["build", case], "{case}");
+            }
+        }
+        assert_eq!(
+            cases_of("reverse"),
+            ["build", "check", "fix-closes", "reverse"]
+        );
+        for case in ["guard-reverse", "refused-forced", "signed-plans"] {
+            assert_eq!(cases_of(case), [case]);
+        }
+        // Each case that a case needs comes before it in a run of every case.
+        for case in CASES {
+            let at = CASES.iter().position(|c| *c == case).unwrap();
+            for need in needs(case) {
+                assert!(
+                    CASES.iter().position(|c| c == need).unwrap() < at,
+                    "{case} {need}"
+                );
+            }
+        }
+        // `signed-plans` needs `guest` unlocked, which the fix cases leave so.
+        let at = |name: &str| CASES.iter().position(|c| *c == name).unwrap();
+        assert!(at("health-fails") < at("signed-plans") && at("reverse") < at("signed-plans"));
+    }
+
+    #[test]
+    fn an_existing_export_folder_is_refused() {
+        let dir = std::env::temp_dir().join(format!("range-test-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in RUN_FILES {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let run = dir.to_string_lossy().into_owned();
+        let export = dir.join("export");
+        let export_text = export.to_string_lossy().into_owned();
+        let args = parse_args(&strings(&["--run", &run, "--export", &export_text])).unwrap();
+        assert!(check_folders(&args).is_ok());
+        std::fs::create_dir(&export).unwrap();
+        assert!(check_folders(&args).unwrap_err().contains("exists"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1816,12 +2207,19 @@ mod tests {
             state: state("ab"),
             shadow: before.clone(),
         };
-        assert!(compare("x", &first, &same, true).is_ok());
+        assert!(compare("debian-planted", "x", &first, &same, true).is_ok());
         let changed = Snapshot {
             state: state("cd"),
             shadow: locked,
         };
-        let message = compare("the plan_expired refusal", &first, &changed, true).unwrap_err();
+        let message = compare(
+            "debian-planted",
+            "the plan_expired refusal",
+            &first,
+            &changed,
+            true,
+        )
+        .unwrap_err();
         assert!(message.contains("after the plan_expired refusal, the SHA-256 of /etc/shadow"));
         assert!(
             message.ends_with("differs in: password, expiration date"),

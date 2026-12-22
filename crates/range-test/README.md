@@ -1,35 +1,138 @@
 # crates/range-test
 
-This crate is `seawall-range-test`, the Rust range test. It runs its cases over SSH against the machines of one run of `range/up.sh`. It uses the keys and the pinned host keys of the run folder. It reads machine state through the admin channel, the QEMU guest agent of each machine.
+This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest agent of each machine.
 
-"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. This crate has two of them, `refused-forced` and `signed-plans`. The other cases are not built yet, and the cases of `range/test-inspect.sh` and `range/test-fixes.sh` are still shell scripts.
+"Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. [range/README.md](../../range/README.md), "The range test", gives an overview.
 
 ## Run
 
-Run it on Linux, from the repository root, after `range/up.sh`:
+Run it on Linux, from the repository root, after `range/up.sh`, as the user that ran `range/up.sh`:
 
 ```sh
-cargo run --locked --release -p range-test -- --run <run folder> [--case <name>] [--out <folder>]
+cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]
 ```
 
-The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key`, `write_key` and `approver_ed25519`. The case `signed-plans` also needs the socket `debian-planted.qga` of the admin channel, and checks it itself. The test never writes to the run folder.
+It needs `cargo` and `python3`, and no root. The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`. The cases that use the admin channel, `one-sudo` and `signed-plans`, also need the socket `<machine>.qga` of their machine, and check it themselves. The test never writes to the run folder.
 
-With `--out <folder>`, the case `signed-plans` writes its call lines to `<folder>/signed-plans.jsonl` ("The call lines" below). The case creates the folder when it is missing, and starts the file empty. The case `refused-forced` writes nothing there. Without `--out`, the program writes no file.
+Without `--case`, the program runs every case, in this order:
 
-Without `--case`, the program runs every case: `refused-forced`, then `signed-plans`. `scripts/check-integration.sh` runs `--case refused-forced` and then `--case signed-plans --out <dir>/signed-plans-record` after `range/test-fixes.sh`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
+1.  `build`
+2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum` and `helper-fails`
+3.  The cases of the default machines: `default-expected` and `one-sudo`
+4.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`
+5.  `refused-forced` and `signed-plans`
+6.  `verify-chain`
 
-Each case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `range-test: PASS` or `range-test: FAIL <case>`.
+`scripts/check-integration.sh` runs every case with `--export <dir>/fixes-record --out <dir>/signed-plans-record`, as [AGENTS.md](../../AGENTS.md) "The integration check" says.
+
+The options:
+
+*   `--case <name>` runs one case. It first runs the cases that the case needs: `build` for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`. `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
+*   `--distribution <debian-13|ubuntu-24.04>` limits every case to the machines whose `distribution` in the machines file is `debian 13` or `ubuntu 24.04`. It goes with `range/up.sh --distribution`, whose `scope.toml` lists only those machines. A case that needs a machine of the other distribution prints `skip <case>: <machine> is not in --distribution <d>` and does not fail. Only `helper-fails` needs one, `debian-planted`. A case that takes one machine of a role takes the one of the first chosen distribution, Debian before Ubuntu. Without `--distribution`, every machine of the machines file must be in the run's `scope.toml`.
+*   `--out <folder>` makes the case `signed-plans` write its call lines to `<folder>/signed-plans.jsonl` ("The call lines" below). The case creates the folder when it is missing, and starts the file empty.
+*   `--export <folder>` makes the case `verify-chain` copy the checked export of the fix cases' record to the folder. The folder must not exist yet. It takes no `--case`, because only a run of every case runs `verify-chain`.
+*   `--bless-expected` runs `build` and the check of each chosen default machine, and writes the expected files ("The expected files" below). It takes no `--case`, `--export` or `--out`. It prints each path that it wrote.
+
+Without `--out` and `--export`, the program writes no file outside its scratch folder, the build folder and, with `--bless-expected`, `checks-library/expected/`.
+
+Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any. The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Every case passed |
-| 1 | A case failed |
-| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, or the case is unknown. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key` or `approver_ed25519`. The program prints one line on standard error, then the usage line |
+| 1 | A case failed, or the setup failed: `range-test: FAIL setup` |
+| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case or the distribution is unknown, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, `--export` comes with `--case`, or the export folder exists. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux. The program prints `seawall-range-test: Linux only` on standard error |
+
+The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/machines.toml` of the tree, the file that `range/up.sh` read. It takes the name, the role, the distribution and the address of each machine. A planted machine without an address `127.0.0.<n>`, with n from 2 to 254, fails the setup.
+
+## The scratch folder and the builds
+
+The program works in a scratch folder under `TMPDIR`, or `/tmp`, and removes it at the end, also after a failure. It copies the run's keys there with mode 0600, with the run's `approvers`. It writes an approvers file with no key for the check cases, and an empty revoked file. It also writes the configuration of the fix gateway: a guard delay of 120 seconds and a plan expiry of 3600 seconds.
+
+The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree. Then it builds three gateways from changed copies of the tree, each in the scratch folder, without `target/` and `.git`:
+
+| Gateway | The change |
+| --- | --- |
+| `gateway-helper` | The `seawall-helper-x86_64` line of `helper/SHA256SUMS` has 64 zeros as its SHA-256 |
+| `gateway-broken` | `argument = "libde265-0"` in `checks-library/packages.toml` names `seawall-range-broken` |
+| `gateway-ssh-health` | `SSH_RECONNECT_TIMEOUT` in `crates/gateway/src/health.rs` is 1 millisecond |
+
+Each change must match exactly once, or the case fails before the build. The copies build in `<build folder>/range-test-copies`, so that they never replace a binary of the tree's own build. Each copied file gets a new modification time, so that Cargo builds each copy again. The four gateways must be four different binaries.
+
+A case starts the gateway that it needs and stops the one before, with SIGTERM. A fix gateway also has the executor, on the same scope file. Each waits up to 30 seconds for its socket. Each gateway gives both roles to the primary group of the user that runs the test, and the executor serves that user. A socket path over 107 bytes fails the case before the start: set a shorter `TMPDIR`.
+
+## The scope files
+
+Each case writes a scope file of its own in the scratch folder, with only the targets that it uses. So one case never changes another. The file keeps every key of the run's `scope.toml` but the host:
+
+*   The check cases and the cases of the default machines put `SEAWALL_RANGE_TARGET_HOST` (default `127.0.0.1`) as the host. A gateway in a container sets `host.docker.internal`.
+*   The fix cases put each planted machine's own address as its host, so that the health check `tcp_connect` reaches its port 8080. The fix cases share one gateway and one scope file.
+
+The test's own SSH calls go to the forwards on `127.0.0.1` of the run's `scope.toml`.
+
+## The records
+
+The cases write two records, each with its own gateways:
+
+*   The check cases, `default-expected` and `one-sudo` write `record-inspect` with the installation `test-inspect`. Their gateways take no `--config`, so `check` reads the default `/etc/seawall/config.toml`, or uses the default check deadline of 900 seconds when that file is missing.
+*   The fix cases write `record-fixes` with the installation `test-fixes`.
+
+`verify-chain` stops the gateways, exports each record with `seawall evidence export`, and runs `scripts/verify_chain.py` on each export. With `--export`, it copies the export of `record-fixes`, so the export that the step `conform` reads holds only the lines of the fix cases.
+
+## The check cases
+
+Each check case runs `seawall --json check` and checks its JSON. Each response must be `ok` with a fingerprint. Each check line must have a fingerprint of 64 hexadecimal digits.
+
+| Case | Gateway and target | What passes |
+| --- | --- | --- |
+| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, and `clean` on each clean one. The checks are those of the first clean machine's lines, which must be `default-account-unlocked`, `management-port-public`, `package-below-fixed` and `ssh-password-login` |
+| `clean-target` | `gateway-main`, `--target` the clean machine | Exit 0, and each check is `clean` |
+| `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
+| `helper-checksum` | `gateway-helper`, `--target` the clean machine | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
+| `helper-fails` | `gateway-broken`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. The other three checks are `finding` |
+
+`range/provision.sh` leaves `seawall-range-broken` half-installed on `debian-planted` only.
+
+A failed call prints the first 2000 bytes of the JSON and the first 500 of standard error.
+
+## The default machines
+
+### The expected files
+
+`checks-library/expected/<distribution>.toml`, for `debian-13` and `ubuntu-24.04`, holds the expected state of each check on the `default` machine of the distribution. It has a header comment and one `[expected]` table, with one `"<check id>" = "<state>"` line per check, sorted by id. A state is `clean`, `finding`, `check_failed` or `not_checked`. Another table or key fails the case.
+
+`--bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request also changes the file, so its diff shows the changed default.
+
+### The case default-expected
+
+The case runs `seawall check --target` on the default machine of each chosen distribution, with `gateway-main`. The command must exit 0 or 1, and the `exit` of its JSON must be the same. Each line must be for that machine, with a check and a state. The set of checks and states must equal the file, both ways. A difference names each check id with the state of the file and the state of the run.
+
+### The case one-sudo
+
+One check run of a target makes one helper call, with one `sudo`. On the default machine of each chosen distribution, the case counts the lines of `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`, read through the admin channel, that hold `COMMAND=/usr/local/sbin/seawall-helper`. It runs `seawall check --target` of the machine, then counts again. It reads the journal again, once a second for up to 10 seconds, while the count has not changed. Once the count changes, it reads on until the count stays the same for 3 seconds. A second entry that lands late still counts. Then the count must have grown by exactly 1. A failure gives the `COMMAND=` part of the new lines only.
+
+## The fix cases
+
+The fix cases plan, approve and reverse the fixes of the three reversible checks on the planted machines. They go through `gateway-main` and the executor, and through `gateway-ssh-health` for `health-fails`. Each `fix approve` signs with `--key approver_ed25519`, the range's test approver key. The gateway reads the run's `approvers`, which names the user that ran `range/up.sh`.
+
+The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspect ssh_password_login`, `inspect account_state guest` and `inspect listening 8080`. It reads `inspect pending` the same way. Each response of the command line must have a fingerprint.
+
+| Case | What it does | What passes |
+| --- | --- | --- |
+| `check` | `seawall check` on the planted machines | Exit 1. `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
+| `fix-closes` | For each of those three checks on each planted machine: `fix plan`, `fix approve`, then `seawall check --target` | `fix plan` exits 0 with a plan id for the check. The plan state is `applied`. The check exits 0 or 1, and the check is `clean` |
+| `reverse` | `fix reverse` of each of those six plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
+| `guard-reverse` | On each planted machine, `ssh_disable_password_login` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists neither plan id, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
+
+`guard-reverse` stands for a tool that is gone. The case sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it. The case builds each plan block with `PlanBlock::to_bytes` of `crates/protocol`, as the gateway does. The block has the guard delay 30 and the fingerprint of the target's `host_key` in `scope.toml`. It also has a `not-after` time one hour ahead and a random nonce. It signs the block as `signed-plans` does. The plan ids are `guard-ssh-<16 hexadecimal digits>` and `guard-fw-<16 hexadecimal digits>`.
+
+A run that fails in `fix-closes` can leave a fix applied on a planted machine. End every run with `range/down.sh`.
 
 ## The case refused-forced
 
-The case sends every refused case of `crates/helper/tests/refused_input.rs` through the forced commands of the range machines. It sends each case as `seawall-read` and as `seawall-write`, on every `[[target]]` of `scope.toml`.
+The case sends every refused case of the helper's tests, the list of `crates/helper/tests/common/mod.rs`, through the forced commands of the range machines. It sends each case as `seawall-read` and as `seawall-write`, to every machine of the chosen distributions.
 
 ### Which cases it sends
 
@@ -43,7 +146,7 @@ When the rule covers the words, the helper refuses them. The call passes on exit
 
 ### The pending state
 
-Before the first case, the case reads `inspect pending` as `seawall-read` on each machine. After the last case, it reads it again and requires the same answer.
+Before the first case, the case reads `inspect pending` as `seawall-read` on each machine. On each clean machine, it must be `none`. After the last case, the case reads it again on each machine and requires the same answer.
 
 ### The connections
 
@@ -53,7 +156,7 @@ A different host key, a timeout, a lost session or a call with no exit status fa
 
 ## The case signed-plans
 
-The case sends plans of the step `account_lock guest` to `debian-planted`, as `seawall-write`, through the forced command. Each plan has a plan id and a nonce of its own, and no guard delay. The case builds each plan block as the gateway does, with `PlanBlock::to_bytes` of `crates/protocol`. A block names the target, the SHA-256 fingerprint of the target's `host_key` in `scope.toml`, the plan id, and the step with its words. Its `not-after` time is one hour ahead of the range host's clock. The case signs it with `approver_ed25519` in the namespace `seawall-plan`, with `sha512`. It sends the block and the signature on the standard input of `apply`, in the executor's form. That form is the nine lines of the block, then the armored signature, which ends in one line feed. After the input, the case sends the end of input.
+The case sends plans of the step `account_lock guest` as `seawall-write`, through the forced command. It sends them to the planted machine of the first chosen distribution, `debian-planted` in a run of the whole range. Each plan has a plan id and a nonce of its own, and no guard delay. The case builds each plan block as the gateway does, with `PlanBlock::to_bytes` of `crates/protocol`. A block names the target, the SHA-256 fingerprint of the target's `host_key` in `scope.toml`, the plan id, and the step with its words. Its `not-after` time is one hour ahead of the range host's clock. The case signs it with `approver_ed25519` in the namespace `seawall-plan`, with `sha512`. It sends the block and the signature on the standard input of `apply`, in the executor's form. That form is the nine lines of the block, then the armored signature, which ends in one line feed. After the input, the case sends the end of input.
 
 The step's object is `/etc/shadow`. Before the first plan, the case reads the object's SHA-256, mode, owner and inode through the admin channel. It never writes the file's content into a message.
 
@@ -65,7 +168,7 @@ The plans, in order:
 | A signed block for `guest`, sent as `apply account_lock user <plan id>` | Refused with `plan_mismatch` |
 | A signed block whose `not-after` time is one day in the past | Refused with `plan_expired` |
 | A block signed by an Ed25519 key from a fixed seed, which no approvers file enrolls | Refused with `key_unknown` |
-| A signed block with the host key of `debian-clean` | Refused with `host_key_mismatch` |
+| A signed block with the host key of the clean machine of the same distribution, `debian-clean` in a run of the whole range | Refused with `host_key_mismatch` |
 | A signed block | Exit 0 with no standard output and no standard error. `inspect account_state guest` as `seawall-read` reads `locked`. Then `reverse <plan id>` exits 0 with no output |
 | The same signed block again, after its reverse | Refused with `plan_replayed` |
 
@@ -73,7 +176,7 @@ A refusal passes on exit 64, no standard output, and a standard error of exactly
 
 After `plan_replayed`, all four equal their values after the reverse. When the SHA-256 differs, the message names the fields of the `guest` line that differ, or says that another line differs.
 
-The case reads `inspect pending` before and after, as `refused-forced` does, and requires the same answer. When the read of `account_state` fails, the case still sends the reverse, so that `guest` is not left locked.
+The case reads `inspect pending` before and after, as `refused-forced` does, and requires the same answer. When the read of `account_state` fails, the case still sends the reverse, so that `guest` is not left locked. The case runs after the fix cases, which leave `guest` unlocked.
 
 ### The call lines
 
@@ -109,14 +212,20 @@ It tries to connect and sync for up to 60 seconds, for an agent that is still st
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the program. These parts run on every host: the argument parsing, the filter of the cases that the forced command can carry, the expected refusal, the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. Their unit tests run in `scripts/check.sh`. The SSH client and the cases are Linux only.
+*   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH client. These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal. So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. The SSH client and the cases are Linux only.
+*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits and the tree copy have unit tests.
+*   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON as unit-tested functions.
+*   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo` and `--bless-expected`. The file format, the comparison and the count of the journal lines have unit tests.
+*   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON and the guard plan blocks as unit-tested functions.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel. The JSON commands and answers, the base64 of the agent and the match of the `guest-sync` answer run on every host, with unit tests. The socket part is Linux only.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs`, with `#[path]`. The helper's tests `refused_input.rs` and `binary.rs` read the same file, so the three runs use one list.
 
 That module uses only `protocol` and the standard library. A dev-dependency of `crates/helper` that this crate lacks breaks the build here. A unit test checks that the list holds `REFUSED_COUNT` cases.
 
-The SSH client follows `connect` and `run_command` of [crates/gateway/src/read.rs](../gateway/src/read.rs), but does not link `gateway`. Later cases test the gateway from this program, so the test does not link the code it tests.
+The unit tests of every file run in `scripts/check.sh`.
+
+The SSH client follows `connect` and `run_command` of [crates/gateway/src/read.rs](../gateway/src/read.rs), but does not link `gateway`. The cases test the gateway from this program, through the binaries that `build` makes, so the test does not link the code it tests.
 
 ## Test
 
@@ -124,4 +233,4 @@ The SSH client follows `connect` and `run_command` of [crates/gateway/src/read.r
 cargo test -p range-test --locked
 ```
 
-A unit test builds the eight call lines of a CI run with the case's line writer. It compares them with the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, so the case and the converter read one format. Another checks that `--out` creates a missing folder.
+A unit test builds the eight call lines of a CI run with the case's line writer. It compares them with the fixture `crates/record-trace/tests/fixtures/signed-plans.jsonl`, so the case and the converter read one format. Another checks that `--out` creates a missing folder. Others load the committed machines file, match each source edit to the committed file exactly once, and parse the committed expected files.

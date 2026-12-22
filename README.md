@@ -44,9 +44,11 @@ The tool does not address the gap "nobody is on watch when an attacker arrives".
 
 The range tests run these parts on a test range of six virtual machines. Each distribution has a planted machine with a weakness for each check, a clean machine and a machine with the stock cloud image. CI runs them on each change that touches a file outside the light paths. [AGENTS.md](AGENTS.md), "The integration check", names the light paths: any `*.md` file, `docs/` and `.claude/`.
 
-*   The check range test, `range/test-inspect.sh`, runs the checks and expects a finding on each planted machine and none on each clean one.
-*   The fix range test, `range/test-fixes.sh`, runs each fix, its reverse and the refused inputs. The record of one CI run is in [docs/runs/fixes/](docs/runs/fixes/README.md), and the record of a CI run with signed approvals is in [docs/runs/signed-plans/](docs/runs/signed-plans/README.md).
-*   The Rust range test, [crates/range-test](crates/range-test/README.md), sends refused inputs through the forced commands. It also checks that a machine applies a plan only when the range's approver key signed it. [docs/runs/signed-plans/](docs/runs/signed-plans/README.md) lists the reason that each refused plan of a CI run returned.
+One program, the range test [crates/range-test](crates/range-test/README.md), runs every case:
+
+*   Its check cases run the checks and expect a finding on each planted machine and none on each clean one. They also compare every check on each stock machine with the expected file of its distribution, in [checks-library/expected/](checks-library/expected/).
+*   Its fix cases run each fix and its reverse. The record of one CI run is in [docs/runs/fixes/](docs/runs/fixes/README.md), and the record of a CI run with signed approvals is in [docs/runs/signed-plans/](docs/runs/signed-plans/README.md).
+*   Its other cases send refused inputs through the forced commands. They also check that a machine applies a plan only when the range's approver key signed it. [docs/runs/signed-plans/](docs/runs/signed-plans/README.md) lists the reason that each refused plan of a CI run returned.
 
 The specs in `docs/designs/` also describe parts that are not built yet. They cover more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)). Each spec marks what is not built yet.
 
