@@ -5,14 +5,15 @@
 //! docs/designs/domain_assessment.md, "The lookup service", gives its rules.
 //!
 //! A caller owns one [`Resolver`] for each run. It keeps the zone cuts that it found, never an
-//! answer, and starts no task, so a dropped future leaves nothing running. Resolvers with clones of
-//! one [`ResolverConfig`] share its pace.
+//! answer, and starts no task, so a dropped future leaves nothing running. Requests that run at the
+//! same time share the zone cuts, and none waits for another. Resolvers with clones of one
+//! [`ResolverConfig`] share its pace.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub use hickory_proto as proto;
@@ -52,6 +53,10 @@ const MAX_DEPTH: usize = 4;
 const MAX_SERVERS: usize = MAX_QUERIES;
 /// The most zones in the cache.
 const MAX_ZONES: usize = 10_000;
+/// The most memory of the zones in the cache, as [`Zone::cost`] counts it: 32 MiB. The unit of the
+/// lookup service allows 256 MiB for the whole process, and a zone with [`MAX_SERVERS`] long names
+/// takes over 20 KiB.
+const MAX_CACHE: usize = 32 * 1024 * 1024;
 /// The longest time that a zone stays in the cache.
 const MAX_ZONE_TIME: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -152,7 +157,15 @@ fn dns_socket(address: IpAddr) -> SocketAddr {
 #[derive(Debug)]
 pub struct Resolver {
     config: ResolverConfig,
+    cache: std::sync::Mutex<Cache>,
+}
+
+/// The zone cuts of a run, within [`MAX_ZONES`] and [`MAX_CACHE`].
+#[derive(Debug, Default)]
+struct Cache {
     zones: HashMap<Name, Zone>,
+    /// The sum of [`Zone::cost`] over the zones.
+    bytes: usize,
 }
 
 /// A zone cut: a zone and the servers that a referral named for it.
@@ -164,6 +177,70 @@ struct Zone {
     /// The known addresses of the servers.
     servers: Vec<SocketAddr>,
     expires: Instant,
+}
+
+impl Zone {
+    /// The memory that the zone takes in the cache, estimated a little high.
+    fn cost(&self) -> usize {
+        // A long name has its bytes on the heap, in up to two pieces.
+        let heap = |name: &Name| name.len() + 32;
+        // The table has free slots, and its key is a second copy of the name.
+        let slot = 2 * size_of::<(Name, Zone)>() + 2 * heap(&self.name);
+        let ns = self.ns.iter().map(|name| size_of::<Name>() + heap(name));
+        slot + ns.sum::<usize>() + self.servers.len() * size_of::<SocketAddr>()
+    }
+}
+
+impl Cache {
+    /// The closest zone to the name that is in the cache and has not expired.
+    fn closest(&mut self, name: &Name) -> Option<Zone> {
+        let now = Instant::now();
+        let mut parent = name.clone();
+        while !parent.is_root() {
+            match self.zones.get(&parent) {
+                Some(zone) if zone.expires > now => return Some(zone.clone()),
+                Some(_) => {
+                    self.remove(&parent);
+                }
+                None => {}
+            }
+            parent = parent.base_name();
+        }
+        None
+    }
+
+    /// Keeps a zone cut, unless it has expired already or the cache has no room for it.
+    fn keep(&mut self, zone: &Zone) {
+        if zone.expires <= Instant::now() {
+            return;
+        }
+        let old = self.zones.get(&zone.name).map(Zone::cost);
+        let bytes = self.bytes - old.unwrap_or(0) + zone.cost();
+        if (old.is_some() || self.zones.len() < MAX_ZONES) && bytes <= MAX_CACHE {
+            self.zones.insert(zone.name.clone(), zone.clone());
+            self.bytes = bytes;
+        }
+    }
+
+    fn remove(&mut self, name: &Name) -> Option<Zone> {
+        let zone = self.zones.remove(name)?;
+        self.bytes -= zone.cost();
+        Some(zone)
+    }
+
+    /// Adds the addresses that a lookup of a server name found to a zone in the cache. The one that
+    /// just helped comes first, then the others of the lookup, then those known before.
+    fn keep_servers(&mut self, zone: &Name, helped: SocketAddr, found: &[SocketAddr], ttl: u32) {
+        if let Some(mut zone) = self.remove(zone) {
+            zone.expires = zone.expires.min(expiry(ttl));
+            zone.servers.retain(|known| !found.contains(known));
+            let others = found.iter().copied().filter(|server| *server != helped);
+            zone.servers
+                .splice(0..0, std::iter::once(helped).chain(others));
+            zone.servers.truncate(MAX_SERVERS);
+            self.keep(&zone);
+        }
+    }
 }
 
 /// What one [`Resolver::resolve`] has used up, over all its types and the names of its servers.
@@ -295,19 +372,25 @@ impl Resolver {
     pub fn new(config: ResolverConfig) -> Self {
         Resolver {
             config,
-            zones: HashMap::new(),
+            cache: std::sync::Mutex::default(),
         }
     }
 
+    /// The zone cuts. No holder of the lock waits for anything, so a request never holds it during
+    /// a query.
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Drops the zone cuts, at the end of a run.
-    pub fn clear(&mut self) {
-        self.zones.clear();
+    pub fn clear(&self) {
+        *self.cache() = Cache::default();
     }
 
     /// Asks the authoritative servers of the name for each type, and gives the values of the
     /// `resolve` response. Every failure is one of these values. A name that is not in the form of
     /// [`valid_name`] gives `malformed`, and no query is sent.
-    pub async fn resolve(&mut self, name: &str, types: &[RecordType]) -> Resolved {
+    pub async fn resolve(&self, name: &str, types: &[RecordType]) -> Resolved {
         let limit = self.config.request_time;
         let (rcode, error, answers) = match timeout(limit, self.resolve_types(name, types)).await {
             Ok(Ok(outcome)) => outcome,
@@ -328,7 +411,7 @@ impl Resolver {
 
     /// The types one after the other. The first that fails ends the request.
     async fn resolve_types(
-        &mut self,
+        &self,
         name: &str,
         types: &[RecordType],
     ) -> Result<(Rcode, Option<ResolveError>, Answers), Option<ResolveError>> {
@@ -366,7 +449,7 @@ impl Resolver {
     /// Looks one type up, along the CNAME chain of the name. `depth` is 0 for the name of the
     /// request, and one more for each server name whose address another lookup needs.
     fn lookup<'a>(
-        &'a mut self,
+        &'a self,
         name: &'a Name,
         rr_type: RrType,
         budget: &'a mut Budget,
@@ -388,7 +471,7 @@ impl Resolver {
 
     /// Asks for the last name of the chain, from its closest known zone down to a zone that answers.
     async fn ask(
-        &mut self,
+        &self,
         chain: &[Name],
         rr_type: RrType,
         budget: &mut Budget,
@@ -410,7 +493,7 @@ impl Resolver {
                         return Err(Failure::Spent);
                     }
                     budget.referrals += 1;
-                    self.keep(&next);
+                    self.cache().keep(&next);
                     zone = next;
                 }
             }
@@ -420,11 +503,7 @@ impl Resolver {
     /// Asks the servers of a zone one after the other, until one gives a usable reply: the known
     /// addresses first, IPv4 before IPv6 and those that gave no reply earlier in the request last,
     /// then in the same way the addresses that a lookup of the server names adds.
-    async fn ask_zone(
-        &mut self,
-        question: Question<'_>,
-        budget: &mut Budget,
-    ) -> Result<Step, Failure> {
+    async fn ask_zone(&self, question: Question<'_>, budget: &mut Budget) -> Result<Step, Failure> {
         let zone = question.zone;
         let mut progress = Progress::default();
         let ipv4 = zone.servers.iter().filter(|server| server.is_ipv4());
@@ -483,7 +562,7 @@ impl Resolver {
     /// not tried yet. Also a name with a known address is looked up: that address did not help, and
     /// the name can have others.
     async fn try_names(
-        &mut self,
+        &self,
         question: Question<'_>,
         budget: &mut Budget,
         progress: &mut Progress,
@@ -527,7 +606,8 @@ impl Resolver {
                 for &server in &servers {
                     let step = self.try_server(server, question, budget, progress);
                     if let Some(step) = step.await? {
-                        self.keep_servers(&zone.name, server, &servers, found.ttl);
+                        self.cache()
+                            .keep_servers(&zone.name, server, &servers, found.ttl);
                         return Ok(Some(step));
                     }
                 }
@@ -617,46 +697,13 @@ impl Resolver {
     }
 
     /// The zone closest to the name whose servers are known. That is the root at the least.
-    fn closest_zone(&mut self, name: &Name) -> Zone {
-        let now = Instant::now();
-        let mut parent = name.clone();
-        while !parent.is_root() {
-            match self.zones.get(&parent) {
-                Some(zone) if zone.expires > now => return zone.clone(),
-                Some(_) => {
-                    self.zones.remove(&parent);
-                }
-                None => {}
-            }
-            parent = parent.base_name();
-        }
-        Zone {
+    fn closest_zone(&self, name: &Name) -> Zone {
+        self.cache().closest(name).unwrap_or_else(|| Zone {
             name: Name::root(),
             ns: Vec::new(),
             servers: self.config.roots.clone(),
-            expires: now,
-        }
-    }
-
-    /// Keeps a zone cut, unless it has expired already or the cache is full.
-    fn keep(&mut self, zone: &Zone) {
-        let room = self.zones.len() < MAX_ZONES || self.zones.contains_key(&zone.name);
-        if room && zone.expires > Instant::now() {
-            self.zones.insert(zone.name.clone(), zone.clone());
-        }
-    }
-
-    /// Adds the addresses that a lookup of a server name found to a zone in the cache. The one that
-    /// just helped comes first, then the others of the lookup, then those known before.
-    fn keep_servers(&mut self, zone: &Name, helped: SocketAddr, found: &[SocketAddr], ttl: u32) {
-        if let Some(zone) = self.zones.get_mut(zone) {
-            zone.expires = zone.expires.min(expiry(ttl));
-            zone.servers.retain(|known| !found.contains(known));
-            let others = found.iter().copied().filter(|server| *server != helped);
-            zone.servers
-                .splice(0..0, std::iter::once(helped).chain(others));
-            zone.servers.truncate(MAX_SERVERS);
-        }
+            expires: Instant::now(),
+        })
     }
 }
 
@@ -1036,22 +1083,92 @@ mod tests {
     #[test]
     fn the_cache_has_a_cap_and_keeps_no_expired_zone() {
         let config = ResolverConfig::new([], Policy::standard());
-        let mut resolver = Resolver::new(config);
-        resolver.keep(&zone("expired.test.", 0));
-        assert!(resolver.zones.is_empty());
+        let resolver = Resolver::new(config);
+        let keep = |name: &str, ttl| resolver.cache().keep(&zone(name, ttl));
+        keep("expired.test.", 0);
+        assert!(resolver.cache().zones.is_empty());
         for n in 0..MAX_ZONES {
-            resolver.keep(&zone(&format!("z{n}.test."), 60));
+            keep(&format!("z{n}.test."), 60);
         }
-        assert_eq!(resolver.zones.len(), MAX_ZONES);
-        resolver.keep(&zone("one-more.test.", 60));
-        assert_eq!(resolver.zones.len(), MAX_ZONES);
+        assert_eq!(resolver.cache().zones.len(), MAX_ZONES);
+        keep("one-more.test.", 60);
+        assert_eq!(resolver.cache().zones.len(), MAX_ZONES);
         let name = Name::from_ascii("one-more.test.").expect("name");
         assert!(resolver.closest_zone(&name).name.is_root());
         // A zone that is there can still be renewed.
-        resolver.keep(&zone("Z1.test.", 7200));
+        keep("Z1.test.", 7200);
         let name = Name::from_ascii("www.z1.test.").expect("name");
         let renewed = resolver.closest_zone(&name).expires;
         assert!(renewed > Instant::now() + Duration::from_secs(7000));
+    }
+
+    /// Zones with the most and the longest names that a referral can bring.
+    fn largest_zones() -> impl Fn(usize) -> Zone {
+        let long = |n: usize| {
+            let labels = [
+                format!("{n:0>60}"),
+                "a".repeat(63),
+                "b".repeat(63),
+                "c".repeat(63),
+            ];
+            Name::from_labels(labels.iter().map(String::as_bytes)).expect("name")
+        };
+        let ns: Vec<Name> = (0..MAX_SERVERS).map(long).collect();
+        let servers = (0..MAX_SERVERS).map(|n| dns_socket(Ipv6Addr::from(n as u128).into()));
+        let servers: Vec<SocketAddr> = servers.collect();
+        move |n| Zone {
+            name: long(n),
+            ns: ns.clone(),
+            servers: servers.clone(),
+            expires: expiry(60),
+        }
+    }
+
+    #[test]
+    fn the_cache_has_a_cap_in_bytes() {
+        let sum = |cache: &Cache| cache.zones.values().map(Zone::cost).sum::<usize>();
+        let largest = largest_zones();
+        let mut cache = Cache::default();
+        for n in 0..MAX_ZONES {
+            cache.keep(&largest(n));
+        }
+        let kept = cache.zones.len();
+        assert!((1000..2000).contains(&kept), "{kept}");
+        assert!(cache.bytes <= MAX_CACHE);
+        assert!(cache.bytes + largest(0).cost() > MAX_CACHE);
+        assert_eq!(cache.bytes, sum(&cache));
+
+        // A renewed zone counts once, and new addresses count too.
+        let first = largest(0);
+        cache.keep(&first);
+        assert_eq!((cache.zones.len(), cache.bytes), (kept, sum(&cache)));
+        let helped = dns_socket(Ipv4Addr::LOCALHOST.into());
+        cache.keep_servers(&first.name, helped, &[helped], 60);
+        assert_eq!(cache.zones[&first.name].servers[0], helped);
+        assert_eq!((cache.zones.len(), cache.bytes), (kept, sum(&cache)));
+
+        // An expired zone makes room when its name is asked for.
+        cache.keep_servers(&first.name, helped, &[helped], 0);
+        assert!(cache.closest(&first.name).is_none());
+        assert_eq!((cache.zones.len(), cache.bytes), (kept - 1, sum(&cache)));
+        cache.keep(&largest(MAX_ZONES));
+        assert_eq!(cache.zones.len(), kept);
+    }
+
+    /// The zones of a run with 10,000 names, each with its own zone, fit.
+    #[test]
+    fn the_cap_in_bytes_leaves_room_for_common_zones() {
+        let mut cache = Cache::default();
+        for n in 0..MAX_ZONES {
+            let mut zone = zone(&format!("customer-{n}.example.test."), 60);
+            let ns = (0..4).map(|s| format!("ns-{s}.dns-provider.example.test."));
+            zone.ns = ns
+                .map(|name| Name::from_ascii(name).expect("name"))
+                .collect();
+            zone.servers = vec![dns_socket(Ipv4Addr::LOCALHOST.into()); 8];
+            cache.keep(&zone);
+        }
+        assert_eq!(cache.zones.len(), MAX_ZONES);
     }
 
     #[test]

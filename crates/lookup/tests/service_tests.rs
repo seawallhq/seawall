@@ -110,7 +110,9 @@ fn a_second_instance_stops_and_the_first_goes_on() {
     let _daemon = Daemon::start(&folder.socket(), &[]);
     let (code, stderr) = run_to_end(&folder.socket(), &[]);
     assert_eq!(code, Some(1), "{stderr}");
-    assert_eq!(stderr, "seawall-lookupd: socket in use\n");
+    let shown = folder.socket().display().to_string();
+    let expected = format!("seawall-lookupd: {shown} is in use by another process\n");
+    assert_eq!(stderr, expected);
     assert_eq!(end_run(&folder.socket()), "{\"ok\":true}\n");
 }
 

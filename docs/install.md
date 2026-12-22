@@ -129,7 +129,13 @@ systemctl status seawall-lookupd.service
 
 The unit hides `/etc/seawall` and `/var/lib/seawall` from the service, so both folders must exist. Steps 3 and 4 create them. Without one of them, the start fails with `status=226/NAMESPACE`.
 
-To add the service to a machine that already runs Seawall, do steps 1 and 2 again, then this step. A gateway that is running gets its new group only after a restart. Nothing needs the group yet.
+To add the service to a machine that already runs Seawall, build as in step 1. Install only the new program:
+
+```sh
+sudo install -o root -g root -m 0755 target/release/seawall-lookupd /usr/local/bin/
+```
+
+Then do step 2 again, and this step. The programs that are already installed stay as they are. A gateway that is running gets its new group only after a restart. Nothing needs the group yet.
 
 ## 10. Give people their roles
 

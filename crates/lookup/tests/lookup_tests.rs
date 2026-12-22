@@ -32,6 +32,9 @@ const ZONE: &str = "198.51.100.2";
 const RUN_A: Option<&str> = Some("r000000000000000a");
 const RUN_B: Option<&str> = Some("r000000000000000b");
 
+/// The round trip of a query for a name that ends in `late.test`.
+const LATE: Duration = Duration::from_millis(500);
+
 /// The size of the TXT records of `big.test`. Each byte is six in JSON.
 const BIG: usize = 15 * 16 * 255;
 
@@ -91,6 +94,9 @@ impl World {
                 tokio::spawn(async move {
                     if name == "slow.test" && address == ZONE {
                         release.acquire().await.expect("release").forget();
+                    }
+                    if name.ends_with("late.test") {
+                        sleep(LATE).await;
                     }
                     if let Some(bytes) = reply(address, &query, &name, false) {
                         udp.send_to(&bytes, from).await.expect("send");
@@ -381,8 +387,51 @@ async fn two_requests_of_one_run_both_get_their_answer() {
     );
     assert_answered(one);
     assert_answered(two);
-    // The second waited for the first and used its cache.
+    // At most each of them asked the root, and the zone cut stays for the next one.
+    let root_asked = world.root_asked();
+    assert!(root_asked <= 2, "{root_asked}");
+    assert_answered(world.resolve(RUN_A, "three.test").await);
+    assert_eq!(world.root_asked(), root_asked);
+}
+
+/// The caller gives up after 90 seconds, so a request cannot wait for the 80 seconds of another.
+#[tokio::test]
+async fn a_request_does_not_wait_for_a_slow_one_of_its_run() {
+    let world = World::new().await;
+    let request = resolve(RUN_A, "slow.test", &[RecordType::A]);
+    let slow = world.send(&request).await;
+    world.wait_for("slow.test").await;
+    for name in ["one.test", "two.test"] {
+        assert_answered(world.resolve(RUN_A, name).await);
+    }
+    // They used the zone cut that the open request found.
     assert_eq!(world.root_asked(), 1);
+    // The run still has its open request.
+    assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
+    world.release.add_permits(1);
+    assert_answered(slow.response(&request).await);
+}
+
+/// The query rate sets the pace of a run, not the round trip of its queries.
+#[tokio::test]
+async fn requests_of_one_run_have_queries_in_flight_together() {
+    const NAMES: u32 = 10;
+    let world = Arc::new(World::new().await);
+    assert_answered(world.resolve(RUN_A, "www.test").await);
+    let start = Instant::now();
+    let requests: Vec<_> = (0..NAMES)
+        .map(|n| {
+            let world = world.clone();
+            tokio::spawn(async move { world.resolve(RUN_A, &format!("n{n}.late.test")).await })
+        })
+        .collect();
+    for request in requests {
+        assert_answered(request.await.expect("a response"));
+    }
+    let elapsed = start.elapsed();
+    assert!(elapsed >= (NAMES - 1) * QUERY_GAP, "{elapsed:?}");
+    // One after the other, they would take ten round trips.
+    assert!(elapsed < NAMES * LATE / 2, "{elapsed:?}");
 }
 
 #[tokio::test]

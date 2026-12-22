@@ -31,7 +31,7 @@ A connection carries one JSON request line and one JSON response line. [crates/d
 
 The service works for one run at a time, and keeps the zone cuts that it found for that run:
 
-*   The requests of one run wait for each other and share the cache.
+*   The requests of one run share the cache and run at the same time. The cache holds at most 10,000 zones and 32 MiB.
 *   A `resolve` of another run gets `busy` while the current run has an open request. Otherwise the other run takes over, with an empty cache.
 *   A `resolve` with `run` null belongs to no run. It keeps no cache, and never gets or causes `busy`.
 *   `end_run` drops the cache of the current run. For any other run it changes nothing. It always answers `{"ok":true}`. Requests of the run that are still open finish.

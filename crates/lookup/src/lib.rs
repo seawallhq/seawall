@@ -47,7 +47,12 @@ pub fn bind(socket: &Path) -> io::Result<UnixListener> {
     match fs::symlink_metadata(socket) {
         Ok(meta) if meta.file_type().is_socket() => {
             match std::os::unix::net::UnixStream::connect(socket) {
-                Ok(_) => return Err(io::Error::new(ErrorKind::AddrInUse, "socket in use")),
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        ErrorKind::AddrInUse,
+                        format!("{shown} is in use by another process"),
+                    ));
+                }
                 Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
                     fs::remove_file(socket)
                         .map_err(fail(format!("removing the stale socket {shown}")))?;
@@ -81,7 +86,7 @@ pub struct Service {
 #[derive(Debug)]
 struct Run {
     id: String,
-    resolver: Arc<tokio::sync::Mutex<Resolver>>,
+    resolver: Arc<Resolver>,
     /// The open requests of the run. While there is one, no other run takes over.
     open: usize,
 }
@@ -89,7 +94,7 @@ struct Run {
 /// An open request of the current run. It counts until it is dropped, also by a dropped future.
 struct Open {
     service: Service,
-    resolver: Arc<tokio::sync::Mutex<Resolver>>,
+    resolver: Arc<Resolver>,
 }
 
 impl Drop for Open {
@@ -134,7 +139,7 @@ impl Service {
             Some(run) if run.id == id => run,
             _ => Run {
                 id: id.to_owned(),
-                resolver: Arc::new(tokio::sync::Mutex::new(self.resolver())),
+                resolver: Arc::new(self.resolver()),
                 open: 0,
             },
         };
@@ -146,14 +151,12 @@ impl Service {
         })
     }
 
-    /// Drops the cache of the run when it is the current one. Its open requests finish on the old
-    /// resolver, and the run stays the current one until they end.
+    /// Drops the cache of the run when it is the current one. Its open requests finish, and the run
+    /// stays the current one until they end. They keep the zone cuts that they still find.
     fn end_run(&self, id: &str) {
         let mut current = self.current();
-        match current.as_mut() {
-            Some(run) if run.id == id && run.open > 0 => {
-                run.resolver = Arc::new(tokio::sync::Mutex::new(self.resolver()));
-            }
+        match current.as_ref() {
+            Some(run) if run.id == id && run.open > 0 => run.resolver.clear(),
             Some(run) if run.id == id => *current = None,
             _ => {}
         }
@@ -178,7 +181,8 @@ impl Service {
     }
 
     /// The values of a `resolve`, or `None` when another run has an open request. The requests of
-    /// one run wait for each other. A request without a run keeps no cache.
+    /// one run share its cache and do not wait for each other. A request without a run keeps no
+    /// cache.
     async fn resolve(
         &self,
         run: Option<&str>,
@@ -189,8 +193,7 @@ impl Service {
             return Some(self.resolver().resolve(name, types).await);
         };
         let open = self.open(id)?;
-        let mut resolver = open.resolver.lock().await;
-        Some(resolver.resolve(name, types).await)
+        Some(open.resolver.resolve(name, types).await)
     }
 }
 
