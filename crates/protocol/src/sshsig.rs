@@ -1,15 +1,18 @@
-//! OpenSSH signatures (`SSHSIG`, the form of `ssh-keygen -Y sign`) over a plan block, and the
-//! OpenSSH public keys that check them. "Approver-signed plans" of docs/designs/check_library.md
-//! gives the rules.
+//! OpenSSH signatures (`SSHSIG`, the form of `ssh-keygen -Y sign`) over the bytes that an approver
+//! signs, and the OpenSSH public keys that check them. Plan blocks use it, by the rules of
+//! "Approver-signed plans" of docs/designs/check_library.md, and so do domain states, by the rules
+//! of "Signed domain decisions" of docs/designs/domain_assessment.md. Each kind has its own
+//! namespace, so a signature of one is never valid for the other.
 //!
 //! The wire forms are OpenSSH's: `PROTOCOL.sshsig` for the armor, the blob and the signed data,
 //! and `PROTOCOL.u2f` and `ssh-ed25519-sk.c` for `sk-ssh-ed25519@openssh.com`. Two key types are
 //! accepted: `ssh-ed25519`, and `sk-ssh-ed25519@openssh.com` for a FIDO hardware key. The
 //! Ed25519 check is `ed25519-dalek`'s `verify_strict`.
 //!
-//! [`verify`] finds the key by its public key bytes among the enrolled keys, so the key id that it
-//! returns comes from the approvers file, never from the signature. It does not parse the block:
-//! the plan's form, expiry and nonce are the helper's checks.
+//! [`verify`] checks a plan block, and [`verify_in`] the bytes of any namespace. Both find the key by
+//! its public key bytes among the enrolled keys, so the key id that they return comes from the
+//! approvers file, never from the signature. Neither parses the bytes: the plan's form, expiry and
+//! nonce are the helper's checks.
 
 use std::fmt;
 
@@ -21,7 +24,7 @@ use crate::parse::approvers::Approver;
 /// The namespace of a plan signature, `ssh-keygen -Y sign -n seawall-plan`.
 pub const NAMESPACE: &str = "seawall-plan";
 
-/// The hash of a plan signature, the default of `ssh-keygen -Y sign`.
+/// The hash of a signature in every namespace, the default of `ssh-keygen -Y sign`.
 pub const HASH: &str = "sha512";
 
 /// The most bytes of an armored signature.
@@ -251,29 +254,38 @@ impl Sshsig {
     }
 }
 
-/// Checks the armored `SSHSIG` signature over the block against the enrolled keys, and returns the
-/// enrolled id of the key that signed it.
+/// Checks the armored `SSHSIG` signature over a plan block: [`verify_in`] with [`NAMESPACE`].
+pub fn verify(block: &[u8], signature: &str, enrolled: &[Approver]) -> Result<KeyId, SigError> {
+    verify_in(NAMESPACE, block, signature, enrolled)
+}
+
+/// Checks the armored `SSHSIG` signature over the bytes, made in the namespace, against the enrolled
+/// keys, and returns the enrolled id of the key that signed it.
 ///
 /// The steps, in order: the outer framing (`signature_invalid`), the public key bytes against
 /// each enrolled key's blob (`key_unknown`), then the signature blob, the namespace, the hash, the
 /// Ed25519 check and the user-presence flag of a hardware key (`signature_invalid`).
-pub fn verify(block: &[u8], signature: &str, enrolled: &[Approver]) -> Result<KeyId, SigError> {
+pub fn verify_in(
+    namespace: &str,
+    bytes: &[u8],
+    signature: &str,
+    enrolled: &[Approver],
+) -> Result<KeyId, SigError> {
     let sig = Sshsig::from_armored(signature).ok_or(SigError::SignatureInvalid)?;
     let approver = enrolled
         .iter()
         .find(|a| a.key.to_blob() == sig.public_key)
         .ok_or(SigError::KeyUnknown)?;
-    if check(&approver.key, &sig, block) {
+    if check(&approver.key, &sig, namespace, bytes) {
         Ok(approver.id.clone())
     } else {
         Err(SigError::SignatureInvalid)
     }
 }
 
-/// Whether the signature of the blob is the key's over the block, in the plan namespace with the
-/// plan hash.
-fn check(key: &PublicKey, sig: &Sshsig, block: &[u8]) -> bool {
-    if sig.namespace != NAMESPACE.as_bytes() || sig.hash != HASH.as_bytes() {
+/// Whether the signature of the blob is the key's over the bytes, in the namespace with [`HASH`].
+fn check(key: &PublicKey, sig: &Sshsig, namespace: &str, bytes: &[u8]) -> bool {
+    if sig.namespace != namespace.as_bytes() || sig.hash != HASH.as_bytes() {
         return false;
     }
     // The signature blob: `string` key type, `string` 64-byte signature, and for a hardware key
@@ -288,7 +300,7 @@ fn check(key: &PublicKey, sig: &Sshsig, block: &[u8]) -> bool {
     let Some(ed_sig) = r.string().and_then(|s| <[u8; 64]>::try_from(s).ok()) else {
         return false;
     };
-    let data = signed_data(&sig.namespace, &sig.reserved, &sig.hash, block);
+    let data = signed_data(&sig.namespace, &sig.reserved, &sig.hash, bytes);
     let message = match key {
         PublicKey::Ed25519(_) => data,
         PublicKey::SkEd25519 { application, .. } => {
@@ -314,13 +326,13 @@ fn check(key: &PublicKey, sig: &Sshsig, block: &[u8]) -> bool {
 
 /// The data that an `SSHSIG` signature signs (PROTOCOL.sshsig, "Signed Data"): the magic
 /// `SSHSIG`, `string` namespace, `string` reserved, `string` hash algorithm and `string` the
-/// SHA-512 of the block. Only `sha512` gets this far.
-fn signed_data(namespace: &[u8], reserved: &[u8], hash: &[u8], block: &[u8]) -> Vec<u8> {
+/// SHA-512 of the signed bytes. Only `sha512` gets this far.
+fn signed_data(namespace: &[u8], reserved: &[u8], hash: &[u8], bytes: &[u8]) -> Vec<u8> {
     let mut data = MAGIC.to_vec();
     put_string(&mut data, namespace);
     put_string(&mut data, reserved);
     put_string(&mut data, hash);
-    put_string(&mut data, &Sha512::digest(block));
+    put_string(&mut data, &Sha512::digest(bytes));
     data
 }
 

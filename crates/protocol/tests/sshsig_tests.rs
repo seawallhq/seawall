@@ -8,7 +8,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use protocol::parse::approvers::{self, Approver};
 use protocol::sshsig::{
     HASH, KeyId, MAX_SIGNATURE, NAMESPACE, PublicKey, SK_SSH_ED25519, SSH_ED25519, SigError,
-    fingerprint_of_blob, fingerprint_of_public_key_line, verify,
+    fingerprint_of_blob, fingerprint_of_public_key_line, verify, verify_in,
 };
 use sha2::{Digest, Sha256, Sha512};
 
@@ -441,6 +441,41 @@ fn a_hardware_key_signature_verifies_with_user_presence() {
         verify(&changed, &sk_blob(UP, 42).armored(), &list),
         Err(SigError::SignatureInvalid)
     );
+}
+
+/// A signature counts in the namespace that it was made in, and in no other.
+#[test]
+fn a_signature_verifies_only_in_its_own_namespace() {
+    const OTHER: &str = "seawall-test";
+    let list = [
+        approver("seed", ed25519_key()),
+        approver("fido", sk_key("ssh:")),
+    ];
+    let signed_in = |namespace: &str| {
+        let data = signed_data(namespace.as_bytes(), b"", &block());
+        let mut plain = blob(&ed25519_key(), ed25519_signature(&data));
+        plain.namespace = namespace.as_bytes().to_vec();
+        let mut sk = blob(&sk_key("ssh:"), sk_signature("ssh:", UP, 42, &data));
+        sk.namespace = namespace.as_bytes().to_vec();
+        [("seed", plain.armored()), ("fido", sk.armored())]
+    };
+    for (id, sig) in signed_in(OTHER) {
+        let found = verify_in(OTHER, &block(), &sig, &list).unwrap();
+        assert_eq!(found.as_str(), id);
+        assert_eq!(
+            verify(&block(), &sig, &list),
+            Err(SigError::SignatureInvalid),
+            "{id}"
+        );
+    }
+    for (id, sig) in signed_in(NAMESPACE) {
+        assert_eq!(verify(&block(), &sig, &list).unwrap().as_str(), id);
+        assert_eq!(
+            verify_in(OTHER, &block(), &sig, &list),
+            Err(SigError::SignatureInvalid),
+            "{id}"
+        );
+    }
 }
 
 #[test]
