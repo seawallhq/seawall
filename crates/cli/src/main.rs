@@ -32,6 +32,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+// No command uses the crate yet. The feature `test-ranges` reaches the command line through it, and
+// Cargo warns about a dependency without a use.
+use domain as _;
 
 const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";
 const DEFAULT_RECORD: &str = "/var/lib/seawall/record";

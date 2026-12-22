@@ -456,7 +456,7 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 | Need | Library | Checked that it exists | Version |
 | --- | --- | --- | --- |
 | SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the features `ring` and `cipher-aes-gcm`. It keeps curve25519 key exchange, chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
-| Async runtime | `tokio` | Yes, required by `russh` | 1.54.2 with the features `rt`, `net` and `time` |
+| Async runtime | `tokio` | Yes, required by `russh` | 1.55.0, checked on 2026-12-22, with the features `rt`, `net` and `time` |
 | Fingerprint, helper checksum | `sha2` | Yes | 0.11.3 |
 | JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file and the area files. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |
 | TOML | `toml` | Yes | 1.2.3 with `default-features = false` and the features `std`, `parse` and `serde` |
@@ -469,7 +469,7 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 
 The `ring`, `russh` and `curve25519-dalek` crates pull older versions that the workspace cannot remove: `getrandom` 0.2.17 (from `ring`), `nix` 0.31.4 (from `russh-cryptovec`) and `syn` 2.0.119 (from the proc macros of `curve25519-dalek`, `delegate` and `enum_dispatch`). `deny.toml` skips these three in its duplicate check, and checks only the Linux and macOS targets, since the tool runs on Linux.
 
-Crate order, each depending only on those before it: `evidence`. `protocol`. `checks` (uses `protocol`). `gateway` (uses `checks`, `evidence` and `protocol`). `executor` (uses `gateway` and `protocol`). `cli` (uses `evidence`, `gateway` and `protocol`). `helper` (uses `protocol`). `range-test` (uses `protocol`). `library-tool` (uses `checks`). `record-trace` and `xtask` (use none).
+Crate order, each depending only on those before it: `evidence`. `protocol`. `checks` (uses `protocol`). `gateway` (uses `checks`, `evidence` and `protocol`). `executor` (uses `gateway` and `protocol`). `domain` (uses none). `cli` (uses `domain`, `evidence`, `gateway` and `protocol`). `helper` (uses `protocol`). `range-test` (uses `protocol`). `library-tool` (uses `checks`). `record-trace` and `xtask` (use none).
 
 ### Target Files to Create/Modify
 

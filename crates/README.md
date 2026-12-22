@@ -6,6 +6,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | --- | --- | --- | --- |
 | [checks/](checks/README.md) | Library | The check library: the area-file format, the state of a check on a target, the plan of a finding and the built-in profiles | "Check files" and "4. `crates/checks/`", and "Check format" of [check_library.md](../docs/designs/check_library.md) |
 | [cli/](cli/README.md) | Program `seawall` | The command line | "7. `crates/cli/`" |
+| [domain/](domain/README.md) | Library | The shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket and the built-in root hints | "The lookup service" and "4. `crates/domain/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [evidence/](evidence/README.md) | Library | The record: write, read and verify | "Record" and "3. `crates/evidence/`" |
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |
 | [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service and its socket, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`" |
@@ -20,10 +21,10 @@ The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md)
 
 ## Test
 
-Run every test of the eleven crates from the repository root:
+Run every test of the twelve crates from the repository root:
 
 ```sh
 cargo test --workspace --locked
 ```
 
-`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it.
+`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then runs clippy and the tests of `domain` and `cli` again, with the feature `test-ranges`.

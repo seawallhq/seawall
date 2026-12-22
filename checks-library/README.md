@@ -1,6 +1,6 @@
 # checks-library
 
-This folder holds the area files of the check library that ship with Seawall. Each area file holds the checks of one area as `[[check]]` entries, with the keys they share in `[defaults]`. A check says which facts to read on a target and which values are a finding. It names the distributions it runs on and, for a reversible check, the fix to apply. The format is in [Check format](../docs/designs/check_library.md#check-format) of the check library design and in [crates/checks/README.md](../crates/checks/README.md). The gateway builds the area files into itself.
+This folder holds the area files of the check library that ship with Seawall, and the provider files of domain assessment. Each area file holds the checks of one area as `[[check]]` entries, with the keys they share in `[defaults]`. A check says which facts to read on a target and which values are a finding. It names the distributions it runs on and, for a reversible check, the fix to apply. The format is in [Check format](../docs/designs/check_library.md#check-format) of the check library design and in [crates/checks/README.md](../crates/checks/README.md). The gateway builds the area files into itself.
 
 ## Area files
 
@@ -14,6 +14,10 @@ Each check runs on Debian 13 and Ubuntu 24.04 and is in the profiles `baseline` 
 ## Expected files
 
 [expected/](expected/) holds one file for each distribution, `debian-13.toml` and `ubuntu-24.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. That machine is the stock cloud image with only the helper and its accounts added. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
+
+## Provider files
+
+[providers/](providers/) holds data that domain assessment builds into its library, [crates/domain](../crates/domain/README.md). It has one file, [root-hints.txt](providers/root-hints.txt): the names and addresses of the 13 DNS root servers, where the resolver starts. The file comes from [named.root](https://www.internic.net/domain/named.root) of IANA, last updated on 2026-11-12. "Host classes and the provider list" in [domain_assessment.md](../docs/designs/domain_assessment.md) gives its format. The gateway does not read this folder.
 
 ## The range
 
