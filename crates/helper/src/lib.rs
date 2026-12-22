@@ -145,6 +145,12 @@ pub enum BatchEntry {
     /// A line whose first word is no fact the helper knows. Its entry gets status 64, and the
     /// batch goes on.
     Unknown,
+    /// A known fact with an id that its table does not hold ([`Fact::is_unknown_id`]). Its entry
+    /// gets status 64 with the reason of a single `inspect`, and the batch goes on.
+    UnknownId {
+        /// The fact, `file_meta` or `glob_meta`.
+        fact: Fact,
+    },
 }
 
 /// Reads the standard input of `inspect batch`: at most one byte more than a batch can have, so
@@ -165,7 +171,9 @@ pub fn read_batch(reader: impl Read) -> Result<Vec<u8>, Refusal> {
 /// line, at most 512 lines), then each line in input order, its spacing before its fact and
 /// argument checks. The first line that fails refuses the whole batch with
 /// `batch line <n>: <reason>`. A line whose first word is no known fact is an
-/// [`BatchEntry::Unknown`] entry, not a refusal.
+/// [`BatchEntry::Unknown`] entry, not a refusal. So is a well-formed id that the table of
+/// `file_meta` or `glob_meta` does not hold, a [`BatchEntry::UnknownId`], because a later tool can
+/// know it.
 pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
     let refused = |e: BatchError| Refusal(e.reason());
     let lines = batch::check_input(input).map_err(refused)?;
@@ -183,6 +191,10 @@ pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
             entries.push(BatchEntry::Unknown);
             continue;
         };
+        if fact.is_unknown_id(arguments) {
+            entries.push(BatchEntry::UnknownId { fact });
+            continue;
+        }
         fact.check_arguments(arguments)
             .map_err(|e| Refusal(batch::line_reason(number, &argument_reason(fact, e))))?;
         entries.push(BatchEntry::Fact {

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+use protocol::args::valid_table_id;
 use protocol::steps::{STEP_TYPES, StepType};
 use protocol::tables::{GLOB_PATTERNS, GLOBS, PATH_FILES, PATHS, path_of, patterns_of};
 
@@ -191,6 +192,8 @@ fn the_fact_tables_have_the_ids_of_the_catalogue() {
     let globs: Vec<&str> = GLOB_PATTERNS.iter().map(|(id, _)| *id).collect();
     for ids in [&paths, &globs] {
         assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+        // An id of another form refuses the whole batch of a helper that does not know it.
+        assert!(ids.iter().all(|id| valid_table_id(id)), "{ids:?}");
     }
     let with_fix: Vec<&str> = paths
         .iter()
@@ -223,7 +226,15 @@ fn capture(name: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// The range captures name each path and pattern of the two tables, and no other.
+/// The patterns of a journal that is kept in memory only. The machines of the captures keep the
+/// journal on disk, and the captures do not name these patterns.
+const NOT_CAPTURED: [(&str, &str); 2] = [
+    ("journal_dirs", "/run/log/journal/*"),
+    ("journal_files", "/run/log/journal/*/*"),
+];
+
+/// The range captures name each path and pattern of the two tables, and no other, except the
+/// patterns of [`NOT_CAPTURED`].
 #[test]
 fn the_fact_tables_are_the_paths_of_the_captures() {
     for distribution in ["debian-13", "ubuntu-24.04"] {
@@ -245,6 +256,11 @@ fn the_fact_tables_are_the_paths_of_the_captures() {
             .filter_map(|l| l.strip_prefix("# ")?.split_once(": "))
             .map(|(id, patterns)| (id, patterns.split(' ').collect()))
             .collect();
+        for (id, pattern) in NOT_CAPTURED {
+            let (_, patterns) = named.iter_mut().find(|(key, _)| *key == id).unwrap();
+            assert!(!patterns.contains(&pattern), "{distribution}: {pattern}");
+            patterns.push(pattern);
+        }
         named.sort();
         let table: Vec<(&str, Vec<&str>)> = GLOB_PATTERNS
             .iter()

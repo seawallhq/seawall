@@ -2,7 +2,7 @@
 
 use crate::args::{
     ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id,
-    valid_port, valid_seawall_table, valid_sshd_keyword, valid_unit_name,
+    valid_port, valid_seawall_table, valid_sshd_keyword, valid_table_id, valid_unit_name,
 };
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
@@ -310,8 +310,8 @@ impl ValueForm {
 
     /// The forms of the fields of a line, which one space separates. Empty for a form whose lines
     /// have no fields to compare, or whose fields no comparison reads yet, as for
-    /// [`Self::FileMeta`] and [`Self::GlobMeta`]. The value `not-found` of [`Self::UnitState`] is a word of its own
-    /// and has no fields.
+    /// [`Self::FileMeta`] and [`Self::GlobMeta`]. The value `not-found` of [`Self::UnitState`] is a
+    /// word of its own and has no fields.
     pub fn fields(self) -> &'static [FieldForm] {
         match self {
             Self::SshdMatchKeywords => &[FieldForm::SshdKeyword],
@@ -634,6 +634,18 @@ impl Fact {
     /// Checks the argument words of the fact: first their number, then the form of each.
     pub fn check_arguments(self, words: &[&str]) -> Result<(), ArgError> {
         check_words(self.arguments(), words, |form, word| form.check(word))
+    }
+
+    /// Whether the words are one id in the form of a table id ([`valid_table_id`]) that the fact's
+    /// table does not hold. A later version can have such an id, so a batch gives it an entry of
+    /// its own, as it does for an unknown fact.
+    pub fn is_unknown_id(self, words: &[&str]) -> bool {
+        match (self.arguments(), words) {
+            ([form @ (ArgForm::PathId | ArgForm::GlobId)], [word]) => {
+                valid_table_id(word) && !form.check(word)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -1250,5 +1262,34 @@ mod tests {
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }
+    }
+
+    #[test]
+    fn an_unknown_id_has_the_form_of_a_table_id() {
+        for fact in [Fact::FileMeta, Fact::GlobMeta] {
+            for word in ["nologin", "a", "later_2", &"a".repeat(64)] {
+                assert!(fact.is_unknown_id(&[word]), "{fact:?} {word:?}");
+            }
+            for word in [
+                "",
+                "Nologin",
+                "_x",
+                "2x",
+                "a-b",
+                "a;id",
+                "/etc/x",
+                &"a".repeat(65),
+            ] {
+                assert!(!fact.is_unknown_id(&[word]), "{fact:?} {word:?}");
+            }
+            assert!(!fact.is_unknown_id(&[]));
+            assert!(!fact.is_unknown_id(&["nologin", "later"]));
+        }
+        // A key of the table is known. A key of the other table is not.
+        assert!(!Fact::FileMeta.is_unknown_id(&["passwd"]));
+        assert!(Fact::GlobMeta.is_unknown_id(&["passwd"]));
+        // The other facts take no table id.
+        assert!(!Fact::PackageVersion.is_unknown_id(&["nologin"]));
+        assert!(!Fact::Pending.is_unknown_id(&["nologin"]));
     }
 }

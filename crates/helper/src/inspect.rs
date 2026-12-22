@@ -6,7 +6,8 @@
 //! `seawall_tables` read the sockets and the ruleset, and `unit` and `active_units` read
 //! `systemctl show`. `file_meta` and `glob_meta` print the `lstat` of the paths behind a table
 //! key. The programs run through [`crate::run`] and the files are read through [`crate::fsops`],
-//! behind the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of `protocol::parse` turn the outputs into the values.
+//! behind the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers
+//! of `protocol::parse` turn the outputs into the values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
@@ -14,7 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protocol::args::{valid_plan_id, valid_seawall_table};
+use protocol::args::{ArgError, valid_plan_id, valid_seawall_table};
 use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
 use protocol::facts::{Fact, prints_plain};
 use protocol::parse::approvers::{self, ApproversError};
@@ -29,7 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::fsops::{self, FsError, Meta};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE, SIGNED_DIR};
-use crate::{BatchEntry, PREFIX};
+use crate::{BatchEntry, PREFIX, argument_reason};
 
 /// The path of the installed helper, which `helper_checksum` hashes.
 pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
@@ -192,9 +193,9 @@ pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
 /// Reads each entry of a checked batch through `host`, in order, and writes each to `out` as
 /// soon as it is read: the header line `#seawall <index> <status> <length>`, then the bytes and
 /// a line feed. The bytes are the value of a single `inspect` for status 0, and its stderr line
-/// for status 1 and for an unknown fact, status 64. All without their line feed. The deadline
-/// is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by then is
-/// `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
+/// for status 1 and for an unknown fact or an unknown id, status 64. All without their line feed.
+/// The deadline is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by
+/// then is `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
 /// stops the batch.
 pub fn batch_on(
     host: &dyn Host,
@@ -209,6 +210,10 @@ pub fn batch_on(
         } else {
             match entry {
                 BatchEntry::Unknown => (EntryStatus::Refused, format!("{PREFIX}{UNKNOWN_FACT}")),
+                BatchEntry::UnknownId { fact } => {
+                    let reason = argument_reason(*fact, ArgError::Form { index: 1 });
+                    (EntryStatus::Refused, format!("{PREFIX}{reason}"))
+                }
                 BatchEntry::Fact { fact, argument } => {
                     match run_on(host, *fact, argument.as_deref()) {
                         Ok(value) => (EntryStatus::Ok, value),
@@ -2476,6 +2481,30 @@ mod tests {
             statuses,
             [EntryStatus::Ok, EntryStatus::Refused, EntryStatus::Cannot]
         );
+    }
+
+    /// An id that a later helper can know costs its own entry only.
+    #[test]
+    fn an_unknown_id_is_status_64_and_the_batch_goes_on() {
+        let entries =
+            crate::parse_batch(b"file_meta nologin\nos_release\nglob_meta nologin\nos_release\n")
+                .unwrap();
+        let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let got: Vec<(EntryStatus, &[u8])> = parsed.iter().map(|e| (e.status, e.bytes)).collect();
+        let want: [(EntryStatus, &[u8]); 4] = [
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the path id is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the glob id is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]

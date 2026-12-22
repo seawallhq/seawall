@@ -229,8 +229,9 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 *   The mode has four octal digits, such as `0640` or `4755`.
 *   The owner and the group are names. An id with no name prints as its number.
 *   Some bytes of a path or a name print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
+*   In the name of an owner or a group, bytes that are not valid UTF-8 print as `\357\277\275`. Two names that differ only in such bytes print alike. Two paths never do.
 *   A path that does not exist is `absent`. When the helper cannot read a path or a folder, the fact exits 1.
-*   The output of `glob_meta` is at most 256 KiB, which is about 1,600 journal files. A longer value exits 1. Every other fact prints at most 64 KiB.
+*   The output of `glob_meta` is at most 256 KiB, which is about 1,600 journal files. A longer value exits 1.
 
 The path of a journal file holds the machine id of the target, as in `/var/log/journal/<machine id>/system.journal`. So the output of `glob_meta journal_dirs` and `glob_meta journal_files` holds it too. The machine id is no credential.
 
@@ -314,11 +315,11 @@ The helper checks the whole input before it reads any fact. At the first check t
 | At most 512 lines | `the batch is over 512 lines` |
 | Each line, in order: words separated by one space, with no empty line, no leading, trailing or doubled space, no tab and no carriage return | `batch line <n>: the line is not words separated by one space` |
 | The same line: its fact is not `batch` | `batch line <n>: batch cannot nest` |
-| The same line: the argument words of a known fact pass the checks of a single `inspect` | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
+| The same line: the argument words of a known fact pass the checks of a single `inspect`, or are one unknown id | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
 
-`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines.
+`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. The same holds for an unknown id of `file_meta` or `glob_meta`. An unknown id is one word that matches `^[a-z][a-z0-9_]{0,63}$` and is not in the helper's table.
 
-So a helper that has `inspect batch` reads every fact it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
+So a helper that has `inspect batch` reads every fact and id it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
 
 Then the helper reads the facts in the order of the lines. For each fact, it prints a header line, the bytes of the entry and a line feed:
 
@@ -329,7 +330,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<index>` is the line number of the fact, from 1.
 *   `<status>` is `0`, `1` or `64`, the exit code of a single `inspect` of the fact, or `skipped`.
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
-*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. A `skipped` entry has no bytes.
+*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: the path id is not valid` or `seawall-helper: the glob id is not valid`. A `skipped` entry has no bytes.
 
 A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
 

@@ -732,9 +732,17 @@ pub const GLOB_PATTERNS: &[(&str, &[&str])] = &[
     ),
     (
         "journal_dirs",
-        &["/var/log/journal", "/var/log/journal/*", "/run/log/journal"],
+        &[
+            "/var/log/journal",
+            "/var/log/journal/*",
+            "/run/log/journal",
+            "/run/log/journal/*",
+        ],
     ),
-    ("journal_files", &["/var/log/journal/*/*"]),
+    (
+        "journal_files",
+        &["/var/log/journal/*/*", "/run/log/journal/*/*"],
+    ),
     (
         "lib_dirs",
         &["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/local/lib"],

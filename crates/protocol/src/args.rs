@@ -150,6 +150,16 @@ pub fn valid_seawall_table(name: &str) -> bool {
     name.strip_prefix("seawall-").is_some_and(valid_plan_id)
 }
 
+/// An id of a table that a fact takes, such as a path id: `^[a-z][a-z0-9_]{0,63}$`. Every id of
+/// such a table has this form, now and later.
+pub fn valid_table_id(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() <= 64
+        && b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+}
+
 /// A guard delay: a decimal number of seconds in [`GUARD_DELAY_SECONDS`], 30 to 3600, with no
 /// leading zero.
 pub fn valid_guard_delay(s: &str) -> bool {

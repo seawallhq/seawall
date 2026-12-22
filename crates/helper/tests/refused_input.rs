@@ -287,8 +287,10 @@ fn an_unknown_fact_is_an_entry() {
             },
         ])
     );
-    // Every refused single inspect with a known fact is refused in a batch too, with its line.
+    // Every refused single inspect with a known fact is refused in a batch too, with its line,
+    // except an id that only the table does not hold.
     let mut checked = 0;
+    let mut unknown_ids = 0;
     for case in common::refused() {
         let [mode, fact, rest @ ..] = &case.words[..] else {
             continue;
@@ -306,6 +308,18 @@ fn an_unknown_fact_is_an_entry() {
         }
         let line = words.map(String::as_str).collect::<Vec<_>>().join(" ");
         let input = format!("pending\n{line}\n");
+        let known = Fact::from_name(fact).unwrap();
+        let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+        if known.is_unknown_id(&rest) {
+            let entries = parse_batch(input.as_bytes()).unwrap();
+            assert_eq!(
+                entries[1],
+                BatchEntry::UnknownId { fact: known },
+                "{line:?}"
+            );
+            unknown_ids += 1;
+            continue;
+        }
         assert_eq!(
             parse_batch(input.as_bytes()),
             Err(Refusal(format!("batch line 2: {}", case.reason))),
@@ -314,7 +328,7 @@ fn an_unknown_fact_is_an_entry() {
         checked += 1;
     }
     // A dropped case changes the count.
-    assert_eq!(checked, 118);
+    assert_eq!((checked, unknown_ids), (116, 2));
     // Every accepted single inspect is an entry of a batch.
     let read_only = common::accepted_read_only();
     let lines: Vec<String> = read_only

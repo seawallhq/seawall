@@ -277,6 +277,27 @@ fn an_unknown_fact_in_a_batch_is_status_64() {
     assert_eq!(single(&["scan"]), got[1]);
 }
 
+/// An id that the helper's table does not hold gets the answer of a single `inspect` in its own
+/// entry, and the entries around it are read.
+#[test]
+fn an_unknown_id_in_a_batch_is_status_64() {
+    write_cases_run();
+    let out = batch_with(b"os_release\nfile_meta nologin\nglob_meta nologin\nos_release");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let os = single(&["os_release"]);
+    let path = single(&["file_meta", "nologin"]);
+    let glob = single(&["glob_meta", "nologin"]);
+    assert_eq!(
+        path,
+        (
+            EntryStatus::Refused,
+            b"seawall-helper: the path id is not valid".to_vec()
+        )
+    );
+    assert_eq!(entries(&out.stdout), [os.clone(), path, glob, os]);
+}
+
 #[test]
 fn the_binary_refuses_a_bad_batch() {
     write_cases_run();
