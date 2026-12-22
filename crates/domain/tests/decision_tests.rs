@@ -753,6 +753,82 @@ fn the_reasons_and_the_signer_text_have_their_form() {
     refused(with_signer(&long(257)), Reason::BadTerms);
 }
 
+/// The first and the last character of each block of format characters. They have no form of their
+/// own or change the order of the text, so a printed line can look different from the signed bytes.
+#[test]
+fn a_format_character_in_a_text_is_refused() {
+    let latest = after([]);
+    let results = |c: char| {
+        let reason = format!("{REASON}{c}{REASON}");
+        let except = Decision::Except {
+            host: "www.range.test".to_owned(),
+            port: 8443,
+            reason: reason.clone(),
+        };
+        let over = Decision::Override {
+            host: "www.range.test".to_owned(),
+            address: ip("198.51.100.7"),
+            provider: "examplecloud".to_owned(),
+            reason,
+        };
+        let mut terms = terms();
+        terms.signed_by = format!("Jane{c}Doe");
+        (next(&latest, except), next(&latest, over), authorise(terms))
+    };
+    let lines = |c: char| {
+        [
+            replaced(FULL, "Jane Doe", &format!("Jane{c}Doe")),
+            replaced(FULL, "The staging", &format!("The{c}staging")),
+            replaced(FULL, "It's fine", &format!("It's{c}fine")),
+        ]
+    };
+    for (first, last) in [
+        ('\u{ad}', '\u{ad}'),
+        ('\u{600}', '\u{605}'),
+        ('\u{61c}', '\u{61c}'),
+        ('\u{6dd}', '\u{6dd}'),
+        ('\u{70f}', '\u{70f}'),
+        ('\u{890}', '\u{891}'),
+        ('\u{8e2}', '\u{8e2}'),
+        ('\u{180e}', '\u{180e}'),
+        ('\u{200b}', '\u{200f}'),
+        ('\u{202a}', '\u{202e}'),
+        ('\u{2060}', '\u{2064}'),
+        ('\u{2066}', '\u{206f}'),
+        ('\u{feff}', '\u{feff}'),
+        ('\u{fff9}', '\u{fffb}'),
+        ('\u{110bd}', '\u{110bd}'),
+        ('\u{110cd}', '\u{110cd}'),
+        ('\u{13430}', '\u{1343f}'),
+        ('\u{1bca0}', '\u{1bca3}'),
+        ('\u{1d173}', '\u{1d17a}'),
+        ('\u{e0001}', '\u{e0001}'),
+        ('\u{e0020}', '\u{e007f}'),
+    ] {
+        for c in [first, last] {
+            let (except, over, authorised) = results(c);
+            refused(except, Reason::BadReason);
+            refused(over, Reason::BadReason);
+            refused(authorised, Reason::BadTerms);
+            for text in lines(c) {
+                refuses(&text);
+            }
+        }
+    }
+    // The characters beside some of the blocks pass.
+    for c in [
+        '\u{ac}', '\u{ae}', '\u{606}', '\u{61b}', '\u{6de}', '\u{2010}', '\u{2070}', '\u{fffc}',
+    ] {
+        let (except, over, authorised) = results(c);
+        for result in [except, over, authorised] {
+            accepts(&text(&result.unwrap()));
+        }
+        for text in lines(c) {
+            accepts(&text);
+        }
+    }
+}
+
 #[test]
 fn a_term_out_of_its_form_is_bad_terms() {
     type Change = fn(&mut Terms);
