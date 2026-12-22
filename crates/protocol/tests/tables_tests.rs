@@ -1,0 +1,221 @@
+//! The tables of the step types against the Fix column of
+//! docs/designs/check_library_catalogue.md: every table entry has a row, and the key of every row
+//! has an entry.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+
+use protocol::steps::{STEP_TYPES, StepType};
+
+fn catalogue() -> String {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/designs/check_library_catalogue.md");
+    fs::read_to_string(path).unwrap()
+}
+
+/// The cells of a table line. No row of the catalogue has an escaped `|`.
+fn cells(line: &str) -> Vec<&str> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.split('|').map(str::trim).collect()
+}
+
+/// A row of an area table: the check id and its Fix cell.
+struct Row<'a> {
+    id: &'a str,
+    fix: &'a str,
+}
+
+/// The rows of every area table, each table found by its header with the columns Id and Fix.
+fn rows(text: &str) -> Result<Vec<Row<'_>>, String> {
+    let mut rows = Vec::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !line.starts_with("| Id |") {
+            continue;
+        }
+        let header = cells(line);
+        let fix = header
+            .iter()
+            .position(|c| *c == "Fix")
+            .ok_or_else(|| format!("no Fix column in {line}"))?;
+        // The line of dashes under the header.
+        lines.next();
+        for line in lines.by_ref().take_while(|l| l.starts_with('|')) {
+            let row = cells(line);
+            if row.len() != header.len() {
+                return Err(format!("{} has {} cells", row[0], row.len()));
+            }
+            rows.push(Row {
+                id: row[0],
+                fix: row[fix],
+            });
+        }
+    }
+    Ok(rows)
+}
+
+/// The step type of a Fix cell and the words of each entry that it names, or `None` for
+/// "Advice only". The cell starts with the back-quoted step type and its words. A back-quoted text
+/// that follows at once after " and " or " or " names one more entry, which has that text in place
+/// of the last word. Every other back-quoted text of the cell is prose.
+fn fix(cell: &str) -> Result<Option<(&str, Vec<String>)>, String> {
+    if cell.starts_with("Advice only") {
+        return Ok(None);
+    }
+    let mut parts = cell.split('`');
+    if parts.next() != Some("") {
+        return Err(format!("the fix does not start with a step type: {cell}"));
+    }
+    let first = parts.next().unwrap_or_default();
+    let (step, words) = first.split_once(' ').unwrap_or((first, ""));
+    let mut entries = vec![words.to_string()];
+    while let (Some(" and " | " or "), Some(last)) = (parts.next(), parts.next()) {
+        entries.push(match words.rsplit_once(' ') {
+            Some((start, _)) => format!("{start} {last}"),
+            None => last.to_string(),
+        });
+    }
+    Ok(Some((step, entries)))
+}
+
+/// The numbers of checks and of checks with a fix in the "Total" row of "Summary".
+fn totals(text: &str) -> Result<(usize, usize), String> {
+    let line = text
+        .lines()
+        .find(|l| l.starts_with("| Total |"))
+        .ok_or("no Total row")?;
+    let number = |i: usize| {
+        cells(line)
+            .get(i)
+            .and_then(|c| c.parse().ok())
+            .ok_or_else(|| format!("no number in {line}"))
+    };
+    Ok((number(1)?, number(2)?))
+}
+
+/// Compares the Fix column of the catalogue with the tables, both ways.
+fn compare(text: &str) -> Result<(), String> {
+    let rows = rows(text)?;
+    let mut with_fix = 0;
+    let mut steps = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    for Row { id, fix: cell } in &rows {
+        let Some((name, entries)) = fix(cell).map_err(|e| format!("{id}: {e}"))? else {
+            continue;
+        };
+        with_fix += 1;
+        let step = StepType::from_name(name)
+            .ok_or_else(|| format!("{id}: {name:?} is not a step type"))?;
+        steps.insert(step.name());
+        for entry in entries {
+            let Some(table) = step.table() else {
+                if entry.is_empty() {
+                    continue;
+                }
+                return Err(format!(
+                    "{id}: {name} has no table, and the row names {entry:?}"
+                ));
+            };
+            if entry.is_empty() {
+                return Err(format!("{id}: the row names no entry of {name}"));
+            }
+            if !table.contains(&entry.as_str()) {
+                return Err(format!("{id}: {name} has no entry {entry:?}"));
+            }
+            let words: Vec<&str> = entry.split(' ').collect();
+            step.check_words(&words)
+                .map_err(|e| format!("{id}: {name} {entry}: {e}"))?;
+            named.insert((step.name(), entry));
+        }
+    }
+    let counted = (rows.len(), with_fix);
+    let total = totals(text)?;
+    if counted != total {
+        return Err(format!(
+            "{counted:?} rows and fixes, and the Total row says {total:?}"
+        ));
+    }
+    for step in StepType::ALL {
+        if !steps.contains(step.name()) {
+            return Err(format!("no row has the step type {}", step.name()));
+        }
+        for entry in step.table().unwrap_or_default() {
+            if !named.contains(&(step.name(), entry.to_string())) {
+                return Err(format!(
+                    "no row names the entry {entry:?} of {}",
+                    step.name()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_tables_are_the_fix_column() {
+    assert_eq!(compare(&catalogue()), Ok(()));
+}
+
+#[test]
+fn each_table_is_sorted_with_no_entry_twice() {
+    let mut entries = 0;
+    for step in StepType::ALL {
+        let table = step.table().unwrap_or_default();
+        entries += table.len();
+        for pair in table.windows(2) {
+            assert!(pair[0] < pair[1], "{step:?}: {pair:?}");
+        }
+    }
+    assert_eq!(entries, 220);
+}
+
+/// The catalogue with one text replaced, which it must hold once.
+fn with(from: &str, to: &str) -> String {
+    let text = catalogue();
+    assert_eq!(text.matches(from).count(), 1, "{from:?}");
+    text.replacen(from, to, 1)
+}
+
+/// Each difference fails the comparison, so an equal result means something.
+#[test]
+fn a_difference_fails() {
+    let fails = |text: &str, reason: &str| {
+        let error = compare(text).unwrap_err();
+        assert!(error.contains(reason), "{reason:?} not in {error:?}");
+    };
+    // A renamed key has no entry.
+    let text = with("`sudo_default_set use_pty`", "`sudo_default_set use_tty`");
+    fails(&text, "no entry \"use_tty\"");
+    // A removed row changes the count.
+    let all = catalogue();
+    let row = all
+        .lines()
+        .find(|l| l.contains("`kmod_disable cramfs`"))
+        .unwrap();
+    let removed = all.replacen(&format!("{row}\n"), "", 1);
+    fails(&removed, "the Total row says");
+    // With the count changed too, its entry has no row.
+    let (checks, fixes) = totals(&all).unwrap();
+    let recounted = removed.replacen(
+        &format!("| Total | {checks} | {fixes} |"),
+        &format!("| Total | {} | {} |", checks - 1, fixes - 1),
+        1,
+    );
+    assert_ne!(recounted, removed);
+    fails(&recounted, "no row names the entry \"cramfs\"");
+    // A Fix cell without its key.
+    let text = with("`sudo_default_set use_pty`", "`sudo_default_set`");
+    fails(&text, "names no entry of sudo_default_set");
+    // A step type that does not exist, and words for a step type that has no table.
+    let text = with("`sudo_default_set use_pty`", "`sudo_set use_pty`");
+    fails(&text, "\"sudo_set\" is not a step type");
+    let text = with("`account_lock_empty`", "`account_lock_empty guest`");
+    fails(&text, "account_lock_empty has no table");
+    // A second key of a cell is read too.
+    let text = with("and `ProcessSizeMax-0`", "and `ProcessSizeMax-1`");
+    fails(&text, "no entry \"coredump ProcessSizeMax-1\"");
+    assert_eq!(STEP_TYPES.len(), 18);
+}

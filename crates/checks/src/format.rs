@@ -44,7 +44,8 @@ pub enum FormatError {
     UnknownFact(String),
     /// The `argument` of a read is missing, extra or breaks the helper's form.
     BadArgument(String),
-    /// `fix.step` is not in [`STEP_TYPES`](crate::STEP_TYPES).
+    /// `fix.step` is not a step type that the helper performs
+    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)).
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -483,12 +484,14 @@ fn parse_read(
     })
 }
 
-/// The fact that a step type changes, which its check must read.
-fn fact_of(step: StepType) -> Fact {
+/// The fact that a step type changes, which its check must read. `None` for a step type that no
+/// fact of today shows, which an area file cannot name.
+fn fact_of(step: StepType) -> Option<Fact> {
     match step {
-        StepType::SshDisablePasswordLogin => Fact::SshPasswordLogin,
-        StepType::AccountLock => Fact::AccountState,
-        StepType::FirewallRestrictPort => Fact::Listening,
+        StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
+        StepType::AccountLock => Some(Fact::AccountState),
+        StepType::FirewallRestrictPort => Some(Fact::Listening),
+        _ => None,
     }
 }
 
@@ -512,12 +515,13 @@ fn parse_fix(
         }
         (Class::Reversible, Some(raw)) => raw,
     };
-    let step = StepType::from_name(&raw.step).ok_or_else(|| {
-        FormatError::UnknownStep(
-            at.key("fix.step", format_args!("unknown step type {:?}", raw.step)),
-        )
-    })?;
-    let fact = fact_of(step);
+    let (step, fact) = StepType::implemented(&raw.step)
+        .and_then(|step| Some((step, fact_of(step)?)))
+        .ok_or_else(|| {
+            FormatError::UnknownStep(
+                at.key("fix.step", format_args!("unknown step type {:?}", raw.step)),
+            )
+        })?;
     let arguments: Vec<&ReadKey> = reads
         .iter()
         .map(|r| &r.key)

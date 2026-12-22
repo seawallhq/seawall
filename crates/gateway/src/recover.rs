@@ -679,7 +679,11 @@ mod tests {
     fn outputs_that_do_not_parse_restore_nothing() {
         let mut bad = plan_json("p1");
         bad["step"] = json!("format_disk");
-        for outputs in [bad, json!({}), json!("x"), Value::Null] {
+        // Declared, and not performed by the helper.
+        let mut staged = plan_json("p1");
+        staged["step"] = json!("sshd_set");
+        staged["params"] = json!(["permitrootlogin-no"]);
+        for outputs in [bad, staged, json!({}), json!("x"), Value::Null] {
             assert!(Plan::from_json("web-1", &outputs).is_none(), "{outputs}");
             let mut plan = open("p1", "web-1", Open::Unsettled("apply"));
             plan.plan = Some(outputs);

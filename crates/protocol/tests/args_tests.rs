@@ -2,7 +2,7 @@
 
 use protocol::args::{
     ArgError, valid_account_name, valid_addresses, valid_distribution, valid_guard_delay,
-    valid_package_name, valid_plan_id, valid_port,
+    valid_log_path, valid_package_name, valid_plan_id, valid_port, valid_port_list,
 };
 use protocol::facts::Fact;
 use protocol::{GUARD_DELAY_SECONDS, PLAN_ID_MAX_LEN};
@@ -36,6 +36,84 @@ fn ports() {
         "", "0", "65536", "022", "1a", "-1", "99999", "100000", " 22", "22 ", "+22",
     ] {
         assert!(!valid_port(port), "{port:?}");
+    }
+}
+
+#[test]
+fn port_lists() {
+    let ports = |n: u32| {
+        let list: Vec<String> = (1..=n).map(|p| p.to_string()).collect();
+        list.join(",")
+    };
+    let (most, over) = (ports(64), ports(65));
+    for list in ["-", "22", "22,443", "65535,1", most.as_str()] {
+        assert!(valid_port_list(list), "{list:?}");
+    }
+    for list in [
+        "",
+        ",",
+        "22,",
+        ",22",
+        "22,,443",
+        "0",
+        "22,0",
+        "22,65536",
+        "022",
+        "22, 443",
+        "22 443",
+        "-,22",
+        "--",
+        "22-443",
+        over.as_str(),
+    ] {
+        assert!(!valid_port_list(list), "{list:?}");
+    }
+}
+
+#[test]
+fn log_paths() {
+    // The limit of 200 counts the characters after /var/log/.
+    let longest = format!("/var/log/{}", "a".repeat(200));
+    let over = format!("/var/log/{}", "a".repeat(201));
+    assert_eq!((longest.len(), over.len()), (209, 210));
+    for path in [
+        "/var/log/auth.log",
+        "/var/log/a",
+        "/var/log/app/App_1-x.log",
+        "/var/log/wtmp.1",
+        "/var/log/wtmp/app.log",
+        "/var/log/.hidden",
+        longest.as_str(),
+    ] {
+        assert!(valid_log_path(path), "{path:?}");
+    }
+    for path in [
+        "",
+        "/var/log",
+        "/var/log/",
+        "var/log/a",
+        "/var/logs/a",
+        "/etc/shadow",
+        "/var/log/../x",
+        "/var/log/a/../../x",
+        "/var/log/a..b",
+        "/var/log/a b",
+        "/var/log/a\n",
+        "/var/log/a*",
+        "/var/log/app/",
+        "/var/log//a",
+        "/var/log/a//b",
+        "/var/log/./a",
+        "/var/log/a/.",
+        "/var/log/wtmp",
+        "/var/log/btmp",
+        "/var/log/lastlog",
+        "/var/log/app/lastlog",
+        "/var/log//wtmp",
+        "/var/log/./wtmp",
+        over.as_str(),
+    ] {
+        assert!(!valid_log_path(path), "{path:?}");
     }
 }
 

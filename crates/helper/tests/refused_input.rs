@@ -9,7 +9,7 @@ mod common;
 use helper::signature::REASONS;
 use helper::{BatchEntry, Command, Refusal, check_step, parse_args, parse_batch, read_batch};
 use protocol::facts::Fact;
-use protocol::steps::StepType;
+use protocol::steps::{IMPLEMENTED_STEPS, StepType};
 
 #[test]
 fn the_shell_helpers_refusals() {
@@ -151,6 +151,33 @@ fn check_step_gives_the_step_line() {
             "firewall_restrict_port takes a port and a list of allowed addresses".to_string()
         ))
     );
+}
+
+/// A step type that is declared and that the helper does not perform is an unknown one, also with
+/// words that fit it.
+#[test]
+fn a_step_type_that_is_not_performed_is_refused() {
+    let unknown = || Refusal("unknown step type".to_string());
+    let mut checked = 0;
+    for step in StepType::ALL {
+        if IMPLEMENTED_STEPS.contains(&step) {
+            continue;
+        }
+        let words: Vec<&str> = match step {
+            StepType::AccountLockEmpty | StepType::AccountNologin => vec!["games"],
+            StepType::LogfileRestrict => vec!["/var/log/app.log"],
+            StepType::FirewallDefaultDrop => vec!["22", "-"],
+            _ => step.table().unwrap()[0].split(' ').collect(),
+        };
+        assert_eq!(step.check_words(&words), Ok(()), "{step:?}");
+        assert_eq!(check_step(step, &words), Err(unknown()), "{step:?}");
+        let mut call = vec!["apply", step.name()];
+        call.extend(&words);
+        call.extend(["p1", "300"]);
+        assert_eq!(parse_args(&call), Err(unknown()), "{call:?}");
+        checked += 1;
+    }
+    assert_eq!(checked, StepType::ALL.len() - IMPLEMENTED_STEPS.len());
 }
 
 #[test]

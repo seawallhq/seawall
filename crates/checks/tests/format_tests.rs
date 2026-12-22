@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use checks::Library;
 use checks::{ACCOUNTS, Class, FACTS, FormatError, HEALTH_TYPES, STEP_TYPES};
-use protocol::steps::IMPLEMENTED_STEPS;
+use protocol::steps::{HealthType, IMPLEMENTED_STEPS};
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -131,6 +131,8 @@ fn table_rows(design: &str, header: &str) -> Vec<Row> {
 const FACT_TABLE: &str = "| Facts | Source on the target | Module | Status |";
 /// The header of the Status table of "Health types".
 const HEALTH_TABLE: &str = "| Health type | Status |";
+/// The header of the table of "Health types" that gives the health types of each step type.
+const STEP_HEALTH_TABLE: &str = "| Step type | Health types |";
 /// The header of the table of "Step types".
 const STEP_TABLE: &str = "| Step type | Argument |";
 
@@ -168,6 +170,54 @@ fn rows_match(design: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the step types of check_library.md against crates/protocol. The rows of "Step types" are
+/// `STEP_TYPES`, built or not. Each step type of `IMPLEMENTED_STEPS` has the health types of its
+/// row in "Health types": the names of that cell that the Status table lists, built or not. So a
+/// step type that the helper performs with a short list fails.
+fn steps_match(design: &str) -> Result<(), String> {
+    let declared: Vec<String> = table_rows(design, STEP_TABLE)
+        .into_iter()
+        .flat_map(|r| r.names)
+        .collect();
+    if declared.len() != STEP_TYPES.len()
+        || declared.into_iter().collect::<BTreeSet<_>>() != set(&STEP_TYPES)
+    {
+        return Err("the rows of Step types are not STEP_TYPES".to_string());
+    }
+    let known: Vec<String> = table_rows(design, HEALTH_TABLE)
+        .into_iter()
+        .flat_map(|r| r.names)
+        .collect();
+    let rows = table_rows(design, STEP_HEALTH_TABLE);
+    for step in IMPLEMENTED_STEPS {
+        let name = step.name();
+        // The last cell of this table is the list of health types.
+        let cell = rows
+            .iter()
+            .find(|r| r.names.iter().any(|n| n == name))
+            .and_then(|r| r.status.as_deref())
+            .ok_or_else(|| format!("{name} has no row in Health types"))?;
+        let listed: Vec<&str> = cell
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|n| known.iter().any(|k| k == n))
+            .collect();
+        let health: Vec<&str> = step
+            .health()
+            .iter()
+            .copied()
+            .map(HealthType::name)
+            .collect();
+        if listed != health {
+            return Err(format!(
+                "{name} has the health types {listed:?} in the design and {health:?} in crates/protocol"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn one_list_matches_the_design() {
     let design = fs::read_to_string(repo().join("docs/designs/seawall.md")).unwrap();
@@ -176,14 +226,16 @@ fn one_list_matches_the_design() {
     let health = design_bullet(&design, "Health types,**");
     let accounts = design_bullet(&design, "Accounts that `account_lock` locks:**");
     assert_eq!(design_names(facts), set(&FACTS));
-    assert_eq!(design_names(steps), set(&STEP_TYPES));
+    // The bullet of the base design lists the step types that the helper performs.
+    let implemented: Vec<&str> = IMPLEMENTED_STEPS.iter().map(|s| s.name()).collect();
+    assert_eq!(design_names(steps), set(&implemented));
     assert_eq!(design_names(health), set(&HEALTH_TYPES));
     assert_eq!(design_accounts(accounts), set(&ACCOUNTS));
     // A rename in the design fails the comparison.
     let renamed = facts.replace("`pending` (", "`pending_plans` (");
     assert_ne!(design_names(&renamed), set(&FACTS));
     let renamed = steps.replace("`account_lock <name>`", "`lock_account <name>`");
-    assert_ne!(design_names(&renamed), set(&STEP_TYPES));
+    assert_ne!(design_names(&renamed), set(&implemented));
     let renamed = health.replace("`ssh_reconnect`", "`ssh_login`");
     assert_ne!(design_names(&renamed), set(&HEALTH_TYPES));
     let renamed = accounts.replace("`guest`", "`visitor`");
@@ -192,6 +244,19 @@ fn one_list_matches_the_design() {
     // The Status rows of check_library.md agree with crates/protocol.
     let library = fs::read_to_string(repo().join("docs/designs/check_library.md")).unwrap();
     assert_eq!(rows_match(&library), Ok(()));
+    assert_eq!(steps_match(&library), Ok(()));
+    // A renamed step type that is not built yet fails.
+    let renamed = library.replace("| `sshd_set` | Table", "| `set_sshd` | Table");
+    assert_ne!(renamed, library);
+    assert!(steps_match(&renamed).unwrap_err().contains("STEP_TYPES"));
+    // A performed step type whose row has one more health type fails, also one not built yet.
+    let longer = library.replace(
+        "| `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect` (",
+        "| `firewall_restrict_port` | `ssh_reconnect`, `tcp_connect`, `units_unchanged` (",
+    );
+    assert_ne!(longer, library);
+    let error = steps_match(&longer).unwrap_err();
+    assert!(error.contains("firewall_restrict_port"), "{error}");
     let status = |name: &str| {
         table_rows(&library, FACT_TABLE)
             .into_iter()
@@ -761,6 +826,14 @@ fn area_fix() {
         SSH_AREA,
         "step = \"ssh_disable_password_login\"",
         "step = \"ssh_disable_login\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.step"]);
+    assert!(matches!(error, FormatError::UnknownStep(_)));
+    // Declared, and not performed by the helper.
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"sshd_set\"",
     );
     let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.step"]);
     assert!(matches!(error, FormatError::UnknownStep(_)));

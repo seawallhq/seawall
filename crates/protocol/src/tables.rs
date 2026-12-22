@@ -1,10 +1,662 @@
 //! The tables that the helper holds, and the programs that the helper runs.
+//!
+//! The table of a step type holds the names of the Fix column of
+//! docs/designs/check_library_catalogue.md, and tests/tables_tests.rs keeps the two equal. The
+//! values behind the names, such as a path with its mode, come with the code that performs the step.
 
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
 
 /// The accounts that `account_lock` never locks, whatever a list says.
 pub const NEVER_LOCKED: [&str; 3] = ["root", "seawall-read", "seawall-write"];
+
+/// The accounts that `account_nologin` never changes, whatever their shell.
+pub const NEVER_NOLOGIN: [&str; 6] = [
+    "root",
+    "sync",
+    "shutdown",
+    "halt",
+    "seawall-read",
+    "seawall-write",
+];
+
+/// Declares a closed table of a step type, a plain list of its entries. Each entry needs a doc
+/// comment before it, which says the worst that the entry can do on a machine that it does not fit.
+/// An entry without one does not compile. The comment is not in the table at run time.
+macro_rules! table {
+    (
+        $(#[doc = $about:literal])+
+        $name:ident:
+        $($(#[doc = $effect:literal])+ $entry:literal,)+
+    ) => {
+        $(#[doc = $about])+
+        pub const $name: &[&str] = &[$($entry),+];
+    };
+}
+
+table! {
+    /// The settings that `sshd_set` writes, table `sshd_settings`.
+    SSHD_SETTINGS:
+    /// Tunnels through this server stop, so a person or program that reaches another service
+    /// through SSH loses it.
+    "allowtcpforwarding-no",
+    /// A program that reads the output of an SSH login gets the text of `/etc/issue.net` too, and
+    /// can fail on it.
+    "banner-issue-net",
+    /// A client that has none of the FIPS-approved ciphers, such as one that offers only ChaCha20,
+    /// can no longer connect.
+    "ciphers-fips",
+    /// An old client that has only CBC ciphers can no longer connect.
+    "ciphers-no-weak",
+    /// A session whose client misses one check, such as on a bad network, closes, and the command
+    /// that runs in it can end.
+    "clientalivecountmax-1",
+    /// A session whose client stops answering closes instead of waiting for the network to return,
+    /// and the command that runs in it can end.
+    "clientaliveinterval-300",
+    /// A person or program that logs in with a Kerberos ticket and has no key can no longer log
+    /// in.
+    "gssapiauthentication-no",
+    /// A program that logs in because the server trusts its machine can no longer log in.
+    "hostbasedauthentication-no",
+    /// A host-based login that depends on a user's `.rhosts` or `.shosts` file stops working.
+    "ignorerhosts-yes",
+    /// A client that has none of the FIPS-approved key exchanges, such as one that offers only
+    /// Curve25519, can no longer connect.
+    "kexalgorithms-fips",
+    /// An old client that has only SHA-1 key exchanges can no longer connect.
+    "kexalgorithms-no-weak",
+    /// A login that takes longer than 60 seconds, such as one with a slow second factor, is cut
+    /// off.
+    "logingracetime-60",
+    /// The SSH server writes more lines for each login, so a busy server fills a small log disk
+    /// faster.
+    "loglevel-verbose",
+    /// A client that has none of the FIPS-approved message authentication codes can no longer
+    /// connect.
+    "macs-fips",
+    /// An old client that has only MD5, SHA-1 or 64-bit message authentication codes can no longer
+    /// connect.
+    "macs-no-weak",
+    /// A client that offers several keys before the right one is refused before it gets to it.
+    "maxauthtries-4",
+    /// A program that opens more than 10 sessions over one connection gets an error for each
+    /// further one.
+    "maxsessions-10",
+    /// When many clients connect at once, such as a deployment tool, the server refuses some of
+    /// their connections at random.
+    "maxstartups-10-30-60",
+    /// A person or program that logs in to an account with an empty password can no longer log in.
+    "permitemptypasswords-no",
+    /// A person or program that logs in as root can no longer log in, and a server with no other
+    /// administrator account has no administrator over SSH.
+    "permitrootlogin-no",
+    /// A login that takes variables from `~/.ssh/environment` or from its key's options runs
+    /// without them, so its program can fail.
+    "permituserenvironment-no",
+    /// On a server that refuses key logins on purpose, every key in an `authorized_keys` file can
+    /// log in again.
+    "pubkeyauthentication-yes",
+    /// The PAM account and session rules apply to each SSH login, so a wrong rule there refuses
+    /// every login.
+    "usepam-yes",
+    /// A graphical program that a person starts over SSH no longer opens a window.
+    "x11forwarding-no",
+    /// An X client that reaches a forwarded display by the server's network address can no longer
+    /// open it.
+    "x11uselocalhost-yes",
+}
+
+table! {
+    /// The kernel settings that `sysctl_set` writes, table `sysctl_settings`: the key, then its
+    /// value.
+    SYSCTL_SETTINGS:
+    /// A program that opens another user's named pipe in a sticky folder such as `/tmp` with the
+    /// create flag fails.
+    "fs.protected_fifos-1",
+    /// A program that hard-links files that its user neither owns nor can write, such as a backup
+    /// tool, fails.
+    "fs.protected_hardlinks-1",
+    /// A program that opens another user's file in a sticky folder such as `/tmp` with the create
+    /// flag fails.
+    "fs.protected_regular-2",
+    /// A program that follows another user's symbolic link in a sticky folder such as `/tmp`
+    /// fails.
+    "fs.protected_symlinks-1",
+    /// A setuid program that crashes leaves no core dump, so its fault is harder to find.
+    "fs.suid_dumpable-0",
+    /// A monitoring program that reads the kernel log without privileges can no longer read it.
+    "kernel.dmesg_restrict-1",
+    /// A profiler that an ordinary user runs can no longer name kernel functions.
+    "kernel.kptr_restrict-1",
+    /// An old program that needs fixed memory addresses can crash.
+    "kernel.randomize_va_space-2",
+    /// At the console of a hung machine, the SysRq key only syncs, remounts read-only and reboots,
+    /// so a person cannot use it to end a process or show the kernel's state.
+    "kernel.sysrq-176",
+    /// A program that loads BPF programs without privileges stops working.
+    "kernel.unprivileged_bpf_disabled-2",
+    /// A debugger or crash reporter that attaches to a process that it did not start fails without
+    /// root.
+    "kernel.yama.ptrace_scope-1",
+    /// BPF programs run slower, so a busy packet filter or load balancer that uses them can drop
+    /// traffic.
+    "net.core.bpf_jit_harden-2",
+    /// A host that learns the way to a network from IPv4 redirects loses that network.
+    "net.ipv4.conf.all.accept_redirects-0",
+    /// A network tool or an old routing setup that depends on IPv4 source routing stops working.
+    "net.ipv4.conf.all.accept_source_route-0",
+    /// On a network that sends many packets with impossible addresses, the kernel log fills and
+    /// hides other messages.
+    "net.ipv4.conf.all.log_martians-1",
+    /// A machine with several uplinks or asymmetric routes drops valid IPv4 packets, so some
+    /// clients lose it.
+    "net.ipv4.conf.all.rp_filter-1",
+    /// A host that learns a better gateway from the redirects of its known gateways loses the
+    /// networks behind it.
+    "net.ipv4.conf.all.secure_redirects-0",
+    /// A router no longer tells its neighbours of a shorter way, so their traffic passes through
+    /// it and can overload it.
+    "net.ipv4.conf.all.send_redirects-0",
+    /// An interface that appears later ignores IPv4 redirects, so a network that is reached only
+    /// through them is lost.
+    "net.ipv4.conf.default.accept_redirects-0",
+    /// An interface that appears later refuses source-routed IPv4 packets, so a tool that sends
+    /// them there stops working.
+    "net.ipv4.conf.default.accept_source_route-0",
+    /// An interface that appears later, such as one of a container, can fill the kernel log with
+    /// lines on impossible addresses.
+    "net.ipv4.conf.default.log_martians-1",
+    /// An interface that appears later, such as one of a VPN, drops valid IPv4 packets when its
+    /// routes are asymmetric.
+    "net.ipv4.conf.default.rp_filter-1",
+    /// An interface that appears later ignores the redirects of its known gateways, so a network
+    /// that is reached only through them is lost.
+    "net.ipv4.conf.default.secure_redirects-0",
+    /// On a router, an interface that appears later sends no redirects, so traffic with a shorter
+    /// way still passes through the router.
+    "net.ipv4.conf.default.send_redirects-0",
+    /// A monitoring tool that finds machines by a broadcast ping no longer finds this one.
+    "net.ipv4.icmp_echo_ignore_broadcasts-1",
+    /// The kernel log no longer names a router that sends wrong ICMP errors, so that fault is
+    /// harder to find.
+    "net.ipv4.icmp_ignore_bogus_error_responses-1",
+    /// IPv4 routing stops, so a router, a VPN gateway or a container host cuts off every machine
+    /// and container behind it.
+    "net.ipv4.ip_forward-0",
+    /// While the queue of new connections is full, connections can lose TCP options such as window
+    /// scaling and run slower.
+    "net.ipv4.tcp_syncookies-1",
+    /// A host that takes its IPv6 address or default route from router advertisements loses its
+    /// IPv6 connection.
+    "net.ipv6.conf.all.accept_ra-0",
+    /// A host that learns the way to a network from IPv6 redirects loses that network.
+    "net.ipv6.conf.all.accept_redirects-0",
+    /// A network tool or a setup that depends on IPv6 routing headers stops working.
+    "net.ipv6.conf.all.accept_source_route-0",
+    /// IPv6 routing stops, so a router, a VPN gateway or a container host cuts off every machine
+    /// and container behind it.
+    "net.ipv6.conf.all.forwarding-0",
+    /// An interface that appears later gets no IPv6 address or default route from router
+    /// advertisements.
+    "net.ipv6.conf.default.accept_ra-0",
+    /// An interface that appears later ignores IPv6 redirects, so a network that is reached only
+    /// through them is lost.
+    "net.ipv6.conf.default.accept_redirects-0",
+    /// An interface that appears later refuses IPv6 routing headers, so a tool that sends them
+    /// there stops working.
+    "net.ipv6.conf.default.accept_source_route-0",
+}
+
+table! {
+    /// The settings that `config_set` writes, table `config_settings`. An entry is two words: the
+    /// configuration file, then the key with its value.
+    CONFIG_SETTINGS:
+    /// Each audit log file grows to 32 MB, so the kept files can fill a small log disk.
+    "auditd max_log_file-32",
+    /// No audit log is ever deleted, so the logs fill the disk, and `auditd` can then stop logging
+    /// or halt the machine as its disk-full action says.
+    "auditd max_log_file_action-keep_logs",
+    /// A program that crashes leaves no processed core dump, so its fault is harder to find.
+    "coredump ProcessSizeMax-0",
+    /// No core dump is stored, so a crash that happens once cannot be examined later.
+    "coredump Storage-none",
+    /// The name of an unknown user goes into the system log, so a password that a person types as
+    /// the user name can be read there.
+    "faillock audit",
+    /// A person who mistypes 5 times is locked out, and an attacker can lock an account by failing
+    /// its logins on purpose.
+    "faillock deny-5",
+    /// An attacker who fails root's logins locks root out too, also at the console.
+    "faillock even_deny_root",
+    /// Failed logins count together over 15 minutes, so a person or program that fails now and
+    /// then is locked out sooner.
+    "faillock fail_interval-900",
+    /// A locked account stays locked for 15 minutes, so an administrator who mistypes cannot log
+    /// in during an outage.
+    "faillock unlock_time-900",
+    /// The journal uses more processor time for large entries, which a small busy machine can
+    /// notice.
+    "journald Compress-yes",
+    /// Each journal entry goes to syslog too, so the logs take about twice the space and can fill
+    /// a small disk.
+    "journald ForwardToSyslog-yes",
+    /// The journal is written to disk, so it takes space in `/var` and wears a small flash disk.
+    "journald Storage-persistent",
+    /// A program that a user runs leaves no core dump when it crashes, so its fault is harder to
+    /// find.
+    "limits core-0",
+    /// A shared account that needs more than 10 sessions at once, such as one of a deployment
+    /// tool, is refused the next login.
+    "limits maxlogins-10",
+    /// An older system that gets a copy of the new password hashes cannot check them, so those
+    /// logins fail there.
+    "login_defs ENCRYPT_METHOD-YESCRYPT",
+    /// The password of an account made later expires after a year, so a program that logs in with
+    /// it stops working.
+    "login_defs PASS_MAX_DAYS-365",
+    /// A user of an account made later cannot replace a password on the day it was set, also when
+    /// it leaked.
+    "login_defs PASS_MIN_DAYS-1",
+    /// An account made later prints a warning at each login in the last 7 days of its password,
+    /// which a program that reads the login's output can fail on.
+    "login_defs PASS_WARN_AGE-7",
+    /// New files are closed to other users, so a service that reads the files of another account,
+    /// such as a web server, fails on them.
+    "login_defs UMASK-027",
+    /// A new password that holds a dictionary word is refused, so a script that sets one fails.
+    "pwquality dictcheck-1",
+    /// A new password that shares too much with the old one is refused, so a user who changes only
+    /// a few characters cannot renew an expired password.
+    "pwquality difok-8",
+    /// Root cannot set a weak password either, so a script that sets a simple first password
+    /// fails.
+    "pwquality enforce_for_root",
+    /// A weak password is refused where it only gave a warning before, so a script that sets one
+    /// fails.
+    "pwquality enforcing-1",
+    /// A new password with more than 3 equal characters in a row is refused, so a generator that
+    /// allows them fails at times.
+    "pwquality maxrepeat-3",
+    /// A new password with a sequence longer than 3 characters, such as `1234`, is refused, so a
+    /// script that sets one fails.
+    "pwquality maxsequence-3",
+    /// A new password without all 4 character classes is refused, a long passphrase of plain words
+    /// too.
+    "pwquality minclass-4",
+    /// A new password that is too short is refused, so a program whose passwords have a fixed
+    /// shorter length cannot set one.
+    "pwquality minlen-14",
+    /// A log reader outside the group of the log files can no longer read the new ones.
+    "rsyslog FileCreateMode-0640",
+    /// An account made later locks 45 days after its password expires, so a person who returns
+    /// after a long absence cannot log in.
+    "useradd_defaults INACTIVE-45",
+}
+
+table! {
+    /// The settings that `sudo_default_set` writes, table `sudo_settings`.
+    SUDO_SETTINGS:
+    /// Each `sudo` command adds to a log file of its own, which fills the disk when nothing
+    /// rotates it.
+    "logfile",
+    /// A long script that runs `sudo` again after 15 minutes waits for a password that nobody
+    /// types.
+    "timestamp_timeout-15",
+    /// A program that a script starts through `sudo` in the background can end when `sudo` ends.
+    "use_pty",
+}
+
+table! {
+    /// The files and folders that `file_restrict` narrows, table `paths`.
+    PATHS:
+    /// A log reader or an intrusion blocker outside the groups `adm` and `root` can no longer read
+    /// the login log.
+    "auth_log",
+    /// A tool that reads the cloud-init log as an ordinary user, such as one that waits for the
+    /// first boot, fails.
+    "cloud_init_log",
+    /// A program that reads the list of cron users as an ordinary user can no longer read it.
+    "cron_allow",
+    /// A user or monitoring program that lists `/etc/cron.d` without root can no longer see its
+    /// jobs.
+    "cron_d",
+    /// A user or monitoring program that lists `/etc/cron.daily` without root can no longer see or
+    /// start its scripts.
+    "cron_daily",
+    /// A user or monitoring program that lists `/etc/cron.hourly` without root can no longer see
+    /// or start its scripts.
+    "cron_hourly",
+    /// A user or monitoring program that lists `/etc/cron.monthly` without root can no longer see
+    /// or start its scripts.
+    "cron_monthly",
+    /// A user or monitoring program that lists `/etc/cron.weekly` without root can no longer see
+    /// or start its scripts.
+    "cron_weekly",
+    /// A user or monitoring program that reads `/etc/crontab` without root can no longer read it.
+    "crontab",
+    /// A program that changes the group list as another user than root can no longer add or remove
+    /// members.
+    "group",
+    /// A program that writes the backup of the group list as another user than root fails.
+    "group_backup",
+    /// A tool that reads the boot menu without root, such as one that shows the next kernel,
+    /// fails.
+    "grub_cfg",
+    /// A program that reads group passwords outside the group `shadow` can no longer check them.
+    "gshadow",
+    /// A backup program outside the group `shadow` can no longer copy the backup of the group
+    /// passwords.
+    "gshadow_backup",
+    /// A program that writes the machine's address into the local login banner as another user
+    /// than root fails.
+    "issue",
+    /// A program that writes the network login banner as another user than root fails, and the
+    /// banner goes out of date.
+    "issue_net",
+    /// A user who replaces or wraps the journal reader without root can no longer do so.
+    "journalctl",
+    /// A program that writes the message of the day as another user than root fails, and the
+    /// message goes out of date.
+    "motd",
+    /// A program that reads old password hashes without root can no longer refuse a reused
+    /// password.
+    "opasswd",
+    /// A program that changes the account list as another user than root can no longer add or
+    /// change an account.
+    "passwd",
+    /// A program that writes the backup of the account list as another user than root fails.
+    "passwd_backup",
+    /// A service outside the group `shadow` that checks passwords against the file itself refuses
+    /// every login.
+    "shadow",
+    /// A backup program outside the group `shadow` can no longer copy the backup of the password
+    /// hashes.
+    "shadow_backup",
+    /// A program that adds a login shell to the list as another user than root fails.
+    "shells",
+    /// A monitoring or configuration tool that reads the SSH server's configuration without root
+    /// fails.
+    "sshd_config",
+    /// A tool that reads or writes the sudo rules without root fails, so it no longer keeps them
+    /// up to date.
+    "sudoers",
+    /// A log shipper outside the groups `adm` and `root` can no longer read the system log.
+    "syslog_file",
+    /// A service that makes its log file in `/var/log` under its own account can no longer do so,
+    /// and can fail to start.
+    "var_log",
+    /// A log shipper that reads the audit folder as an ordinary user no longer reaches its files.
+    "var_log_audit",
+}
+
+table! {
+    /// The sets of files and folders that `glob_restrict` narrows, table `globs`.
+    GLOBS:
+    /// A program that reads `at.allow` or `at.deny` as an ordinary user can no longer read them.
+    "at_files",
+    /// A tool that reads or writes the audit settings without root fails.
+    "audit_conf",
+    /// A log shipper that reads the audit logs through their group can no longer read them.
+    "audit_logs",
+    /// A user who replaces an audit tool without root can no longer do so.
+    "audit_tools",
+    /// A group that installs programs into a system program folder without root, such as `staff`
+    /// in `/usr/local/bin`, can no longer do so.
+    "bin_dirs",
+    /// A program that writes to the journal folders as another user than root can no longer do so.
+    "journal_dirs",
+    /// A log reader outside the group `systemd-journal` can no longer read the journal files.
+    "journal_files",
+    /// A group that installs libraries into a system library folder without root can no longer do
+    /// so.
+    "lib_dirs",
+    /// A program that reads or writes the login records outside the group `utmp` can fail, so its
+    /// logins are missing from them.
+    "login_records",
+    /// A service that shares the SSH server's host keys and does not run as root can no longer
+    /// read them, so it stops.
+    "ssh_host_private_keys",
+    /// A tool that writes the public host keys as another user than root can no longer renew them.
+    "ssh_host_public_keys",
+    /// A monitoring or configuration tool that reads the SSH drop-ins without root fails.
+    "sshd_dropins",
+    /// A service that reads its TLS key without root and without the key's group can no longer
+    /// read it, and does not start again.
+    "ssl_private",
+    /// A tool that reads or writes the sudo drop-ins without root fails, so it no longer keeps
+    /// them up to date.
+    "sudoers_d",
+}
+
+table! {
+    /// The kernel modules that `kmod_disable` blocks, table `modules`.
+    MODULES:
+    /// Every Bluetooth device of the machine stops working.
+    "bluetooth",
+    /// An old device image or initial RAM disk in the cramfs format can no longer be mounted.
+    "cramfs",
+    /// A program that sends media over the DCCP protocol can no longer connect.
+    "dccp",
+    /// Every FireWire device, such as an old disk or an audio interface, stops working.
+    "firewire-core",
+    /// A disk with a Veritas file system of an old Unix machine can no longer be read.
+    "freevxfs",
+    /// A disk with the old Mac OS file system can no longer be read.
+    "hfs",
+    /// A disk with the Mac OS Extended file system can no longer be read.
+    "hfsplus",
+    /// A device whose flash memory holds a JFFS2 file system can no longer mount it.
+    "jffs2",
+    /// Container engines that keep their images on overlay file systems can no longer start a
+    /// container.
+    "overlay",
+    /// A database cluster that talks over the RDS protocol loses the connection between its nodes.
+    "rds",
+    /// A telephone or cluster service that uses the SCTP protocol can no longer connect.
+    "sctp",
+    /// Snap packages and live images can no longer be mounted, so the programs in them do not
+    /// start.
+    "squashfs",
+    /// Cluster software that talks over the TIPC protocol loses the connection between its nodes.
+    "tipc",
+    /// DVDs, and the setup disk that some clouds attach at the first boot, can no longer be read.
+    "udf",
+    /// A USB disk, such as one that takes the backups, can no longer be used.
+    "usb-storage",
+}
+
+table! {
+    /// The services that `service_disable` stops and masks, table `units_disable`. An entry is a name
+    /// of its own that stands for one or more units.
+    UNITS_DISABLE:
+    /// A program that crashes makes no crash report, so its fault is harder to find.
+    "apport",
+    /// Network folders that mount on first use, such as home folders, are no longer there.
+    "autofs",
+    /// Machines that find this server by its `.local` name, and printers found the same way, are
+    /// no longer found.
+    "avahi",
+    /// Every Bluetooth device that is paired with the machine loses its connection.
+    "bluetooth",
+    /// When no other time daemon runs, the clock drifts until TLS certificates and Kerberos
+    /// tickets are refused.
+    "chrony",
+    /// A person at the console can no longer reboot a hung machine with Ctrl-Alt-Delete.
+    "ctrl-alt-del",
+    /// Every printer that the server shares stops printing.
+    "cups",
+    /// Machines on the network get no address any more when they start or when their lease ends.
+    "dhcp-server",
+    /// Every machine that asks this server for names can no longer resolve them.
+    "dns-server",
+    /// The machines, virtual machines or containers that it serves lose name resolution and get no
+    /// address.
+    "dnsmasq",
+    /// People and programs that exchange files with this server over FTP can no longer do so.
+    "ftp-server",
+    /// Every service that the super-server starts on demand stops at once.
+    "inetd",
+    /// Other machines can no longer send their journal here, so their entries are missing.
+    "journal-remote",
+    /// A kernel crash leaves no memory dump, so its cause cannot be found later.
+    "kdump",
+    /// Every machine and program that logs people in through this directory refuses them.
+    "ldap-server",
+    /// People can no longer read their mail on this server.
+    "mail-imap",
+    /// Every machine that mounts a folder of this server hangs or fails on it.
+    "nfs-server",
+    /// Every machine that takes its accounts from this server refuses their logins.
+    "nis-server",
+    /// NFS version 3 and NIS, on this server or towards it, stop working.
+    "rpcbind",
+    /// Backups and mirrors that copy from or to this server over the rsync protocol fail.
+    "rsync-server",
+    /// Every Windows share and shared printer of this server is gone.
+    "samba",
+    /// The monitoring system that reads this server over SNMP gets no values and can report it as
+    /// down.
+    "snmp",
+    /// When no other time daemon runs, the clock drifts until TLS certificates and Kerberos
+    /// tickets are refused.
+    "systemd-timesyncd",
+    /// A person or an old device that logs in over telnet can no longer log in.
+    "telnet-server",
+    /// Machines and network devices that boot or load their settings from this server no longer
+    /// start.
+    "tftp-server",
+    /// Every machine that reaches the web through this proxy loses its web access.
+    "web-proxy",
+    /// Every web site and web application of this server goes down.
+    "web-server",
+    /// A person at the machine's own screen can no longer log in to a graphical desktop.
+    "x-display-manager",
+}
+
+table! {
+    /// The services that `service_enable` turns on, table `units_enable`. An entry is a name of its own
+    /// that stands for a unit.
+    UNITS_ENABLE:
+    /// The daily check reads every watched file, so it can slow a server with slow disks.
+    "aide-timer",
+    /// Audit logs take disk space, and when the disk is full, `auditd` can stop logging or halt
+    /// the machine as its settings say.
+    "auditd",
+    /// Jobs that a person stopped by stopping the scheduler run again, such as a backup that
+    /// overwrites a newer one.
+    "cron",
+    /// Old log files are deleted as the rotation settings say, also those that a person still
+    /// needed.
+    "logrotate-timer",
+    /// The logs are written a second time next to the journal, so they can fill a small disk.
+    "rsyslog",
+    /// A clock that is wrong jumps to the right time, which can upset a database or a running job.
+    "systemd-timesyncd",
+}
+
+table! {
+    /// The rule sets that `audit_rules_add` loads, table `audit_rulesets`.
+    AUDIT_RULESETS:
+    /// A program that often tries files it may not open floods the audit log, which slows it and
+    /// fills the disk.
+    "access",
+    /// A tool that rewrites the scheduled jobs often adds a record for each change to the audit
+    /// log.
+    "cron",
+    /// Each file that a user deletes or renames adds a record, so a build or mail server slows
+    /// down and fills the disk.
+    "delete",
+    /// A tool that rewrites the account files often adds a record for each change to the audit
+    /// log.
+    "identity",
+    /// Each change to a journal file that the rules match adds a record, so a busy journal can
+    /// fill the audit log.
+    "journal",
+    /// Each login adds records of the login files, so a server with many short logins fills the
+    /// audit log faster.
+    "logins",
+    /// A tool that reloads AppArmor profiles often, such as a container engine, adds many records
+    /// to the audit log.
+    "mac-policy",
+    /// A machine that loads and unloads kernel modules often adds a record for each to the audit
+    /// log.
+    "modules",
+    /// A user session that mounts often, such as one that runs containers, adds many records to
+    /// the audit log.
+    "mounts",
+    /// Each change of a mode, owner or attribute by a user adds a record, so unpacking a large
+    /// archive slows down and fills the disk.
+    "perm-mod",
+    /// A script that calls the ACL or label tools for many files adds a record for each call.
+    "perm-tools",
+    /// A script that calls `sudo` or another privileged command in a loop adds a record for each
+    /// call.
+    "priv-standard",
+    /// Each session adds records of the session files, so a server with many short sessions fills
+    /// the audit log faster.
+    "session",
+    /// Each `sudo` command that writes the sudo log adds a record too, so a script that uses
+    /// `sudo` often fills the audit log.
+    "sudo-log",
+    /// A configuration tool that rewrites the sudo rules at each run adds records each time.
+    "sudoers",
+    /// A tool that rewrites the host name or network files often adds a record for each change to
+    /// the audit log.
+    "system-locale",
+    /// A time daemon that adjusts the clock often adds many records to the audit log.
+    "time-change",
+}
+
+table! {
+    /// The mount options that `mount_option_add` adds, table `mounts`. An entry is two words: the mount
+    /// point, then the option. A pair that is not here is refused, such as `var noexec`, which stops the
+    /// scripts of package installs.
+    MOUNTS:
+    /// A program that makes a device file in `/dev/shm` can no longer use it.
+    "dev_shm nodev",
+    /// A program that maps code from shared memory, such as some databases and language runtimes,
+    /// fails.
+    "dev_shm noexec",
+    /// A setuid program that is started from `/dev/shm` runs without its rights.
+    "dev_shm nosuid",
+    /// A device file in a home folder, such as one in a user's chroot, no longer works.
+    "home nodev",
+    /// A setuid program in a home folder runs without its rights, so a tool that a user installed
+    /// there can fail.
+    "home nosuid",
+    /// A build tool that makes a system image with device files in `/tmp` fails.
+    "tmp nodev",
+    /// A package install or an installer that runs a script from `/tmp` fails, sometimes weeks
+    /// later at the next upgrade.
+    "tmp noexec",
+    /// A setuid program that is unpacked in `/tmp` and started there runs without its rights.
+    "tmp nosuid",
+    /// A chroot or container below `/var` that has its own device files can no longer use them.
+    "var nodev",
+    /// A setuid program in a chroot or container below `/var`, such as `sudo` in it, runs without
+    /// its rights.
+    "var nosuid",
+    /// A service whose chroot keeps a device file below `/var/log` can no longer use it.
+    "var_log nodev",
+    /// A script that a person keeps and starts in `/var/log` no longer starts.
+    "var_log noexec",
+    /// A setuid program that is kept below `/var/log` runs without its rights.
+    "var_log nosuid",
+    /// A device file below `/var/log/audit` no longer works.
+    "var_log_audit nodev",
+    /// A script that a person keeps and starts in `/var/log/audit` no longer starts.
+    "var_log_audit noexec",
+    /// A setuid program that is kept below `/var/log/audit` runs without its rights.
+    "var_log_audit nosuid",
+    /// A build tool that makes a system image with device files in `/var/tmp` fails.
+    "var_tmp nodev",
+    /// A build or an installer that runs a program from `/var/tmp`, such as an initial RAM disk
+    /// builder, fails.
+    "var_tmp noexec",
+    /// A setuid program that is unpacked in `/var/tmp` and started there runs without its rights.
+    "var_tmp nosuid",
+}
 
 /// The values that `listening` prints.
 pub const LISTENING_VALUES: [&str; 5] = [

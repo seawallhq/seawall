@@ -12,9 +12,9 @@
 //! [`STEP_TYPES`], [`HEALTH_TYPES`] and [`ACCOUNTS`]. They live in crates/protocol, the one copy
 //! of each in the tool, and this crate re-exports them with the types [`Fact`], [`StepType`] and
 //! [`Health`]. The argument forms and Debian version order also come from crates/protocol.
-//! tests/format_tests.rs checks the lists against "Closed lists" of docs/designs/seawall.md, and
-//! against the Status column of the fact, health type and step type tables of
-//! docs/designs/check_library.md.
+//! tests/format_tests.rs checks the lists against "Closed lists" of docs/designs/seawall.md, whose
+//! step types are those that the helper performs, and against the fact, health type and step type
+//! tables of docs/designs/check_library.md.
 
 pub use protocol::facts::{FACTS, Fact};
 pub use protocol::steps::{HEALTH_TYPES, HealthType as Health, STEP_TYPES, StepType};

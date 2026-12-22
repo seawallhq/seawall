@@ -232,7 +232,7 @@ impl Plan {
     pub fn from_json(target: &str, outputs: &Value) -> Option<Plan> {
         let text = |key: &str| outputs.get(key).and_then(Value::as_str).map(str::to_owned);
         let step_name = text("step")?;
-        let step = StepType::from_name(&step_name)?;
+        let step = StepType::implemented(&step_name)?;
         let argument = match outputs.get("argument")? {
             Value::Null => None,
             Value::String(a) => Some(a.clone()),
