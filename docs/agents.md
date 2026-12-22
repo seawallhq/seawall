@@ -36,7 +36,7 @@ The program is `seawall`. Its code is in [crates/cli/](../crates/cli/README.md),
 | `seawall fix reverse <plan>` | Reverses a plan. For a person in the approvers group only |
 | `seawall stop` | Stops the gateway: no new plan, and no further step of a running one |
 | `seawall resume` | Clears the stop. For a person in the approvers group only |
-| `seawall retest` | Asks the gateway to run the checks behind closed findings and open human-only findings again |
+| `seawall retest` | Asks the gateway to run again the checks behind closed findings and open human-only findings, and every check with `retest = "always"` on every target |
 | `seawall uninstall` | Removes the tool's own files from this machine and prints the commands for each target. For the person who installed the tool only |
 
 There is no other command.
@@ -516,13 +516,16 @@ The command checks the entries of `lines` as `seawall check` does. It also check
 
 | Reason | Exit | When |
 | --- | --- | --- |
-| None | 0 | Every entry is `clean`, or there is no entry because no finding is closed or open and human-only. A skipped target or check does not change the exit code. |
-| None | 1 | At least one entry is `finding`, `check_failed` or `refused`: a weakness has returned, a human-only finding such as a package below its fixed version is still open, or a target failed its gate. |
+| None | 0 | Every entry is `clean`, or there is no entry because the scope file holds no target. A skipped target or check does not change the exit code. |
+| None | 1 | At least one entry is not `clean`. For example, a weakness has returned, a human-only finding such as a package below its fixed version is open, a read failed, no check lists the target's distribution, or a target failed its gate. |
 | A refusal reason of the gateway | 1 | The gateway refused the request, such as `record_unreadable` or `scope_file_invalid`. Standard error has `seawall: retest refused: <reason>`. |
 | `gateway_unreachable` | 1 | The connection failed, the gateway closed it before it answered, or no answer came in time. |
 | `bad_response` | 1 | The response is not of the gateway's form. |
 
-An open human-only finding gives exit 1 at every run until a person fixes it, so the timer's unit fails each day until then. A failed `seawall-retest.service` in the system journal means that a finding is open, has returned or is human-only. `seawall status` tells which.
+An open human-only finding gives exit 1 at every run until a person fixes it, so the timer's unit fails each day until then. A failed `seawall-retest.service` in the system journal has one or both of these causes:
+
+*   A finding is open, has returned or is human-only, or a check gave no result. `seawall status` tells which.
+*   A target failed its gate, for example because the gateway cannot reach it. `seawall status` does not count gate lines or refusals. The output of `seawall retest` names the target: read it with `journalctl -u seawall-retest.service`.
 
 ### seawall uninstall
 
@@ -916,14 +919,14 @@ The stop lasts over a restart: at start, the last `control` line of the record d
 
 ### The retest operation
 
-`{"op":"retest"}` runs the checks behind closed findings again. An operator and an approver can run it. It takes no field. It runs while the gateway is stopped too, as `check` does.
+`{"op":"retest"}` runs the checks behind closed findings and open human-only findings again. It also runs every check with `retest = "always"` on every target of the scope file, whatever the profile of the target. `package-below-fixed` is such a check. An operator and an approver can run it. It takes no field. It runs while the gateway is stopped too, as `check` does.
 
-First the gateway reads the whole record, with the writer lock held, so no line is written in the middle of the read. A finding is a pair of target and check id. The lines of a pair are the lines with kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, the pair's `target` and the pair's check id in `outputs.check`. The gateway runs two kinds of pair:
+First the gateway reads the whole record, with the writer lock held, so no line is written in the middle of the read. A finding is a pair of target and check id. The lines of a pair are the lines with kind `check`, component `gateway`, action `check`, `fix_plan` or `retest`, the pair's `target` and the pair's check id in `outputs.check`. The gateway picks two kinds of pair:
 
 *   A closed pair: a line of the pair has state `finding`, and a later line closes it. That later line is a line of the pair with state `clean`, or an `outcome` line, action `apply`, state `applied`. The `corr` of that `outcome` line is the plan id in `outputs.plan.plan_id` of a line of the pair. A closed pair stays closed, so every later `retest` runs it, also after the weakness returns or its plan is reversed. A weakness that returns is reported at each run, until it is closed again or its target leaves the scope file.
 *   An open human-only pair: its check id names a built-in check of class `human-only`, such as `package-below-fixed`, a line of the pair has state `finding`, and the latest line of the pair is not `clean`. So the timer writes the `clean` line that closes a package finding once a person upgrades the package.
 
-Then the gateway loads the scope file, as `check` does. It runs the targets of those pairs in scope-file order. On each target, it runs the gate of `scope_check`, then only the checks of the target's pairs and the checks that they require, as `check` runs them. It reads `os_release` first on each target. A target that the scope file does not hold is not run and goes to `skipped`. A pair whose check id names no built-in check is not run and goes to `skipped_checks`. That happens after a check is renamed or removed. A target on which no check of its pairs lists the distribution gets the target line of `check`.
+Then the gateway loads the scope file, as `check` does. It runs every target in scope-file order, also a target with no line in the record. On each target, it runs the gate of `scope_check`. Then it runs the checks of the target's pairs, every check with `retest = "always"`, and the checks that they require. Each check runs once per target. The gateway reads `os_release` first on each target. A target that the scope file does not hold is not run and goes to `skipped`. A pair whose check id names no built-in check is not run and goes to `skipped_checks`. That happens after a check is renamed or removed. A target on which none of these checks lists the distribution gets the target line of `check`.
 
 The record lines and the response entries are those of `check`, with action `retest`. The response adds `skipped` and `skipped_checks`:
 
@@ -931,7 +934,7 @@ The record lines and the response entries are those of `check`, with action `ret
 {"ok":true,"lines":[{"target":"<name>","check":"<id or null>","state":"<state>","reason":"<reason or null>","items":[],"results":[],"fingerprint":"<fp>"}],"skipped":["<name>"],"skipped_checks":[{"target":"<name>","check":"<id>"}],"fingerprint":"<fp of the last line>"}
 ```
 
-With no pair to run, the gateway writes one line, as `check` does for a scope file with no target: kind `check`, action `retest`, `target` null, state `clean`, and `outputs` `{"targets":0,"skipped":[<names>],"skipped_checks":[<pairs>]}`. The response then has `"lines":[]`.
+If the scope file holds no target, the gateway writes one line, as `check` does: kind `check`, action `retest`, `target` null, state `clean`, and `outputs` `{"targets":0,"skipped":[<names>],"skipped_checks":[<pairs>]}`. The response then has `"lines":[]`.
 
 The refusals:
 

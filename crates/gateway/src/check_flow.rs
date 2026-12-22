@@ -6,7 +6,8 @@
 //! `checks::Library::built_in()` once at start. A run of `check` gives the reads of a target
 //! to one batch (`batch_reads`, then `read::inspect_batch` in `main.rs`) and evaluates the
 //! checks of the target's profile from the batch's results (`run_batch`). Each check line then
-//! carries the profile, or `requirement` for a required check outside it. `retest` and
+//! carries the profile, or `requirement` for a required check outside it. `retest` runs the
+//! checks that `retest_checks` picks for a target, whatever its profile. `retest` and
 //! `fix_plan` read one fact per call through `run`: it reads `os_release` first, then each
 //! read of the checks once, in check-id order and read order. Both evaluate the checks with
 //! `Check::evaluate`, a required check before the checks that require it. `run` takes the read
@@ -177,6 +178,19 @@ fn requirement_order<'a>(library: &'a Library, checks: &[&'a Check]) -> Vec<&'a 
         visit(library, check, &mut seen, &mut order);
     }
     order
+}
+
+/// The checks that `retest` runs on one target, in id order: every check with
+/// `retest = "always"`, and each check whose id is in `ids`, the target's pairs that
+/// `retest.rs` picks from the record.
+pub fn retest_checks<'a>(library: &'a Library, ids: &BTreeSet<String>) -> Vec<&'a Check> {
+    // The library refuses a check outside `strict`, so this profile holds every check.
+    library
+        .profile("strict")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|check| check.retest() == "always" || ids.contains(check.id()))
+        .collect()
 }
 
 /// The key of the read of `os_release`, which every run reads first.
@@ -797,6 +811,67 @@ read = [{ fact = "listening", argument = "8080", finding_when = { equals = "non-
         assert_eq!(lines[0].state, "clean");
         assert_eq!(lines[1].state, "finding");
         assert_eq!(lines[1].reason, None);
+    }
+
+    /// An area file of `ssh` with an `always` check in `strict` only, between two checks that
+    /// keep the default `retest`, `findings`.
+    const RETEST: &str = r#"
+[defaults]
+area = "ssh"
+class = "human-only"
+distributions = ["debian 13"]
+profiles = ["baseline", "strict"]
+exposure = "hardening"
+
+[[check]]
+id = "z-findings"
+title = "Password login is off"
+advice = "Some advice."
+read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
+
+[[check]]
+id = "m-always"
+title = "The port is closed"
+advice = "Some advice."
+profiles = ["strict"]
+retest = "always"
+read = [{ fact = "listening", argument = "8080", finding_when = { equals = "non-local firewall=allowed" } }]
+
+[[check]]
+id = "a-findings"
+title = "Password login is off"
+advice = "Some advice."
+read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
+"#;
+
+    /// The ids of the checks that `retest_checks` gives for these ids of the record.
+    fn retest_ids(library: &Library, ids: &[&str]) -> Vec<String> {
+        let ids = ids.iter().map(|id| id.to_string()).collect();
+        retest_checks(library, &ids)
+            .iter()
+            .map(|check| check.id().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn retest_runs_the_always_checks_and_the_given_ones() {
+        let library = Library::parse_area("ssh", RETEST).unwrap();
+        assert_eq!(retest_ids(&library, &[]), ["m-always"]);
+        assert_eq!(
+            retest_ids(&library, &["z-findings"]),
+            ["m-always", "z-findings"]
+        );
+        assert_eq!(
+            retest_ids(&library, &["a-findings"]),
+            ["a-findings", "m-always"]
+        );
+        assert_eq!(retest_ids(&library, &["m-always"]), ["m-always"]);
+    }
+
+    #[test]
+    fn retest_runs_nothing_without_an_always_check_or_an_id() {
+        let library = Library::parse_area("ssh", REQUIRES).unwrap();
+        assert!(retest_ids(&library, &[]).is_empty());
     }
 
     #[test]

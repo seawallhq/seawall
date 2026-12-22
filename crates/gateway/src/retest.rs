@@ -1,4 +1,6 @@
-//! The gateway operation `retest`: which pairs of target and check id the re-test runs.
+//! The gateway operation `retest`: which pairs of target and check id of the record the re-test
+//! runs. It also runs every check with `retest = "always"` on every target of the scope file,
+//! which needs no record line: `check_flow::retest_checks` adds those checks to the pairs.
 //!
 //! A pair is closed when the record holds a check line of the pair with state `finding` and,
 //! after it, either a check line of the pair with state `clean` or an `outcome` line, action
@@ -45,7 +47,7 @@ pub struct Scanner {
     plans: HashMap<String, Pair>,
 }
 
-/// The pairs that `retest` runs and the pairs it cannot run.
+/// The pairs of the record that `retest` runs and the pairs it cannot run.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// The check ids to run on each target, both sorted.
