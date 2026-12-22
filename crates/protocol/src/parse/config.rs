@@ -11,7 +11,7 @@
 //! value of its own prints `present`. A line that the program refuses is an error, so a file that the
 //! program does not start with never gives a value.
 
-use super::{ParseError, all_digits};
+use super::{ParseError, all_digits, is_space};
 use crate::tables::{ConfigFile, ConfigParser};
 
 mod aide;
@@ -177,11 +177,6 @@ impl Includes<'_> {
         }
         Ok(texts)
     }
-}
-
-/// The characters that the C library's `isspace` takes for blanks.
-fn is_space(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
 }
 
 /// A whole number with an optional sign, in its shortest form.

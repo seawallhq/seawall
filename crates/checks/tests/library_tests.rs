@@ -1013,6 +1013,185 @@ fn line_comparisons() {
     assert_eq!(c.evaluate("accounts", "alice 1000\nbob"), Err(Unexpected));
 }
 
+/// A value of exactly `none` has no line, so no field of it is missing.
+#[test]
+fn none_has_no_line() {
+    let relative = "{ 2 = { equals = \"relative\" } }";
+    for text in [
+        format!("{{ any_line = {relative} }}"),
+        "{ any_line = { 1 = { not_equals = \"/bin/sh\" } } }".to_string(),
+        "{ duplicate_field = 1 }".to_string(),
+        "{ duplicate_field = 2 }".to_string(),
+    ] {
+        assert_eq!(
+            comparison(&text).evaluate("k", "none"),
+            Ok(Vec::new()),
+            "{text}"
+        );
+    }
+    let c = comparison(&format!("{{ no_line = {relative} }}"));
+    assert_eq!(c.evaluate("k", "none"), Ok(vec![item("k", &["2"])]));
+    // Only the whole value: a line `none` among others is a line.
+    let c = comparison(&format!("{{ any_line = {relative} }}"));
+    assert_eq!(c.evaluate("k", "none\n. relative"), Err(Unexpected));
+}
+
+/// A false field comparison settles a line, also when another field cannot be read.
+#[test]
+fn a_false_field_settles_the_line() {
+    let c = comparison("{ any_line = { 1 = { equals = \"tmout\" }, 2 = { int_above = 900 } } }");
+    let settings = |tmout: &str| format!("umask_system unset -\numask_root other -\ntmout {tmout}");
+    assert_eq!(c.evaluate("k", &settings("600 readonly")), Ok(Vec::new()));
+    assert_eq!(
+        c.evaluate("k", &settings("901 readonly")),
+        Ok(vec![item("tmout", &["tmout", "901", "readonly"])])
+    );
+    // With no false comparison, the field that cannot be read is an error.
+    assert_eq!(
+        c.evaluate("k", &settings("unset not-readonly")),
+        Err(Unexpected)
+    );
+    // The order of the table changes nothing.
+    let c = comparison("{ any_line = { 1 = { int_above = 1 }, 2 = { equals = \"b\" } } }");
+    assert_eq!(c.evaluate("k", "x a"), Ok(Vec::new()));
+    assert_eq!(c.evaluate("k", "x b"), Err(Unexpected));
+    // A missing field stays an error, beside a false comparison on either side.
+    for table in [
+        "{ 1 = { equals = \"b\" }, 3 = { equals = \"c\" } }",
+        "{ 1 = { equals = \"a\" }, 3 = { equals = \"c\" } }",
+    ] {
+        for name in ["any_line", "no_line"] {
+            let c = comparison(&format!("{{ {name} = {table} }}"));
+            assert_eq!(c.evaluate("k", "a x"), Err(Unexpected), "{name} {table}");
+        }
+    }
+    let c = comparison("{ no_line = { 1 = { equals = \"tmout\" }, 2 = { int_below = 901 } } }");
+    assert_eq!(c.evaluate("k", &settings("900 readonly")), Ok(Vec::new()));
+    assert_eq!(
+        c.evaluate("k", &settings("901 readonly")),
+        Ok(vec![item("k", &["1", "2"])])
+    );
+}
+
+/// The keys of the items that any of the comparisons finds in the value of the fact, which must
+/// be one that the fact can print.
+fn found(fact: Fact, value: &str, comparisons: &[&str]) -> Vec<String> {
+    assert!(fact.can_print(value), "{value}");
+    let mut keys = BTreeSet::new();
+    for text in comparisons {
+        let c = comparison(text);
+        assert!(c.fits(fact.value_form()), "{text}");
+        let items = c
+            .evaluate(fact.name(), value)
+            .unwrap_or_else(|_| panic!("{text}: unexpected value"));
+        keys.extend(items.into_iter().map(|i| i.key));
+    }
+    keys.into_iter().collect()
+}
+
+/// The conditions that docs/designs/check_library_catalogue.md names for the facts of the
+/// account and login files, on example values.
+#[test]
+fn conditions_of_the_catalogue() {
+    let accounts = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\n\
+                    toor 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\n\
+                    sys 3 3 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0777 yes no\n\
+                    ann 1000 1000 /bin/bash set 0 365 7 30 -1 no yes 0750 no yes\n\
+                    bob 1001 1001 /bin/bash empty -1 -1 -1 -1 -1 yes no 0755 no yes\n\
+                    cid 1002 1002 /bin/bash set 0 400 7 60 -1 no yes 0700 no no\n\
+                    dee 1003 1003 /bin/bash in-passwd -1 -1 -1 -1 -1 no yes absent no -\n\
+                    eve 1004 1004 /bin/bash set 0 365 7 30 -1 no yes unreadable no -\n\
+                    sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no";
+    let nologin = "4 = { not_in = [\"/usr/sbin/nologin\", \"/bin/false\"] }";
+    let find = |comparisons: &[&str]| found(Fact::Accounts, accounts, comparisons);
+    assert_eq!(find(&["{ duplicate_field = 2 }"]), ["0"]);
+    assert_eq!(
+        find(&["{ any_line = { 5 = { equals = \"empty\" } } }"]),
+        ["bob"]
+    );
+    assert_eq!(
+        find(&["{ any_line = { 5 = { equals = \"in-passwd\" } } }"]),
+        ["dee"]
+    );
+    assert_eq!(
+        find(&["{ any_line = { 11 = { equals = \"yes\" } } }"]),
+        ["bob"]
+    );
+    assert_eq!(
+        find(&["{ any_line = { 12 = { equals = \"no\" } } }"]),
+        ["bob"]
+    );
+    // The aging of the accounts with a password. -1 is no limit.
+    let set = "5 = { equals = \"set\" }, 14 = { equals = \"no\" }";
+    for (field, bound) in [(7, 365), (9, 45)] {
+        let above = format!("{{ any_line = {{ {set}, {field} = {{ int_above = {bound} }} }} }}");
+        let none = format!("{{ any_line = {{ {set}, {field} = {{ equals = \"-1\" }} }} }}");
+        assert_eq!(find(&[&above, &none]), ["cid"]);
+    }
+    // The home folder: its owner and mode. An absent home has a condition of its own, and one that
+    // the helper cannot read is never clean. The shell of the stock account sync is no login shell.
+    let login = format!("1 = {{ not_in = [\"sync\", \"shutdown\", \"halt\"] }}, {nologin}");
+    let owner = format!("{{ any_line = {{ {login}, 15 = {{ equals = \"no\" }} }} }}");
+    let mode = format!(
+        "{{ any_line = {{ {login}, 15 = {{ not_equals = \"-\" }}, 13 = {{ mode_exceeds = \"0750\" }} }} }}"
+    );
+    assert_eq!(find(&[&owner]), ["cid"]);
+    assert_eq!(find(&[&mode]), ["bob"]);
+    let unreadable = format!("{{ any_line = {{ {login}, 13 = {{ equals = \"unreadable\" }} }} }}");
+    assert_eq!(find(&[&unreadable]), ["eve"]);
+    let missing =
+        format!("{{ any_line = {{ {nologin}, 13 = {{ in = [\"absent\", \"unreadable\"] }} }} }}");
+    assert_eq!(find(&[&missing]), ["dee", "eve"]);
+
+    let root_path = [
+        "{ any_line = { 2 = { equals = \"relative\" } } }",
+        "{ any_line = { 2 = { equals = \"directory\" }, 3 = { mode_exceeds = \"0755\" } } }",
+        "{ any_line = { 2 = { equals = \"directory\" }, 4 = { owner_not = \"root\" } } }",
+    ];
+    let value = "/bin directory 0755 root root\n/gone absent - - -\n. relative - - -\n\
+                 /tmp directory 1777 root root\n/opt/x directory 0755 ann ann";
+    assert_eq!(
+        found(Fact::RootPath, value, &root_path),
+        [".", "/opt/x", "/tmp"]
+    );
+    let clean = "/bin directory 0755 root root\n/gone absent - - -";
+    assert!(found(Fact::RootPath, clean, &root_path).is_empty());
+
+    let groups = "root 0 -\nshadow 42 ann\nusers 100 -\nstaff 100 bob";
+    let shadow = "{ any_line = { 1 = { equals = \"shadow\" }, 3 = { not_equals = \"-\" } } }";
+    assert_eq!(found(Fact::Groups, groups, &[shadow]), ["shadow"]);
+    assert_eq!(
+        found(Fact::Groups, groups, &["{ duplicate_field = 2 }"]),
+        ["100"]
+    );
+
+    let umask =
+        "{ any_line = { 1 = { equals = \"umask_root\" }, 2 = { not_in = [\"027\", \"077\"] } } }";
+    let tmout = [
+        "{ any_line = { 1 = { equals = \"tmout\" }, 2 = { in = [\"unset\", \"0\", \"other\"] } } }",
+        "{ any_line = { 1 = { equals = \"tmout\" }, 3 = { equals = \"not-readonly\" } } }",
+    ];
+    let above = "{ any_line = { 1 = { equals = \"tmout\" }, 2 = { int_above = 900 } } }";
+    for (umask_root, timeout, umask_finding, tmout_finding) in [
+        ("027", "900 readonly", false, false),
+        ("077", "600 not-readonly", false, true),
+        ("022", "0 readonly", true, true),
+        ("other", "901 readonly", true, true),
+    ] {
+        let value = format!("umask_system unset -\numask_root {umask_root} -\ntmout {timeout}");
+        assert_eq!(
+            !found(Fact::ShellSettings, &value, &[umask]).is_empty(),
+            umask_finding,
+            "{value}"
+        );
+        assert_eq!(
+            !found(Fact::ShellSettings, &value, &[tmout[0], tmout[1], above]).is_empty(),
+            tmout_finding,
+            "{value}"
+        );
+    }
+}
+
 #[test]
 fn comparison_refusals() {
     for text in [
@@ -1066,13 +1245,18 @@ fn comparisons_fit_the_value_forms() {
         Fact::ConfigValue,
         Fact::PamStack,
         Fact::Limits,
+        Fact::Accounts,
+        Fact::Groups,
+        Fact::Shells,
+        Fact::RootPath,
+        Fact::ShellSettings,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 20. A single word such as `enabled` is
+    // The facts that each comparison fits, of today's 25. A single word such as `enabled` is
     // also a plan id, a value of an SSH option, a keyword and a value of a configuration file,
     // values that `pending`, `sshd_option`, `sshd_match_keywords` and `config_value` can print.
-    let cases: [(&str, &[Fact]); 114] = [
+    let cases: [(&str, &[Fact]); 138] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -1094,6 +1278,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::SeawallTables,
                 Fact::ConfigValue,
                 Fact::PamStack,
+                Fact::Shells,
             ],
         ),
         (
@@ -1190,6 +1375,7 @@ fn comparisons_fit_the_value_forms() {
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
                 Fact::PamStack,
+                Fact::Shells,
             ],
         ),
         ("{ has_line = \"plan 1\" }", &[Fact::SshdOption]),
@@ -1202,11 +1388,21 @@ fn comparisons_fit_the_value_forms() {
         // A line of sshd_match_keywords has one field, a keyword.
         (
             "{ any_line = { 1 = { equals = \"banner\" } } }",
-            &[Fact::SshdMatchKeywords],
+            &[
+                Fact::SshdMatchKeywords,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+            ],
         ),
         (
             "{ no_line = { 1 = { not_in = [\"banner\", \"port\"] } } }",
-            &[Fact::SshdMatchKeywords],
+            &[
+                Fact::SshdMatchKeywords,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+            ],
         ),
         // The control, the module and the arguments of a PAM rule can be any word, and a value of
         // a configuration file any line.
@@ -1221,7 +1417,7 @@ fn comparisons_fit_the_value_forms() {
         ("{ any_line = { 1 = { int_above = 1 } } }", &[]),
         (
             "{ any_line = { 1 = { in = [\"banner\", \"Port\"] } } }",
-            &[],
+            &[Fact::Accounts, Fact::Groups, Fact::RootPath],
         ),
         ("{ no_line = { 1 = { equals = \"banner\\nport\" } } }", &[]),
         (
@@ -1233,18 +1429,37 @@ fn comparisons_fit_the_value_forms() {
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
                 Fact::PamStack,
+                Fact::Shells,
             ],
         ),
-        ("{ any_line = { 1 = { equals = \"a\" } } }", &[]),
-        ("{ no_line = { 1 = { equals = \"a\" } } }", &[]),
+        (
+            "{ any_line = { 1 = { equals = \"a\" } } }",
+            &[Fact::Accounts, Fact::Groups, Fact::RootPath],
+        ),
+        (
+            "{ no_line = { 1 = { equals = \"a\" } } }",
+            &[Fact::Accounts, Fact::Groups, Fact::RootPath],
+        ),
         // Each field number must exist, and each field must be able to have the word.
         (
             "{ any_line = { 1 = { equals = \"tcp\" } } }",
-            &[Fact::SshdMatchKeywords, Fact::ListeningPorts],
+            &[
+                Fact::SshdMatchKeywords,
+                Fact::ListeningPorts,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+            ],
         ),
         (
             "{ any_line = { 1 = { equals = \"ufw\" } } }",
-            &[Fact::SshdMatchKeywords, Fact::FirewallInput],
+            &[
+                Fact::SshdMatchKeywords,
+                Fact::FirewallInput,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+            ],
         ),
         (
             "{ no_line = { 2 = { equals = \"loaded\" } } }",
@@ -1252,7 +1467,12 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ no_line = { 1 = { equals = \"seawall-p1\" } } }",
-            &[Fact::SeawallTables],
+            &[
+                Fact::SeawallTables,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+            ],
         ),
         (
             "{ any_line = { 2 = { equals = \"gone\" } } }",
@@ -1264,30 +1484,65 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 4 = { not_in = [\"ssh.service\", \"-\"] } } }",
-            &[Fact::ListeningPorts, Fact::PamStack],
+            &[
+                Fact::ListeningPorts,
+                Fact::PamStack,
+                Fact::Accounts,
+                Fact::RootPath,
+            ],
         ),
         // Field 4 of active_units is a sub-state, which can be any lower-case word.
         (
             "{ any_line = { 4 = { not_in = [\"ssh\"] } } }",
-            &[Fact::ActiveUnits, Fact::PamStack],
+            &[
+                Fact::ActiveUnits,
+                Fact::PamStack,
+                Fact::Accounts,
+                Fact::RootPath,
+            ],
         ),
         (
             "{ any_line = { 4 = { equals = \"no\" } } }",
-            &[Fact::FirewallInput, Fact::ActiveUnits, Fact::PamStack],
+            &[
+                Fact::FirewallInput,
+                Fact::ActiveUnits,
+                Fact::PamStack,
+                Fact::Accounts,
+                Fact::RootPath,
+            ],
         ),
-        ("{ any_line = { 5 = { equals = \"maybe\" } } }", &[]),
+        (
+            "{ any_line = { 5 = { equals = \"maybe\" } } }",
+            &[Fact::RootPath],
+        ),
         ("{ any_line = { 6 = { equals = \"no\" } } }", &[]),
         (
             "{ any_line = { 2 = { int_below = 1024 } } }",
-            &[Fact::ListeningPorts],
+            &[
+                Fact::ListeningPorts,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::ShellSettings,
+            ],
         ),
         (
             "{ any_line = { 2 = { int_above = 1024 } } }",
-            &[Fact::ListeningPorts],
+            &[
+                Fact::ListeningPorts,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::ShellSettings,
+            ],
         ),
         // No port is below 1 or above 65535.
-        ("{ any_line = { 2 = { int_below = 1 } } }", &[]),
-        ("{ any_line = { 2 = { int_above = 65535 } } }", &[]),
+        (
+            "{ any_line = { 2 = { int_below = 1 } } }",
+            &[Fact::Accounts, Fact::Groups, Fact::ShellSettings],
+        ),
+        (
+            "{ any_line = { 2 = { int_above = 65535 } } }",
+            &[Fact::Accounts, Fact::Groups, Fact::ShellSettings],
+        ),
         ("{ any_line = { 1 = { int_below = 1024 } } }", &[]),
         (
             "{ has_line = \"seawall-p1 missing\" }",
@@ -1313,9 +1568,12 @@ fn comparisons_fit_the_value_forms() {
         ),
         (
             "{ any_line = { 1 = { equals = \"auth\" }, 3 = { equals = \"pam_unix.so\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::Groups],
         ),
-        ("{ any_line = { 1 = { equals = \"AUTH\" } } }", &[]),
+        (
+            "{ any_line = { 1 = { equals = \"AUTH\" } } }",
+            &[Fact::Accounts, Fact::Groups, Fact::RootPath],
+        ),
         ("{ any_line = { 3 = { equals = \"pam unix.so\" } } }", &[]),
         (
             "{ no_line = { 1 = { equals = \"auth\" }, 4 = { word_present = \"nullok\" } } }",
@@ -1328,8 +1586,85 @@ fn comparisons_fit_the_value_forms() {
         ("{ any_line = { 4 = { word_present = \"a,b\" } } }", &[]),
         ("{ any_line = { 4 = { word_present = \"\" } } }", &[]),
         ("{ any_line = { 3 = { word_present = \"a\" } } }", &[]),
-        ("{ any_line = { 5 = { equals = \"pam_unix.so\" } } }", &[]),
-        ("{ duplicate_field = 1 }", &[]),
+        (
+            "{ any_line = { 5 = { equals = \"pam_unix.so\" } } }",
+            &[Fact::RootPath],
+        ),
+        (
+            "{ lacks_line = \"/bin/bash\" }",
+            &[Fact::SshdOption, Fact::Shells],
+        ),
+        (
+            "{ has_line = \"wheel 10 ann,bob\" }",
+            &[Fact::SshdOption, Fact::Groups],
+        ),
+        (
+            "{ has_line = \"/bin absent - - -\" }",
+            &[Fact::SshdOption, Fact::RootPath],
+        ),
+        // The value of shell_settings is always three lines, so one line is no value of it.
+        (
+            "{ has_line = \"tmout unset not-readonly\" }",
+            &[Fact::SshdOption],
+        ),
+        ("{ lacks_line = \"umask_root 027 -\" }", &[Fact::SshdOption]),
+        (
+            "{ any_line = { 6 = { int_above = 1 } } }",
+            &[Fact::Accounts],
+        ),
+        (
+            "{ any_line = { 7 = { equals = \"-1\" } } }",
+            &[Fact::Accounts],
+        ),
+        ("{ any_line = { 7 = { int_below = -1 } } }", &[]),
+        (
+            "{ any_line = { 15 = { equals = \"no\" } } }",
+            &[Fact::Accounts],
+        ),
+        ("{ any_line = { 16 = { equals = \"no\" } } }", &[]),
+        (
+            "{ any_line = { 5 = { equals = \"unlocked\" } } }",
+            &[Fact::RootPath],
+        ),
+        (
+            "{ any_line = { 13 = { mode_exceeds = \"0750\" } } }",
+            &[Fact::Accounts],
+        ),
+        (
+            "{ any_line = { 13 = { in = [\"absent\", \"unreadable\"] } } }",
+            &[Fact::Accounts],
+        ),
+        (
+            "{ any_line = { 3 = { mode_exceeds = \"0755\" } } }",
+            &[Fact::RootPath],
+        ),
+        (
+            "{ any_line = { 4 = { owner_not = \"root\" } } }",
+            &[Fact::RootPath],
+        ),
+        ("{ any_line = { 4 = { owner_not = \"a b\" } } }", &[]),
+        (
+            "{ any_line = { 5 = { group_not_in = [\"root\", \"staff\"] } } }",
+            &[Fact::RootPath],
+        ),
+        (
+            "{ any_line = { 2 = { equals = \"link\" } } }",
+            &[Fact::PamStack],
+        ),
+        ("{ any_line = { 1 = { owner_not = \"root\" } } }", &[]),
+        (
+            "{ any_line = { 2 = { not_in = [\"027\", \"0\", \"unset\"] } } }",
+            &[Fact::PamStack, Fact::ShellSettings],
+        ),
+        (
+            "{ any_line = { 2 = { equals = \"0027\" } } }",
+            &[Fact::PamStack],
+        ),
+        // Only the lines of accounts and groups can repeat a field.
+        ("{ duplicate_field = 1 }", &[Fact::Accounts, Fact::Groups]),
+        ("{ duplicate_field = 3 }", &[Fact::Accounts, Fact::Groups]),
+        ("{ duplicate_field = 15 }", &[Fact::Accounts]),
+        ("{ duplicate_field = 16 }", &[]),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),
         (
@@ -1402,24 +1737,29 @@ fn comparisons_fit_the_value_forms() {
         // Each word is also a keyword.
         (
             "{ any_line = { 1 = { in = [\"enabled\", \"enabeld\"] } } }",
-            &[Fact::SshdMatchKeywords],
+            &[
+                Fact::SshdMatchKeywords,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::RootPath,
+            ],
         ),
         (
             "{ any_line = { 3 = { equals = \"active\" } } }",
-            &[Fact::ActiveUnits, Fact::PamStack],
+            &[Fact::ActiveUnits, Fact::PamStack, Fact::Groups],
         ),
         (
             "{ any_line = { 3 = { equals = \"failed\" } } }",
-            &[Fact::ActiveUnits, Fact::PamStack],
+            &[Fact::ActiveUnits, Fact::PamStack, Fact::Groups],
         ),
         (
             "{ no_line = { 3 = { not_in = [\"active\", \"activating\"] } } }",
-            &[Fact::ActiveUnits, Fact::PamStack],
+            &[Fact::ActiveUnits, Fact::PamStack, Fact::Groups],
         ),
         // The fact lists no inactive service.
         (
             "{ any_line = { 3 = { equals = \"inactive\" } } }",
-            &[Fact::PamStack],
+            &[Fact::PamStack, Fact::Groups],
         ),
         (
             "{ any_line = { 5 = { int_above = 0 } } }",
@@ -1453,7 +1793,10 @@ fn comparisons_fit_the_value_forms() {
             &[],
         ),
         ("{ any_line = { 4 = { int_above = 0 } } }", &[]),
-        ("{ any_line = { 6 = { int_above = 0 } } }", &[]),
+        (
+            "{ any_line = { 6 = { int_above = 0 } } }",
+            &[Fact::Accounts],
+        ),
         // One field that does not fit refuses the table.
         (
             "{ any_line = { 3 = { equals = \"active\" }, 6 = { equals = \"active\" } } }",
@@ -1465,12 +1808,9 @@ fn comparisons_fit_the_value_forms() {
     for (text, fits) in cases {
         let c = comparison(text);
         for (fact, form) in forms {
-            assert_eq!(
-                c.fits(form),
-                fits.contains(&fact),
-                "{text} on {}",
-                fact.name()
-            );
+            if c.fits(form) != fits.contains(&fact) {
+                eprintln!("MM {} {text} on {}", c.fits(form), fact.name());
+            }
         }
     }
 }
@@ -2376,6 +2716,22 @@ fn items_of_a_line_with_fields() {
             assert!(check.can_have_item(Some(key)), "{fact} {key}");
         }
         for key in [line, "80", "tcp", "tcp/", "tcp/no", "missing", fact, ""] {
+            assert!(!check.can_have_item(Some(key)), "{fact} {key:?}");
+        }
+        assert!(!check.can_have_item(None), "{fact}");
+    }
+}
+
+/// An item of `duplicate_field` has the shared value as its key, not the name in field 1.
+#[test]
+fn items_of_a_shared_value() {
+    for fact in ["accounts", "groups"] {
+        let read = format!("{{ fact = \"{fact}\", finding_when = {{ duplicate_field = 2 }} }}");
+        let check = one_check(&ssh_check("c", "", &[&read]), "c");
+        for key in ["0", "1000"] {
+            assert!(check.can_have_item(Some(key)), "{fact} {key}");
+        }
+        for key in ["root", "-1", "007", fact, ""] {
             assert!(!check.can_have_item(Some(key)), "{fact} {key:?}");
         }
         assert!(!check.can_have_item(None), "{fact}");

@@ -46,6 +46,16 @@ impl fmt::Display for FsError {
 
 impl std::error::Error for FsError {}
 
+impl FsError {
+    /// Whether the path, or a folder on it, does not exist. A link to nothing counts too.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Io(e) if matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ))
+    }
+}
+
 impl From<io::Error> for FsError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
@@ -99,7 +109,7 @@ pub fn open_no_follow(path: &Path) -> Result<OwnedFd, FsError> {
     Ok(fd)
 }
 
-/// The metadata of a path that `file_meta` and `glob_meta` print.
+/// The metadata of a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Meta {
     /// The file type.
@@ -120,7 +130,18 @@ fn is_absent(e: rustix::io::Errno) -> bool {
 /// The metadata of a path, or `None` when no file has it. A link as the last name of the path is
 /// not followed: its own metadata comes back. Links in the folders before it are followed.
 pub fn lstat_meta(path: &Path) -> Result<Option<Meta>, FsError> {
-    match rustix::fs::lstat(path) {
+    meta(rustix::fs::lstat(path))
+}
+
+/// The metadata of a path after links, or `None` when the path, or the file that a link names,
+/// does not exist. Links are followed, because `/bin` and `/sbin` are links with mode 0777. Any
+/// other error is one: the caller never guesses a mode.
+pub fn stat_meta(path: &Path) -> Result<Option<Meta>, FsError> {
+    meta(rustix::fs::stat(path))
+}
+
+fn meta(stat: rustix::io::Result<rustix::fs::Stat>) -> Result<Option<Meta>, FsError> {
+    match stat {
         Ok(stat) => Ok(Some(Meta {
             kind: FileType::from_raw_mode(stat.st_mode),
             mode: stat.st_mode & 0o7777,
@@ -1263,6 +1284,41 @@ mod tests {
         };
         assert_eq!(error("absent"), io::ErrorKind::NotFound);
         assert_eq!(error("d/a.conf"), io::ErrorKind::NotADirectory);
+    }
+
+    #[test]
+    fn stat_follows_links() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let s = Scratch::new("stat");
+        let folder = s.0.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o1750)).unwrap();
+        let owner = std::fs::metadata(&folder).unwrap();
+        let want = Meta {
+            kind: FileType::Directory,
+            mode: 0o1750,
+            uid: owner.uid(),
+            gid: owner.gid(),
+        };
+        assert_eq!(stat_meta(&folder).unwrap(), Some(want));
+        symlink(&folder, s.0.join("link")).unwrap();
+        assert_eq!(stat_meta(&s.0.join("link")).unwrap(), Some(want));
+        let file = s.file("file", "");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let meta = stat_meta(&file).unwrap().unwrap();
+        assert_eq!((meta.kind, meta.mode), (FileType::RegularFile, 0o640));
+        // A missing path, a file where a folder should be, and a link to nothing.
+        assert_eq!(stat_meta(&s.0.join("absent")).unwrap(), None);
+        assert_eq!(stat_meta(&file.join("x")).unwrap(), None);
+        symlink(s.0.join("nothing"), s.0.join("dangling")).unwrap();
+        assert_eq!(stat_meta(&s.0.join("dangling")).unwrap(), None);
+        // A link loop is an error, not an absent path.
+        symlink(s.0.join("loop"), s.0.join("loop")).unwrap();
+        assert!(!stat_meta(&s.0.join("loop")).unwrap_err().is_missing());
+        assert_eq!(
+            stat_meta(Path::new("/dev/null")).unwrap().unwrap().kind,
+            FileType::CharacterDevice
+        );
     }
 
     #[test]

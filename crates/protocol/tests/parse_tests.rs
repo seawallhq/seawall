@@ -7,20 +7,27 @@ use std::path::{Path, PathBuf};
 
 use ed25519_dalek::SigningKey;
 use protocol::facts::{Fact, MAX_OUTPUT, ValueForm};
-use protocol::parse::ParseError;
 use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::cgroup::unit;
 use protocol::parse::dpkg_status::{PackageVersion, package_version};
 use protocol::parse::nft::{Firewall, firewall};
 use protocol::parse::nft_input::{RuledPorts, firewall_input, seawall_tables};
 use protocol::parse::os_release;
-use protocol::parse::passwd_shadow::{Letter, account_state, expiry, status_letter};
+use protocol::parse::passwd_shadow::{
+    self, AccountContext, Letter, account_state, accounts_value, expiry, group_name, groups_value,
+    owner_name, status_letter,
+};
+use protocol::parse::shell_settings::{
+    self, LoginFiles, environment_path, login_defs_value, read_script, root_folders,
+    root_path_value, uid_min,
+};
 use protocol::parse::ss::{Listening, Socket, listening, sockets};
 use protocol::parse::sshd::{
     Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, match_flags, match_keywords, option,
     password_login,
 };
 use protocol::parse::systemd_show::{self, active_units};
+use protocol::parse::{FileMeta, ParseError};
 use protocol::sshsig::PublicKey;
 
 const TOKEN: &str = "seawall-fixture-secret";
@@ -401,6 +408,7 @@ fn fixtures_hold_no_secret_in_any_output() {
         "os_release",
         "sshd",
         "passwd_shadow",
+        "shell_settings",
         "dpkg_status",
         "ss",
         "nft",
@@ -433,6 +441,23 @@ fn fixtures_hold_no_secret_in_any_output() {
                 format!("{:?}", seawall_tables(&text, &tables(&["seawall-p1"]))),
                 format!("{:?}", active_units(&text)),
                 format!("{:?}", systemd_show::unit(&text)),
+                format!("{:?}", accounts(&text, &text, &text)),
+                format!("{:?}", passwd_shadow::shadow(&text)),
+                format!(
+                    "{:?}",
+                    passwd_shadow::group(&text).and_then(|g| groups_value(&g))
+                ),
+                format!("{:?}", uid_min(&text)),
+                format!("{:?}", login_defs_value(&text, "ENV_SUPATH")),
+                format!("{:?}", root_folders(&text, &text)),
+                shell_settings::shells(&text),
+                shell_settings::shell_settings(&LoginFiles {
+                    profile: text.clone(),
+                    bash_bashrc: text.clone(),
+                    profile_d: vec![("a.sh".to_string(), text.clone())],
+                    root_profile: text.clone(),
+                    root_bashrc: text.clone(),
+                }),
             ];
             // `unit` reads one block, and the secret is in the first one.
             if let Some((first, _)) = text.split_once("\n\n") {
@@ -450,7 +475,7 @@ fn fixtures_hold_no_secret_in_any_output() {
             files += 1;
         }
     }
-    assert!(files >= 40, "{files} fixture files");
+    assert!(files >= 70, "{files} fixture files");
 }
 
 // --- os_release ---------------------------------------------------------------------------------
@@ -2435,5 +2460,1034 @@ fn approvers_reasons() {
     assert_eq!(all.map(ApproversError::reason), approvers::REASONS);
     for e in all {
         assert!(ValueForm::ApproverKeys.check(&format!("invalid {}", e.reason())));
+    }
+}
+
+// --- accounts and groups --------------------------------------------------------------------------
+
+const DISTRIBUTIONS: [&str; 2] = ["debian-13", "ubuntu-24.04"];
+const TODAY: u64 = 20_806;
+
+/// A folder owned by the UID with the mode, for each home.
+fn home(uid: u32, mode: u32) -> Option<FileMeta> {
+    Some(FileMeta {
+        kind: "directory",
+        mode,
+        uid,
+        gid: 0,
+    })
+}
+
+/// The value of `accounts` with `UID_MIN` 1000. Each home belongs to root with mode 0755, except
+/// `/nonexistent`, which is absent.
+fn accounts(passwd: &str, shadow: &str, group: &str) -> Result<String, ParseError> {
+    accounts_value(
+        &passwd_shadow::passwd(passwd)?,
+        &AccountContext {
+            shadow: &passwd_shadow::shadow(shadow)?,
+            groups: &passwd_shadow::group(group)?,
+            uid_min: 1000,
+            today: TODAY,
+        },
+        |path| {
+            Ok::<_, ParseError>(if path == "/nonexistent" {
+                None
+            } else {
+                home(0, 0o755)
+            })
+        },
+    )
+}
+
+#[test]
+fn fixtures_accounts_and_groups() {
+    let want = [
+        (
+            "debian-13",
+            29,
+            54,
+            vec![
+                "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0755 yes yes",
+                "_apt 42 65534 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes absent yes -",
+                "nobody 65534 65534 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes absent no -",
+                "systemd-network 998 998 /usr/sbin/nologin locked -1 -1 -1 -1 1 no yes 0755 yes no",
+                "seawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0755 yes no",
+            ],
+            vec!["root 0 -", "shadow 42 -", "adm 4 -"],
+        ),
+        (
+            "ubuntu-24.04",
+            34,
+            62,
+            vec![
+                "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0755 yes yes",
+                "tss 104 104 /bin/false locked -1 -1 -1 -1 -1 no yes 0755 yes no",
+                "sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no",
+            ],
+            vec!["root 0 -", "shadow 42 -", "adm 4 syslog"],
+        ),
+    ];
+    for (distribution, accounts_count, groups_count, account_lines, group_lines) in want {
+        let read = |file: &str| fixture("passwd_shadow", &format!("{distribution}.{file}"));
+        let value = accounts(&read("passwd"), &read("shadow"), &read("group")).unwrap();
+        assert!(Fact::Accounts.can_print(&value), "{value}");
+        assert!(!value.contains(TOKEN), "{value}");
+        let lines: Vec<&str> = value.split('\n').collect();
+        assert_eq!(lines.len(), accounts_count, "{distribution}");
+        for line in account_lines {
+            assert!(
+                lines.contains(&line),
+                "{distribution}: {line} not in {value}"
+            );
+        }
+        let value = groups_value(&passwd_shadow::group(&read("group")).unwrap()).unwrap();
+        assert!(Fact::Groups.can_print(&value), "{value}");
+        assert!(!value.contains(TOKEN), "{value}");
+        let lines: Vec<&str> = value.split('\n').collect();
+        assert_eq!(lines.len(), groups_count, "{distribution}");
+        for line in group_lines {
+            assert!(
+                lines.contains(&line),
+                "{distribution}: {line} not in {value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn accounts_password_states() {
+    // Field 2 of passwd, the shadow line, and fields 5 to 11 of the value.
+    for (field, shadow, want) in [
+        ("", "", "empty -1 -1 -1 -1 -1 no"),
+        ("", "a:!:::::::", "empty -1 -1 -1 -1 -1 no"),
+        ("*", "", "locked -1 -1 -1 -1 -1 no"),
+        ("!x", "a::1:2:3:4:5:6:", "locked 2 3 4 5 6 no"),
+        ("$y$hash", "", "in-passwd -1 -1 -1 -1 -1 no"),
+        ("xx", "a:!:::::::", "in-passwd -1 -1 -1 -1 -1 no"),
+        // An x with no shadow line: no password matches.
+        ("x", "", "locked -1 -1 -1 -1 -1 no"),
+        ("x", "b:$y$h:1::::::", "locked -1 -1 -1 -1 -1 no"),
+        ("x", "a::20000:0:99999:7:::", "empty 0 99999 7 -1 -1 no"),
+        ("x", "a:!:20000::::::", "locked -1 -1 -1 -1 -1 no"),
+        ("x", "a:*:20000::::::", "locked -1 -1 -1 -1 -1 no"),
+        ("x", "a:!$y$h:20000::::::", "locked -1 -1 -1 -1 -1 no"),
+        (
+            "x",
+            "a:$y$h:20000:007:365:7:45:21000:",
+            "set 7 365 7 45 21000 no",
+        ),
+        ("x", "a:x:20000::::::", "set -1 -1 -1 -1 -1 no"),
+        // The first of two lines of one name counts.
+        (
+            "x",
+            "a:!h:1:1:::::\na:h:1:2:::::",
+            "locked 1 -1 -1 -1 -1 no",
+        ),
+        // The day of the last change: today, tomorrow, and 0, which asks for a new password.
+        ("x", "a:h:20806::::::", "set -1 -1 -1 -1 -1 no"),
+        ("x", "a:h:20807::::::", "set -1 -1 -1 -1 -1 yes"),
+        ("x", "a:h:0::::::", "set -1 -1 -1 -1 -1 no"),
+    ] {
+        let value = accounts(
+            &format!("a:{field}:1000:50::/h:/bin/sh\n"),
+            shadow,
+            "g:x:50:\n",
+        );
+        assert_eq!(
+            value,
+            Ok(format!("a 1000 50 /bin/sh {want} yes 0755 no no")),
+            "{field:?} {shadow:?}"
+        );
+    }
+}
+
+#[test]
+fn accounts_lines() {
+    let line = |passwd: &str| accounts(passwd, "", "g:x:50:\n");
+    let rest = "locked -1 -1 -1 -1 -1 no";
+    for (passwd, want) in [
+        // Leading blanks, comments, empty lines and leading zeros.
+        (
+            "  a:x:1000:50::/h:/bin/sh\n#b:x:1:1::/:/x\n\n \t\n \t#c\n",
+            format!("a 1000 50 /bin/sh {rest} yes 0755 no no"),
+        ),
+        (
+            "a:x:00:0050::/h:/s",
+            format!("a 0 50 /s {rest} yes 0755 yes yes"),
+        ),
+        // The edges of UID_MIN and of a UID, and a GID with no group.
+        (
+            "a:x:999:51::/h:/s",
+            format!("a 999 51 /s {rest} no 0755 yes no"),
+        ),
+        (
+            "a:x:4294967295:4294967295::/h:/s",
+            format!("a 4294967295 4294967295 /s {rest} no 0755 no no"),
+        ),
+        // An empty shell means /bin/sh. A shell can hold a colon, a blank and other bytes.
+        (
+            "a:x:0:50::/h:",
+            format!("a 0 50 /bin/sh {rest} yes 0755 yes yes"),
+        ),
+        (
+            "a:x:0:50::/h:/s:t u\\\u{e9}\r",
+            format!("a 0 50 /s:t\\040u\\134\\303\\251\\015 {rest} yes 0755 yes yes"),
+        ),
+        (
+            "a b:x:0:50::/h:/s",
+            format!("a\\040b 0 50 /s {rest} yes 0755 yes yes"),
+        ),
+        // A home that is absent, empty or relative.
+        (
+            "a:x:0:50::/nonexistent:/s",
+            format!("a 0 50 /s {rest} yes absent yes -"),
+        ),
+        (
+            "a:x:0:50:::/s",
+            format!("a 0 50 /s {rest} yes absent yes -"),
+        ),
+        (
+            "a:x:0:50::h:/s",
+            format!("a 0 50 /s {rest} yes absent yes -"),
+        ),
+    ] {
+        let value = line(passwd).unwrap();
+        assert_eq!(value, want, "{passwd:?}");
+        assert!(Fact::Accounts.can_print(&value), "{value:?}");
+    }
+    // Two accounts keep the order of the file, also with one name.
+    let two = line("b:x:1:50::/h:/s\na:x:0:50::/h:/s\nb:x:2:50::/h:/s").unwrap();
+    let names: Vec<&str> = two.split('\n').map(|l| &l[..3]).collect();
+    assert_eq!(names, ["b 1", "a 0", "b 2"]);
+}
+
+/// The home is asked for only with an absolute path, and an error of it changes one line only.
+#[test]
+fn accounts_ask_only_for_absolute_homes() {
+    let read = |stat: &mut dyn FnMut(&str) -> Result<Option<FileMeta>, ParseError>| {
+        accounts_value(
+            &passwd_shadow::passwd("a:x:7:0::/a:/s\nb:x:7:0:::/s\nc:x:7:0::rel:/s\nd:x:7:0::/d:/s")
+                .unwrap(),
+            &AccountContext {
+                shadow: &[],
+                groups: &[],
+                uid_min: 0,
+                today: 0,
+            },
+            stat,
+        )
+    };
+    let mut asked = Vec::new();
+    let value = read(&mut |path| {
+        asked.push(path.to_string());
+        Ok(home(7, 0o4007))
+    })
+    .unwrap();
+    assert_eq!(asked, ["/a", "/d"]);
+    assert!(value.starts_with("a 7 0 /s locked -1 -1 -1 -1 -1 no no 4007 no yes\n"));
+    let value = read(&mut |path| match path {
+        "/a" => Err(ParseError("stat")),
+        _ => Ok(home(7, 0o700)),
+    })
+    .unwrap();
+    let homes: Vec<Vec<&str>> = value
+        .split('\n')
+        .map(|line| line.split(' ').skip(12).collect())
+        .collect();
+    assert_eq!(
+        homes,
+        [
+            ["unreadable", "no", "-"],
+            ["absent", "no", "-"],
+            ["absent", "no", "-"],
+            ["0700", "no", "yes"],
+        ]
+    );
+    assert!(Fact::Accounts.can_print(&value), "{value}");
+}
+
+#[test]
+fn passwd_shadow_and_group_refuse_other_lines() {
+    let form = |file: &str| match file {
+        "passwd" => "a line of /etc/passwd has an unexpected form",
+        "shadow" => "a line of /etc/shadow has an unexpected form",
+        _ => "a line of /etc/group has an unexpected form",
+    };
+    let good = [
+        ("passwd", "a:x:0:0::/:/s"),
+        ("shadow", "a:x:::::::"),
+        ("group", "a:x:0:"),
+    ];
+    let bad = [
+        ("passwd", "a"),
+        ("passwd", "a:x:0:0::/"),
+        ("passwd", ":x:0:0::/:/s"),
+        ("passwd", "a:x:+0:0::/:/s"),
+        ("passwd", "a:x:-1:0::/:/s"),
+        ("passwd", "a:x::0::/:/s"),
+        ("passwd", "a:x:0:::/:/s"),
+        ("passwd", "a:x:4294967296:0::/:/s"),
+        ("passwd", "a:x:0:0x1::/:/s"),
+        ("passwd", "a:x: 0:0::/:/s"),
+        ("passwd", "+::::::"),
+        ("passwd", "+a:x:0:0::/:/s"),
+        ("passwd", "-a:x:0:0::/:/s"),
+        ("shadow", "a:x::::::"),
+        ("shadow", "a:x::::::::"),
+        ("shadow", "a:x:-1::::::"),
+        ("shadow", "a:x::x:::::"),
+        ("shadow", "a:x:::::::x"),
+        ("shadow", "a:x::::::4294967296:"),
+        ("shadow", "+a:x:::::::"),
+        ("shadow", ":x:::::::"),
+        ("group", "a:x:0"),
+        ("group", "a:x::"),
+        ("group", "a:x:0:b:c"),
+        ("group", "a:x:-1:"),
+        ("group", "a:x:4294967296:"),
+        ("group", "+:::"),
+        ("group", "-a:x:0:"),
+        ("group", ":x:0:"),
+    ];
+    let read = |file: &str, line: &str| {
+        let text = |name: &str| {
+            let good = good.iter().find(|(f, _)| *f == name).unwrap().1;
+            if name == file {
+                format!("{good}\n{line}\n")
+            } else {
+                format!("{good}\n")
+            }
+        };
+        accounts(&text("passwd"), &text("shadow"), &text("group"))
+    };
+    for (file, line) in good {
+        assert!(read(file, line).is_ok(), "{file} {line:?}");
+    }
+    for (file, line) in bad {
+        assert_eq!(
+            read(file, line),
+            Err(ParseError(form(file))),
+            "{file} {line:?}"
+        );
+    }
+    for empty in ["", "\n", "# a\n"] {
+        assert_eq!(
+            accounts(empty, "", ""),
+            Err(ParseError("/etc/passwd holds no account"))
+        );
+        assert_eq!(
+            passwd_shadow::group(empty).and_then(|g| groups_value(&g)),
+            Err(ParseError("/etc/group holds no group"))
+        );
+    }
+}
+
+#[test]
+fn groups_lines() {
+    for (text, want) in [
+        ("g:x:0077:a,b\n h::5:", "g 77 a,b\nh 5 -"),
+        ("g:x:1: a,, \tb,", "g 1 a,b"),
+        ("g:x:1:,", "g 1 -"),
+        ("g h:x:1:a b,c\\", "g\\040h 1 a\\040b,c\\134"),
+    ] {
+        let value = groups_value(&passwd_shadow::group(text).unwrap()).unwrap();
+        assert_eq!(value, want, "{text:?}");
+        assert!(Fact::Groups.can_print(&value), "{value:?}");
+    }
+}
+
+#[test]
+fn owner_names() {
+    let account = |name: &str, id: u32| format!("{name}:x:{id}:0::/:/s\n");
+    let cases = [
+        // Id 0 is always root, with a second name before or after it, or with no name.
+        (account("toor", 0) + &account("root", 0), 0, "root"),
+        (account("root", 0) + &account("toor", 0), 0, "root"),
+        (account("toor", 0), 0, "root"),
+        (account("a", 1), 0, "root"),
+        // The first name of another id, and a number for an id with no name.
+        (account("a", 7) + &account("b", 7), 7, "a"),
+        (account("a", 7), 8, "8"),
+        // Another id never prints root.
+        (account("root", 1000), 1000, "1000"),
+        (account("root", 1000) + &account("a", 1000), 1000, "1000"),
+        (account("a b\u{e9}", 7), 7, "a\\040b\\303\\251"),
+    ];
+    for (text, id, want) in &cases {
+        let accounts = passwd_shadow::passwd(text).unwrap();
+        assert_eq!(owner_name(&accounts, *id), *want, "{text:?}");
+        let group: String = text.lines().map(|l| l.replace("0::/:/s", "\n")).collect();
+        let groups = passwd_shadow::group(&group).unwrap();
+        assert_eq!(group_name(&groups, *id), *want, "{group:?}");
+    }
+}
+
+// --- shells, root_path and UID_MIN ------------------------------------------------------------------
+
+#[test]
+fn shells_lines() {
+    for (text, want) in [
+        ("", "none"),
+        ("# /bin/sh\n\n", "none"),
+        ("/bin/sh\n/bin/bash", "/bin/sh\n/bin/bash"),
+        (
+            "  /bin/sh # note\n/bin/x#y\n/bin/z w\n",
+            "/bin/sh\n/bin/x\n/bin/z",
+        ),
+        // Text before the first slash is dropped, and a # before it skips the line.
+        ("sh /bin/sh\nx#/bin/no\nbash\n", "/bin/sh"),
+        ("/bin/s\u{e9}\\\r\n", "/bin/s\\303\\251\\134"),
+        ("/bin/sh\n/bin/sh\n", "/bin/sh\n/bin/sh"),
+    ] {
+        let value = shell_settings::shells(text);
+        assert_eq!(value, want, "{text:?}");
+        assert!(Fact::Shells.can_print(&value), "{value:?}");
+    }
+}
+
+#[test]
+fn uid_min_forms() {
+    let error = ParseError("UID_MIN of /etc/login.defs is not a decimal number");
+    for (text, want) in [
+        ("", Ok(1000)),
+        ("#UID_MIN 5\nSYS_UID_MIN 7\nUID_MINX 8\n", Ok(1000)),
+        ("UID_MIN", Ok(1000)),
+        ("UID_MIN\t\t 2000", Ok(2000)),
+        ("UID_MIN 2000\nUID_MIN 3000\n", Ok(3000)),
+        ("  UID_MIN \"2100\"  \n", Ok(2100)),
+        ("UID_MIN 0", Ok(0)),
+        ("UID_MIN 4294967295", Ok(4_294_967_295)),
+        ("UID_MIN 4294967296", Err(error)),
+        ("UID_MIN 02000", Err(error)),
+        ("UID_MIN 0x900", Err(error)),
+        ("UID_MIN 2200 # c", Err(error)),
+        ("UID_MIN -1", Err(error)),
+        ("UID_MIN \"\"", Err(error)),
+    ] {
+        assert_eq!(uid_min(text), want, "{text:?}");
+    }
+}
+
+#[test]
+fn environment_path_forms() {
+    let some = |path: &str| Ok(Some(path.to_string()));
+    for (text, want) in [
+        ("", Ok(None)),
+        ("XPATH=/a\nPATHX=/b\nPATH =/c\n#PATH=/d\n", Ok(None)),
+        ("PATH=/a:/b", some("/a:/b")),
+        ("  export PATH='/x:/y'\n", some("/x:/y")),
+        ("PATH=\"/x:/y\"\n", some("/x:/y")),
+        ("PATH=/a#b", some("/a")),
+        ("PATH=/first\nPATH=/second\nA=/c\n", some("/second")),
+        ("PATH=\"/q\" # note", some("/q\" ")),
+        ("PATH=/a:$HOME", some("/a:$HOME")),
+        ("PATH=/a\"", some("/a\"")),
+        ("PATH=\"/a", some("/a")),
+        ("PATH=/a  ", some("/a  ")),
+        ("PATH=/a\r\n", some("/a\r")),
+        ("PATH=\n", some("")),
+        // A name with no value removes the variable.
+        ("PATH=/a\nPATH\n", Ok(None)),
+        // A comment does not continue.
+        ("# c \\\nPATH=/a#x\\\n", some("/a")),
+    ] {
+        assert_eq!(environment_path(text), want, "{text:?}");
+    }
+    let continues = ParseError("a line of /etc/environment continues on the next line");
+    for text in ["PATH=/a\\\n:/b", "A=1\\ \nPATH=/a\n", "PATH=/a\nB=\\"] {
+        assert_eq!(environment_path(text), Err(continues), "{text:?}");
+    }
+}
+
+#[test]
+fn root_folders_and_root_path() {
+    let default = vec![
+        "/usr/local/sbin",
+        "/usr/local/bin",
+        "/usr/sbin",
+        "/usr/bin",
+        "/sbin",
+        "/bin",
+    ];
+    for (login_defs, environment, want) in [
+        // With no ENV_SUPATH, the built-in folders of su and login.
+        ("", "", default.clone()),
+        (
+            "ENV_PATH PATH=/user\n#ENV_SUPATH /no\n",
+            "",
+            default.clone(),
+        ),
+        ("", "PATH=/bin:/c", [default, vec!["/c"]].concat()),
+        ("ENV_SUPATH PATH=/a:/b\n", "PATH=/c", vec!["/a", "/b", "/c"]),
+        // The last entry, with and without PATH=.
+        (
+            "ENV_SUPATH PATH=/one\n  ENV_SUPATH\t\"PATH=/two:/x\"\n#ENV_SUPATH /no\n",
+            "",
+            vec!["/two", "/x"],
+        ),
+        ("ENV_SUPATH /a:/b", "", vec!["/a", "/b"]),
+        // Each folder once, and each empty element as the current folder.
+        (
+            "ENV_SUPATH PATH=/a:/b:/a",
+            "PATH=/b:/c:/a",
+            vec!["/a", "/b", "/c"],
+        ),
+        ("ENV_SUPATH PATH=:/a::/b:", "PATH=.", vec![".", "/a", "/b"]),
+        ("ENV_SUPATH PATH=\n", "", vec!["."]),
+        ("ENV_SUPATH /s", "PATH=", vec!["/s", "."]),
+        (
+            "ENV_SUPATH /s",
+            "PATH=bin:../x:~/y",
+            vec!["/s", "bin", "../x", "~/y"],
+        ),
+        ("ENV_SUPATH /s", "PATH=/a b:/a/", vec!["/s", "/a b", "/a/"]),
+    ] {
+        assert_eq!(
+            root_folders(login_defs, environment).unwrap(),
+            want,
+            "{login_defs:?} {environment:?}"
+        );
+    }
+    assert!(root_folders("", "PATH=/a\\\n").is_err());
+
+    let folders = ["/a", "/gone", ".", "bin", "/b c"].map(str::to_string);
+    let mut asked = Vec::new();
+    let value = root_path_value(
+        &folders,
+        |path| {
+            asked.push(path.to_string());
+            Ok::<_, ParseError>(match path {
+                "/gone" => None,
+                "/a" => home(0, 0o755),
+                _ => Some(FileMeta {
+                    kind: "file",
+                    mode: 0o1777,
+                    uid: 7,
+                    gid: 8,
+                }),
+            })
+        },
+        |uid| format!("u{uid}"),
+        |gid| format!("g{gid}"),
+    )
+    .unwrap();
+    assert_eq!(
+        value,
+        "/a directory 0755 u0 g0\n/gone absent - - -\n. relative - - -\nbin relative - - -\n\
+         /b\\040c file 1777 u7 g8"
+    );
+    assert_eq!(asked, ["/a", "/gone", "/b c"]);
+    assert!(Fact::RootPath.can_print(&value));
+    let failed = root_path_value(
+        &folders,
+        |_| Err(ParseError("stat")),
+        |_| String::new(),
+        |_| String::new(),
+    );
+    assert_eq!(failed, Err(ParseError("stat")));
+}
+
+#[test]
+fn fixtures_login_files() {
+    for distribution in DISTRIBUTIONS {
+        let read = |file: &str| fixture("shell_settings", &format!("{distribution}.{file}"));
+        assert_eq!(uid_min(&read("login.defs")), Ok(1000), "{distribution}");
+        let shells = shell_settings::shells(&read("shells"));
+        assert!(
+            shells.starts_with("/bin/sh\n/usr/bin/sh\n/bin/bash\n"),
+            "{shells}"
+        );
+        assert_eq!(
+            shells.lines().count(),
+            if distribution == "debian-13" { 8 } else { 9 }
+        );
+        assert!(Fact::Shells.can_print(&shells));
+        let mut want = vec![
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ];
+        if distribution == "ubuntu-24.04" {
+            want.extend(["/usr/games", "/usr/local/games", "/snap/bin"]);
+        }
+        let folders = root_folders(&read("login.defs"), &read("environment")).unwrap();
+        assert_eq!(folders, want, "{distribution}");
+    }
+}
+
+// --- shell_settings ---------------------------------------------------------------------------------
+
+/// The value of `shell_settings` for a login shell with these files.
+fn settings(files: &LoginFiles) -> String {
+    let value = shell_settings::shell_settings(files);
+    assert!(Fact::ShellSettings.can_print(&value), "{value:?}");
+    value
+}
+
+/// The umask and the `TMOUT` words of a file on its own, such as `022` and `900 readonly`.
+fn script(text: &str) -> (String, String) {
+    let value = settings(&LoginFiles {
+        profile: text.to_string(),
+        ..LoginFiles::default()
+    });
+    let lines: Vec<&str> = value.split('\n').collect();
+    let umask = lines[0].split(' ').nth(1).unwrap().to_string();
+    assert_eq!(lines[1], format!("umask_root {umask} -"));
+    (umask, lines[2].strip_prefix("tmout ").unwrap().to_string())
+}
+
+#[test]
+fn umask_commands() {
+    for (text, want) in [
+        ("", "unset"),
+        ("umask 022", "022"),
+        ("umask 0027\n", "027"),
+        ("umask 7", "007"),
+        ("umask 1777", "777"),
+        ("umask 01022", "022"),
+        ("umask 10022", "other"),
+        ("umask 8", "other"),
+        ("umask u=rwx,g=rx,o=", "other"),
+        ("umask $MASK", "other"),
+        ("umask \"$(cat /m)\"", "other"),
+        ("umask `cat /m`", "other"),
+        ("umask \"027\"", "027"),
+        ("umask '027'", "027"),
+        ("umask 0\\\n27", "027"),
+        ("umask 077 022", "077"),
+        ("umask 022\r\n", "other"),
+        // Options, and a umask that only prints.
+        ("umask 027; umask", "027"),
+        ("umask 027; umask -S", "027"),
+        ("umask 027; umask -p", "027"),
+        ("umask 027; umask -S 022", "022"),
+        ("umask 027; umask -p 022", "022"),
+        ("umask 027; umask -- 022", "022"),
+        ("umask 027; umask -x 022", "other"),
+        // The last one wins.
+        ("umask 027\numask 022", "022"),
+        ("umask 022\n\numask 027\n", "027"),
+        // Redirections are no arguments.
+        ("umask 077; umask 022 2>/dev/null", "022"),
+        ("umask 077; umask 022 > /dev/null 2>&1", "022"),
+        ("umask 077; >/dev/null umask 022", "022"),
+        ("umask 077; umask 022 &>/dev/null", "022"),
+        ("umask 077; umask >/tmp/022", "077"),
+        ("umask 077; echo a >&2 && umask 022", "022"),
+        // Where a command starts.
+        ("true && umask 022", "022"),
+        ("true || umask 022", "022"),
+        ("true | umask 022", "022"),
+        ("true & umask 022", "022"),
+        ("if true; then umask 022; else umask 027; fi", "027"),
+        ("while true; do umask 022; done", "022"),
+        ("if umask 022; then :; fi", "022"),
+        ("! umask 022", "022"),
+        ("time umask 022", "022"),
+        ("{ umask 022; }", "022"),
+        ("f() { umask 022; }", "022"),
+        ("f() {\n\tumask 022\n}", "022"),
+        ("function f { umask 022; }", "022"),
+        ("X=1 umask 022", "022"),
+        ("X=$(date) Y='a b' umask 022", "022"),
+        ("a=(x y) umask 022", "022"),
+        ("command umask 022", "022"),
+        ("command -p umask 022", "022"),
+        ("builtin umask 022", "022"),
+        ("X=1 builtin command umask 022", "022"),
+        ("\\umask 022", "022"),
+        ("'umask' 022", "022"),
+        ("umask 027; command -v umask 022", "027"),
+        ("umask 027; echo umask 022", "027"),
+        ("umask 027; echo $(date) umask 022", "027"),
+        ("umask 027; xumask 022; umask022", "027"),
+        // Comments.
+        ("umask 027 # umask 022", "027"),
+        ("umask 027\n# umask 022\n\t#umask 022", "027"),
+        ("umask 027;# umask 022\n", "027"),
+        ("umask 027; echo a#b; umask 022", "022"),
+        ("umask 027; echo ${#x}; umask 022", "022"),
+        ("umask 027; echo $(id)#; umask 022", "022"),
+        ("# don't\numask 022", "022"),
+        // Quotes.
+        ("umask 027; echo 'a; umask 022'", "027"),
+        ("umask 027; echo 'a\numask 022\n'", "027"),
+        ("umask 027; echo \"a\numask 022\n\"", "027"),
+        ("umask 027; echo \"a\\\"; umask 022\"", "027"),
+        ("umask 027; echo it\\'s; umask 022", "022"),
+        ("umask 027; echo $'it\\'s'; umask 022", "022"),
+        ("umask 027; echo 'a\\'; umask 022", "022"),
+        ("umask 027; echo \"it's\"; umask 022", "022"),
+        ("umask 027; echo \"$(echo \")\" ')')\"; umask 022", "022"),
+        // Parentheses and backquotes are another shell.
+        ("umask 027; (umask 022)", "027"),
+        ("umask 027; (cd /; umask 022)\n", "027"),
+        ("umask 027; x=$(umask 022)", "027"),
+        ("umask 027; x=$(true; umask 022; echo $(umask 022))", "027"),
+        ("umask 027; echo `true; umask 022`", "027"),
+        ("umask 027; echo `true # c`; umask 022", "022"),
+        ("umask 027; cat <(true; umask 022)", "027"),
+        ("umask 027; ( # it's (\numask 022\n); umask 026", "026"),
+        // Case patterns.
+        ("umask 027; case x in x) umask 022;; esac", "022"),
+        ("umask 027; case x in (x) umask 022;; esac", "022"),
+        ("case $X in\n a|b)\n  :;;\nesac\numask 022", "022"),
+        // A here-document that holds an apostrophe hides the rest.
+        ("umask 027\ncat <<E\ndon't\nE\numask 022\n", "other"),
+        (
+            "umask 027\ncat <<-E >/dev/null\ntext\nE\numask 022\n",
+            "022",
+        ),
+        // An open quote, parenthesis or backquote at the end.
+        ("umask 027\necho 'a", "other"),
+        ("umask 027\necho \"a", "other"),
+        ("umask 027\necho (a", "other"),
+        ("umask 027\necho `a", "other"),
+        ("echo $(a \")\"", "other"),
+    ] {
+        assert_eq!(script(text).0, want, "{text:?}");
+    }
+}
+
+#[test]
+fn tmout_commands() {
+    for (text, want) in [
+        ("", "unset not-readonly"),
+        ("TMOUT=900", "900 not-readonly"),
+        ("TMOUT=0", "0 not-readonly"),
+        ("TMOUT=0900", "900 not-readonly"),
+        ("TMOUT='900'", "900 not-readonly"),
+        ("A=1 TMOUT=\"900\" B=2", "900 not-readonly"),
+        ("TMOUT=", "other not-readonly"),
+        ("TMOUT=15m", "other not-readonly"),
+        ("TMOUT=-1", "other not-readonly"),
+        ("TMOUT=$X", "other not-readonly"),
+        ("TMOUT=2147483647", "2147483647 not-readonly"),
+        ("TMOUT=2147483648", "other not-readonly"),
+        ("TMOUT=900; TMOUT+=1", "other not-readonly"),
+        ("TMOUT=900; TMOUT[0]=1", "other not-readonly"),
+        ("XTMOUT=900; TMOUTX=900; tmout=900", "unset not-readonly"),
+        ("export TMOUT=900", "900 not-readonly"),
+        ("export A=1 TMOUT=900", "900 not-readonly"),
+        ("TMOUT=900; export TMOUT", "900 not-readonly"),
+        ("declare -x TMOUT=900", "900 not-readonly"),
+        ("readonly TMOUT=900", "900 readonly"),
+        ("TMOUT=900; readonly TMOUT", "900 readonly"),
+        ("TMOUT=900\nreadonly TMOUT\nexport TMOUT\n", "900 readonly"),
+        ("declare -r TMOUT=900", "900 readonly"),
+        ("declare -x -r TMOUT=900", "900 readonly"),
+        ("typeset -xr TMOUT=600", "600 readonly"),
+        ("readonly -- TMOUT=600", "600 readonly"),
+        ("readonly OTHER=1; TMOUT=600", "600 not-readonly"),
+        ("readonly TMOUT", "unset readonly"),
+        (
+            "TMOUT=600; readonly -p; readonly -f TMOUT",
+            "600 not-readonly",
+        ),
+        // Nothing changes a read-only variable.
+        ("readonly TMOUT=900; TMOUT=5", "900 readonly"),
+        ("readonly TMOUT=900; unset TMOUT", "900 readonly"),
+        ("readonly TMOUT=900; echo 'a", "900 readonly"),
+        // An assignment before a command holds only for the command.
+        ("TMOUT=1 true", "unset not-readonly"),
+        ("TMOUT=900; TMOUT=1 read x", "900 not-readonly"),
+        ("TMOUT=900; unset TMOUT", "unset not-readonly"),
+        ("TMOUT=900; unset -v A TMOUT", "unset not-readonly"),
+        ("TMOUT=900; unset -f TMOUT", "900 not-readonly"),
+        ("TMOUT=900; unset A", "900 not-readonly"),
+        ("TMOUT=900 # TMOUT=1", "900 not-readonly"),
+        ("(TMOUT=900)", "unset not-readonly"),
+        ("echo TMOUT=900", "unset not-readonly"),
+        ("TMOUT=900; echo 'a", "other not-readonly"),
+    ] {
+        assert_eq!(script(text).1, want, "{text:?}");
+    }
+}
+
+/// The files of a login shell whose source points are those of the distributions.
+fn login_files() -> LoginFiles {
+    LoginFiles {
+        profile: "if true; then . /etc/bash.bashrc; fi\n\
+                  for i in /etc/profile.d/*.sh; do . $i; done\n"
+            .to_string(),
+        root_profile: "[ -f ~/.bashrc ] && . ~/.bashrc\n".to_string(),
+        ..LoginFiles::default()
+    }
+}
+
+fn lines(system: &str, root: &str, tmout: &str) -> String {
+    format!("umask_system {system} -\numask_root {root} -\ntmout {tmout}")
+}
+
+/// A line after a source point wins over the sourced file, and a line before it does not.
+#[test]
+fn the_order_of_the_login_files() {
+    let set = |umask: &str, tmout: &str| format!("umask {umask}\nTMOUT={tmout}\n");
+    let base = login_files();
+    let mut files = base.clone();
+    assert_eq!(
+        settings(&files),
+        lines("unset", "unset", "unset not-readonly")
+    );
+    files.profile = set("001", "1") + &base.profile;
+    assert_eq!(settings(&files), lines("001", "001", "1 not-readonly"));
+    files.bash_bashrc = set("002", "2");
+    assert_eq!(settings(&files), lines("002", "002", "2 not-readonly"));
+    // Between the two source points.
+    files.profile = files
+        .profile
+        .replace("fi\n", &format!("fi\n{}", set("003", "3")));
+    assert_eq!(settings(&files), lines("003", "003", "3 not-readonly"));
+    files.profile_d = vec![
+        ("a.sh".to_string(), set("004", "4")),
+        ("b.sh".to_string(), set("005", "5")),
+    ];
+    assert_eq!(settings(&files), lines("005", "005", "5 not-readonly"));
+    files.profile += &set("006", "6");
+    assert_eq!(settings(&files), lines("006", "006", "6 not-readonly"));
+    // The files of root change umask_root only.
+    files.root_profile = set("007", "7") + &base.root_profile;
+    assert_eq!(settings(&files), lines("006", "007", "6 not-readonly"));
+    files.root_bashrc = set("010", "8");
+    assert_eq!(settings(&files), lines("006", "010", "6 not-readonly"));
+    files.root_profile += &set("011", "9");
+    assert_eq!(settings(&files), lines("006", "011", "6 not-readonly"));
+    // A readonly in a sourced file keeps its value.
+    files.profile_d[0].1 = "readonly TMOUT=600\n".to_string();
+    assert_eq!(settings(&files), lines("006", "011", "600 readonly"));
+    // An open quote in a sourced file ends at that file.
+    files.bash_bashrc = "echo 'a\n".to_string();
+    files.profile_d.clear();
+    files.root_profile = base.root_profile.clone();
+    files.root_bashrc.clear();
+    files.profile = base.profile.clone();
+    assert_eq!(
+        settings(&files),
+        lines("other", "other", "other not-readonly")
+    );
+    files.profile += &set("022", "5");
+    assert_eq!(settings(&files), lines("022", "022", "5 not-readonly"));
+}
+
+#[test]
+fn the_source_points() {
+    let mut files = LoginFiles {
+        bash_bashrc: "umask 001".to_string(),
+        profile_d: vec![("a.sh".to_string(), "umask 002".to_string())],
+        root_bashrc: "umask 003".to_string(),
+        ..LoginFiles::default()
+    };
+    // A file with no reference is not read.
+    assert_eq!(
+        settings(&files),
+        lines("unset", "unset", "unset not-readonly")
+    );
+    for (profile, want) in [
+        (". /etc/bash.bashrc", "001"),
+        ("source /etc/bash.bashrc", "001"),
+        ("[ -f /etc/bash.bashrc ] && . \"/etc/bash.bashrc\"", "001"),
+        ("command . /etc/bash.bashrc", "001"),
+        ("[ -f /etc/bash.bashrc ]", "unset"),
+        ("# . /etc/bash.bashrc", "unset"),
+        (". /etc/other", "unset"),
+        (". /etc/bash.bashrc; umask 027; . /etc/bash.bashrc", "001"),
+        ("umask 027; . /etc/bash.bashrc; umask 026", "026"),
+        ("for i in /etc/profile.d/*.sh; do . $i; done", "002"),
+        (
+            "for i in $(run-parts --regex '^[a-z)]*$' /etc/profile.d); do . $i; done",
+            "002",
+        ),
+        ("for i in /etc/other.d/*.sh; do . $i; done", "unset"),
+        ("ls /etc/profile.d", "unset"),
+    ] {
+        files.profile = profile.to_string();
+        assert_eq!(
+            settings(&files),
+            lines(want, want, "unset not-readonly"),
+            "{profile:?}"
+        );
+    }
+    files.profile.clear();
+    for (root_profile, want) in [
+        (". ~/.bashrc", "003"),
+        (
+            "if [ -f \"$HOME/.bashrc\" ]; then\n. \"$HOME/.bashrc\"\nfi",
+            "003",
+        ),
+        ("source /root/.bashrc", "003"),
+        (". /etc/bash.bashrc", "unset"),
+        ("#. ~/.bashrc", "unset"),
+    ] {
+        files.root_profile = root_profile.to_string();
+        assert_eq!(
+            settings(&files),
+            lines("unset", want, "unset not-readonly"),
+            "{root_profile:?}"
+        );
+    }
+}
+
+/// Debian's `run-parts` pattern lists fewer names than the glob of Ubuntu.
+#[test]
+fn the_names_of_profile_d() {
+    let glob = "for i in /etc/profile.d/*.sh; do . $i; done";
+    let run_parts = "for i in $(run-parts --list /etc/profile.d); do . $i; done";
+    for (name, listed) in [
+        ("a.sh", true),
+        ("a.b.sh", true),
+        ("_a-1.sh", true),
+        ("0.sh", true),
+        ("a+b.sh", false),
+        ("-a.sh", false),
+        ("a b.sh", false),
+        ("\u{e9}.sh", false),
+        (".sh", false),
+        ("a.txt", false),
+    ] {
+        for (profile, read) in [(glob, true), (run_parts, listed)] {
+            let files = LoginFiles {
+                profile: profile.to_string(),
+                profile_d: vec![(name.to_string(), "umask 022".to_string())],
+                ..LoginFiles::default()
+            };
+            let want = if read { "022" } else { "unset" };
+            assert_eq!(
+                settings(&files),
+                lines(want, want, "unset not-readonly"),
+                "{name:?} {profile:?}"
+            );
+        }
+    }
+}
+
+/// The recorded login files of a distribution.
+fn recorded_files(distribution: &str) -> LoginFiles {
+    let read = |file: &str| fixture("shell_settings", &format!("{distribution}.{file}"));
+    let prefix = format!("{distribution}.profile.d.");
+    LoginFiles {
+        profile: read("profile"),
+        bash_bashrc: read("bash.bashrc"),
+        profile_d: fixture_names("shell_settings", &prefix)
+            .iter()
+            .map(|name| {
+                let file = name.strip_prefix(&prefix).unwrap();
+                (
+                    file.strip_suffix(".txt").unwrap().to_string(),
+                    fixture("shell_settings", name),
+                )
+            })
+            .collect(),
+        root_profile: read("root.profile"),
+        root_bashrc: read("root.bashrc"),
+    }
+}
+
+/// The recorded files set nothing. With a line added, the value is the one that a login bash of
+/// each distribution showed for the same line.
+#[test]
+fn fixtures_shell_settings() {
+    for distribution in DISTRIBUTIONS {
+        let clean = recorded_files(distribution);
+        assert!(clean.profile_d.len() >= 3, "{distribution}");
+        let unset = "unset not-readonly";
+        assert_eq!(
+            settings(&clean),
+            lines("unset", "unset", unset),
+            "{distribution}"
+        );
+        // Every file is read to its end: no quote or parenthesis stays open.
+        for (name, text) in &clean.profile_d {
+            assert_eq!(script(&format!("{text}\numask 022\n")).0, "022", "{name}");
+        }
+        for text in [
+            &clean.profile,
+            &clean.bash_bashrc,
+            &clean.root_profile,
+            &clean.root_bashrc,
+        ] {
+            let steps = read_script(&format!("{text}\numask 022\n"));
+            assert_eq!(
+                steps.last(),
+                Some(&shell_settings::Step::Umask(
+                    shell_settings::Setting::Number(0o22)
+                )),
+                "{distribution}"
+            );
+        }
+
+        let extra = |files: &mut LoginFiles, name: &str, text: &str| {
+            files.profile_d.push((name.to_string(), text.to_string()));
+        };
+        let check = |change: &dyn Fn(&mut LoginFiles), want: String| {
+            let mut files = clean.clone();
+            change(&mut files);
+            assert_eq!(settings(&files), want, "{distribution}");
+        };
+        check(
+            &|f| {
+                extra(f, "zz.sh", "umask 027\n");
+                f.profile += "umask 022\n";
+            },
+            lines("022", "022", unset),
+        );
+        check(
+            &|f| {
+                extra(f, "zz.sh", "umask 027\n");
+                f.profile.insert_str(0, "umask 022\n");
+            },
+            lines("027", "027", unset),
+        );
+        check(
+            &|f| {
+                f.root_bashrc += "umask 027\n";
+                f.root_profile += "umask 022\n";
+            },
+            lines("unset", "022", unset),
+        );
+        check(
+            &|f| {
+                f.root_bashrc += "umask 027\n";
+                f.root_profile.insert_str(0, "umask 022\n");
+            },
+            lines("unset", "027", unset),
+        );
+        check(
+            &|f| {
+                extra(f, "zz.sh", "TMOUT=600\n");
+                f.profile += "TMOUT=0\n";
+            },
+            lines("unset", "unset", "0 not-readonly"),
+        );
+        check(
+            &|f| {
+                f.bash_bashrc.insert_str(0, "umask 027\n");
+                extra(f, "zz.sh", "umask 022\n");
+            },
+            lines("022", "022", unset),
+        );
+        check(
+            &|f| {
+                f.root_bashrc += "umask 077\n";
+                f.root_profile = "# nothing\n".to_string();
+            },
+            lines("unset", "unset", unset),
+        );
+        // Debian lists the files with run-parts, which skips a name with a +.
+        let plus = if distribution == "debian-13" {
+            "unset"
+        } else {
+            "077"
+        };
+        check(
+            &|f| extra(f, "a+b.sh", "umask 077\n"),
+            lines(plus, plus, unset),
+        );
+        check(
+            &|f| extra(f, "a.b.sh", "umask 077\n"),
+            lines("077", "077", unset),
+        );
     }
 }

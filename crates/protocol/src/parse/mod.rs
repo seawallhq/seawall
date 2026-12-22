@@ -18,6 +18,8 @@
 
 use std::fmt;
 
+use crate::facts::escape;
+
 pub mod approvers;
 pub mod cgroup;
 pub mod config;
@@ -28,6 +30,7 @@ pub mod nft_input;
 pub mod os_release;
 pub mod pam;
 pub mod passwd_shadow;
+pub mod shell_settings;
 pub mod ss;
 pub mod sshd;
 pub mod systemd_show;
@@ -55,6 +58,38 @@ pub(crate) fn lines(text: &str) -> impl Iterator<Item = &str> {
 /// than blanks and tabs.
 pub(crate) fn fields(line: &str) -> Vec<&str> {
     line.split([' ', '\t']).filter(|f| !f.is_empty()).collect()
+}
+
+/// The kind, mode and owner of a path after links, as the helper's `stat` gives them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileMeta {
+    /// A word of [`FILE_TYPES`](crate::facts::FILE_TYPES).
+    pub kind: &'static str,
+    /// The permission bits, at most `0o7777`.
+    pub mode: u32,
+    /// The owner.
+    pub uid: u32,
+    /// The group.
+    pub gid: u32,
+}
+
+/// Whether C's `isspace` takes the character for a blank.
+pub(crate) fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
+}
+
+/// The text as one field of a line, with no space and no line feed: [`escape`].
+pub(crate) fn word(text: &str) -> String {
+    escape(text.as_bytes())
+}
+
+/// A number from 0 to 4294967295, the range of a UID and a GID, in ASCII digits. Leading zeros
+/// count for nothing.
+pub(crate) fn id(text: &str) -> Option<u32> {
+    if !all_digits(text) {
+        return None;
+    }
+    u32::try_from(decimal(text)).ok()
 }
 
 /// Whether the text is one or more ASCII digits.

@@ -4623,6 +4623,47 @@ fn a_helper_from_before_the_batch_gets_one_inspect_per_read() {
     );
 }
 
+/// A helper from before a fact refuses it. The other reads of the call keep their values, with
+/// `inspect batch` and without it.
+#[test]
+fn a_helper_from_before_a_fact_refuses_only_that_fact() {
+    let key = random_key();
+    let reads = [
+        read_key(Fact::HelperChecksum, &[]),
+        read_key(Fact::Accounts, &[]),
+        read_key(Fact::Pending, &[]),
+        read_key(Fact::Groups, &[]),
+    ];
+    for has_batch in [true, false] {
+        let server = batch_server(&key);
+        server.set_reply("inspect accounts", unknown_fact());
+        // The value of a fact that this helper has, with several lines.
+        server.set_reply("inspect groups", Reply::value("root 0 -\nadm 4 ann"));
+        if !has_batch {
+            server.set_reply("inspect batch", unknown_fact());
+        }
+        let results = batch(&server, &key, &reads, later(30)).unwrap();
+        assert_eq!(server.connections(), 1);
+        assert_eq!(
+            server.commands().len(),
+            if has_batch { 1 } else { 1 + reads.len() }
+        );
+        assert_eq!(
+            results,
+            [
+                Ok(helper_checksum()),
+                Err(ReadError::HelperTooOld(
+                    "seawall-helper: unknown fact".into()
+                )),
+                Ok(TWO_PLANS.to_string()),
+                Ok("root 0 -\nadm 4 ann".to_string()),
+            ],
+            "with inspect batch: {has_batch}"
+        );
+        assert_eq!(results, *single_reads(&server, &key, &reads));
+    }
+}
+
 #[test]
 fn a_whole_refusal_or_failure_of_the_batch() {
     let key = random_key();

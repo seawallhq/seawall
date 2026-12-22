@@ -1,4 +1,6 @@
-//! `account_state`: the outputs of `passwd -S <name>` and `getent shadow <name>`, as
+//! `account_state`, `accounts` and `groups`, and the owner names of `root_path`.
+//!
+//! `account_state` reads the outputs of `passwd -S <name>` and `getent shadow <name>`, as
 //! `fact_account_state` and `account_expiry` of the shell helper read them.
 //!
 //! The helper reads whether the account exists from the exit code of `getent passwd` (`absent` on
@@ -6,7 +8,9 @@
 //! hash, is never copied into a value or an error of this module (design rule 3: no fact prints
 //! a secret).
 
-use super::{ParseError, all_digits, fields, lines};
+use std::collections::{HashMap, HashSet};
+
+use super::{FileMeta, ParseError, all_digits, fields, id, is_space, lines, word};
 
 /// The status letter of `passwd -S`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,5 +84,270 @@ pub fn account_state(letter: Letter, expiry: Option<u64>, today: u64) -> &'stati
     match (letter, expiry) {
         (Letter::L, Some(e)) if e >= 1 && today >= e => "locked",
         _ => "unlocked",
+    }
+}
+
+// --- The files /etc/passwd, /etc/shadow and /etc/group ------------------------------------------
+//
+// They are read as glibc's `files` source reads them: leading blanks are dropped, and an empty
+// line and a line that starts with `#` are skipped. A line of any other form is an error, also
+// the NIS entries that start with `+` or `-`, so no line is left out in silence.
+
+const PASSWD_LINE: ParseError = ParseError("a line of /etc/passwd has an unexpected form");
+const SHADOW_LINE: ParseError = ParseError("a line of /etc/shadow has an unexpected form");
+const GROUP_LINE: ParseError = ParseError("a line of /etc/group has an unexpected form");
+
+/// The state of a password field. The field itself is never kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Password {
+    /// The field is empty: a login needs no password.
+    Empty,
+    /// The field starts with `!` or `*`: no password matches.
+    Locked,
+    /// The field is anything else.
+    Set,
+}
+
+impl Password {
+    fn of(field: &str) -> Self {
+        if field.is_empty() {
+            Self::Empty
+        } else if field.starts_with(['!', '*']) {
+            Self::Locked
+        } else {
+            Self::Set
+        }
+    }
+}
+
+/// A line of `/etc/passwd`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Account {
+    name: String,
+    /// `None` for `x`: the password is in `/etc/shadow`.
+    password: Option<Password>,
+    uid: u32,
+    gid: u32,
+    home: String,
+    shell: String,
+}
+
+/// A line of `/etc/shadow`, without its password field. An empty number is `None`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shadow {
+    name: String,
+    password: Password,
+    last_change: Option<u32>,
+    /// Minimum, maximum, warning, inactive and expiry.
+    aging: [Option<u32>; 5],
+}
+
+/// A line of `/etc/group`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Group {
+    name: String,
+    gid: u32,
+    members: Vec<String>,
+}
+
+/// Reads each line that is not empty and no comment. The last of the `fields` fields of a line
+/// holds the rest of it.
+fn entries<T>(
+    text: &str,
+    fields: usize,
+    error: ParseError,
+    read: impl Fn(&[&str]) -> Option<T>,
+) -> Result<Vec<T>, ParseError> {
+    text.split('\n')
+        .map(|line| line.trim_start_matches(is_space))
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let f: Vec<&str> = line.splitn(fields, ':').collect();
+            if f.len() != fields || f[0].is_empty() || f[0].starts_with(['+', '-']) {
+                return Err(error);
+            }
+            read(&f).ok_or(error)
+        })
+        .collect()
+}
+
+/// Reads `/etc/passwd`.
+pub fn passwd(text: &str) -> Result<Vec<Account>, ParseError> {
+    entries(text, 7, PASSWD_LINE, |f| {
+        Some(Account {
+            name: f[0].to_string(),
+            password: (f[1] != "x").then(|| Password::of(f[1])),
+            uid: id(f[2])?,
+            gid: id(f[3])?,
+            home: f[5].to_string(),
+            shell: f[6].to_string(),
+        })
+    })
+}
+
+/// Reads `/etc/shadow`.
+pub fn shadow(text: &str) -> Result<Vec<Shadow>, ParseError> {
+    let number = |field: &str| match field {
+        "" => Some(None),
+        _ => id(field).map(Some),
+    };
+    entries(text, 9, SHADOW_LINE, |f| {
+        // The last field is reserved: its form is checked, and its value is not used.
+        number(f[8])?;
+        Some(Shadow {
+            name: f[0].to_string(),
+            password: Password::of(f[1]),
+            last_change: number(f[2])?,
+            aging: [
+                number(f[3])?,
+                number(f[4])?,
+                number(f[5])?,
+                number(f[6])?,
+                number(f[7])?,
+            ],
+        })
+    })
+}
+
+/// Reads `/etc/group`.
+pub fn group(text: &str) -> Result<Vec<Group>, ParseError> {
+    entries(text, 4, GROUP_LINE, |f| {
+        // No account name holds a colon, so a fifth field is no member.
+        if f[3].contains(':') {
+            return None;
+        }
+        Some(Group {
+            name: f[0].to_string(),
+            gid: id(f[2])?,
+            members: f[3]
+                .split(',')
+                .map(|member| member.trim_start_matches(is_space))
+                .filter(|member| !member.is_empty())
+                .map(str::to_string)
+                .collect(),
+        })
+    })
+}
+
+/// What the lines of `accounts` need beside `/etc/passwd`.
+pub struct AccountContext<'a> {
+    /// The lines of `/etc/shadow`. The first line of a name counts.
+    pub shadow: &'a [Shadow],
+    /// The lines of `/etc/group`.
+    pub groups: &'a [Group],
+    /// `UID_MIN`: an account with a UID below it is a system account.
+    pub uid_min: u32,
+    /// Today, in days since 1970-01-01.
+    pub today: u64,
+}
+
+/// The value of `accounts`: one line per account, in the order of the file. `stat` gives a home
+/// folder after links, or `None` when the path is absent. An error of it prints `unreadable` for
+/// that account only, because a user can cause one in their own home. It is called only with a
+/// path that starts with `/`, because any other home would resolve against the caller's folder.
+pub fn accounts_value<E>(
+    accounts: &[Account],
+    context: &AccountContext,
+    mut stat: impl FnMut(&str) -> Result<Option<FileMeta>, E>,
+) -> Result<String, ParseError> {
+    if accounts.is_empty() {
+        return Err(ParseError("/etc/passwd holds no account"));
+    }
+    let mut by_name: HashMap<&str, &Shadow> = HashMap::new();
+    for entry in context.shadow {
+        by_name.entry(&entry.name).or_insert(entry);
+    }
+    let gids: HashSet<u32> = context.groups.iter().map(|g| g.gid).collect();
+    let yes_no = |yes: bool| if yes { "yes" } else { "no" };
+    let mut lines = Vec::with_capacity(accounts.len());
+    for account in accounts {
+        let shadow = by_name.get(account.name.as_str());
+        let state = match (account.password, shadow) {
+            (Some(Password::Empty), _) => "empty",
+            (Some(Password::Locked), _) => "locked",
+            (Some(Password::Set), _) => "in-passwd",
+            (None, Some(shadow)) => match shadow.password {
+                Password::Empty => "empty",
+                Password::Locked => "locked",
+                Password::Set => "set",
+            },
+            // No password matches an `x` with no line in /etc/shadow.
+            (None, None) => "locked",
+        };
+        let aging = shadow
+            .map_or([None; 5], |s| s.aging)
+            .map(|days| days.map_or("-1".to_string(), |d| d.to_string()))
+            .join(" ");
+        let future = shadow
+            .and_then(|s| s.last_change)
+            .is_some_and(|day| u64::from(day) > context.today);
+        let home = if account.home.starts_with('/') {
+            stat(&account.home)
+        } else {
+            Ok(None)
+        };
+        let (mode, owned) = match home {
+            Ok(Some(meta)) => (
+                format!("{:04o}", meta.mode),
+                yes_no(meta.uid == account.uid),
+            ),
+            Ok(None) => ("absent".to_string(), "-"),
+            Err(_) => ("unreadable".to_string(), "-"),
+        };
+        let shell = match account.shell.as_str() {
+            "" => "/bin/sh".to_string(),
+            shell => word(shell),
+        };
+        lines.push(format!(
+            "{} {} {} {shell} {state} {aging} {} {} {mode} {} {owned}",
+            word(&account.name),
+            account.uid,
+            account.gid,
+            yes_no(future),
+            yes_no(gids.contains(&account.gid)),
+            yes_no(account.uid < context.uid_min),
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
+/// The value of `groups`: one line per group, in the order of the file.
+pub fn groups_value(groups: &[Group]) -> Result<String, ParseError> {
+    if groups.is_empty() {
+        return Err(ParseError("/etc/group holds no group"));
+    }
+    let lines: Vec<String> = groups
+        .iter()
+        .map(|group| {
+            let members: Vec<String> = group.members.iter().map(|m| word(m)).collect();
+            let members = match members.join(",") {
+                none if none.is_empty() => "-".to_string(),
+                members => members,
+            };
+            format!("{} {} {members}", word(&group.name), group.gid)
+        })
+        .collect();
+    Ok(lines.join("\n"))
+}
+
+/// The name that `root_path` prints for the owner `uid` of a folder.
+pub fn owner_name(accounts: &[Account], uid: u32) -> String {
+    name_of(accounts.iter().map(|a| (a.uid, a.name.as_str())), uid)
+}
+
+/// The name that `root_path` prints for the group `gid` of a folder.
+pub fn group_name(groups: &[Group], gid: u32) -> String {
+    name_of(groups.iter().map(|g| (g.gid, g.name.as_str())), gid)
+}
+
+/// The name of an id: `root` for 0, else the first name with the id. The number stands for an id
+/// with no name, and for another id that is named `root`, so only id 0 ever prints `root`.
+fn name_of<'a>(mut names: impl Iterator<Item = (u32, &'a str)>, wanted: u32) -> String {
+    if wanted == 0 {
+        return "root".to_string();
+    }
+    match names.find(|(id, _)| *id == wanted) {
+        Some((_, name)) if name != "root" => word(name),
+        _ => wanted.to_string(),
     }
 }

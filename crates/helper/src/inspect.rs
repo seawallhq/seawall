@@ -1,14 +1,15 @@
-//! `inspect`: reads one of the helper's 20 facts, or each fact of a batch ([`batch_on`]). The
+//! `inspect`: reads one of the helper's 25 facts, or each fact of a batch ([`batch_on`]). The
 //! first 7 read as `run_fact` and the `fact_*` functions of `helper/seawall-helper` read them.
 //! `approver_keys` reads the approvers file with the file checks of a signed `apply`
 //! ([`crate::signature`]). `sshd_option` runs `sshd -T`, and `sshd_match_keywords` reads
 //! `sshd_config` and its `Include` files. `listening_ports`, `firewall_input` and
 //! `seawall_tables` read the sockets and the ruleset, and `unit` and `active_units` read
 //! `systemctl show`. `file_meta` and `glob_meta` print the `lstat` of the paths behind a table
-//! key. `crate::files` reads `config_value`, `pam_stack` and `limits`. The programs run through
-//! [`crate::run`] and the files are read through [`crate::fsops`], behind the [`Host`] trait, so
-//! the unit tests drive every branch with a fake host. The parsers of `protocol::parse` turn the
-//! outputs into the values.
+//! key. `crate::files` reads `config_value`, `pam_stack` and `limits`. `accounts`, `groups`,
+//! `shells`, `root_path` and `shell_settings` read the account and login files and run no program.
+//! The programs run through [`crate::run`] and the files are read through [`crate::fsops`], behind
+//! the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers of
+//! `protocol::parse` turn the outputs into the values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
@@ -18,11 +19,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use protocol::args::{ArgError, valid_plan_id, valid_seawall_table};
 use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
-use protocol::facts::{Fact, prints_plain};
+use protocol::facts::{Fact, escape};
 use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::{
-    ParseError, cgroup, dpkg_status, nft, nft_input, os_release, passwd_shadow, ss, sshd,
-    systemd_show,
+    FileMeta, ParseError, cgroup, dpkg_status, nft, nft_input, os_release, passwd_shadow,
+    shell_settings, ss, sshd, systemd_show,
 };
 use protocol::tables::{Program, path_of, patterns_of};
 use rustix::fs::FileType;
@@ -44,6 +45,28 @@ pub const SSHD_CONFIG: &str = "/etc/ssh/sshd_config";
 pub const OS_RELEASE: &str = "/etc/os-release";
 /// The folder of the Seawall firewall files, one `<table>.nft` for each table.
 pub const TABLES_DIR: &str = "/etc/seawall-target/nftables";
+/// The files that `accounts`, `groups` and `root_path` read.
+pub const PASSWD: &str = "/etc/passwd";
+/// The password states and the aging fields of `accounts`.
+pub const SHADOW: &str = "/etc/shadow";
+/// The groups.
+pub const GROUP: &str = "/etc/group";
+/// `UID_MIN` and `ENV_SUPATH`.
+pub const LOGIN_DEFS: &str = "/etc/login.defs";
+/// The login shells.
+pub const SHELLS: &str = "/etc/shells";
+/// The `PATH` that `pam_env` sets.
+pub const ENVIRONMENT: &str = "/etc/environment";
+/// The files of a login shell, for `shell_settings`.
+pub const PROFILE: &str = "/etc/profile";
+/// The file that `/etc/profile` sources in bash.
+pub const BASH_BASHRC: &str = "/etc/bash.bashrc";
+/// The files that `/etc/profile` sources in its loop.
+pub const PROFILE_D: &str = "/etc/profile.d/*.sh";
+/// Root's files that a login bash looks for. It reads the first that exists.
+pub const ROOT_PROFILES: [&str; 3] = ["/root/.bash_profile", "/root/.bash_login", "/root/.profile"];
+/// The file that root's profile sources.
+pub const ROOT_BASHRC: &str = "/root/.bashrc";
 
 /// The fact cannot be read: exit 1 with the line `seawall-helper: cannot read <fact>: <reason>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +107,8 @@ pub trait Host {
     /// Opens a regular file with no link on its path ([`fsops::open_no_follow`]) and hands its
     /// bytes to `sink` in pieces, to the end.
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
+    /// The metadata of a path after links: [`fsops::stat_meta`].
+    fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
     /// The plan folders of `pending`: [`fsops::plan_dirs`].
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError>;
     /// The clock.
@@ -149,6 +174,10 @@ impl Host for RealHost {
         }
     }
 
+    fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        fsops::stat_meta(path)
+    }
+
     fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
         fsops::plan_dirs(dir)
     }
@@ -205,6 +234,11 @@ pub fn run_on<T: AsRef<str>>(
         Fact::ConfigValue => files::config_value(host, arg, word(1))?,
         Fact::PamStack => files::pam_stack(host, arg)?,
         Fact::Limits => files::hard_limit(host, arg)?,
+        Fact::Accounts => accounts(host)?,
+        Fact::Groups => passwd_shadow::groups_value(&groups(host)?)?,
+        Fact::Shells => shell_settings::shells(&optional(host, SHELLS)?),
+        Fact::RootPath => root_path(host)?,
+        Fact::ShellSettings => shell_settings(host)?,
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -323,6 +357,15 @@ fn sshd_match_keywords(host: &dyn Host) -> Result<String, Cannot> {
     })?)
 }
 
+/// Today, in days since 1970-01-01.
+fn today(host: &dyn Host) -> Result<u64, Cannot> {
+    let since = host
+        .now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Cannot::new("date failed"))?;
+    Ok(since.as_secs() / 86_400)
+}
+
 fn account_state(host: &dyn Host, name: &str) -> Result<String, Cannot> {
     match exit_code(host, Program::Getent, &["passwd", name]).0 {
         Some(0) => {}
@@ -334,13 +377,7 @@ fn account_state(host: &dyn Host, name: &str) -> Result<String, Cannot> {
     const EXPIRY: &str = "cannot read the expiry date";
     let shadow = run_ok(host, Program::Getent, &["shadow", name], EXPIRY)?;
     let expiry = passwd_shadow::expiry(&shadow, name).map_err(|_| Cannot::new(EXPIRY))?;
-    let today = host
-        .now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Cannot::new("date failed"))?
-        .as_secs()
-        / 86_400;
-    Ok(passwd_shadow::account_state(letter, expiry, today).to_string())
+    Ok(passwd_shadow::account_state(letter, expiry, today(host)?).to_string())
 }
 
 fn listening(host: &dyn Host, port: &str) -> Result<String, Cannot> {
@@ -561,25 +598,97 @@ fn active_units(host: &dyn Host) -> Result<String, Cannot> {
 }
 
 fn os_release(host: &dyn Host) -> Result<String, Cannot> {
-    let text = host
-        .read_config(Path::new(OS_RELEASE))
-        .map_err(|_| Cannot(format!("{OS_RELEASE} is missing or unreadable")))?;
-    Ok(os_release::parse(&text)?.value())
+    Ok(os_release::parse(&required(host, OS_RELEASE)?)?.value())
 }
 
-/// A path or a name as one word: each byte that is not `!` to `~`, and the backslash, is a
-/// backslash and three octal digits. So a space or a line feed in a file name cannot look like
-/// another field or line.
-fn escape(bytes: &[u8]) -> String {
-    let mut word = String::with_capacity(bytes.len());
-    for &byte in bytes {
-        if prints_plain(byte) {
-            word.push(char::from(byte));
-        } else {
-            word.push_str(&format!("\\{byte:03o}"));
+/// The text of a file that the fact cannot do without.
+fn required(host: &dyn Host, path: &str) -> Result<String, Cannot> {
+    host.read_config(Path::new(path))
+        .map_err(|_| Cannot(format!("{path} is missing or unreadable")))
+}
+
+/// The text of a file that may be missing, `None` when it is. A file that is there and cannot be
+/// read is an error.
+fn existing(host: &dyn Host, path: &str) -> Result<Option<String>, Cannot> {
+    match host.read_config(Path::new(path)) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.is_missing() => Ok(None),
+        Err(_) => Err(Cannot(format!("{path} cannot be read"))),
+    }
+}
+
+/// [`existing`], with an empty text for a missing file.
+fn optional(host: &dyn Host, path: &str) -> Result<String, Cannot> {
+    Ok(existing(host, path)?.unwrap_or_default())
+}
+
+fn passwd(host: &dyn Host) -> Result<Vec<passwd_shadow::Account>, Cannot> {
+    Ok(passwd_shadow::passwd(&required(host, PASSWD)?)?)
+}
+
+fn groups(host: &dyn Host) -> Result<Vec<passwd_shadow::Group>, Cannot> {
+    Ok(passwd_shadow::group(&required(host, GROUP)?)?)
+}
+
+/// The metadata of a path after links, as the parsers read it.
+fn stat(host: &dyn Host, path: &str) -> Result<Option<FileMeta>, FsError> {
+    Ok(host.stat(Path::new(path))?.map(|meta| FileMeta {
+        kind: type_word(meta.kind),
+        mode: meta.mode,
+        uid: meta.uid,
+        gid: meta.gid,
+    }))
+}
+
+fn accounts(host: &dyn Host) -> Result<String, Cannot> {
+    let context = passwd_shadow::AccountContext {
+        shadow: &passwd_shadow::shadow(&required(host, SHADOW)?)?,
+        groups: &groups(host)?,
+        uid_min: shell_settings::uid_min(&optional(host, LOGIN_DEFS)?)?,
+        today: today(host)?,
+    };
+    Ok(passwd_shadow::accounts_value(
+        &passwd(host)?,
+        &context,
+        |home| stat(host, home),
+    )?)
+}
+
+fn root_path(host: &dyn Host) -> Result<String, Cannot> {
+    let (accounts, groups) = (passwd(host)?, groups(host)?);
+    let folders =
+        shell_settings::root_folders(&optional(host, LOGIN_DEFS)?, &optional(host, ENVIRONMENT)?)?;
+    shell_settings::root_path_value(
+        &folders,
+        |folder| stat(host, folder).map_err(|_| Cannot::new("a folder of PATH cannot be read")),
+        |uid| passwd_shadow::owner_name(&accounts, uid),
+        |gid| passwd_shadow::group_name(&groups, gid),
+    )
+}
+
+fn shell_settings(host: &dyn Host) -> Result<String, Cannot> {
+    let mut files = shell_settings::LoginFiles {
+        profile: optional(host, PROFILE)?,
+        bash_bashrc: optional(host, BASH_BASHRC)?,
+        root_bashrc: optional(host, ROOT_BASHRC)?,
+        ..Default::default()
+    };
+    // With no match, the expansion gives the pattern itself, which is a missing file.
+    for path in host.glob(PROFILE_D) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        match host.read_config(&path) {
+            Ok(text) => files.profile_d.push((name.into_owned(), text)),
+            Err(e) if e.is_missing() => {}
+            Err(_) => return Err(Cannot::new("a file of /etc/profile.d cannot be read")),
         }
     }
-    word
+    for path in ROOT_PROFILES {
+        if let Some(text) = existing(host, path)? {
+            files.root_profile = text;
+            break;
+        }
+    }
+    Ok(shell_settings::shell_settings(&files))
 }
 
 /// The word of a file type, one of `protocol::facts::FILE_TYPES`.
@@ -772,6 +881,9 @@ mod tests {
         executable: HashSet<PathBuf>,
         /// Files whose mode cannot be read, although their text can.
         no_mode: HashSet<PathBuf>,
+        /// The metadata after links of each path, or the error of its `stat`. Any other is absent.
+        stats: HashMap<PathBuf, Result<Meta, io::ErrorKind>>,
+        stated: RefCell<Vec<PathBuf>>,
         globs: HashMap<String, Vec<PathBuf>>,
         helper: Option<Vec<u8>>,
         plans: Option<Vec<String>>,
@@ -805,6 +917,8 @@ mod tests {
                 null: HashSet::new(),
                 executable: HashSet::new(),
                 no_mode: HashSet::new(),
+                stats: HashMap::new(),
+                stated: RefCell::new(Vec::new()),
                 globs: HashMap::new(),
                 helper: None,
                 plans: Some(Vec::new()),
@@ -867,6 +981,22 @@ mod tests {
 
         fn no_mode(mut self, path: &str) -> Self {
             self.no_mode.insert(PathBuf::from(path));
+            self
+        }
+
+        fn directory(mut self, path: &str, mode: u32, uid: u32, gid: u32) -> Self {
+            let meta = Meta {
+                kind: FileType::Directory,
+                mode,
+                uid,
+                gid,
+            };
+            self.stats.insert(PathBuf::from(path), Ok(meta));
+            self
+        }
+
+        fn stat_error(mut self, path: &str, kind: io::ErrorKind) -> Self {
+            self.stats.insert(PathBuf::from(path), Err(kind));
             self
         }
 
@@ -1015,6 +1145,15 @@ mod tests {
                 sink(piece);
             }
             Ok(())
+        }
+
+        fn stat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+            self.stated.borrow_mut().push(path.to_path_buf());
+            match self.stats.get(path) {
+                None => Ok(None),
+                Some(Ok(meta)) => Ok(Some(*meta)),
+                Some(Err(kind)) => Err(io::Error::from(*kind).into()),
+            }
         }
 
         fn plan_dirs(&self, dir: &Path) -> Result<Vec<String>, FsError> {
@@ -3122,6 +3261,361 @@ mod tests {
             let (Ok(text) | Err(text)) = host.read(Fact::PamStack, Some("su"));
             assert!(!text.contains(secret), "{text}");
         }
+    }
+
+    // --- accounts, groups, shells, root_path and shell_settings --------------------------------
+
+    const DISTRIBUTIONS: [&str; 2] = ["debian-13", "ubuntu-24.04"];
+
+    /// The facts of the account and login files, with the files that each reads: those that must
+    /// exist, then those that can be missing.
+    const FILE_FACTS: [(Fact, &[&str], &[&str]); 5] = [
+        (Fact::Accounts, &[PASSWD, SHADOW, GROUP], &[LOGIN_DEFS]),
+        (Fact::Groups, &[GROUP], &[]),
+        (Fact::Shells, &[], &[SHELLS]),
+        (Fact::RootPath, &[PASSWD, GROUP], &[LOGIN_DEFS, ENVIRONMENT]),
+        (
+            Fact::ShellSettings,
+            &[],
+            &[PROFILE, BASH_BASHRC, ROOT_BASHRC, "/root/.profile"],
+        ),
+    ];
+
+    /// A clean machine with the recorded account and login files.
+    fn clean_machine(distribution: &str) -> Fake {
+        let mut fake = Fake::new();
+        for (path, module, name) in [
+            (PASSWD, "passwd_shadow", "passwd"),
+            (SHADOW, "passwd_shadow", "shadow"),
+            (GROUP, "passwd_shadow", "group"),
+            (LOGIN_DEFS, "shell_settings", "login.defs"),
+            (ENVIRONMENT, "shell_settings", "environment"),
+            (SHELLS, "shell_settings", "shells"),
+            (PROFILE, "shell_settings", "profile"),
+            (BASH_BASHRC, "shell_settings", "bash.bashrc"),
+            ("/root/.profile", "shell_settings", "root.profile"),
+            (ROOT_BASHRC, "shell_settings", "root.bashrc"),
+        ] {
+            fake = fake.file(path, &fixture(module, &format!("{distribution}.{name}")));
+        }
+        let prefix = format!("{distribution}.profile.d.");
+        let mut paths = Vec::new();
+        for name in fixture_names("shell_settings", &prefix) {
+            let file = name.strip_prefix(&prefix).unwrap();
+            let file = file.strip_suffix(".txt").unwrap();
+            let path = format!("/etc/profile.d/{file}");
+            fake = fake.file(&path, &fixture("shell_settings", &name));
+            paths.push(path);
+        }
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        fake = fake
+            .glob_to(PROFILE_D, &paths)
+            .directory("/root", 0o700, 0, 0);
+        for folder in [
+            "/usr/local/sbin",
+            "/usr/local/bin",
+            "/usr/sbin",
+            "/usr/bin",
+            "/sbin",
+            "/bin",
+        ] {
+            fake = fake.directory(folder, 0o755, 0, 0);
+        }
+        fake
+    }
+
+    #[test]
+    fn the_file_facts_read_the_fixtures() {
+        for distribution in DISTRIBUTIONS {
+            let fake = clean_machine(distribution);
+            let read = |fact: Fact| {
+                let value = fake.read(fact, None).unwrap();
+                assert!(!value.contains("seawall-fixture-secret"), "{value}");
+                value
+            };
+            let accounts = read(Fact::Accounts);
+            assert!(
+                accounts.starts_with(
+                    "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\n\
+                     daemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\n"
+                ),
+                "{accounts}"
+            );
+            assert!(read(Fact::Groups).starts_with("root 0 -\ndaemon 1 -\n"));
+            assert!(read(Fact::Shells).starts_with("/bin/sh\n/usr/bin/sh\n"));
+            let mut path = "/usr/local/sbin directory 0755 root root\n\
+                            /usr/local/bin directory 0755 root root\n\
+                            /usr/sbin directory 0755 root root\n\
+                            /usr/bin directory 0755 root root\n\
+                            /sbin directory 0755 root root\n\
+                            /bin directory 0755 root root"
+                .to_string();
+            if distribution == "ubuntu-24.04" {
+                path += "\n/usr/games absent - - -\n/usr/local/games absent - - -\n\
+                         /snap/bin absent - - -";
+            }
+            assert_eq!(read(Fact::RootPath), path, "{distribution}");
+            assert_eq!(
+                read(Fact::ShellSettings),
+                "umask_system unset -\numask_root unset -\ntmout unset not-readonly"
+            );
+        }
+    }
+
+    /// Each file of each fact: missing, unreadable and not a regular file. No reason holds a text
+    /// of a file.
+    #[test]
+    fn the_file_facts_with_a_file_that_cannot_be_read() {
+        for (fact, required, optional) in FILE_FACTS {
+            for path in required {
+                let mut missing = clean_machine("debian-13");
+                missing.files.remove(Path::new(path));
+                for fake in [
+                    missing,
+                    clean_machine("debian-13").denied(path),
+                    clean_machine("debian-13").null(path),
+                ] {
+                    assert_eq!(
+                        fake.read(fact, None).unwrap_err(),
+                        format!("{path} is missing or unreadable"),
+                        "{fact:?}"
+                    );
+                }
+            }
+            for path in optional {
+                let mut missing = clean_machine("debian-13");
+                missing.files.remove(Path::new(path));
+                assert!(missing.read(fact, None).is_ok(), "{fact:?} {path}");
+                for fake in [
+                    clean_machine("debian-13").denied(path),
+                    clean_machine("debian-13").null(path),
+                ] {
+                    assert_eq!(
+                        fake.read(fact, None).unwrap_err(),
+                        format!("{path} cannot be read"),
+                        "{fact:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_file_facts_with_no_optional_file() {
+        let fake = Fake::new()
+            .file(PASSWD, "a:x:999:0::/a:/bin/sh\nb:x:1000:0::/b:/bin/sh\n")
+            .file(SHADOW, "")
+            .file(GROUP, "root:x:0:\n");
+        let accounts = fake.read(Fact::Accounts, None).unwrap();
+        let system: Vec<&str> = accounts
+            .lines()
+            .map(|l| l.split(' ').nth(13).unwrap())
+            .collect();
+        assert_eq!(system, ["yes", "no"]);
+        assert_eq!(fake.read(Fact::Shells, None).unwrap(), "none");
+        // The built-in folders of su and login, which this host does not have.
+        assert_eq!(
+            fake.read(Fact::RootPath, None).unwrap(),
+            "/usr/local/sbin absent - - -\n/usr/local/bin absent - - -\n\
+             /usr/sbin absent - - -\n/usr/bin absent - - -\n/sbin absent - - -\n\
+             /bin absent - - -"
+        );
+        assert_eq!(
+            fake.read(Fact::ShellSettings, None).unwrap(),
+            "umask_system unset -\numask_root unset -\ntmout unset not-readonly"
+        );
+    }
+
+    #[test]
+    fn accounts_homes_and_dates() {
+        let machine = |passwd: &str| {
+            Fake::new()
+                .file(PASSWD, passwd)
+                .file(SHADOW, "a:h:20806::::::\nb:h:20807::::::\n")
+                .file(GROUP, "g:x:5:\n")
+        };
+        // The clock of the fake host is on day 20806.
+        let fake = machine(
+            "a:x:7:5::/home/a:/s\nb:x:8:5::/home/b:/s\nc:x:9:5::/home/c:/s\nd:x:9:5:::/s\ne:x:9:5::e:/s\n",
+        )
+        .directory("/home/a", 0o750, 7, 5)
+        .directory("/home/b", 0o2777, 7, 5);
+        assert_eq!(
+            fake.read(Fact::Accounts, None).unwrap(),
+            "a 7 5 /s set -1 -1 -1 -1 -1 no yes 0750 yes yes\n\
+             b 8 5 /s set -1 -1 -1 -1 -1 yes yes 2777 yes no\n\
+             c 9 5 /s locked -1 -1 -1 -1 -1 no yes absent yes -\n\
+             d 9 5 /s locked -1 -1 -1 -1 -1 no yes absent yes -\n\
+             e 9 5 /s locked -1 -1 -1 -1 -1 no yes absent yes -"
+        );
+        // An empty and a relative home get no stat.
+        let homes = ["/home/a", "/home/b", "/home/c"].map(PathBuf::from);
+        assert_eq!(*fake.stated.borrow(), homes);
+        let mut early = machine("a:x:7:5::/a:/s\n");
+        early.now = UNIX_EPOCH - Duration::from_secs(1);
+        assert_eq!(early.read(Fact::Accounts, None).unwrap_err(), "date failed");
+    }
+
+    #[test]
+    fn a_folder_whose_stat_fails_is_not_guessed() {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::Error::from(rustix::io::Errno::LOOP).kind(),
+        ] {
+            let fake = clean_machine("debian-13")
+                .stat_error("/var/mail", kind)
+                .stat_error("/usr/sbin", kind);
+            // A home that cannot be read changes the line of its account only.
+            let clean = clean_machine("debian-13")
+                .read(Fact::Accounts, None)
+                .unwrap();
+            let value = fake.read(Fact::Accounts, None).unwrap();
+            let changed: Vec<(&str, &str)> = clean
+                .lines()
+                .zip(value.lines())
+                .filter(|(before, after)| before != after)
+                .collect();
+            assert_eq!(value.lines().count(), clean.lines().count());
+            assert_eq!(
+                changed.iter().map(|(_, after)| *after).collect::<Vec<_>>(),
+                [
+                    "daemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes unreadable yes -",
+                    "mail 8 8 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes unreadable yes -",
+                ]
+            );
+            assert_eq!(
+                fake.read(Fact::RootPath, None).unwrap_err(),
+                "a folder of PATH cannot be read"
+            );
+            // The other entries of a batch still print.
+            let out = run_batch(
+                &fake,
+                &[entry(Fact::RootPath, None), entry(Fact::Shells, None)],
+                clock(usize::MAX, Duration::ZERO),
+            );
+            let parsed = batch::parse_output(out.as_bytes()).unwrap();
+            assert_eq!(parsed[0].status, EntryStatus::Cannot);
+            assert_eq!(
+                parsed[0].bytes,
+                b"seawall-helper: cannot read root_path: a folder of PATH cannot be read"
+            );
+            assert_eq!(parsed[1].status, EntryStatus::Ok);
+            assert!(parsed[1].bytes.starts_with(b"/bin/sh\n"));
+        }
+    }
+
+    #[test]
+    fn root_path_names_and_bad_lines() {
+        let machine = || {
+            Fake::new()
+                .file(
+                    PASSWD,
+                    "toor:x:0:0::/:/s\nroot:x:0:0::/:/s\nann:x:7:7::/:/s\n",
+                )
+                .file(GROUP, "staff:x:50:\n")
+                .file(LOGIN_DEFS, "ENV_SUPATH PATH=/a\n")
+                .file(ENVIRONMENT, "PATH=/a:/b::rel:/gone\n")
+                .directory("/a", 0o755, 0, 0)
+                .directory("/b", 0o2775, 7, 50)
+        };
+        assert_eq!(
+            machine().read(Fact::RootPath, None).unwrap(),
+            "/a directory 0755 root root\n/b directory 2775 ann staff\n. relative - - -\n\
+             rel relative - - -\n/gone absent - - -"
+        );
+        let unnamed = machine().directory("/a", 0o755, 1234, 4321);
+        assert!(
+            unnamed
+                .read(Fact::RootPath, None)
+                .unwrap()
+                .starts_with("/a directory 0755 1234 4321\n")
+        );
+        // A bad line of a name file ends the fact before the first stat.
+        for environment in ["PATH=/a\n", ""] {
+            for (path, reason) in [
+                (PASSWD, "a line of /etc/passwd has an unexpected form"),
+                (GROUP, "a line of /etc/group has an unexpected form"),
+            ] {
+                let fake = machine()
+                    .file(ENVIRONMENT, environment)
+                    .file(path, "+nis\n");
+                assert_eq!(fake.read(Fact::RootPath, None).unwrap_err(), reason);
+                assert!(fake.stated.borrow().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn shell_settings_reads_the_login_files() {
+        let machine = || {
+            Fake::new()
+                .file(PROFILE, "for i in /etc/profile.d/*.sh; do . $i; done\n")
+                .file("/etc/profile.d/a.sh", "umask 027\nreadonly TMOUT=600\n")
+                .file(ROOT_BASHRC, "umask 077\n")
+                .file("/root/.profile", ". ~/.bashrc\n")
+        };
+        let with_file = machine().glob_to(PROFILE_D, &["/etc/profile.d/a.sh"]);
+        let value = with_file.read(Fact::ShellSettings, None).unwrap();
+        assert_eq!(
+            value,
+            "umask_system 027 -\numask_root 077 -\ntmout 600 readonly"
+        );
+        // With no match, the expansion is the pattern, which is no file.
+        let value = machine().read(Fact::ShellSettings, None).unwrap();
+        assert_eq!(
+            value,
+            "umask_system unset -\numask_root 077 -\ntmout unset not-readonly"
+        );
+        // A link to nothing in the folder counts as no file, and an unreadable file is an error.
+        let paths = ["/etc/profile.d/a.sh", "/etc/profile.d/b.sh"];
+        let dangling = machine().glob_to(PROFILE_D, &paths);
+        assert!(dangling.read(Fact::ShellSettings, None).is_ok());
+        let closed = machine().glob_to(PROFILE_D, &paths);
+        for fake in [
+            closed.denied(paths[1]),
+            machine().glob_to(PROFILE_D, &paths).null(paths[1]),
+        ] {
+            assert_eq!(
+                fake.read(Fact::ShellSettings, None).unwrap_err(),
+                "a file of /etc/profile.d cannot be read"
+            );
+        }
+        // Only the first of root's profiles counts, also when it sources nothing.
+        let first = machine().file("/root/.bash_login", "umask 007\n");
+        let value = first.read(Fact::ShellSettings, None).unwrap();
+        assert!(value.contains("\numask_root 007 -\n"), "{value}");
+        let first = first.file("/root/.bash_profile", "");
+        let value = first.read(Fact::ShellSettings, None).unwrap();
+        assert!(value.contains("\numask_root unset -\n"), "{value}");
+        let closed = machine().denied("/root/.bash_profile");
+        assert_eq!(
+            closed.read(Fact::ShellSettings, None).unwrap_err(),
+            "/root/.bash_profile cannot be read"
+        );
+    }
+
+    #[test]
+    fn the_output_limit_of_accounts_and_groups() {
+        // A line of 64 bytes with its line feed.
+        let group = |i: usize| format!("g{i:05}:x:1:{}\n", "m".repeat(54));
+        let machine = |n: usize| Fake::new().file(GROUP, &(0..n).map(group).collect::<String>());
+        let value = machine(4096).read(Fact::Groups, None).unwrap();
+        assert_eq!(value.len() + 1, 256 * 1024);
+        assert_eq!(
+            machine(4097).read(Fact::Groups, None).unwrap_err(),
+            "the value has an unexpected form"
+        );
+        let passwd: String = (0..6000)
+            .map(|i| format!("a{i}:x:{i}:0::/:/bin/sh\n"))
+            .collect();
+        let fake = Fake::new()
+            .file(PASSWD, &passwd)
+            .file(SHADOW, "")
+            .file(GROUP, "g:x:0:\n");
+        assert_eq!(
+            fake.read(Fact::Accounts, None).unwrap_err(),
+            "the value has an unexpected form"
+        );
     }
 
     // --- the value check -------------------------------------------------------------------

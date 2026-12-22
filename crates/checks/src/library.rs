@@ -382,8 +382,8 @@ impl Check {
 
     /// Whether a finding of the check can have the item that `key` names, on any distribution.
     /// `Some` is the key of the item: the line of `has_line`, a name that field 1 of the fact's
-    /// lines can print for `any_line`, the `<protocol>/<port>` of a line of `listening_ports`, or
-    /// the argument words of the read. `None` is the item of a read that takes no argument, whose
+    /// lines can print for `any_line`, the shared value of `duplicate_field`, the
+    /// `<protocol>/<port>` of a line of `listening_ports`, or the argument words of the read. `None` is the item of a read that takes no argument, whose
     /// key is the fact's name.
     pub fn can_have_item(&self, key: Option<&str>) -> bool {
         self.reads.iter().any(|read| {
@@ -399,6 +399,9 @@ impl Check {
                     Comparison::HasLine(line) => key == Some(line.as_str()),
                     Comparison::AnyLine(_) if form == ValueForm::ListeningPorts => {
                         key.is_some_and(is_socket_key)
+                    }
+                    Comparison::DuplicateField(number) => {
+                        key.is_some_and(|k| form.check_field(*number, k))
                     }
                     Comparison::AnyLine(_) if lines_have_names(form) => {
                         key.is_some_and(|k| form.check_field(1, k) || of_the_read)
