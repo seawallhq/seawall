@@ -31,8 +31,8 @@ pub struct Effective {
 pub struct MatchFlags {
     /// A `Match` block sets `PasswordAuthentication yes`.
     pub password_yes: bool,
-    /// A `Match` block sets `KbdInteractiveAuthentication yes`, or its old name
-    /// `ChallengeResponseAuthentication yes`.
+    /// A `Match` block sets `KbdInteractiveAuthentication yes`, or the same under one of its old
+    /// names, `ChallengeResponseAuthentication` and `SKeyAuthentication`.
     pub kbd_yes: bool,
 }
 
@@ -166,7 +166,8 @@ fn unquote(v: &str) -> &str {
 /// line is followed first. Per file: leading blanks and trailing blanks, tabs and `\r` are cut,
 /// blank and `#` lines are skipped, and the keyword is `^[A-Za-z0-9]+`, lower-cased, followed by
 /// `=` (with optional blanks) or by blanks and a value. `Match` starts the match part of the file,
-/// which lasts to its end, as in sshd. An `Include` inside it is refused.
+/// which lasts to its end, as in sshd. An `Include` inside it is refused. An old name of a keyword
+/// counts as its new name. The shell did not read `SKeyAuthentication`.
 pub fn match_flags<F>(main: &str, mut expand: F) -> Result<MatchFlags, ParseError>
 where
     F: FnMut(&str) -> Result<Vec<String>, ParseError>,
@@ -175,11 +176,9 @@ where
     scan(main, 0, &mut expand, &mut |keyword, rest| {
         let first = rest.split([' ', '\t']).next().unwrap_or("");
         if unquote(first).eq_ignore_ascii_case("yes") {
-            match keyword {
+            match newer_name(keyword) {
                 "passwordauthentication" => flags.password_yes = true,
-                "kbdinteractiveauthentication" | "challengeresponseauthentication" => {
-                    flags.kbd_yes = true;
-                }
+                "kbdinteractiveauthentication" => flags.kbd_yes = true,
                 _ => {}
             }
         }
@@ -188,7 +187,8 @@ where
 }
 
 /// The old names that sshd takes in a `Match` block, each with its name in newer OpenSSH releases.
-/// `sshd -T` of OpenSSH 8.2 and 8.4 still prints the last two old names.
+/// OpenSSH 8.2 and 8.4 refuse `SKeyAuthentication` there, and their `sshd -T` still prints the last
+/// two old names.
 const OLD_NAMES: [(&str, &str); 4] = [
     (
         "challengeresponseauthentication",
@@ -198,6 +198,15 @@ const OLD_NAMES: [(&str, &str); 4] = [
     ("pubkeyacceptedkeytypes", "pubkeyacceptedalgorithms"),
     ("hostbasedacceptedkeytypes", "hostbasedacceptedalgorithms"),
 ];
+
+/// The name of a lower-case keyword in newer OpenSSH releases: that of [`OLD_NAMES`] for an old
+/// name, and the keyword itself for any other.
+fn newer_name(keyword: &str) -> &str {
+    OLD_NAMES
+        .iter()
+        .find(|(old, _)| *old == keyword)
+        .map_or(keyword, |(_, name)| *name)
+}
 
 /// The value of `sshd_match_keywords`: the lower-case keyword of each line inside a `Match` block,
 /// one per line, sorted, each once, or `none`. An old name gives the name of newer OpenSSH
@@ -213,11 +222,7 @@ where
 {
     let mut keywords = BTreeSet::new();
     scan(main, 0, &mut expand, &mut |keyword, _| {
-        let name = OLD_NAMES
-            .iter()
-            .find(|(old, _)| *old == keyword)
-            .map_or(keyword, |(_, name)| *name);
-        keywords.insert(name.to_string());
+        keywords.insert(newer_name(keyword).to_string());
     })?;
     if keywords
         .iter()

@@ -19,7 +19,7 @@ The facts, the forms of their arguments and values, and the parsers come from [c
 
 `approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below. It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
 
-`sshd_option` runs `sshd -T` once for each read and prints the value of one keyword. `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
+`sshd_option` runs `sshd -T` once for each read and prints the value of one keyword. `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses. In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 
 `listening_ports` runs `ss -Hlntup`, reads `/proc/<pid>/cgroup` once for each process, then runs `nft list ruleset`. A process that has gone gives the unit `-`, and the fact is still printed. `seawall_tables` lists `/etc/seawall-target/nftables/` with no link on its path. It runs `nft` only when the folder holds a table file.
 
@@ -59,7 +59,9 @@ So a signed block runs at most once, also when its step fails. A refusal before 
 
 ## How it changes a target
 
-`apply`, `confirm` and `reverse` do what the shell helper does, in the same order. Only the table file of the next section is new. They keep the same saved state in `/var/lib/seawall-target/<plan id>/`, with the same files and forms. So the Rust helper can reverse or confirm a plan that the shell helper applied. They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
+`apply`, `confirm` and `reverse` do what the shell helper does, in the same order. The shell helper wrote no table file ("How a firewall step lasts") and no line `ChallengeResponseAuthentication no` in the sshd drop-in.
+
+The three modes keep the same saved state in `/var/lib/seawall-target/<plan id>/`, with the same files and forms. So the Rust helper can reverse or confirm a plan that the shell helper applied. They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker.
 
 *   The programs run as for `inspect`. Their standard output goes to `/dev/null`, except where the helper reads it.
 *   Every file change goes through `rustix`. Each file and folder is opened as "How it reads a fact" says, so a link on its path is refused. A name changes only relative to its folder (`mkdirat`, `renameat`, `unlinkat`).

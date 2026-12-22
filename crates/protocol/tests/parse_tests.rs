@@ -630,6 +630,9 @@ fn sshd_match_flags_lines() {
             "Match=all\nchallengeresponseauthentication \"yes\" extra\n",
             k,
         ),
+        ("Match User x\nSKeyAuthentication yes\n", k),
+        ("Match User x\nSKeyAuthentication no\n", none),
+        ("SKeyAuthentication yes\n", none),
         ("# Match User x\nPasswordAuthentication yes\n", none),
         ("\n   \n#c\nPort 22\n", none),
     ] {
