@@ -201,7 +201,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending` and `approver_keys`, which print one plan id or one key per line.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option` and `sshd_match_keywords`. These print one plan id, key, value or keyword per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -213,12 +213,20 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `pending` | None | The plan ids with a saved state or a scheduled reverse, one per line and sorted, or `none` |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` for each key of `/etc/seawall-target/approvers`, one per line in file order, `none` when the file has no key line, or `invalid <reason>`. The reasons are `missing`, `not_regular`, `bad_owner`, `bad_mode`, `bad_line`, `too_many`, `duplicate_id`, `duplicate_key` and `too_big` (more than 64 KiB). Each value exits 0 |
 | `os_release` | None | The distribution as `<id> <version>`: the values of `ID` and `VERSION_ID` in `/etc/os-release`, such as `debian 13` or `ubuntu 24.04`. The helper reads only `/etc/os-release` and never falls back to `/usr/lib/os-release`. On Debian and Ubuntu the first is a link to the second. A missing file, a missing or repeated `ID` or `VERSION_ID`, or a value outside `^[a-z0-9._-]+$` exits 1. Debian testing and unstable have no `VERSION_ID`, so they exit 1 |
+| `sshd_option` | A keyword of the SSH server in lower case that matches `^[a-z][a-z0-9]{1,40}$`, such as `permitrootlogin` | The keyword's value in `sshd -T`. A keyword that `sshd -T` prints on several lines, such as `port` or `allowgroups`, gives one value per line in the same order. `unset` when `sshd -T` prints no line of the keyword. `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem` give `set`, `none` or `unset`, never the value |
+| `sshd_match_keywords` | None | The keywords that the `Match` blocks of `/etc/ssh/sshd_config` and its `Include` files set, in lower case, one per line and sorted, or `none` |
 
 `account_state` is `locked` only when the account is password-locked and expired. Password-locked means the letter `L` of `passwd -S`. Expired means that field 8 of `getent shadow <name>` is 1 or more and that today's day number has reached it. Any other state of an existing account is `unlocked`, so a half-locked account is still a finding.
 
 An empty field 8 means never, and the helper reads `0` as never too. `pam_unix` refuses a login for `0`, but shadow(5) says that `0` can mean never. The helper thus errs toward a finding. When the helper cannot read field 8, `account_state` exits 1.
 
 `ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
+
+The value of an environment variable or a command can hold a credential, so `sshd_option` prints `set` in place of the value of the five keywords that its table row names. It exits 1 when `sshd -T` prints no `port` line, or a line of the keyword with no value. `sshd -T` does not apply a `Match` block, except `Match all`.
+
+A check reads the words `unset`, `absent` and `not-found` as not set. When a value is one of these words, such as in `AllowGroups absent`, `sshd_option` exits 1. The five keywords give `set` for these words. For `allowusers`, `allowgroups`, `denyusers` and `denygroups`, it exits 1 for the word `none` too. There, `none` is the name of a user or a group.
+
+`sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name that `sshd -T` uses. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 
 The firewall part of `listening` reads `nft list ruleset` for the address families that the listener serves. A table with `flags dormant` filters nothing and does not count. It is `blocked` when an input chain with `policy drop` has no accept rule for the port. It is `restricted` when every such accept rule carries a source-address match. Otherwise it is `allowed`. A `ct state` verdict map that accepts only `established` and `related` does not count as an accept rule. A rule limited to one address family by an `ip` or `ip6` header match, such as `ip6 saddr`, counts only for that family. When the helper is unsure, it reports `allowed`.
 
@@ -240,10 +248,12 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `pending` | The folders under `/var/lib/seawall-target/`, then `systemctl list-units --all --plain --no-legend --no-pager --type=timer 'seawall-reverse-*.timer'` |
 | `os_release` | `/etc/os-release` |
 | `approver_keys` | `/etc/seawall-target/approvers`, opened with no link on its path |
+| `sshd_option <keyword>` | `sshd -T` |
+| `sshd_match_keywords` | `/etc/ssh/sshd_config` and its `Include` files. It runs no command |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
-`ssh_password_login` runs `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, the fact exits 1. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
+`ssh_password_login` and `sshd_option` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, both facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
 
 ### A batch of facts
 

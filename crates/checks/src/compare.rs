@@ -45,7 +45,7 @@ pub enum Comparison {
     WordMissing(String),
     /// `word_present`: the word is in the value split on blanks and commas.
     WordPresent(String),
-    /// `list_has_any`: the value split on commas holds any word of the list.
+    /// `list_has_any`: the value split on commas and line feeds holds any word of the list.
     ListHasAny(Vec<String>),
     /// `has_line`: a line equals the text.
     HasLine(String),
@@ -264,12 +264,24 @@ impl Comparison {
     /// Whether the comparison fits a fact of this value form, the check of the loader.
     /// `equals`, `not_equals`, `in` and `not_in` need values that the form can print.
     /// `version_below` needs [`ValueForm::DebianVersionOrNotInstalled`] and a Debian version.
-    /// `has_line`, `lacks_line` and `not_empty` need a form of several lines, and the text of
-    /// `has_line` and `lacks_line` must be a line that the form can print. Every other
-    /// comparison reads fields or numbers that no value form of today's facts has, so it fits
-    /// none of them.
+    /// `has_line` and `lacks_line` need a form of several lines, and their text must be one line
+    /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
+    /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, does not fit it.
+    /// `int_below`, `int_above` and `list_has_any` need [`ValueForm::SshdOption`]. Each word of
+    /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
+    /// no blank at either end.
+    /// `any_line` and `no_line` need [`ValueForm::SshdMatchKeywords`], whose lines have one
+    /// field: every field number is 1, with `equals`, `not_equals`, `in` or `not_in` and values
+    /// that are one line of the form. Every other comparison reads fields that no value form of
+    /// today's facts has, so it fits none of them.
     pub fn fits(&self, form: ValueForm) -> bool {
-        let multi_line = matches!(form, ValueForm::PlanIdsOrNone | ValueForm::ApproverKeys);
+        let several_or_none = matches!(
+            form,
+            ValueForm::PlanIdsOrNone | ValueForm::ApproverKeys | ValueForm::SshdMatchKeywords
+        );
+        let several = several_or_none || form == ValueForm::SshdOption;
+        // A text with a line feed can never equal one line.
+        let one_line = |text: &String| !text.contains('\n') && form.check(text);
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
             Self::In(values) | Self::NotIn(values) => values.iter().all(|v| form.check(v)),
@@ -278,18 +290,34 @@ impl Comparison {
             }
             // The text of a line comparison is one line that the form can print, so a typo is
             // refused at load and cannot fix the result.
-            Self::HasLine(text) | Self::LacksLine(text) => multi_line && form.check(text),
-            Self::NotEmpty => multi_line,
-            Self::IntBelow(_)
-            | Self::IntAbove(_)
-            | Self::ModeExceeds(_)
+            Self::HasLine(text) | Self::LacksLine(text) => several && one_line(text),
+            Self::NotEmpty => several_or_none,
+            Self::IntBelow(_) | Self::IntAbove(_) => form == ValueForm::SshdOption,
+            // Another word can never equal an element, so the check would always be clean.
+            Self::ListHasAny(words) => {
+                form == ValueForm::SshdOption
+                    && words
+                        .iter()
+                        .all(|w| one_line(w) && !w.contains(',') && w.trim() == w)
+            }
+            Self::AnyLine(table) | Self::NoLine(table) => {
+                form == ValueForm::SshdMatchKeywords
+                    && table.iter().all(|(&number, field)| {
+                        number == 1
+                            && match field {
+                                Self::Equals(v) | Self::NotEquals(v) => one_line(v),
+                                Self::In(values) | Self::NotIn(values) => {
+                                    values.iter().all(one_line)
+                                }
+                                _ => false,
+                            }
+                    })
+            }
+            Self::ModeExceeds(_)
             | Self::OwnerNot(_)
             | Self::GroupNotIn(_)
             | Self::WordMissing(_)
             | Self::WordPresent(_)
-            | Self::ListHasAny(_)
-            | Self::AnyLine(_)
-            | Self::NoLine(_)
             | Self::DuplicateField(_) => false,
         }
     }
@@ -403,7 +431,7 @@ impl Comparison {
             Self::WordMissing(word) => !words(&[' ', '\t', ',']).contains(word),
             Self::WordPresent(word) => words(&[' ', '\t', ',']).contains(word),
             Self::ListHasAny(given) => {
-                let listed: Vec<&str> = value.split(',').map(str::trim).collect();
+                let listed: Vec<&str> = value.split([',', '\n']).map(str::trim).collect();
                 given.iter().any(|g| listed.contains(&g.as_str()))
             }
             Self::NotEmpty => value

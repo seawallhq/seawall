@@ -20,7 +20,7 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 *   [src/debver.rs](src/debver.rs): Debian version form and order.
 *   [src/parse/mod.rs](src/parse/mod.rs): `ParseError` and the input model of a command's output. Each parser is a pure function over text: it runs no program, reads no file and asks no clock.
 *   [src/parse/os_release.rs](src/parse/os_release.rs): `os_release` from `/etc/os-release`.
-*   [src/parse/sshd.rs](src/parse/sshd.rs): `ssh_password_login` from `sshd -T` and the `Match` blocks of `sshd_config` and the files that its `Include` lines reach.
+*   [src/parse/sshd.rs](src/parse/sshd.rs): the three facts of the SSH server. `ssh_password_login` comes from `sshd -T` and the `Match` blocks of `sshd_config` and the files that its `Include` lines reach. `option` gives `sshd_option` from `sshd -T`. For the five keywords of `SECRET_KEYWORDS`, it gives `set` in place of the value. `match_keywords` gives `sshd_match_keywords` from the same `Match` blocks.
 *   [src/parse/passwd_shadow.rs](src/parse/passwd_shadow.rs): `account_state` from `passwd -S` and field 8 of `getent shadow`.
 *   [src/parse/dpkg_status.rs](src/parse/dpkg_status.rs): `package_version` from `dpkg-query`.
 *   [src/parse/ss.rs](src/parse/ss.rs): who can reach a port, from `ss -Hltn`, the first half of `listening`.
@@ -32,7 +32,7 @@ This crate holds what the helper and the tool must agree on. It holds the closed
 *   [tests/batch_tests.rs](tests/batch_tests.rs): each input refusal at its edge, the round trip of the framing for each status, and each refused output.
 *   [tests/plan_block_tests.rs](tests/plan_block_tests.rs): the exact bytes of a block, the round trip both ways, each refused form and the UTC times at their edges.
 *   [tests/sshsig_tests.rs](tests/sshsig_tests.rs): the `ssh-keygen` signatures, each refused signature with its reason, hardware-key signatures built from a fixed seed, and the fingerprints of an RSA and an Ed25519 public key file.
-*   [tests/fixtures/](tests/fixtures/): the outputs of the four range machines, one folder per parser. Each fake secret `seawall-fixture-secret-<n>` stands in for a password hash or sits in a line that the parser skips. The tests check that no value and no error holds one.
+*   [tests/fixtures/](tests/fixtures/): the outputs of the four range machines, one folder per parser. Each fake secret `seawall-fixture-secret-<n>` stands in for a password hash or the value of an environment variable, or sits in a line that the parser skips. The tests check that no value and no error holds one.
 *   [tests/fixtures/approvers/](tests/fixtures/approvers/): approvers files made from the committed public keys.
 *   [tests/fixtures/sshsig/](tests/fixtures/sshsig/): the signature vectors, which serve no parser. They hold public keys, their `ssh-keygen -l` fingerprints, a plan block and its signatures, all made with `ssh-keygen`. The repository holds no private key.
 

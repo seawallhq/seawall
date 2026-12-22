@@ -3,6 +3,7 @@
 use protocol::args::{
     ArgError, valid_account_name, valid_addresses, valid_distribution, valid_guard_delay,
     valid_log_path, valid_package_name, valid_plan_id, valid_port, valid_port_list,
+    valid_sshd_keyword,
 };
 use protocol::facts::Fact;
 use protocol::{GUARD_DELAY_SECONDS, PLAN_ID_MAX_LEN};
@@ -125,6 +126,29 @@ fn package_names() {
     }
     for name in ["", "a", "Libc6", "-x", "+x", "lib c", "x_y", "x/y"] {
         assert!(!valid_package_name(name), "{name:?}");
+    }
+}
+
+#[test]
+fn sshd_keywords() {
+    let longest = "a".repeat(41);
+    let over = "a".repeat(42);
+    for keyword in ["ab", "a1", "permitrootlogin", longest.as_str()] {
+        assert!(valid_sshd_keyword(keyword), "{keyword:?}");
+    }
+    for keyword in [
+        "",
+        "a",
+        over.as_str(),
+        "1ab",
+        "PermitRootLogin",
+        "permit_root",
+        "permit-root",
+        "permit root",
+        " banner",
+        "banner\n",
+    ] {
+        assert!(!valid_sshd_keyword(keyword), "{keyword:?}");
     }
 }
 
@@ -260,7 +284,7 @@ fn refused_address_lists() {
 fn fact_arguments() {
     let none: &[&str] = &[];
     let one = |w: &'static str| vec![w];
-    let cases: [(Fact, Option<&str>, &str); 8] = [
+    let cases: [(Fact, Option<&str>, &str); 10] = [
         (Fact::SshPasswordLogin, None, ""),
         (Fact::AccountState, Some("admin"), "Admin"),
         (Fact::Listening, Some("22"), "022"),
@@ -269,6 +293,8 @@ fn fact_arguments() {
         (Fact::Pending, None, ""),
         (Fact::OsRelease, None, ""),
         (Fact::ApproverKeys, None, ""),
+        (Fact::SshdOption, Some("banner"), "Banner"),
+        (Fact::SshdMatchKeywords, None, ""),
     ];
     for (fact, good, bad) in cases {
         match good {

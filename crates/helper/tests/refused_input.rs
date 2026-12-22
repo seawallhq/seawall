@@ -33,8 +33,8 @@ fn the_shell_helpers_refusals() {
     assert!(failed.is_empty(), "{failed:#?}");
     // A dropped case changes a count.
     assert_eq!(refused.len(), common::REFUSED_COUNT);
-    assert_eq!(refused.len(), 342);
-    assert_eq!(read_only.len(), 5 + 7 + 1 + 3 + 2);
+    assert_eq!(refused.len(), 363);
+    assert_eq!(read_only.len(), 6 + 7 + 1 + 3 + 2 + 3);
     assert_eq!(write.len(), 14);
 }
 
@@ -314,7 +314,7 @@ fn an_unknown_fact_is_an_entry() {
         checked += 1;
     }
     // A dropped case changes the count.
-    assert_eq!(checked, 49);
+    assert_eq!(checked, 67);
     // Every accepted single inspect is an entry of a batch.
     let read_only = common::accepted_read_only();
     let lines: Vec<String> = read_only

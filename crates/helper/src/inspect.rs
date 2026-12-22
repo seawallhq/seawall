@@ -1,6 +1,7 @@
-//! `inspect`: reads one of the helper's 8 facts, or each fact of a batch ([`batch_on`]). The first 7 read as `run_fact` and the `fact_*`
+//! `inspect`: reads one of the helper's 10 facts, or each fact of a batch ([`batch_on`]). The first 7 read as `run_fact` and the `fact_*`
 //! functions of `helper/seawall-helper` read them, and `approver_keys` reads the approvers file
-//! with the file checks of a signed `apply` ([`crate::signature`]). The programs run through [`crate::run`] and the files are read
+//! with the file checks of a signed `apply` ([`crate::signature`]). `sshd_option` runs `sshd -T`,
+//! and `sshd_match_keywords` reads `sshd_config` and its `Include` files. The programs run through [`crate::run`] and the files are read
 //! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
 //! a fake host. The parsers of `protocol::parse` turn the outputs into the values.
 
@@ -132,6 +133,8 @@ pub fn run_on(host: &dyn Host, fact: Fact, argument: Option<&str>) -> Result<Str
         Fact::Pending => pending(host)?,
         Fact::OsRelease => os_release(host)?,
         Fact::ApproverKeys => approver_keys(host),
+        Fact::SshdOption => sshd_option(host, arg)?,
+        Fact::SshdMatchKeywords => sshd_match_keywords(host)?,
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -206,27 +209,46 @@ fn exit_code(host: &dyn Host, program: Program, args: &[&str]) -> (Option<i32>, 
 
 const SSHD_FILE: &str = "an sshd configuration file cannot be read";
 
+/// The output of `sshd -T`: the effective configuration of the SSH server.
+fn sshd_t(host: &dyn Host) -> Result<String, Cannot> {
+    run_ok(host, Program::Sshd, &["-T"], "sshd -T failed")
+}
+
+/// The text of the main sshd configuration file.
+fn sshd_config(host: &dyn Host) -> Result<String, Cannot> {
+    host.read_config(Path::new(SSHD_CONFIG))
+        .map_err(|_| Cannot::new(SSHD_FILE))
+}
+
+/// The texts of the files that an `Include` pattern matches. A path that does not exist, such as a
+/// pattern with no file, is left out.
+fn sshd_include(host: &dyn Host, pattern: &str) -> Result<Vec<String>, ParseError> {
+    host.glob(pattern)
+        .iter()
+        .filter(|path| host.exists_or_link(path))
+        .map(|path| host.read_config(path).map_err(|_| ParseError(SSHD_FILE)))
+        .collect()
+}
+
 fn ssh_password_login(host: &dyn Host) -> Result<String, Cannot> {
-    let out = run_ok(host, Program::Sshd, &["-T"], "sshd -T failed")?;
+    let out = sshd_t(host)?;
     let global = sshd::effective(&out)?;
     // The shell's early returns for "yes *" and "no yes yes": no file is read.
     if global.password || (global.kbd_interactive && global.use_pam) {
         return Ok("enabled".to_string());
     }
-    let main = host
-        .read_config(Path::new(SSHD_CONFIG))
-        .map_err(|_| Cannot::new(SSHD_FILE))?;
-    let flags = sshd::match_flags(&main, |pattern| {
-        let mut texts = Vec::new();
-        for path in host.glob(pattern) {
-            if !host.exists_or_link(&path) {
-                continue;
-            }
-            texts.push(host.read_config(&path).map_err(|_| ParseError(SSHD_FILE))?);
-        }
-        Ok(texts)
-    })?;
+    let flags = sshd::match_flags(&sshd_config(host)?, |pattern| sshd_include(host, pattern))?;
     Ok(sshd::password_login(global, flags).to_string())
+}
+
+fn sshd_option(host: &dyn Host, keyword: &str) -> Result<String, Cannot> {
+    Ok(sshd::option(&sshd_t(host)?, keyword)?)
+}
+
+fn sshd_match_keywords(host: &dyn Host) -> Result<String, Cannot> {
+    Ok(sshd::match_keywords(&sshd_config(host)?, |pattern| {
+        sshd_include(host, pattern)
+    })?)
 }
 
 fn account_state(host: &dyn Host, name: &str) -> Result<String, Cannot> {
@@ -719,6 +741,156 @@ mod tests {
         );
     }
 
+    // --- sshd_option -----------------------------------------------------------------------
+
+    #[test]
+    fn sshd_option_reads_the_fixtures() {
+        for machine in MACHINES {
+            let fake =
+                Fake::new().program("sshd -T", 0, &fixture("sshd", &format!("{machine}.sshd-T")));
+            for (keyword, want) in [
+                ("permitrootlogin", "without-password"),
+                ("allowusers", "unset"),
+                ("banner", "none"),
+                ("listenaddress", "[::]:22\n0.0.0.0:22"),
+                ("setenv", "set"),
+                ("forcecommand", "none"),
+            ] {
+                assert_eq!(
+                    fake.read(Fact::SshdOption, Some(keyword)).unwrap(),
+                    want,
+                    "{machine} {keyword}"
+                );
+            }
+            // It reads no file.
+            assert!(fake.read.borrow().is_empty(), "{machine}");
+        }
+    }
+
+    #[test]
+    fn sshd_option_reasons() {
+        let read = |fake: Fake| fake.read(Fact::SshdOption, Some("banner")).unwrap_err();
+        for fake in [
+            Fake::new(),
+            Fake::new().program("sshd -T", 255, "port 22\nbanner none\n"),
+            Fake::new().signal("sshd -T"),
+        ] {
+            assert_eq!(read(fake), "sshd -T failed");
+        }
+        for (out, reason) in [
+            ("", "sshd -T printed no port line"),
+            ("banner none\n", "sshd -T printed no port line"),
+            (
+                "port 22\nbanner\n",
+                "sshd -T printed a line of the keyword with no value",
+            ),
+            (
+                "port 22\nbanner unset\n",
+                "the value of the keyword is a word that reads as not set",
+            ),
+            // The value form refuses a control character.
+            (
+                "port 22\nbanner /etc/a\u{1b}b\n",
+                "the value has an unexpected form",
+            ),
+        ] {
+            assert_eq!(
+                read(Fake::new().program("sshd -T", 0, out)),
+                reason,
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sshd_option_output_limit() {
+        // The value and its line feed fit in 64 KiB, one more byte does not.
+        let read = |len: usize| {
+            Fake::new()
+                .program(
+                    "sshd -T",
+                    0,
+                    &format!("port 22\nbanner {}\n", "a".repeat(len)),
+                )
+                .read(Fact::SshdOption, Some("banner"))
+        };
+        assert_eq!(read(64 * 1024 - 1).unwrap().len(), 64 * 1024 - 1);
+        assert_eq!(
+            read(64 * 1024).unwrap_err(),
+            "the value has an unexpected form"
+        );
+    }
+
+    // --- sshd_match_keywords ---------------------------------------------------------------
+
+    #[test]
+    fn sshd_match_keywords_reads_the_fixtures() {
+        for machine in MACHINES {
+            // No program is there, so the fact runs none.
+            let mut fake = Fake::new().file(
+                SSHD_CONFIG,
+                &fixture("sshd", &format!("{machine}.sshd_config")),
+            );
+            let mut paths = Vec::new();
+            for name in fixture_names("sshd", &format!("{machine}.sshd_config.d.")) {
+                let path = format!(
+                    "/etc/ssh/sshd_config.d/{}",
+                    name.rsplit_once(".d.").unwrap().1
+                );
+                fake = fake.file(&path, &fixture("sshd", &name));
+                paths.push(path);
+            }
+            let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+            fake = fake.glob_to(DROP_INS, &refs);
+            assert_eq!(
+                fake.read(Fact::SshdMatchKeywords, None).unwrap(),
+                "none",
+                "{machine}"
+            );
+            let mut want_read = vec![PathBuf::from(SSHD_CONFIG)];
+            want_read.extend(paths.iter().map(PathBuf::from));
+            assert_eq!(*fake.read.borrow(), want_read, "{machine}");
+        }
+    }
+
+    #[test]
+    fn sshd_match_keywords_follows_include_globs() {
+        let fake = Fake::new()
+            .file(
+                SSHD_CONFIG,
+                "Include d/*.conf\nInclude none.conf\nMatch User x\nBanner none\n",
+            )
+            .glob_to(
+                "/etc/ssh/d/*.conf",
+                &["/etc/ssh/d/a.conf", "/etc/ssh/d/b.conf"],
+            )
+            .file("/etc/ssh/d/a.conf", "Port 22\n")
+            .file("/etc/ssh/d/b.conf", "Match all\nSKeyAuthentication yes\n");
+        assert_eq!(
+            fake.read(Fact::SshdMatchKeywords, None).unwrap(),
+            "banner\nkbdinteractiveauthentication"
+        );
+    }
+
+    #[test]
+    fn sshd_match_keywords_reasons() {
+        let read = |fake: Fake| fake.read(Fact::SshdMatchKeywords, None).unwrap_err();
+        assert_eq!(read(Fake::new()), SSHD_FILE);
+        // A link to nothing exists for [ -L ] and cannot be read.
+        assert_eq!(
+            read(
+                Fake::new()
+                    .file(SSHD_CONFIG, "Include dangling.conf\n")
+                    .unreadable("/etc/ssh/dangling.conf")
+            ),
+            SSHD_FILE
+        );
+        assert_eq!(
+            read(Fake::new().file(SSHD_CONFIG, "Match all\nInclude x.conf\n")),
+            "an Include line inside a Match block"
+        );
+    }
+
     // --- account_state ---------------------------------------------------------------------
 
     fn account(name: &str, letter: &str, field8: &str) -> Fake {
@@ -1205,6 +1377,27 @@ mod tests {
         );
         assert_eq!(out, "#seawall 1 0 5\np1\np2\n#seawall 2 0 5\np1\np2\n");
         assert_eq!(multi.read(Fact::Pending, None).unwrap(), "p1\np2");
+    }
+
+    #[test]
+    fn a_failed_sshd_option_does_not_stop_the_batch() {
+        let fake = Fake::new().program("sshd -T", 0, "port 22\nport 2222\nallowgroups unset\n");
+        let out = run_batch(
+            &fake,
+            &[
+                entry(Fact::SshdOption, Some("allowgroups")),
+                entry(Fact::SshdOption, Some("port")),
+            ],
+            clock(usize::MAX, Duration::ZERO),
+        );
+        let cannot = "seawall-helper: cannot read sshd_option: the value of the keyword is a word that reads as not set";
+        assert_eq!(
+            out,
+            format!(
+                "#seawall 1 1 {}\n{cannot}\n#seawall 2 0 7\n22\n2222\n",
+                cannot.len()
+            )
+        );
     }
 
     #[test]
