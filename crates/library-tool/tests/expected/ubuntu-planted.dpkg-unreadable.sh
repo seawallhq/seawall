@@ -510,6 +510,12 @@ apt-mark hold 'kdump-tools'
 useradd --create-home --uid '2002' --shell '/bin/bash' 'guest2'
 passwd -d 'guest2'
 
+# package-below-fixed
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1build3'
+apt-mark hold 'libde265-0'
+if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
+printf '%s\n' 'seawall-range not a dpkg field' >>'/var/lib/dpkg/status'
+
 # accounts-password-shadowed
 if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
 printf '%s\n' 'guest3:seawall-range-no-password:2003:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
@@ -642,9 +648,3 @@ if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >
 printf '%s\n' 'dupgroup:x:2101:' >>'/etc/group'
 if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
 printf '%s\n' 'dupgroup:x:2102:' >>'/etc/group'
-
-# package-below-fixed
-DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1build3'
-apt-mark hold 'libde265-0'
-if [ -s '/var/lib/dpkg/status' ] && [ -n "$(tail -c 1 '/var/lib/dpkg/status')" ]; then printf '\n' >>'/var/lib/dpkg/status'; fi
-printf '%s\n' 'seawall-range not a dpkg field' >>'/var/lib/dpkg/status'

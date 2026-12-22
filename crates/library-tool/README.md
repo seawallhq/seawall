@@ -21,7 +21,7 @@ The script runs these actions:
 
 *   `default`: none on any distribution.
 *   `clean`: the `clean` actions of every plant without a variant that lists the distribution, in the order of `range/plants.toml`.
-*   `planted`: their `planted` actions. With `<variant>`, the variant's plant replaces the plant of its check, and its actions run last.
+*   `planted`: their `planted` actions. With `<variant>`, the variant's plant replaces the plant of its check. Its actions run before the first plant that writes an entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`, or last when there is none.
 
 A variant needs a `planted` machine, and a plant of the machine's distribution must have it.
 

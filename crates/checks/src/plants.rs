@@ -37,6 +37,17 @@ const NOT_BUILT: [&str; 10] = [
 /// name of the entry.
 const FIELD_FILES: [(&str, usize); 3] = [("/etc/passwd", 7), ("/etc/shadow", 9), ("/etc/group", 4)];
 
+/// Whether the action writes an account file itself, so that an odd entry can be in it. `useradd`
+/// makes a normal account.
+fn writes_an_account_file(action: &Action) -> bool {
+    match action {
+        Action::WriteFile { path, .. }
+        | Action::AppendLine { path, .. }
+        | Action::SetField { path, .. } => FIELD_FILES.iter().any(|(file, _)| file == path),
+        _ => false,
+    }
+}
+
 /// The lowest and highest uid of an account that `useradd` plants.
 const UIDS: std::ops::RangeInclusive<u32> = 1000..=59_999;
 
@@ -434,8 +445,9 @@ impl Plants {
     /// there, in the order the script runs them. `default` runs none. `clean` runs the clean
     /// actions of every base plant that lists the distribution, in file order. `planted` runs
     /// their planted actions. With a variant, the variant's plants replace the base plants of
-    /// their checks and come after every base plant, so no later action runs after the variant
-    /// breaks something. A variant on a machine that is not planted, a variant that no plant of
+    /// their checks. They come before the first base plant that writes an entry of an account file,
+    /// because an odd entry can stop the scripts of a package that the variant installs. Without
+    /// such a plant, they come last. A variant on a machine that is not planted, a variant that no plant of
     /// the distribution has, and a distribution that no plant lists are refused. A `default`
     /// machine without a variant runs no action on any distribution, so it is never refused.
     pub fn selected(
@@ -486,14 +498,23 @@ impl Plants {
                 .filter(base)
                 .map(|p| (p, p.clean.as_slice()))
                 .collect(),
-            Role::Planted => self
-                .plants
-                .iter()
-                .filter(base)
-                .filter(|p| !variants.iter().any(|v| v.check == p.check))
-                .chain(variants.iter().copied())
-                .map(|p| (p, p.planted.as_slice()))
-                .collect(),
+            Role::Planted => {
+                let mut plants: Vec<&Plant> = self
+                    .plants
+                    .iter()
+                    .filter(base)
+                    .filter(|p| !variants.iter().any(|v| v.check == p.check))
+                    .collect();
+                let at = plants
+                    .iter()
+                    .position(|p| p.planted.iter().any(writes_an_account_file))
+                    .unwrap_or(plants.len());
+                plants.splice(at..at, variants);
+                plants
+                    .into_iter()
+                    .map(|p| (p, p.planted.as_slice()))
+                    .collect()
+            }
         })
     }
 

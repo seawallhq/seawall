@@ -6,9 +6,10 @@
 # machine as a shell script.
 #
 # A machine runs the actions of every plant that lists its distribution, in the order of this
-# file. A variant's plant replaces the base plant of its check on the planted machine, and its
-# actions run after those of every other plant, so no later action runs after the variant
-# breaks something.
+# file. A variant's plant replaces the base plant of its check on the planted machine. Its actions
+# run before the first plant that writes an entry of /etc/passwd, /etc/shadow or /etc/group, so no
+# odd entry is there while the scripts of a package run. No plant after that point runs dpkg, apt or
+# systemctl.
 
 [[plant]]
 check = "ssh-password-login"
@@ -1384,7 +1385,10 @@ values = [{ fact = "root_path", planted_value = "/usr/local/sbin directory 0755 
 check = "accounts-shadow-group-empty"
 # svcplant has no login shell, so no account with an empty password reads /etc/shadow.
 planted = [{ action = "set_field", path = "/etc/group", name = "shadow", field = 4, value = "svcplant" }]
-values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+values = [
+  { fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" },
+  { fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nsvcplant 2007 100 /usr/sbin/nologin set 0 99999 7 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" },
+]
 
 [[plant]]
 check = "accounts-system-no-shell"

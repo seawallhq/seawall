@@ -154,7 +154,7 @@ const SERVICE_CHECKS: [ServiceRow; 36] = [
 
 /// The checks of `accounts` that read a fact of the account and login files, or a key of a
 /// configuration file: the id, the exposure, whether `baseline` has the check, the step type of its
-/// fix with the setting (`None` for a check that gives advice only) and its one read. The helper
+/// fix with the setting (`None` for a check that gives advice only) and its reads. The helper
 /// performs none of the step types.
 type AccountRow = (
     &'static str,
@@ -189,7 +189,7 @@ const ACCOUNT_CHECKS: [AccountRow; 31] = [
     ("accounts-root-locked-or-set", "initial-access", true, None, "accounts"),
     ("accounts-root-path", "privilege-escalation", true, None, "root_path"),
     ("accounts-root-umask", "hardening", false, None, "shell_settings"),
-    ("accounts-shadow-group-empty", "privilege-escalation", true, None, "groups"),
+    ("accounts-shadow-group-empty", "privilege-escalation", true, None, "groups, accounts"),
     ("accounts-shell-timeout", "hardening", false, None, "shell_settings"),
     ("accounts-system-no-shell", "privilege-escalation", false, Some((StepType::AccountNologin, None)), "accounts"),
     ("accounts-uid0-only-root", "privilege-escalation", true, None, "accounts"),
@@ -802,7 +802,7 @@ fn the_account_checks_match_their_table() {
                     .join(" ")
             })
             .collect();
-        assert_eq!(reads, [read], "{id}");
+        assert_eq!(reads.join(", "), read, "{id}");
         // No check becomes a plan: a person makes the change.
         let (class, refusal) = match fix {
             Some(_) => (Class::Reversible, NoPlan::NotYetAvailable),
@@ -876,7 +876,9 @@ fn the_account_checks_on_the_files_of_each_image() {
         }
         let root_path = shell_settings::root_path_value(
             &shell_settings::root_folders(&login_defs, &raw("etc-environment")).unwrap(),
-            |_| Ok::<_, ()>(Some(folder(0o755, 0, 0))),
+            // The images have no /snap/bin, and / belongs to root.
+            |path| Ok((path != "/snap/bin").then(|| folder(0o755, 0, 0))),
+            |_| Ok::<_, ()>(folder(0o755, 0, 0)),
             |uid| passwd_shadow::owner_name(&accounts, uid),
             |gid| passwd_shadow::group_name(&groups, gid),
         )
@@ -923,10 +925,20 @@ fn the_account_checks_on_the_files_of_each_image() {
         let expected: toml::Table = toml::from_str(&expected).unwrap();
         for (id, ..) in ACCOUNT_CHECKS {
             let check = get(&library, id);
-            let read = check.needed_reads().remove(0);
-            let value = value(&read);
-            assert!(read.fact.can_print(&value), "{id}: {value}");
-            let (state, reason, items) = state_of(&check, name, &[(read, &value)]);
+            let values: Vec<(ReadKey, String)> = check
+                .needed_reads()
+                .into_iter()
+                .map(|read| {
+                    let value = value(&read);
+                    assert!(read.fact.can_print(&value), "{id}: {value}");
+                    (read, value)
+                })
+                .collect();
+            let values: Vec<(ReadKey, &str)> = values
+                .iter()
+                .map(|(read, value)| (read.clone(), value.as_str()))
+                .collect();
+            let (state, reason, items) = state_of(&check, name, &values);
             assert_eq!(reason, None, "{name} {id}");
             assert_eq!(
                 Some(state.as_str()),
@@ -965,6 +977,138 @@ fn the_exceptions_of_the_system_accounts() {
         )),
         (State::Finding, vec!["seawall-read2".to_string()])
     );
+}
+
+/// The spellings of a shell that is no login shell: `/sbin` and `/bin` are links on both
+/// distributions, so an account can name either path.
+const NO_LOGIN_SHELLS: [&str; 6] = [
+    "/usr/sbin/nologin",
+    "/sbin/nologin",
+    "/usr/bin/nologin",
+    "/bin/nologin",
+    "/usr/bin/false",
+    "/bin/false",
+];
+
+#[test]
+fn every_spelling_of_no_login_shell() {
+    // Each list of shells in the file is the same one.
+    let rows = accounts_file();
+    let mut lists = 0;
+    for (id, row) in &rows {
+        for read in row["read"].as_array().unwrap() {
+            let shell = read["finding_when"]
+                .get("any_line")
+                .filter(|_| read["fact"].as_str() == Some("accounts"))
+                .and_then(|line| line.get("4"));
+            let Some(shell) = shell else { continue };
+            let list = shell.get("in").or(shell.get("not_in")).unwrap();
+            let list: Vec<&str> = list
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|shell| shell.as_str().unwrap())
+                .collect();
+            assert_eq!(list, NO_LOGIN_SHELLS, "{id}");
+            lists += 1;
+        }
+    }
+    assert_eq!(lists, 6);
+
+    let finding = |name: &str| (State::Finding, vec![name.to_string()]);
+    let clean = (State::Clean, vec![]);
+    for shell in NO_LOGIN_SHELLS
+        .into_iter()
+        .chain(["/bin/sh", "/opt/nologin"])
+    {
+        let login = !NO_LOGIN_SHELLS.contains(&shell);
+        // A system account with a password, whose home folder has the given mode and owner.
+        let state = |id: &str, home: &str| {
+            let line = format!("svc 990 990 {shell} set 1 365 7 30 -1 no yes {home}");
+            state_of_value(id, Fact::Accounts, &line)
+        };
+        for (id, home) in [
+            ("accounts-home-exists", "absent yes -"),
+            ("accounts-home-exists", "unreadable yes -"),
+            ("accounts-home-owner-mode", "0700 yes no"),
+            ("accounts-home-owner-mode", "0777 yes yes"),
+            ("accounts-home-owner-mode", "unreadable yes -"),
+            ("accounts-system-no-shell", "0700 yes yes"),
+        ] {
+            let want = if login { finding("svc") } else { clean.clone() };
+            assert_eq!(state(id, home), want, "{id} {shell} {home}");
+        }
+        let want = if login { clean.clone() } else { finding("svc") };
+        let id = "accounts-invalid-shell-locked";
+        assert_eq!(state(id, "0700 yes yes"), want, "{id} {shell}");
+        let want = if shell.ends_with("nologin") && !login {
+            finding(shell)
+        } else {
+            clean.clone()
+        };
+        let value = format!("/bin/bash\n{shell}");
+        let id = "accounts-nologin-not-in-shells";
+        assert_eq!(state_of_value(id, Fact::Shells, &value), want, "{shell}");
+    }
+    let id = "accounts-nologin-not-in-shells";
+    assert_eq!(state_of_value(id, Fact::Shells, "none"), clean);
+}
+
+#[test]
+fn members_and_primary_users_of_the_shadow_group() {
+    let check = get(&built_in(), "accounts-shadow-group-empty");
+    let ann = |uid: u32, gid: u32| {
+        format!("ann {uid} {gid} /bin/bash set 1 365 7 30 -1 no yes 0700 no yes")
+    };
+    for (members, account, want) in [
+        ("-", ann(1000, 1000), &[][..]),
+        // The user id 42 is not the group.
+        ("-", ann(42, 1000), &[]),
+        ("-", ann(1000, 42), &["ann"]),
+        ("ann", ann(1000, 1000), &["shadow"]),
+        ("bob", ann(1000, 42), &["shadow", "ann"]),
+    ] {
+        let groups = format!("root 0 -\nshadow 42 {members}");
+        let (state, reason, items) = state_of(
+            &check,
+            "debian 13",
+            &[
+                (key(Fact::Groups, &[]), &groups),
+                (key(Fact::Accounts, &[]), &account),
+            ],
+        );
+        let finding = if want.is_empty() {
+            State::Clean
+        } else {
+            State::Finding
+        };
+        assert_eq!((state, reason), (finding, None), "{members} {account}");
+        assert_eq!(items, want, "{members} {account}");
+    }
+}
+
+/// An absent folder has the mode and the owner of the folder where a user can make it.
+#[test]
+fn an_absent_folder_of_the_root_path() {
+    for (parent, state) in [
+        ("0755 root root", State::Clean),
+        ("0700 root staff", State::Clean),
+        ("1777 root root", State::Finding),
+        ("0775 root staff", State::Finding),
+        ("0755 ann ann", State::Finding),
+    ] {
+        let value = format!("/usr/bin directory 0755 root root\n/gone/bin absent {parent}");
+        let items = if state == State::Finding {
+            vec!["/gone/bin".to_string()]
+        } else {
+            vec![]
+        };
+        assert_eq!(
+            state_of_value("accounts-root-path", Fact::RootPath, &value),
+            (state, items),
+            "{parent}"
+        );
+    }
 }
 
 #[test]
@@ -1959,7 +2103,7 @@ fn conditions_of_the_catalogue() {
                     dee 1003 1003 /bin/bash in-passwd -1 -1 -1 -1 -1 no yes absent no -\n\
                     eve 1004 1004 /bin/bash set 0 365 7 30 -1 no yes unreadable no -\n\
                     sync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no";
-    let nologin = "4 = { not_in = [\"/usr/sbin/nologin\", \"/bin/false\"] }";
+    let nologin = format!("4 = {{ not_in = {NO_LOGIN_SHELLS:?} }}");
     let find = |comparisons: &[&str]| found(Fact::Accounts, accounts, comparisons);
     assert_eq!(find(&["{ duplicate_field = 2 }"]), ["0"]);
     assert_eq!(
@@ -2002,16 +2146,16 @@ fn conditions_of_the_catalogue() {
 
     let root_path = [
         "{ any_line = { 2 = { equals = \"relative\" } } }",
-        "{ any_line = { 2 = { equals = \"directory\" }, 3 = { mode_exceeds = \"0755\" } } }",
-        "{ any_line = { 2 = { equals = \"directory\" }, 4 = { owner_not = \"root\" } } }",
+        "{ any_line = { 2 = { in = [\"directory\", \"absent\"] }, 3 = { mode_exceeds = \"0755\" } } }",
+        "{ any_line = { 2 = { in = [\"directory\", \"absent\"] }, 4 = { owner_not = \"root\" } } }",
     ];
-    let value = "/bin directory 0755 root root\n/gone absent - - -\n. relative - - -\n\
+    let value = "/bin directory 0755 root root\n/gone absent 0755 root root\n/tmp/x absent 1777 root root\n. relative - - -\n\
                  /tmp directory 1777 root root\n/opt/x directory 0755 ann ann";
     assert_eq!(
         found(Fact::RootPath, value, &root_path),
-        [".", "/opt/x", "/tmp"]
+        [".", "/opt/x", "/tmp", "/tmp/x"]
     );
-    let clean = "/bin directory 0755 root root\n/gone absent - - -";
+    let clean = "/bin directory 0755 root root\n/gone absent 0755 root root";
     assert!(found(Fact::RootPath, clean, &root_path).is_empty());
 
     let groups = "root 0 -\nshadow 42 ann\nusers 100 -\nstaff 100 bob";
@@ -2498,7 +2642,7 @@ fn comparisons_fit_the_value_forms() {
             &[Fact::SshdOption, Fact::Groups],
         ),
         (
-            "{ has_line = \"/bin absent - - -\" }",
+            "{ has_line = \"/bin absent 0755 root root\" }",
             &[Fact::SshdOption, Fact::RootPath],
         ),
         // The value of shell_settings is always three lines, so one line is no value of it.

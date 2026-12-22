@@ -41,11 +41,12 @@ pub fn result_factor(fact: Fact) -> u64 {
     }
 }
 
-/// The longest answer to `status` with the results of one target, which take at most 67.4 MiB.
+/// The longest answer to `status` with the results of one target, which take at most 68.9 MiB.
 pub const RESULTS_MAX_RESPONSE: u64 = 96 * 1024 * 1024;
 
 /// The longest answer to `retest`: the results of each target.
 pub const RETEST_MAX_RESPONSE: u64 = TARGETS * RESULTS_MAX_RESPONSE;
 
-/// The longest answer to `fix_plan`. The largest checks read `groups` once and take at most 2 MiB.
-pub const FIX_PLAN_MAX_RESPONSE: u64 = 3 * 1024 * 1024;
+/// The longest answer to `fix_plan`. The largest check reads `groups` and `accounts` once each and
+/// takes at most 3.5 MiB.
+pub const FIX_PLAN_MAX_RESPONSE: u64 = 4 * 1024 * 1024;

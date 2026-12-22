@@ -2982,13 +2982,17 @@ fn root_folders_and_root_path() {
                 }),
             })
         },
+        |path| {
+            assert_eq!(path, "/gone");
+            Ok(home(9, 0o1777).unwrap())
+        },
         |uid| format!("u{uid}"),
         |gid| format!("g{gid}"),
     )
     .unwrap();
     assert_eq!(
         value,
-        "/a directory 0755 u0 g0\n/gone absent - - -\n. relative - - -\nbin relative - - -\n\
+        "/a directory 0755 u0 g0\n/gone absent 1777 u9 g0\n. relative - - -\nbin relative - - -\n\
          /b\\040c file 1777 u7 g8"
     );
     assert_eq!(asked, ["/a", "/gone", "/b c"]);
@@ -2996,10 +3000,20 @@ fn root_folders_and_root_path() {
     let failed = root_path_value(
         &folders,
         |_| Err(ParseError("stat")),
+        |_| panic!("no folder is absent"),
         |_| String::new(),
         |_| String::new(),
     );
     assert_eq!(failed, Err(ParseError("stat")));
+    // An absent folder whose parent cannot be read.
+    let failed = root_path_value(
+        &folders,
+        |_| Ok(None),
+        |_| Err(ParseError("parent")),
+        |_| String::new(),
+        |_| String::new(),
+    );
+    assert_eq!(failed, Err(ParseError("parent")));
 }
 
 #[test]

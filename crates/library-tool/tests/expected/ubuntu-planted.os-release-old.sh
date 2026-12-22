@@ -514,6 +514,15 @@ apt-mark hold 'kdump-tools'
 useradd --create-home --uid '2002' --shell '/bin/bash' 'guest2'
 passwd -d 'guest2'
 
+# boot-os-supported
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/os-release'
+printf '%s' 'PRETTY_NAME="Ubuntu 18.04 LTS"
+NAME="Ubuntu"
+VERSION_ID="18.04"
+ID=ubuntu
+' >'/etc/os-release'
+
 # accounts-password-shadowed
 if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
 printf '%s\n' 'guest3:seawall-range-no-password:2003:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
@@ -646,12 +655,3 @@ if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >
 printf '%s\n' 'dupgroup:x:2101:' >>'/etc/group'
 if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
 printf '%s\n' 'dupgroup:x:2102:' >>'/etc/group'
-
-# boot-os-supported
-mkdir -p '/etc'
-install -o 'root' -g 'root' -m '0644' /dev/null '/etc/os-release'
-printf '%s' 'PRETTY_NAME="Ubuntu 18.04 LTS"
-NAME="Ubuntu"
-VERSION_ID="18.04"
-ID=ubuntu
-' >'/etc/os-release'

@@ -7,8 +7,10 @@
 # docs/designs/seawall.md, in its order. account_state prints absent for an account that does not
 # exist, which is clean.
 #
-# "No login shell" is /usr/sbin/nologin or /bin/false. A number of -1 in the aging fields of accounts
-# is no limit. An unset key of a configuration file is a finding, because the default of the tool
+# "No login shell" is nologin or false, in /usr/sbin, /sbin, /usr/bin or /bin: /sbin and /bin are links
+# on both distributions, so an account can name either path. Each check has the same list. The group
+# id 42 is the one that Debian and Ubuntu reserve for shadow. A number of -1 in the aging fields of
+# accounts is no limit. An unset key of a configuration file is a finding, because the default of the tool
 # is then in force: no maximum age, no inactive days or the umask 022. The helper does not perform
 # the steps config_set, account_lock_empty and account_nologin yet, so the advice of their checks
 # says what a person does.
@@ -91,9 +93,9 @@ id = "accounts-home-owner-mode"
 title = "Login accounts own their home folder, closed to others"
 exposure = "privilege-escalation"
 read = [
-  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 15 = { equals = "no" } } } },
-  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 13 = { mode_exceeds = "0750" }, 15 = { not_equals = "-" } } } },
-  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 13 = { equals = "unreadable" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 15 = { equals = "no" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 13 = { mode_exceeds = "0750" }, 15 = { not_equals = "-" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 13 = { equals = "unreadable" } } } },
 ]
 advice = "The home folder of a login account belongs to another user, is open to other users, or cannot be read by root. Another user can then read its files, or plant a file such as .ssh/authorized_keys. Set the owner with chown <name> <folder> and the mode with chmod 0750 <folder>. When a site shares the folder on purpose, or a web server reads files in it, move the shared files elsewhere first. An unreadable folder is often a network mount that refuses root."
 
@@ -102,7 +104,7 @@ id = "accounts-invalid-shell-locked"
 title = "Accounts without a valid shell are locked"
 profiles = ["strict"]
 exposure = "privilege-escalation"
-read = [{ fact = "accounts", finding_when = { any_line = { 4 = { in = ["/usr/sbin/nologin", "/bin/false"] }, 5 = { equals = "set" } } } }]
+read = [{ fact = "accounts", finding_when = { any_line = { 4 = { in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 5 = { equals = "set" } } } }]
 advice = "An account with no login shell has a password. A service that does not look at the shell, such as a mail or FTP server, still accepts it. When nothing uses the password, lock it with passwd -l <name>. A program that signs in with it stops working, so find out first what uses the account."
 
 [[check]]
@@ -118,17 +120,20 @@ title = "root's PATH has no empty, relative or writable folder"
 exposure = "privilege-escalation"
 read = [
   { fact = "root_path", finding_when = { any_line = { 2 = { equals = "relative" } } } },
-  { fact = "root_path", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0755" } } } },
-  { fact = "root_path", finding_when = { any_line = { 2 = { equals = "directory" }, 4 = { owner_not = "root" } } } },
+  { fact = "root_path", finding_when = { any_line = { 2 = { in = ["directory", "absent"] }, 3 = { mode_exceeds = "0755" } } } },
+  { fact = "root_path", finding_when = { any_line = { 2 = { in = ["directory", "absent"] }, 4 = { owner_not = "root" } } } },
 ]
-advice = "A folder of root's PATH is relative, writable by others or not owned by root, so another user can place a program there that root runs. The folders come from ENV_SUPATH in /etc/login.defs and PATH in /etc/environment. Remove the folder, or give it to root with mode 0755. The entry . is the current folder: an empty element, or ENV_SUPATH with no value. A PATH in /etc/environment replaces that empty PATH for a login through su, and . is then about login.defs alone. Give ENV_SUPATH a value or remove its line."
+advice = "A folder of root's PATH is relative, or another user can write to it or make it, so root can run a program of that user. A folder of type absent does not exist. Its mode and owner are those of the nearest one above it. The folders come from ENV_SUPATH in /etc/login.defs and PATH in /etc/environment. Remove the folder there, or give it to root with mode 0755. The entry . is the current folder: an empty element, or ENV_SUPATH with no value. A PATH in /etc/environment replaces that empty PATH for a login through su, and . is then about login.defs alone. Give ENV_SUPATH a value or remove its line."
 
 [[check]]
 id = "accounts-shadow-group-empty"
 title = "The shadow group has no members"
 exposure = "privilege-escalation"
-read = [{ fact = "groups", finding_when = { any_line = { 1 = { equals = "shadow" }, 3 = { not_equals = "-" } } } }]
-advice = "An account is a member of the group shadow, so it can read every password hash of the server and try to guess the passwords offline. Remove it with gpasswd -d <name> shadow. A service that checks passwords by itself can need the group, so find out first why the account is in it."
+read = [
+  { fact = "groups", finding_when = { any_line = { 1 = { equals = "shadow" }, 3 = { not_equals = "-" } } } },
+  { fact = "accounts", finding_when = { any_line = { 3 = { equals = "42" } } } },
+]
+advice = "An account is a member of the group shadow, or has it as its primary group, so it can read every password hash of the server and try to guess the passwords offline. Remove a member with gpasswd -d <name> shadow, and give an account another primary group with usermod -g <group> <name>. A service that checks passwords by itself can need the group, so find out first why the account is in it. The check knows the primary group by the group id 42, which Debian and Ubuntu reserve for shadow."
 
 [[check]]
 id = "accounts-system-no-shell"
@@ -136,7 +141,7 @@ title = "System accounts have no login shell"
 class = "reversible"
 profiles = ["strict"]
 exposure = "privilege-escalation"
-read = [{ fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["root", "sync", "shutdown", "halt", "seawall-read", "seawall-write"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 14 = { equals = "yes" } } } }]
+read = [{ fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["root", "sync", "shutdown", "halt", "seawall-read", "seawall-write"] }, 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 14 = { equals = "yes" } } } }]
 fix = { step = "account_nologin" }
 advice = "A system account has a login shell, so an attacker who gets into its service or its password can use it as a normal login. To fix it, run usermod -s /usr/sbin/nologin <name>. A person or job that signs in to the account, or runs a command through su without its own shell, can no longer do so. The check leaves out seawall-read and seawall-write, whose forced command needs their shell."
 
@@ -195,7 +200,7 @@ advice = "The primary group of an account is not in /etc/group. A group made lat
 id = "accounts-home-exists"
 title = "Every login account's home folder exists"
 exposure = "hardening"
-read = [{ fact = "accounts", finding_when = { any_line = { 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 13 = { in = ["absent", "unreadable"] } } } }]
+read = [{ fact = "accounts", finding_when = { any_line = { 4 = { not_in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin", "/usr/bin/false", "/bin/false"] }, 13 = { in = ["absent", "unreadable"] } } } }]
 advice = "The home folder of a login account does not exist, or root cannot read it, so the person starts in / and their settings are missing. Make the folder with mkhomedir_helper <name>, or correct it with usermod -d <folder> <name>. When nobody uses the account, remove it. An unreadable folder is often a network mount that is down or refuses root."
 
 [[check]]
@@ -223,8 +228,8 @@ id = "accounts-nologin-not-in-shells"
 title = "nologin is not listed as a valid shell"
 profiles = ["strict"]
 exposure = "hardening"
-read = [{ fact = "shells", finding_when = { has_line = "/usr/sbin/nologin" }, unset_is = "clean" }]
-advice = "/etc/shells lists /usr/sbin/nologin as a valid login shell. A service that reads the file, such as an FTP server, then accepts accounts that must not sign in. Remove the line. A service that relies on it for accounts without a shell stops accepting them."
+read = [{ fact = "shells", finding_when = { any_line = { 1 = { in = ["/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/nologin"] } } }, unset_is = "clean" }]
+advice = "/etc/shells lists nologin as a valid login shell. A service that reads the file, such as an FTP server, then accepts accounts that must not sign in. Remove the line. A service that relies on it for accounts without a shell stops accepting them."
 
 [[check]]
 id = "accounts-pass-max-days"

@@ -282,7 +282,7 @@ A clean machine has none of the weaknesses. `plants.toml` holds these actions, a
 | `firewall-unexpected-listener` | A listener on port 9999 of every address, as the unit `seawall-range-9999.service` | A line of `listening_ports`: `tcp 9999 non-local seawall-range-9999.service no` | No such line. Each service that listens is on the list of expected services |
 | `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads until the machine reboots | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
 
-The other checks of accounts read the account and login files. Their plants come after the plants that install a package or start a service. A clean machine gets no account from them:
+The other checks of accounts read the account and login files. Their plants come after the plants that install a package or start a service. The plants of a variant run before the first odd entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`. A clean machine gets no account from them:
 
 | Check | Planted machine | Value that the check finds | Clean machine |
 | --- | --- | --- | --- |

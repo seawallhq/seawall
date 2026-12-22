@@ -403,22 +403,31 @@ fn machine_selection() {
     assert_eq!(checks_of(Role::Planted, "debian 13", None), base);
     assert_eq!(checks_of(Role::Clean, "ubuntu 24.04", None), base);
     // The checks that only a variant plants have no base plant on a machine.
+    // The variant comes before the first plant that writes an entry of an account file.
+    let at = base
+        .iter()
+        .position(|id| *id == "accounts-password-shadowed")
+        .unwrap();
     for (variant, check) in [
         ("ufw-allow-ssh", "firewall-ufw-rate-limit"),
         ("two-managers", "firewall-one-manager"),
     ] {
         for distribution in ["debian 13", "ubuntu 24.04"] {
             let checks = checks_of(Role::Planted, distribution, Some(variant));
-            assert_eq!(checks[..base.len()], base, "{variant} {distribution}");
-            assert_eq!(checks[base.len()..], [check], "{variant} {distribution}");
+            assert_eq!(checks[..at], base[..at], "{variant} {distribution}");
+            assert_eq!(checks[at], check, "{variant} {distribution}");
+            assert_eq!(checks[at + 1..], base[at..], "{variant} {distribution}");
         }
     }
-    // The variant's plant replaces the base plant of its check and comes last.
+    // The variant's plant replaces the base plant of its check.
     let selected = plants
         .selected(Role::Planted, "debian 13", Some("dpkg-unreadable"))
         .unwrap();
-    let (last, _) = selected.last().unwrap();
-    assert_eq!(last.variant(), Some("dpkg-unreadable"));
+    let variant = selected
+        .iter()
+        .position(|(p, _)| p.variant() == Some("dpkg-unreadable"));
+    assert_eq!(variant, Some(at - 1));
+    assert_eq!(selected[at].0.check(), "accounts-password-shadowed");
     assert_eq!(
         selected
             .iter()
@@ -426,10 +435,6 @@ fn machine_selection() {
             .count(),
         1
     );
-    let actions = plants
-        .actions(Role::Planted, "debian 13", Some("dpkg-unreadable"))
-        .unwrap();
-    assert!(matches!(actions.last(), Some(Action::AppendLine { .. })));
     // The clean machine of a distribution runs no planted action.
     let clean = plants.actions(Role::Clean, "debian 13", None).unwrap();
     assert!(clean.iter().all(|a| !matches!(a, Action::Useradd { .. })));
@@ -447,6 +452,61 @@ fn machine_selection() {
             "{role:?} {distribution} {variant:?}"
         );
     }
+}
+
+/// An odd entry of an account file can stop the scripts of a package or a service. So on each
+/// machine, with each variant too, no action after the first such entry installs a package or
+/// starts a service. The line that breaks the dpkg status file comes after every install too.
+#[test]
+fn no_package_or_service_action_follows_an_odd_account_entry() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
+    assert_eq!(variants.len(), 3);
+    let machines = [(Role::Clean, None), (Role::Planted, None)]
+        .into_iter()
+        .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));
+    for (role, variant) in machines {
+        for distribution in ["debian 13", "ubuntu 24.04"] {
+            let at = format!("{role:?} {distribution} {variant:?}");
+            let actions = plants.actions(role, distribution, variant).unwrap();
+            let last = actions.iter().rposition(|a| {
+                matches!(a, Action::InstallPackage { .. } | Action::Systemctl { .. })
+            });
+            let first_of = |files: &[&str]| {
+                actions.iter().position(|a| match a {
+                    Action::WriteFile { path, .. }
+                    | Action::AppendLine { path, .. }
+                    | Action::SetField { path, .. } => files.contains(&path.as_str()),
+                    _ => false,
+                })
+            };
+            let entry = first_of(&["/etc/passwd", "/etc/shadow", "/etc/group"]);
+            assert_eq!(entry.is_some(), role == Role::Planted, "{at}");
+            assert!(entry.is_none_or(|entry| last.unwrap() < entry), "{at}");
+            // A line with no colon is no field of an entry. The empty line closes the stand-in entry
+            // of the rsh client and breaks nothing.
+            let status = actions.iter().position(|a| {
+                matches!(a, Action::AppendLine { path, line }
+                    if path == "/var/lib/dpkg/status" && !line.is_empty() && !line.contains(':'))
+            });
+            assert_eq!(status.is_some(), variant == Some("dpkg-unreadable"), "{at}");
+            assert!(status.is_none_or(|status| last.unwrap() < status), "{at}");
+        }
+    }
+    // Without a plant that writes an account file, the variant comes last.
+    let text = format!(
+        "{}{}",
+        ssh_plant(&format!("variant = \"v\"\n{SSH_GOOD}"))
+            .replace(", clean_value = \"disabled\"", ""),
+        ssh_plant(SSH_GOOD)
+    ) + "[[plant]]\ncheck = \"accounts-pass-warn-age\"\nplanted = [{ action = \"append_line\", path = \"/etc/login.defs\", line = \"PASS_WARN_AGE 0\" }]\nvalues = [{ fact = \"config_value\", argument = \"login_defs PASS_WARN_AGE\", planted_value = \"0\", clean_value = \"7\" }]\n";
+    let plants = Plants::parse(&text, &library).unwrap();
+    let selected = plants
+        .selected(Role::Planted, "debian 13", Some("v"))
+        .unwrap();
+    let ids: Vec<&str> = selected.iter().map(|(p, _)| p.check()).collect();
+    assert_eq!(ids, ["accounts-pass-warn-age", "ssh-password-login"]);
 }
 
 /// A plants file of one plant of ssh-password-login, with the keys given.

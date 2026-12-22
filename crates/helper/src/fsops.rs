@@ -13,12 +13,12 @@
 //! `openat2` and answers `ENOSYS`. Then, and after no other error, the path is opened one part at
 //! a time and a link at any part is refused ([`open_by_steps`]).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -296,6 +296,15 @@ pub fn lstat_meta(path: &Path) -> Result<Option<Meta>, FsError> {
 /// other error is one: the caller never guesses a mode.
 pub fn stat_meta(path: &Path) -> Result<Option<Meta>, FsError> {
     meta(rustix::fs::stat(path))
+}
+
+/// The target of a link as it is written, or `None` when the path is no link or does not exist.
+pub fn read_link(path: &Path) -> Result<Option<PathBuf>, FsError> {
+    match rustix::fs::readlink(path, Vec::new()) {
+        Ok(target) => Ok(Some(PathBuf::from(OsString::from_vec(target.into_bytes())))),
+        Err(e) if is_absent(e) || e == rustix::io::Errno::INVAL => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 fn meta(stat: rustix::io::Result<rustix::fs::Stat>) -> Result<Option<Meta>, FsError> {
@@ -1482,6 +1491,21 @@ mod tests {
             stat_meta(Path::new("/dev/null")).unwrap().unwrap().kind,
             FileType::CharacterDevice
         );
+    }
+
+    #[test]
+    fn read_link_gives_the_target_of_a_link() {
+        let s = Scratch::new("readlink");
+        let file = s.file("file", "");
+        symlink("../else/where", s.0.join("dangling")).unwrap();
+        let target = read_link(&s.0.join("dangling")).unwrap();
+        assert_eq!(target, Some(PathBuf::from("../else/where")));
+        // No link, a missing path, and a file where a folder should be.
+        for path in [&s.0, &file, &s.0.join("absent"), &file.join("x")] {
+            assert_eq!(read_link(path).unwrap(), None, "{path:?}");
+        }
+        symlink("loop", s.0.join("loop")).unwrap();
+        assert!(read_link(&s.0.join("loop/x")).is_err());
     }
 
     #[test]
