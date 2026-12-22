@@ -16,11 +16,10 @@
 //! connection, within the same channel timeout and deadline.
 //!
 //! The health check `ssh_reconnect`, and the executor for `confirm` and `reverse`, connect through
-//! `connect_again`. sshd closes
-//! its listening socket for a moment when it reloads, and a connection in that moment fails before
-//! the target shows its host key. `connect_again` tries only such a connection again, until the
-//! caller's limit ends it. No failure after the host key is tried again, so no command is sent
-//! twice. `inspect` and `inspect_batch` make one attempt.
+//! `connect_again`. sshd closes its listening socket for a moment when it reloads, and a connection
+//! in that moment fails before the target shows its host key. `connect_again` tries only such a
+//! connection again, until the caller's limit ends it. No failure after the host key is tried
+//! again, so no command is sent twice. `inspect` and `inspect_batch` make one attempt.
 //!
 //! On a target, the `authorized_keys` line of each account forces
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this

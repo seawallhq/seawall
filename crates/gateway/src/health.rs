@@ -412,13 +412,15 @@ mod tests {
 
     #[test]
     fn ssh_reconnect_times_out_on_a_closed_port() {
-        let port = {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.local_addr().unwrap().port()
-        };
+        // The port of the client's own socket: nothing listens on it, and the open connection keeps
+        // it from the servers of the other tests.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let port = client.local_addr().unwrap().port();
         let target = target(port, random_key().public_key());
         let limit = Duration::from_secs(1);
         let outcome = block_on(ssh_reconnect(&target, Arc::new(random_key()), limit));
+        drop(client);
         assert_eq!(outcome.reason, Some("timeout"), "{outcome:?}");
         assert!(
             outcome.detail.ends_with(" attempts to connect"),
