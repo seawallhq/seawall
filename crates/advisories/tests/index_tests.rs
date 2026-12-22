@@ -1,0 +1,424 @@
+//! Tests of the index: how it is built, which fixes it gives and how old its data can be.
+
+use std::collections::BTreeMap;
+
+use advisories::form::{Channel, DataError, Entry, FORM_VERSION, Meta, ReleaseFile, ReleaseMeta};
+use advisories::index::{AdvisoryIndex, FreshIndex};
+use protocol::plan_block::parse_utc;
+
+use Channel::{DebianElts, Free, UbuntuPro};
+
+const DATA_TIME: &str = "2026-01-02T03:04:05Z";
+
+fn file(release: &str, entries: &[(&str, &str, Channel)]) -> ReleaseFile {
+    ReleaseFile {
+        form_version: FORM_VERSION,
+        release: release.to_string(),
+        entries: entries
+            .iter()
+            .map(|(source, version, channel)| Entry {
+                source: source.to_string(),
+                version: version.to_string(),
+                channel: *channel,
+                ids: vec!["CVE-2026-0001".to_string()],
+            })
+            .collect(),
+    }
+}
+
+fn meta(releases: &[(&str, usize)]) -> Meta {
+    let release = |entries: usize| ReleaseMeta {
+        url: "https://feed.example/data".to_string(),
+        fetch_time: DATA_TIME.to_string(),
+        feed_time: None,
+        data_time: DATA_TIME.to_string(),
+        download_sha256: "0".repeat(64),
+        file_sha256: "0".repeat(64),
+        entries: u32::try_from(entries).unwrap(),
+    };
+    Meta {
+        form_version: FORM_VERSION,
+        generation: "20260102T030405Z".to_string(),
+        releases: releases
+            .iter()
+            .map(|(id, entries)| (id.to_string(), release(*entries)))
+            .collect::<BTreeMap<_, _>>(),
+    }
+}
+
+fn index(release: &str, entries: &[(&str, &str, Channel)]) -> AdvisoryIndex {
+    AdvisoryIndex::build(file(release, entries), &meta(&[(release, entries.len())])).unwrap()
+}
+
+fn fresh(index: &AdvisoryIndex) -> FreshIndex<'_> {
+    index.fresh(index.data_time(), 1).unwrap()
+}
+
+/// The versions of the free and of the subscription fixes.
+fn fixes<'a>(
+    index: &'a AdvisoryIndex,
+    source: &str,
+    installed: &str,
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let fixes = fresh(index).fixes_above(source, installed).unwrap();
+    let versions = |entries: Vec<&'a Entry>| entries.iter().map(|e| e.version.as_str()).collect();
+    (versions(fixes.free), versions(fixes.subscription))
+}
+
+const NONE: [&str; 0] = [];
+
+// --- Build -----------------------------------------------------------------------------------
+
+#[test]
+fn a_release_that_meta_does_not_list_is_missing() {
+    let error = AdvisoryIndex::build(
+        file("debian-13", &[("alpha", "1.0", Free)]),
+        &meta(&[("debian-12", 1)]),
+    )
+    .unwrap_err();
+    assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+}
+
+#[test]
+fn an_empty_release_is_missing_and_the_others_build() {
+    let meta = meta(&[("debian-12", 0), ("debian-13", 1)]);
+    let error = AdvisoryIndex::build(file("debian-12", &[]), &meta).unwrap_err();
+    assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+    let index = AdvisoryIndex::build(file("debian-13", &[("alpha", "1.0", Free)]), &meta).unwrap();
+    assert_eq!(index.release().id, "debian-13");
+    assert_eq!(index.data_time(), parse_utc(DATA_TIME).unwrap());
+}
+
+#[test]
+fn a_wrong_entry_count_is_invalid() {
+    for count in [0, 2] {
+        let error = AdvisoryIndex::build(
+            file("debian-13", &[("alpha", "1.0", Free)]),
+            &meta(&[("debian-13", count)]),
+        )
+        .unwrap_err();
+        assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    }
+}
+
+#[test]
+fn a_value_made_by_hand_is_checked_again() {
+    let good = || file("debian-13", &[("alpha", "1.0", Free)]);
+    let one = meta(&[("debian-13", 1)]);
+    let build = |change: &dyn Fn(&mut ReleaseFile)| {
+        let mut file = good();
+        change(&mut file);
+        AdvisoryIndex::build(file, &one).unwrap_err()
+    };
+    let error = build(&|f| f.entries[0].version = "1.0-".to_string());
+    assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    let error = build(&|f| f.entries[0].channel = UbuntuPro);
+    assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    let error = build(&|f| f.release = "debian-10".to_string());
+    assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    let error = build(&|f| f.form_version = 2);
+    assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
+
+    for bad in ["", "2026-02-30T00:00:00Z", "1969-12-31T23:59:59Z"] {
+        let mut meta = one.clone();
+        meta.releases.get_mut("debian-13").unwrap().data_time = bad.to_string();
+        let error = AdvisoryIndex::build(good(), &meta).unwrap_err();
+        assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+    }
+
+    let mut later_form = one.clone();
+    later_form.form_version = 2;
+    let error = AdvisoryIndex::build(good(), &later_form).unwrap_err();
+    assert!(matches!(error, DataError::UnknownForm(_)), "{error:?}");
+
+    // The feed is older than the data time says, so `fresh` would accept old data.
+    let mut old_feed = one.clone();
+    old_feed.releases.get_mut("debian-13").unwrap().feed_time =
+        Some("2025-12-03T03:04:05Z".to_string());
+    let error = AdvisoryIndex::build(good(), &old_feed).unwrap_err();
+    assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+}
+
+// --- Fixes -----------------------------------------------------------------------------------
+
+#[test]
+fn the_fixes_above_a_version_come_highest_first() {
+    let index = index(
+        "debian-13",
+        &[
+            ("alpha", "1.0-2", Free),
+            ("beta", "9.0-1", Free),
+            ("alpha", "1.0-10", Free),
+            ("alpha-tools", "8.0-1", Free),
+            ("alpha", "1.0-9", Free),
+        ],
+    );
+    assert_eq!(
+        fixes(&index, "alpha", "1.0-1"),
+        (vec!["1.0-10", "1.0-9", "1.0-2"], vec![])
+    );
+    // Equal is not above.
+    assert_eq!(fixes(&index, "alpha", "1.0-9"), (vec!["1.0-10"], vec![]));
+    assert_eq!(fixes(&index, "alpha", "1.0-10"), (vec![], vec![]));
+    for unknown in ["alph", "alpha-", "gamma", ""] {
+        assert_eq!(fixes(&index, unknown, "0"), (vec![], vec![]), "{unknown}");
+    }
+    let entry = fresh(&index).fixes_above("beta", "1").unwrap().free[0];
+    assert_eq!((entry.source.as_str(), entry.ids.len()), ("beta", 1));
+}
+
+#[test]
+fn a_subscription_fix_counts_only_above_every_free_fix() {
+    for (release, paid) in [("ubuntu-22.04", UbuntuPro), ("debian-11", DebianElts)] {
+        let index = index(
+            release,
+            &[
+                ("alpha", "1.0-1", paid),
+                ("alpha", "1.0-3", Free),
+                ("alpha", "1.0-3", paid),
+                ("alpha", "1.0-4", paid),
+                ("alpha", "1.0-5", paid),
+                ("beta", "2.0-1", paid),
+            ],
+        );
+        assert_eq!(
+            fixes(&index, "alpha", "1.0-0"),
+            (vec!["1.0-3"], vec!["1.0-5", "1.0-4"])
+        );
+        // At the last free fix, the subscription fixes stay.
+        assert_eq!(
+            fixes(&index, "alpha", "1.0-3"),
+            (vec![], vec!["1.0-5", "1.0-4"])
+        );
+        assert_eq!(fixes(&index, "alpha", "1.0-4"), (vec![], vec!["1.0-5"]));
+        assert_eq!(fixes(&index, "alpha", "1.0-5"), (vec![], vec![]));
+        assert_eq!(fixes(&index, "beta", "1.0-1"), (vec![], vec!["2.0-1"]));
+    }
+}
+
+#[test]
+fn an_installed_version_outside_the_form_is_invalid() {
+    let index = index("debian-13", &[("alpha", "1.0-1", Free)]);
+    for source in ["alpha", "unknown"] {
+        for bad in ["", "1.0-", "none", "1.0 1"] {
+            let error = fresh(&index).fixes_above(source, bad).unwrap_err();
+            assert!(matches!(error, DataError::Invalid(_)), "{error:?}");
+        }
+    }
+}
+
+#[test]
+fn a_signed_kernel_finds_the_fixes_of_its_kernel() {
+    let debian = index(
+        "debian-12",
+        &[("linux", "6.1.2-1", Free), ("linux-6.12", "6.12.2-1", Free)],
+    );
+    assert_eq!(
+        fixes(&debian, "linux-signed-amd64", "6.1.1-1").0,
+        ["6.1.2-1"]
+    );
+    assert_eq!(
+        fixes(&debian, "linux-signed-6.12-arm64", "6.12.1-1").0,
+        ["6.12.2-1"]
+    );
+    let ubuntu = index(
+        "ubuntu-22.04",
+        &[
+            ("linux", "5.15.0-2.2", Free),
+            ("linux-hwe-6.8", "6.8.0-2.2", Free),
+        ],
+    );
+    assert_eq!(
+        fixes(&ubuntu, "linux-signed", "5.15.0-1.1").0,
+        ["5.15.0-2.2"]
+    );
+    assert_eq!(
+        fixes(&ubuntu, "linux-signed-hwe-6.8", "6.8.0-1.1").0,
+        ["6.8.0-2.2"]
+    );
+}
+
+// --- FIPS versions ---------------------------------------------------------------------------
+
+#[track_caller]
+fn missing(index: &AdvisoryIndex, source: &str, installed: &str) {
+    let error = fresh(index).fixes_above(source, installed).unwrap_err();
+    assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+    assert!(error.to_string().contains(source), "{error}");
+}
+
+#[test]
+fn a_fips_version_is_compared_with_fips_versions_only() {
+    let free = ("openssl", "1.1.1f-1ubuntu2.24", Free);
+    let both = index(
+        "ubuntu-20.04",
+        &[free, ("openssl", "1.1.1f-1ubuntu2.fips.24.4", UbuntuPro)],
+    );
+    assert_eq!(
+        fixes(&both, "openssl", "1.1.1f-1ubuntu2.fips.7"),
+        (vec![], vec!["1.1.1f-1ubuntu2.fips.24.4"])
+    );
+    assert_eq!(
+        fixes(&both, "openssl", "1.1.1f-1ubuntu2.23"),
+        (vec!["1.1.1f-1ubuntu2.24"], vec![])
+    );
+    assert_eq!(
+        fixes(&both, "openssl", "1.1.1f-1ubuntu2.24"),
+        (vec![], vec![])
+    );
+    // At the last FIPS fix there is an entry to compare with, so the answer is empty.
+    assert_eq!(
+        fixes(&both, "openssl", "1.1.1f-1ubuntu2.fips.24.4"),
+        (vec![], vec![])
+    );
+
+    let free_only = index("ubuntu-20.04", &[free]);
+    missing(&free_only, "openssl", "1.1.1f-1ubuntu2.fips.7");
+    missing(&free_only, "gmp", "2:6.2.0+dfsg-4ubuntu0.1+Fips1");
+}
+
+#[test]
+fn the_fips_marker_has_any_letter_case() {
+    let index = index(
+        "ubuntu-22.04",
+        &[
+            ("openssl", "3.0.2-0ubuntu1.29", Free),
+            ("openssl", "3.0.2-0ubuntu1.29+Fips1", UbuntuPro),
+        ],
+    );
+    assert_eq!(
+        fixes(&index, "openssl", "3.0.2-0ubuntu1.25+Fips1"),
+        (vec![], vec!["3.0.2-0ubuntu1.29+Fips1"])
+    );
+    assert_eq!(
+        fixes(&index, "openssl", "3.0.2-0ubuntu1.25"),
+        (vec!["3.0.2-0ubuntu1.29"], vec![])
+    );
+    missing(&index, "gmp", "2:6.2.1+dfsg-3ubuntu1+Fips1");
+}
+
+#[test]
+fn every_entry_of_a_fips_source_counts() {
+    let index = index(
+        "ubuntu-20.04",
+        &[
+            ("linux-gcp-fips", "5.4.0-1067.71~20.04.1", UbuntuPro),
+            ("linux-gcp-fips", "5.4.0-1173.183+fips1", UbuntuPro),
+            ("linux-fips", "5.4.0-1100.110", UbuntuPro),
+        ],
+    );
+    assert_eq!(
+        fixes(&index, "linux-gcp-fips", "5.4.0-1067.71~20.04.1"),
+        (vec![], vec!["5.4.0-1173.183+fips1"])
+    );
+    assert_eq!(
+        fixes(&index, "linux-gcp-fips", "5.4.0-1000.1+fips1"),
+        (
+            vec![],
+            vec!["5.4.0-1173.183+fips1", "5.4.0-1067.71~20.04.1"]
+        )
+    );
+    assert_eq!(
+        fixes(&index, "linux-signed-fips", "5.4.0-1099.109"),
+        (vec![], vec!["5.4.0-1100.110"])
+    );
+}
+
+#[test]
+fn a_fips_source_with_no_entry_is_missing_also_without_the_marker() {
+    let index = index(
+        "ubuntu-20.04",
+        &[("linux-fips", "5.4.0-1100.110", UbuntuPro)],
+    );
+    for installed in ["5.4.0-1100.110", "5.4.0-1100.110+fips1"] {
+        missing(&index, "linux-aws-fips", installed);
+        let error = fresh(&index)
+            .fixes_above("linux-signed-aws-fips", installed)
+            .unwrap_err();
+        assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+    }
+    // At the last fix there is an entry to compare with, so the answer is empty.
+    assert_eq!(
+        fixes(&index, "linux-fips", "5.4.0-1100.110"),
+        (vec![], vec![])
+    );
+}
+
+#[test]
+fn a_debian_version_has_no_fips_rule() {
+    let index = index("debian-13", &[("alpha", "1.0-2", Free)]);
+    assert_eq!(
+        fixes(&index, "alpha", "1.0-1+fips1"),
+        (vec!["1.0-2"], vec![])
+    );
+    assert_eq!(fixes(&index, "beta", "1.0-1+fips1"), (vec![], vec![]));
+}
+
+// --- Sources that the data does not cover ----------------------------------------------------
+
+#[test]
+fn the_bluefield_kernel_is_missing_where_the_data_does_not_cover_it() {
+    for release in ["ubuntu-22.04", "ubuntu-24.04"] {
+        let index = index(release, &[("linux", "5.15.0-2.2", Free)]);
+        missing(&index, "linux-bluefield", "5.15.0-1.1");
+        let error = fresh(&index)
+            .fixes_above("linux-signed-bluefield", "5.15.0-1.1")
+            .unwrap_err();
+        assert!(matches!(error, DataError::Missing(_)), "{error:?}");
+        assert_eq!(fixes(&index, "linux-aws", "5.15.0-1.1"), (vec![], vec![]));
+    }
+    // The feed of Ubuntu 20.04 has this kernel in an ecosystem that the data covers.
+    let focal = index(
+        "ubuntu-20.04",
+        &[("linux-bluefield", "5.4.0-2.2", UbuntuPro)],
+    );
+    assert_eq!(
+        fixes(&focal, "linux-signed-bluefield", "5.4.0-1.1"),
+        (vec![], vec!["5.4.0-2.2"])
+    );
+}
+
+// --- Versions of each release ----------------------------------------------------------------
+
+#[test]
+fn the_versions_of_each_release_have_the_order_of_dpkg() {
+    for (release, lower, higher) in [
+        ("debian-11", "1.1.1w-0+deb11u5", "1.1.1w-0+deb11u10"),
+        ("debian-12", "6.12.122-1~deb12u1", "6.12.122-1"),
+        ("debian-13", "3.5.4-1", "3.5.4-1+deb13u1"),
+        ("ubuntu-20.04", "5.15.0-1078.87~20.04.1", "5.15.0-1078.87"),
+        (
+            "ubuntu-20.04",
+            "1.1.1f-1ubuntu2.24",
+            "1.1.1f-1ubuntu2.24+esm1",
+        ),
+        ("ubuntu-22.04", "1.2.3-1", "1.2.3-1ubuntu0.22.04.1"),
+    ] {
+        let index = index(release, &[("alpha", lower, Free), ("alpha", higher, Free)]);
+        assert_eq!(fixes(&index, "alpha", lower).0, [higher]);
+        assert_eq!(fixes(&index, "alpha", higher).0, NONE);
+        assert_eq!(fixes(&index, "alpha", "0").0, [higher, lower]);
+    }
+}
+
+// --- Age -------------------------------------------------------------------------------------
+
+#[test]
+fn data_past_its_age_or_from_the_future_is_stale() {
+    let index = index("debian-13", &[("alpha", "1.0-1", Free)]);
+    let time = index.data_time();
+    let week = 7 * 86_400;
+    let stale = |now: u64| match index.fresh(now, 7) {
+        Ok(_) => false,
+        Err(DataError::Stale(_)) => true,
+        Err(other) => panic!("{other:?}"),
+    };
+    assert!(!stale(time));
+    assert!(!stale(time + week));
+    assert!(stale(time + week + 1));
+    assert!(!stale(time - 3600));
+    assert!(stale(time - 3601));
+    assert!(stale(0));
+    assert!(stale(u64::MAX));
+    assert!(index.fresh(u64::MAX, u32::MAX).is_err());
+}

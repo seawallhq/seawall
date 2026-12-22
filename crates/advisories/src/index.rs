@@ -1,0 +1,177 @@
+//! The fixes of one release, by source package.
+
+use protocol::debver::{compare_debian_versions, valid_debian_version};
+
+use crate::aliases::signed_kernel;
+use crate::form::{Channel, DataError, Entry, Meta, ReleaseFile, check_form_version};
+use crate::releases::{Feed, Release};
+
+/// How far the data time can be ahead of the caller's clock, in seconds. Two clocks can differ a
+/// little. Data dated further ahead can stay "fresh" for years, so it is refused.
+const MAX_AHEAD: u64 = 3600;
+const DAY: u64 = 86_400;
+/// The sources, by release, whose fixes are only in an ecosystem that [`crate::releases`] leaves
+/// out. The data has no entry for them, so an empty answer would read as "no fix is missing".
+const NOT_COVERED: [(&str, &str); 2] = [
+    ("ubuntu-22.04", "linux-bluefield"),
+    ("ubuntu-24.04", "linux-bluefield"),
+];
+
+/// The checked fixes of one release. Only [`AdvisoryIndex::fresh`] gives access to them.
+#[derive(Debug, Clone)]
+pub struct AdvisoryIndex {
+    release: &'static Release,
+    data_time: u64,
+    /// By source, and the highest version of a source first.
+    entries: Vec<Entry>,
+}
+
+impl AdvisoryIndex {
+    /// Builds the index of a release file and the `meta.json` of its generation. The fields of
+    /// both are public, so every rule that the index relies on is checked again. That covers the
+    /// whole release file, and the form version and the release's own part of `meta.json`.
+    pub fn build(file: ReleaseFile, meta: &Meta) -> Result<Self, DataError> {
+        let release = file.check()?;
+        check_form_version(meta.form_version.into())?;
+        let release_meta = meta.releases.get(release.id).ok_or_else(|| {
+            DataError::missing(format_args!("meta.json does not list {}", release.id))
+        })?;
+        release_meta.check(release.id)?;
+        if release_meta.entries as usize != file.entries.len() {
+            return Err(DataError::invalid(format_args!(
+                "the file of {} has {} entries, and meta.json says {}",
+                release.id,
+                file.entries.len(),
+                release_meta.entries
+            )));
+        }
+        let data_time = release_meta.data_time(release.id)?;
+        let mut entries = file.entries;
+        entries.sort_by(|a, b| {
+            a.source
+                .cmp(&b.source)
+                .then_with(|| compare_debian_versions(&b.version, &a.version))
+        });
+        Ok(Self {
+            release,
+            data_time,
+            entries,
+        })
+    }
+
+    pub fn release(&self) -> &'static Release {
+        self.release
+    }
+
+    /// The time of the data in Unix seconds.
+    pub fn data_time(&self) -> u64 {
+        self.data_time
+    }
+
+    /// The index for questions, when its data is at most `max_age_days` old at `now`, in Unix
+    /// seconds. Older data, and data dated more than one hour after `now`, is
+    /// [`DataError::Stale`].
+    pub fn fresh(&self, now: u64, max_age_days: u32) -> Result<FreshIndex<'_>, DataError> {
+        if self.data_time > now.saturating_add(MAX_AHEAD) {
+            return Err(DataError::stale(format_args!(
+                "the data of {} is dated in the future",
+                self.release.id
+            )));
+        }
+        if now.saturating_sub(self.data_time) > u64::from(max_age_days) * DAY {
+            return Err(DataError::stale(format_args!(
+                "the data of {} is older than {max_age_days} days",
+                self.release.id
+            )));
+        }
+        Ok(FreshIndex { index: self })
+    }
+
+    /// The entries of a source, the highest version first.
+    fn of_source(&self, source: &str) -> &[Entry] {
+        let start = self.entries.partition_point(|e| e.source.as_str() < source);
+        let rest = &self.entries[start..];
+        &rest[..rest.partition_point(|e| e.source == source)]
+    }
+}
+
+/// An index whose data is not too old.
+#[derive(Debug, Clone, Copy)]
+pub struct FreshIndex<'a> {
+    index: &'a AdvisoryIndex,
+}
+
+/// The fixes above an installed version, the highest version first in each list. Both lists empty
+/// means that the data lists no fix above the version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fixes<'a> {
+    /// The fixes in the free archive.
+    pub free: Vec<&'a Entry>,
+    /// The fixes above every fix of the free archive. The server gets them only with a
+    /// subscription.
+    pub subscription: Vec<&'a Entry>,
+}
+
+impl<'a> FreshIndex<'a> {
+    /// The fixes of `source` above the version `installed`.
+    ///
+    /// For a signed kernel source, one with a [`signed_kernel`] alias, `installed` is the version
+    /// of the binary package, not of the source.
+    ///
+    /// Each of these is an error of this one package:
+    ///
+    /// * An installed version that is not a Debian version is [`DataError::Invalid`].
+    /// * A source that the data does not cover on this release, such as `linux-bluefield` on
+    ///   Ubuntu 22.04, is [`DataError::Missing`].
+    /// * On Ubuntu, an installed FIPS version with no entry to compare it with is
+    ///   [`DataError::Missing`]. So is any version of a `-fips` source with no entry.
+    pub fn fixes_above(&self, source: &str, installed: &str) -> Result<Fixes<'a>, DataError> {
+        if !valid_debian_version(installed) {
+            return Err(DataError::invalid(format_args!(
+                "bad installed version of {source}: {installed}"
+            )));
+        }
+        let index = self.index;
+        let alias = signed_kernel(index.release, source);
+        let source = alias.as_deref().unwrap_or(source);
+        if NOT_COVERED.contains(&(index.release.id, source)) {
+            return Err(DataError::missing(format_args!(
+                "the data of {} does not cover {source}",
+                index.release.id
+            )));
+        }
+        let mut entries: Vec<&Entry> = index.of_source(source).iter().collect();
+        if matches!(index.release.feed, Feed::UbuntuOsv { .. }) {
+            let fips = is_fips(installed);
+            let fips_source = source.ends_with("-fips");
+            // A source named `-fips` exists only in the FIPS archives, and some of its versions
+            // have no marker. Any other source has a normal and a FIPS line of versions, and the
+            // order between the two lines means nothing.
+            if !fips_source {
+                entries.retain(|e| is_fips(&e.version) == fips);
+            }
+            if (fips || fips_source) && entries.is_empty() {
+                return Err(DataError::missing(format_args!(
+                    "no entry to compare the FIPS version of {source} with"
+                )));
+            }
+        }
+        let above =
+            |e: &&Entry, version: &str| compare_debian_versions(&e.version, version).is_gt();
+        let highest_free = entries.iter().find(|e| e.channel == Channel::Free).copied();
+        let (free, mut subscription): (Vec<&Entry>, Vec<&Entry>) = entries
+            .into_iter()
+            .filter(|e| above(e, installed))
+            .partition(|e| e.channel == Channel::Free);
+        if let Some(highest) = highest_free {
+            subscription.retain(|e| above(e, &highest.version));
+        }
+        Ok(Fixes { free, subscription })
+    }
+}
+
+/// Whether a version of an Ubuntu package is from a FIPS archive, such as
+/// `1.1.1f-1ubuntu2.fips.7` or `3.0.2-0ubuntu1.25+Fips1`.
+fn is_fips(version: &str) -> bool {
+    version.to_ascii_lowercase().contains("fips")
+}

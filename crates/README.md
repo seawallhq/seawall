@@ -4,6 +4,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 
 | Crate | Kind | Holds | Design section |
 | --- | --- | --- | --- |
+| [advisories/](advisories/README.md) | Library | What each distribution says it fixed, and in which version: the form of the data, the releases, the `[advisories]` table and the index. No program uses it yet | "Seawall's form" and "The index and the evaluators" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [checks/](checks/README.md) | Library | The check library: the area-file format, the state of a check on a target, the plan of a finding and the built-in profiles | "Check files" and "4. `crates/checks/`", and "Check format" of [check_library.md](../docs/designs/check_library.md) |
 | [cli/](cli/README.md) | Program `seawall` | The command line | "7. `crates/cli/`" |
 | [domain/](domain/README.md) | Library | The shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket and the built-in root hints | "The lookup service" and "4. `crates/domain/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
@@ -23,7 +24,7 @@ The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md)
 
 ## Test
 
-Run every test of the fourteen crates from the repository root:
+Run every test of the fifteen crates from the repository root:
 
 ```sh
 cargo test --workspace --locked

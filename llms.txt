@@ -29,7 +29,8 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its fourteen crates
+- [crates/README.md](crates/README.md): the Rust workspace and its fifteen crates
+- [crates/advisories/README.md](crates/advisories/README.md): the security advisories of each distribution: the form of the data, the releases and the index
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format and the library API
 - [checks-library/README.md](checks-library/README.md): the four area files and their checks that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
