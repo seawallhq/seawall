@@ -882,6 +882,8 @@ enum RunLineBody {
         /// The keys of the items of a finding.
         items: Vec<String>,
         requirement: Option<String>,
+        /// The target's distribution, or `None` when the line gives none.
+        distribution: Option<String>,
     },
 }
 
@@ -932,6 +934,8 @@ impl RunLine {
                 reason: text(&outputs["reason"]),
                 items: list("items").filter_map(|i| text(&i["key"])).collect(),
                 requirement: text(&outputs["requirement"]),
+                distribution: text(&outputs["os_release"])
+                    .filter(|value| Fact::OsRelease.can_print(value)),
             },
             _ => return None,
         };
@@ -981,6 +985,7 @@ impl RunLine {
             reason,
             items,
             requirement,
+            ..
         } = &self.body
         else {
             return None;
@@ -1708,9 +1713,10 @@ impl Gateway {
     /// `corr` with no `started` line of a run is `unknown_run`.
     ///
     /// The progress of a target is `checking`, `waiting`, `done`, `partial` or `not_run`. In an
-    /// interrupted run, the last target with a line is `partial`, because the lines after its last
-    /// one can be missing. A gate line or a target line is all that its target gets, so that target
-    /// is `done`.
+    /// interrupted run, the last target with a line is `partial` when a line of it is missing: it
+    /// has no gate line and no target line, and not a line for each check of its profile
+    /// (`check_flow::has_every_line`). A target gets its first line after its whole batch, so one
+    /// that was cut off during the batch is `not_run`.
     fn status(&self, corr: &str, results: bool, target: Option<&str>) -> Value {
         // The table before the record: a run that left the table has written its end line by
         // then, so a run in neither is interrupted.
@@ -1770,7 +1776,8 @@ impl Gateway {
                 .filter(|l| l.target.as_deref() == Some(name))
                 .collect::<Vec<_>>()
         };
-        // The target that an interrupted run was cut off in, or had just ended.
+        // The only target of an interrupted run whose lines can be incomplete: the run checks one
+        // target after the other.
         let last = started
             .iter()
             .rev()
@@ -1793,11 +1800,13 @@ impl Gateway {
             let mut gate = Value::Null;
             // Whether the target has a line that is all it gets.
             let mut whole = false;
+            let mut target_distribution = None;
             for line in &own {
                 let RunLineBody::Result {
                     subject,
                     state,
                     reason,
+                    distribution,
                     ..
                 } = &line.body
                 else {
@@ -1813,10 +1822,22 @@ impl Gateway {
                     gate = json!({ "state": state, "reason": reason });
                 }
                 whole |= !matches!(subject, Subject::Check(_));
+                target_distribution = distribution.as_deref();
             }
+            let cut_off = || {
+                let written = checked.keys().map(String::as_str).collect();
+                let profile = profile.as_deref().unwrap_or_default();
+                !whole
+                    && !check_flow::has_every_line(
+                        &self.library,
+                        profile,
+                        target_distribution,
+                        &written,
+                    )
+            };
             let progress = if current.as_deref() == Some(name.as_str()) {
                 "checking"
-            } else if last == Some(name) && !whole {
+            } else if last == Some(name) && cut_off() {
                 "partial"
             } else if !own.is_empty() {
                 "done"

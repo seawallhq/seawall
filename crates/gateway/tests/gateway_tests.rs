@@ -2288,7 +2288,7 @@ fn cut_run_record(dir: &TempDir, lines: &[(evidence::Kind, &str, Value, Option<e
 }
 
 #[test]
-fn an_interrupted_run_shows_the_target_it_was_cut_off_in_as_partial() {
+fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
     use evidence::{Kind, State};
     let read = |target| {
         let outputs = json!({"fact": "os_release", "argument": null, "status": "complete", "value": "debian 13"});
@@ -2299,6 +2299,23 @@ fn an_interrupted_run_shows_the_target_it_was_cut_off_in_as_partial() {
             json!({"check": "a", "reason": null, "items": [], "results": [{"fact": "x"}]});
         (Kind::Check, target, outputs, Some(State::Clean))
     };
+    // The lines of the checks of a profile, on a target with this `os_release`.
+    let checked = |target, os_release: Option<&str>| {
+        let lines = [
+            "default-account-unlocked",
+            "management-port-public",
+            "package-below-fixed",
+            "ssh-password-login",
+        ]
+        .map(|id| {
+            let mut line = clean(target);
+            line.2["check"] = json!(id);
+            line.2["os_release"] = json!(os_release);
+            line
+        });
+        [vec![read(target)], lines.to_vec()].concat()
+    };
+    let every = checked("web-2", Some("debian 13"));
     let target_line = |target| {
         let outputs = json!({"check": null, "checks": 0, "reason": "no_checks_for_distribution"});
         (Kind::Check, target, outputs, Some(State::NotChecked))
@@ -2312,9 +2329,15 @@ fn an_interrupted_run_shows_the_target_it_was_cut_off_in_as_partial() {
         (Kind::Refusal, target, outputs, None)
     };
     let cases = [
-        // The check lines of web-2 can go on, and its read lines can be all it has.
-        (vec![read("web-2"), clean("web-2")], "partial", 1),
+        // A line of web-2 is missing, from the last one to all of its check lines.
+        (every[..4].to_vec(), "partial", 3),
         (vec![read("web-2")], "partial", 0),
+        // A check that the library does not have: nothing shows that every line is there.
+        (vec![read("web-2"), clean("web-2")], "partial", 1),
+        ([every.clone(), vec![clean("web-2")]].concat(), "partial", 5),
+        // Every line is there, also on a target whose distribution is not known.
+        (every, "done", 4),
+        (checked("web-2", None), "done", 4),
         // A gate line and a target line are all that a target gets.
         (vec![failed_gate("web-2")], "done", 1),
         (vec![refused_gate("web-2")], "done", 1),
@@ -2342,7 +2365,7 @@ fn an_interrupted_run_shows_the_target_it_was_cut_off_in_as_partial() {
         let results = client.send(&results_of("r1", "web-2"));
         let shown = results["lines"].as_array().unwrap();
         assert_eq!(shown.len(), entries, "{results}");
-        if let Some(entry) = shown.first() {
+        if let Some(entry) = shown.last() {
             assert_eq!(entry["target"], "web-2");
             assert_eq!(
                 entry["fingerprint"],
@@ -2351,6 +2374,16 @@ fn an_interrupted_run_shows_the_target_it_was_cut_off_in_as_partial() {
         }
         let results = client.send(&results_of("r1", "web-1"));
         assert_eq!(results["lines"][0]["results"], json!([{"fact": "x"}]));
+    }
+
+    // A run cut off during the batch of web-2, which has no line then: web-1 is complete.
+    let dir = prepare(None, None);
+    cut_run_record(&dir, &checked("web-1", Some("debian 13")));
+    let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    let status = gw.connect().send(&status_of("r1"));
+    assert_eq!(status["state"], "interrupted", "{status}");
+    for (target, progress) in [(0, "done"), (1, "not_run"), (2, "not_run")] {
+        assert_eq!(status["targets"][target]["progress"], progress, "{status}");
     }
 }
 

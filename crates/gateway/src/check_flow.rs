@@ -292,6 +292,26 @@ pub fn run_batch(
     evaluate(order, &values, Some((profile, &given)))
 }
 
+/// Whether `written`, the ids of the check lines of one target of a run, are those of every line
+/// that [`run_batch`] gives for the profile on this distribution, or on a target with no known
+/// distribution. An id that the library does not expect gives false too: another version of the
+/// library wrote the lines, so nothing shows that they are all there.
+pub fn has_every_line(
+    library: &Library,
+    profile: &str,
+    distribution: Option<&str>,
+    written: &BTreeSet<&str>,
+) -> bool {
+    let checks = library.profile(profile).unwrap_or_default();
+    let expected: BTreeSet<&str> = requirement_order(library, &checks)
+        .into_iter()
+        // Without a distribution, every check has a `check_failed` line.
+        .filter(|c| distribution.is_none_or(|d| c.distributions().iter().any(|x| x == d)))
+        .map(Check::id)
+        .collect();
+    !expected.is_empty() && expected == *written
+}
+
 /// The distribution of a target from its `os_release` read: `None` for a failed read and for
 /// a value that `os_release` cannot print.
 fn distribution(os_release: &Result<String, Failure>) -> Option<String> {
@@ -1122,6 +1142,59 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         ]);
         let lines = run_ids(&library, &["needs-base"], &mut fake);
         assert!(lines.iter().all(|l| l.outputs.get("profile").is_none()));
+    }
+
+    #[test]
+    fn a_target_has_every_line_when_each_expected_check_has_one() {
+        // `base` is outside `baseline`, and lists a distribution that `needs-base` does not.
+        let text = REQUIRES
+            .replace(
+                "id = \"base\"\n",
+                "id = \"base\"\ndistributions = [\"debian 13\", \"ubuntu 24.04\"]\n",
+            )
+            .replace(
+                "id = \"needs-base\"\n",
+                "id = \"needs-base\"\nprofiles = [\"baseline\", \"strict\"]\n",
+            );
+        let library = Library::parse_area("ssh", &text).unwrap();
+        for (os_release, distribution) in [
+            (Ok("debian 13"), Some("debian 13")),
+            (Ok("ubuntu 24.04"), Some("ubuntu 24.04")),
+            (Err(ReadError::CannotRead("x".into())), None),
+        ] {
+            for profile in ["baseline", "strict"] {
+                let checks = library.profile(profile).unwrap();
+                let reads = batch_reads(&library, &checks);
+                let results = batch_results(&reads, &[("os_release", os_release.clone())]);
+                let lines = run_batch(&library, &checks, profile, &reads, results);
+                let mut written: BTreeSet<&str> =
+                    lines.iter().filter_map(|l| l.check.as_deref()).collect();
+                let every = |written: &BTreeSet<&str>| {
+                    has_every_line(&library, profile, distribution, written)
+                };
+                assert!(every(&written), "{profile} {distribution:?} {written:?}");
+                // A line of a check that the library does not have.
+                written.insert("gone");
+                assert!(!every(&written));
+                written.remove("gone");
+                written.pop_last();
+                assert!(!every(&written), "{profile} {distribution:?} {written:?}");
+            }
+        }
+        let written = BTreeSet::from(["base", "needs-base"]);
+        assert!(!has_every_line(
+            &library,
+            "gone",
+            Some("debian 13"),
+            &written
+        ));
+        // No check line is expected, so the target line is the one that is missing.
+        assert!(!has_every_line(
+            &library,
+            "strict",
+            Some("debian 12"),
+            &BTreeSet::new()
+        ));
     }
 
     #[test]

@@ -134,7 +134,7 @@ fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
 /// The text line of a target of a run: `<target> <profile> <state> [<reason>]` for a target
 /// stopped at the gate, `<target> <profile> clean=<n> finding=<n> check_failed=<n>
 /// not_checked=<n>` for a target that is done, the same with `partial` before the counts for a
-/// target that the run was cut off in, and `<target> <profile> <progress>` otherwise.
+/// target with some lines missing, and `<target> <profile> <progress>` otherwise.
 pub(crate) fn target_text(item: &Value) -> String {
     let name = str_of(item.get("target"));
     let profile = item.get("profile").and_then(Value::as_str).unwrap_or("-");
