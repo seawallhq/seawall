@@ -29,19 +29,20 @@
 # step label range-test), which runs every range case on <dir>/run with --export <dir>/fixes-record
 # and --out <dir>/signed-plans-record, the conformance check of <dir>/fixes-record and
 # <dir>/signed-plans-record against the TLA+ specs of specs/ (step label conform, below), and
-# range/down.sh from a trap on every exit after up.sh succeeded. The case
+# range/down.sh from a trap. The case
 # verify-chain of seawall-range-test copies the checked export of the fix cases' record to
 # <dir>/fixes-record, and the case signed-plans writes one line per helper call to
 # <dir>/signed-plans-record/signed-plans.jsonl. The workflow uploads both folders, and the script
 # removes them, as left by an earlier run, before up.sh. A failed or interrupted up.sh runs down.sh
-# itself once it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment.
+# itself once it has created <dir>/run/, and the trap runs it again when <dir>/run/ is still there.
+# SEAWALL_RANGE_DIR comes from the environment.
 #
 # When <dir>/run/ or <dir>/domain/run/ exists before the run, another range may be live there: the script
 # then stops at once with "FAIL setup" and touches nothing in <dir>, whatever the part is. It checks each
 # folder again just before the step that uses it. The trap cleans up only what this run started: it calls
-# range/down.sh only after range/up.sh gave exit 0, and range/domain/down.sh only when
-# <dir>/domain/run/compose.env holds the token of this run, which the script makes and up.sh writes there
-# (SEAWALL_DOMAIN_OWNER).
+# range/down.sh only when <dir>/run/owner holds the token of this run, and range/domain/down.sh only when
+# <dir>/domain/run/compose.env does. The script makes the token, and each up.sh writes it there
+# (SEAWALL_RANGE_OWNER and SEAWALL_DOMAIN_OWNER).
 #
 # An everystate that is missing or not the pinned
 # version (docs/dependencies.md) also fails setup, before the range starts. On a failure it prints
@@ -144,14 +145,14 @@ if [ "$part" != domain ]; then
   fi
 fi
 
-# The token of this run. It tells the domain range that this run starts from any other one.
+# The token of this run. It tells the ranges that this run starts from any other one.
 owner=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 if [ "${#owner}" != 32 ]; then
   echo "check-integration.sh: cannot make the token of this run" >&2
   echo "check-integration.sh: FAIL setup"
   exit 1
 fi
-export SEAWALL_DOMAIN_OWNER=$owner
+export SEAWALL_DOMAIN_OWNER=$owner SEAWALL_RANGE_OWNER=$owner
 
 if [ "$part" != domain ]; then
   # The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
@@ -162,10 +163,9 @@ if [ "$part" != domain ]; then
 fi
 
 failed=""
-# Whether the domain step began, whether range/up.sh runs or ran, and whether it gave exit 0.
+# Whether the domain step began, and whether range/up.sh runs or ran.
 domain_began=0
 up_called=0
-up_ok=0
 
 # shellcheck disable=SC2329 # the EXIT trap calls it
 finish() {
@@ -176,8 +176,8 @@ finish() {
   if grep -qxF "SEAWALL_DOMAIN_OWNER=$owner" "$dir/domain/run/compose.env" 2>/dev/null; then
     "$root/range/domain/down.sh" "$dir/domain" || failed=${failed:-domain}
   fi
-  # A failed or interrupted up.sh has already run down.sh on its own <dir>/run/, if it created one.
-  if [ "$up_ok" = 1 ] && [ -e "$dir/run" ]; then
+  # A failed or interrupted up.sh runs down.sh itself, but a second signal can end that cleanup.
+  if grep -qxF "$owner" "$dir/run/owner" 2>/dev/null; then
     "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
   fi
   if [ -n "$failed" ]; then
@@ -202,18 +202,14 @@ finish() {
   echo "check-integration.sh: PASS range"
   exit 0
 }
-# interrupted <exit code>: a signal came. Bash runs the trap when the call in the foreground has ended, with
-# the exit code of that call. So a signal during range/up.sh still shows whether the range is up.
+# interrupted: a signal came. Bash runs the trap when the call in the foreground has ended.
 # shellcheck disable=SC2329 # the signal traps call it
 interrupted() {
-  if [ "$up_called" = 1 ] && [ "$1" = 0 ]; then
-    up_ok=1
-  fi
   failed=${failed:-interrupted}
   exit 1
 }
 trap finish EXIT
-trap 'interrupted "$?"' HUP INT TERM
+trap interrupted HUP INT TERM
 
 # The domain range (range/domain/README.md). The range test runs up.sh, the cases and down.sh. Its output
 # goes on to standard error, and only its last line stays here. awk ignores the signals, because the range
@@ -231,6 +227,8 @@ domain_range() {
 }
 if [ "$part" != machines ]; then
   free "$dir/domain/run" "range/domain/down.sh $dir/domain" || { failed=setup; exit 1; }
+  # The logs of an earlier run would pass for the logs of this one when no container starts.
+  rm -rf "$dir/domain/logs"
   domain_began=1
   domain_range || exit 1
 fi
@@ -241,10 +239,8 @@ free "$dir/run" range/down.sh || { failed=setup; exit 1; }
 # starts a machine. The same holds for the record of the fix cases and the calls of the case
 # signed-plans of an earlier run.
 rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
-# The exit code of this line is 1, so that a signal before up.sh starts does not read as its exit 0.
-up_called=1 && [ "$up_ok" = 1 ]
+up_called=1
 "$root/range/up.sh" || { failed=up; exit 1; }
-up_ok=1
 # Every range case, in the order of crates/range-test/README.md. The export folder must not exist.
 cargo run --locked --release -p range-test -- --run "$dir/run" --export "$dir/fixes-record" \
   --out "$dir/signed-plans-record" || { failed=range-test; exit 1; }

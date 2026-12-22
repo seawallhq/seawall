@@ -19,7 +19,7 @@
 # A failing domain suite prints "FAIL domain <case>" and the logs of <dir>/domain/logs/, and calls no
 # range stub. The parts machines and domain run their own steps only. A run folder that this run did
 # not make is never touched, whenever it appears, and a signal during up.sh calls down.sh only when
-# up.sh gave exit 0. An
+# up.sh leaves <dir>/run/. A domain suite that writes no log prints none of an earlier run. An
 # <dir>/fixes-record/ and an <dir>/signed-plans-record/ of an earlier run are removed before
 # up.sh. The light and heavy cases run once more with GIT_DIR set to another repository, as inside
 # a git hook.
@@ -41,15 +41,32 @@ git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts/lib" "$work/range/domain" "$work/docs" "$work/.claude" "$work/src"
 cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
-# As the real ones, up.sh makes <dir>/run/, removes it when it fails, and down.sh removes it.
+# As the real ones, up.sh makes <dir>/run/, removes it when it fails, and down.sh removes it. The stub
+# makes it with claim_run of the real up.sh, which refuses an existing one and writes the owner.
 # STUB_TERM=<exit> makes up.sh send TERM to the script that called it and end with that exit code.
+# STUB_LEFT=1 makes a failed one leave <dir>/run/, as when a second signal ends its cleanup.
+# STUB_OTHER=up-machines makes the run folder of another range appear just before it.
+sed -n '/^claim_run() {$/,/^}$/p' "$root/range/up.sh" >"$work/range/claim_run.sh"
+if [ "$(tail -n 1 "$work/range/claim_run.sh")" != '}' ]; then
+  echo "FAIL: range/up.sh has no function claim_run"
+  exit 1
+fi
 cat >"$work/range/up.sh" <<'EOF'
 #!/usr/bin/env bash
+set -eu
 echo "up $*" >>"$STUB_CALLS"
-mkdir -p "$SEAWALL_RANGE_DIR/run"
+run=$SEAWALL_RANGE_DIR/run
+if [ "${STUB_OTHER:-}" = up-machines ]; then
+  mkdir -p "$run"
+  echo other >"$run/owner"
+  echo machines >"$run/compose.env"
+fi
+. "$(dirname "$0")/claim_run.sh"
+mkdir -p "$SEAWALL_RANGE_DIR"
+claim_run
 [ -z "${STUB_TERM:-}" ] || kill -TERM "$PPID"
 if [ "${STUB_FAIL:-}" = up ] || [ "${STUB_TERM:-0}" != 0 ]; then
-  rm -rf "$SEAWALL_RANGE_DIR/run"
+  [ -n "${STUB_LEFT:-}" ] || rm -rf "$run"
   exit 1
 fi
 EOF
@@ -83,7 +100,7 @@ leave() {
   mkdir -p "$1/run" && printf '%s\n' "$2" >"$1/run/compose.env"
 }
 # STUB_OTHER=<step>-<folder> makes the run folder of another range appear during a step. STUB_DOMAIN is
-# what the domain suite does: pass, fail, silent (no last line), or left, foreign or untold (it fails and
+# what the domain suite does: pass, fail, silent (no log and no last line), or left, foreign or untold (it fails and
 # leaves <dir>/domain/run/ with the token of this run, with another one, or with none).
 case "${STUB_OTHER:-}:$*" in
   aarch64-domain:*helper-test*) leave "$SEAWALL_RANGE_DIR/domain" "SEAWALL_DOMAIN_OWNER=other" ;;
@@ -92,8 +109,10 @@ esac
 case "$*" in
   *"--suite domain"*)
     echo "ok lookup-resolve"
-    mkdir -p "$SEAWALL_RANGE_DIR/domain/logs"
-    echo "log of tool" >"$SEAWALL_RANGE_DIR/domain/logs/tool.log"
+    if [ "${STUB_DOMAIN:-}" != silent ]; then
+      mkdir -p "$SEAWALL_RANGE_DIR/domain/logs"
+      echo "log of tool" >"$SEAWALL_RANGE_DIR/domain/logs/tool.log"
+    fi
     failed_case=lookup-capture
     case "${STUB_DOMAIN:-pass}" in
       pass)
@@ -273,6 +292,13 @@ expect "a signal during up.sh that ends well calls down.sh" "$base_sha" 1 "check
   "${cargo_call}${domain_call}up ;down ;" STUB_TERM=0
 expect "a signal during up.sh that cleans up calls no down.sh" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
   "${cargo_call}${domain_call}up ;" STUB_TERM=1
+expect "a signal that ends the cleanup of up.sh calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
+  "${cargo_call}${domain_call}up ;down ;" STUB_TERM=1 STUB_LEFT=1
+if [ -e "$tmp/range-dir/run" ]; then
+  echo "FAIL: <dir>/run/ stays after an interrupted cleanup of up.sh"
+  failures=$((failures + 1))
+  rm -rf "$tmp/range-dir/run"
+fi
 
 # printed <what> <line>: the output of the last case has the line.
 printed() {
@@ -290,6 +316,10 @@ printed "the log of a domain container" "log of tool"
 printed "the output of the domain suite" "ok lookup-resolve"
 expect "a domain suite with no last line fails as domain" "$base_sha" 1 "check-integration.sh: FAIL domain" \
   "${cargo_call}${domain_call}" STUB_DOMAIN=silent
+if grep -qxF "$domain_log" "$tmp/out"; then
+  echo "FAIL: a domain suite that wrote no log printed the log of an earlier one"
+  failures=$((failures + 1))
+fi
 expect "a domain range of this run that is left is stopped" "$base_sha" 1 \
   "check-integration.sh: FAIL domain lookup-capture" "${cargo_call}${domain_call}${domain_down}" STUB_DOMAIN=left
 expect "a failing domain down.sh keeps the failed case" "$base_sha" 1 \
@@ -333,6 +363,9 @@ expect "a domain range that appears during the aarch64 tests fails setup" "$base
 other_stays "$tmp/range-dir/domain" SEAWALL_DOMAIN_OWNER=other
 expect "a machine range that appears during the domain step fails setup" "$base_sha" 1 "check-integration.sh: FAIL setup" \
   "${cargo_call}${domain_call}" STUB_OTHER=domain-machines
+other_stays "$tmp/range-dir" machines
+expect "a machine range that appears just before up.sh is not stopped" "$base_sha" 1 "check-integration.sh: FAIL up" \
+  "${cargo_call}${domain_call}up ;" STUB_OTHER=up-machines
 other_stays "$tmp/range-dir" machines
 expect "a domain range with another token is not stopped" "$base_sha" 1 "check-integration.sh: FAIL domain up" \
   "${cargo_call}${domain_call}" STUB_DOMAIN=foreign

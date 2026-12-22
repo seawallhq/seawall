@@ -129,6 +129,10 @@ dir=$(cd "$dir" && pwd -P) || setup_failed "cannot open the run folder"
 case "$here$dir" in
   *"'"* | *$'\n'*) setup_failed "a path with a quote or a line feed does not fit in compose.env" ;;
 esac
+# Compose splits COMPOSE_FILE at a colon.
+case "$here" in
+  *:*) setup_failed "the path of the repository has a colon, which Compose cannot read: $here" ;;
+esac
 run=$dir/run
 
 # A signal between mkdir and made=1 would leave run/ behind, so it waits for a moment.
@@ -234,8 +238,9 @@ answers() {
     # tcpdump writes the header of the file when it starts to listen.
     capture-tool) [ -s "$run/capture/tool.pcap" ] ;;
     # From the tool, over both address families, with the range CA in the trust store of the system.
+    # Without --fail-early, the exit code is that of the last URL only.
     stub-ct)
-      compose exec -T tool curl -fsS --max-time 5 -o /dev/null \
+      compose exec -T tool curl -fsS --fail-early --max-time 5 -o /dev/null \
         'https://10.89.0.5:8441/?q=%25.range.test&output=json' \
         -o /dev/null 'https://[2001:db8:89::5]:8442/v1/issuances?domain=range.test'
       ;;

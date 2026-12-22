@@ -66,7 +66,7 @@ The last line of a failed `up.sh` is `up.sh: FAIL <step>`, and the exit code is 
 
 | Step | What to look at |
 | --- | --- |
-| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, or `run/` exists |
+| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` exists |
 | `keys` | The output of `openssl` |
 | `build` | The output of the image build. It downloads from Docker Hub, crates.io and snapshot.debian.org |
 | `start` | The output of Docker, such as an address range that another network uses |

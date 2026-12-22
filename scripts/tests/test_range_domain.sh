@@ -20,6 +20,7 @@ trap 'rm -rf "$tmp"' EXIT
 # The stub docker. It writes each call to $STUB_CALLS, with the profiles of its environment for down.
 # STUB_FAIL=<word> fails the compose call with that word. STUB_HANG=<word> makes it ignore TERM and wait,
 # with its process id in $STUB_CALLS.hanging. A call of docker run empties the folder as the real one does.
+# The arguments of a curl call go to $STUB_CALLS.curl, one on each line.
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -36,6 +37,7 @@ case "$*" in
   run\ *) word=run ;;
 esac
 echo "$word ${COMPOSE_PROFILES:-}" >>"$STUB_CALLS"
+case "$*" in *" tool curl "*) printf '%s\n' "$@" >"$STUB_CALLS.curl" ;; esac
 if [ "${STUB_HANG:-}" = "$word" ]; then
   trap '' TERM
   echo "$$" >"$STUB_CALLS.hanging"
@@ -191,6 +193,15 @@ case_of "wrong arguments"
 ends 1 "up.sh: FAIL setup" "$up" "$dir"
 ends 1 "up.sh: FAIL setup" "$up" "$dir" proof
 check "nothing is made" [ ! -e "$dir" ]
+case_of "a repository path with a colon"
+mkdir -p "$tmp/a:b" && cp -R "$root/range/domain" "$tmp/a:b/domain"
+ends 1 "up.sh: FAIL setup" "$tmp/a:b/domain/up.sh" "$dir" lookup
+check "the reason" grep -q "the path of the repository has a colon" "$tmp/out"
+check "no run/ is made" [ ! -e "$dir/run" ]
+case_of "a run folder with a colon"
+dir="$dir:x"
+export STUB_RUN="$dir/run"
+ends 0 "$(up_line)" "$up" "$dir" lookup
 case_of "no Compose"
 ends 1 "up.sh: FAIL setup" env STUB_FAIL=version "$up" "$dir" lookup
 check "nothing is made" [ ! -e "$dir" ]
@@ -235,6 +246,26 @@ done
 case_of "the watchers of a start"
 ends 0 "$(up_line)" env PATH="$tmp/noted-sleep:$PATH" "$up" "$dir" lookup
 check "none is left" wait_for sleeps_gone
+
+# asks_stub <first URL> <second URL>: the curl call of up.sh for stub-ct, with these URLs.
+asks_stub() {
+  local arg args=() seen=0
+  while IFS= read -r arg; do
+    case "$arg" in
+      curl) seen=1; continue ;;
+      https://*:8441/*) arg=$1 ;;
+      https://*:8442/*) arg=$2 ;;
+    esac
+    [ "$seen" = 0 ] || args+=("$arg")
+  done <"$tmp/calls.curl"
+  curl "${args[@]}" >>"$tmp/out" 2>&1
+}
+case_of "the check of stub-ct"
+ends 0 "$(up_line)" "$up" "$dir" lookup
+echo answer >"$tmp/answer"
+check "two services that answer pass" asks_stub "file://$tmp/answer" "file://$tmp/answer"
+check "a broken first service fails" not asks_stub "file://$tmp/missing" "file://$tmp/answer"
+check "a broken second service fails" not asks_stub "file://$tmp/answer" "file://$tmp/missing"
 for limit in 0 2m -1; do
   case_of "the wait limit '$limit'"
   ends 1 "up.sh: FAIL setup" env SEAWALL_WAIT_LIMIT="$limit" "$up" "$dir" lookup

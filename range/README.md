@@ -124,12 +124,14 @@ The variables:
 | `SEAWALL_RANGE_OVMF_VARS` | `/usr/share/edk2/ovmf/OVMF_VARS.fd` | The UEFI variable store, which each machine copies. |
 | `SEAWALL_RANGE_HELPER` | None: `up.sh` builds the helper | The absolute path of an amd64 helper binary to install on the machines. Without it, `up.sh` runs `cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl` from the repository root and installs `target/helper/seawall-helper-x86_64`. Either binary must match the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. |
 | `SEAWALL_RANGE_PLANTS` | None: `up.sh` runs `seawall-library plants` | The absolute path of a folder of plant scripts, `<name>.sh` and `<name>.<variant>.sh`, as `seawall-library plants` writes them. Without it, `up.sh` runs `cargo run --locked -p library-tool -- plants <name> [<variant>]` from the repository root, with `SEAWALL_RANGE_MACHINES` passed on. |
+| `SEAWALL_RANGE_OWNER` | None | A token that a full start writes to `<dir>/run/owner`. `scripts/check-integration.sh` sets it and stops only a range that holds its token. |
 
 In an `integration` run of 2026-12-21 on a GitHub-hosted runner, `up.sh` took 80 seconds for the six machines. The helper build took about 8 seconds and the download of both images 19. The machines were ready 53 seconds after the first one started. `down.sh` took about a second.
 
 ### What a run leaves in the range folder
 
 *   `<dir>/run/scope.toml`: the scope file of this run, with the targets of the started machines only and the host key of each filled in.
+*   `<dir>/run/owner`: the value of `SEAWALL_RANGE_OWNER`, when it was set at the start.
 *   `<dir>/run/machines`: the names of the started machines, one per line, which a variant start reads.
 *   `<dir>/run/seawall-helper`: a copy of the helper binary that `up.sh` checked, which a variant start installs again.
 *   `<dir>/run/<name>.plants.sh` and `<dir>/run/<name>.<variant>.plants.sh`: the plant scripts of a machine. Each goes on the machine's seed as `plants.sh`.

@@ -49,6 +49,9 @@
 #                           plants wrote, named <machine>.sh and <machine>.<variant>.sh, as in
 #                           crates/library-tool/tests/expected/. When it is unset or empty, up.sh
 #                           runs cargo run --locked -p library-tool -- plants <machine> [<variant>].
+#   SEAWALL_RANGE_OWNER     a token that a full start writes to <dir>/run/owner, when it is set.
+#                           scripts/check-integration.sh sets it, to know the range that it started
+#                           from another one.
 #
 # Exit 0 when every started machine is ready, or when --variant-end finds no variant to end.
 # Exit 2 on a wrong argument, with the usage. Exit 1 on any other failure. On any failure after
@@ -458,6 +461,14 @@ fi
 # INT or TERM runs down.sh.
 
 armed=0
+# claim_run: makes run/, which fails when it exists, and marks it with the owner before anything starts.
+claim_run() {
+  mkdir -m 0700 "$run"
+  armed=1
+  if [ -n "${SEAWALL_RANGE_OWNER:-}" ]; then
+    printf '%s\n' "$SEAWALL_RANGE_OWNER" >"$run/owner"
+  fi
+}
 on_exit() {
   rc=$?
   trap - EXIT HUP INT TERM
@@ -474,8 +485,7 @@ trap 'exit 1' HUP INT TERM
 umask 077
 
 if [ "$mode" = all ]; then
-  mkdir -m 0700 "$run"
-  armed=1
+  claim_run
   ssh-keygen -q -t ed25519 -N '' -C seawall-read -f "$run/read_key"
   ssh-keygen -q -t ed25519 -N '' -C seawall-write -f "$run/write_key"
   # The range's test approver key, without a passphrase, and its two approvers files: the tool's
