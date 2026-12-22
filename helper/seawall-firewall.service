@@ -1,0 +1,45 @@
+# The Seawall firewall boot unit of a target. Install as
+# /etc/systemd/system/seawall-firewall.service, with the drop-in nftables-seawall.conf of
+# nftables.service, then enable it. It loads each table file in /etc/seawall-target/nftables/, so
+# that a confirmed firewall fix is in force again after a restart of the target. A file that does
+# not load does not stop the others, and the unit then ends failed. The journal names the tables.
+[Unit]
+Description=Seawall firewall tables
+Documentation=https://github.com/seawallhq/seawall/blob/main/helper/install.md
+DefaultDependencies=no
+RequiresMountsFor=/usr/local/sbin /etc/seawall-target /var/lib/seawall-target
+After=local-fs.target nftables.service ufw.service firewalld.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+PartOf=nftables.service
+ReloadPropagatedFrom=nftables.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/local/sbin/seawall-helper load-tables
+ExecReload=/usr/local/sbin/seawall-helper load-tables
+# The longest wait for the helper's lock is 60 seconds.
+TimeoutStartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The helper opens its lock file for writing. The folder can be missing.
+ReadWritePaths=-/var/lib/seawall-target
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

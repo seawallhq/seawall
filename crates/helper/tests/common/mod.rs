@@ -20,10 +20,11 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 /// The number of refused cases: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
 /// delays, 13 extra and missing arguments, 11 x 22 metacharacter cases and 33 inspect refusals.
-/// Then one refusal for each of the 3 facts of the network and the firewall. Last come the cases of
-/// `unit`, 2 word counts, 13 names and 10 metacharacter cases, and 1 for `active_units`.
+/// Then one refusal for each of the 3 facts of the network and the firewall. Then come the cases of
+/// `unit`, 2 word counts, 13 names and 10 metacharacter cases, and 1 for `active_units`. Last is 1
+/// for `load-tables`.
 pub const REFUSED_COUNT: usize =
-    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 22 + 33 + 3 + 2 + 13 + 10 + 1;
+    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 22 + 33 + 3 + 2 + 13 + 10 + 1 + 1;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -359,6 +360,9 @@ pub fn refused() -> Vec<Refused> {
     );
     add(&["inspect", "glob_meta", "/etc/*"], GLOB_ID);
     add(&["inspect", "glob_meta", "shadow"], GLOB_ID);
+
+    // The mode of the boot unit.
+    add(&["load-tables", "x"], "load-tables takes no argument");
     cases
 }
 

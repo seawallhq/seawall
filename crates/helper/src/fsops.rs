@@ -279,13 +279,126 @@ fn split(path: &Path) -> Result<(&Path, &OsStr), FsError> {
 
 /// Opens a folder with no link anywhere on its path.
 fn open_dir(path: &Path) -> Result<OwnedFd, FsError> {
-    Ok(rustix::fs::openat2(
+    Ok(open_dir_raw(path)?)
+}
+
+/// [`open_dir`] with the error number of the system call: `ELOOP` for a link on the path,
+/// `ENOTDIR` for a path that is not a folder.
+fn open_dir_raw(path: &Path) -> rustix::io::Result<OwnedFd> {
+    rustix::fs::openat2(
         CWD,
         path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
         ResolveFlags::NO_SYMLINKS,
-    )?)
+    )
+}
+
+/// Why a folder that only its owner may change is refused.
+#[derive(Debug)]
+pub enum OwnedDirError {
+    /// The folder, or a folder on its path, does not exist.
+    Missing,
+    /// The path has a link on it, or is not a folder.
+    NotDirectory,
+    /// The folder has another owner.
+    BadOwner,
+    /// The folder is writable by its group or by others.
+    BadMode,
+    /// Another system call failed.
+    Io(io::Error),
+}
+
+impl fmt::Display for OwnedDirError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("does not exist"),
+            Self::NotDirectory => f.write_str("is not a folder, or has a link on its path"),
+            Self::BadOwner => f.write_str("has another owner"),
+            Self::BadMode => f.write_str("is writable by its group or by others"),
+            Self::Io(e) => write!(f, "cannot be opened: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for OwnedDirError {}
+
+impl From<rustix::io::Errno> for OwnedDirError {
+    fn from(e: rustix::io::Errno) -> Self {
+        match e {
+            rustix::io::Errno::NOENT => Self::Missing,
+            rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR => Self::NotDirectory,
+            e => Self::Io(e.into()),
+        }
+    }
+}
+
+/// Opens a folder that only its owner `owner` may change: no link on its path, owned by
+/// `owner`, not writable by its group or by others.
+fn open_owned_dir(path: &Path, owner: u32) -> Result<OwnedFd, OwnedDirError> {
+    let dir = open_dir_raw(path)?;
+    let stat = rustix::fs::fstat(&dir)?;
+    if stat.st_uid != owner {
+        return Err(OwnedDirError::BadOwner);
+    }
+    if stat.st_mode & 0o022 != 0 {
+        return Err(OwnedDirError::BadMode);
+    }
+    Ok(dir)
+}
+
+/// The checks of [`ensure_owned_dir`], which only read: the folder passes them, or it is missing
+/// and its parent opens with no link on its path.
+pub fn check_owned_dir(path: &Path, owner: u32) -> Result<(), OwnedDirError> {
+    match open_owned_dir(path, owner) {
+        Err(OwnedDirError::Missing) => {
+            let parent = path.parent().ok_or(OwnedDirError::Missing)?;
+            open_dir_raw(parent)?;
+            Ok(())
+        }
+        other => other.map(|_| ()),
+    }
+}
+
+/// Makes sure that the folder `path` exists and that only its owner may change it. A missing
+/// folder is created with the owner `uid`:`gid` and `mode`, set on its descriptor because the
+/// mask of the write modes is 0077, and its parent is synced. A folder that exists is only
+/// checked.
+pub fn ensure_owned_dir(path: &Path, owner: (u32, u32), mode: u32) -> Result<(), OwnedDirError> {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(OwnedDirError::NotDirectory);
+    };
+    let parent = open_dir_raw(parent)?;
+    match rustix::fs::mkdirat(&parent, name, Mode::from_raw_mode(0o700)) {
+        Ok(()) => {
+            let dir = open_dir_raw(path)?;
+            rustix::fs::fchown(
+                &dir,
+                Some(Uid::from_raw(owner.0)),
+                Some(Gid::from_raw(owner.1)),
+            )?;
+            rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
+            rustix::fs::fsync(&dir)?;
+            rustix::fs::fsync(&parent)?;
+        }
+        Err(rustix::io::Errno::EXIST) => {}
+        Err(e) => return Err(e.into()),
+    }
+    open_owned_dir(path, owner.0).map(|_| ())
+}
+
+/// The names in a folder that only its owner may change, as [`list_names`] gives them.
+pub fn list_owned_dir(path: &Path, owner: u32) -> Result<Vec<String>, OwnedDirError> {
+    names_in(&open_owned_dir(path, owner)?).map_err(|e| match e {
+        FsError::Io(e) => OwnedDirError::Io(e),
+        _ => OwnedDirError::NotDirectory,
+    })
+}
+
+/// Writes the names of a folder to the disk, so that a rename or a removal in it outlasts a
+/// power loss.
+pub fn sync_dir(path: &Path) -> Result<(), FsError> {
+    Ok(rustix::fs::fsync(open_dir(path)?)?)
 }
 
 /// Opens `name` in the open folder `dir` with `flags`, refusing a link.
@@ -323,9 +436,13 @@ pub fn rename(from: &Path, to: &Path) -> Result<(), FsError> {
 /// The names in the folder `dir`, opened with no link on its path, without `.` and `..`. A name
 /// that is not UTF-8 is skipped.
 pub fn list_names(dir: &Path) -> Result<Vec<String>, FsError> {
-    let folder = open_dir(dir)?;
+    names_in(&open_dir(dir)?)
+}
+
+/// The names in the open folder, for [`list_names`] and [`list_owned_dir`].
+fn names_in(folder: &OwnedFd) -> Result<Vec<String>, FsError> {
     let mut names = Vec::new();
-    for entry in Dir::read_from(&folder)? {
+    for entry in Dir::read_from(folder)? {
         let entry = entry?;
         let Ok(name) = std::str::from_utf8(entry.file_name().to_bytes()) else {
             continue;
@@ -350,6 +467,36 @@ pub fn remove_file(path: &Path) -> Result<(), FsError> {
     let (parent, name) = split(path)?;
     let dir = open_dir(parent)?;
     unlink_in(&dir, name)
+}
+
+/// Removes a file that something else reads by its name, and syncs its folder, so that the file
+/// does not come back after a power loss. It fails only when the file can still be there: the name
+/// exists as anything but a folder and its removal or the sync fails, or the folder cannot be
+/// read. A missing folder, a link on the folder's path, a path that is not a folder, and a folder
+/// at the name itself hold no file. The name is looked up first, because an unlink of an absent
+/// name fails too on a read-only file system.
+pub fn remove_synced(path: &Path) -> Result<(), FsError> {
+    let (parent, name) = split(path)?;
+    let dir = match open_dir_raw(parent) {
+        Ok(dir) => dir,
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR) => {
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => Ok(()),
+        Ok(_) => {
+            unlink_in(&dir, name)?;
+            Ok(rustix::fs::fsync(&dir)?)
+        }
+        // An earlier removal can have ended before its sync.
+        Err(rustix::io::Errno::NOENT) => {
+            let _ = rustix::fs::fsync(&dir);
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Removes a path and, for a folder, everything in it: the shell's `rm -rf`. An absent path
@@ -434,13 +581,17 @@ pub fn read_self_cgroup() -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// The temporary name of the drop-in, in the drop-in's folder.
-pub const DROP_IN_NEW: &str = ".00-seawall.conf.new";
+/// The temporary name of the file `name`, in the same folder: `.<name>.new`.
+pub fn temporary_name(name: &str) -> String {
+    format!(".{name}.new")
+}
 
 /// Writes the file `name` in the folder `dir` as rule 4 of the helper's rules says: the
-/// temporary file [`DROP_IN_NEW`] is removed when it is left over, created with `O_CREAT |
+/// temporary file of [`temporary_name`] is removed when it is left over, created with `O_CREAT |
 /// O_EXCL` in the folder opened with no link on its path, filled with `bytes`, given the owner
-/// `uid`:`gid` and `mode`, and renamed to `name`. On a failure, the temporary file is removed.
+/// `uid`:`gid` and `mode`, synced, and renamed to `name`. Then the folder is synced. On a
+/// failure, the temporary file is removed, and after a failed sync of the folder the file `name`
+/// too.
 pub fn write_replace(
     dir: &Path,
     name: &str,
@@ -449,7 +600,8 @@ pub fn write_replace(
     mode: u32,
 ) -> Result<(), FsError> {
     let folder = open_dir(dir)?;
-    let new = OsStr::new(DROP_IN_NEW);
+    let new = temporary_name(name);
+    let new = OsStr::new(&new);
     unlink_in(&folder, new)?;
     let result = (|| {
         let fd = open_in(
@@ -466,7 +618,12 @@ pub fn write_replace(
             Some(Gid::from_raw(owner.1)),
         )?;
         rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))?;
+        rustix::fs::fsync(&file)?;
         rustix::fs::renameat(&folder, new, &folder, name)?;
+        if let Err(e) = rustix::fs::fsync(&folder) {
+            let _ = unlink_in(&folder, OsStr::new(name));
+            return Err(e.into());
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -521,8 +678,8 @@ pub fn copy_new(from: &Path, to: &Path) -> Result<(), FsError> {
 }
 
 /// Puts the saved copy `from` back as the file `name` of the folder `dir`: the shell's `cp -p`
-/// and `cmp -s` of `restore_ssh`. The bytes go to [`DROP_IN_NEW`], created as in
-/// [`write_replace`], which gets the owner, mode and times of the copy. The bytes of that file are
+/// and `cmp -s` of `restore_ssh`. The bytes go to the file of [`temporary_name`],
+/// created as in [`write_replace`], which gets the owner, mode and times of the copy. The bytes of that file are
 /// read back and compared with the copy before the rename to `name`. On a failure, the temporary
 /// file is removed.
 pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> {
@@ -530,7 +687,8 @@ pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> 
     let mut bytes = Vec::new();
     File::from(source.try_clone()?).read_to_end(&mut bytes)?;
     let folder = open_dir(dir)?;
-    let new = OsStr::new(DROP_IN_NEW);
+    let new = temporary_name(name);
+    let new = OsStr::new(&new);
     unlink_in(&folder, new)?;
     let result = (|| {
         let fd = open_in(
@@ -1070,6 +1228,137 @@ mod tests {
             read_owned_file(&file.join("x"), me, 100),
             Err(OwnedFileError::NotRegular)
         ));
+    }
+
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn me() -> (u32, u32) {
+        (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        )
+    }
+
+    #[test]
+    fn write_replace_uses_a_temporary_name_of_its_own() {
+        assert_eq!(temporary_name("00-seawall.conf"), ".00-seawall.conf.new");
+        let s = Scratch::new("replace");
+        s.file("a.nft", "old");
+        // Left over by a killed run.
+        s.file(".a.nft.new", "part");
+        write_replace(&s.0, "a.nft", b"new", me(), 0o644).unwrap();
+        assert_eq!(std::fs::read(s.0.join("a.nft")).unwrap(), b"new");
+        assert_eq!(mode(&s.0.join("a.nft")), 0o644);
+        assert_eq!(list_names(&s.0).unwrap(), ["a.nft"]);
+        // A folder at the name: the write fails and leaves no temporary file.
+        std::fs::create_dir(s.0.join("b.nft")).unwrap();
+        assert!(write_replace(&s.0, "b.nft", b"new", me(), 0o644).is_err());
+        assert!(!exists_or_link(&s.0.join(".b.nft.new")));
+    }
+
+    #[test]
+    fn ensure_owned_dir_creates_or_checks() {
+        let s = Scratch::new("ensure");
+        let dir = s.0.join("d");
+        // The mask of the write modes, under which mkdir alone gives 0700.
+        private_umask();
+        check_owned_dir(&dir, me().0).unwrap();
+        assert!(!dir.exists(), "the check creates nothing");
+        assert!(matches!(
+            list_owned_dir(&dir, me().0),
+            Err(OwnedDirError::Missing)
+        ));
+        ensure_owned_dir(&dir, me(), 0o755).unwrap();
+        assert_eq!(mode(&dir), 0o755);
+        // An existing folder is only checked.
+        chmod(&dir, 0o700);
+        ensure_owned_dir(&dir, me(), 0o755).unwrap();
+        assert_eq!(mode(&dir), 0o700);
+        std::fs::write(dir.join("a"), "").unwrap();
+        assert_eq!(list_owned_dir(&dir, me().0).unwrap(), ["a"]);
+
+        let all = |path: &Path, owner: (u32, u32)| {
+            [
+                check_owned_dir(path, owner.0).unwrap_err(),
+                ensure_owned_dir(path, owner, 0o755).unwrap_err(),
+                list_owned_dir(path, owner.0).unwrap_err(),
+            ]
+        };
+        for e in all(&dir, (me().0 + 1, me().1)) {
+            assert!(matches!(e, OwnedDirError::BadOwner), "{e}");
+        }
+        for bad in [0o775, 0o757] {
+            chmod(&dir, bad);
+            for e in all(&dir, me()) {
+                assert!(matches!(e, OwnedDirError::BadMode), "{e}");
+            }
+            assert_eq!(mode(&dir), bad);
+        }
+        chmod(&dir, 0o755);
+        symlink(&dir, s.0.join("link")).unwrap();
+        let file = s.file("file", "");
+        for path in [s.0.join("link"), file.clone()] {
+            for e in all(&path, me()) {
+                assert!(matches!(e, OwnedDirError::NotDirectory), "{e}");
+            }
+        }
+        // A missing folder under a link, under a file and under a missing folder.
+        for path in [s.0.join("link/new"), file.join("new")] {
+            assert!(matches!(
+                check_owned_dir(&path, me().0),
+                Err(OwnedDirError::NotDirectory)
+            ));
+            assert!(ensure_owned_dir(&path, me(), 0o755).is_err());
+        }
+        assert!(matches!(
+            check_owned_dir(&s.0.join("no/new"), me().0),
+            Err(OwnedDirError::Missing)
+        ));
+        assert!(!dir.join("new").exists());
+    }
+
+    #[test]
+    fn remove_synced_fails_only_when_the_file_can_be_there() {
+        let s = Scratch::new("removesync");
+        let dir = s.0.join("d");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("a");
+        std::fs::write(&file, "").unwrap();
+        remove_synced(&file).unwrap();
+        assert!(!file.exists());
+        // Absent, a missing folder, a file in the folder's place, and a folder at the name.
+        remove_synced(&file).unwrap();
+        remove_synced(&s.0.join("no/a")).unwrap();
+        remove_synced(&s.file("plain", "").join("a")).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        remove_synced(&file).unwrap();
+        assert!(file.is_dir());
+        std::fs::remove_dir(&file).unwrap();
+        // A link on the path: the file behind it stays.
+        std::fs::write(&file, "").unwrap();
+        symlink(&dir, s.0.join("link")).unwrap();
+        remove_synced(&s.0.join("link/a")).unwrap();
+        assert!(file.exists());
+        // A link at the name is removed, never followed.
+        symlink(&file, dir.join("b")).unwrap();
+        remove_synced(&dir.join("b")).unwrap();
+        assert!(file.exists() && !exists_or_link(&dir.join("b")));
+        if rustix::process::getuid().is_root() {
+            eprintln!("skipped: root removes from a folder with no write permission");
+            return;
+        }
+        chmod(&dir, 0o555);
+        assert!(remove_synced(&file).is_err());
+        remove_synced(&dir.join("absent")).unwrap();
+        chmod(&dir, 0o755);
     }
 
     #[test]

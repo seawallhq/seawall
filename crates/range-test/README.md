@@ -1,6 +1,6 @@
 # crates/range-test
 
-This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only `signed-plans`, `one-sudo` and `time` read machine state through the admin channel, the QEMU guest agent of each machine. After a failed case, the program also reads the state of the apt jobs of the default machines through it.
+This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH. `guard-reverse` and `firewall-persist` apply their steps as `seawall-write`. Only `signed-plans`, `one-sudo`, `time` and `firewall-persist` use the admin channel, the QEMU guest agent of each machine. The first three read machine state through it, and `firewall-persist` also reboots its machines and runs `systemctl` through it. After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 "Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. [range/README.md](../../range/README.md), "The range test", gives an overview.
 
@@ -12,7 +12,7 @@ Run it on Linux, from the repository root, after `range/up.sh`, as the user that
 cargo run --locked --release -p range-test -- --run <run folder> [--distribution <debian-13|ubuntu-24.04>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]
 ```
 
-It needs `cargo` and `python3`, and no root. The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`. The cases that use the admin channel, `one-sudo`, `time` and `signed-plans`, also need the socket `<machine>.qga` of their machine, and check it themselves. The test never writes to the run folder.
+It needs `cargo` and `python3`, and no root. The run folder is `<dir>/run/` of `range/up.sh`. It must hold `scope.toml`, `read_key`, `write_key`, `approver_ed25519` and `approvers`. The cases that use the admin channel, `one-sudo`, `time`, `firewall-persist` and `signed-plans`, also need the socket `<machine>.qga` of their machine, and check it themselves. The test never writes to the run folder.
 
 Without `--case`, the program runs every case, in this order:
 
@@ -20,7 +20,7 @@ Without `--case`, the program runs every case, in this order:
 2.  The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and `detect`
 3.  The cases of the default machines: `default-expected` and `one-sudo`
 4.  `time`
-5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`
+5.  The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and `firewall-persist`
 6.  `refused-forced` and `signed-plans`
 7.  `verify-chain`
 
@@ -133,8 +133,18 @@ The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspe
 | `reverse` | `fix reverse` of each of those six plans | The plan state is `reversed`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `health-fails` | With `gateway-ssh-health`, `fix plan` and `fix approve` for each of those checks on each planted machine | `fix approve` exits 1. The plan state is `reversed`, and the one `ssh_reconnect` line failed with `timeout`. The fact equals its value before the plan, and `pending` does not list the plan id |
 | `guard-reverse` | On each planted machine, `ssh_disable_password_login` and `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 30 seconds and no `confirm` | Each apply exits 0, and each fact changes. Within 120 seconds of the last apply, `pending` lists neither plan id, and each fact equals its value before the apply. The case reads `pending` every 5 seconds |
+| `firewall-persist` | On each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`, applied as `seawall-write` with a guard delay of 600 seconds. First with a reboot before `confirm`, then with `confirm` and a reboot, then with `reverse` and a reboot | The port is open after the first reboot, `confirm` exits 1 and `reverse` exits 0. The port is restricted after the second reboot, and after a start, a reload and a restart of `nftables.service`. After `reverse` and the third reboot, the port is open, and neither the table nor its file is left |
 
 `guard-reverse` stands for a tool that is gone. The case sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it. The case builds each plan block with `PlanBlock::to_bytes` of `crates/protocol`, as the gateway does. The block has the guard delay 30 and the fingerprint of the target's `host_key` in `scope.toml`. It also has a `not-after` time one hour ahead and a random nonce. It signs the block as `signed-plans` does. The plan ids are `guard-ssh-<16 hexadecimal digits>` and `guard-fw-<16 hexadecimal digits>`.
+
+`firewall-persist` builds and signs its blocks the same way, with the guard delay 600 and the plan ids `persist-open-<16 hexadecimal digits>` and `persist-kept-<16 hexadecimal digits>`. The record holds no line of it. The guard delay is longer than a reboot, so the timer cannot be what removed the rule. For each reboot, the case reads `/proc/sys/kernel/random/boot_id` through the admin channel and runs `systemctl --no-block reboot`. It then waits up to 180 seconds for a new boot id and for the planted listener. A machine that does not come back fails the case with its name.
+
+After the second reboot, the case first checks that `seawall-firewall.service` is `active` and that the fact `seawall_tables` gives `loaded`. `nftables.service` is not enabled on the machines and did not start yet, so the boot unit alone loaded the table. The case then starts, reloads and restarts `nftables.service`. After that, it puts a bad table file beside the good one:
+
+*   A restart of `seawall-firewall.service` fails, the unit is `failed`, and the port stays restricted.
+*   A reload fails, the unit stays `active`, and the good table is loaded again after the case deleted it.
+
+The case also sends `load-tables` as `seawall-write`, which `sudo` refuses.
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine. End every run with `range/down.sh`.
 
@@ -245,7 +255,7 @@ An empty answer prints as `unknown`. The read has 15 seconds for each machine. W
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy, and the start and the stop of a process have unit tests.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON as unit-tested functions. The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo`, `time` and `--bless-expected`. The file format, the comparison, the count of the journal lines and the limits of `time` have unit tests.
-*   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON and the guard plan blocks as unit-tested functions.
+*   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON, the plan blocks of the direct steps and the check of a boot id. These functions have unit tests.
 *   [src/agent.rs](src/agent.rs): the client of the admin channel. The JSON commands and answers, the base64 of the agent and the match of the `guest-sync` answer run on every host, with unit tests. The socket part is Linux only.
 
 `src/main.rs` reads the refused cases from `crates/helper/tests/common/mod.rs`, with `#[path]`. The helper's tests `refused_input.rs` and `binary.rs` read the same file, so the three runs use one list.

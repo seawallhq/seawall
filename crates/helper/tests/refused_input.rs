@@ -33,7 +33,7 @@ fn the_shell_helpers_refusals() {
     assert!(failed.is_empty(), "{failed:#?}");
     // A dropped case changes a count.
     assert_eq!(refused.len(), common::REFUSED_COUNT);
-    assert_eq!(refused.len(), 422);
+    assert_eq!(refused.len(), 423);
     assert_eq!(read_only.len(), 10 + 7 + 1 + 3 + 2 + 3 + 7 + 31 + 14);
     assert_eq!(write.len(), 14);
 }
@@ -117,6 +117,19 @@ fn an_accepted_write_call_keeps_its_words() {
         Ok(Command::Reverse {
             plan_id: "z9".to_string()
         })
+    );
+}
+
+#[test]
+fn load_tables_takes_no_argument() {
+    assert_eq!(parse_args(&["load-tables"]), Ok(Command::LoadTables));
+    assert_eq!(
+        parse_args(&["load-tables", "x"]),
+        Err(Refusal("load-tables takes no argument".to_string()))
+    );
+    assert_eq!(
+        parse_args(&["load_tables"]),
+        Err(Refusal("unknown mode".to_string()))
     );
 }
 

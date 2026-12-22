@@ -345,7 +345,7 @@ fingerprint: <fp>
     | --- | --- | --- |
     | `ssh_disable_password_login` | Password login over SSH is turned off. | A person or a program that signs in with a password can no longer sign in. |
     | `account_lock <name>` | The account's password is locked and the account expires, so SSH refuses it a key login too. | Every sign-in as `<name>` stops. |
-    | `firewall_restrict_port <port> <allowed>` | Only the allowed addresses can open TCP connections to the port. The change is in the running ruleset only, and a reboot removes it. | A client of the port from another address is cut off. |
+    | `firewall_restrict_port <port> <allowed>` | Only the allowed addresses can open TCP connections to the port. Once the fix is confirmed, the target loads the rule again after a reboot. A reboot before that removes it. | A client of the port from another address is cut off. |
 
 *   One `health check:` line for each health check of the plan, in order:
 

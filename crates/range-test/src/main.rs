@@ -5,17 +5,18 @@
 //! copies of the tree, and runs the checks and the fixes through them ([`inspect`], [`fixes`],
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
-//! `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only
-//! `signed-plans`, `one-sudo` and `time` read machine state through the admin channel, the QEMU
-//! guest agent of [`agent`]. After a failed case, the program also reads the state of the apt jobs
+//! `seawall-read` over SSH, and `guard-reverse` and `firewall-persist` apply their steps as
+//! `seawall-write`. Only `signed-plans`, `one-sudo` and `time` read machine state through the
+//! admin channel, the QEMU guest agent of [`agent`], and `firewall-persist` restarts its machines
+//! through it. After a failed case, the program also reads the state of the apt jobs
 //! of the default machines through it. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
 //!     `helper-fails` and `detect` ([`inspect`]).
 //! *   `default-expected` and `one-sudo` on the default machines, and `time` on the planted Debian
 //!     machine ([`expected`]).
-//! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`
-//!     ([`fixes`]).
+//! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and
+//!     `firewall-persist` ([`fixes`]).
 //! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
 //!     commands of `seawall-read` and `seawall-write` on each machine, must be refused.
 //! *   `signed-plans`: on the planted machine, a plan of `account_lock guest` signed with the
@@ -65,7 +66,7 @@ use tools::Distribution;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 18] = [
+const CASES: [&str; 19] = [
     "build",
     "full-check",
     "clean-target",
@@ -81,6 +82,7 @@ const CASES: [&str; 18] = [
     "reverse",
     "health-fails",
     "guard-reverse",
+    "firewall-persist",
     "refused-forced",
     "signed-plans",
     "verify-chain",
@@ -1454,6 +1456,7 @@ mod linux {
             "reverse" => fixes::linux::reverse(ctx).await,
             "health-fails" => fixes::linux::health_fails(ctx).await,
             "guard-reverse" => fixes::linux::guard_reverse(ctx).await,
+            "firewall-persist" => fixes::linux::firewall_persist(ctx).await,
             "refused-forced" => refused_forced(ctx).await,
             "signed-plans" => signed_plans(ctx, args.out.as_deref()).await,
             "verify-chain" => verify_chain(ctx, args.export.as_deref()),
@@ -1815,6 +1818,7 @@ mod tests {
                 "reverse",
                 "health-fails",
                 "guard-reverse",
+                "firewall-persist",
                 "refused-forced",
                 "signed-plans",
                 "verify-chain",
@@ -1837,7 +1841,12 @@ mod tests {
             cases_of("reverse"),
             ["build", "check", "fix-closes", "reverse"]
         );
-        for case in ["guard-reverse", "refused-forced", "signed-plans"] {
+        for case in [
+            "guard-reverse",
+            "firewall-persist",
+            "refused-forced",
+            "signed-plans",
+        ] {
             assert_eq!(cases_of(case), [case]);
         }
         // Each case that a case needs comes before it in a run of every case.

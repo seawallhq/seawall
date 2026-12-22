@@ -3211,9 +3211,12 @@ fn uninstall_tail(owner_root: bool, placed: &[&str], targets: &[&str]) -> Vec<St
     lines.extend(
         [
             "systemctl stop 'seawall-reverse-*.timer'",
+            "systemctl disable seawall-firewall.service",
             "userdel -r seawall-read",
             "userdel -r seawall-write",
-            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall",
+            "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/seawall.conf",
+            "systemctl daemon-reload",
+            "rm -rf /etc/seawall-target/nftables",
             "rm -rf /var/lib/seawall-target",
         ]
         .iter()
@@ -3326,7 +3329,7 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
         json["target_commands"][0],
         "systemctl stop 'seawall-reverse-*.timer'"
     );
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 5);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 8);
     assert_eq!(json["fingerprint"], fp);
 }
 
@@ -3427,7 +3430,7 @@ fn uninstall_stops_at_a_failed_command_and_a_second_run_goes_on() {
     assert_eq!(json["removed"], json!([]));
     assert_eq!(json["placed"][0]["corr"], "p2");
     assert_eq!(json["targets"], json!([]));
-    assert_eq!(json["target_commands"].as_array().unwrap().len(), 5);
+    assert_eq!(json["target_commands"].as_array().unwrap().len(), 8);
     assert_eq!(json["kept"], Value::Null);
     assert_eq!(json["fingerprint"], fp);
     t.commands();

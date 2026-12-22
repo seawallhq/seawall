@@ -357,7 +357,8 @@ impl StepType {
             }
             Self::FirewallRestrictPort => {
                 "Adds the nftables table inet seawall-<plan id>, which drops new TCP connections \
-                 to the port from addresses outside the allowed list."
+                 to the port from addresses outside the allowed list. Once the fix is confirmed, \
+                 the table is loaded again after a restart."
             }
             Self::SshdSet => {
                 "Writes one setting of the SSH server to the drop-in \

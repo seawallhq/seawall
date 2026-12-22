@@ -71,6 +71,8 @@ helper_var=${SEAWALL_RANGE_HELPER:-}
 plants_var=${SEAWALL_RANGE_PLANTS:-}
 sums=$repo/helper/SHA256SUMS
 sudoers=$repo/helper/sudoers.d/seawall
+boot_unit=$repo/helper/seawall-firewall.service
+boot_drop_in=$repo/helper/nftables-seawall.conf
 provision=$here/provision.sh
 plants_file=$here/plants.toml
 
@@ -338,7 +340,7 @@ esac
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
-for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$provision"; do
+for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision"; do
   [ -r "$f" ] || die "$f is missing"
 done
 
@@ -585,7 +587,8 @@ start_machine() {
     # The helper binary and the plant script do not go here. They go on the seed as files of
     # their own, below.
     for entry in "provision.sh:0700:$provision" "provision.env:0600:$run/$name.provision.env" \
-      "sudoers.d/seawall:0440:$sudoers" "approvers:0644:$run/approvers.target"; do
+      "sudoers.d/seawall:0440:$sudoers" "approvers:0644:$run/approvers.target" \
+      "seawall-firewall.service:0644:$boot_unit" "nftables-seawall.conf:0644:$boot_drop_in"; do
       target=${entry%%:*}
       rest=${entry#*:}
       echo "  - path: /var/lib/seawall-range/$target"

@@ -1,5 +1,5 @@
-//! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`. They plan,
-//! approve and reverse the fixes of the three checks of [`REVERSIBLE`] on the planted machines, through
+//! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and
+//! `firewall-persist`. They plan, approve and reverse the fixes of the three checks of [`REVERSIBLE`] on the planted machines, through
 //! the gateway and the executor of the tree, and read each fact as `seawall-read` over SSH, as the
 //! tool sees it. The assertions on the JSON and the guard plan blocks are portable, with unit
 //! tests. The cases are Linux only, as the range is.
@@ -176,6 +176,43 @@ pub fn guard_blocks(
     ]
 }
 
+/// The guard delay of `firewall-persist`, in seconds. It outlasts a restart of the machine, so a
+/// rule that is gone after the restart was not reversed by the timer.
+pub const PERSIST_DELAY: u64 = 600;
+
+/// The block of `firewall-persist`: `firewall_restrict_port 8080 10.0.0.0/8` with the guard delay
+/// [`PERSIST_DELAY`].
+pub fn persist_block(machine: &str, host_key: &str, plan_id: &str, not_after: u64) -> PlanBlock {
+    PlanBlock {
+        target: machine.to_string(),
+        host_key: host_key.to_string(),
+        plan_id: plan_id.to_string(),
+        step: StepType::FirewallRestrictPort,
+        args: vec!["8080".to_string(), GUARD_ADDRESSES.to_string()],
+        guard: Some(PERSIST_DELAY),
+        not_after,
+        nonce: crate::random_hex(16),
+    }
+}
+
+/// Whether the value of `listening` says that no address outside a list reaches the port.
+pub fn restricted(fact: &[u8]) -> bool {
+    matches!(
+        shown(fact).as_str(),
+        "non-local firewall=restricted" | "non-local firewall=blocked"
+    )
+}
+
+/// The boot id of `/proc/sys/kernel/random/boot_id`, which each start of a machine sets anew.
+pub fn boot_id(text: &[u8]) -> Result<String, String> {
+    let id = shown(text);
+    let hex = |c: u8| matches!(c, b'0'..=b'9' | b'a'..=b'f' | b'-');
+    if id.len() != 36 || !id.bytes().all(hex) {
+        return Err(format!("not a boot id: {id:?}"));
+    }
+    Ok(id)
+}
+
 /// The `apply` command of a block: the step, its words, the plan id and the guard delay.
 pub fn apply_words(block: &PlanBlock) -> String {
     let mut words = vec!["apply".to_string(), block.step.name().to_string()];
@@ -204,12 +241,16 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        GUARDED, REVERSIBLE, apply_words, ended, fact_of, guard_blocks, health_timeout, line_state,
-        lists, plan_id_of, shown,
+        GUARDED, REVERSIBLE, apply_words, boot_id, ended, fact_of, guard_blocks, health_timeout,
+        line_state, lists, persist_block, plan_id_of, restricted, shown,
     };
-    use crate::linux::{Session, inspect, load_key, read_scope};
+    use crate::agent::{Agent, Exec};
+    use crate::linux::{Output, Session, inspect, load_key, read_scope};
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role};
-    use crate::{Account, Target, host_key_fingerprint, plan_id, signed_input};
+    use crate::{
+        Account, Refuser, Target, check_done, check_refusal, host_key_fingerprint, plan_id,
+        signed_input,
+    };
 
     /// How long the targets have to reverse the guarded plans by themselves.
     const GUARD_DEADLINE: Duration = Duration::from_secs(120);
@@ -523,6 +564,369 @@ pub mod linux {
         }
         Ok(Outcome::Done)
     }
+
+    /// How long a machine may take to restart and to answer again.
+    const RESTART_DEADLINE: Duration = Duration::from_secs(180);
+
+    /// The pause between two reads while a machine restarts.
+    const RESTART_POLL: Duration = Duration::from_secs(2);
+
+    /// The check whose fact `firewall-persist` reads.
+    const PORT_CHECK: &str = "management-port-public";
+
+    const BOOT_UNIT: &str = "seawall-firewall.service";
+    const NFTABLES: &str = "nftables.service";
+    const TABLES_DIR: &str = "/etc/seawall-target/nftables";
+    /// A table file that nft refuses. Its name sorts before the file of the plan.
+    const BAD_FILE: &str = "/etc/seawall-target/nftables/seawall-a0.nft";
+
+    /// One planted machine of `firewall-persist`.
+    struct Persist<'a> {
+        reader: &'a Reader,
+        machine: &'a str,
+        target: &'a Target,
+        write_key: Arc<PrivateKey>,
+        socket: PathBuf,
+        /// The fact of the open port, before any step.
+        open: Vec<u8>,
+    }
+
+    impl Persist<'_> {
+        /// Runs a program as root through the admin channel, on a connection of its own.
+        async fn exec(&self, path: &str, args: &[&str]) -> Result<Exec, String> {
+            Agent::connect(&self.socket, self.machine)
+                .await?
+                .exec(path, args)
+                .await
+        }
+
+        /// [`Persist::exec`] of a program that must exit 0: its standard output.
+        async fn root(&self, path: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+            let run = self.exec(path, args).await?;
+            if run.exit != 0 {
+                return Err(format!(
+                    "{}: {path} {args:?} exited {}: {}",
+                    self.machine,
+                    run.exit,
+                    crate::tools::head(&run.stderr, 300)
+                ));
+            }
+            Ok(run.stdout)
+        }
+
+        /// `systemctl <verb> <unit>` that must exit 0.
+        async fn systemctl(&self, verb: &str, unit: &str) -> Result<(), String> {
+            self.root("/usr/bin/systemctl", &[verb, unit]).await?;
+            Ok(())
+        }
+
+        /// `systemctl <verb> seawall-firewall.service` that must fail, because of [`BAD_FILE`].
+        async fn boot_unit_fails(&self, verb: &str) -> Result<(), String> {
+            let run = self.exec("/usr/bin/systemctl", &[verb, BOOT_UNIT]).await?;
+            if run.exit == 0 {
+                return Err(format!(
+                    "{}: systemctl {verb} {BOOT_UNIT} exited 0 with a bad table file",
+                    self.machine
+                ));
+            }
+            Ok(())
+        }
+
+        /// The word that `systemctl is-active` prints for the boot unit must be `want`.
+        async fn boot_unit_is(&self, want: &str) -> Result<(), String> {
+            let run = self
+                .exec("/usr/bin/systemctl", &["is-active", BOOT_UNIT])
+                .await?;
+            let state = shown(&run.stdout);
+            if state != want {
+                return Err(format!(
+                    "{}: {BOOT_UNIT} is {state}, not {want}",
+                    self.machine
+                ));
+            }
+            Ok(())
+        }
+
+        async fn put_bad_file(&self) -> Result<(), String> {
+            Agent::connect(&self.socket, self.machine)
+                .await?
+                .write_file(BAD_FILE, b"not a table\n")
+                .await?;
+            // The agent creates a file that everyone can write, which the helper never reads.
+            self.root("/usr/bin/chmod", &["0644", BAD_FILE]).await?;
+            Ok(())
+        }
+
+        async fn remove_bad_file(&self) -> Result<(), String> {
+            self.root("/usr/bin/rm", &[BAD_FILE]).await?;
+            Ok(())
+        }
+
+        async fn boot_id(&self) -> Result<String, String> {
+            let text = self
+                .root("/usr/bin/cat", &["/proc/sys/kernel/random/boot_id"])
+                .await?;
+            boot_id(&text).map_err(|e| format!("{}: {e}", self.machine))
+        }
+
+        /// Restarts the machine through the admin channel, and waits until its boot id differs
+        /// and the planted listener is back, as `seawall-read` sees it over SSH.
+        async fn restart(&self) -> Result<(), String> {
+            let before = self.boot_id().await?;
+            let start = Instant::now();
+            // The agent can stop before it answers. The new boot id tells whether this worked.
+            let _ = self
+                .exec("/usr/bin/systemctl", &["--no-block", "reboot"])
+                .await;
+            loop {
+                let last = match self.boot_id().await {
+                    Ok(id) if id != before => match self.port().await {
+                        Ok(fact) if shown(&fact).starts_with("non-local") => {
+                            println!(
+                                "range-test: firewall-persist: {} restarted in {} seconds",
+                                self.machine,
+                                start.elapsed().as_secs()
+                            );
+                            return Ok(());
+                        }
+                        Ok(fact) => format!("the port is {:?}", shown(&fact)),
+                        Err(e) => e,
+                    },
+                    Ok(_) => "the boot id is the same".to_string(),
+                    Err(e) => e,
+                };
+                if start.elapsed() >= RESTART_DEADLINE {
+                    return Err(format!(
+                        "{} did not come back within {} seconds of its restart: {last}",
+                        self.machine,
+                        RESTART_DEADLINE.as_secs()
+                    ));
+                }
+                tokio::time::sleep(RESTART_POLL).await;
+            }
+        }
+
+        async fn port(&self) -> Result<Vec<u8>, String> {
+            self.reader.fact(self.machine, PORT_CHECK).await
+        }
+
+        async fn is_open(&self, when: &str) -> Result<(), String> {
+            let now = self.port().await?;
+            if now != self.open {
+                return Err(format!(
+                    "{}: the port is {:?} {when}, not {:?}",
+                    self.machine,
+                    shown(&now),
+                    shown(&self.open)
+                ));
+            }
+            Ok(())
+        }
+
+        /// The port is restricted, and the fact `seawall_tables` lists the plan's table as loaded.
+        async fn is_restricted(&self, plan_id: &str, when: &str) -> Result<(), String> {
+            let now = self.port().await?;
+            if !restricted(&now) {
+                return Err(format!(
+                    "{}: the port is {:?} {when}, not restricted",
+                    self.machine,
+                    shown(&now)
+                ));
+            }
+            let tables = self.tables().await?;
+            if !lists(&tables, &format!("seawall-{plan_id} loaded")) {
+                return Err(format!(
+                    "{}: seawall_tables is {:?} {when}, without the loaded table of {plan_id}",
+                    self.machine,
+                    shown(&tables)
+                ));
+            }
+            Ok(())
+        }
+
+        async fn tables(&self) -> Result<Vec<u8>, String> {
+            inspect(
+                self.target,
+                Arc::clone(&self.reader.key),
+                "inspect seawall_tables",
+            )
+            .await
+        }
+
+        async fn no_table_file(&self, when: &str) -> Result<(), String> {
+            let tables = self.tables().await?;
+            if shown(&tables) != "none" {
+                return Err(format!(
+                    "{}: seawall_tables is {:?} {when}, not none",
+                    self.machine,
+                    shown(&tables)
+                ));
+            }
+            Ok(())
+        }
+
+        /// One helper call as `seawall-write`.
+        async fn call(&self, command: &str, input: Option<&[u8]>) -> Result<Output, String> {
+            let mut session =
+                Session::connect(self.target, Account::Write, Arc::clone(&self.write_key)).await?;
+            let out = session.call(command, input).await;
+            session.disconnect().await;
+            out
+        }
+
+        /// A helper call as `seawall-write` that must exit 0 with no output.
+        async fn done(&self, command: &str, input: Option<&[u8]>) -> Result<(), String> {
+            let out = self.call(command, input).await?;
+            check_done(out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: {command:?}: {e}", self.machine))
+        }
+
+        /// The signed step under a guard that outlasts the case.
+        async fn apply(&self, approver: &PrivateKey, plan_id: &str) -> Result<(), String> {
+            let host_key = host_key_fingerprint(&self.target.host_key);
+            let block = persist_block(self.machine, &host_key, plan_id, now()? + VALID_FOR);
+            let input = signed_input(&block, approver)?;
+            self.done(&apply_words(&block), Some(&input)).await?;
+            let now = self.port().await?;
+            if !restricted(&now) {
+                return Err(format!(
+                    "{}: the port is {:?} after the apply, not restricted",
+                    self.machine,
+                    shown(&now)
+                ));
+            }
+            self.no_table_file("after an apply with a guard delay")
+                .await
+        }
+
+        /// A restart before `confirm` removes the rule, and the plan can only be reversed.
+        async fn unconfirmed(&self, approver: &PrivateKey) -> Result<(), String> {
+            let plan_id = plan_id("persist-open");
+            self.apply(approver, &plan_id).await?;
+            self.restart().await?;
+            self.is_open("after a restart before the confirm").await?;
+            self.no_table_file("after a restart before the confirm")
+                .await?;
+            let command = format!("confirm {plan_id}");
+            let out = self.call(&command, None).await?;
+            if out.exit != Some(1) {
+                return Err(format!(
+                    "{}: {command:?} of a table that is gone exited {:?}, not 1: {}",
+                    self.machine,
+                    out.exit,
+                    crate::tools::head(&out.stderr, 300)
+                ));
+            }
+            self.no_table_file("after the refused confirm").await?;
+            self.done(&format!("reverse {plan_id}"), None).await?;
+            self.reader.not_pending(self.machine, &plan_id).await
+        }
+
+        /// A confirmed rule is in force after a restart, whatever `nftables.service` does and with
+        /// a bad file beside its own. After `reverse` and a restart, nothing of it is left.
+        async fn confirmed(&self, approver: &PrivateKey) -> Result<(), String> {
+            let plan_id = plan_id("persist-kept");
+            let id = plan_id.as_str();
+            self.apply(approver, id).await?;
+            self.done(&format!("confirm {id}"), None).await?;
+            self.is_restricted(id, "after the confirm").await?;
+            // So the boot unit alone loads the first table of a fresh kernel.
+            let run = self
+                .exec("/usr/bin/systemctl", &["is-enabled", NFTABLES])
+                .await?;
+            if shown(&run.stdout) == "enabled" {
+                return Err(format!(
+                    "{}: {NFTABLES} is enabled, so the restart does not test the boot unit alone",
+                    self.machine
+                ));
+            }
+            self.restart().await?;
+            self.boot_unit_is("active").await?;
+            self.is_restricted(id, "after a restart").await?;
+
+            for verb in ["start", "reload", "restart"] {
+                self.systemctl(verb, NFTABLES).await?;
+                self.is_restricted(id, &format!("after a {verb} of {NFTABLES}"))
+                    .await?;
+            }
+
+            self.put_bad_file().await?;
+            self.boot_unit_fails("restart").await?;
+            self.boot_unit_is("failed").await?;
+            self.is_restricted(id, "after a restart of the unit with a bad file")
+                .await?;
+            self.remove_bad_file().await?;
+            self.systemctl("restart", BOOT_UNIT).await?;
+            self.put_bad_file().await?;
+            // The reload must load the good table itself.
+            let table = format!("seawall-{id}");
+            self.root("/usr/sbin/nft", &["delete", "table", "inet", &table])
+                .await?;
+            self.boot_unit_fails("reload").await?;
+            self.boot_unit_is("active").await?;
+            self.is_restricted(id, "after a reload of the unit with a bad file")
+                .await?;
+            self.remove_bad_file().await?;
+            // The state of a machine whose nftables.service is not started.
+            self.systemctl("stop", NFTABLES).await?;
+            self.systemctl("restart", BOOT_UNIT).await?;
+            self.is_restricted(id, "after a restart of the unit")
+                .await?;
+
+            let out = self.call("load-tables", None).await?;
+            check_refusal(Refuser::Sudo, "", out.exit, &out.stdout, &out.stderr)
+                .map_err(|e| format!("{}: load-tables as seawall-write: {e}", self.machine))?;
+
+            self.done(&format!("reverse {id}"), None).await?;
+            for when in ["after the reverse", "after the reverse and a restart"] {
+                self.is_open(when).await?;
+                self.no_table_file(when).await?;
+                let files = self.root("/usr/bin/ls", &["-A", TABLES_DIR]).await?;
+                if !files.is_empty() {
+                    return Err(format!(
+                        "{}: {TABLES_DIR} holds {:?} {when}",
+                        self.machine,
+                        shown(&files)
+                    ));
+                }
+                if when == "after the reverse" {
+                    self.restart().await?;
+                }
+            }
+            self.boot_unit_is("active").await?;
+            self.reader.not_pending(self.machine, id).await
+        }
+    }
+
+    /// `firewall-persist`: on each planted machine, `firewall_restrict_port 8080 10.0.0.0/8`,
+    /// signed with the range's approver key and applied as `seawall-write` with a guard delay of
+    /// 600 seconds. A restart before `confirm` removes the rule. After `confirm`, the rule
+    /// outlasts a restart, and a start, a reload and a restart of `nftables.service`. After
+    /// `reverse` and a restart, neither the table nor its file is left. The record holds no line of
+    /// this case.
+    pub async fn firewall_persist(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let reader = Reader::new(ctx)?;
+        let write_key = load_key(&ctx.run, Account::Write)?;
+        let path = ctx.path("approver_ed25519");
+        let approver = russh::keys::load_secret_key(&path, None)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        for (machine, _) in planted(ctx) {
+            let case = Persist {
+                reader: &reader,
+                machine: &machine,
+                target: reader.target(&machine)?,
+                write_key: Arc::clone(&write_key),
+                socket: ctx.run.join(format!("{machine}.qga")),
+                open: reader.fact(&machine, PORT_CHECK).await?,
+            };
+            if restricted(&case.open) {
+                return Err(format!("{machine}: the port is restricted before the case"));
+            }
+            case.unconfirmed(&approver).await?;
+            case.confirmed(&approver).await?;
+        }
+        Ok(Outcome::Done)
+    }
 }
 
 #[cfg(test)]
@@ -660,6 +1064,37 @@ mod tests {
             .filter(|id| library.check(id).unwrap().step_is_performed())
             .collect();
         assert_eq!(BTreeSet::from(REVERSIBLE.map(|r| r.check)), expected);
+    }
+
+    #[test]
+    fn the_persist_block() {
+        let host_key = format!("SHA256:{}", "A".repeat(43));
+        let id = crate::plan_id("persist-kept");
+        let block = persist_block("debian-planted", &host_key, &id, 1_766_136_600);
+        let bytes = block.to_bytes().unwrap();
+        assert_eq!(PlanBlock::parse(&bytes).unwrap(), block);
+        assert_eq!(
+            apply_words(&block),
+            format!("apply firewall_restrict_port 8080 10.0.0.0/8 {id} 600")
+        );
+    }
+
+    #[test]
+    fn a_restricted_port() {
+        assert!(restricted(b"non-local firewall=restricted\n"));
+        assert!(restricted(b"non-local firewall=blocked\n"));
+        assert!(!restricted(b"non-local firewall=allowed\n"));
+        assert!(!restricted(b"not-listening\n"));
+        assert!(!restricted(b""));
+    }
+
+    #[test]
+    fn a_boot_id() {
+        let id = "0f3a1c52-7d0e-4b1c-9a55-2f1f6f0c9e11";
+        assert_eq!(boot_id(format!("{id}\n").as_bytes()).unwrap(), id);
+        for bad in ["", "\n", "0f3a1c52", &id.to_uppercase(), &format!("{id}0")] {
+            assert!(boot_id(bad.as_bytes()).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

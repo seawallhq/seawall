@@ -1,8 +1,9 @@
 #!/bin/sh
 # range/provision.sh: provisions one range machine. It runs as root, inside the machine, from the
 # cloud-init runcmd that range/up.sh writes. up.sh puts this script, the file provision.env and
-# staging copies of the permission rule and of the approvers file in /var/lib/seawall-range/, and
-# the amd64 helper binary and the machine's plant script plants.sh on the cloud-init seed, the
+# staging copies of the permission rule, of the approvers file, of the boot unit
+# seawall-firewall.service and of its nftables.service drop-in in /var/lib/seawall-range/, and the
+# amd64 helper binary and the machine's plant script plants.sh on the cloud-init seed, the
 # vfat disk with the label CIDATA. The steps follow helper/install.md. Beyond them, it installs
 # and starts qemu-guest-agent, the admin channel of the range (range/README.md), and adds no
 # account, sudo rule or SSH setting for it.
@@ -212,6 +213,16 @@ fi
 # Step 6: the approvers file, with the range's test approver key.
 install -d -o root -g root -m 0755 /etc/seawall-target
 install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
+
+# The boot unit of the firewall tables and the drop-in of nftables.service. The unit is only
+# enabled: it runs the helper, which comes last, and there is no table yet.
+install -o root -g root -m 0644 "$stage/seawall-firewall.service" \
+  /etc/systemd/system/seawall-firewall.service
+install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d
+install -o root -g root -m 0644 "$stage/nftables-seawall.conf" \
+  /etc/systemd/system/nftables.service.d/seawall.conf
+systemctl daemon-reload
+systemctl enable seawall-firewall.service
 
 # Step 3, last: the helper binary, from the seed. Nothing writes the helper's path before.
 install -o root -g root -m 0755 "$seed/seawall-helper" /usr/local/sbin/seawall-helper

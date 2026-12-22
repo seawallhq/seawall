@@ -210,8 +210,8 @@ fn step_text(step: &str, params: &[&str]) -> Option<(String, String)> {
         )),
         ("firewall_restrict_port", [port, allowed]) => Some((
             format!(
-                "only {allowed} can open TCP connections to port {port}, in the running ruleset \
-                 only, which a reboot removes"
+                "only {allowed} can open TCP connections to port {port}, also after a \
+                 restart once the fix is confirmed"
             ),
             format!("a client of port {port} from another address is cut off"),
         )),
@@ -554,7 +554,7 @@ mod tests {
             "health check: tcp_connect 8080: a TCP connection from the tool's machine to the port opens. It does not test that the service answers, or a client at another address"
         );
         assert!(o.lines.contains(
-            &"what changes: only 10.0.0.0/8 can open TCP connections to port 8080, in the running ruleset only, which a reboot removes".to_string()
+            &"what changes: only 10.0.0.0/8 can open TCP connections to port 8080, also after a restart once the fix is confirmed".to_string()
         ));
         assert!(o.lines.contains(
             &"what can break: a client of port 8080 from another address is cut off".to_string()

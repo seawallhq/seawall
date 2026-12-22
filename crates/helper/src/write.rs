@@ -1,8 +1,15 @@
-//! `apply`, `confirm` and `reverse` of the helper's 3 step types, as `apply`, `confirm`,
+//! `apply`, `confirm` and `reverse` of the helper's 3 step types, and `load-tables`. The first
+//! three work as `apply`, `confirm`,
 //! `reverse` and the functions that they call in `helper/seawall-helper` do them: the same order
 //! of checks and effects, the same saved state, lock, reverse timer, `reverse-failed` marker,
 //! reasons and exit codes. A saved state that the shell helper wrote is read here, and the other
 //! way round.
+//!
+//! The table of `firewall_restrict_port` also has a file in [`TABLES_DIR`], which the boot unit
+//! [`BOOT_UNIT`] loads through `load-tables`. With a guard delay, `confirm` writes the file,
+//! because the guard timer does not survive a restart: a restart before `confirm` then removes
+//! the table. Without a guard delay, `apply` writes it. `reverse` removes the file before the
+//! table.
 //!
 //! `apply` first checks the signed plan block of its standard input, when one comes
 //! ([`crate::signature`]), and claims the block's nonce under the lock before its first change.
@@ -14,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use protocol::args::valid_seawall_table;
 use protocol::facts::Fact;
 use protocol::parse::approvers::ApproversError;
 use protocol::parse::passwd_shadow;
@@ -22,7 +30,7 @@ use protocol::tables::Program;
 use protocol::{EXIT_CANNOT, EXIT_CHANGED, EXIT_IN_USE, EXIT_REFUSED};
 
 use crate::fsops;
-use crate::inspect::{self, HELPER_PATH, STATE_DIR};
+use crate::inspect::{self, HELPER_PATH, STATE_DIR, TABLES_DIR};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, Call, ClaimError, RealSigEnv, Reason, SIGNED_DIR, SigEnv};
 use crate::{Refusal, check_step};
@@ -33,6 +41,11 @@ pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
 pub const DROP_IN_NAME: &str = "00-seawall.conf";
 /// The text of the drop-in.
 const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n";
+/// The unit that loads the table files after a restart, `helper/seawall-firewall.service`.
+pub const BOOT_UNIT: &str = "seawall-firewall.service";
+/// The most bytes that [`load_tables`] reads of a table file. A file of this helper has under
+/// 2 KiB: one port and at most 16 addresses.
+const MAX_TABLE_FILE: usize = 64 * 1024;
 /// The longest wait for the lock of a run that the reverse timer did not start.
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
 
@@ -83,8 +96,10 @@ pub trait Target: SigEnv {
     fn state_dir(&self) -> PathBuf;
     /// The folder of the sshd drop-ins, [`DROP_IN_DIR`].
     fn drop_in_dir(&self) -> PathBuf;
-    /// The owner and group that the drop-in gets: root:root.
-    fn drop_in_owner(&self) -> (u32, u32);
+    /// The folder of the table files, [`TABLES_DIR`].
+    fn tables_dir(&self) -> PathBuf;
+    /// The owner and group of the drop-in, of the table files and of their folder: root:root.
+    fn file_owner(&self) -> (u32, u32);
     /// The value of an `inspect` fact, or an empty value when it cannot be read: the shell's
     /// `read_fact`, which drops the reason.
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String;
@@ -137,7 +152,11 @@ impl Target for RealTarget {
         PathBuf::from(DROP_IN_DIR)
     }
 
-    fn drop_in_owner(&self) -> (u32, u32) {
+    fn tables_dir(&self) -> PathBuf {
+        PathBuf::from(TABLES_DIR)
+    }
+
+    fn file_owner(&self) -> (u32, u32) {
         (0, 0)
     }
 
@@ -348,7 +367,7 @@ impl Step {
     }
 }
 
-/// The paths of one plan: its saved state and the drop-in.
+/// The paths of one plan: its saved state, the drop-in and the table file.
 struct Plan<'a> {
     target: &'a dyn Target,
     plan_id: &'a str,
@@ -362,6 +381,15 @@ impl Plan<'_> {
 
     fn table(&self) -> String {
         format!("seawall-{}", self.plan_id)
+    }
+
+    /// The name of the table file, which the fact `seawall_tables` and [`load_tables`] read.
+    fn table_file_name(&self) -> String {
+        format!("{}.nft", self.table())
+    }
+
+    fn table_file(&self) -> PathBuf {
+        self.target.tables_dir().join(self.table_file_name())
     }
 
     fn timer(&self) -> String {
@@ -396,7 +424,7 @@ fn perform_ssh(plan: &Plan<'_>) -> Option<String> {
         &target.drop_in_dir(),
         DROP_IN_NAME,
         DROP_IN_TEXT.as_bytes(),
-        target.drop_in_owner(),
+        target.file_owner(),
         0o644,
     )
     .is_err()
@@ -575,6 +603,86 @@ fn firewall_rules(table: &str, port: u16, addresses: &str) -> String {
     rules
 }
 
+/// The rules of the step's table, from the words that [`check_step`] checked.
+fn step_rules(plan: &Plan<'_>, step: &Step) -> Result<String, String> {
+    let [port, addresses] = step.words.as_slice() else {
+        return Err("the step has no port and addresses".to_string());
+    };
+    let port = port
+        .parse::<u16>()
+        .map_err(|_| "the port is not valid".to_string())?;
+    Ok(firewall_rules(&plan.table(), port, addresses))
+}
+
+/// The text of a table file. `nft` runs it as one transaction: the first two lines remove a table
+/// that is loaded already, and make sure that the removal finds one. So a load never doubles the
+/// rules.
+fn table_file_text(table: &str, rules: &str) -> String {
+    format!("table inet {table}\ndelete table inet {table}\n{rules}")
+}
+
+/// Whether the boot unit is enabled for every boot. The printed word decides, because
+/// `systemctl is-enabled` also exits 0 for a unit that is enabled until the next restart only.
+fn boot_unit_enabled(target: &dyn Target) -> bool {
+    output_of(target, Program::Systemctl, &["is-enabled", BOOT_UNIT])
+        .is_some_and(|state| state == "enabled")
+}
+
+/// The reason of a target whose boot unit is not enabled.
+fn boot_unit_reason() -> String {
+    format!("{BOOT_UNIT} is not enabled, so the table would not survive a restart")
+}
+
+/// Removes the table file, and a temporary file that a killed run left. Only the first can fail
+/// the removal, because nothing loads the temporary name.
+fn remove_table_file(plan: &Plan<'_>) -> Result<(), String> {
+    let temporary = fsops::temporary_name(&plan.table_file_name());
+    let _ = fsops::remove_file(&plan.target.tables_dir().join(temporary));
+    let file = plan.table_file();
+    fsops::remove_synced(&file).map_err(|_| format!("cannot remove {}", file.display()))
+}
+
+/// Takes back the table file of a step that is not kept. Gives the reason, with the file that is
+/// left when the removal fails.
+fn take_back_table(plan: &Plan<'_>, reason: String) -> String {
+    match remove_table_file(plan) {
+        Ok(()) => reason,
+        Err(_) => format!(
+            "{reason}, and {} is left and cannot be removed",
+            plan.table_file().display()
+        ),
+    }
+}
+
+/// Makes the step's table last over a restart: the boot unit is enabled, and the table file holds
+/// the rules that `apply` loaded. Gives whether this call wrote the file. A file that already
+/// holds them stays as it is. A failed write leaves no file, or its reason names the file.
+fn keep_table(plan: &Plan<'_>, step: &Step) -> Result<bool, String> {
+    let target = plan.target;
+    let owner = target.file_owner();
+    if !boot_unit_enabled(target) {
+        return Err(boot_unit_reason());
+    }
+    let text = table_file_text(&plan.table(), &step_rules(plan, step)?);
+    let dir = target.tables_dir();
+    fsops::ensure_owned_dir(&dir, owner, 0o755).map_err(|e| format!("{} {e}", dir.display()))?;
+    let file = plan.table_file();
+    if fsops::read_owned_file(&file, owner.0, text.len()).is_ok_and(|b| b == text.as_bytes()) {
+        // A run that was killed after its rename can have left the folder unsynced.
+        return match fsops::sync_dir(&dir) {
+            Ok(()) => Ok(false),
+            Err(_) => Err(format!("cannot sync {}", dir.display())),
+        };
+    }
+    match fsops::write_replace(&dir, &plan.table_file_name(), text.as_bytes(), owner, 0o644) {
+        Ok(()) => Ok(true),
+        Err(_) => Err(take_back_table(
+            plan,
+            format!("cannot write {}", file.display()),
+        )),
+    }
+}
+
 /// The table drops new TCP connections to the port from addresses outside the list, and accepts
 /// every other packet. nftables drops a packet that any base chain drops, so the other tables
 /// keep their own rules.
@@ -582,11 +690,10 @@ fn perform_firewall(plan: &Plan<'_>, step: &Step) -> Option<String> {
     let target = plan.target;
     let table = plan.table();
     let port_word = step.words[0].as_str();
-    // check_step checked the port, so the parse does not fail.
-    let Ok(port) = port_word.parse::<u16>() else {
-        return Some("the port is not valid".to_string());
+    let rules = match step_rules(plan, step) {
+        Ok(rules) => rules,
+        Err(why) => return Some(why),
     };
-    let rules = firewall_rules(&table, port, &step.words[1]);
     if !ok(target.status_with_input(Program::Nft, &["-f", "-"], rules.as_bytes())) {
         return Some("nft -f refused the table".to_string());
     }
@@ -610,9 +717,14 @@ fn perform_firewall(plan: &Plan<'_>, step: &Step) -> Option<String> {
     }
 }
 
-/// A table that is already gone counts as restored.
+/// Removes the table file, then the table, so that a failure half way never leaves a file whose
+/// table is gone: a restart would bring that table back. A file or a table that is already gone
+/// counts as restored.
 fn restore_firewall(plan: &Plan<'_>) -> Option<String> {
     let target = plan.target;
+    if let Err(why) = remove_table_file(plan) {
+        return Some(why);
+    }
     let table = plan.table();
     let _ = target.status(Program::Nft, &["delete", "table", "inet", &table]);
     match table_present(target, &table) {
@@ -729,7 +841,21 @@ pub fn apply(
             }
         }
         StepType::FirewallRestrictPort => match table_present(target, &plan.table()) {
-            Table::Absent => {}
+            Table::Absent => {
+                // A table that a restart removes is no fix, and a file of the same name would
+                // bring a rule back after a restart before the confirm.
+                if !boot_unit_enabled(target) {
+                    return quit(EXIT_CANNOT, boot_unit_reason());
+                }
+                let dir = target.tables_dir();
+                if let Err(e) = fsops::check_owned_dir(&dir, target.file_owner().0) {
+                    return quit(EXIT_CANNOT, format!("{} {e}", dir.display()));
+                }
+                let file = plan.table_file();
+                if fsops::exists_or_link(&file) {
+                    return quit(EXIT_CANNOT, format!("{} already exists", file.display()));
+                }
+            }
             Table::Present => {
                 return quit(
                     EXIT_CANNOT,
@@ -818,7 +944,14 @@ pub fn apply(
     let step_why = match step.step {
         StepType::SshDisablePasswordLogin => perform_ssh(&plan),
         StepType::AccountLock => perform_account(&plan, &step),
-        StepType::FirewallRestrictPort => perform_firewall(&plan, &step),
+        // With a guard delay, confirm writes the table file.
+        StepType::FirewallRestrictPort => perform_firewall(&plan, &step).or_else(|| {
+            if delay.is_none() {
+                keep_table(&plan, &step).err()
+            } else {
+                None
+            }
+        }),
         _ => Some(NOT_PERFORMED.to_string()),
     };
     let Some(step_why) = step_why else {
@@ -896,8 +1029,40 @@ fn write_mode_plan<'a>(
     Ok((plan, timer_run, lock))
 }
 
+/// The step of a saved state, read and checked again. The words are checked one by one, and the
+/// line must read back the same. The shell splits the line on blanks, tabs and newlines.
+fn saved_step(plan: &Plan<'_>) -> Result<Step, String> {
+    let plan_id = plan.plan_id;
+    let step_file = plan.saved.join("step");
+    if !fsops::is_file(&step_file) || fsops::is_link(&step_file) {
+        return Err(format!("the saved state of {plan_id} has no step file"));
+    }
+    let Some(line) = read(&step_file) else {
+        return Err(format!("cannot read the saved state of {plan_id}"));
+    };
+    if line.contains('\n') {
+        return Err(format!("the step file of {plan_id} has more than one line"));
+    }
+    let words: Vec<&str> = line
+        .split([' ', '\t', '\n'])
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .split_first()
+        .filter(|_| words.len() <= 3)
+        .and_then(|(&name, parameters)| Step::new(StepType::implemented(name)?, parameters).ok())
+        .filter(|s| s.line == line)
+        .ok_or_else(|| format!("the step file of {plan_id} breaks the input rules"))
+}
+
 /// `confirm <plan id>`: stops the reverse timer and its service. The saved state stays, so that
 /// a later reverse can restore it.
+///
+/// For `firewall_restrict_port`, it first writes the table file ([`keep_table`]), so a failed
+/// write leaves the timer armed and the target reverses the step by itself. A `confirm` that fails
+/// after it wrote the file removes the file again. It never removes a file that was there before
+/// it started with the right text, because an earlier `confirm` can have made that fix last. It
+/// leaves no `reverse-failed` marker, so it can be sent again.
 pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     let (plan, _, _lock) = write_mode_plan(target, false, plan_id)?;
     // After a failed reverse, the units stay as they are, so a loaded timer still runs.
@@ -909,18 +1074,45 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
             ),
         );
     }
-    if !stop_unit(target, &plan.timer()) {
-        return quit(
+    let step = match saved_step(&plan) {
+        Ok(step) => step,
+        Err(why) => return quit(EXIT_CHANGED, why),
+    };
+    let mut wrote = false;
+    if step.step == StepType::FirewallRestrictPort {
+        let table = plan.table();
+        match table_present(target, &table) {
+            Table::Present => {}
+            Table::Absent => {
+                return quit(
+                    EXIT_CANNOT,
+                    format!("the table inet {table} is not loaded, so there is no fix to confirm"),
+                );
+            }
+            Table::Failed => return quit(EXIT_CHANGED, "nft list tables failed"),
+        }
+        wrote = match keep_table(&plan, &step) {
+            Ok(wrote) => wrote,
+            Err(why) => return quit(EXIT_CHANGED, why),
+        };
+    }
+    let cannot_stop = |what: &str| {
+        let why = format!("cannot stop the reverse {what} of {plan_id}");
+        quit(
             EXIT_CHANGED,
-            format!("cannot stop the reverse timer of {plan_id}"),
-        );
+            if wrote {
+                take_back_table(&plan, why)
+            } else {
+                why
+            },
+        )
+    };
+    if !stop_unit(target, &plan.timer()) {
+        return cannot_stop("timer");
     }
     // Stopping the service ends a reverse that the timer started and that waits for the lock.
     if !stop_unit(target, &plan.service()) {
-        return quit(
-            EXIT_CHANGED,
-            format!("cannot stop the reverse service of {plan_id}"),
-        );
+        return cannot_stop("service");
     }
     Ok(())
 }
@@ -931,45 +1123,9 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
 pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     let (plan, timer_run, _lock) = write_mode_plan(target, true, plan_id)?;
     let saved = &plan.saved;
-    let step_file = saved.join("step");
-    if !fsops::is_file(&step_file) || fsops::is_link(&step_file) {
-        return fail_reverse(
-            saved,
-            format!("the saved state of {plan_id} has no step file"),
-        );
-    }
-    let Some(line) = read(&step_file) else {
-        return fail_reverse(saved, format!("cannot read the saved state of {plan_id}"));
-    };
-    if line.contains('\n') {
-        return fail_reverse(
-            saved,
-            format!("the step file of {plan_id} has more than one line"),
-        );
-    }
-    // The words are checked one by one, and the line must read back the same. The shell splits
-    // the line on blanks, tabs and newlines.
-    let broken = || {
-        fail_reverse(
-            saved,
-            format!("the step file of {plan_id} breaks the input rules"),
-        )
-    };
-    let words: Vec<&str> = line
-        .split([' ', '\t', '\n'])
-        .filter(|w| !w.is_empty())
-        .collect();
-    let Some((&name, parameters)) = words.split_first() else {
-        return broken();
-    };
-    if words.len() > 3 {
-        return broken();
-    }
-    let Some(step) = StepType::implemented(name)
-        .and_then(|s| Step::new(s, parameters).ok())
-        .filter(|s| s.line == line)
-    else {
-        return broken();
+    let step = match saved_step(&plan) {
+        Ok(step) => step,
+        Err(why) => return fail_reverse(saved, why),
     };
     match step.step {
         StepType::AccountLock => {
@@ -1005,7 +1161,7 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
             }
         }
         StepType::SshDisablePasswordLogin => {}
-        _ => return broken(),
+        _ => return fail_reverse(saved, NOT_PERFORMED),
     }
     // Also when the timer started this reverse.
     if !stop_unit(target, &plan.timer()) {
@@ -1033,6 +1189,60 @@ pub fn reverse(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// `load-tables`: loads each table file of [`Target::tables_dir`], sorted by name, as the boot unit
+/// [`BOOT_UNIT`] and the drop-in of `nftables.service` run it. A name that is not a table of
+/// Seawall is left out. A file that fails does not stop the others, and the one reason names every
+/// table that failed. A missing folder, or a folder with no table file, is no failure. A folder
+/// or a file that someone else can change is never loaded.
+///
+/// It takes the lock of the write modes, so that it never loads a table between the two removals
+/// of a reverse. Only `apply` creates the folder of the lock, so without that folder no write mode
+/// runs, and the tables load without the lock.
+pub fn load_tables(target: &dyn Target) -> Result<(), Failure> {
+    enter_write_mode();
+    let _lock = if fsops::is_directory(&target.state_dir()) {
+        Some(take_lock(target, false, EXIT_CANNOT)?)
+    } else {
+        None
+    };
+    let dir = target.tables_dir();
+    let owner = target.file_owner().0;
+    let names = match fsops::list_owned_dir(&dir, owner) {
+        Ok(names) => names,
+        Err(fsops::OwnedDirError::Missing) => return Ok(()),
+        Err(e) => {
+            return quit(
+                EXIT_CANNOT,
+                format!("{} {e}, so no table is loaded", dir.display()),
+            );
+        }
+    };
+    let mut tables: Vec<&str> = names
+        .iter()
+        .filter_map(|name| name.strip_suffix(".nft"))
+        .filter(|table| valid_seawall_table(table))
+        .collect();
+    tables.sort_unstable();
+    // nft accepts an empty file, so the table must also be there after the load.
+    let load = |table: &str| {
+        fsops::read_owned_file(&dir.join(format!("{table}.nft")), owner, MAX_TABLE_FILE).is_ok_and(
+            |text| {
+                text.len() <= MAX_TABLE_FILE
+                    && ok(target.status_with_input(Program::Nft, &["-f", "-"], &text))
+                    && ok(target.status(Program::Nft, &["list", "table", "inet", table]))
+            },
+        )
+    };
+    let failed: Vec<&str> = tables.into_iter().filter(|table| !load(table)).collect();
+    if failed.is_empty() {
+        return Ok(());
+    }
+    quit(
+        EXIT_CANNOT,
+        format!("cannot load the tables {}", failed.join(", ")),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1055,6 +1265,9 @@ mod tests {
         Missing,
     }
 
+    /// What happens on the machine when a program is called.
+    type Hook = fn(&Fake);
+
     /// A machine in a temporary folder with a fake program runner. A program with no reply exits
     /// 0 and prints nothing. A program with several replies gives them in order, the last one
     /// again and again.
@@ -1071,6 +1284,8 @@ mod tests {
         now: u64,
         /// The values that the clock gives first, one for each read, before `now`.
         ticks: RefCell<VecDeque<u64>>,
+        /// What happens on the machine when a program is called, once for each command.
+        hooks: RefCell<HashMap<String, Hook>>,
     }
 
     impl Fake {
@@ -1085,7 +1300,10 @@ mod tests {
             std::fs::create_dir_all(root.join("sshd_config.d")).unwrap();
             Self {
                 root,
-                replies: RefCell::new(HashMap::new()),
+                replies: RefCell::new(HashMap::from([(
+                    ENABLED.to_string(),
+                    VecDeque::from([Reply::Exit(0, "enabled".to_string())]),
+                )])),
                 facts: RefCell::new(HashMap::new()),
                 calls: RefCell::new(Vec::new()),
                 inputs: RefCell::new(Vec::new()),
@@ -1095,7 +1313,37 @@ mod tests {
                 approvers: Ok(testing::approvers("alice", testing::APPROVER)),
                 now: testing::NOW,
                 ticks: RefCell::new(VecDeque::new()),
+                hooks: RefCell::new(HashMap::new()),
             }
+        }
+
+        /// Runs `hook` at the next call of `command`, before its reply.
+        fn on(self, command: &str, hook: Hook) -> Self {
+            self.hooks.borrow_mut().insert(command.to_string(), hook);
+            self
+        }
+
+        fn tables(&self) -> PathBuf {
+            self.root.join("nftables")
+        }
+
+        fn table_file(&self) -> PathBuf {
+            self.tables().join("seawall-p1.nft")
+        }
+
+        /// The folder of the table files with these files.
+        fn with_tables(self, files: &[(&str, &str)]) -> Self {
+            std::fs::create_dir_all(self.tables()).unwrap();
+            chmod(&self.tables(), 0o755);
+            for (name, text) in files {
+                std::fs::write(self.tables().join(name), text).unwrap();
+                chmod(&self.tables().join(name), 0o644);
+            }
+            self
+        }
+
+        fn called(&self, command: &str) -> bool {
+            self.calls.borrow().iter().any(|c| c == command)
         }
 
         fn reply(self, command: &str, replies: &[(i32, &str)]) -> Self {
@@ -1147,6 +1395,10 @@ mod tests {
             } else {
                 self.calls.borrow_mut().push(key.clone());
             }
+            let hook = self.hooks.borrow_mut().remove(&key);
+            if let Some(hook) = hook {
+                hook(self);
+            }
             self.next(&key)
         }
 
@@ -1178,8 +1430,21 @@ mod tests {
 
     impl Drop for Fake {
         fn drop(&mut self) {
+            // A test can have taken the write permission of the folder.
+            if self.tables().is_dir() && !fsops::is_link(&self.tables()) {
+                chmod(&self.tables(), 0o755);
+            }
             let _ = std::fs::remove_dir_all(&self.root);
         }
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Whether the test runs as root, for which a folder with no write permission takes writes.
+    fn is_root() -> bool {
+        rustix::process::getuid().is_root()
     }
 
     impl SigEnv for Fake {
@@ -1234,7 +1499,11 @@ mod tests {
             self.root.join("sshd_config.d")
         }
 
-        fn drop_in_owner(&self) -> (u32, u32) {
+        fn tables_dir(&self) -> PathBuf {
+            self.tables()
+        }
+
+        fn file_owner(&self) -> (u32, u32) {
             (
                 rustix::process::getuid().as_raw(),
                 rustix::process::getgid().as_raw(),
@@ -1321,6 +1590,12 @@ mod tests {
         std::fs::read_to_string(path).unwrap()
     }
 
+    const ENABLED: &str = "systemctl is-enabled seawall-firewall.service";
+    const STOP_TIMER: &str = "systemctl stop seawall-reverse-p1.timer";
+    const STOP_SERVICE: &str = "systemctl stop seawall-reverse-p1.service";
+    const LIST: &str = "nft list tables";
+    const DELETE: &str = "nft delete table inet seawall-p1";
+    const LOADED: (i32, &str) = (0, "table inet seawall-p1");
     const LOAD_TIMER: &str = "systemctl show -p LoadState --value seawall-reverse-p1.timer";
     const LOAD_SERVICE: &str = "systemctl show -p LoadState --value seawall-reverse-p1.service";
     const MAIN_PID: &str = "systemctl show -p MainPID --value seawall-reverse-p1.service";
@@ -1361,7 +1636,7 @@ mod tests {
             !fake
                 .root
                 .join("sshd_config.d")
-                .join(fsops::DROP_IN_NEW)
+                .join(fsops::temporary_name(DROP_IN_NAME))
                 .exists()
         );
         let state = std::fs::metadata(fake.state()).unwrap();
@@ -1379,7 +1654,9 @@ mod tests {
         let before = std::fs::metadata(fake.drop_in()).unwrap();
         // A stale temporary file from a killed run is replaced.
         std::fs::write(
-            fake.root.join("sshd_config.d").join(fsops::DROP_IN_NEW),
+            fake.root
+                .join("sshd_config.d")
+                .join(fsops::temporary_name(DROP_IN_NAME)),
             "x",
         )
         .unwrap();
@@ -1422,7 +1699,7 @@ mod tests {
             !fake
                 .root
                 .join("sshd_config.d")
-                .join(fsops::DROP_IN_NEW)
+                .join(fsops::temporary_name(DROP_IN_NAME))
                 .exists()
         );
         let calls = fake.calls();
@@ -1549,9 +1826,11 @@ mod tests {
             [
                 LOAD_TIMER,
                 "nft list tables",
+                ENABLED,
                 "nft -f -",
                 "nft list table inet seawall-p1",
                 "fact listening 22",
+                ENABLED,
             ]
         );
         assert_eq!(
@@ -1870,7 +2149,7 @@ mod tests {
         );
         assert!(fake.calls().is_empty());
         let fake = Fake::new("confirm-timer")
-            .with_saved(&[])
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
             .reply("systemctl stop seawall-reverse-p1.timer", &[(1, "")])
             .reply(LOAD_TIMER, &[(0, "loaded")]);
         assert_eq!(
@@ -1878,7 +2157,7 @@ mod tests {
             fail(2, "cannot stop the reverse timer of p1")
         );
         let fake = Fake::new("confirm-service")
-            .with_saved(&[])
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
             .reply("systemctl stop seawall-reverse-p1.service", &[(1, "")])
             .reply(LOAD_SERVICE, &[(1, "")]);
         assert_eq!(
@@ -1887,7 +2166,7 @@ mod tests {
         );
         // A unit that is not loaded counts as stopped.
         let fake = Fake::new("confirm-gone")
-            .with_saved(&[])
+            .with_saved(&[("step", "ssh_disable_password_login\n")])
             .reply("systemctl stop seawall-reverse-p1.timer", &[(5, "")])
             .reply(LOAD_TIMER, &[(0, "not-found")]);
         assert_eq!(confirm(&fake, P), Ok(()));
@@ -2241,6 +2520,602 @@ mod tests {
             ["nft delete table inet seawall-p1", "nft list tables"]
         );
         assert!(!fake.saved().exists());
+    }
+
+    // --- the table file -------------------------------------------------------------------------
+
+    /// The saved state of an applied step, as the helper before the table file left it too.
+    const FW_SAVED: [(&str, &str); 2] = [
+        ("step", "firewall_restrict_port 22 10.0.0.1\n"),
+        ("table", "seawall-p1\n"),
+    ];
+
+    /// The exact text of the table file of [`FW_SAVED`].
+    fn file_text() -> String {
+        format!(
+            "table inet seawall-p1\ndelete table inet seawall-p1\n{}",
+            firewall_rules("seawall-p1", 22, "10.0.0.1")
+        )
+    }
+
+    fn apply_fw(fake: &Fake, delay: Option<u32>) -> Result<(), Failure> {
+        apply_call(
+            fake,
+            StepType::FirewallRestrictPort,
+            &words(&["22", "10.0.0.1"]),
+            delay,
+        )
+    }
+
+    /// A machine on which the step works.
+    fn fw(name: &str) -> Fake {
+        Fake::new(name).fact("listening 22", &["non-local firewall=restricted"])
+    }
+
+    /// A machine with the step applied under a guard and its table loaded.
+    fn guarded(name: &str) -> Fake {
+        Fake::new(name).with_saved(&FW_SAVED).reply(LIST, &[LOADED])
+    }
+
+    /// Puts a link to a folder in the place of the table folder.
+    fn link_tables(fake: &Fake) {
+        let real = fake.root.join("elsewhere");
+        std::fs::create_dir(&real).unwrap();
+        chmod(&real, 0o755);
+        let _ = std::fs::remove_dir_all(fake.tables());
+        symlink(&real, fake.tables()).unwrap();
+    }
+
+    fn no_marker(fake: &Fake) {
+        assert!(!fake.saved().join("reverse-failed").exists());
+    }
+
+    fn entries(dir: &Path) -> usize {
+        std::fs::read_dir(dir).unwrap().count()
+    }
+
+    #[test]
+    fn a_guarded_apply_leaves_the_file_to_confirm() {
+        let fake = fw("file-guard");
+        assert_eq!(apply_fw(&fake, Some(300)), Ok(()));
+        assert!(!fake.tables().exists());
+    }
+
+    #[test]
+    fn an_apply_with_no_guard_writes_the_file() {
+        let fake = fw("file-apply");
+        assert_eq!(apply_fw(&fake, None), Ok(()));
+        assert_eq!(text(&fake.table_file()), file_text());
+        // The file holds the text that nft loaded, after its two lines.
+        assert!(file_text().ends_with(&fake.inputs.borrow()[0]));
+        let owner = fake.file_owner();
+        for (path, mode) in [(fake.table_file(), 0o644), (fake.tables(), 0o755)] {
+            let meta = std::fs::metadata(&path).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o7777, mode, "{path:?}");
+            assert_eq!((meta.uid(), meta.gid()), owner, "{path:?}");
+        }
+        assert_eq!(entries(&fake.tables()), 1);
+    }
+
+    #[test]
+    fn a_failed_apply_leaves_neither_file_nor_table() {
+        let fake = fw("file-step-fails").reply("nft -f -", &[(1, "")]);
+        assert_eq!(
+            apply_fw(&fake, None),
+            fail(1, "nft -f refused the table. The state is restored")
+        );
+        assert!(!fake.table_file().exists());
+        assert!(fake.called(DELETE));
+
+        // The folder turns into a link after the precondition, so the write fails.
+        let fake = fw("file-late-link").on("nft -f -", link_tables);
+        let reason = format!(
+            "{} is not a folder, or has a link on its path. The state is restored",
+            fake.tables().display()
+        );
+        assert_eq!(apply_fw(&fake, None), fail(1, &reason));
+        assert!(fake.called(DELETE));
+        assert_eq!(entries(&fake.root.join("elsewhere")), 0);
+        assert!(!fake.saved().exists());
+
+        // The unit is disabled after the precondition.
+        let fake = fw("file-late-unit").reply(ENABLED, &[(0, "enabled"), (1, "disabled")]);
+        assert_eq!(
+            apply_fw(&fake, None),
+            fail(
+                1,
+                "seawall-firewall.service is not enabled, so the table would not survive a \
+                 restart. The state is restored"
+            )
+        );
+        assert!(fake.called(DELETE));
+    }
+
+    #[test]
+    fn apply_firewall_refuses_what_would_not_last() {
+        let refused = |fake: &Fake, reason: &str| {
+            for delay in [None, Some(300)] {
+                assert_eq!(apply_fw(fake, delay), fail(1, reason));
+            }
+            // Before the nonce, the saved state, the timer and the step.
+            assert!(!fake.state().join("signed").exists(), "{reason}");
+            assert!(!fake.saved().exists(), "{reason}");
+            let calls = fake.calls();
+            assert!(
+                !calls
+                    .iter()
+                    .any(|c| c.starts_with("systemd-run") || c == "nft -f -"),
+                "{calls:?}"
+            );
+        };
+        let unit = "seawall-firewall.service is not enabled, so the table would not survive a \
+                    restart";
+        for (i, reply) in [
+            (1, "disabled"),
+            (0, "enabled-runtime"),
+            (4, "not-found"),
+            (1, "enabled"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let fake = fw(&format!("unit-{i}")).reply(ENABLED, &[reply]);
+            refused(&fake, unit);
+            assert!(!fake.tables().exists());
+        }
+        refused(&fw("unit-missing").missing(ENABLED), unit);
+
+        let fake = fw("old-file").with_tables(&[("seawall-p1.nft", "old")]);
+        refused(
+            &fake,
+            &format!("{} already exists", fake.table_file().display()),
+        );
+        assert_eq!(text(&fake.table_file()), "old");
+
+        let not_folder = "is not a folder, or has a link on its path";
+        let fake = fw("folder-link");
+        link_tables(&fake);
+        refused(&fake, &format!("{} {not_folder}", fake.tables().display()));
+        let fake = fw("folder-file");
+        std::fs::write(fake.tables(), "").unwrap();
+        refused(&fake, &format!("{} {not_folder}", fake.tables().display()));
+        for mode in [0o775, 0o757] {
+            let fake = fw(&format!("folder-{mode:o}")).with_tables(&[]);
+            chmod(&fake.tables(), mode);
+            refused(
+                &fake,
+                &format!(
+                    "{} is writable by its group or by others",
+                    fake.tables().display()
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn confirm_writes_the_file_before_it_stops_the_timer() {
+        let fake = guarded("keep").on(STOP_TIMER, |f| {
+            assert_eq!(text(&f.table_file()), file_text());
+        });
+        assert_eq!(confirm(&fake, P), Ok(()));
+        assert_eq!(fake.calls(), [LIST, ENABLED, STOP_TIMER, STOP_SERVICE]);
+        assert_eq!(text(&fake.table_file()), file_text());
+        let meta = std::fs::metadata(fake.table_file()).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
+        // The file has the text of the apply.
+        let applied = fw("keep-apply");
+        assert_eq!(apply_fw(&applied, Some(300)), Ok(()));
+        assert!(file_text().ends_with(&applied.inputs.borrow()[0]));
+        assert!(fake.saved().join("step").exists());
+    }
+
+    #[test]
+    fn confirm_of_a_table_that_is_gone_exits_1() {
+        let fake = guarded("gone").reply(LIST, &[(0, "table inet seawall-p10")]);
+        assert_eq!(
+            confirm(&fake, P),
+            fail(
+                1,
+                "the table inet seawall-p1 is not loaded, so there is no fix to confirm"
+            )
+        );
+        assert_eq!(fake.calls(), [LIST]);
+        assert!(!fake.tables().exists());
+        no_marker(&fake);
+    }
+
+    #[test]
+    fn a_confirm_that_cannot_keep_the_table_leaves_the_timer_armed() {
+        let check = |fake: &Fake, reason: &str| {
+            assert_eq!(confirm(fake, P), fail(2, reason));
+            let calls = fake.calls();
+            assert!(!calls.iter().any(|c| c.contains(" stop ")), "{calls:?}");
+            assert!(!fake.table_file().exists(), "{reason}");
+            no_marker(fake);
+        };
+        check(
+            &guarded("keep-nft").reply(LIST, &[(1, "")]),
+            "nft list tables failed",
+        );
+        check(
+            &guarded("keep-unit").reply(ENABLED, &[(1, "disabled")]),
+            "seawall-firewall.service is not enabled, so the table would not survive a restart",
+        );
+        let fake = guarded("keep-mode").with_tables(&[]);
+        chmod(&fake.tables(), 0o777);
+        check(
+            &fake,
+            &format!(
+                "{} is writable by its group or by others",
+                fake.tables().display()
+            ),
+        );
+        // A folder at the name of the file: the rename fails.
+        let fake = guarded("keep-rename").with_tables(&[]);
+        std::fs::create_dir(fake.table_file()).unwrap();
+        assert_eq!(
+            confirm(&fake, P),
+            fail(2, &format!("cannot write {}", fake.table_file().display()))
+        );
+        assert!(!fake.called(STOP_TIMER));
+        assert_eq!(entries(&fake.tables()), 1);
+        no_marker(&fake);
+        // Sent again after the cause is gone, it succeeds.
+        std::fs::remove_dir(fake.table_file()).unwrap();
+        assert_eq!(confirm(&fake, P), Ok(()));
+        assert_eq!(text(&fake.table_file()), file_text());
+
+        // The folder is a link: the reverse of the timer still removes the rule.
+        let fake = guarded("keep-link").reply(LIST, &[LOADED, (0, "")]);
+        link_tables(&fake);
+        check(
+            &fake,
+            &format!(
+                "{} is not a folder, or has a link on its path",
+                fake.tables().display()
+            ),
+        );
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(fake.called(DELETE));
+    }
+
+    #[test]
+    fn a_confirm_that_cannot_stop_a_unit_takes_the_file_back() {
+        for (i, (stop, load, what)) in [
+            (STOP_TIMER, LOAD_TIMER, "timer"),
+            (STOP_SERVICE, LOAD_SERVICE, "service"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let fake = guarded(&format!("stop-{i}"))
+                .reply(stop, &[(1, ""), (0, "")])
+                .reply(load, &[(0, "loaded")]);
+            let reason = format!("cannot stop the reverse {what} of p1");
+            assert_eq!(confirm(&fake, P), fail(2, &reason));
+            assert_eq!(entries(&fake.tables()), 0);
+            no_marker(&fake);
+            assert_eq!(confirm(&fake, P), Ok(()));
+            assert_eq!(text(&fake.table_file()), file_text());
+        }
+    }
+
+    /// A repeated confirm that fails keeps the file of the first one, whose fix was lasting.
+    #[test]
+    fn a_repeated_confirm_that_fails_keeps_the_file() {
+        let fake = guarded("repeat")
+            .reply(STOP_TIMER, &[(0, ""), (1, "")])
+            .reply(LOAD_TIMER, &[(1, "")]);
+        assert_eq!(confirm(&fake, P), Ok(()));
+        let inode = std::fs::metadata(fake.table_file()).unwrap().ino();
+        assert_eq!(
+            confirm(&fake, P),
+            fail(2, "cannot stop the reverse timer of p1")
+        );
+        assert_eq!(text(&fake.table_file()), file_text());
+        assert_eq!(std::fs::metadata(fake.table_file()).unwrap().ino(), inode);
+        no_marker(&fake);
+    }
+
+    #[test]
+    fn a_confirm_that_cannot_take_the_file_back_names_it() {
+        if is_root() {
+            eprintln!("skipped: root writes to a folder with no write permission");
+            return;
+        }
+        let fake = guarded("stuck-file")
+            .reply(LIST, &[LOADED, (0, "")])
+            .reply(LOAD_TIMER, &[(0, "loaded")])
+            .reply(STOP_TIMER, &[(1, ""), (0, "")])
+            .on(STOP_TIMER, |f| chmod(&f.tables(), 0o555));
+        let reason = format!(
+            "cannot stop the reverse timer of p1, and {} is left and cannot be removed",
+            fake.table_file().display()
+        );
+        assert_eq!(confirm(&fake, P), fail(2, &reason));
+        no_marker(&fake);
+        assert_eq!(
+            fake.calls(),
+            [LIST, ENABLED, STOP_TIMER, LOAD_TIMER].map(String::from)
+        );
+        // A later reverse that can remove the file removes both.
+        chmod(&fake.tables(), 0o755);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(!fake.table_file().exists());
+        assert!(fake.called(DELETE));
+    }
+
+    #[test]
+    fn confirm_reads_the_step_file() {
+        let fake = Fake::new("confirm-nostep").with_saved(&[]);
+        assert_eq!(
+            confirm(&fake, P),
+            fail(2, "the saved state of p1 has no step file")
+        );
+        assert!(fake.calls().is_empty());
+        no_marker(&fake);
+        let fake = Fake::new("confirm-broken")
+            .with_saved(&[("step", "firewall_restrict_port 0 10.0.0.1\n")]);
+        assert_eq!(
+            confirm(&fake, P),
+            fail(2, "the step file of p1 breaks the input rules")
+        );
+        assert!(fake.calls().is_empty());
+        no_marker(&fake);
+    }
+
+    #[test]
+    fn the_other_steps_never_touch_the_table_folder() {
+        for (i, step) in ["ssh_disable_password_login\n", "account_lock admin\n"]
+            .into_iter()
+            .enumerate()
+        {
+            let fake = Fake::new(&format!("other-{i}"))
+                .with_saved(&[("step", step), ("status", "L\n")])
+                .reply("passwd -S admin", &[(0, PASSWD_L)])
+                .with_tables(&[("seawall-p1.nft", "x")]);
+            assert_eq!(confirm(&fake, P), Ok(()));
+            assert_eq!(fake.calls(), [STOP_TIMER, STOP_SERVICE]);
+            assert_eq!(reverse(&fake, P), Ok(()));
+            assert_eq!(text(&fake.table_file()), "x");
+        }
+    }
+
+    #[test]
+    fn reverse_removes_the_file_before_the_table() {
+        let new = ".seawall-p1.nft.new";
+        let fake = Fake::new("rev-both")
+            .with_saved(&FW_SAVED)
+            .with_tables(&[("seawall-p1.nft", "x"), (new, "x"), ("seawall-p2.nft", "x")])
+            .on(DELETE, |f| assert!(!f.table_file().exists()));
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(fake.called(DELETE));
+        assert!(!fake.saved().exists());
+        // Only the other plan's file is left.
+        assert_eq!(entries(&fake.tables()), 1);
+        assert!(fake.tables().join("seawall-p2.nft").exists());
+        // No file: an empty folder. reverse_firewall_removes_the_table has no folder.
+        let fake = Fake::new("rev-nofile")
+            .with_saved(&FW_SAVED)
+            .with_tables(&[]);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        // No table: nft delete fails, and the list does not have it.
+        let fake = Fake::new("rev-notable")
+            .with_saved(&FW_SAVED)
+            .with_tables(&[("seawall-p1.nft", "x")])
+            .reply(DELETE, &[(1, "")]);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(!fake.table_file().exists());
+        // Neither.
+        let fake = Fake::new("rev-neither")
+            .with_saved(&FW_SAVED)
+            .reply(DELETE, &[(1, "")]);
+        assert_eq!(reverse(&fake, P), Ok(()));
+    }
+
+    #[test]
+    fn a_reverse_whose_nft_fails_has_removed_the_file() {
+        let fake = Fake::new("rev-nft")
+            .with_saved(&FW_SAVED)
+            .with_tables(&[("seawall-p1.nft", "x")])
+            .reply(LIST, &[LOADED, (0, "")]);
+        assert_eq!(
+            reverse(&fake, P),
+            fail(2, "nft delete table failed. The saved state stays")
+        );
+        assert!(!fake.table_file().exists());
+        assert!(fake.saved().join("reverse-failed").exists());
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(!fake.saved().exists());
+    }
+
+    #[test]
+    fn a_reverse_that_cannot_remove_the_file_keeps_the_table() {
+        if is_root() {
+            eprintln!("skipped: root writes to a folder with no write permission");
+            return;
+        }
+        let fake = Fake::new("rev-stuck")
+            .with_saved(&FW_SAVED)
+            .with_tables(&[("seawall-p1.nft", "x")]);
+        chmod(&fake.tables(), 0o555);
+        let reason = format!(
+            "cannot remove {}. The saved state stays",
+            fake.table_file().display()
+        );
+        assert_eq!(reverse(&fake, P), fail(2, &reason));
+        assert!(fake.saved().join("reverse-failed").exists());
+        assert!(!fake.called(DELETE));
+        // An absent name in the same folder does not keep the table.
+        let fake = Fake::new("rev-stuck-absent")
+            .with_saved(&FW_SAVED)
+            .with_tables(&[]);
+        chmod(&fake.tables(), 0o555);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert!(fake.called(DELETE));
+    }
+
+    /// The loader never loads from these places, so a guard still removes the rule.
+    #[test]
+    fn a_reverse_with_no_loadable_file_removes_the_table() {
+        let places: [Hook; 3] = [
+            link_tables,
+            |f| std::fs::write(f.tables(), "").unwrap(),
+            |f| std::fs::create_dir_all(f.table_file()).unwrap(),
+        ];
+        for (i, place) in places.into_iter().enumerate() {
+            for timer in [false, true] {
+                let mut fake = Fake::new(&format!("rev-place-{i}-{timer}")).with_saved(&FW_SAVED);
+                if timer {
+                    fake.cgroup = Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
+                }
+                place(&fake);
+                assert_eq!(reverse(&fake, P), Ok(()), "{i} {timer}");
+                assert!(fake.called(DELETE));
+                assert!(!fake.saved().exists());
+            }
+        }
+    }
+
+    // --- load-tables ----------------------------------------------------------------------------
+
+    #[test]
+    fn load_tables_with_nothing_to_load() {
+        let fake = Fake::new("load-none");
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert!(!fake.state().exists());
+        let fake = Fake::new("load-empty").with_tables(&[]);
+        assert_eq!(load_tables(&fake), Ok(()));
+        let fake = Fake::new("load-names").with_tables(&[
+            ("other.nft", "x"),
+            ("seawall-1p.nft", "x"),
+            ("seawall-p1.nft.bak", "x"),
+            (".seawall-p1.nft.new", "x"),
+            ("seawall-p1", "x"),
+        ]);
+        assert_eq!(load_tables(&fake), Ok(()));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn load_tables_loads_each_file_in_order() {
+        let fake = Fake::new("load-two")
+            .with_tables(&[("seawall-b.nft", "text b\n"), ("seawall-a.nft", "text a\n")]);
+        std::fs::create_dir(fake.state()).unwrap();
+        for _ in 0..2 {
+            fake.calls.borrow_mut().clear();
+            fake.inputs.borrow_mut().clear();
+            assert_eq!(load_tables(&fake), Ok(()));
+            assert_eq!(
+                fake.calls(),
+                [
+                    "nft -f -",
+                    "nft list table inet seawall-a",
+                    "nft -f -",
+                    "nft list table inet seawall-b",
+                ]
+            );
+            assert_eq!(*fake.inputs.borrow(), ["text a\n", "text b\n"]);
+        }
+        // The lock is free again after the run.
+        assert_eq!(confirm(&fake, P), fail(1, "no applied step for p1"));
+    }
+
+    #[test]
+    fn a_bad_file_does_not_stop_the_others() {
+        let files = [
+            ("seawall-a.nft", "a"),
+            ("seawall-b.nft", "bad"),
+            ("seawall-c.nft", "c"),
+        ];
+        let fake = Fake::new("load-bad")
+            .with_tables(&files)
+            .reply("nft -f -", &[(0, ""), (1, ""), (0, "")]);
+        assert_eq!(
+            load_tables(&fake),
+            fail(1, "cannot load the tables seawall-b")
+        );
+        assert!(fake.called("nft list table inet seawall-a"));
+        assert!(fake.called("nft list table inet seawall-c"));
+        // nft takes an empty file and loads nothing.
+        let fake = Fake::new("load-nothing")
+            .with_tables(&files)
+            .reply("nft list table inet seawall-a", &[(1, "")])
+            .reply("nft list table inet seawall-c", &[(1, "")]);
+        assert_eq!(
+            load_tables(&fake),
+            fail(1, "cannot load the tables seawall-a, seawall-c")
+        );
+        let fake = Fake::new("load-nonft")
+            .with_tables(&[("seawall-a.nft", "a")])
+            .missing("nft -f -");
+        assert_eq!(
+            load_tables(&fake),
+            fail(1, "cannot load the tables seawall-a")
+        );
+    }
+
+    #[test]
+    fn load_tables_loads_no_file_that_another_can_change() {
+        let fake = Fake::new("load-files").with_tables(&[
+            ("seawall-mode.nft", "x"),
+            ("seawall-long.nft", &"#".repeat(MAX_TABLE_FILE + 1)),
+        ]);
+        chmod(&fake.tables().join("seawall-mode.nft"), 0o664);
+        std::fs::write(fake.root.join("real"), "x").unwrap();
+        symlink(
+            fake.root.join("real"),
+            fake.tables().join("seawall-link.nft"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_tables(&fake),
+            fail(
+                1,
+                "cannot load the tables seawall-link, seawall-long, seawall-mode"
+            )
+        );
+        assert!(fake.calls().is_empty());
+
+        let fake = Fake::new("load-folder-mode").with_tables(&[("seawall-a.nft", "x")]);
+        chmod(&fake.tables(), 0o775);
+        let reason = format!(
+            "{} is writable by its group or by others, so no table is loaded",
+            fake.tables().display()
+        );
+        assert_eq!(load_tables(&fake), fail(1, &reason));
+        assert!(fake.calls().is_empty());
+        let fake = Fake::new("load-folder-link");
+        link_tables(&fake);
+        std::fs::write(fake.root.join("elsewhere/seawall-a.nft"), "x").unwrap();
+        let reason = format!(
+            "{} is not a folder, or has a link on its path, so no table is loaded",
+            fake.tables().display()
+        );
+        assert_eq!(load_tables(&fake), fail(1, &reason));
+        assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn load_tables_waits_for_the_lock() {
+        let fake = Fake::new("load-lock").with_tables(&[("seawall-a.nft", "x")]);
+        std::fs::create_dir(fake.state()).unwrap();
+        let held = fsops::open_lock(&fake.state().join(".lock")).unwrap();
+        fsops::lock(&held).unwrap();
+        let reason = format!(
+            "another run of the helper held {} for 60 seconds",
+            fake.state().join(".lock").display()
+        );
+        assert_eq!(load_tables(&fake), fail(1, &reason));
+        assert!(fake.calls().is_empty());
+        drop(held);
+        assert_eq!(load_tables(&fake), Ok(()));
+        // A lock that cannot be opened: nothing is loaded.
+        let fake = Fake::new("load-nolock").with_tables(&[("seawall-a.nft", "x")]);
+        std::fs::create_dir_all(fake.state().join(".lock")).unwrap();
+        let reason = format!("cannot open {}", fake.state().join(".lock").display());
+        assert_eq!(load_tables(&fake), fail(1, &reason));
+        assert!(fake.calls().is_empty());
     }
 
     // --- signed plans -----------------------------------------------------------------------
