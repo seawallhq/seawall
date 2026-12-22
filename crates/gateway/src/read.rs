@@ -902,6 +902,8 @@ mod tests {
             ("package_version", "openssh-server"),
             ("sshd_option", "permitrootlogin"),
             ("unit", "ssh.service"),
+            ("file_meta", "passwd"),
+            ("glob_meta", "bin_dirs"),
         ] {
             assert_eq!(
                 command(fact, Some(arg)).unwrap(),
@@ -910,11 +912,19 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 15);
+        assert_eq!(FACTS.len(), 17);
         for fact in FACTS {
-            let ok = ["root", "22", "libc6", "banner", "ssh.service"]
-                .iter()
-                .any(|arg| command(fact, Some(arg)).is_ok())
+            let ok = [
+                "root",
+                "22",
+                "libc6",
+                "banner",
+                "ssh.service",
+                "passwd",
+                "bin_dirs",
+            ]
+            .iter()
+            .any(|arg| command(fact, Some(arg)).is_ok())
                 || command(fact, None).is_ok();
             assert!(ok, "{fact}");
         }
@@ -953,6 +963,68 @@ mod tests {
         assert!(unit("-.mount"));
         assert!(!unit("ssh"));
         assert!(!unit("*.service"));
+
+        // A key of the fact's own table, never a path or a key of the other table.
+        assert!(command("file_meta", Some("/etc/passwd")).is_err());
+        assert!(command("file_meta", Some("bin_dirs")).is_err());
+        assert!(command("glob_meta", Some("/bin")).is_err());
+        assert!(command("glob_meta", Some("passwd")).is_err());
+    }
+
+    const TWO_FILES: &str = "/bin link 0777 root root\n/sbin link 0777 root root";
+
+    #[test]
+    fn only_glob_meta_of_the_file_facts_has_several_lines() {
+        let out = format!("{TWO_FILES}\n");
+        assert_eq!(
+            outcome("glob_meta", Some(0), out.as_bytes(), b""),
+            Ok(TWO_FILES.to_string())
+        );
+        let two = b"file 0644 root root\nfile 0644 root root\n";
+        assert_eq!(
+            outcome("file_meta", Some(0), two, b""),
+            Err(ReadError::HelperFailed(
+                "the helper printed more than one line".into()
+            ))
+        );
+        assert_eq!(
+            outcome("file_meta", Some(0), &two[..20], b""),
+            Ok("file 0644 root root".to_string())
+        );
+    }
+
+    /// In a batch, the value of `glob_meta` keeps its lines and has its own limit.
+    #[test]
+    fn a_batch_reads_the_file_facts() {
+        let word = |fact, word: &str| ReadKey {
+            fact,
+            words: vec![word.to_string()],
+        };
+        let reads = [
+            word(Fact::GlobMeta, "bin_dirs"),
+            word(Fact::FileMeta, "passwd"),
+        ];
+        assert_eq!(batch_output_limit(&reads), 262_144 + 65_536 + 2 * 32);
+        let entry = |index: usize, bytes: &str| {
+            let header = batch::header(index, EntryStatus::Ok, bytes.len());
+            format!("{header}{bytes}\n")
+        };
+        let out = entry(1, TWO_FILES) + &entry(2, "absent");
+        assert_eq!(
+            batch_results(&reads, out.as_bytes(), None).unwrap(),
+            [Ok(TWO_FILES.to_string()), Ok("absent".to_string())]
+        );
+        // An entry of 100 KiB fits `glob_meta` and is over the limit of `file_meta`.
+        let long = "a".repeat(100 * 1024);
+        let out = entry(1, &long) + &entry(2, &long);
+        let results = batch_results(&reads, out.as_bytes(), None).unwrap();
+        assert_eq!(results[0], Ok(long));
+        assert_eq!(
+            results[1],
+            Err(ReadError::HelperFailed(
+                "the output is over 65536 bytes".into()
+            ))
+        );
     }
 
     #[test]

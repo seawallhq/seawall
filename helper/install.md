@@ -201,7 +201,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables` and `active_units`. These print one plan id, key, value, keyword, socket, table or service per line.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units` and `glob_meta`. These print one plan id, key, value, keyword, socket, table, service or file per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -220,6 +220,19 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
 | `active_units` | None | One line `<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, sorted by name, such as `ssh.service notify active running 0`. The type is `-` for a unit that has none. A list with no service exits 1. The value has at most 256 KiB |
+| `file_meta` | A path id, such as `passwd` or `sshd_config`: a key of `PATH_FILES` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs) | `<type> <mode> <owner> <group>` of the path behind the id, such as `file 0640 root shadow`, or `absent` |
+| `glob_meta` | A glob id, such as `sudoers_d` or `bin_dirs`: a key of `GLOB_PATTERNS` in the same file | `<path> <type> <mode> <owner> <group>` for each file that matches the patterns behind the id, one per line and sorted by the path, or `absent` when none matches |
+
+`file_meta` and `glob_meta` print the metadata of files, never their content:
+
+*   The type is `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`. The helper does not follow a link at the end of a path. It prints the link itself, as for `/bin`.
+*   The mode has four octal digits, such as `0640` or `4755`.
+*   The owner and the group are names. An id with no name prints as its number.
+*   Some bytes of a path or a name print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
+*   A path that does not exist is `absent`. When the helper cannot read a path or a folder, the fact exits 1.
+*   The output of `glob_meta` is at most 256 KiB, which is about 1,600 journal files. A longer value exits 1. Every other fact prints at most 64 KiB.
+
+The path of a journal file holds the machine id of the target, as in `/var/log/journal/<machine id>/system.journal`. So the output of `glob_meta journal_dirs` and `glob_meta journal_files` holds it too. The machine id is no credential.
 
 `account_state` is `locked` only when the account is password-locked and expired. Password-locked means the letter `L` of `passwd -S`. Expired means that field 8 of `getent shadow <name>` is 1 or more and that today's day number has reached it. Any other state of an existing account is `unlocked`, so a half-locked account is still a finding.
 
@@ -270,6 +283,8 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` when the folder holds a table file |
 | `unit <unit>` | `systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- <unit>` |
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
+| `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
+| `glob_meta <glob id>` | The folders of the patterns, then the same for each match. The helper looks up each id once |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 

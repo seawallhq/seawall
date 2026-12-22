@@ -227,6 +227,34 @@ fn a_batch_prints_each_fact_as_a_single_inspect_does() {
     assert_eq!(got[0].0, EntryStatus::Ok);
 }
 
+/// `/bin` is a link to `/usr/bin` on both distributions. The helper prints the link and not the
+/// folder behind it.
+#[test]
+fn a_link_is_printed_as_a_link() {
+    write_cases_run();
+    let link = std::fs::symlink_metadata("/bin").unwrap();
+    assert!(link.is_symlink(), "/bin is no link on this machine");
+    let (status, bytes) = single(&["glob_meta", "bin_dirs"]);
+    assert_eq!(status, EntryStatus::Ok);
+    let value = String::from_utf8(bytes.clone()).unwrap();
+    let lines: Vec<&str> = value.lines().collect();
+    assert!(lines.contains(&"/bin link 0777 root root"), "{value}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("/usr/bin directory ")),
+        "{value}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("/bin directory")),
+        "{value}"
+    );
+    let out = batch_with(b"glob_meta bin_dirs\nfile_meta passwd\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        entries(&out.stdout),
+        [(status, bytes), single(&["file_meta", "passwd"])]
+    );
+}
+
 #[test]
 fn an_unknown_fact_in_a_batch_is_status_64() {
     write_cases_run();

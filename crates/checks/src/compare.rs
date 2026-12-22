@@ -266,14 +266,15 @@ impl Comparison {
     /// `version_below` needs [`ValueForm::DebianVersionOrNotInstalled`] and a Debian version.
     /// `has_line` and `lacks_line` need a form of several lines, and their text must be one line
     /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
-    /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, and
-    /// [`ValueForm::ActiveUnits`], which always has a line, do not fit it.
+    /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, [`ValueForm::GlobMeta`], which
+    /// prints `absent`, and [`ValueForm::ActiveUnits`], which always has a line, do not fit it.
     /// `int_below`, `int_above` and `list_has_any` need [`ValueForm::SshdOption`]. Each word of
     /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
     /// no blank at either end.
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
     /// and each comparison must be able to match its field ([`Self::fits_field`]). Every other
-    /// comparison reads a value that no form of today's facts has, so it fits none of them.
+    /// comparison fits no form. Of the fields of [`ValueForm::FileMeta`] and
+    /// [`ValueForm::GlobMeta`], no comparison reads one yet.
     pub fn fits(&self, form: ValueForm) -> bool {
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
@@ -287,7 +288,11 @@ impl Comparison {
             // refused at load and cannot fix the result.
             Self::HasLine(text) | Self::LacksLine(text) => form.multi_line() && one_line(text),
             Self::NotEmpty => {
-                form.multi_line() && !matches!(form, ValueForm::SshdOption | ValueForm::ActiveUnits)
+                form.multi_line()
+                    && !matches!(
+                        form,
+                        ValueForm::SshdOption | ValueForm::ActiveUnits | ValueForm::GlobMeta
+                    )
             }
             Self::IntBelow(_) | Self::IntAbove(_) => form == ValueForm::SshdOption,
             // Another word can never equal an element, so the check would always be clean.

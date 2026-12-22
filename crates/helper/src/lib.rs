@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 15
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 17
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -311,6 +311,8 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         Fact::PackageVersion => ("one package name", "the package name"),
         Fact::SshdOption => ("one keyword", "the keyword"),
         Fact::Unit => ("one unit name", "the unit name"),
+        Fact::FileMeta => ("one path id", "the path id"),
+        Fact::GlobMeta => ("one glob id", "the glob id"),
         Fact::SshPasswordLogin
         | Fact::HelperChecksum
         | Fact::Pending
@@ -363,6 +365,10 @@ mod tests {
                 "package_version takes one package name",
             ),
             (Fact::PackageVersion, form, "the package name is not valid"),
+            (Fact::FileMeta, count, "file_meta takes one path id"),
+            (Fact::FileMeta, form, "the path id is not valid"),
+            (Fact::GlobMeta, count, "glob_meta takes one glob id"),
+            (Fact::GlobMeta, form, "the glob id is not valid"),
             (
                 Fact::SshPasswordLogin,
                 count,

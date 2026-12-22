@@ -1,12 +1,14 @@
 //! The tables of the step types against the Fix column of
 //! docs/designs/check_library_catalogue.md: every table entry has a row, and the key of every row
-//! has an entry.
+//! has an entry. The paths and patterns behind the names, against the same catalogue and against
+//! the range captures of crates/checks.
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
 use protocol::steps::{STEP_TYPES, StepType};
+use protocol::tables::{GLOB_PATTERNS, GLOBS, PATH_FILES, PATHS, path_of, patterns_of};
 
 fn catalogue() -> String {
     let path =
@@ -170,6 +172,86 @@ fn each_table_is_sorted_with_no_entry_twice() {
         }
     }
     assert_eq!(entries, 220);
+}
+
+/// The words that follow `fact` in the catalogue, such as `passwd` in `file_meta passwd`.
+fn arguments_of<'a>(text: &'a str, fact: &str) -> BTreeSet<&'a str> {
+    text.split(&format!("`{fact} "))
+        .skip(1)
+        .map(|rest| rest.split(['`', ' ']).next().unwrap())
+        .collect()
+}
+
+/// The keys of the two tables of the facts are the entries of the step tables and the ids that the
+/// catalogue reads. The two path ids with no fix are only in the table of the fact.
+#[test]
+fn the_fact_tables_have_the_ids_of_the_catalogue() {
+    let no_fix = ["at_allow", "hosts_equiv"];
+    let paths: Vec<&str> = PATH_FILES.iter().map(|(id, _)| *id).collect();
+    let globs: Vec<&str> = GLOB_PATTERNS.iter().map(|(id, _)| *id).collect();
+    for ids in [&paths, &globs] {
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+    }
+    let with_fix: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|id| !no_fix.contains(id))
+        .collect();
+    assert_eq!(with_fix, PATHS);
+    assert_eq!(paths.len(), PATHS.len() + no_fix.len());
+    assert_eq!(globs, GLOBS);
+
+    let text = catalogue();
+    let set = |ids: &[&'static str]| ids.iter().copied().collect::<BTreeSet<&str>>();
+    assert_eq!(arguments_of(&text, "file_meta"), set(&paths));
+    assert_eq!(arguments_of(&text, "glob_meta"), set(&globs));
+
+    for (id, path) in PATH_FILES {
+        assert_eq!(path_of(id), Some(*path));
+    }
+    for (id, patterns) in GLOB_PATTERNS {
+        assert_eq!(patterns_of(id), Some(*patterns));
+    }
+    assert_eq!(path_of("bin_dirs"), None);
+    assert_eq!(patterns_of("passwd"), None);
+}
+
+fn capture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../checks/tests/fixtures/range")
+        .join(name);
+    fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// The range captures name each path and pattern of the two tables, and no other.
+#[test]
+fn the_fact_tables_are_the_paths_of_the_captures() {
+    for distribution in ["debian-13", "ubuntu-24.04"] {
+        // A line of `stat` ends in the path. An absent path is in quotes in its error.
+        let out = capture(&format!("stat-paths.clean.{distribution}"));
+        let err = capture(&format!("stat-paths.clean.{distribution}.stderr"));
+        let named: BTreeSet<&str> = out
+            .lines()
+            .map(|l| l.rsplit(' ').next().unwrap())
+            .chain(err.lines().map(|l| l.split('\'').nth(1).unwrap()))
+            .collect();
+        let paths: BTreeSet<&str> = PATH_FILES.iter().map(|(_, path)| *path).collect();
+        assert_eq!(paths.len(), PATH_FILES.len());
+        assert_eq!(named, paths, "{distribution}");
+
+        let globs = capture(&format!("stat-globs.clean.{distribution}"));
+        let mut named: Vec<(&str, Vec<&str>)> = globs
+            .lines()
+            .filter_map(|l| l.strip_prefix("# ")?.split_once(": "))
+            .map(|(id, patterns)| (id, patterns.split(' ').collect()))
+            .collect();
+        named.sort();
+        let table: Vec<(&str, Vec<&str>)> = GLOB_PATTERNS
+            .iter()
+            .map(|(id, patterns)| (*id, patterns.to_vec()))
+            .collect();
+        assert_eq!(named, table, "{distribution}");
+    }
 }
 
 /// The catalogue with one text replaced, which it must hold once.
