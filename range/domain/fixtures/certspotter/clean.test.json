@@ -1,0 +1,45 @@
+[
+	{
+		"id": "8000000007",
+		"tbs_sha256": "07e80df882c89f58a8a8ffb885235a18ac681878fb48edd8a8c345373a9c7c9c",
+		"cert_sha256": "969c3c37659b7d2f32ce65e60ab9162bb1b61eae1446899934552e614d7da804",
+		"dns_names": [
+			"clean.test",
+			"www.clean.test"
+		],
+		"pubkey_sha256": "c1e40644f6bf4183cef7f4f668244f841364b9c4d0a4ce04837faf439d52f81a",
+		"not_before": "2026-01-01T00:00:00Z",
+		"not_after": "2026-04-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000008",
+		"tbs_sha256": "e7b3c5027e0ab672fe5557989be8a59349c70bebad3ff6033d12a41075d2269a",
+		"cert_sha256": "8338163e5c96b3a9fd25a28cddcc2ba7784ba5ba3c6291eacdfadfa2942a75ad",
+		"dns_names": [
+			"mail.clean.test"
+		],
+		"pubkey_sha256": "f8107f001330cba0735079402070efe06290d780c1b0abbb18d0f0c001f0f360",
+		"not_before": "2026-02-01T00:00:00Z",
+		"not_after": "2026-05-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000009",
+		"tbs_sha256": "568b335fd1a38032d17a5d2203aaef2d8c59e015cf213f3d832956a52a71804d",
+		"cert_sha256": "16f9a6351237aad2b79a18c2a6ca9032a17a4e4ae1b2b622e8aa702da0903d80",
+		"dns_names": [
+			"mta-sts.clean.test"
+		],
+		"pubkey_sha256": "c34b285660ce8f81681cdc1c401cd41cd81c8c1c301c041c481c3c1c81448bf1",
+		"not_before": "2026-03-01T00:00:00Z",
+		"not_after": "2026-06-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	}
+]

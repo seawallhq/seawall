@@ -1,0 +1,15 @@
+; The reverse names of 10.89.0.0/24.
+$ORIGIN 0.89.10.in-addr.arpa.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+2 IN PTR root.range-infra.
+3 IN PTR ns-a.range.test.
+4 IN PTR ns-b.range.test.
+20 IN PTR www.range.test.
+21 IN PTR www.clean.test.
+22 IN PTR mail.range.test.
+23 IN PTR mail.clean.test.
+24 IN PTR shop.range.test.
+25 IN PTR ssh.range.test.

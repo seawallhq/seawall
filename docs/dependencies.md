@@ -1,6 +1,6 @@
 # Dependencies
 
-This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain`. The crates `gateway`, `lookup` and `cli` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper).
+This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain` and `range-stubs`. The crates `gateway`, `lookup`, `cli`, `range-stubs` and `range-test` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper).
 
 ## Libraries
 
@@ -9,15 +9,18 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm`, `kex-ecdh` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.66.2 |
-| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service. The tests of `gateway` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests | `gateway`, `executor`, `range-test`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
+| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service. The tests of `gateway` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel, and `macros`, `process`, `signal` and `sync` for the domain suite. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests. In `range-stubs` those six | `gateway`, `executor`, `range-test`, `range-stubs`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
 | DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain` | MIT OR Apache-2.0 | 0.26.4 |
+| TLS of the stub servers of the domain range | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `range-stubs` | Apache-2.0 OR ISC OR MIT | 0.23.49 |
+| TLS over a socket, for the same servers | `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12` | `range-stubs` | MIT OR Apache-2.0 | 0.26.6 |
+| Certificate and key files, for the same servers | `rustls-pki-types` | 1.16.0 | `std` | `range-stubs` | MIT OR Apache-2.0 | 1.16.0 |
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
 | Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `checks`, `domain`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
-| JSON | `serde_json` | 1.0.157 | `float_roundtrip`, and Default in `domain` | `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
+| JSON | `serde_json` | 1.0.157 | `float_roundtrip`, and Default in `domain` and `range-stubs` | `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
 | TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
-| Command line | `clap` | 4.6.10 | `derive` | `cli`, `lookup` | MIT OR Apache-2.0 | 4.6.10 |
+| Command line | `clap` | 4.6.10 | `derive` | `cli`, `lookup`, `range-stubs` | MIT OR Apache-2.0 | 4.6.10 |
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519`, and in `cli` `encryption` for the passphrase of `key create` and `fix approve` (`bcrypt-pbkdf` and AES). The CLI passes `rand::rng()`, whose `rand_core` 0.10 is the one of `ssh-key` 0.7.0 | `cli`, `russh`, and `range-test` through `russh::keys` for the signatures of its signed plans | Apache-2.0 OR MIT | 0.7.1 |
 | Passphrase prompt without echo | `rpassword` | 7.5.5 | Default | `cli` | Apache-2.0 | 7.5.5 |
 | Random keys, the installation identifier, run ids, and the ids and source ports of DNS queries | `rand` | 0.10.5 | Default | `cli`, `domain`, `range-test` for the nonces and plan ids of its signed plans, and `gateway` and `executor` for their tests | MIT OR Apache-2.0 | 0.10.5 |
@@ -70,5 +73,7 @@ The helper uses these tools on a target. [helper/install.md](../helper/install.m
 Each range machine installs `qemu-guest-agent` from its pinned apt snapshot, for the range's admin channel ([range/README.md](../range/README.md), "The admin channel").
 
 The `integration` workflow runs the range on the GitHub-hosted runner `ubuntu-26.04`, with the Ubuntu packages `qemu-system-x86`, `qemu-utils`, `ovmf`, `dosfstools` and `mtools` from the runner's distribution.
+
+The domain range needs Docker with Compose v2 and `openssl` ([range/domain/README.md](../range/domain/README.md)). On 2026-12-22 the runner image had Docker 29.4.2 and Compose 5.1.3. The range passed with Compose 2.40.3, 5.1.3 and 5.8.1. When Compose is missing, the workflow installs the Ubuntu packages `docker.io` and `docker-compose-v2`. The two base images and the date of the Debian packages are pins in [range/domain/pins.env](../range/domain/pins.env).
 
 The two cloud images and the apt snapshot of the range are pins in [range/machines.toml](../range/machines.toml), which says how to move them.

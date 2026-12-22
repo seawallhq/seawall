@@ -1,0 +1,29 @@
+; The root zone of the range. It delegates the six test zones and the two reverse zones to ns-a and ns-b.
+; file.test, bare.test, multi.test and lookups.test have no zone file yet, so both servers refuse them.
+$ORIGIN .
+$TTL 60
+@ IN SOA root.range-infra. host.range-infra. 1 60 60 60 60
+@ IN NS root.range-infra.
+root.range-infra. IN A 10.89.0.2
+root.range-infra. IN AAAA 2001:db8:89::2
+range.test. IN NS ns-a.range.test.
+range.test. IN NS ns-b.range.test.
+clean.test. IN NS ns-a.range.test.
+clean.test. IN NS ns-b.range.test.
+file.test. IN NS ns-a.range.test.
+file.test. IN NS ns-b.range.test.
+bare.test. IN NS ns-a.range.test.
+bare.test. IN NS ns-b.range.test.
+multi.test. IN NS ns-a.range.test.
+multi.test. IN NS ns-b.range.test.
+lookups.test. IN NS ns-a.range.test.
+lookups.test. IN NS ns-b.range.test.
+0.89.10.in-addr.arpa. IN NS ns-a.range.test.
+0.89.10.in-addr.arpa. IN NS ns-b.range.test.
+0.0.0.0.9.8.0.0.8.b.d.0.1.0.0.2.ip6.arpa. IN NS ns-a.range.test.
+0.0.0.0.9.8.0.0.8.b.d.0.1.0.0.2.ip6.arpa. IN NS ns-b.range.test.
+; Glue. The names lie in range.test.
+ns-a.range.test. IN A 10.89.0.3
+ns-a.range.test. IN AAAA 2001:db8:89::3
+ns-b.range.test. IN A 10.89.0.4
+ns-b.range.test. IN AAAA 2001:db8:89::4

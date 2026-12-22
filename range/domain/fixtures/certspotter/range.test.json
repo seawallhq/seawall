@@ -1,0 +1,88 @@
+[
+	{
+		"id": "8000000001",
+		"tbs_sha256": "8b2ca9ecd548bfd812c38e6e2906df5937153b494613a047e06b27bf1e837b92",
+		"cert_sha256": "195a3782d225bff1bb687b78b5e3909a7dc2a7cafd320a7aa22264aa3c2d5559",
+		"dns_names": [
+			"www.range.test"
+		],
+		"pubkey_sha256": "08b0532024d00cc0edf06f60ac1023007acb229f2fe38dd7e6bb37cfd5531e87",
+		"not_before": "2026-01-01T00:00:00Z",
+		"not_after": "2026-04-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000002",
+		"tbs_sha256": "d80431e4b644e6bf7183d2924b900c8052b0d5207ed05ec0d7f01160a6109500",
+		"cert_sha256": "04cb0bd63e4e72dc17124edaff02300a80726cbaf76230ea1fd2889a15c2f365",
+		"dns_names": [
+			"*.range.test",
+			"range.test"
+		],
+		"pubkey_sha256": "68314b0deab9e290578041b02bbb98cf2253e787de21c9738af8bbc8e45809a8",
+		"not_before": "2026-02-01T00:00:00Z",
+		"not_after": "2026-05-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000003",
+		"tbs_sha256": "d4cfae53838722abdcffcac3bf372c9b382f3e3305e7e58b165f78a39b32507a",
+		"cert_sha256": "7022ae4560c82558b6a88953c287f5ab479a68c2b6ca6032317a3d2263aacf2d",
+		"dns_names": [
+			"shop.range.test"
+		],
+		"pubkey_sha256": "ec59c0152f211f3d76c449a4530490e429444a248984c56483c4d2a43b9fd4e3",
+		"not_before": "2026-03-01T00:00:00Z",
+		"not_after": "2026-06-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000004",
+		"tbs_sha256": "bed526e11bfd9484746406c42d3f9d390a47026ba1bf1083531fd6637257313b",
+		"cert_sha256": "83ea9e08746add52381acf425b4afe4dbcf9e7d013c07c8b615ffb3edd960d0e",
+		"dns_names": [
+			"intranet.range.test",
+			"ssh.range.test"
+		],
+		"pubkey_sha256": "d3260ef9656b176ce12c47ec1b488dd8352865d3cc3db35f78dae1026a0a3272",
+		"not_before": "2026-04-01T00:00:00Z",
+		"not_after": "2026-07-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000005",
+		"tbs_sha256": "7814cc4f3709543b9221463d7e2935a51d71f74dc1f97535a15cbc5c3b5c4e5c",
+		"cert_sha256": "655c305c9f5ce25c695ce45c435cb65cad5cd85c275cca5c315c9ff75e5b7a8a",
+		"dns_names": [
+			"old.range.test"
+		],
+		"pubkey_sha256": "38f28ed5b6e1cd259ef11acd731417b4836fc873f6c22cca31cdaa7973b56a41",
+		"not_before": "2026-05-01T00:00:00Z",
+		"not_after": "2026-08-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	},
+	{
+		"id": "8000000006",
+		"tbs_sha256": "472fa1338e0f0e93fec71cebea403d7048e047905880aeb001203ad06ac0878b",
+		"cert_sha256": "379537d897288c38253075a0d5503340527039e0e490c51b4de63f1e03f6a3ee",
+		"dns_names": [
+			"mail.range.test"
+		],
+		"pubkey_sha256": "5086b0d96a9528c99bc55911ae088998e5e893f890c828f3a0dd8f1b28afa4b3",
+		"not_before": "2026-06-01T00:00:00Z",
+		"not_after": "2026-09-01T00:00:00Z",
+		"ca": false,
+		"server_auth": true,
+		"revoked": false
+	}
+]

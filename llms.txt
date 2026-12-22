@@ -29,7 +29,7 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 
 ## Code
 
-- [crates/README.md](crates/README.md): the Rust workspace and its thirteen crates
+- [crates/README.md](crates/README.md): the Rust workspace and its fourteen crates
 - [crates/checks/README.md](crates/checks/README.md): the check library: the area-file format and the library API
 - [checks-library/README.md](checks-library/README.md): the four area files and their checks that ship with Seawall
 - [crates/cli/README.md](crates/cli/README.md): the command line seawall
@@ -41,13 +41,15 @@ The links are relative to the repository root. The specs in docs/designs/ descri
 - [crates/library-tool/README.md](crates/library-tool/README.md): the build-time tool seawall-library, which writes the plant script of a range machine from range/plants.toml
 - [crates/lookup/README.md](crates/lookup/README.md): the lookup service seawall-lookupd, which asks the DNS servers of the internet
 - [crates/protocol/README.md](crates/protocol/README.md): the library of the lists, forms, exit codes and fact parsers that the helper and the tool share
-- [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run
+- [crates/range-stubs/README.md](crates/range-stubs/README.md): the stub servers of the domain range
+- [crates/range-test/README.md](crates/range-test/README.md): the range test seawall-range-test, run on the machines of a range run or on the containers of the domain range
 - [crates/record-trace/README.md](crates/record-trace/README.md): the build-time converter seawall-record-trace, from the record of a run to traces for everystate conform
 - [specs/README.md](specs/README.md): the TLA+ models of the fix flow, signed plans and the record, their invariants and the trace conformance check
 - [crates/xtask/README.md](crates/xtask/README.md): the build tool that builds and tests the static helper and writes or checks helper/SHA256SUMS
 - [helper/README.md](helper/README.md): the install files of the helper and the SHA-256 lines of its binaries
 - [scripts/README.md](scripts/README.md): the checks, the merge gate and the verifier
 - [range/README.md](range/README.md): the test range of six virtual machines
+- [range/domain/README.md](range/domain/README.md): the domain range, the containers that test domain assessment
 
 ## Project
 

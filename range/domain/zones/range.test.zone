@@ -1,0 +1,30 @@
+; range.test: one planted weakness of each kind. No CAA record and no _mta-sts name are two of them.
+; up.sh replaces the marker between the at signs.
+$ORIGIN range.test.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+ns-a IN A 10.89.0.3
+ns-a IN AAAA 2001:db8:89::3
+ns-b IN A 10.89.0.4
+ns-b IN AAAA 2001:db8:89::4
+_seawall-proof IN TXT "seawall-proof=@PROOF_RANGE@"
+; SPF allows every sender, DMARC asks for nothing, and the DKIM key has 1024 bits.
+@ IN TXT "v=spf1 mx +all"
+_dmarc IN TXT "v=DMARC1; p=none"
+s1._domainkey IN TXT "v=DKIM1; k=rsa; p=" @DKIM_RANGE@
+@ IN MX 10 mail
+mail IN A 10.89.0.22
+mail IN AAAA 2001:db8:89::22
+www IN A 10.89.0.20
+www IN AAAA 2001:db8:89::20
+ssh IN A 10.89.0.25
+ssh IN AAAA 2001:db8:89::25
+; An address of the test provider list.
+shop IN A 10.89.0.24
+shop IN AAAA 2001:db8:89::24
+; An address that no container holds.
+intranet IN A 10.89.0.99
+; A CNAME to a name that does not exist.
+old IN CNAME gone.range.test.

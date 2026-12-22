@@ -1,0 +1,19 @@
+; clean.test: every mail and DNS setting is good. up.sh replaces the markers between the at signs.
+$ORIGIN clean.test.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+_seawall-proof IN TXT "seawall-proof=@PROOF_CLEAN@"
+@ IN TXT "v=spf1 mx -all"
+_dmarc IN TXT "v=DMARC1; p=reject"
+s1._domainkey IN TXT "v=DKIM1; k=rsa; p=" @DKIM_CLEAN@
+_mta-sts IN TXT "v=STSv1; id=20261222"
+mta-sts IN A 10.89.0.21
+mta-sts IN AAAA 2001:db8:89::21
+@ IN CAA 0 issue "ca.range-infra"
+@ IN MX 10 mail
+mail IN A 10.89.0.23
+mail IN AAAA 2001:db8:89::23
+www IN A 10.89.0.21
+www IN AAAA 2001:db8:89::21

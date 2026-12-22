@@ -1,0 +1,156 @@
+# The containers of the domain range (README.md). up.sh, down.sh and seawall-range-test --suite domain
+# call docker compose with --env-file <run folder>/run/compose.env, which up.sh writes. That file names
+# the project, this file, the profiles, the run folder, the pins and the user of the caller.
+#
+# The network is macvlan with no parent interface, so no packet passes a bridge or a packet filter of the
+# host. On an internal bridge network, Docker's own rule drops a packet to an address outside the subnet
+# before sink sees it.
+
+x-common: &common
+  init: true
+  restart: "no"
+
+x-build: &build
+  context: .
+  args:
+    DEBIAN_IMAGE: "${DEBIAN_IMAGE}"
+    DEBIAN_SNAPSHOT: "${DEBIAN_SNAPSHOT}"
+
+services:
+  # Only built, never started: the other images copy its programs. It has no profile, because Compose
+  # before 5.6.0 refuses the context service:builder when the profile of builder is off. Without
+  # network_mode, Compose makes a default network for it, which has a way out.
+  builder:
+    scale: 0
+    network_mode: none
+    build:
+      context: ../..
+      dockerfile: range/domain/images/builder/Dockerfile
+      args:
+        RUST_IMAGE: "${RUST_IMAGE}"
+
+  root:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/nsd/Dockerfile
+    command: ["nsd", "-d", "-c", "/etc/nsd/root.conf"]
+    volumes:
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/zones", target: /zones, read_only: true}
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.2
+        ipv6_address: "2001:db8:89::2"
+
+  ns-a:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/nsd/Dockerfile
+    command: ["nsd", "-d", "-c", "/etc/nsd/ns-a.conf"]
+    volumes:
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/zones", target: /zones, read_only: true}
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.3
+        ipv6_address: "2001:db8:89::3"
+
+  ns-b:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/nsd/Dockerfile
+    command: ["nsd", "-d", "-c", "/etc/nsd/ns-b.conf"]
+    volumes:
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/zones", target: /zones, read_only: true}
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.4
+        ipv6_address: "2001:db8:89::4"
+
+  # Its key is readable for the caller of up.sh only, so it runs as that user.
+  stub-ct:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/stubs/Dockerfile
+      additional_contexts:
+        builder: "service:builder"
+    user: "${SEAWALL_DOMAIN_UID}:${SEAWALL_DOMAIN_GID}"
+    command: ["seawall-stub-ct", "--fixtures", "/fixtures", "--cert", "/tls/stub-ct.crt", "--key", "/tls/stub-ct.key"]
+    volumes:
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/fixtures", target: /fixtures, read_only: true}
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/tls", target: /tls, read_only: true}
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.5
+        ipv6_address: "2001:db8:89::5"
+
+  # The programs under test. NET_ADMIN is for the default routes through sink. The DNS server is sink too,
+  # so Docker's own resolver has no server outside the range to ask.
+  tool:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/tool/Dockerfile
+      additional_contexts:
+        builder: "service:builder"
+        packaging: ../../packaging
+    cap_add: [NET_ADMIN]
+    dns: [10.89.0.250]
+    command: ["/usr/local/sbin/tool-start.sh"]
+    volumes:
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/config", target: /range/config, read_only: true}
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/capture", target: /range/capture, read_only: true}
+    depends_on: [sink]
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.10
+        ipv6_address: "2001:db8:89::10"
+
+  # The default route of tool. It logs each packet that it gets and forwards none.
+  sink:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/sink/Dockerfile
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls:
+      net.ipv4.ip_forward: "0"
+      net.ipv6.conf.all.forwarding: "0"
+    command: ["tcpdump", "-i", "eth0", "-n", "-l", "ip or ip6"]
+    networks:
+      domain-range:
+        ipv4_address: 10.89.0.250
+        ipv6_address: "2001:db8:89::250"
+
+  # Every packet of tool. With -U, the file gets its header before the first packet. Without
+  # --immediate-mode, a stop loses the packets of the last second, which the kernel still holds.
+  capture-tool:
+    <<: *common
+    profiles: [lookup]
+    build:
+      <<: *build
+      dockerfile: images/capture/Dockerfile
+    network_mode: "service:tool"
+    cap_add: [NET_ADMIN, NET_RAW]
+    command: ["tcpdump", "-i", "eth0", "-n", "-U", "--immediate-mode", "-w", "/capture/tool.pcap"]
+    volumes:
+      - {type: bind, source: "${SEAWALL_DOMAIN_RUN}/capture", target: /capture}
+    depends_on: [tool]
+
+networks:
+  domain-range:
+    driver: macvlan
+    internal: true
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 10.89.0.0/24
+        - subnet: "2001:db8:89::/64"

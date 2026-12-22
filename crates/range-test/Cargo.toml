@@ -12,10 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 checks = { path = "../checks" }
+domain = { path = "../domain" }
 protocol = { path = "../protocol" }
 rand = "0.10.5"
 russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-ecdh"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
-tokio = { version = "1.54.2", features = ["rt", "net", "time", "io-util"] }
+tokio = { version = "1.55.0", features = ["rt", "net", "time", "io-util", "macros", "process", "signal", "sync"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }

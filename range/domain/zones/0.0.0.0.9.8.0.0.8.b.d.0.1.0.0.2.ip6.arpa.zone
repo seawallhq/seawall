@@ -1,0 +1,15 @@
+; The reverse names of 2001:db8:89::/64.
+$ORIGIN 0.0.0.0.9.8.0.0.8.b.d.0.1.0.0.2.ip6.arpa.
+$TTL 60
+@ IN SOA ns-a.range.test. host.range.test. 1 60 60 60 60
+@ IN NS ns-a.range.test.
+@ IN NS ns-b.range.test.
+2.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR root.range-infra.
+3.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR ns-a.range.test.
+4.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR ns-b.range.test.
+0.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR www.range.test.
+1.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR www.clean.test.
+2.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR mail.range.test.
+3.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR mail.clean.test.
+4.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR shop.range.test.
+5.2.0.0.0.0.0.0.0.0.0.0.0.0.0.0 IN PTR ssh.range.test.
