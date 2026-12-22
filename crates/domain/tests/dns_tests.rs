@@ -197,7 +197,7 @@ impl World {
         let root: IpAddr = ROOT.parse().expect("address");
         World {
             config: ResolverConfig::new([root], Policy::loopback_for_tests())
-                .with_times(Duration::from_secs(2), Duration::from_secs(20)),
+                .with_times(Duration::from_secs(5), Duration::from_secs(40)),
             sockets: BTreeMap::new(),
             log: Arc::default(),
         }
@@ -747,6 +747,105 @@ async fn a_silent_server_costs_the_time_of_one_query() {
 }
 
 #[tokio::test]
+async fn a_lost_datagram_is_sent_again() {
+    for lost in [1, 2] {
+        let mut asked_before = 0;
+        let mut world = one_zone(move |_| {
+            asked_before += 1;
+            if asked_before <= lost {
+                Vec::new()
+            } else {
+                answer(&["www.z.test A 192.0.2.1"]).act()
+            }
+        })
+        .await;
+        world.times(2000, 20_000);
+        good(world.resolve("www.z.test", &[RecordType::A]).await);
+        let asked = world.asked(ZONE);
+        assert_eq!(asked.len(), lost + 1);
+        // The same bytes, with the id, from the same port.
+        for again in &asked[1..] {
+            assert_eq!((&again.bytes, again.from), (&asked[0].bytes, asked[0].from));
+        }
+    }
+
+    // A query is sent three times at most.
+    let mut world = one_zone(silent()).await;
+    world.times(1000, 20_000);
+    assert_failed(
+        &world.resolve("www.z.test", &[RecordType::A]).await,
+        TIMEOUT,
+    );
+    assert_eq!(world.asked(ZONE).len(), 3);
+}
+
+#[tokio::test]
+async fn repeats_count_as_one_query() {
+    // 1 query to the root server, 62 refusals and the answer are 64 queries. The first of the 63
+    // to the zone is sent twice.
+    let mut world = World::new();
+    let mut asked_before = 0;
+    let handler = move |_: &Asked| {
+        asked_before += 1;
+        match asked_before {
+            1 => Vec::new(),
+            2..=63 => refused().act(),
+            _ => answer(&["www.z.test A 192.0.2.1"]).act(),
+        }
+    };
+    many_servers(&mut world, 64, Box::new(handler)).await;
+    good(world.resolve("www.z.test", &[RecordType::A]).await);
+    assert_eq!(world.total(), 65);
+}
+
+#[tokio::test]
+async fn a_silent_server_is_asked_last_for_the_other_types() {
+    const HEALTHY: &str = "2001:db8::2";
+    let types = [
+        RecordType::A,
+        RecordType::Aaaa,
+        RecordType::Cname,
+        RecordType::Mx,
+        RecordType::Ns,
+        RecordType::Txt,
+        RecordType::Caa,
+    ];
+    let mut world = servers_of_zone(&[ZONE, OTHER, THIRD, HEALTHY]).await;
+    // The silent servers cost 3 seconds once. For each type, that would be 21 seconds.
+    world.times(1000, 10_000);
+    for address in [ZONE, OTHER, THIRD] {
+        world.server(address, silent()).await;
+    }
+    world.server(HEALTHY, always(answer(&[]))).await;
+    good(world.resolve("www.z.test", &types).await);
+    for address in [ZONE, OTHER, THIRD] {
+        let mut questions = world.questions(address);
+        questions.dedup();
+        assert_eq!(questions, ["www.z.test A"]);
+    }
+
+    // It is still asked when the others do not help.
+    let mut world = servers_of_zone(&[ZONE, OTHER]).await;
+    world.times(1000, 10_000);
+    world
+        .server(ZONE, |asked| match asked.rr_type {
+            RrType::A => Vec::new(),
+            _ => answer(&[]).act(),
+        })
+        .await;
+    world
+        .server(OTHER, |asked| match asked.rr_type {
+            RrType::A => answer(&["www.z.test A 192.0.2.1"]).act(),
+            _ => refused().act(),
+        })
+        .await;
+    let both = [RecordType::A, RecordType::Txt];
+    good(world.resolve("www.z.test", &both).await);
+    assert_eq!(world.questions(OTHER), ["www.z.test A", "www.z.test TXT"]);
+    assert_eq!(world.order().last().map(String::as_str), Some(ZONE));
+}
+
+#[tokio::test]
 async fn a_closed_port_is_passed_over_at_once() {
     let mut world = servers_of_zone(&[ZONE, OTHER]).await;
     world.times(10_000, 60_000);
@@ -941,6 +1040,99 @@ async fn an_ns_name_is_looked_up_only_when_no_address_is_left() {
         assert_eq!(world.questions(OTHER), expected);
         assert_eq!(world.asked("2001:db8::4").len(), usize::from(!ipv4_answers));
     }
+}
+
+#[tokio::test]
+async fn an_ns_name_with_a_bad_known_address_is_looked_up() {
+    // The parent zone gives an old address. The zone of the server's name has the right ones, and
+    // the old one too.
+    let root = |asked: &Asked| {
+        if is_under(&asked.name, "other.test") {
+            let glue = ["ns.other.test A 198.51.100.3"];
+            referral(&["other.test NS ns.other.test"], &glue).act()
+        } else {
+            let glue = ["ns1.other.test A 198.51.100.66"];
+            referral(&["z.test NS ns1.other.test"], &glue).act()
+        }
+    };
+    for old_is_silent in [true, false] {
+        let mut world = World::new();
+        world.times(1000, 20_000);
+        world.server(ROOT, root).await;
+        if old_is_silent {
+            world.server("198.51.100.66", silent()).await;
+        } else {
+            world.server("198.51.100.66", always(refused())).await;
+        }
+        let right = [
+            "ns1.other.test A 198.51.100.66",
+            "ns1.other.test A 198.51.100.2",
+        ];
+        world.server(OTHER, always(answer(&right))).await;
+        world
+            .server(ZONE, always(answer(&["www.z.test A 192.0.2.1"])))
+            .await;
+        good(world.resolve("www.z.test", &[RecordType::A]).await);
+        assert_eq!(world.questions(OTHER), ["ns1.other.test A"]);
+        // The old address gets the question once, with its repeats.
+        let old = world.asked("198.51.100.66");
+        assert!(old.iter().all(|asked| asked.bytes == old[0].bytes));
+    }
+}
+
+#[tokio::test]
+async fn the_other_addresses_of_a_cached_server_name_are_found() {
+    // The IPv4 address answers for the first type only.
+    let mut world = World::with_zones(&[("z.test", "ns.other.test"), ("other.test", OTHER)]).await;
+    world
+        .server(OTHER, |asked| match asked.rr_type {
+            RrType::A => answer(&["ns.other.test A 198.51.100.2"]).act(),
+            _ => answer(&["ns.other.test AAAA 2001:db8::2"]).act(),
+        })
+        .await;
+    world
+        .server(ZONE, |asked| match asked.rr_type {
+            RrType::A => answer(&["www.z.test A 192.0.2.1"]).act(),
+            _ => refused().act(),
+        })
+        .await;
+    world
+        .server("2001:db8::2", always(answer(&["www.z.test TXT text"])))
+        .await;
+    let types = [RecordType::A, RecordType::Txt];
+    let answers = good(world.resolve("www.z.test", &types).await);
+    assert_eq!(answers.txt, Some(vec!["text".to_owned()]));
+    assert_eq!(world.questions(ZONE), ["www.z.test A", "www.z.test TXT"]);
+}
+
+#[tokio::test]
+async fn the_name_of_a_server_inside_its_dead_zone_costs_no_more_queries() {
+    let mut world = servers_of_zone(&[ZONE, OTHER]).await;
+    world.times(500, 20_000);
+    for address in [ZONE, OTHER] {
+        world.server(address, silent()).await;
+    }
+    assert_failed(
+        &world.resolve("www.z.test", &[RecordType::A]).await,
+        TIMEOUT,
+    );
+    for address in [ZONE, OTHER] {
+        let mut questions = world.questions(address);
+        questions.dedup();
+        assert_eq!(questions, ["www.z.test A"]);
+    }
+
+    // The same for a dead server of the zone that the name lies in: no second wait for AAAA.
+    let mut world = World::with_zones(&[("z.test", "ns.other.test"), ("other.test", OTHER)]).await;
+    world.times(500, 20_000);
+    world.server(OTHER, silent()).await;
+    assert_failed(
+        &world.resolve("www.z.test", &[RecordType::A]).await,
+        TIMEOUT,
+    );
+    let mut questions = world.questions(OTHER);
+    questions.dedup();
+    assert_eq!(questions, ["ns.other.test A"]);
 }
 
 #[tokio::test]

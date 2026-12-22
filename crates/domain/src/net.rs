@@ -31,7 +31,7 @@ const fn v6(bits: u128, prefix: u8, test: bool) -> Block {
     }
 }
 
-const BLOCKS: [Block; 23] = [
+const BLOCKS: [Block; 26] = [
     v4(0, 0, 0, 8, false),
     v4(10, 0, 0, 8, true),
     v4(100, 64, 0, 10, false),
@@ -46,16 +46,20 @@ const BLOCKS: [Block; 23] = [
     v4(203, 0, 113, 24, true),
     v4(224, 0, 0, 4, false),
     v4(240, 0, 0, 4, false),
-    // ::/128, ::1/128, ::ffff:0:0/96 (IPv4-mapped), 64:ff9b::/96 and 100::/64.
+    // ::/128, ::1/128, ::ffff:0:0/96 (IPv4-mapped), 64:ff9b::/96 and 64:ff9b:1::/48 (NAT64), and
+    // 100::/64.
     v6(0, 128, false),
     v6(1, 128, false),
     v6(0xffff_0000_0000, 96, false),
     v6(0x0064_ff9b << 96, 96, false),
+    v6(0x0064_ff9b_0001 << 80, 48, false),
     v6(0x0100 << 112, 64, false),
-    // 2001:db8::/32, fc00::/7, fe80::/10 and ff00::/8.
+    // 2001:db8::/32, 2002::/16 (6to4), fc00::/7, fe80::/10, fec0::/10 and ff00::/8.
     v6(0x2001_0db8 << 96, 32, true),
+    v6(0x2002 << 112, 16, false),
     v6(0xfc00 << 112, 7, false),
     v6(0xfe80 << 112, 10, false),
+    v6(0xfec0 << 112, 10, false),
     v6(0xff00 << 112, 8, false),
 ];
 

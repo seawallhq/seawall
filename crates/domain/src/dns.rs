@@ -7,7 +7,7 @@
 //! A caller owns one [`Resolver`] for each run. It keeps the zone cuts that it found, never an
 //! answer, and starts no task, so a dropped future leaves nothing running.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
@@ -19,7 +19,7 @@ use proto::rr::{DNSClass, Name, RData, Record, RecordType as RrType};
 use proto::serialize::binary::{BinDecodable, BinDecoder};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::lookup::{
     Answers, Caa, MAX_TEXT, Mx, Rcode, RecordType, ResolveError, Resolved, Value, valid_name,
@@ -28,8 +28,10 @@ use crate::net::Policy;
 
 /// The UDP size that a query announces, and the largest UDP reply that counts.
 const UDP_SIZE: u16 = 1232;
-/// The longest wait for the reply to one query, with its repeat over TCP.
+/// The longest wait for the reply to one query, with its repeats.
 const QUERY_TIME: Duration = Duration::from_secs(5);
+/// When a query without a reply is sent again, in fifths of its time: after 1 and 3 seconds.
+const REPEATS: [u32; 2] = [1, 3];
 /// The longest time of one [`Resolver::resolve`]. The gateway waits 90 seconds.
 const REQUEST_TIME: Duration = Duration::from_secs(80);
 /// The most random ports that a query tries to bind.
@@ -126,16 +128,9 @@ struct Zone {
     name: Name,
     /// The names of the servers. Empty for the root zone, whose servers the configuration gives.
     ns: Vec<Name>,
-    servers: Vec<Server>,
+    /// The known addresses of the servers.
+    servers: Vec<SocketAddr>,
     expires: Instant,
-}
-
-/// One known address of a zone's server.
-#[derive(Debug, Clone)]
-struct Server {
-    /// Its NS name. None for a root server.
-    ns: Option<Name>,
-    socket: SocketAddr,
 }
 
 /// What one [`Resolver::resolve`] has used up, over all its types and the names of its servers.
@@ -146,6 +141,34 @@ struct Budget {
     /// The NS names whose lookup gave no address, with the depth of that lookup. A name is looked
     /// up again only from a smaller depth, so servers that name each other cost no endless work.
     missing: HashMap<Name, (usize, Trouble)>,
+    /// The servers that gave no reply. They are asked last for the rest of the request, so a dead
+    /// server does not cost its wait again for each type.
+    silent: HashSet<SocketAddr>,
+    /// The zones whose server names are being looked up, because no known address helped. A lookup
+    /// that leads back to one of them comes to the same servers again, so it ends there.
+    open: Vec<Name>,
+}
+
+/// What a zone's servers are asked.
+#[derive(Clone, Copy)]
+struct Question<'a> {
+    zone: &'a Zone,
+    /// The CNAME chain. Its last name is the one to ask for.
+    chain: &'a [Name],
+    rr_type: RrType,
+    depth: usize,
+}
+
+/// How far one question has come with the servers of its zone.
+#[derive(Default)]
+struct Progress {
+    /// The trouble of the servers that were asked. Only when none was does `rest` count.
+    asked: Option<Trouble>,
+    rest: Trouble,
+    /// The servers that this question went to.
+    tried: Vec<SocketAddr>,
+    /// The servers left for last, because they gave no reply earlier in the request.
+    last: Vec<SocketAddr>,
 }
 
 /// Why a lookup has no answer.
@@ -340,7 +363,13 @@ impl Resolver {
         let name = chain.last().cloned().unwrap_or_default();
         let mut zone = self.closest_zone(&name);
         loop {
-            match self.ask_zone(&zone, chain, rr_type, budget, depth).await? {
+            let question = Question {
+                zone: &zone,
+                chain,
+                rr_type,
+                depth,
+            };
+            match self.ask_zone(question, budget).await? {
                 Step::Answer { links, end, ttl } => return Ok((links, end, ttl)),
                 Step::Referral(next) => {
                     if budget.referrals == MAX_REFERRALS {
@@ -355,46 +384,68 @@ impl Resolver {
     }
 
     /// Asks the servers of a zone one after the other, until one gives a usable reply: the known
-    /// addresses first, IPv4 before IPv6, and only then the servers whose address is not known.
+    /// addresses first, IPv4 before IPv6, then the addresses that a lookup of the server names adds,
+    /// and last the servers that gave no reply earlier in the request.
     async fn ask_zone(
         &mut self,
-        zone: &Zone,
-        chain: &[Name],
-        rr_type: RrType,
+        question: Question<'_>,
         budget: &mut Budget,
-        depth: usize,
     ) -> Result<Step, Failure> {
-        // The trouble of the servers that were asked. Only when none was does the rest count.
-        let mut asked: Option<Trouble> = None;
-        let mut rest = Trouble::default();
-        let ipv4 = zone.servers.iter().filter(|server| server.socket.is_ipv4());
-        let ipv6 = zone.servers.iter().filter(|server| server.socket.is_ipv6());
-        for server in ipv4.chain(ipv6) {
-            let outcome = self
-                .ask_server(server.socket, zone, chain, rr_type, budget)
-                .await?;
-            match outcome {
-                Asked::Step(step) => return Ok(step),
-                Asked::Passed(error) => asked.get_or_insert_default().note(error),
-                Asked::Reserved => rest.limited = true,
+        let zone = question.zone;
+        if budget.open.contains(&zone.name) {
+            return Err(Failure::Lookup(Some(ResolveError::Limit)));
+        }
+        let mut progress = Progress::default();
+        let ipv4 = zone.servers.iter().filter(|server| server.is_ipv4());
+        let ipv6 = zone.servers.iter().filter(|server| server.is_ipv6());
+        for &server in ipv4.chain(ipv6) {
+            let step = self.try_server(server, question, budget, &mut progress);
+            if let Some(step) = step.await? {
+                return Ok(step);
             }
         }
-        for ns in &zone.ns {
-            if zone
-                .servers
-                .iter()
-                .any(|known| known.ns.as_ref() == Some(ns))
-            {
+        budget.open.push(zone.name.clone());
+        let step = self.try_names(question, budget, &mut progress).await;
+        budget.open.pop();
+        if let Some(step) = step? {
+            return Ok(step);
+        }
+        for server in std::mem::take(&mut progress.last) {
+            // The address of a server name is not worth a second wait.
+            if question.depth > 0 {
+                let asked = progress.asked.get_or_insert_default();
+                asked.note(Some(ResolveError::Timeout));
                 continue;
             }
+            budget.silent.remove(&server);
+            let step = self.try_server(server, question, budget, &mut progress);
+            if let Some(step) = step.await? {
+                return Ok(step);
+            }
+        }
+        let trouble = progress.asked.unwrap_or(progress.rest);
+        Err(Failure::Lookup(trouble.error()))
+    }
+
+    /// Looks up the names of the zone's servers, one at a time, and asks the addresses that were
+    /// not tried yet. Also a name with a known address is looked up: that address did not help, and
+    /// the name can have others.
+    async fn try_names(
+        &mut self,
+        question: Question<'_>,
+        budget: &mut Budget,
+        progress: &mut Progress,
+    ) -> Result<Option<Step>, Failure> {
+        let Question { zone, depth, .. } = question;
+        for ns in &zone.ns {
             if depth == MAX_DEPTH {
-                rest.limited = true;
+                progress.rest.limited = true;
                 break;
             }
             if let Some((tried, trouble)) = budget.missing.get(ns)
                 && *tried <= depth
             {
-                rest.merge(*trouble);
+                progress.rest.merge(*trouble);
                 continue;
             }
             let mut missing = Trouble::default();
@@ -413,7 +464,7 @@ impl Resolver {
                     continue;
                 };
                 has_address = true;
-                let sockets: Vec<SocketAddr> = values
+                let servers: Vec<SocketAddr> = values
                     .iter()
                     .filter_map(|value| match value {
                         Value::Address(address) => Some(dns_socket(*address)),
@@ -421,35 +472,59 @@ impl Resolver {
                     })
                     .take(MAX_SERVERS)
                     .collect();
-                for &socket in &sockets {
-                    let outcome = self
-                        .ask_server(socket, zone, chain, rr_type, budget)
-                        .await?;
-                    match outcome {
-                        Asked::Step(step) => {
-                            self.keep_servers(&zone.name, ns, &sockets, found.ttl);
-                            return Ok(step);
-                        }
-                        Asked::Passed(error) => asked.get_or_insert_default().note(error),
-                        Asked::Reserved => rest.limited = true,
+                for &server in &servers {
+                    let step = self.try_server(server, question, budget, progress);
+                    if let Some(step) = step.await? {
+                        self.keep_servers(&zone.name, &servers, found.ttl);
+                        return Ok(Some(step));
                     }
                 }
             }
             if !has_address {
                 budget.missing.insert(ns.clone(), (depth, missing));
-                rest.merge(missing);
+                progress.rest.merge(missing);
             }
         }
-        Err(Failure::Lookup(asked.unwrap_or(rest).error()))
+        Ok(None)
+    }
+
+    /// Asks one server, unless this question went to it already. A server that gave no reply
+    /// earlier in the request is left for last.
+    async fn try_server(
+        &self,
+        server: SocketAddr,
+        question: Question<'_>,
+        budget: &mut Budget,
+        progress: &mut Progress,
+    ) -> Result<Option<Step>, Failure> {
+        if progress.tried.contains(&server) {
+            return Ok(None);
+        }
+        if budget.silent.contains(&server) {
+            if !progress.last.contains(&server) {
+                progress.last.push(server);
+            }
+            return Ok(None);
+        }
+        progress.tried.push(server);
+        match self.ask_server(server, question, budget).await? {
+            Asked::Step(step) => return Ok(Some(step)),
+            Asked::Passed(error) => {
+                if error == Some(ResolveError::Timeout) {
+                    budget.silent.insert(server);
+                }
+                progress.asked.get_or_insert_default().note(error);
+            }
+            Asked::Reserved => progress.rest.limited = true,
+        }
+        Ok(None)
     }
 
     /// Sends one query to one server, when the policy allows its address.
     async fn ask_server(
         &self,
         server: SocketAddr,
-        zone: &Zone,
-        chain: &[Name],
-        rr_type: RrType,
+        question: Question<'_>,
         budget: &mut Budget,
     ) -> Result<Asked, Failure> {
         let socket = self.config.socket(server);
@@ -461,9 +536,16 @@ impl Resolver {
             return Err(Failure::Spent);
         }
         budget.queries += 1;
+        let Question {
+            zone,
+            chain,
+            rr_type,
+            ..
+        } = question;
         let name = chain.last().cloned().unwrap_or_default();
         let query = Query::query(name, rr_type);
-        let reply = match timeout(self.config.query_time, exchange(socket, &query)).await {
+        let limit = self.config.query_time;
+        let reply = match timeout(limit, exchange(socket, &query, limit)).await {
             Ok(Ok(reply)) => reply,
             Ok(Err(NoReply::Malformed)) => {
                 return Ok(Asked::Passed(Some(ResolveError::Malformed)));
@@ -493,11 +575,10 @@ impl Resolver {
             }
             parent = parent.base_name();
         }
-        let roots = self.config.roots.iter();
         Zone {
             name: Name::root(),
             ns: Vec::new(),
-            servers: roots.map(|&socket| Server { ns: None, socket }).collect(),
+            servers: self.config.roots.clone(),
             expires: now,
         }
     }
@@ -510,14 +591,14 @@ impl Resolver {
         }
     }
 
-    /// Adds the addresses of an NS name, found by a lookup of their own, to a zone in the cache.
-    fn keep_servers(&mut self, zone: &Name, ns: &Name, sockets: &[SocketAddr], ttl: u32) {
+    /// Adds addresses that a lookup of a server name found to a zone in the cache. One of them just
+    /// helped, so they come before the others.
+    fn keep_servers(&mut self, zone: &Name, found: &[SocketAddr], ttl: u32) {
         if let Some(zone) = self.zones.get_mut(zone) {
             zone.expires = zone.expires.min(expiry(ttl));
-            zone.servers.extend(sockets.iter().map(|&socket| Server {
-                ns: Some(ns.clone()),
-                socket,
-            }));
+            zone.servers.retain(|known| !found.contains(known));
+            zone.servers.splice(0..0, found.iter().copied());
+            zone.servers.truncate(MAX_SERVERS);
         }
     }
 }
@@ -573,9 +654,10 @@ enum Received {
     Reply(Box<Message>),
 }
 
-/// Sends the query and waits for its reply, over UDP and, after a truncated reply, over TCP. The
-/// caller limits the time.
-async fn exchange(server: SocketAddr, query: &Query) -> Result<Message, NoReply> {
+/// Sends the query and waits for its reply, over UDP and, after a truncated reply, over TCP. While
+/// no reply comes, it sends the same datagram again at the times of [`REPEATS`], since one can get
+/// lost. The caller ends the wait after `limit`.
+async fn exchange(server: SocketAddr, query: &Query, limit: Duration) -> Result<Message, NoReply> {
     let id: u16 = rand::random();
     let mut message = Message::new(id, MessageType::Query, OpCode::Query);
     message.add_query(query.clone());
@@ -587,11 +669,24 @@ async fn exchange(server: SocketAddr, query: &Query) -> Result<Message, NoReply>
     let socket = bind_random_port(server).await?;
     // From here on, the system drops a datagram of another sender, and reports a closed port.
     socket.connect(server).await?;
+    let start = Instant::now();
     socket.send(&bytes).await?;
+    let mut repeats = REPEATS.iter().map(|fifths| start + limit * *fifths / 5);
+    let mut repeat = repeats.next();
     // One byte more than a reply can have, to see that it is too long.
     let mut buffer = [0; UDP_SIZE as usize + 1];
     loop {
-        let (length, sender) = socket.recv_from(&mut buffer).await?;
+        let receive = socket.recv_from(&mut buffer);
+        let received = match repeat {
+            Some(at) => timeout_at(at, receive).await,
+            None => Ok(receive.await),
+        };
+        let Ok(received) = received else {
+            socket.send(&bytes).await?;
+            repeat = repeats.next();
+            continue;
+        };
+        let (length, sender) = received?;
         // A datagram that came before `connect` can have another sender.
         if (sender.ip(), sender.port()) != (server.ip(), server.port()) {
             continue;
@@ -809,10 +904,7 @@ fn read_referral(reply: &Message, zone: &Name, name: &Name) -> Option<Zone> {
             && servers.len() < MAX_SERVERS
         {
             ttl = ttl.min(record.ttl);
-            servers.push(Server {
-                ns: Some(record.name.clone()),
-                socket: dns_socket(address),
-            });
+            servers.push(dns_socket(address));
         }
     }
     Some(Zone {

@@ -9,7 +9,7 @@ use domain::net::ipnet::IpNet;
 const HOOKS: bool = cfg!(feature = "test-ranges");
 
 /// The blocks that no build accepts.
-const NEVER: [&str; 16] = [
+const NEVER: [&str; 19] = [
     "0.0.0.0/8",
     "100.64.0.0/10",
     "127.0.0.0/8",
@@ -22,9 +22,12 @@ const NEVER: [&str; 16] = [
     "::1/128",
     "::ffff:0:0/96",
     "64:ff9b::/96",
+    "64:ff9b:1::/48",
     "100::/64",
+    "2002::/16",
     "fc00::/7",
     "fe80::/10",
+    "fec0::/10",
     "ff00::/8",
 ];
 
@@ -109,6 +112,11 @@ fn never_allowed_with_or_without_the_feature() {
         "::ffff:8.8.8.8",
         "::ffff:10.0.0.1",
         "::ffff:127.0.0.1",
+        // 10.0.0.1 behind NAT64 and 6to4.
+        "64:ff9b::a00:1",
+        "64:ff9b:1::a00:1",
+        "2002:a00:1::1",
+        "fec0::1",
         "0.0.0.0",
         "255.255.255.255",
     ] {
