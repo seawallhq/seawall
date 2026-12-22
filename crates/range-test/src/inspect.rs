@@ -1,7 +1,9 @@
 //! The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and
 //! `detect`. They run the checks of the gateway, read-only, against the planted and clean machines, and
-//! check the JSON of `seawall --json check`. The assertions are portable functions over the JSON,
-//! with unit tests. The cases are Linux only, as the range is.
+//! check the JSON of `seawall --json check`. `full-check` also runs `seawall check` in its text
+//! form: the `corr` comes first, and the exit status is the run's. The assertions are portable
+//! functions over the JSON and the text, with unit tests. The cases are Linux only, as the range
+//! is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,10 +73,13 @@ fn planted_state(check: &str) -> Want {
 }
 
 /// Whether the text is a fingerprint: 64 lower-case hexadecimal digits.
+fn is_fingerprint(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether the value is a fingerprint in a string.
 fn fingerprint(value: Option<&Value>) -> bool {
-    value
-        .and_then(Value::as_str)
-        .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+    value.and_then(Value::as_str).is_some_and(is_fingerprint)
 }
 
 /// A response that names the first 300 bytes of the JSON.
@@ -199,6 +204,105 @@ pub fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), S
             ("clean", None)
         }
     })?;
+    Ok(())
+}
+
+/// The names of the `targets` array of the response, in its order. They must be the planted and
+/// clean machines, each exactly once.
+fn target_names<'a>(
+    out: &'a Value,
+    planted: &[&str],
+    clean: &[&str],
+) -> Result<Vec<&'a str>, String> {
+    let names: Vec<&str> = out
+        .get("targets")
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("the response has no targets array: {}", short(out)))?
+        .iter()
+        .map(|t| text(t, "target").ok_or_else(|| format!("a target with no name: {t}")))
+        .collect::<Result<_, _>>()?;
+    let mut got = names.clone();
+    got.sort_unstable();
+    let mut want: Vec<&str> = planted.iter().chain(clean).copied().collect();
+    want.sort_unstable();
+    if got != want {
+        return Err(format!("the targets are {got:?}, not {want:?}"));
+    }
+    Ok(names)
+}
+
+/// `full-check`: the text form of `seawall check` prints the `corr` of its run, a line for each
+/// target, the check lines of the JSON response `out` and a fingerprint, in this order and
+/// nothing else. Returns the `corr`.
+pub fn check_text(
+    stdout: &str,
+    planted: &[&str],
+    clean: &[&str],
+    out: &Value,
+) -> Result<String, String> {
+    let targets = target_names(out, planted, clean)?;
+    let mut got = stdout.lines();
+    let mut next = |want: &str| {
+        got.next()
+            .ok_or_else(|| format!("the text ends before {want}"))
+    };
+    let first = next("`run: <corr>`")?;
+    let corr = first
+        .strip_prefix("run: ")
+        .filter(|c| !c.is_empty() && !c.contains(char::is_whitespace))
+        .ok_or_else(|| format!("the first line is {first:?}, not `run: <corr>`"))?;
+    for target in targets {
+        let want = format!("{target} strict ");
+        let line = next(&format!("the line of {target}"))?;
+        if !line.starts_with(&want) {
+            return Err(format!("a line is {line:?}, not `{want}...`"));
+        }
+    }
+    for entry in lines(out)? {
+        let (Some(target), Some(check), Some(state)) = (
+            text(entry, "target"),
+            text(entry, "check"),
+            text(entry, "state"),
+        ) else {
+            return Err(format!("an unexpected line: {entry}"));
+        };
+        let want = format!("{target} {check} {state}");
+        let line = next(&format!("`{want}`"))?;
+        if line != want {
+            return Err(format!("a line is {line:?}, not `{want}`"));
+        }
+    }
+    let last = next("the fingerprint")?;
+    if !last
+        .strip_prefix("fingerprint: ")
+        .is_some_and(is_fingerprint)
+    {
+        return Err(format!("a line is {last:?}, not `fingerprint: <64 hex>`"));
+    }
+    if let Some(line) = got.next() {
+        return Err(format!("a line after the fingerprint: {line:?}"));
+    }
+    Ok(corr.to_string())
+}
+
+/// `full-check`: `status --run <corr>` gives the run of the text form: its `corr`, `complete`,
+/// and the exit status of the command as `exit`.
+pub fn check_run(out: &Value, corr: &str, exit: i32) -> Result<(), String> {
+    if text(out, "corr") != Some(corr) {
+        return Err(format!("the corr is {:?}, not {corr}", out.get("corr")));
+    }
+    if text(out, "state") != Some("complete") {
+        return Err(format!(
+            "the run {corr} is {:?}, not complete",
+            out.get("state")
+        ));
+    }
+    if out.get("exit").and_then(Value::as_i64) != Some(i64::from(exit)) {
+        return Err(format!(
+            "the exit of the run {corr} is {:?}, and the command exited {exit}",
+            out.get("exit")
+        ));
+    }
     Ok(())
 }
 
@@ -436,10 +540,13 @@ pub mod linux {
     use checks::plants::Plants;
 
     use super::DEBIAN_PLANTED;
-    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, machine_of, swap_host_key};
+    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, head, machine_of, swap_host_key};
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
     /// distributions exits 1, with the states of [`full_check`](super::full_check).
+    /// A second run in the text form prints its `corr` first, then the same states, and exits
+    /// with the `exit` that `status --run <corr>` gives. The case prints that text and its times,
+    /// and does not check the times.
     pub fn full_check(ctx: &mut Ctx) -> Result<Outcome, String> {
         let planted: Vec<String> = ctx
             .of(&[Role::Planted])
@@ -468,6 +575,29 @@ pub mod linux {
         let planted: Vec<&str> = planted.iter().map(String::as_str).collect();
         let clean: Vec<&str> = clean.iter().map(String::as_str).collect();
         super::full_check(&out.json, &planted, &clean)?;
+
+        let call = ctx.seawall_text(&["check"])?;
+        call.out.expect_exit(&[1])?;
+        let text = String::from_utf8_lossy(&call.out.stdout);
+        // A refusal of the gateway also exits 1, with its reason on the standard error only.
+        let corr = super::check_text(&text, &planted, &clean, &out.json).map_err(|e| {
+            format!(
+                "the text form: {e}. Its standard error: {:?}",
+                head(&call.out.stderr, 500)
+            )
+        })?;
+        let status = ctx.seawall(&["status", "--run", &corr])?;
+        status.expect_exit(&[call.out.exit])?;
+        super::check_run(&status.json, &corr, call.out.exit)?;
+        for line in text.lines() {
+            println!("range-test: full-check: {line}");
+        }
+        println!(
+            "range-test: full-check: the first line came after {:.1} s, exit {} after {:.1} s",
+            call.first_line.as_secs_f64(),
+            call.out.exit,
+            call.ended.as_secs_f64()
+        );
         Ok(Outcome::Done)
     }
 
@@ -676,6 +806,153 @@ mod tests {
         let mut out = response(full(&p, &c));
         out.as_object_mut().unwrap().remove("fingerprint");
         assert!(full_check(&out, &p, &c).is_err());
+    }
+
+    const PLANTED: [&str; 2] = ["debian-planted", "ubuntu-planted"];
+    const CLEAN: [&str; 2] = ["debian-clean", "ubuntu-clean"];
+
+    /// The JSON response and the text of a good run, with the targets in the order of
+    /// range/scope.toml.
+    fn good_run() -> (Value, Vec<String>) {
+        let order = [
+            "debian-planted",
+            "debian-clean",
+            "ubuntu-planted",
+            "ubuntu-clean",
+        ];
+        let state = |target: &str, check: &str| {
+            if PLANTED.contains(&target) {
+                planted_state(check).0
+            } else {
+                "clean"
+            }
+        };
+        let mut lines = Vec::new();
+        let mut text = vec!["run: r2".to_string()];
+        for target in order {
+            let clean = CHECKS
+                .iter()
+                .filter(|c| state(target, c) == "clean")
+                .count();
+            let finding = CHECKS.len() - clean;
+            text.push(format!(
+                "{target} strict clean={clean} finding={finding} check_failed=0 not_checked=0"
+            ));
+        }
+        for target in order {
+            for check in CHECKS {
+                let state = state(target, check);
+                lines.push(line(target, check, state, None));
+                text.push(format!("{target} {check} {state}"));
+            }
+        }
+        text.push(format!("fingerprint: {FP}"));
+        let mut out = response(lines);
+        out["targets"] = order.iter().map(|t| json!({"target": t})).collect();
+        (out, text)
+    }
+
+    #[test]
+    fn the_text_of_a_run() {
+        let (out, text) = good_run();
+        let check = |text: &[String]| check_text(&text.join("\n"), &PLANTED, &CLEAN, &out);
+        assert_eq!(check(&text).unwrap(), "r2");
+        let printed = format!("{}\n", text.join("\n"));
+        assert_eq!(check_text(&printed, &PLANTED, &CLEAN, &out).unwrap(), "r2");
+
+        // Lines 1 to 4 are the targets, the checks start at 5, and the last is the fingerprint.
+        type Change = fn(&mut Vec<String>);
+        let changes: [(&str, Change); 14] = [
+            ("the text ends before `run: <corr>`", |t| t.clear()),
+            ("the first line is \"debian-planted strict", |t| {
+                t.remove(0);
+            }),
+            ("the first line is \"run: \"", |t| t[0] = "run: ".into()),
+            ("the first line is \"run: a b\"", |t| {
+                t[0] = "run: a b".into();
+            }),
+            ("not `debian-clean strict ...`", |t| {
+                t.remove(2);
+            }),
+            ("not `debian-clean strict ...`", |t| t.swap(2, 3)),
+            (
+                "is \"debian-planted firewall-default-drop finding\", not `debian-planted default-account-unlocked finding`",
+                |t| {
+                    t.remove(5);
+                },
+            ),
+            ("not `debian-planted firewall-default-drop finding`", |t| {
+                t.insert(5, t[5].clone());
+            }),
+            (
+                "is \"debian-planted default-account-unlocked clean\", not",
+                |t| t[5] = "debian-planted default-account-unlocked clean".into(),
+            ),
+            (
+                "is \"debian-planted - refused host_key_mismatch\", not",
+                |t| {
+                    t[1] = "debian-planted strict refused host_key_mismatch".into();
+                    t.splice(
+                        5..5 + CHECKS.len(),
+                        ["debian-planted - refused host_key_mismatch".into()],
+                    );
+                },
+            ),
+            ("the text ends before the fingerprint", |t| {
+                t.pop();
+            }),
+            ("not `fingerprint: <64 hex>`", |t| {
+                *t.last_mut().unwrap() = "fingerprint: unknown".into();
+            }),
+            ("a line after the fingerprint: \"more\"", |t| {
+                t.push("more".into());
+            }),
+            ("the text ends before `ubuntu-clean", |t| {
+                t.truncate(t.len() - 4)
+            }),
+        ];
+        for (want, change) in changes {
+            let mut changed = text.clone();
+            change(&mut changed);
+            let error = check(&changed).unwrap_err();
+            assert!(error.contains(want), "{error}, not {want}");
+        }
+    }
+
+    #[test]
+    fn the_targets_of_the_response_to_a_text_run() {
+        let (out, text) = good_run();
+        let text = text.join("\n");
+        let check = |out: &Value| check_text(&text, &PLANTED, &CLEAN, out).unwrap_err();
+        let mut lacks = out.clone();
+        lacks["targets"].as_array_mut().unwrap().pop();
+        assert!(check(&lacks).contains("the targets are"));
+        let mut twice = out.clone();
+        twice["targets"][1] = twice["targets"][0].clone();
+        assert!(check(&twice).contains("the targets are"));
+        let mut other = out.clone();
+        other["targets"][3]["target"] = json!("debian-default");
+        assert!(check(&other).contains("the targets are"));
+        let mut more = out.clone();
+        let extra = json!({"target": "debian-default"});
+        more["targets"].as_array_mut().unwrap().push(extra);
+        assert!(check(&more).contains("the targets are"));
+        let mut none = out.clone();
+        none.as_object_mut().unwrap().remove("targets");
+        assert!(check(&none).contains("no targets array"));
+    }
+
+    #[test]
+    fn the_status_of_a_text_run() {
+        let status = |corr: &str, state: &str, exit: i32| json!({"ok": true, "corr": corr, "state": state, "exit": exit});
+        assert!(check_run(&status("r2", "complete", 1), "r2", 1).is_ok());
+        assert!(check_run(&status("r1", "complete", 1), "r2", 1).is_err());
+        for state in ["running", "stopped", "interrupted"] {
+            let error = check_run(&status("r2", state, 1), "r2", 1).unwrap_err();
+            assert!(error.contains(state), "{error}");
+        }
+        assert!(check_run(&status("r2", "complete", 0), "r2", 1).is_err());
+        assert!(check_run(&json!({}), "r2", 1).is_err());
     }
 
     #[test]
