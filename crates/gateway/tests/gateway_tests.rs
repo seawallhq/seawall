@@ -995,10 +995,9 @@ fn scope_check_when_the_approver_keys_read_fails() {
 
 // --- check -------------------------------------------------------------------------------
 
-/// The checks of `baseline` that read no `sshd` fact, in id order, with the facts they read. A test
-/// gives each of them its own state. [`check_server`] answers the reads of the other checks with
-/// their clean values.
-const CHECKS: [(&str, &str); 9] = [
+/// The checks of `baseline` whose reads [`check_server`] answers by hand, in id order, with the
+/// facts they read. It answers the reads of the other checks with their clean values.
+const CHECKS: [(&str, &str); 10] = [
     ("default-account-unlocked", "account_state"),
     ("firewall-default-drop", "firewall_input"),
     ("firewall-loopback-only-local", "firewall_input"),
@@ -1007,6 +1006,7 @@ const CHECKS: [(&str, &str); 9] = [
     ("firewall-unexpected-listener", "listening_ports"),
     ("management-port-public", "listening"),
     ("package-below-fixed", "package_version"),
+    ("service-mta-local-only", "listening_ports"),
     ("ssh-password-login", "ssh_password_login"),
 ];
 
@@ -1031,14 +1031,9 @@ fn read_words(read: &ReadKey) -> String {
     words
 }
 
-/// The facts of the `sshd` configuration.
-fn is_sshd_fact(fact: Fact) -> bool {
-    matches!(fact, Fact::SshdOption | Fact::SshdMatchKeywords)
-}
-
-/// The reads of the `sshd` facts of the library with their clean values on Debian 13, from
-/// `range/plants.toml`.
-fn clean_sshd_reads() -> Vec<(String, String)> {
+/// The reads of the library's checks outside [`CHECKS`] and [`STRICT_ONLY`] with their clean
+/// values on Debian 13, from `range/plants.toml`.
+fn other_clean_reads() -> Vec<(String, String)> {
     let library = checks::Library::built_in().unwrap();
     let text = include_str!("../../../range/plants.toml");
     let plants = checks::plants::Plants::parse(text, &library).unwrap();
@@ -1046,13 +1041,17 @@ fn clean_sshd_reads() -> Vec<(String, String)> {
         .plants()
         .iter()
         .filter(|p| p.variant().is_none() && p.distributions().iter().any(|d| d == "debian 13"))
+        .filter(|p| {
+            let mut own = CHECKS.iter().chain(&STRICT_ONLY);
+            !own.any(|(id, _)| *id == p.check())
+        })
         .flat_map(|p| p.values())
-        .filter(|v| is_sshd_fact(v.key.fact))
         .map(|v| (read_words(&v.key), v.clean.clone().unwrap()))
         .collect()
 }
 
-/// The checks that only `strict` has and that read no `sshd` fact, with the facts they read.
+/// The checks that only `strict` has and whose reads [`check_server`] answers by hand, with the
+/// facts they read.
 const STRICT_ONLY: [(&str, &str); 2] = [
     ("firewall-open-ports-ruled", "listening_ports"),
     ("firewall-ufw-rate-limit", "firewall_input"),
@@ -1067,9 +1066,10 @@ fn line_of<'a>(lines: &'a [Value], id: &str) -> &'a Value {
 }
 
 /// A server whose helper matches and that answers each read of the built-in checks. The account
-/// `guest` answers the value `guest`, and every other account `absent`. The reads of the `sshd`
-/// facts answer their clean values. The facts `firewall_input`, `listening_ports` and
-/// `seawall_tables` have values that no check finds. Any other command exits 1.
+/// `guest` answers the value `guest`, and every other account `absent`. The facts
+/// `firewall_input`, `listening_ports` and `seawall_tables` have values that no check finds. The
+/// reads of the checks outside [`CHECKS`] and [`STRICT_ONLY`] answer their clean values. Any other
+/// command exits 1.
 fn check_server(
     key: &PrivateKey,
     ssh_password_login: Reply,
@@ -1106,7 +1106,7 @@ fn check_server(
             Reply::value(state),
         );
     }
-    for (words, value) in clean_sshd_reads() {
+    for (words, value) in other_clean_reads() {
         by_command.insert(format!("inspect {words}"), Reply::value(&value));
     }
     let default = Reply {
@@ -1311,7 +1311,7 @@ fn assert_check_lines(lines: &[Value], states: &[(&str, &str)]) {
     for (id, _) in states {
         assert!(checks.iter().any(|(c, _)| c == id), "{id}");
     }
-    for (line, (id, _)) in lines.iter().zip(&checks) {
+    for (line, (id, reads)) in lines.iter().zip(&checks) {
         let state = states.iter().find(|(c, _)| c == id);
         let own = CHECKS.iter().chain(&STRICT_ONLY).find(|(c, _)| c == id);
         assert_eq!(line["kind"], "check");
@@ -1321,10 +1321,10 @@ fn assert_check_lines(lines: &[Value], states: &[(&str, &str)]) {
         for result in line["outputs"]["results"].as_array().unwrap() {
             match own {
                 Some((_, fact)) => assert_eq!(result["fact"], *fact, "{line}"),
-                None => {
-                    let fact = Fact::from_name(result["fact"].as_str().unwrap()).unwrap();
-                    assert!(is_sshd_fact(fact), "{line}");
-                }
+                None => assert!(
+                    reads.iter().any(|r| r.fact.name() == result["fact"]),
+                    "{line}"
+                ),
             }
         }
         assert_eq!(line["outputs"]["os_release"], "debian 13");
@@ -1510,19 +1510,19 @@ fn check_when_the_helper_cannot_read_a_fact() {
     );
 }
 
-/// A helper from before the `sshd` facts gives status 64 for them in a batch. Their checks are
+/// A helper that does not know a read gives status 64 for it in a batch. The checks of the read are
 /// `not_checked` and never read as clean, and the other checks keep their states.
 #[test]
 fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let key = random_key();
     let server = one_finding_server(&key);
-    for (words, _) in clean_sshd_reads() {
+    for (words, _) in other_clean_reads() {
         server.set_reply(&format!("inspect {words}"), unknown_fact());
     }
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 38);
+    assert_eq!(lines.len(), 74);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if CHECKS.iter().chain(&STRICT_ONLY).any(|(c, _)| *c == id) {
@@ -1543,8 +1543,8 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     assert_eq!(response["status"]["exit"], 1);
 }
 
-/// A helper from before the firewall facts does not know them: their checks are `not_checked` with
-/// `helper_too_old`, and the other checks keep their states.
+/// A helper from before the firewall facts does not know them: the checks that read them are
+/// `not_checked` with `helper_too_old`, and the other checks keep their states.
 #[test]
 fn check_when_the_helper_does_not_know_the_firewall_facts() {
     let key = random_key();
@@ -1561,6 +1561,7 @@ fn check_when_the_helper_does_not_know_the_firewall_facts() {
         "firewall-one-manager",
         "firewall-seawall-tables-loaded",
         "firewall-unexpected-listener",
+        "service-mta-local-only",
     ];
     let mut states = open.map(|id| (id, "not_checked")).to_vec();
     states.push(("ssh-password-login", "finding"));
@@ -2059,7 +2060,7 @@ fn status_of_a_run_writes_no_line() {
                 "target": "web-1",
                 "profile": "baseline",
                 "progress": "done",
-                "counts": {"clean": 27, "finding": 1, "check_failed": 0, "not_checked": 0, "refused": 0},
+                "counts": {"clean": 58, "finding": 1, "check_failed": 0, "not_checked": 0, "refused": 0},
                 "gate": null,
             }],
             "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
@@ -2152,13 +2153,14 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "accounts": counts(1, 0),
                 "firewall": counts(8, 0),
                 "packages": counts(1, 0),
+                "services": counts(36, 0),
                 "ssh": counts(27, 1),
             },
             "by_exposure": {
-                "initial-access": counts(29, 1),
-                "privilege-escalation": counts(1, 0),
-                "detection": counts(1, 0),
-                "hardening": counts(6, 0),
+                "initial-access": counts(56, 1),
+                "privilege-escalation": counts(2, 0),
+                "detection": counts(3, 0),
+                "hardening": counts(12, 0),
             },
             "findings": [{"check": "ssh-password-login", "rank": 1, "items": 1}],
         }],
@@ -2221,10 +2223,10 @@ fn report_of_a_clean_target_exits_0() {
     assert_eq!(
         report["targets"][0]["by_exposure"],
         json!({
-            "initial-access": counts(22, 0),
-            "privilege-escalation": counts(1, 0),
-            "detection": counts(1, 0),
-            "hardening": counts(4, 0),
+            "initial-access": counts(48, 0),
+            "privilege-escalation": counts(2, 0),
+            "detection": counts(2, 0),
+            "hardening": counts(7, 0),
         })
     );
     assert_eq!(report["targets"][0]["findings"], json!([]));
@@ -3330,6 +3332,33 @@ fn fix_plan_of_a_fix_that_is_not_available_yet() {
 
     // A plan of another check of the target is not target_busy.
     plan_id(&mut client);
+}
+
+/// The same for a service: the unit is the argument, and a unit that runs and starts at boot is one
+/// item.
+#[test]
+fn fix_plan_of_a_service_is_not_available_yet() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "disabled");
+    server.set_reply(
+        "inspect unit avahi-daemon.service",
+        Reply::value("enabled active"),
+    );
+    let mut client = gw.connect();
+    let response = client.send(&plan_of("service-avahi-off", Some("avahi-daemon.service")));
+    refused(&response, "fix_not_yet_available");
+    let library = checks::Library::built_in().unwrap();
+    let advice = library.check("service-avahi-off").unwrap().advice();
+    let detail = format!("avahi-daemon.service enabled active: {advice}");
+    assert_eq!(response["detail"], detail.as_str(), "{response}");
+    assert!(response.get("plan").is_none(), "{response}");
+    assert_eq!(
+        response["lines"][0]["items"],
+        json!([{"key": "avahi-daemon.service", "fields": ["enabled", "active"]}])
+    );
+    assert_eq!(gw.records().last().unwrap()["kind"], "refusal");
+    // The socket is a read of the check too, and it is clean here.
+    let request = plan_of("service-avahi-off", Some("avahi-daemon.socket"));
+    refused(&client.send(&request), "not_a_finding");
 }
 
 /// Each keyword that a `Match` block sets is an item of its own, and the keyword is the argument.

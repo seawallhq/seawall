@@ -247,7 +247,7 @@ systemctl daemon-reload
 systemctl enable --now -- 'seawall-range-www.service'
 
 # package-below-fixed
-DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1build3'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1build3'
 apt-mark hold 'libde265-0'
 
 # firewall-default-drop
@@ -302,6 +302,213 @@ printf '%s' 'table inet seawall-range {
 	}
 }
 ' >'/etc/seawall-target/nftables/seawall-range.nft'
+
+# package-ftp-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ftp=20230507-2build3'
+apt-mark hold 'ftp'
+
+# package-nis-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'nis=4.5'
+apt-mark hold 'nis'
+
+# package-rsh-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsh-redone-client=85-4'
+apt-mark hold 'rsh-redone-client'
+
+# package-telnet-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'telnet=0.17+2.5-3ubuntu4.2'
+apt-mark hold 'telnet'
+
+# service-avahi-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'avahi-daemon=0.8-13ubuntu6.2'
+apt-mark hold 'avahi-daemon'
+
+# service-bluetooth-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'bluez=5.72-0ubuntu5.8'
+apt-mark hold 'bluez'
+
+# service-cups-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'cups-daemon=2.4.7-1.2ubuntu7.17'
+apt-mark hold 'cups-daemon'
+
+# service-dhcp-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kea-dhcp4-server=2.4.1-3ubuntu0.2'
+apt-mark hold 'kea-dhcp4-server'
+
+# service-dns-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'bind9=1:9.18.39-0ubuntu0.24.04.9'
+apt-mark hold 'bind9'
+
+# service-dnsmasq-off
+mkdir -p '/etc/dnsmasq.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/dnsmasq.d/seawall-range.conf'
+printf '%s' 'port=0
+' >'/etc/dnsmasq.d/seawall-range.conf'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'dnsmasq=2.91-0ubuntu0.24.04.2'
+apt-mark hold 'dnsmasq'
+
+# service-ftp-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'vsftpd=3.0.5-0ubuntu3.1'
+apt-mark hold 'vsftpd'
+
+# service-inetd-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'inetutils-inetd=2:2.5-3ubuntu4.2'
+apt-mark hold 'inetutils-inetd'
+
+# service-ldap-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'slapd=2.6.10+dfsg-0ubuntu0.24.04.1'
+apt-mark hold 'slapd'
+
+# service-mail-imap-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'dovecot-imapd=1:2.3.21+dfsg1-2ubuntu6.5'
+apt-mark hold 'dovecot-imapd'
+
+# service-mta-local-only
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'postfix=3.8.6-1ubuntu0.1'
+apt-mark hold 'postfix'
+
+# service-nfs-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'nfs-kernel-server=1:2.6.4-3ubuntu5.1'
+apt-mark hold 'nfs-kernel-server'
+
+# service-nis-server-off
+mkdir -p '/etc'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/defaultdomain'
+printf '%s' 'seawall-range
+' >'/etc/defaultdomain'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ypserv=4.2-2build2'
+apt-mark hold 'ypserv'
+systemctl daemon-reload
+systemctl enable --now -- 'ypserv.service'
+
+# service-rpcbind-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rpcbind=1.2.6-7ubuntu2'
+apt-mark hold 'rpcbind'
+
+# service-rsync-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'rsync=3.2.8-0ubuntu0.24.04.1'
+apt-mark hold 'rsync'
+systemctl daemon-reload
+systemctl enable --now -- 'rsync.service'
+
+# service-samba-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'samba=2:4.19.5+dfsg-4ubuntu9.10'
+apt-mark hold 'samba'
+
+# service-snmp-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'snmpd=5.9.4+dfsg-1.1ubuntu3.3'
+apt-mark hold 'snmpd'
+
+# service-telnet-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'inetutils-telnetd=2:2.5-3ubuntu4.2'
+apt-mark hold 'inetutils-telnetd'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/inetutils-telnetd.socket'
+printf '%s' '[Unit]
+Description=Seawall range: the planted telnet server on port 23
+
+[Socket]
+ListenStream=23
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
+' >'/etc/systemd/system/inetutils-telnetd.socket'
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/inetutils-telnetd@.service'
+printf '%s' '[Unit]
+Description=Seawall range: one connection of the planted telnet server
+
+[Service]
+ExecStart=-/usr/sbin/telnetd
+StandardInput=socket
+' >'/etc/systemd/system/inetutils-telnetd@.service'
+systemctl daemon-reload
+systemctl enable --now -- 'inetutils-telnetd.socket'
+
+# service-tftp-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'tftpd-hpa=5.2+20150808-1.4build1'
+apt-mark hold 'tftpd-hpa'
+
+# service-web-proxy-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'squid=6.14-0ubuntu0.24.04.5'
+apt-mark hold 'squid'
+
+# service-web-server-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'nginx=1.24.0-2ubuntu7.23'
+apt-mark hold 'nginx'
+
+# service-x-display-manager-off
+mkdir -p '/etc/lightdm/lightdm.conf.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/lightdm/lightdm.conf.d/90-seawall-range.conf'
+printf '%s' '[LightDM]
+start-default-seat=false
+' >'/etc/lightdm/lightdm.conf.d/90-seawall-range.conf'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'lightdm=1.30.0-0ubuntu14'
+apt-mark hold 'lightdm'
+systemctl daemon-reload
+systemctl enable --now -- 'lightdm.service'
+
+# package-prelink-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'prelink=0.0.20131005-1.1ubuntu1'
+apt-mark hold 'prelink'
+
+# service-failed-units
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-failed.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted service that fails
+
+[Service]
+ExecStart=/bin/false
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-failed.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-failed.service'
+
+# service-restart-loop
+mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-restart.service'
+printf '%s' '[Unit]
+Description=Seawall range: the planted service that keeps restarting
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/bin/false
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
+' >'/etc/systemd/system/seawall-range-restart.service'
+systemctl daemon-reload
+systemctl enable --now -- 'seawall-range-restart.service'
+
+# package-ldap-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'ldap-utils=2.6.10+dfsg-0ubuntu0.24.04.1'
+apt-mark hold 'ldap-utils'
+
+# package-talk-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'talk=0.17-18'
+apt-mark hold 'talk'
+
+# service-apport-off
+systemctl daemon-reload
+systemctl enable --now -- 'apport.service'
+
+# service-autofs-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'autofs=5.1.9-1ubuntu4.1'
+apt-mark hold 'autofs'
+
+# service-ctrl-alt-del-off
+systemctl daemon-reload
+systemctl unmask -- 'ctrl-alt-del.target'
+
+# service-kdump-off
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kdump-tools=1:1.10.3ubuntu2'
+apt-mark hold 'kdump-tools'
 
 # firewall-ufw-rate-limit
 mkdir -p '/etc/ufw'

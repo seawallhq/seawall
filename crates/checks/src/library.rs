@@ -127,6 +127,8 @@ pub(crate) struct Fix {
     pub(crate) allowed: Option<String>,
     /// The setting of `sshd_set`, an entry of its table `sshd_settings`.
     pub(crate) setting: Option<String>,
+    /// The service of `service_disable`, an entry of its table `units_disable`.
+    pub(crate) unit: Option<String>,
 }
 
 /// A check of an area file, with the keys it inherits from `[defaults]`.
@@ -371,6 +373,11 @@ impl Check {
     /// The setting of the fix, for a check whose step type is `sshd_set`.
     pub fn setting(&self) -> Option<&str> {
         self.fix.as_ref()?.setting.as_deref()
+    }
+
+    /// The `units_disable` entry of the fix, for a check whose step type is `service_disable`.
+    pub fn unit(&self) -> Option<&str> {
+        self.fix.as_ref()?.unit.as_deref()
     }
 
     /// Whether the check has a fix whose step type the helper performs. A finding of any other
@@ -772,8 +779,8 @@ pub fn counts_as_accepted(
 mod tests {
     use super::*;
 
-    /// Of the step types that the helper does not perform, the loader takes only `sshd_set` and
-    /// `firewall_default_drop`, so the check is built by hand here.
+    /// Of the step types that the helper does not perform, the loader takes only `sshd_set`,
+    /// `firewall_default_drop` and `service_disable`, so the check is built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();
@@ -793,6 +800,7 @@ mod tests {
                 step,
                 allowed: None,
                 setting: None,
+                unit: None,
             });
             assert!(!check.step_is_performed(), "{step:?}");
             assert_eq!(check.no_plan(), Some(NoPlan::NotYetAvailable), "{step:?}");

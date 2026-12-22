@@ -95,10 +95,61 @@ const SSHD_CHECKS: [SshRow; 27] = [
     ("ssh-x11-localhost", "hardening", false, Some("x11uselocalhost-yes"), &["x11uselocalhost"]),
 ];
 
+/// The checks of `services`: the id, the exposure, whether `baseline` has the check, the
+/// `units_disable` entry of its `service_disable` step (`None` for a check that gives advice only)
+/// and its reads, each the fact and its argument.
+type ServiceRow = (
+    &'static str,
+    &'static str,
+    bool,
+    Option<&'static str>,
+    &'static [&'static str],
+);
+
+#[rustfmt::skip]
+const SERVICE_CHECKS: [ServiceRow; 36] = [
+    ("package-ftp-client-absent", "initial-access", true, None, &["package_version ftp", "package_version tnftp"]),
+    ("package-ldap-client-absent", "hardening", false, None, &["package_version ldap-utils"]),
+    ("package-nis-client-absent", "initial-access", true, None, &["package_version nis", "package_version ypbind-mt"]),
+    ("package-prelink-absent", "privilege-escalation", true, None, &["package_version prelink"]),
+    ("package-rsh-client-absent", "initial-access", true, None, &["package_version rsh-client", "package_version rsh-redone-client"]),
+    ("package-talk-absent", "hardening", true, None, &["package_version talk", "package_version ntalk"]),
+    ("package-telnet-client-absent", "initial-access", true, None, &["package_version telnet", "package_version inetutils-telnet"]),
+    ("service-apport-off", "hardening", true, Some("apport"), &["unit apport.service"]),
+    ("service-autofs-off", "hardening", false, Some("autofs"), &["unit autofs.service"]),
+    ("service-avahi-off", "initial-access", true, Some("avahi"), &["unit avahi-daemon.service", "unit avahi-daemon.socket"]),
+    ("service-bluetooth-off", "initial-access", true, Some("bluetooth"), &["unit bluetooth.service"]),
+    ("service-ctrl-alt-del-off", "hardening", true, Some("ctrl-alt-del"), &["unit ctrl-alt-del.target"]),
+    ("service-cups-off", "initial-access", true, Some("cups"), &["unit cups.service", "unit cups.socket"]),
+    ("service-dhcp-server-off", "initial-access", true, Some("dhcp-server"), &["unit isc-dhcp-server.service", "unit isc-dhcp-server6.service", "unit kea-dhcp4-server.service", "unit kea-dhcp6-server.service"]),
+    ("service-dns-server-off", "initial-access", true, Some("dns-server"), &["unit named.service"]),
+    ("service-dnsmasq-off", "initial-access", true, Some("dnsmasq"), &["unit dnsmasq.service"]),
+    ("service-failed-units", "detection", true, None, &["active_units"]),
+    ("service-ftp-server-off", "initial-access", true, Some("ftp-server"), &["unit proftpd.service", "unit proftpd.socket", "unit pure-ftpd.service", "unit vsftpd.service"]),
+    ("service-inetd-off", "initial-access", true, Some("inetd"), &["unit inetd.service", "unit inetutils-inetd.service", "unit xinetd.service"]),
+    ("service-kdump-off", "hardening", false, Some("kdump"), &["unit kdump-tools.service"]),
+    ("service-ldap-server-off", "initial-access", true, Some("ldap-server"), &["unit slapd.service"]),
+    ("service-mail-imap-off", "initial-access", true, Some("mail-imap"), &["unit dovecot.service", "unit dovecot.socket"]),
+    ("service-mta-local-only", "initial-access", true, None, &["listening_ports"]),
+    ("service-nfs-server-off", "initial-access", true, Some("nfs-server"), &["unit nfs-server.service"]),
+    ("service-nis-server-off", "initial-access", true, Some("nis-server"), &["unit ypserv.service"]),
+    ("service-restart-loop", "detection", false, None, &["active_units"]),
+    ("service-rpcbind-off", "initial-access", true, Some("rpcbind"), &["unit rpcbind.service", "unit rpcbind.socket"]),
+    ("service-rsync-server-off", "initial-access", true, Some("rsync-server"), &["unit rsync.service"]),
+    ("service-samba-off", "initial-access", true, Some("samba"), &["unit smbd.service", "unit nmbd.service", "unit samba-ad-dc.service"]),
+    ("service-snmp-off", "initial-access", true, Some("snmp"), &["unit snmpd.service"]),
+    ("service-ssh-active", "initial-access", true, None, &["unit ssh.service"]),
+    ("service-telnet-server-off", "initial-access", true, Some("telnet-server"), &["unit inetutils-telnetd.socket"]),
+    ("service-tftp-server-off", "initial-access", true, Some("tftp-server"), &["unit tftpd-hpa.service"]),
+    ("service-web-proxy-off", "initial-access", true, Some("web-proxy"), &["unit squid.service"]),
+    ("service-web-server-off", "initial-access", false, Some("web-server"), &["unit apache2.service", "unit nginx.service"]),
+    ("service-x-display-manager-off", "initial-access", true, Some("x-display-manager"), &["unit gdm.service", "unit gdm3.service", "unit lightdm.service", "unit sddm.service"]),
+];
+
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
-    // The checks that are not in `SSHD_CHECKS`.
+    // The checks that are not in `SSHD_CHECKS` or `SERVICE_CHECKS`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -201,16 +252,18 @@ fn the_checks_of_each_profile() {
     };
     let mut expected: Vec<&str> = rows.iter().map(|r| r.0).collect();
     expected.extend(SSHD_CHECKS.iter().map(|row| row.0));
+    expected.extend(SERVICE_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 38);
+    assert_eq!(expected.len(), 74);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || SERVICE_CHECKS.iter().any(|row| row.0 == id && !row.2)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 28);
+    assert_eq!(expected.len(), 59);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -402,6 +455,245 @@ fn the_sshd_checks_match_their_table() {
             Err(refusal),
             "{id}"
         );
+    }
+}
+
+/// The key of a read that is written as its fact and its argument.
+fn read_of(words: &str) -> ReadKey {
+    let mut words = words.split(' ');
+    let fact = Fact::from_name(words.next().unwrap()).unwrap();
+    ReadKey {
+        fact,
+        words: words.map(str::to_string).collect(),
+    }
+}
+
+#[test]
+fn the_service_checks_match_their_table() {
+    let library = built_in();
+    for (id, exposure, baseline, unit, reads) in SERVICE_CHECKS {
+        let check = get(&library, id);
+        assert_eq!(check.area(), "services", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
+        let profiles: &[&str] = if baseline {
+            &["baseline", "strict"]
+        } else {
+            &["strict"]
+        };
+        assert_eq!(check.profiles(), profiles, "{id}");
+        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert!(check.requires().is_empty(), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+        assert_eq!(check.unit(), unit, "{id}");
+        assert_eq!(check.setting(), None, "{id}");
+        let keys: Vec<ReadKey> = reads.iter().map(|r| read_of(r)).collect();
+        assert_eq!(check.needed_reads(), keys, "{id}");
+        // No check of the area becomes a plan: a person makes the change.
+        let (class, refusal) = match unit {
+            Some(_) => (Class::Reversible, NoPlan::NotYetAvailable),
+            None => (Class::HumanOnly, NoPlan::HumanOnly),
+        };
+        assert_eq!(check.class(), class, "{id}");
+        assert!(!check.step_is_performed(), "{id}");
+        let found = item(keys[0].words.first().map_or("x", |w| w), &["x"]);
+        assert_eq!(
+            check.plan(&found, &PlanInputs::default()),
+            Err(refusal),
+            "{id}"
+        );
+    }
+}
+
+/// Each unit of each reversible check is a finding alone: when it is active, and when its unit file
+/// state is `enabled`. A stopped unit in the state `generated` or `indirect` is clean, although it
+/// can start at boot. The other units of the check are not installed.
+#[test]
+fn each_service_that_is_active_or_enabled_is_a_finding() {
+    let library = built_in();
+    for (id, _, _, unit, _) in SERVICE_CHECKS {
+        if unit.is_none() || unit == Some("ctrl-alt-del") {
+            continue;
+        }
+        let check = get(&library, id);
+        for own in check.needed_reads() {
+            let state = |value: &str| {
+                let values: Vec<(ReadKey, &str)> = check
+                    .needed_reads()
+                    .into_iter()
+                    .map(|k| {
+                        if k == own {
+                            (k, value)
+                        } else {
+                            (k, "not-found")
+                        }
+                    })
+                    .collect();
+                state_of(&check, "debian 13", &values)
+            };
+            let name = own.words.join(" ");
+            for value in [
+                "enabled active",
+                "enabled inactive",
+                "disabled active",
+                "generated active",
+                "indirect active",
+            ] {
+                // One item, also when both the running and the boot state are a finding.
+                assert_eq!(
+                    state(value),
+                    (State::Finding, None, vec![name.clone()]),
+                    "{id} {name} {value}"
+                );
+            }
+            for value in [
+                "disabled inactive",
+                "masked inactive",
+                "generated inactive",
+                "indirect inactive",
+                "not-found",
+            ] {
+                assert_eq!(state(value).0, State::Clean, "{id} {name} {value}");
+            }
+        }
+    }
+}
+
+/// The command of each advice works on the units that the check finds. `systemctl mask` fails on a
+/// unit file in `/etc/systemd/system`, where the telnet socket is, because no package ships it.
+#[test]
+fn the_advice_of_each_service_gives_a_command_that_works() {
+    let library = built_in();
+    for (id, _, _, unit, _) in SERVICE_CHECKS {
+        if unit.is_none() {
+            continue;
+        }
+        let check = get(&library, id);
+        let advice = check.advice();
+        let telnet = id == "service-telnet-server-off";
+        assert_eq!(
+            advice.contains("systemctl mask "),
+            !telnet,
+            "{id}: {advice}"
+        );
+        assert_eq!(
+            advice.contains("systemctl disable --now inetutils-telnetd.socket"),
+            telnet,
+            "{id}: {advice}"
+        );
+    }
+    // The package inetutils-inetd gives its unit the alias inetd.service, and a mask of an alias
+    // fails while its link exists.
+    let check = get(&library, "service-inetd-off");
+    let advice = check.advice();
+    assert!(advice.contains("use inetutils-inetd.service"), "{advice}");
+    // update-exim4.conf reads its file as shell, where a bare semicolon ends the assignment.
+    let check = get(&library, "service-mta-local-only");
+    let advice = check.advice();
+    assert!(
+        advice.contains("dc_local_interfaces='127.0.0.1 ; ::1'"),
+        "{advice}"
+    );
+    // A masked target leaves the reboot that systemd forces after more than 7 presses.
+    let check = get(&library, "service-ctrl-alt-del-off");
+    let advice = check.advice();
+    assert!(advice.contains("CtrlAltDelBurstAction=none"), "{advice}");
+    // On Ubuntu 24.04, a restart of a service that waits for its next start keeps the count, so
+    // the reset comes first.
+    let check = get(&library, "service-restart-loop");
+    let advice = check.advice();
+    let reset = advice.find("systemctl reset-failed");
+    let restart = advice.find("systemctl restart");
+    assert!(reset.is_some() && reset < restart, "{advice}");
+}
+
+#[test]
+fn the_edge_values_of_the_other_service_checks() {
+    let library = built_in();
+    let cases: [(&str, &str, &[&str], &[&str]); 5] = [
+        (
+            "service-ssh-active",
+            "unit ssh.service",
+            &["enabled active", "disabled active"],
+            &["enabled inactive", "enabled failed", "not-found"],
+        ),
+        (
+            "service-ctrl-alt-del-off",
+            "unit ctrl-alt-del.target",
+            &["masked inactive"],
+            &["disabled inactive", "enabled inactive", "not-found"],
+        ),
+        (
+            "service-mta-local-only",
+            "listening_ports",
+            &[
+                "none",
+                "tcp 25 local postfix.service no",
+                "tcp 2525 non-local postfix.service no",
+                "tcp 22 non-local ssh.service no\ntcp 25 local postfix.service no",
+                "tcp 465 local postfix.service no\ntcp 587 local postfix.service no",
+            ],
+            &[
+                "tcp 25 non-local postfix.service no",
+                "tcp 25 local postfix.service no\ntcp 25 non-local - no",
+                "tcp 25 local postfix.service no\ntcp 465 non-local postfix.service no",
+                "tcp 25 local postfix.service no\ntcp 587 non-local postfix.service no",
+            ],
+        ),
+        (
+            "service-failed-units",
+            "active_units",
+            &["a.service simple active running 0"],
+            &["a.service simple failed failed 0"],
+        ),
+        (
+            "service-restart-loop",
+            "active_units",
+            &[
+                "a.service simple active running 0",
+                "a.service simple active running 5",
+                "getty@tty1.service idle active running 6",
+                "serial-getty@ttyS0.service idle active running 40",
+            ],
+            &[
+                "a.service simple active running 6",
+                "a.service simple activating auto-restart 6\ngetty@tty1.service idle active running 6",
+            ],
+        ),
+    ];
+    for (id, read, clean, finding) in cases {
+        let check = get(&library, id);
+        let state = |value: &str| state_of(&check, "debian 13", &[(read_of(read), value)]).0;
+        for value in clean {
+            assert_eq!(state(value), State::Clean, "{id} {value}");
+        }
+        for value in finding {
+            assert_eq!(state(value), State::Finding, "{id} {value}");
+        }
+    }
+    // Each package alone is a finding.
+    for (id, _, _, _, reads) in SERVICE_CHECKS {
+        if !id.starts_with("package-") {
+            continue;
+        }
+        let check = get(&library, id);
+        for own in reads {
+            let values = |value: &'static str| -> Vec<(ReadKey, &str)> {
+                reads
+                    .iter()
+                    .map(|r| (read_of(r), if r == own { value } else { "not-installed" }))
+                    .collect()
+            };
+            assert_eq!(
+                state_of(&check, "debian 13", &values("1.0-1")),
+                (State::Finding, None, read_of(own).words),
+                "{id} {own}"
+            );
+            assert_eq!(
+                state_of(&check, "debian 13", &values("not-installed")).0,
+                State::Clean,
+                "{id} {own}"
+            );
+        }
     }
 }
 

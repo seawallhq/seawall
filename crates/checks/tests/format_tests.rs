@@ -982,6 +982,68 @@ fn area_fix_firewall_default_drop() {
     assert!(matches!(error, FormatError::StepMismatch(_)));
 }
 
+/// An area file with one check whose fix is `service_disable`.
+const SERVICE_DISABLE_AREA: &str = r#"
+[[check]]
+id = "service-avahi-off"
+title = "The Avahi discovery service is off"
+area = "services"
+class = "reversible"
+exposure = "initial-access"
+distributions = ["debian 13"]
+profiles = ["strict"]
+read = [{ fact = "unit", argument = "avahi-daemon.service", finding_when = { any_line = { 2 = { equals = "active" } } }, unset_is = "clean" }]
+fix = { step = "service_disable", unit = "avahi" }
+advice = "Mask avahi-daemon.service."
+"#;
+
+#[test]
+fn area_fix_with_a_unit() {
+    let library = Library::parse_area("services", SERVICE_DISABLE_AREA).unwrap();
+    let check = library.check("service-avahi-off").unwrap();
+    assert_eq!(check.class(), Class::Reversible);
+    assert_eq!(check.unit(), Some("avahi"));
+    assert_eq!(check.setting(), None);
+    assert!(!check.step_is_performed());
+    let refused = |from: &str, to: &str, key: &str| {
+        let text = with(SERVICE_DISABLE_AREA, from, to);
+        area_refused("services", &text, &["services", "service-avahi-off", key])
+    };
+    for (keys, key) in [
+        ("", "fix.unit"),
+        // Not in the table: a service that no step may stop, a unit name, another case.
+        (", unit = \"ssh\"", "fix.unit"),
+        (", unit = \"avahi-daemon.service\"", "fix.unit"),
+        (", unit = \"Avahi\"", "fix.unit"),
+        (", unit = \"\"", "fix.unit"),
+        (
+            ", unit = \"avahi\", setting = \"maxsessions-10\"",
+            "fix.setting",
+        ),
+        (
+            ", unit = \"avahi\", allowed = \"10.0.0.0/8\"",
+            "fix.allowed",
+        ),
+    ] {
+        let error = refused(", unit = \"avahi\"", keys, key);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{keys}");
+    }
+    let error = refused(
+        "{ fact = \"unit\", argument = \"avahi-daemon.service\", finding_when = { any_line = { 2 = { equals = \"active\" } } }, unset_is = \"clean\" }",
+        "{ fact = \"ssh_password_login\", finding_when = { equals = \"enabled\" } }",
+        "fix.step",
+    );
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+    // Every other step type takes no unit entry.
+    let text = with(
+        SSHD_SET_AREA,
+        "setting = \"maxsessions-10\"",
+        "setting = \"maxsessions-10\", unit = \"avahi\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-max-sessions", "fix.unit"]);
+    assert!(matches!(error, FormatError::BadParameter(_)));
+}
+
 #[test]
 fn area_fix_arguments() {
     for account in ["root", "nobody"] {

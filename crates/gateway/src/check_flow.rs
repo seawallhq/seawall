@@ -1039,6 +1039,58 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         expected.push("package_version libde265-0".into());
         expected.extend(
             [
+                "package_version ftp",
+                "package_version tnftp",
+                "package_version nis",
+                "package_version ypbind-mt",
+                "package_version prelink",
+                "package_version rsh-client",
+                "package_version rsh-redone-client",
+                "package_version talk",
+                "package_version ntalk",
+                "package_version telnet",
+                "package_version inetutils-telnet",
+                "unit apport.service",
+                "unit avahi-daemon.service",
+                "unit avahi-daemon.socket",
+                "unit bluetooth.service",
+                "unit ctrl-alt-del.target",
+                "unit cups.service",
+                "unit cups.socket",
+                "unit isc-dhcp-server.service",
+                "unit isc-dhcp-server6.service",
+                "unit kea-dhcp4-server.service",
+                "unit kea-dhcp6-server.service",
+                "unit named.service",
+                "unit dnsmasq.service",
+                "active_units",
+                "unit proftpd.service",
+                "unit proftpd.socket",
+                "unit pure-ftpd.service",
+                "unit vsftpd.service",
+                "unit inetd.service",
+                "unit inetutils-inetd.service",
+                "unit xinetd.service",
+                "unit slapd.service",
+                "unit dovecot.service",
+                "unit dovecot.socket",
+                "unit nfs-server.service",
+                "unit ypserv.service",
+                "unit rpcbind.service",
+                "unit rpcbind.socket",
+                "unit rsync.service",
+                "unit smbd.service",
+                "unit nmbd.service",
+                "unit samba-ad-dc.service",
+                "unit snmpd.service",
+                "unit ssh.service",
+                "unit inetutils-telnetd.socket",
+                "unit tftpd-hpa.service",
+                "unit squid.service",
+                "unit gdm.service",
+                "unit gdm3.service",
+                "unit lightdm.service",
+                "unit sddm.service",
                 "sshd_option allowusers",
                 "sshd_option allowgroups",
                 "sshd_option denyusers",
@@ -1780,12 +1832,14 @@ read = [
         assert_eq!(calls, RETEST_CALLS);
         let one = |check: &&Check| {
             let calls = 1 + batch_reads(&library, &[*check]).len() as u64;
-            let bytes: usize = check
-                .needed_reads()
-                .iter()
-                .map(|key| key.fact.max_output())
-                .sum();
-            (calls, bytes as u64 * RESULT_FACTOR)
+            let bytes = |key: &ReadKey| {
+                let factor = match key.fact {
+                    Fact::ActiveUnits => ACTIVE_UNITS_FACTOR,
+                    _ => RESULT_FACTOR,
+                };
+                key.fact.max_output() as u64 * factor
+            };
+            (calls, check.needed_reads().iter().map(bytes).sum())
         };
         let checks: Vec<(u64, u64)> = checks.iter().map(one).collect();
         assert_eq!(checks.iter().map(|c| c.0).max(), Some(FIX_PLAN_CALLS));
@@ -1795,50 +1849,65 @@ read = [
         assert!(largest + room <= FIX_PLAN_MAX_RESPONSE, "{largest}");
         let target: u64 = checks.iter().map(|c| c.1).sum::<u64>() + room;
         assert!(TARGETS * target <= RETEST_MAX_RESPONSE, "{target}");
-        // The command line reads the results of one target with a limit of 16 MiB.
-        assert!(target <= 16 * 1024 * 1024, "{target}");
+        assert!(target <= RESULTS_MAX_RESPONSE, "{target}");
     }
 
-    /// One result of `listening_ports` in which every line is an item takes at most
-    /// `RESULT_FACTOR` times its value.
+    /// The bytes of one result whose value repeats the line up to the `max_output` of the fact, with
+    /// every line an item of the check. The real check gives the item of one line in the form that is
+    /// measured.
+    fn largest_result(id: &str, fact: Fact, line: &str, key: &str) -> u64 {
+        assert!(fact.can_print(line), "{line}");
+        let count = fact.max_output() / (line.len() + 1);
+        let value = vec![line; count].join("\n");
+        let fields: Vec<&str> = line.split(' ').collect();
+        let item = json!({"key": key, "fields": fields});
+        let library = library();
+        let mut fake = Fake::new(&[("os_release", Ok("debian 13")), (fact.name(), Ok(line))]);
+        let lines = run_ids(&library, &[id], &mut fake);
+        assert_eq!(lines[0].outputs["items"], json!([item]));
+        let result = json!({"items": vec![item; count], "results": [{"value": value}]});
+        result.to_string().len() as u64
+    }
+
+    /// The longest name of a service, of characters that take 2 bytes in JSON.
+    fn longest_service() -> String {
+        format!("{}.service", "\\".repeat(255 - ".service".len()))
+    }
+
+    /// One result of `listening_ports` takes at most `RESULT_FACTOR` times its value.
     #[test]
     fn a_result_of_listening_ports_stays_within_its_factor() {
-        let library = library();
-        let check = library.check("firewall-open-ports-ruled").unwrap();
-        let unit = format!("{}.service", "\\".repeat(255 - ".service".len()));
-        for unit in ["-", unit.as_str()] {
-            let max = Fact::ListeningPorts.max_output();
-            let mut value = String::new();
-            // The shortest lines come first: the ports of one digit, over and over.
-            for port in (1..=9).cycle() {
-                let line = format!("tcp {port} non-local {unit} no\n");
-                if value.len() + line.len() > max {
-                    break;
-                }
-                value.push_str(&line);
-            }
-            let value = value.trim_end();
-            assert!(Fact::ListeningPorts.can_print("tcp 1 non-local - no"));
-            let items: Vec<Value> = value
-                .lines()
-                .map(|line| {
-                    let fields: Vec<&str> = line.split(' ').collect();
-                    json!({"key": format!("{}/{}", fields[0], fields[1]), "fields": fields})
-                })
-                .collect();
-            let bytes = json!({"items": items, "results": [{"value": value}]})
-                .to_string()
-                .len();
-            let bound = max * usize::try_from(gateway::limits::RESULT_FACTOR).unwrap();
+        let fact = Fact::ListeningPorts;
+        let bound = fact.max_output() as u64 * gateway::limits::RESULT_FACTOR;
+        for unit in ["-", &longest_service()] {
+            let line = format!("tcp 1 non-local {unit} no");
+            let bytes = largest_result("firewall-open-ports-ruled", fact, &line, "tcp/1");
             assert!(bytes <= bound, "{bytes} > {bound}");
-            // The first line is an item of the real check, in the form that is measured.
-            let first = value.lines().next().unwrap();
-            let mut fake = Fake::new(&[
-                ("os_release", Ok("debian 13")),
-                ("listening_ports", Ok(first)),
-            ]);
-            let lines = run_ids(&library, &[check.id()], &mut fake);
-            assert_eq!(lines[0].outputs["items"], json!([items[0]]));
         }
+    }
+
+    /// One result of `active_units` takes at most `ACTIVE_UNITS_FACTOR` times its value. With the
+    /// longest names it takes more than `RESULT_FACTOR` times, so the fact needs its own factor.
+    #[test]
+    fn a_result_of_active_units_stays_within_its_factor() {
+        let fact = Fact::ActiveUnits;
+        let max = fact.max_output() as u64;
+        let bytes = |id: &str, name: &str, rest: &str| {
+            largest_result(id, fact, &format!("{name} {rest}"), name)
+        };
+        let longest = longest_service();
+        for name in ["a.service", &longest] {
+            for (id, rest) in [
+                ("service-failed-units", "- failed failed 0"),
+                ("service-restart-loop", "- active running 6"),
+            ] {
+                let bytes = bytes(id, name, rest);
+                let bound = max * gateway::limits::ACTIVE_UNITS_FACTOR;
+                assert!(bytes <= bound, "{id}: {bytes} > {bound}");
+            }
+        }
+        let bytes = bytes("service-failed-units", &longest, "- failed failed 0");
+        let bound = max * gateway::limits::RESULT_FACTOR;
+        assert!(bytes > bound, "{bytes} <= {bound}");
     }
 }

@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 38] = [
+pub const CHECKS: [&str; 74] = [
     "default-account-unlocked",
     "firewall-default-drop",
     "firewall-loopback-only-local",
@@ -25,6 +25,42 @@ pub const CHECKS: [&str; 38] = [
     "firewall-unexpected-listener",
     "management-port-public",
     "package-below-fixed",
+    "package-ftp-client-absent",
+    "package-ldap-client-absent",
+    "package-nis-client-absent",
+    "package-prelink-absent",
+    "package-rsh-client-absent",
+    "package-talk-absent",
+    "package-telnet-client-absent",
+    "service-apport-off",
+    "service-autofs-off",
+    "service-avahi-off",
+    "service-bluetooth-off",
+    "service-ctrl-alt-del-off",
+    "service-cups-off",
+    "service-dhcp-server-off",
+    "service-dns-server-off",
+    "service-dnsmasq-off",
+    "service-failed-units",
+    "service-ftp-server-off",
+    "service-inetd-off",
+    "service-kdump-off",
+    "service-ldap-server-off",
+    "service-mail-imap-off",
+    "service-mta-local-only",
+    "service-nfs-server-off",
+    "service-nis-server-off",
+    "service-restart-loop",
+    "service-rpcbind-off",
+    "service-rsync-server-off",
+    "service-samba-off",
+    "service-snmp-off",
+    "service-ssh-active",
+    "service-telnet-server-off",
+    "service-tftp-server-off",
+    "service-web-proxy-off",
+    "service-web-server-off",
+    "service-x-display-manager-off",
     "ssh-access-limited",
     "ssh-banner",
     "ssh-ciphers-fips",
@@ -57,7 +93,7 @@ pub const CHECKS: [&str; 38] = [
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
 /// `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 1] = ["ssh-pubkey-auth"];
+pub const NOT_PLANTED: [&str; 2] = ["service-ssh-active", "ssh-pubkey-auth"];
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
 /// machine that runs no variant.
@@ -767,7 +803,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("151 lines, not 152")
+                .contains("295 lines, not 296")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");

@@ -32,7 +32,7 @@
 #   SEAWALL_RANGE_DIR       where the images and the run's files go. Required: from the
 #                           environment, or else from its line in range/local.env, an
 #                           untracked file that .gitignore lists. No tracked file names it.
-#   SEAWALL_RANGE_TIMEOUT   seconds to wait for all started machines (default 600)
+#   SEAWALL_RANGE_TIMEOUT   seconds to wait for all started machines (default 1200)
 #   SEAWALL_RANGE_LIFETIME  a fallback limit: timeout(1) stops each machine after it (default 4h)
 #   SEAWALL_RANGE_MACHINES  the machines file (default range/machines.toml next to this script)
 #   SEAWALL_RANGE_OVMF_CODE the UEFI firmware code (default /usr/share/edk2/ovmf/OVMF_CODE.fd, the
@@ -69,7 +69,7 @@ dir=${SEAWALL_RANGE_DIR:-}
 if [ -z "$dir" ] && [ -r "$here/local.env" ]; then
   dir=$(sed -n 's/^SEAWALL_RANGE_DIR=//p' "$here/local.env" | tail -n 1)
 fi
-wait_s=${SEAWALL_RANGE_TIMEOUT:-600}
+wait_s=${SEAWALL_RANGE_TIMEOUT:-1200}
 lifetime=${SEAWALL_RANGE_LIFETIME:-4h}
 machines_file=${SEAWALL_RANGE_MACHINES:-$here/machines.toml}
 ovmf_code=${SEAWALL_RANGE_OVMF_CODE:-/usr/share/edk2/ovmf/OVMF_CODE.fd}

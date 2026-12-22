@@ -45,8 +45,8 @@ pub enum FormatError {
     /// The `argument` of a read is missing, extra or breaks the helper's form.
     BadArgument(String),
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
-    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set` or
-    /// `firewall_default_drop`, which the helper does not perform yet.
+    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`,
+    /// `firewall_default_drop` or `service_disable`, which the helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -195,6 +195,7 @@ struct RawFix {
     step: String,
     allowed: Option<String>,
     setting: Option<String>,
+    unit: Option<String>,
 }
 
 /// Where a refusal is: the area, the check id and the key.
@@ -490,8 +491,8 @@ fn parse_read(
 
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
-/// `sshd_set` and `firewall_default_drop` yet, so a finding of their checks gets the advice and no
-/// plan: [`Check::no_plan`] gives `NotYetAvailable`.
+/// `sshd_set`, `firewall_default_drop` and `service_disable` yet, so a finding of their checks gets
+/// the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
@@ -499,6 +500,7 @@ fn fact_of(step: StepType) -> Option<Fact> {
         StepType::FirewallRestrictPort => Some(Fact::Listening),
         StepType::SshdSet => Some(Fact::SshdOption),
         StepType::FirewallDefaultDrop => Some(Fact::FirewallInput),
+        StepType::ServiceDisable => Some(Fact::Unit),
         _ => None,
     }
 }
@@ -558,7 +560,8 @@ fn parse_fix(
             StepType::SshDisablePasswordLogin
             | StepType::AccountLock
             | StepType::SshdSet
-            | StepType::FirewallDefaultDrop,
+            | StepType::FirewallDefaultDrop
+            | StepType::ServiceDisable,
             Some(_),
         ) => {
             return Err(FormatError::BadParameter(at.key(
@@ -569,6 +572,7 @@ fn parse_fix(
         _ => {}
     }
     check_setting(at, step, raw.setting.as_deref(), &arguments)?;
+    check_unit(at, step, raw.unit.as_deref())?;
     for key in arguments {
         let argument = key.words.join(" ");
         let refused = match step {
@@ -597,6 +601,7 @@ fn parse_fix(
         step,
         allowed: raw.allowed,
         setting: raw.setting,
+        unit: raw.unit,
     }))
 }
 
@@ -622,6 +627,25 @@ fn check_setting(
     let keyword = setting.split('-').next().unwrap_or_default();
     if !reads.iter().any(|k| k.words == [keyword]) {
         return refused(format!("the check does not read sshd_option {keyword}"));
+    }
+    Ok(())
+}
+
+/// Checks `fix.unit`: `service_disable` needs it, and no other step type takes it. It is an entry
+/// of the step's table `units_disable`, which names a service and not a unit, so nothing here ties
+/// it to the units that the check reads.
+fn check_unit(at: &At<'_>, step: StepType, unit: Option<&str>) -> Result<(), FormatError> {
+    let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.unit", detail)));
+    let unit = match (step, unit) {
+        (StepType::ServiceDisable, Some(unit)) => unit,
+        (StepType::ServiceDisable, None) => {
+            return refused("service_disable needs a unit entry".into());
+        }
+        (_, Some(_)) => return refused(format!("{} takes no unit entry", step.name())),
+        (_, None) => return Ok(()),
+    };
+    if step.check_words(&[unit]).is_err() {
+        return refused(format!("{unit:?} is not an entry of units_disable"));
     }
     Ok(())
 }

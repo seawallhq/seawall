@@ -214,7 +214,7 @@ systemctl daemon-reload
 systemctl try-reload-or-restart -- 'ssh.service'
 
 # package-below-fixed
-DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1ubuntu0.2'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.0.15-1ubuntu0.2'
 
 # firewall-default-drop
 mkdir -p '/etc/seawall-target/nftables'
@@ -250,3 +250,19 @@ WantedBy=multi-user.target
 ' >'/etc/systemd/system/seawall-range-firewall.service'
 systemctl daemon-reload
 systemctl enable --now -- 'seawall-range-firewall.service'
+
+# package-ftp-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false purge 'ftp'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false purge 'tnftp'
+
+# package-telnet-client-absent
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false purge 'telnet'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false purge 'inetutils-telnet'
+
+# service-apport-off
+systemctl daemon-reload
+systemctl mask --now -- 'apport.service'
+
+# service-ctrl-alt-del-off
+systemctl daemon-reload
+systemctl mask --now -- 'ctrl-alt-del.target'

@@ -33,9 +33,10 @@ The script starts with `#!/bin/sh`, a comment that names the machine, its role, 
 | --- | --- |
 | `write_file` | `mkdir -p` of the folder, then `install` of `/dev/null` as the empty file with its owner, group and mode, then `printf '%s'` of the content into it. A file whose owner is not root fails in a sticky folder that is group-writable or world-writable, such as `/tmp` |
 | `append_line` | When the last line of the file has no line feed, `printf '\n'` appended to the file. Then `printf '%s\n'` of the line, appended to the file |
-| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>` or `systemctl try-reload-or-restart -- <unit>`. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
+| `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
-| `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh`, then `apt-mark hold` on a `planted` machine only |
+| `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh` and `--no-install-recommends`, then `apt-mark hold` on a `planted` machine only. With the recommended packages, a planted machine installs up to 3.6 times as many, and one of them changes how the machine looks up names |
+| `remove_package` | `apt-get purge <name>` with the same options. A name that no apt list has fails, and a package that is not installed does not |
 
 Each value from `range/plants.toml` is one single-quoted word, with each quote in it written as `'\''`. The shell never expands it, and `printf '%s'` never reads it as a format. The script holds no time and no path of the host, so the same input gives the same script.
 
@@ -47,8 +48,8 @@ Each value from `range/plants.toml` is one single-quoted word, with each quote i
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the command and the commands of each action. Its unit tests run the commands of `write_file` and `append_line` with `sh` in a temporary folder.
-*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals, among them a machine without `role`, and two machines with the role `default`, from a machines file in a temporary folder. One of them is on a distribution that no plant lists. Another test closes the standard output of the tool. A last test checks that only a `planted` machine holds its package.
+*   [src/main.rs](src/main.rs): the command and the commands of each action. Its unit tests run the commands of `write_file` and `append_line` with `sh` in a temporary folder, and compare the text of the unit and package commands.
+*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals, among them a machine without `role`, and two machines with the role `default`, from a machines file in a temporary folder. One of them is on a distribution that no plant lists. Another test closes the standard output of the tool. A last test checks that only a `planted` machine holds its packages.
 *   `tests/expected/`: the committed scripts, one per machine, `<machine>.sh`, and one per variant, `<machine>.<variant>.sh`. `scripts/check.sh` runs shellcheck on them. A copy of the folder is what `SEAWALL_RANGE_PLANTS` of `range/up.sh` names on a range host without `cargo`.
 
 ## Test

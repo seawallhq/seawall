@@ -39,8 +39,8 @@ The range runs on a Linux host with hardware virtualization. The account that ru
 *   The UEFI firmware `/usr/share/edk2/ovmf/OVMF_CODE.fd` and `OVMF_VARS.fd`, the paths on RHEL and its rebuilds. On another distribution, set `SEAWALL_RANGE_OVMF_CODE` and `SEAWALL_RANGE_OVMF_VARS` to its paths, for example `/usr/share/OVMF/OVMF_CODE_4M.fd` and `/usr/share/OVMF/OVMF_VARS_4M.fd` from Ubuntu's `ovmf` package.
 *   `mkfs.vfat` and `mcopy` (dosfstools and mtools), `ssh`, `ssh-keygen`, `curl`, `sha256sum`, `ss`, `setsid`, `timeout` and `base64`.
 *   `cargo` from rustup, which installs the toolchain and the musl targets of `rust-toolchain.toml`, so that `up.sh` can build the helper and write the plant scripts. With both `SEAWALL_RANGE_HELPER` and `SEAWALL_RANGE_PLANTS`, `up.sh` builds nothing and needs no `cargo`. A variant start installs the run's copy of the helper, so it needs `cargo` only without `SEAWALL_RANGE_PLANTS`. `--variant-end` reuses the run's plant scripts and never needs `cargo`.
-*   6 vCPUs and about 6.5 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. Four QEMU processes used about 2.9 GB resident.
-*   About 4 GB of disk in the range folder: 1 GB for the two images and about 0.5 GB for each machine of a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image.
+*   6 vCPUs and about 6.5 GiB of free memory for the whole range: each machine has 1 vCPU and 1 GiB. Four QEMU processes used about 2.9 GB resident, before the planted machines installed the packages of the area `services`.
+*   About 4 GB of disk in the range folder: 1 GB for the two images and about 0.5 GB for each machine of a run. Each machine's disk is a qcow2 overlay of at most 8 GiB on its image. The 0.5 GB is also from before those packages, so a planted machine needs more.
 
 The owner's range host is the owner's homelab node, reached over SSH. Its address, host name, SSH user and range folder are in no tracked file of this repository. The owner keeps them in the environment or in `range/local.env`, as "Local settings" says. The range folder there is outside the home folder, which has little free space. The node also runs production services, so every test ends with `down.sh`.
 
@@ -81,7 +81,7 @@ Any other form prints the usage and exits 2. A run that uses the variant `dpkg-u
 ```sh
 range/up.sh
 range/up.sh --variant dpkg-unreadable <dir>/run
-# ... package-below-fixed on debian-planted and ubuntu-planted is check_failed with read_failed ...
+# ... each check that reads package_version on debian-planted and ubuntu-planted is check_failed with read_failed ...
 range/up.sh --variant-end <dir>/run
 range/down.sh
 ```
@@ -119,7 +119,7 @@ The variables:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `SEAWALL_RANGE_DIR` | None: required | The range folder `<dir>` for the images, the run and the logs. Both scripts read it, from the environment or from `range/local.env`. |
-| `SEAWALL_RANGE_TIMEOUT` | `600` | The seconds that `up.sh` waits for all the machines it started. |
+| `SEAWALL_RANGE_TIMEOUT` | `1200` | The seconds that `up.sh` waits for all the machines it started. |
 | `SEAWALL_RANGE_LIFETIME` | `4h` | A fallback limit, in the form of `timeout(1)`: each machine stops after it, even without `down.sh`. |
 | `SEAWALL_RANGE_MACHINES` | `range/machines.toml` | The machines file, for a test with a changed copy. |
 | `SEAWALL_RANGE_OVMF_CODE` | `/usr/share/edk2/ovmf/OVMF_CODE.fd` | The UEFI firmware code. |
@@ -128,7 +128,7 @@ The variables:
 | `SEAWALL_RANGE_PLANTS` | None: `up.sh` runs `seawall-library plants` | The absolute path of a folder of plant scripts, `<name>.sh` and `<name>.<variant>.sh`, as `seawall-library plants` writes them. Without it, `up.sh` runs `cargo run --locked -p library-tool -- plants <name> [<variant>]` from the repository root, with `SEAWALL_RANGE_MACHINES` passed on. |
 | `SEAWALL_RANGE_OWNER` | None | A token that a full start writes to `<dir>/run/owner`. `scripts/check-integration.sh` sets it and stops only a range that holds its token. |
 
-In an `integration` run of 2026-12-21 on a GitHub-hosted runner, `up.sh` took 80 seconds for the six machines. The helper build took about 8 seconds and the download of both images 19. The machines were ready 53 seconds after the first one started. `down.sh` took about a second.
+In an `integration` run of 2026-12-22 on a GitHub-hosted runner, `up.sh` took 254 seconds for the six machines. The helper build took about 9 seconds and the download of both images 19. The clean and default machines were ready within 70 seconds of the first start. `debian-planted` was ready after 149 seconds and `ubuntu-planted` after 226. The planted machines take longer because they install 100 to 200 packages for the area `services`. `down.sh` took about a second.
 
 ### What a run leaves in the range folder
 
@@ -204,7 +204,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth` and the two checks that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth`, `service-ssh-active` and the two checks that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
 | `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
@@ -249,7 +249,7 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   On a `clean` or `planted` machine, `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is on the account list of `default-account-unlocked`, and a clean machine must have no account of that list. `ssh_pwauth` is `true` on a planted machine and `false` on a clean one.
 *   On a `clean` or `planted` machine, `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of four files under `/var/lib/seawall-range/`. These are the permission rule, the approvers file, `seawall-firewall.service` and `nftables-seawall.conf`. `runcmd` runs the script.
-*   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On a `default` machine, it leaves `/etc/apt` as it is. Each of its apt calls reads the snapshot list from `/var/lib/seawall-range/snapshot.list`. Each keeps its package lists and cache under `/var/lib/seawall-range/apt/`. So the packages come from the same snapshot. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
+*   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On Ubuntu, those sources also have the suite `noble-updates`. On a `default` machine, it leaves `/etc/apt` as it is. Each of its apt calls reads the snapshot list from `/var/lib/seawall-range/snapshot.list`. Each keeps its package lists and cache under `/var/lib/seawall-range/apt/`. So the packages come from the same snapshot. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
 *   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs and enables the firewall boot unit with its drop-in. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
@@ -262,7 +262,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth` and the two checks that only a variant plants, which are `clean` there. The tool signs in with a key, and a machine that refuses keys refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
+Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth`, `service-ssh-active` and the two checks that only a variant plants, which are `clean` there. The tool signs in with a key through `ssh.service`, so a machine without either refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
@@ -310,9 +310,50 @@ The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. 
 
 The FIPS lists are those of the `-fips` checks in [checks-library/ssh.toml](../checks-library/ssh.toml). Two checks of one keyword, such as `ssh-ciphers-fips` and `ssh-ciphers-no-weak`, share one file. The default lists of ciphers and key exchanges differ between the two distributions. For those checks, `plants.toml` has one entry for each distribution.
 
-The planted package is `libde265-0`, the HEVC decoder library. It is not in either cloud image. It has a security update after the release on both distributions. It depends only on libraries that the images have. Only a planted machine holds it. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
+The checks of `services` read `unit`, `package_version`, `active_units` or `listening_ports`. Where the second column names a package, the planted machine has it from the snapshot, held, at the version of `plants.toml`. Most packages turn their service on when they are installed. A clean machine has none of these packages, except for `rsync` and `apport`, which the Ubuntu image has. A unit of a check that the table does not name is `not-found` on both machines, and a package that it does not name is `not-installed`.
 
-The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on `debian-planted` and `ubuntu-planted`. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. No apt or `dpkg` command runs on the machine after it.
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `package-ftp-client-absent` | `ftp` installed, which brings `tnftp` | `package_version` of `ftp` and `tnftp`: the version | `not-installed` (on Ubuntu, both removed) |
+| `package-nis-client-absent` | `nis` installed, which brings `ypbind-mt` | `package_version` of `nis` and `ypbind-mt`: the version | `not-installed` |
+| `package-rsh-client-absent` | Ubuntu: `rsh-redone-client` installed. Debian: a stand-in `dpkg` entry of `rsh-client` | `package_version` of the package: the version | `not-installed` |
+| `package-telnet-client-absent` | `telnet` installed, which brings `inetutils-telnet` | `package_version` of `telnet` and `inetutils-telnet`: the version | `not-installed` (on Ubuntu, both removed) |
+| `service-avahi-off` | `avahi-daemon` | `unit` of `avahi-daemon.service` and `avahi-daemon.socket`: `enabled active` | `not-found` |
+| `service-bluetooth-off` | `bluez` | `unit bluetooth.service`: `enabled inactive`, because the machine has no Bluetooth device | `not-found` |
+| `service-cups-off` | `cups-daemon` | `unit` of `cups.service` and `cups.socket`: `enabled active` | `not-found` |
+| `service-dhcp-server-off` | `kea-dhcp4-server` | `unit kea-dhcp4-server.service`: `enabled active` | `not-found` |
+| `service-dns-server-off` | `bind9` | `unit named.service`: `enabled active` | `not-found` |
+| `service-dnsmasq-off` | `dnsmasq` with `port=0`, because `named` has port 53 | `unit dnsmasq.service`: `enabled active` | `not-found` |
+| `service-ftp-server-off` | `vsftpd` | `unit vsftpd.service`: `enabled active` | `not-found` |
+| `service-inetd-off` | `inetutils-inetd` | `unit` of `inetutils-inetd.service` and of its alias `inetd.service`: `enabled inactive` | `not-found` |
+| `service-ldap-server-off` | `slapd` | `unit slapd.service`: `enabled active` (Debian), `generated active` (Ubuntu) | `not-found` |
+| `service-mail-imap-off` | `dovecot-imapd` | `unit dovecot.service`: `enabled active`. `unit dovecot.socket`: `disabled inactive` | `not-found` |
+| `service-mta-local-only` | `postfix`, which listens on every address after an unattended install | `listening_ports`: a line with `tcp 25 non-local` | No line for port 25, 465 or 587 |
+| `service-nfs-server-off` | `nfs-kernel-server` | `unit nfs-server.service`: `enabled active` | `not-found` |
+| `service-nis-server-off` | `ypserv`, with a NIS domain in `/etc/defaultdomain`, and its unit turned on | `unit ypserv.service`: `enabled active` | `not-found` |
+| `service-rpcbind-off` | `rpcbind` | `unit` of `rpcbind.service` and `rpcbind.socket`: `enabled active` | `not-found` |
+| `service-rsync-server-off` | `rsync`, with its unit turned on. It does not start without `/etc/rsyncd.conf` | `unit rsync.service`: `enabled inactive` | `not-found` (Debian), `disabled inactive` (Ubuntu, whose image has the package) |
+| `service-samba-off` | `samba` | `unit` of `smbd.service` and `nmbd.service`: `enabled active`. On Ubuntu, `unit samba-ad-dc.service`: `enabled inactive` | `not-found` |
+| `service-snmp-off` | `snmpd` | `unit snmpd.service`: `enabled active` | `not-found` |
+| `service-ssh-active` | Not planted: the tool signs in through it | `unit ssh.service`: `enabled active` (Debian), `disabled active` (Ubuntu, where `ssh.socket` starts it) | The same |
+| `service-telnet-server-off` | `inetutils-telnetd`, with a socket unit on port 23 that the range writes | `unit inetutils-telnetd.socket`: `enabled active` | `not-found` |
+| `service-tftp-server-off` | `tftpd-hpa` | `unit tftpd-hpa.service`: `enabled active` (Debian), `generated active` (Ubuntu) | `not-found` |
+| `service-web-proxy-off` | `squid` | `unit squid.service`: `enabled active` | `not-found` |
+| `service-web-server-off` | `nginx` | `unit nginx.service`: `enabled active` | `not-found` |
+| `service-x-display-manager-off` | `lightdm` with no seat, because the machine has no X server | `unit lightdm.service`: `enabled active` (Debian), `indirect active` (Ubuntu) | `not-found` |
+| `package-prelink-absent` | Ubuntu: `prelink` installed. Debian: a stand-in `dpkg` entry | `package_version prelink`: the version | `not-installed` |
+| `service-failed-units` | `seawall-range-failed.service`, which runs `/bin/false` | `active_units`: a line of that service with `failed` | No line with `failed` |
+| `service-restart-loop` | `seawall-range-restart.service`, which runs `/bin/false` and restarts every second | `active_units`: a line of that service with more than 5 restarts | No line with more than 5 restarts |
+| `package-ldap-client-absent` | `ldap-utils` installed | `package_version ldap-utils`: the version | `not-installed` |
+| `package-talk-absent` | `talk` installed | `package_version talk`: the version | `not-installed` |
+| `service-apport-off` | Ubuntu: the unit of the image. Debian: a stand-in unit that runs `/bin/true` | `unit apport.service`: `enabled active` | `masked inactive` (Ubuntu), `not-found` (Debian) |
+| `service-autofs-off` | `autofs` | `unit autofs.service`: `enabled active` | `not-found` |
+| `service-ctrl-alt-del-off` | The default of the image, unmasked | `unit ctrl-alt-del.target`: `disabled inactive` | `masked inactive` |
+| `service-kdump-off` | `kdump-tools` | `unit kdump-tools.service`: `enabled active` | `not-found` |
+
+The planted package of `package-below-fixed` is `libde265-0`, the HEVC decoder library. It is not in either cloud image. It has a security update after the release on both distributions. It depends only on libraries that the images have. Only a planted machine holds it, as it holds each package that a plant installs. A held package is state that a later package check can read. A clean machine needs no hold, because its apt jobs are masked.
+
+The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on `debian-planted` and `ubuntu-planted`. It installs the planted version and then appends a line that is not a `dpkg` field to `/var/lib/dpkg/status`. `dpkg-query` then fails, so the check is `check_failed` with `read_failed`. So is each `package-*` check of `services`, because it reads `package_version` too. No apt or `dpkg` command runs on the machine after it.
 
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on `debian-planted` and `ubuntu-planted`:
 
@@ -337,6 +378,6 @@ It keeps the image's apt sources, its apt timers, its default account (`debian` 
 The images and the package versions are pins in `machines.toml`.
 
 *   An image pin is a dated release build, never a daily build. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
-*   On a clean or planted machine, the provision script replaces the apt sources with the snapshot at `apt_snapshot`. A default machine's apt calls read the same snapshot. The snapshot comes from `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
+*   On a clean or planted machine, the provision script replaces the apt sources with the snapshot at `apt_snapshot`. A default machine's apt calls read the same snapshot. The snapshot comes from `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. On a clean or planted Ubuntu machine it also enables the suite `noble-updates`. The image has libraries from that suite, and `slapd` and `ldap-utils` install only with a library of the same version. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
 *   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.
-*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.
+*   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.

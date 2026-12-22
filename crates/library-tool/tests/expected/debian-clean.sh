@@ -214,7 +214,7 @@ systemctl daemon-reload
 systemctl try-reload-or-restart -- 'ssh.service'
 
 # package-below-fixed
-DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.1.3-0+deb13u1'
+DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.1.3-0+deb13u1'
 
 # firewall-default-drop
 mkdir -p '/etc/seawall-target/nftables'
@@ -250,3 +250,7 @@ WantedBy=multi-user.target
 ' >'/etc/systemd/system/seawall-range-firewall.service'
 systemctl daemon-reload
 systemctl enable --now -- 'seawall-range-firewall.service'
+
+# service-ctrl-alt-del-off
+systemctl daemon-reload
+systemctl mask --now -- 'ctrl-alt-del.target'
