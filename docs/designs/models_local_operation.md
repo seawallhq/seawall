@@ -610,7 +610,7 @@ Line contents, in `inputs` besides `caller` and `request`, and in `outputs`:
 *   `draft` (action `draft_add` or `draft_new`): inputs `id`, `origin`, `source` and, for a model draft, `model_call`, the fingerprint of the `model_call` line. Outputs `digest`, `valid`, `reason`, `packages` (the triples after the map) and `marks`.
 *   `approval` (action `check_approve`): inputs `digest`. Outputs `id`, `class`, `origin`.
 *   `withdrawal` (action `check_withdraw`): inputs `id`. Outputs `digest`.
-*   `evaluation` (action `model_evaluate`): inputs `runs`, `route`, `url`, `eval_set_sha256` (see `crates/model/src/eval.rs`), `config_sha256`, `model`, `model_sha256`, `model_file`. Outputs, for each fixture, `accepted`, `failed` and `wrong_in_input`, then `meets_default_bar` and `meets_option_bar`. A run is accepted when its triples after the map equal the fixture's answer. A run whose call fails or is refused counts as not accepted.
+*   `evaluation` (action `model_evaluate`): inputs `runs`, `route`, `url`, `eval_set_sha256` (see `crates/model/src/eval.rs`), `config_sha256`, `model`, `model_sha256`, `model_file`. Outputs `meets_default_bar`, `meets_option_bar` and `fixtures`, an object that maps each fixture name to its counts `accepted`, `failed` and `wrong_in_input`. A run is accepted when its triples after the map equal the fixture's answer. A run whose call fails or is refused counts as not accepted.
 
 A `model_call` line, for example:
 

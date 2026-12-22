@@ -129,7 +129,7 @@ Version 4 adds no key to a line. Its new fields live in `inputs` and `outputs`. 
 | `draft` | `draft_add` or `draft_new` | `id`, `origin`, `source`, and for a model draft `model_call`, the fingerprint of the `model_call` line | `digest`, `valid`, `reason`, `packages`, `marks` |
 | `approval` | `check_approve` | `digest` | `id`, `class`, `origin` |
 | `withdrawal` | `check_withdraw` | `id` | `digest` |
-| `evaluation` | `model_evaluate` | `runs`, `route`, `url`, `eval_set_sha256`, `config_sha256`, `model`, `model_sha256`, `model_file` | for each fixture `accepted`, `failed` and `wrong_in_input`, then `meets_default_bar`, `meets_option_bar` |
+| `evaluation` | `model_evaluate` | `runs`, `route`, `url`, `eval_set_sha256`, `config_sha256`, `model`, `model_sha256`, `model_file` | `meets_default_bar`, `meets_option_bar`, and `fixtures`, an object that maps each fixture name to its counts `accepted`, `failed` and `wrong_in_input` |
 
 The `intent` line comes before the call starts, and the `model_call` line after it ends. A field whose name ends in `_sha256`, and `digest`, hold a SHA-256 value in lower-case hexadecimal. The line names a prompt, an advisory or an answer by its digest and does not hold the text. The design section [New and changed kinds](designs/models_local_operation.md#new-and-changed-kinds) gives the meaning of each field.
 

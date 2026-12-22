@@ -794,7 +794,9 @@ const SAMPLE_V4_MAX_BYTES: u64 = 4096;
 
 /// The version 4 events that the version 4 sample appends to the version 3 sample: a `model_call`
 /// with each of its states, a `draft`, a `withdrawal` and an `evaluation`, and the `intent` of a
-/// call and the `approval` of a draft. The digests and the user are made up.
+/// call and the `approval` of a draft. The digests and the user are made up. The `draft` has no
+/// `model_call` yet: [`v4_sample_written_by_the_crate`] sets it to the fingerprint of the line
+/// before it, the answered `model_call`.
 fn v4_sample_events() -> Vec<Event> {
     let base = |time: &str, kind: Kind, state: Option<State>, action: &str, request: Value| Event {
         version: 4,
@@ -908,7 +910,7 @@ fn v4_sample_events() -> Vec<Event> {
             "id": "libde265-dsa",
             "origin": "model",
             "source": null,
-            "model_call": "7".repeat(64),
+            "model_call": null,
         }),
     );
     draft.outputs = json!({
@@ -986,7 +988,7 @@ fn v4_sample_events() -> Vec<Event> {
             "2026-12-20T09:35:00Z",
             "corr-8",
             State::Refused,
-            no_answer(0, "model_digest_mismatch"),
+            no_answer(0, "busy"),
         ),
         withdrawal,
         evaluation,
@@ -1018,15 +1020,24 @@ fn v4_sample_written_by_the_crate() {
     let mut w = Writer::open(&dir, SAMPLE_V4_MAX_BYTES).unwrap();
     assert_eq!(w.seq(), 23);
     let mut last = String::new();
-    for e in v4_sample_events() {
+    for mut e in v4_sample_events() {
+        if e.kind == Kind::Draft {
+            e.inputs["model_call"] = json!(last);
+        }
         last = w.append(&e).unwrap();
     }
     drop(w);
     assert!(concatenated(&dir).starts_with(&concatenated(&v3)));
-    let first = &read_all(&dir).unwrap()[23];
+    let all = read_all(&dir).unwrap();
+    let first = &all[23];
     assert_eq!(first["v"], 4);
     assert_eq!(first["seq"], 24);
     assert_eq!(first["prev"], v3_last.as_str());
+    // The draft names the answered call, which is the line before it.
+    let (answered, draft) = (&all[24], &all[25]);
+    assert_eq!(answered["state"], "answered");
+    assert_eq!(draft["kind"], "draft");
+    assert_eq!(draft["inputs"]["model_call"], draft["prev"]);
 
     let names = file_names(&dir);
     // A file with two version 4 lines lets an edited line break the chain inside its file.
