@@ -2159,8 +2159,24 @@ fn systemd_active_units() {
         service_show("broken.service", "oneshot", "failed", "failed", "0"),
         // A running service whose file was deleted has no type.
         service_show("Gone.service", "", "active", "running", "0"),
+        // A service that reloads or refreshes still runs.
+        service_show(
+            "reload.service",
+            "notify-reload",
+            "reloading",
+            "reload",
+            "9",
+        ),
+        service_show(
+            "refresh.service",
+            "simple",
+            "refreshing",
+            "refresh-extensions",
+            "0",
+        ),
         // This service ended between the list and its properties.
         service_show("ended.service", "oneshot", "inactive", "dead", "0"),
+        service_show("ending.service", "simple", "deactivating", "stop", "0"),
     ]
     .join("\n");
     let value = active_units(&text).unwrap();
@@ -2168,7 +2184,9 @@ fn systemd_active_units() {
         value,
         "Gone.service - active running 0\n\
          broken.service oneshot failed failed 0\n\
-         loop.service simple activating auto-restart 2"
+         loop.service simple activating auto-restart 2\n\
+         refresh.service simple refreshing refresh-extensions 0\n\
+         reload.service notify-reload reloading reload 9"
     );
     assert!(Fact::ActiveUnits.can_print(&value));
 

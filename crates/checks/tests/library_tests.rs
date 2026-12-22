@@ -540,7 +540,7 @@ fn comparisons_fit_the_value_forms() {
     // The facts that each comparison fits, of today's 15. A single word such as `enabled` is
     // also a plan id, a value of an SSH option and a keyword, values that `pending`,
     // `sshd_option` and `sshd_match_keywords` can print.
-    let cases: [(&str, &[Fact]); 86] = [
+    let cases: [(&str, &[Fact]); 96] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -785,6 +785,29 @@ fn comparisons_fit_the_value_forms() {
         (
             "{ any_line = { 5 = { int_below = 9 } } }",
             &[Fact::ActiveUnits],
+        ),
+        // The edges of the bound: the field has a value on both sides of it.
+        (
+            "{ any_line = { 5 = { int_below = 1 } } }",
+            &[Fact::ActiveUnits],
+        ),
+        ("{ any_line = { 5 = { int_below = 0 } } }", &[]),
+        ("{ no_line = { 5 = { int_below = 0 } } }", &[]),
+        ("{ any_line = { 5 = { int_below = -1 } } }", &[]),
+        (
+            "{ any_line = { 5 = { int_below = 4294967295 } } }",
+            &[Fact::ActiveUnits],
+        ),
+        ("{ any_line = { 5 = { int_below = 4294967296 } } }", &[]),
+        ("{ no_line = { 5 = { int_above = -1 } } }", &[]),
+        (
+            "{ any_line = { 5 = { int_above = 4294967294 } } }",
+            &[Fact::ActiveUnits],
+        ),
+        ("{ any_line = { 5 = { int_above = 4294967295 } } }", &[]),
+        (
+            "{ any_line = { 5 = { int_above = 9223372036854775807 } } }",
+            &[],
         ),
         ("{ any_line = { 4 = { int_above = 0 } } }", &[]),
         ("{ any_line = { 6 = { int_above = 0 } } }", &[]),

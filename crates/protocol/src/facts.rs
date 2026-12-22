@@ -73,8 +73,11 @@ const ACTIVE_STATES: [&str; 8] = [
     "refreshing",
 ];
 
-/// The active states of the services that `active_units` lists.
-pub(crate) const LISTED_STATES: [&str; 3] = ["active", "activating", "failed"];
+/// The active states of the services that `active_units` lists. A service that reloads or
+/// refreshes still runs. `deactivating` and `maintenance` are left out with `inactive`: the first
+/// service is stopping, and the second is stopped.
+pub(crate) const LISTED_STATES: [&str; 5] =
+    ["active", "reloading", "refreshing", "activating", "failed"];
 
 /// The service types. `-` stands for a service that runs with no loaded unit file.
 const SERVICE_TYPES: [&str; 9] = [
@@ -850,6 +853,8 @@ mod tests {
                     "a.service simple active running 0",
                     "a.service - failed failed 0\nb.service notify-reload activating auto-restart 12",
                     "getty@tty1.service idle active running 4294967295",
+                    "a.service notify-reload reloading reload 9",
+                    "a.service simple refreshing refresh-extensions 0",
                     r"x\x2dy:z_1.service oneshot active exited 0",
                     // The order is by the bytes of the name.
                     "Z.service simple active running 0\na.service simple active running 0",
@@ -866,6 +871,8 @@ mod tests {
                     "a.service simple active running -1",
                     "a.service simple active running 4294967296",
                     "a.service simple inactive dead 0",
+                    "a.service simple deactivating stop 0",
+                    "a.service simple maintenance cleaning 0",
                     "a.service unknown active running 0",
                     "a.service simple active Running 0",
                     "a.service simple active auto--restart 0",
@@ -932,6 +939,10 @@ mod tests {
             (2, "-", true),
             (2, "", false),
             (3, "failed", true),
+            (3, "reloading", true),
+            (3, "refreshing", true),
+            (3, "deactivating", false),
+            (3, "maintenance", false),
             // The fact lists no service in this state.
             (3, "inactive", false),
             (4, "auto-restart", true),
@@ -945,15 +956,12 @@ mod tests {
             assert_eq!(units.check_field(number, value), want, "{number} {value:?}");
         }
         for fact in Fact::ALL {
-            if matches!(
-                fact,
-                Fact::SshdMatchKeywords | Fact::Unit | Fact::ActiveUnits
-            ) {
-                continue;
-            }
-            for number in 0..3 {
-                assert!(!fact.value_form().check_field(number, "none"), "{fact:?}");
-            }
+            let form = fact.value_form();
+            assert!(!form.check_field(0, "none"), "{fact:?}");
+            assert!(
+                !form.check_field(form.fields().len() + 1, "none"),
+                "{fact:?}"
+            );
         }
     }
 

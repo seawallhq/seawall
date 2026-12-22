@@ -65,7 +65,7 @@ pub fn unit(systemctl_show: &str) -> Result<String, ParseError> {
 }
 
 /// The value of `active_units` from the properties `Id`, `Type`, `ActiveState`, `SubState` and
-/// `NRestarts` of the active, activating and failed services: one line
+/// `NRestarts` of the services in the states of `LISTED_STATES`: one line
 /// `<name> <type> <active state> <sub-state> <restarts>` per service, sorted by the name.
 ///
 /// A service in another active state changed between systemctl's list and its properties, and is

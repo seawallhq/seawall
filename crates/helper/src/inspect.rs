@@ -1,11 +1,12 @@
-//! `inspect`: reads one of the helper's 15 facts, or each fact of a batch ([`batch_on`]). The first 7 read as `run_fact` and the `fact_*`
-//! functions of `helper/seawall-helper` read them, and `approver_keys` reads the approvers file
-//! with the file checks of a signed `apply` ([`crate::signature`]). `sshd_option` runs `sshd -T`,
-//! `sshd_match_keywords` reads `sshd_config` and its `Include` files. `listening_ports`,
-//! `firewall_input` and `seawall_tables` read the sockets and the ruleset, and `unit` and
-//! `active_units` read `systemctl show`. The programs run through [`crate::run`] and the files are read
-//! through [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with
-//! a fake host. The parsers of `protocol::parse` turn the outputs into the values.
+//! `inspect`: reads one of the helper's 15 facts, or each fact of a batch ([`batch_on`]). The
+//! first 7 read as `run_fact` and the `fact_*` functions of `helper/seawall-helper` read them.
+//! `approver_keys` reads the approvers file with the file checks of a signed `apply`
+//! ([`crate::signature`]). `sshd_option` runs `sshd -T`, and `sshd_match_keywords` reads
+//! `sshd_config` and its `Include` files. `listening_ports`, `firewall_input` and
+//! `seawall_tables` read the sockets and the ruleset, and `unit` and `active_units` read
+//! `systemctl show`. The programs run through [`crate::run`] and the files are read through
+//! [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with a fake
+//! host. The parsers of `protocol::parse` turn the outputs into the values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
@@ -503,7 +504,7 @@ fn active_units(host: &dyn Host) -> Result<String, Cannot> {
             "-p",
             "Id,Type,ActiveState,SubState,NRestarts",
             "--type=service",
-            "--state=active,activating,failed",
+            "--state=active,reloading,refreshing,activating,failed",
             // No shell runs, so the pattern reaches systemctl as it is.
             "*",
         ],
@@ -1764,7 +1765,7 @@ mod tests {
 
     const SHOW_SSH: &str =
         "systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- ssh.service";
-    const SHOW_SERVICES: &str = "systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,activating,failed *";
+    const SHOW_SERVICES: &str = "systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed *";
 
     #[test]
     fn unit_reads_the_fixtures() {

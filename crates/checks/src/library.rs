@@ -369,23 +369,24 @@ impl Check {
     }
 
     /// Whether a finding of the check can have the item that `key` names, on any distribution.
-    /// `Some` is the key of the item: the line of `has_line`, a word that field 1 of
-    /// the fact's lines can print for `any_line`, or the argument words of the read. `None` is the item of a read that takes
-    /// no argument, whose key is the fact's name.
+    /// `Some` is the key of the item: the line of `has_line`, a name that field 1 of the fact's
+    /// lines can print for `any_line`, or the argument words of the read. `None` is the item of a
+    /// read that takes no argument, whose key is the fact's name.
     pub fn can_have_item(&self, key: Option<&str>) -> bool {
         self.reads.iter().any(|read| {
             let of_the_read = match key {
                 None => read.key.words.is_empty(),
                 Some(k) => !read.key.words.is_empty() && read.key.item_key() == k,
             };
-            let fields = read.key.fact.value_form().fields();
-            let field_1 = |k: &str| fields.first().is_some_and(|form| form.check(k));
+            let form = read.key.fact.value_form();
             let mut comparisons =
                 std::iter::once(&read.finding_when).chain(read.by_distribution.values());
             (of_the_read && read.unset_is_finding == Some(true))
                 || comparisons.any(|comparison| match comparison {
                     Comparison::HasLine(line) => key == Some(line.as_str()),
-                    Comparison::AnyLine(_) => key.is_some_and(|k| field_1(k) || of_the_read),
+                    Comparison::AnyLine(_) if lines_have_names(form) => {
+                        key.is_some_and(|k| form.check_field(1, k) || of_the_read)
+                    }
                     _ => of_the_read,
                 })
         })
@@ -529,6 +530,12 @@ impl Check {
     }
 }
 
+/// Whether field 1 of a line of this form names what the line is about, so that it keys an
+/// `any_line` item. In a line of [`ValueForm::UnitState`], field 1 is the unit file state.
+fn lines_have_names(form: ValueForm) -> bool {
+    form != ValueForm::UnitState
+}
+
 /// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
 /// has the key of its line's field 1. In a line of [`ValueForm::UnitState`] that field is the unit
 /// file state, so the item gets the key of the read, the unit: two units with the same value stay
@@ -540,8 +547,7 @@ fn finding_items(
 ) -> Result<Vec<FindingItem>, Unexpected> {
     let key = read.key.item_key();
     let mut items = comparison.evaluate(&key, value)?;
-    if matches!(comparison, Comparison::AnyLine(_))
-        && read.key.fact.value_form() == ValueForm::UnitState
+    if matches!(comparison, Comparison::AnyLine(_)) && !lines_have_names(read.key.fact.value_form())
     {
         for item in &mut items {
             item.key.clone_from(&key);
@@ -713,8 +719,8 @@ mod tests {
         }
     }
 
-    /// The loader refuses `any_line` on every fact that takes an argument, so the read is built by
-    /// hand here.
+    /// The loader refuses `any_line` on every fact that takes an argument, except `unit`, whose
+    /// lines have no name. So the read is built by hand here.
     #[test]
     fn an_any_line_read_with_an_argument_can_have_the_item_of_its_words() {
         let library = Library::built_in().unwrap();

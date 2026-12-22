@@ -167,6 +167,7 @@ fn unit_names() {
         "getty@tty1.service",
         "a:b_C.9.service",
         "a.target.service",
+        "a@b@c.service",
         longest.as_str(),
     ] {
         assert!(valid_unit_name(name), "{name:?}");
@@ -180,6 +181,9 @@ fn unit_names() {
         "ssh.slice",
         "ssh.Service",
         "ssh.service.d",
+        // A template with no instance.
+        "getty@.service",
+        "@.service",
         "ssh.service ",
         "a/b.service",
         "a\\x2db.service",

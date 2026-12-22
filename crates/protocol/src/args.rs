@@ -106,12 +106,15 @@ pub fn valid_sshd_keyword(s: &str) -> bool {
 /// The suffixes of a unit name that the fact `unit` takes.
 const UNIT_SUFFIXES: [&str; 6] = ["service", "socket", "timer", "mount", "path", "target"];
 
-/// A unit name: `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path|target)$`. It can
-/// start with `-`, as the root mount `-.mount` does, so a command gives it after `--`.
+/// A unit name: `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path|target)$`, with no
+/// `@` right before the suffix. Such a name, as `getty@.service`, is a template with no instance,
+/// and `systemctl show` refuses it. A name can start with `-`, as the root mount `-.mount` does,
+/// so a command gives it after `--`.
 pub fn valid_unit_name(s: &str) -> bool {
     s.rsplit_once('.').is_some_and(|(name, suffix)| {
         UNIT_SUFFIXES.contains(&suffix)
             && (1..=128).contains(&name.len())
+            && !name.ends_with('@')
             && name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'@' | b'.' | b'_' | b':' | b'-'))

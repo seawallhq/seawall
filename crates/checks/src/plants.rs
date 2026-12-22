@@ -761,7 +761,14 @@ mod tests {
             assert!(valid_unit_name(ok), "{ok:?}");
         }
         let long = format!("{}.service", "a".repeat(129));
-        for bad in [".service", "ssh", "ssh.slice", "a b.service", long.as_str()] {
+        for bad in [
+            ".service",
+            "ssh",
+            "ssh.slice",
+            "a b.service",
+            "getty@.service",
+            long.as_str(),
+        ] {
             assert!(!valid_unit_name(bad), "{bad:?}");
         }
         assert!(valid_mode("0644") && valid_mode("4755"));
