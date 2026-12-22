@@ -451,6 +451,39 @@ elif [ -n "$gate_changed" ]; then
   fi
 fi
 
+# range_jobs <run id>: what the range jobs of an integration run say. The run has one job "range (<leg>)" for
+# each leg, and the job integration follows them. A failed leg cancels the others, so for minutes a failed run
+# can be unfinished with no job integration. Prints one word:
+#   failed  a range job ended with another conclusion than success, cancelled or skipped
+#   open    no range job failed, and the job integration has not ended
+#   closed  no range job failed, and the job integration has ended
+#   none    the run has no range job, as a run from before the split into legs, or one with no job yet
+# or "unreadable" with the reason. Only the jobs of the newest attempt of the run count.
+range_jobs() {
+  local err out msg
+  err="$(mktemp "$tmp_base/merge-sh-gh.XXXXXX")" || {
+    echo "unreadable (mktemp failed)"
+    return
+  }
+  if ! out="$(gh api "repos/$pr_repo/actions/runs/$1/jobs?filter=latest&per_page=100" --hostname "$pr_host" \
+    2>"$err" </dev/null)"; then
+    msg="$(gh_error "$err")"
+    rm -f "$err"
+    echo "unreadable (gh api: $msg)"
+    return
+  fi
+  rm -f "$err"
+  jq -er '
+    if (.jobs | type) != "array" or .total_count != (.jobs | length) then error("not every job") else .jobs end
+    | map(if (.name | type) == "string" and (.status | type) == "string" then . else error("a job without its fields") end)
+    | (map(select(.name | test("^range( \\(|$)")))) as $range
+    | if ($range | length) == 0 then "none"
+      elif any($range[]; .status == "completed" and
+        (.conclusion | . != "success" and . != "cancelled" and . != "skipped")) then "failed"
+      elif any(.[]; .name == "integration" and .status == "completed") then "closed"
+      else "open" end' <<<"$out" 2>/dev/null || echo "unreadable"
+}
+
 # integration_state: prints the state of the integration workflow on the head commit: SUCCESS, MISSING,
 # "unreadable" with the reason, the states of pending entries with no run link, or the states that are not
 # SUCCESS joined with " and ".
@@ -464,9 +497,12 @@ fi
 # apart, so all of them must be SUCCESS. A pending or unstarted entry named "integration" with no run link
 # could be a run of the workflow whose link GitHub has not filled in yet, so it refuses the merge, with its
 # state and "(no run link)". A finished entry with no run link, such as a commit status, does not count.
+# The job integration runs also after its run was cancelled, and then fails because a leg was cancelled. GitHub
+# gives such a run the conclusion cancelled. So a FAILURE of a run with that conclusion reads as CANCELLED when
+# none of its range jobs failed.
 integration_state() {
-  local err checks ids id run msg
-  local runs=" "
+  local err checks ids id run msg legs
+  local runs=" " cancelled=" "
   if [ -z "$pr_host" ] || [ -z "$pr_repo" ]; then
     echo "unreadable (no repository in the pull request URL)"
     return
@@ -494,16 +530,28 @@ integration_state() {
   fi
   while IFS= read -r id; do
     [ -n "$id" ] || continue
-    if ! run="$(gh api "repos/$pr_repo/actions/runs/$id" --hostname "$pr_host" --jq '.path + " " + .head_sha' 2>"$err" </dev/null)"; then
+    if ! run="$(gh api "repos/$pr_repo/actions/runs/$id" --hostname "$pr_host" \
+      --jq '.path + " " + .head_sha + " " + (.conclusion // "none")' 2>"$err" </dev/null)"; then
       msg="$(gh_error "$err")"
       rm -f "$err"
       echo "unreadable (gh api: $msg)"
       return
     fi
-    [ "$run" = ".github/workflows/integration.yml $head" ] && runs+="$id "
+    [ "${run% *}" = ".github/workflows/integration.yml $head" ] || continue
+    runs+="$id "
+    [ "${run##* }" = cancelled ] || continue
+    legs="$(range_jobs "$id")"
+    case "$legs" in
+      closed) cancelled+="$id " ;;
+      unreadable*)
+        rm -f "$err"
+        echo "$legs"
+        return
+        ;;
+    esac
   done < <(sort -u <<<"$ids")
   rm -f "$err"
-  jq -r --arg runs "$runs" '
+  jq -r --arg runs "$runs" --arg cancelled "$cancelled" '
     def run_id: (.link // "") | capture("/actions/runs/(?<id>[0-9]+)(/|$)").id;
     def not_started: (.startedAt // "") == "" or (.startedAt | startswith("0001-"));
     def started:
@@ -515,7 +563,8 @@ integration_state() {
     [.[] | select(.name == "integration") | select([run_id] == [])
       | select(.bucket == "pending" or not_started) | .state] as $unlinked
     | [.[] | select(.name == "integration") | run_id as $id | select($runs | contains(" " + $id + " "))
-      | .started = started]
+      | .started = started
+      | if .state == "FAILURE" and ($cancelled | contains(" " + $id + " ")) then .state = "CANCELLED" else . end]
     | if ($unlinked | length) > 0 then $unlinked | unique | map(. + " (no run link)") | join(" and ")
       elif length == 0 then "MISSING"
       else group_by(.event // "")
@@ -535,14 +584,15 @@ CHANGED_RE='^ {4}[-+]([-+]| ## )'
 carry_max=10
 
 # carry_eligible <state>: true when every part of an integration state joined with " and " is no evidence
-# against the head: no run, or a run that has not finished or was cancelled.
+# against the head: no run, or a run that has not finished or was cancelled. UNFINISHED is the state of
+# newer_run.
 carry_eligible() {
   local rest="$1" part
   while :; do
     part="${rest%% and *}"
     part="${part% (no run link)}"
     case "$part" in
-      MISSING | PENDING | QUEUED | IN_PROGRESS | WAITING | REQUESTED | EXPECTED | CANCELLED) ;;
+      MISSING | PENDING | QUEUED | IN_PROGRESS | WAITING | REQUESTED | EXPECTED | CANCELLED | UNFINISHED) ;;
       *) return 1 ;;
     esac
     [ "$rest" != "${rest#* and }" ] || return 0
@@ -550,14 +600,13 @@ carry_eligible() {
   done
 }
 
-# old_run_state <sha>: the newest runs of .github/workflows/integration.yml on a commit, one for each event:
-# success when each of them succeeded, failure when one of them completed with another conclusion than success
-# or cancelled, none when the commit has no run, unfinished otherwise (queued, running or cancelled), or
-# "unreadable" with the reason. Runs that tie on the newest start time all count, and a run with no start time
-# counts as the newest. With "finished" as the second argument, only the finished runs count: runs that have not
-# finished or were cancelled are left out, so a newer cancelled run does not hide an older failed one.
-old_run_state() {
-  local sha="$1" finished="${2:-}" err out msg
+# integration_runs <sha>: the runs of .github/workflows/integration.yml on a commit, as a JSON list of the
+# event, the start time (.started), the verdict and the range_jobs word (.legs) of each run, or "unreadable" with
+# the reason. The verdict is success, failure or unfinished (queued, running or cancelled). A run that is
+# unfinished with a failed range job has the verdict failure. The jobs are read for unfinished runs only: the
+# conclusion of the others covers every job, and their word is closed.
+integration_runs() {
+  local sha="$1" err out msg list id legs
   err="$(mktemp "$tmp_base/merge-sh-gh.XXXXXX")" || {
     echo "unreadable (mktemp failed)"
     return
@@ -570,7 +619,7 @@ old_run_state() {
     return
   fi
   rm -f "$err"
-  jq -r --arg sha "$sha" --arg finished "$finished" '
+  if ! list="$(jq -ce --arg sha "$sha" '
     def started:
       if (.run_started_at // "") == "" then infinite
       else .run_started_at | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601 end;
@@ -580,14 +629,67 @@ old_run_state() {
       elif .conclusion == "cancelled" then "unfinished"
       else "failure" end;
     [.workflow_runs[] | select(.path == ".github/workflows/integration.yml" and .head_sha == $sha)
-      | .started = started | .verdict = verdict
-      | select($finished != "finished" or .verdict != "unfinished")]
+      | {id: (.id | tostring), event: (.event // ""), started: started, verdict: verdict, legs: "closed"}]' \
+    <<<"$out" 2>/dev/null)"; then
+    echo "unreadable"
+    return
+  fi
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    legs="$(range_jobs "$id")"
+    case "$legs" in
+      unreadable*)
+        echo "$legs"
+        return
+        ;;
+    esac
+    list="$(jq -c --arg id "$id" --arg legs "$legs" 'map(if .id == $id then .legs = $legs
+      | if $legs == "failed" then .verdict = "failure" else . end else . end)' <<<"$list")"
+  done < <(jq -r '.[] | select(.verdict == "unfinished") | .id' <<<"$list")
+  printf '%s\n' "$list"
+}
+
+# newer_run: a run on the head that the check integration does not show, because its job integration does not
+# exist until its legs have ended: the check then still has the result of an older run. Of the newest run of each
+# event, prints failed when a range job failed, open when the job integration has not ended, nothing otherwise,
+# or "unreadable" with the reason.
+newer_run() {
+  local list
+  list="$(integration_runs "$head")"
+  case "$list" in
+    unreadable*)
+      echo "$list"
+      return
+      ;;
+  esac
+  jq -r 'group_by(.event) | map((map(.started) | max) as $newest | map(select(.started == $newest) | .legs)) | add // []
+    | if any(. == "failed") then "failed" elif any(. == "open") then "open" else "" end' <<<"$list" 2>/dev/null ||
+    echo "unreadable"
+}
+
+# old_run_state <sha>: the newest runs of .github/workflows/integration.yml on a commit, one for each event:
+# success when each of them succeeded, failure when one of them completed with another conclusion than success
+# or cancelled or has a failed range job, none when the commit has no run, unfinished otherwise (queued, running
+# or cancelled), or "unreadable" with the reason. Runs that tie on the newest start time all count, and a run with no start time
+# counts as the newest. With "finished" as the second argument, only the finished runs count: runs that have not
+# finished or were cancelled are left out, so a newer cancelled run does not hide an older failed one.
+old_run_state() {
+  local list
+  list="$(integration_runs "$1")"
+  case "$list" in
+    unreadable*)
+      echo "$list"
+      return
+      ;;
+  esac
+  jq -r --arg finished "${2:-}" '
+    map(select($finished != "finished" or .verdict != "unfinished"))
     | if length == 0 then "none"
-      else group_by(.event // "")
+      else group_by(.event)
         | map((map(.started) | max) as $newest | map(select(.started == $newest) | .verdict))
         | add
         | if any(. == "failure") then "failure" elif all(. == "success") then "success" else "unfinished" end
-      end' <<<"$out" 2>/dev/null || echo "unreadable"
+      end' <<<"$list" 2>/dev/null || echo "unreadable"
 }
 
 # round_sha <section> <label>: the sha of the one line "*   <label>: <sha>" of a round, or nothing.
@@ -607,7 +709,8 @@ carry() {
   local hops=()
   # 0. Every finished run on the head counts: gh pr checks keeps only the newest entry of each event, and an
   # entry with no run link can hide the real run, so a failed run on the head ends the carry, also when a newer
-  # run on the head is cancelled or has not finished.
+  # run on the head is cancelled or has not finished. A run with a failed range job counts as failed before it
+  # has finished.
   state="$(old_run_state "$head" finished)"
   case "$state" in
     failure)
@@ -736,6 +839,16 @@ carry() {
 if [ "$mode" != "check-only" ] && git cat-file -e "$main_sha:.github/workflows/integration.yml" 2>/dev/null; then
   integration="$(integration_state)"
   [ -n "$integration" ] || integration="unreadable"
+  # The success can be that of an older run on the head, or of an older attempt of the same run.
+  if [ "$integration" = "SUCCESS" ]; then
+    newer="$(newer_run)"
+    case "$newer" in
+      "") ;;
+      failed) integration="SUCCESS, but a range job of the newest run failed" ;;
+      open) integration="UNFINISHED" ;;
+      *) integration="$newer" ;;
+    esac
+  fi
   if [ "$integration" = "SUCCESS" ]; then
     echo "integration: SUCCESS on $head"
   elif ! carry_eligible "$integration"; then
