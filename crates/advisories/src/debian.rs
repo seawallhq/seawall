@@ -119,7 +119,7 @@ impl<'de> Visitor<'de> for Package<'_> {
         while let Some((id, cve)) = map.next_entry::<String, Cve>()? {
             for (key, state) in &cve.releases.0 {
                 for collector in &mut *self.collectors {
-                    if is_called(collector.release(), key) {
+                    if !collector.is_refused() && is_called(collector.release(), key) {
                         collector.saw(key);
                         collect(collector, self.source, &id, state);
                     }

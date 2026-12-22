@@ -24,9 +24,11 @@ This crate holds what each distribution says it fixed, and in which version. It 
 *   **An error of the whole feed** gives no file. Examples are a cut download, bad JSON, an unexpected archive member and a feed over a limit.
 *   **An error in the data of one release** is in the `file` of that release, and the other releases convert. Examples are an unknown status, a malformed version and an Ubuntu ecosystem that Seawall does not know.
 *   **A release that the feed does not name** is `Missing`. An Ubuntu release is also `Missing` when the feed does not name each ecosystem of the release.
-*   **The limits** of a feed are 512 MiB as downloaded, 64 GiB unpacked and 200000 archive members. One record has at most 64 MiB, and the xz decoder uses at most 256 MiB of memory. A converted file fits the limits of `ReleaseFile::parse` when the caller writes it as compact JSON.
+*   **The limits** of a feed are 512 MiB as downloaded, 64 GiB unpacked and 200000 archive members. One Ubuntu record has at most 64 MiB, and the xz decoder uses at most 256 MiB of memory. The sources, versions and ids that a feed adds to one release have at most 256 MiB, repeats counted. A converted file fits the limits of `ReleaseFile::parse` when the caller writes it as compact JSON.
 
-The crate sets no time limit. The caller stops a reader that takes too long.
+One CVE of the Debian feed has no limit of its own. The converter keeps all release states of a CVE in memory, so a malformed feed of 512 MiB can need more than 4 GB.
+
+The crate sets no time limit. The byte limits bound the work that a converter does between two reads. To stop a conversion that takes too long, the caller returns an error from its reader.
 
 The filter table in "Seawall's form" of the design says which data the converters keep and which they leave out.
 

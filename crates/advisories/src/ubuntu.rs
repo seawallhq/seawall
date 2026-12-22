@@ -266,7 +266,7 @@ fn collect(record: &Record, collectors: &mut [Collector]) {
         .collect();
     for affected in &record.affected {
         let Package { name, ecosystem } = &affected.package;
-        for collector in &mut *collectors {
+        for collector in collectors.iter_mut().filter(|c| !c.is_refused()) {
             let Some(channel) = channel(collector.release(), ecosystem) else {
                 continue;
             };
@@ -349,6 +349,34 @@ mod tests {
             tar.append_data(&mut header, path, &record[..]).unwrap();
         }
         tar.into_inner().unwrap()
+    }
+
+    /// A small archive can hold many repeats of one fix, and each looks up every id of its record.
+    /// None of them adds an entry, an id or text.
+    #[test]
+    fn repeats_of_a_fix_in_one_record_have_a_limit() {
+        let fixes = vec![r#"{"fixed": "1.0"}"#; 100].join(",");
+        let text = format!(
+            r#"{{"id": "USN-1-1", "upstream": ["CVE-1-1"], "affected": [{{
+                "package": {{"ecosystem": "Ubuntu:20.04:LTS", "name": "alpha"}},
+                "ranges": [{{"type": "ECOSYSTEM", "events": [{fixes}]}}]}}]}}"#
+        );
+        let record: Record = serde_json::from_str(&text).unwrap();
+        let focal = releases::by_id("ubuntu-20.04").unwrap();
+        // 5 + 3 + 7 + 7 bytes for each repeat.
+        for (added, fits) in [(2200, true), (2199, false)] {
+            let limits = ReleaseLimits {
+                added,
+                ..ReleaseLimits::FORM
+            };
+            let mut one = [Collector::new(focal, Vec::new(), limits)];
+            collect(&record, &mut one);
+            let [one] = one;
+            match one.finish().file {
+                Ok(file) => assert!(fits && file.entries.len() == 1),
+                Err(error) => assert!(!fits && matches!(error, DataError::TooLarge(_))),
+            }
+        }
     }
 
     #[test]

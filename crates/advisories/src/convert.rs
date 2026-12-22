@@ -34,6 +34,9 @@ pub(crate) struct ReleaseLimits {
     pub ids: usize,
     /// The bytes of the sources, versions and ids while they are collected. It bounds the memory.
     pub text: usize,
+    /// The bytes of the sources, versions and ids of every added fix, repeats counted. It bounds
+    /// the time: a repeat takes work and adds nothing to the other limits.
+    pub added: usize,
     /// The bytes of the finished file as compact JSON.
     pub file: usize,
 }
@@ -43,6 +46,7 @@ impl ReleaseLimits {
         entries: MAX_ENTRIES,
         ids: MAX_IDS,
         text: MAX_RELEASE_FILE_BYTES,
+        added: 256 * 1024 * 1024,
         file: MAX_RELEASE_FILE_BYTES,
     };
 }
@@ -56,6 +60,7 @@ pub(crate) struct Collector {
     unseen: Vec<&'static str>,
     fixes: HashMap<Fix, BTreeSet<String>>,
     text: usize,
+    added: usize,
     error: Option<DataError>,
 }
 
@@ -76,6 +81,7 @@ impl Collector {
             unseen: names,
             fixes: HashMap::new(),
             text: 0,
+            added: 0,
             error: None,
         }
     }
@@ -87,6 +93,12 @@ impl Collector {
     /// Notes that the feed uses a name of the release.
     pub fn saw(&mut self, name: &str) {
         self.unseen.retain(|unseen| *unseen != name);
+    }
+
+    /// Whether the release has its error. Nothing that follows in the feed changes the answer, so
+    /// a converter skips it. An error quotes the feed, and to write one per entry takes too long.
+    pub fn is_refused(&self) -> bool {
+        self.error.is_some()
     }
 
     /// Refuses the release. The first error stays.
@@ -104,7 +116,7 @@ impl Collector {
         channel: Channel,
         ids: impl IntoIterator<Item = &'a str>,
     ) {
-        if self.error.is_some() {
+        if self.is_refused() {
             return;
         }
         if let Err(error) = self.try_add(source, version, channel, ids) {
@@ -124,6 +136,17 @@ impl Collector {
                 "bad version of {source}: {version}"
             )));
         }
+        let mut count = |bytes: usize| {
+            self.added += bytes;
+            if self.added > self.limits.added {
+                return Err(DataError::too_large(format_args!(
+                    "the feed adds more than {} bytes to {}, repeats counted",
+                    self.limits.added, self.release.id
+                )));
+            }
+            Ok(())
+        };
+        count(source.len() + version.len())?;
         let fix = Fix {
             source: source.to_string(),
             version: version.to_string(),
@@ -134,6 +157,7 @@ impl Collector {
         }
         let known = self.fixes.entry(fix).or_default();
         for id in ids {
+            count(id.len())?;
             if !known.contains(id) {
                 self.text += id.len();
                 known.insert(id.to_string());
@@ -368,6 +392,26 @@ mod tests {
             });
             one.add("alpha", "1.0", Channel::Free, ["CVE-2026-1"]);
             one.add("alpha", "1.0", Channel::Free, ["CVE-2026-1"]);
+            if fits {
+                one.finish().file.unwrap();
+            } else {
+                too_large(one);
+            }
+        }
+    }
+
+    #[test]
+    fn a_repeat_counts_for_the_limit_of_added_bytes() {
+        // Two times 5 + 3 + 10 bytes, of which the second 18 add no text.
+        for (added, fits) in [(36, true), (35, false)] {
+            let mut one = collector(ReleaseLimits {
+                text: 18,
+                added,
+                ..ReleaseLimits::FORM
+            });
+            one.add("alpha", "1.0", Channel::Free, ["CVE-2026-1"]);
+            one.add("alpha", "1.0", Channel::Free, ["CVE-2026-1"]);
+            assert_eq!(one.is_refused(), !fits);
             if fits {
                 one.finish().file.unwrap();
             } else {

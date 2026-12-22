@@ -193,7 +193,7 @@ The converters filter each feed. They keep:
 
 Both folders of the Ubuntu archive are needed, because each has fixes that the other lacks. The FIPS fixes of `openssl`, `openssh` and the other userland sources are only under `osv/cve/`. `linux-bluefield` on Ubuntu 22.04 and 24.04 is only in the BlueField ecosystems, so it has no entry, and `fixes_above` answers `Missing` for it on these two releases.
 
-**Withdrawn records.** A record with a `withdrawn` time is left out before its ecosystems are read. The OSV schema defines the field as the time from which the entry counts as withdrawn ([OSV schema 1.9.2](https://github.com/ossf/osv-schema/blob/v1.9.2/docs/schema.md), "withdrawn field"), so the publisher no longer states the record. The feed gives no reason for a withdrawal. Some withdrawn records have versions that no archive has, such as `2024-08-16` for `tiff`, and no upgrade can clear a finding for such a version.
+**Withdrawn records.** A record with a `withdrawn` time is left out before its ecosystems are read. The OSV schema defines the field as the time from which the entry counts as withdrawn ([OSV schema 1.9.2](https://github.com/ossf/osv-schema/blob/v1.9.2/docs/schema.md), "withdrawn field"), so the publisher no longer states the record. The feed gives no reason for a withdrawal. Some withdrawn records have versions that no archive has, such as `2024-08-16` for `tiff`, and no upgrade can clear a finding for such a version. Any valid time counts, also one in the future: the converters have no clock, so the same feed always gives the same file. On 2026-12-22, none of the 3998 withdrawn records had a time in the future.
 
 **Malformed data.** What the table does not name is an error with a reason, never a gap:
 
@@ -283,14 +283,19 @@ The limits, each `TooLarge`:
 | Bytes of a feed as downloaded | 512 MiB | 103303680 (Debian), 73373800 (Ubuntu) |
 | Bytes of the unpacked archive | 64 GiB | 15.1 GB |
 | Members of the archive | 200000 | 81820 |
-| Bytes of one record | 64 MiB | 13808117 |
+| Bytes of one Ubuntu record | 64 MiB | 13808117 |
 | Memory of the xz decoder | 256 MiB | 67175032 bytes |
 | Entries of a release | 200000 | 12740 |
 | Ids of an entry | 10000 | 3859 |
 | Sources, versions and ids of a release while they are collected | 64 MiB | below the finished file |
+| Sources, versions and ids that a feed adds to a release, repeats counted | 256 MiB | 16575328 |
 | Finished file of a release as compact JSON | 64 MiB | 5558474 |
 
 Unknown values of any depth are skipped without recursion.
+
+**What bounds the time.** The converters set no time limit. A repeated fix adds no entry, id or text, but it takes work for each id of its record, and a small archive can hold many repeats. So the limit of the added bytes counts repeats too. After its first error, a release takes no more work. The work between two reads is bounded, so a caller stops a conversion with an error from its reader.
+
+**One Debian CVE** has no limit of its own. The converter keeps the states of all releases of a CVE until it has read the CVE, and only the 512 MiB of the feed bound them. A feed of 511 MiB with one CVE and a hundred million release keys needed 4.6 GB of memory.
 
 **The fetcher** is not built yet. `seawall-fetch [--config <file>] [--from-file <release id>=<file>]...` reads the `[advisories]` table of `--config` (default `/etc/seawall/config.toml`). Exit codes: 0 when every source gave a generation or the data did not change, 1 when a source failed and the previous generation is kept, 2 when the configuration is invalid, 64 for a usage error.
 
