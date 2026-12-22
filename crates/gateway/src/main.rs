@@ -2,20 +2,22 @@
 //!
 //! It listens on a Unix socket and answers one JSON object per line. It reads the caller's user
 //! from the socket and maps it to the role operator or approver by group. It is the only writer
-//! of the record, and every request but `plan_show` and `status` of a run writes one or more
-//! record lines through the `evidence` crate.
+//! of the record, and every request but an answered `plan_show`, `status` or `report` writes one
+//! or more record lines through the `evidence` crate.
 //!
-//! Ten operations are built so far, of the eleven that the gateway knows. `scope_check` reads the scope file, connects to each
-//! target over SSH as `seawall-read` with the read key, accepts only the pinned host key and
-//! compares the checksum of the installed helper with the helper that ships with the tool. On
-//! each target that passes, it then reads `approver_keys` and compares it with the approvers
-//! files (`scope::approver_report`).
+//! Eleven operations are built so far, of the twelve that the gateway knows. `scope_check` reads
+//! the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
+//! only the pinned host key and compares the checksum of the installed helper with the helper that
+//! ships with the tool. On each target that passes, it then reads `approver_keys` and compares it
+//! with the approvers files (`scope::approver_report`).
 //! `check` starts a run and answers at once with its `corr`: a thread of the run checks the
 //! targets one after the other, each with one `inspect batch` call that holds the gate's read and
 //! the reads of the checks of the target's profile (`check_flow.rs`), and writes `run`, `read`
 //! and `check` lines with the run's `corr`. One run goes at a time. `status` with a `corr`
 //! answers with the state of that run from the record, and writes no line. A `status`
-//! without a `corr` is still refused as `not_available`.
+//! without a `corr` is still refused as `not_available`. `report` answers with the current state of
+//! each target of the scope file, from its latest complete run in the record: counts by area and
+//! exposure, and the findings by rank (`report.rs`). It writes no line.
 //! `fix_plan` runs the gate and one check on one target and keeps a plan of the finding,
 //! with its plan block. `plan_show` gives a pending plan's block and card, and writes no record
 //! line. `fix_approve` checks the approver's signature of the block against the approvers files
@@ -38,6 +40,7 @@ mod check_flow;
 mod fix_flow;
 mod health;
 mod recover;
+mod report;
 mod retest;
 
 use std::collections::{BTreeMap, HashMap};
@@ -92,10 +95,11 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      [--config <file>] [--executor-socket <path>]";
 
 /// The gateway operations of the design, in its order.
-const OPERATIONS: [&str; 11] = [
+const OPERATIONS: [&str; 12] = [
     "scope_check",
     "check",
     "status",
+    "report",
     "fix_plan",
     "plan_show",
     "fix_approve",
@@ -115,7 +119,7 @@ struct Config {
     socket: PathBuf,
     record: PathBuf,
     installation: String,
-    /// The scope file, read at each `scope_check`, `check` and `retest` request.
+    /// The scope file, read at each `scope_check`, `check`, `report` and `retest` request.
     scope: PathBuf,
     /// The private key of `seawall-read`, read at each `scope_check`, `check` and `retest`
     /// request.
@@ -341,6 +345,8 @@ enum Verdict {
         results: bool,
         target: Option<String>,
     },
+    /// Answer `report` for one named target, or for every target when `None`.
+    Report(Option<String>),
     /// Run `fix_plan` for this target, check id and argument.
     FixPlan {
         target: String,
@@ -390,8 +396,8 @@ fn lossy(bytes: &[u8]) -> Value {
 
 /// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
-/// `scope_check` or `check` whose `target` is there but not a string is `malformed_request`, and
-/// so is a `check` whose `profile` is there but not a string, a `status` whose `corr` or
+/// `scope_check`, `check` or `report` whose `target` is there but not a string is
+/// `malformed_request`, and so is a `check` whose `profile` is there but not a string, a `status` whose `corr` or
 /// `target` is not a string or whose `results` is not a bool, a `status` with `results` true and
 /// no `target`, and a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
 /// string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id`
@@ -427,7 +433,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             Verdict::Refuse("unknown_operation")
         }
         (Some(role), Some(op)) if !role.allows(op) => Verdict::Refuse("not_allowed"),
-        (Some(_), Some(op)) if op == "scope_check" || op == "check" => {
+        (Some(_), Some(op)) if matches!(op.as_str(), "scope_check" | "check" | "report") => {
             let string = |name: &str| match parsed.as_ref().and_then(|v| v.get(name)) {
                 None => Ok(None),
                 Some(Value::String(s)) => Ok(Some(s.clone())),
@@ -439,6 +445,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                     Ok(profile) => Verdict::Check { target, profile },
                     Err(()) => Verdict::Refuse("malformed_request"),
                 },
+                (Ok(name), _) if op == "report" => Verdict::Report(name),
                 (Ok(name), _) => Verdict::ScopeCheck(name),
             }
         }
@@ -970,6 +977,7 @@ impl Gateway {
                 results,
                 target,
             } => self.status(&corr, results, target.as_deref()),
+            Verdict::Report(name) => self.report(caller, &request, name),
             Verdict::FixPlan {
                 target,
                 check,
@@ -1684,6 +1692,33 @@ impl Gateway {
             answer["lines"] = json!(wanted);
         }
         answer
+    }
+
+    /// Answers `report` for the named target, or for every target of the scope file in file
+    /// order: the current state of each target from its latest complete run (`report.rs`),
+    /// `exit` by the rule of "Exit codes", and the last fingerprint of the record. It writes no
+    /// line, except for a scope file that does not load and a name that it does not hold, which
+    /// are refused as in `check`.
+    fn report(&self, caller: &Caller, request: &Value, name: Option<String>) -> Value {
+        let targets = match self.targets(caller, Some("report"), request, name) {
+            Ok(targets) => targets,
+            Err(response) => return response,
+        };
+        let mut scanner = report::Scanner::default();
+        let fingerprint = match self.read_record(|line| scanner.line(&line)) {
+            Ok(fingerprint) => fingerprint,
+            Err(e) => {
+                return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
+            }
+        };
+        let names = targets.iter().map(|t| t.name.as_str());
+        let (targets, accepted) = scanner.finish(names, &self.library);
+        json!({
+            "ok": true,
+            "targets": targets,
+            "exit": if accepted { 0 } else { 1 },
+            "fingerprint": fingerprint,
+        })
     }
 
     /// Reads the lines of the run with this `corr` from the record, with the fingerprint of each
@@ -3054,6 +3089,17 @@ mod tests {
                 ap,
                 "malformed_request",
             ),
+            (&complete(r#"{"op":"report"}"#), None, "no_role"),
+            (
+                &complete(r#"{"op":"report","target":5}"#),
+                op,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"report","target":null}"#),
+                ap,
+                "malformed_request",
+            ),
             (&complete(r#"{"op":"check"}"#), None, "no_role"),
             (
                 &complete(r#"{"op":"check","target":5}"#),
@@ -3090,6 +3136,21 @@ mod tests {
                 .verdict,
                 Verdict::ScopeCheck(Some("web-1".into()))
             );
+        }
+    }
+
+    #[test]
+    fn report_runs_for_both_roles() {
+        for role in [Role::Operator, Role::Approver] {
+            for (line, name) in [
+                (r#"{"op":"report"}"#, None),
+                (r#"{"op":"report","target":"web-1"}"#, Some("web-1".into())),
+            ] {
+                assert_eq!(
+                    decide(&complete(line), Some(role)).verdict,
+                    Verdict::Report(name)
+                );
+            }
         }
     }
 
