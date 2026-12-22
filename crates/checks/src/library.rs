@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use protocol::args::valid_distribution;
 use protocol::facts::{Fact, ValueForm};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
@@ -17,6 +18,20 @@ use crate::format::{self, FormatError};
 
 /// The area files that build.rs embeds: the name of the area and the text of its file.
 const AREAS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/areas.rs"));
+
+/// The id of a pattern `<id> *` of `distributions`, which stands for every release of the id.
+/// `None` for an exact release: no value of `os_release` holds a `*`.
+pub(crate) fn pattern_id(distribution: &str) -> Option<&str> {
+    let id = distribution.strip_suffix(" *")?;
+    valid_distribution(&format!("{id} 0")).then_some(id)
+}
+
+/// Whether the list holds the distribution, or a pattern that stands for it.
+pub(crate) fn covers(list: &[String], distribution: &str) -> bool {
+    let id = distribution.split_once(' ').map(|(id, _)| id);
+    list.iter()
+        .any(|d| d == distribution || (id.is_some() && pattern_id(d) == id))
+}
 
 /// The reason of a read whose fact is newer than the helper on the target, and of a check that such
 /// reads leave open.
@@ -159,6 +174,8 @@ pub struct Context<'a> {
     pub reads: &'a BTreeMap<ReadKey, ReadOutcome>,
     /// The state of each check that another check requires, by id.
     pub requirements: &'a BTreeMap<String, RequirementState>,
+    /// The day of the evaluation in UTC, `YYYY-MM-DD`, which `support_ended` compares.
+    pub today: &'a str,
 }
 
 /// The outcome of one read.
@@ -211,7 +228,7 @@ pub enum State {
     CheckFailed,
     /// A required check is not `clean`, or the helper is from before a fact that the check reads.
     NotChecked,
-    /// The check does not list the target's distribution. It writes no line.
+    /// The check does not run on the target's distribution. It writes no line.
     Skipped,
 }
 
@@ -334,9 +351,21 @@ impl Check {
         &self.exposure
     }
 
-    /// The values of `os_release` that the check lists.
+    /// The distributions that the check lists: values of `os_release`, or patterns `<id> *` that
+    /// stand for every release of an id. [`Check::runs_on`] reads both.
     pub fn distributions(&self) -> &[String] {
         &self.distributions
+    }
+
+    /// Whether the check runs on a target with this value of `os_release`.
+    pub fn runs_on(&self, distribution: &str) -> bool {
+        covers(&self.distributions, distribution)
+    }
+
+    /// Whether the check lists exact releases only. A check with a pattern reads nothing but
+    /// `os_release`, so its line does not show that anything else of the target was checked.
+    pub fn names_exact_releases(&self) -> bool {
+        self.distributions.iter().all(|d| pattern_id(d).is_none())
     }
 
     /// The built-in profiles of the check: `strict`, and `baseline` when it is in it.
@@ -423,7 +452,7 @@ impl Check {
     }
 
     /// The state of the check on a target. A distribution that is not known is `check_failed`
-    /// with `no_distribution`, and one that the check does not list is `skipped`. A required
+    /// with `no_distribution`, and one that the check does not run on is `skipped`. A required
     /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each
     /// read gives a finding, `clean` or a failure, and `combine` joins them. `clean` needs every
     /// read complete. When the check is not a finding and every read that failed did so because the
@@ -440,7 +469,7 @@ impl Check {
         let Some(distribution) = context.distribution else {
             return ended(State::CheckFailed, "no_distribution", Vec::new());
         };
-        if !self.distributions.iter().any(|d| d == distribution) {
+        if !self.runs_on(distribution) {
             return Evaluation {
                 state: State::Skipped,
                 reason: None,
@@ -461,7 +490,10 @@ impl Check {
         let results: Vec<ReadResult> = self
             .reads
             .iter()
-            .map(|read| read_result(read, distribution, context.reads.get(&read.key)))
+            .map(|read| {
+                let outcome = context.reads.get(&read.key);
+                read_result(read, distribution, outcome, context.today)
+            })
             .collect();
         let findings = results
             .iter()
@@ -616,9 +648,10 @@ fn finding_items(
     read: &Read,
     comparison: &Comparison,
     value: &str,
+    today: &str,
 ) -> Result<Vec<FindingItem>, Unexpected> {
     let key = read.key.item_key();
-    let mut items = comparison.evaluate(&key, value)?;
+    let mut items = comparison.evaluate(&key, value, today)?;
     if !matches!(comparison, Comparison::AnyLine(_)) {
         return Ok(items);
     }
@@ -632,7 +665,7 @@ fn finding_items(
             ValueForm::UnitState => item.key.clone_from(&key),
             ValueForm::ListeningPorts => {
                 let [protocol, port, ..] = item.fields.as_slice() else {
-                    return Err(Unexpected);
+                    return Err(Unexpected::Value);
                 };
                 item.key = format!("{protocol}/{port}");
             }
@@ -643,8 +676,14 @@ fn finding_items(
     Ok(items)
 }
 
-/// The result of one read: its outcome against the comparison of the target's distribution.
-fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -> ReadResult {
+/// The result of one read on the day `today`: its outcome against the comparison of the target's
+/// distribution.
+fn read_result(
+    read: &Read,
+    distribution: &str,
+    outcome: Option<&ReadOutcome>,
+    today: &str,
+) -> ReadResult {
     let form = read.key.fact.value_form();
     let comparison = read
         .by_distribution
@@ -670,10 +709,10 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
                     ReadResult::Clean
                 };
             }
-            match finding_items(read, comparison, value) {
+            match finding_items(read, comparison, value, today) {
                 Ok(items) if items.is_empty() => ReadResult::Clean,
                 Ok(items) => ReadResult::Finding(items),
-                Err(_) => ReadResult::Failed("unexpected_value".to_string()),
+                Err(unexpected) => ReadResult::Failed(unexpected.reason().to_string()),
             }
         }
         Some(ReadOutcome::Partial { value, reason }) => {
@@ -686,7 +725,7 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
                     ReadResult::Failed("unexpected_value".to_string())
                 }
                 Some(lines) if comparison.proves_on_partial() => {
-                    match finding_items(read, comparison, lines) {
+                    match finding_items(read, comparison, lines, today) {
                         Ok(items) if !items.is_empty() => ReadResult::Finding(items),
                         _ => ReadResult::Failed(reason.clone()),
                     }

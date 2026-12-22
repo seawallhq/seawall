@@ -758,6 +758,112 @@ fn area_combine_and_retest() {
     }
 }
 
+/// An area file of one check of `os_release`, with these distributions and more keys.
+fn release_area(distributions: &str, more: &str) -> String {
+    format!(
+        "[[check]]\nid = \"release\"\narea = \"boot\"\ntitle = \"A check\"\nclass = \"human-only\"\n\
+         exposure = \"hardening\"\ndistributions = {distributions}\nprofiles = [\"strict\"]\n\
+         advice = \"Some advice.\"\n{more}\n\
+         [[check.read]]\nfact = \"os_release\"\nfinding_when = {{ support_ended = true }}\n"
+    )
+}
+
+#[test]
+fn a_pattern_stands_for_every_release_of_an_id() {
+    let load = |text: &str| Library::parse_area("boot", text).unwrap_or_else(|e| panic!("{e}"));
+    let library = load(&release_area("[\"debian *\", \"ubuntu 24.04\"]", ""));
+    let check = library.check("release").unwrap();
+    assert_eq!(check.distributions(), ["debian *", "ubuntu 24.04"]);
+    assert!(!check.names_exact_releases());
+    for (release, runs) in [
+        ("debian 13", true),
+        ("debian 99", true),
+        ("ubuntu 24.04", true),
+        ("ubuntu 22.04", false),
+        ("fedora 40", false),
+        ("debian-like 1", false),
+    ] {
+        assert_eq!(check.runs_on(release), runs, "{release}");
+    }
+    let library = load(&release_area("[\"debian 13\"]", ""));
+    assert!(library.check("release").unwrap().names_exact_releases());
+
+    // Another form, and a pattern beside a release that it covers.
+    let names = ["boot", "release", "distributions"];
+    for distributions in [
+        "[\"*\"]",
+        "[\"* *\"]",
+        "[\"debian 1*\"]",
+        "[\"debian*\"]",
+        "[\"debian  *\"]",
+        "[\"debian 13 *\"]",
+        "[\" *\"]",
+        "[\"debian *\", \"debian *\"]",
+        "[\"debian *\", \"debian 13\"]",
+        "[\"debian 13\", \"debian *\"]",
+    ] {
+        let error = area_refused("boot", &release_area(distributions, ""), &names);
+        assert!(
+            matches!(error, FormatError::BadDistributions(_)),
+            "{distributions}"
+        );
+    }
+
+    // A check that reads any other fact, alone or beside os_release.
+    let password =
+        "[[check.read]]\nfact = \"ssh_password_login\"\nfinding_when = { equals = \"enabled\" }\n";
+    let both = release_area("[\"debian *\"]", password);
+    let alone = both
+        .split("[[check.read]]\nfact = \"os_release\"")
+        .next()
+        .unwrap();
+    for text in [both.as_str(), alone] {
+        let error = area_refused(
+            "boot",
+            text,
+            &["release", "distributions", "ssh_password_login"],
+        );
+        assert!(matches!(error, FormatError::BadDistributions(_)));
+    }
+}
+
+#[test]
+fn a_comparison_by_distribution_names_one_release() {
+    let by = |key: &str| {
+        let text = release_area("[\"debian *\"]", "");
+        format!(
+            "{text}finding_when_by_distribution = {{ \"{key}\" = {{ equals = \"debian 13\" }} }}\n"
+        )
+    };
+    assert!(Library::parse_area("boot", &by("debian 13")).is_ok());
+    for key in ["debian *", "ubuntu 24.04"] {
+        let error = area_refused("boot", &by(key), &["release", key]);
+        assert!(matches!(error, FormatError::BadComparison(_)), "{key}");
+    }
+}
+
+#[test]
+fn a_required_check_covers_a_pattern() {
+    let area = |required: &str, requiring: &str| {
+        let second = release_area(requiring, "requires = [\"release\"]").replacen(
+            "id = \"release\"",
+            "id = \"needs-release\"",
+            1,
+        );
+        format!("{}{second}", release_area(required, ""))
+    };
+    for requiring in ["[\"debian *\"]", "[\"debian 13\"]"] {
+        let text = area("[\"debian *\", \"ubuntu *\"]", requiring);
+        assert!(Library::parse_area("boot", &text).is_ok(), "{requiring}");
+    }
+    let error = area_refused(
+        "boot",
+        &area("[\"debian 13\"]", "[\"debian *\"]"),
+        &["needs-release", "requires", "debian *"],
+    );
+    assert!(matches!(error, FormatError::BadRequires(_)));
+}
+
 #[test]
 fn area_requires() {
     let names = ["ssh", "ssh-no-pending-plan", "requires"];

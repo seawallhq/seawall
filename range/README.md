@@ -24,7 +24,7 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 The files:
 
 *   `machines.toml`: the cloud images, the planted package and the six machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`.
-*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh` and `two-managers`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
+*   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
@@ -204,7 +204,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth`, `service-ssh-active` and the two checks that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth`, `service-ssh-active` and the three checks that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
 | `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
@@ -262,7 +262,7 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth`, `service-ssh-active` and the two checks that only a variant plants, which are `clean` there. The tool signs in with a key through `ssh.service`, so a machine without either refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
+Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth`, `service-ssh-active` and the three checks that only a variant plants, which are `clean` there. The tool signs in with a key through `ssh.service`, so a machine without either refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
@@ -361,6 +361,8 @@ ufw changes the state that the other firewall plants need. So two variants plant
 *   `two-managers` plants `firewall-one-manager`. ufw is on as in `ufw-allow-ssh`, beside the table of a clean machine. `firewall_input` is `mixed drop yes no`, so `firewall-ufw-rate-limit` is a finding too.
 
 The Ubuntu image has ufw, and a variant installs it on Debian.
+
+The variant `os-release-old` plants `boot-os-supported` on `debian-planted` and `ubuntu-planted`. It writes `/etc/os-release` with a release past its free support, Debian 10 or Ubuntu 18.04. The checks that name exact releases then write no line, so the target line comes before the finding.
 
 ## The default role
 

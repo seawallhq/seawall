@@ -9,6 +9,7 @@
 # openssh-server iproute2 nftables sudo, from apt folders of its own.
 
 [expected]
+"boot-os-supported" = "clean"
 "default-account-unlocked" = "finding"
 "firewall-default-drop" = "finding"
 "firewall-loopback-only-local" = "finding"

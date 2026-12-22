@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::Class;
 use crate::compare::Comparison;
-use crate::library::{Check, Fix, Read, ReadKey};
+use crate::library::{Check, Fix, Read, ReadKey, covers, pattern_id};
 
 /// The 17 areas, one per line: the names of the area files.
 const AREAS: &str = include_str!("areas.txt");
@@ -68,8 +68,9 @@ pub enum FormatError {
     BadClass(String),
     /// `exposure` is missing or not one of the four exposures.
     BadExposure(String),
-    /// `distributions` is missing, empty, repeats a value, or holds a value that `os_release`
-    /// cannot print.
+    /// `distributions` is missing, empty, repeats a value, or holds a value that is neither one
+    /// that `os_release` can print nor a pattern `<id> *`. Or it holds a pattern beside a release
+    /// of the same id, or in a check that reads another fact than `os_release`.
     BadDistributions(String),
     /// `profiles` is missing, empty, repeats a value, holds a value other than `baseline` and
     /// `strict`, or lacks `strict`.
@@ -78,7 +79,7 @@ pub enum FormatError {
     BadReads(String),
     /// `finding_when` or an entry of `finding_when_by_distribution` is not one comparison, or
     /// does not fit the value form of the fact, or names a distribution that the check does not
-    /// list.
+    /// list, or a pattern.
     BadComparison(String),
     /// `unset_is` is missing for a fact that can print an unset word, present for one that
     /// cannot, or not `finding` or `clean`.
@@ -88,7 +89,7 @@ pub enum FormatError {
     /// `retest` is not `findings` or `always`.
     BadRetest(String),
     /// `requires` names an id that is not in the library, the check itself, or a check that does
-    /// not list each distribution of this one, or the requirements form a cycle.
+    /// not cover each distribution of this one, or the requirements form a cycle.
     BadRequires(String),
     /// A `reversible` check has no `fix`.
     NoFix(String),
@@ -319,9 +320,18 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         &at,
         "distributions",
         raw.distributions.or_else(|| defaults.distributions.clone()),
-        valid_distribution,
+        |d| valid_distribution(d) || pattern_id(d).is_some(),
     )
     .map_err(FormatError::BadDistributions)?;
+    for pattern in distributions.iter().filter(|d| pattern_id(d).is_some()) {
+        let beside = |d: &&String| *d != pattern && covers(std::slice::from_ref(pattern), d);
+        if let Some(release) = distributions.iter().find(beside) {
+            return Err(FormatError::BadDistributions(at.key(
+                "distributions",
+                format_args!("{pattern:?} already covers {release:?}"),
+            )));
+        }
+    }
     let profiles = checked_list(
         &at,
         "profiles",
@@ -348,6 +358,18 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
             &distributions,
             read,
         )?);
+    }
+    // A release that nobody tested can print another value for any other fact.
+    if let Some(pattern) = distributions.iter().find(|d| pattern_id(d).is_some())
+        && let Some(read) = reads.iter().find(|r| r.key.fact != Fact::OsRelease)
+    {
+        return Err(FormatError::BadDistributions(at.key(
+            "distributions",
+            format_args!(
+                "{pattern:?} needs a check that reads only os_release, not {}",
+                read.key.fact.name()
+            ),
+        )));
     }
     let combine_all = match raw.combine.or_else(|| defaults.combine.clone()).as_deref() {
         None | Some("any") => false,
@@ -443,7 +465,7 @@ fn parse_read(
     let mut by_distribution = BTreeMap::new();
     for (distribution, value) in raw.finding_when_by_distribution.unwrap_or_default() {
         let name = format!("{key}.finding_when_by_distribution.{distribution}");
-        if !distributions.contains(&distribution) {
+        if pattern_id(&distribution).is_some() || !covers(distributions, &distribution) {
             return Err(FormatError::BadComparison(
                 at.key(&name, "the check does not list this distribution"),
             ));
@@ -678,7 +700,7 @@ pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), For
             let missing = check
                 .distributions
                 .iter()
-                .find(|d| !required.distributions.contains(d));
+                .find(|d| !covers(&required.distributions, d));
             if let Some(distribution) = missing {
                 return Err(FormatError::BadRequires(at.key(
                     "requires",

@@ -38,6 +38,7 @@
 //! cannot be written, ends the start with code 1.
 
 mod check_flow;
+mod clock;
 mod fix_flow;
 mod health;
 mod recover;
@@ -53,7 +54,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use checks::{
     Check, CheckLine, Covers, Fact, FindingItem, HealthSpec, Library, NoPlan, PlanInputs, PlanSpec,
@@ -71,6 +72,8 @@ use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
 use tokio::runtime::Runtime;
+
+use crate::clock::unix_secs;
 
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
@@ -531,31 +534,14 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
 
 /// Seconds since 1970-01-01T00:00:00Z as RFC 3339 in UTC with whole seconds.
 fn rfc3339(secs: u64) -> String {
-    let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
-    // Civil date from days since the epoch (Howard Hinnant's `civil_from_days`).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
     format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        "{}T{:02}:{:02}:{:02}Z",
+        clock::Date::of(secs),
         rem / 3_600,
         rem / 60 % 60,
         rem % 60
     )
-}
-
-/// The current time in seconds since 1970-01-01T00:00:00Z.
-fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// The current time as RFC 3339 in UTC.
@@ -902,7 +888,7 @@ enum RunLineBody {
 enum Subject {
     /// The gate, which stopped the target. The line has no `check` in its `outputs`.
     Gate,
-    /// The target, on which no check of the run ran. The line has `check` null.
+    /// The target, on which no check that names exact releases ran. The line has `check` null.
     Target,
     /// The check of this id.
     Check(String),
@@ -1694,7 +1680,9 @@ impl Gateway {
             };
             seqs.insert(key, seq);
         }
-        for line in check_flow::run_batch(&self.library, &checks, profile, &reads, results) {
+        let today = clock::today_utc().to_string();
+        let library = &self.library;
+        for line in check_flow::run_batch(library, &checks, profile, &reads, results, &today) {
             let mut outputs = line.outputs;
             let used: Vec<u64> = line
                 .reads
@@ -1724,8 +1712,9 @@ impl Gateway {
     ///
     /// The progress of a target is `checking`, `waiting`, `done`, `partial` or `not_run`. In an
     /// interrupted run, the last target with a line is `partial` when a line of it is missing: it
-    /// has no gate line and no target line, and not a line for each check of its profile
-    /// (`check_flow::has_every_line`). A target gets its first line after its whole batch, so one
+    /// has no gate line, and not every check line and target line of its profile and distribution
+    /// (`check_flow::has_every_line`). `no_checks` of a target is the state and the reason of its
+    /// target line, or null. A target gets its first line after its whole batch, so one
     /// that was cut off during the batch is `not_run`.
     fn status(&self, corr: &str, results: bool, target: Option<&str>) -> Value {
         // The table before the record: a run that left the table has written its end line by
@@ -1808,8 +1797,7 @@ impl Gateway {
                     .map(|s| (s, 0))
                     .collect();
             let mut gate = Value::Null;
-            // Whether the target has a line that is all it gets.
-            let mut whole = false;
+            let mut no_checks = Value::Null;
             let mut target_distribution = None;
             for line in &own {
                 let RunLineBody::Result {
@@ -1828,21 +1816,24 @@ impl Gateway {
                 accepted &= line
                     .check_line()
                     .is_some_and(|l| counts_as_accepted(&l, &checked, &Covers::default()));
-                if *subject == Subject::Gate {
-                    gate = json!({ "state": state, "reason": reason });
+                match subject {
+                    Subject::Gate => gate = json!({ "state": state, "reason": reason }),
+                    Subject::Target => no_checks = json!({ "state": state, "reason": reason }),
+                    Subject::Check(_) => {}
                 }
-                whole |= !matches!(subject, Subject::Check(_));
                 target_distribution = distribution.as_deref();
             }
             let cut_off = || {
                 let written = checked.keys().map(String::as_str).collect();
                 let profile = profile.as_deref().unwrap_or_default();
-                !whole
+                // A gate line is all that its target gets.
+                gate.is_null()
                     && !check_flow::has_every_line(
                         &self.library,
                         profile,
                         target_distribution,
                         &written,
+                        !no_checks.is_null(),
                     )
             };
             let progress = if current.as_deref() == Some(name.as_str()) {
@@ -1862,6 +1853,7 @@ impl Gateway {
                 "progress": progress,
                 "counts": counts,
                 "gate": gate,
+                "no_checks": no_checks,
             }));
         }
         let mut answer = json!({
@@ -2079,7 +2071,8 @@ impl Gateway {
             let read = |fact: &str, argument: Option<&str>| {
                 runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
             };
-            for line in check_flow::run(&self.library, checks, read) {
+            let today = clock::today_utc().to_string();
+            for line in check_flow::run(&self.library, checks, read, &today) {
                 let entry = Entry {
                     kind: Kind::Check,
                     target: Some(target.name.clone()),
@@ -2444,7 +2437,13 @@ impl<'a> Fix<'a> {
         let read = |fact: &str, argument: Option<&str>| {
             runtime.block_on(read::inspect(target, Arc::clone(key), fact, argument))
         };
-        Ok(check_flow::run(&self.gateway.library, &[check], read))
+        let today = clock::today_utc().to_string();
+        Ok(check_flow::run(
+            &self.gateway.library,
+            &[check],
+            read,
+            &today,
+        ))
     }
 
     /// Writes the lines of a `fix_plan`, with the plan in the `outputs` of the line of the check
@@ -3992,12 +3991,17 @@ mod tests {
     /// The check line of a finding of `package-below-fixed`, as `check_flow::run` gives it.
     fn package_finding(library: &Library) -> (Vec<check_flow::Line>, FindingItem) {
         let check = library.check("package-below-fixed").unwrap();
-        let lines = check_flow::run(library, &[check], |fact: &str, _: Option<&str>| {
-            Ok(match fact {
-                "os_release" => "debian 13".to_string(),
-                _ => "1.0.11-1".to_string(),
-            })
-        });
+        let lines = check_flow::run(
+            library,
+            &[check],
+            |fact: &str, _: Option<&str>| {
+                Ok(match fact {
+                    "os_release" => "debian 13".to_string(),
+                    _ => "1.0.11-1".to_string(),
+                })
+            },
+            "2026-12-22",
+        );
         let mut items = finding_items(check, &lines, Some("libde265-0"));
         assert_eq!(items.len(), 1);
         (lines, items.remove(0))

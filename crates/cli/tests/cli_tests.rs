@@ -578,6 +578,13 @@ fn run_target(name: &str, profile: &str, progress: &str, counts: [u64; 5], gate:
     })
 }
 
+/// A target on a release that only the release check covers: its finding and its target line.
+fn old_release_target() -> Value {
+    let mut target = run_target("old-1", "baseline", "done", [0, 1, 0, 1, 0], Value::Null);
+    target["no_checks"] = json!({"state": "not_checked", "reason": "no_checks_for_distribution"});
+    target
+}
+
 fn run_status(state: &str, exit: u8, targets: Vec<Value>) -> String {
     json!({"ok": true, "corr": RUN, "state": state, "exit": exit, "targets": targets, "fingerprint": FP2})
         .to_string()
@@ -757,6 +764,55 @@ fn check_follows_a_running_run_until_it_ends() {
         )
     );
     assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn check_and_status_print_why_the_other_checks_did_not_run() {
+    let with_field = old_release_target();
+    // An older gateway sends no `no_checks`: the count and the exit still show it.
+    let mut without_field = with_field.clone();
+    without_field.as_object_mut().unwrap().remove("no_checks");
+    let counts = "old-1 baseline clean=0 finding=1 check_failed=0 not_checked=1";
+    for (target, text) in [
+        (with_field, format!("{counts} no_checks_for_distribution")),
+        (without_field, counts.to_string()),
+    ] {
+        let status = run_status("complete", 1, vec![target]);
+        let (out, _) = check(
+            vec![
+                started(json!([{"target": "old-1", "profile": "baseline"}])),
+                status.clone(),
+                run_results(
+                    "old-1",
+                    vec![
+                        check_entry(
+                            "old-1",
+                            None,
+                            "not_checked",
+                            Some("no_checks_for_distribution"),
+                        ),
+                        check_entry("old-1", Some("boot-os-supported"), "finding", None),
+                    ],
+                ),
+            ],
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(
+            stdout(&out),
+            format!(
+                "run: {RUN}\n{text}\n\
+                 old-1 - not_checked no_checks_for_distribution\n\
+                 old-1 boot-os-supported finding\nfingerprint: {FP2}\n"
+            )
+        );
+        let (out, _) = status_run(status, &[]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(
+            stdout(&out),
+            format!("run {RUN} complete\n{text}\nfingerprint: {FP2}\n")
+        );
+    }
 }
 
 #[test]
@@ -1204,6 +1260,30 @@ fn report_of_one_target_exits_with_the_answer() {
     assert_eq!(last_line(&out), format!("fingerprint: {FP}"));
 }
 
+/// A target on a release that only the release check covers has a finding and a target line. The
+/// target line decides the state of its first line, so the target never reads as fully checked.
+#[test]
+fn report_of_a_target_with_a_finding_and_a_target_line() {
+    let time = json!("2026-12-18T00:00:00Z");
+    let reason = "no_checks_for_distribution";
+    let mut target = report_unchecked("old-1", json!("baseline"), time, "not_checked", reason);
+    target["by_area"] = json!({"boot": report_counts([0, 1, 0, 0])});
+    target["by_exposure"] = json!({"initial-access": report_counts([0, 1, 0, 0])});
+    target["findings"] = json!([{"check": "boot-os-supported", "rank": 1, "items": 1}]);
+    let (out, _) = report(report_answer(1, vec![target]), &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "old-1 baseline not_checked no_checks_for_distribution time=2026-12-18T00:00:00Z\n\
+             old-1 boot-os-supported rank=1 items=1\n\
+             old-1 exposure initial-access clean=0 finding=1 check_failed=0 not_checked=0\n\
+             old-1 area boot clean=0 finding=1 check_failed=0 not_checked=0\n\
+             fingerprint: {FP}\n"
+        )
+    );
+}
+
 #[test]
 fn report_refused_malformed_and_with_no_gateway() {
     let refusal = format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#);
@@ -1341,6 +1421,66 @@ fn status_all_clean() {
     let out = status(&record, &["--json"]);
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(json_of(&out)["checks"][0]["state"], "clean");
+}
+
+/// The target line comes before the line of the release check, so a record that ends between them
+/// never reads as clean, and neither does a record with both.
+#[test]
+fn status_keeps_the_target_line_beside_the_release_check() {
+    const TARGET: &str = "old-1 - not_checked no_checks_for_distribution\n";
+    const RELEASE: &str = "old-1 boot-os-supported clean\n";
+    let mut target_line = check_event("old-1", "x", State::NotChecked, None);
+    target_line.outputs = json!({
+        "check": null,
+        "checks": 0,
+        "reason": "no_checks_for_distribution",
+        "os_release": "ubuntu 22.04",
+    });
+    let release = check_event("old-1", "boot-os-supported", State::Clean, None);
+    let retest = |event: &Event| {
+        let mut event = event.clone();
+        event.action = Some("retest".into());
+        event
+    };
+    let (target_again, release_again) = (retest(&target_line), retest(&release));
+    let both = format!("{TARGET}{RELEASE}");
+    let cases = [
+        // The first run ended between the two lines, or a run after a complete one did.
+        (vec![&target_line], TARGET),
+        (vec![&target_line, &release, &target_line], both.as_str()),
+        // A complete run, and a retest after it.
+        (vec![&target_line, &release], &both),
+        (
+            vec![&target_line, &release, &target_again, &release_again],
+            &both,
+        ),
+    ];
+    for (events, text) in cases {
+        let dir = TempDir::new();
+        let record = dir.path("record");
+        let mut writer = Writer::open(&record, 1 << 20).unwrap();
+        let mut fp = String::new();
+        for event in events {
+            fp = writer.append(event).unwrap();
+        }
+        drop(writer);
+        let out = status(&record, &[]);
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(stdout(&out), format!("{text}fingerprint: {fp}\n"));
+    }
+
+    // The server got a release that the other checks cover.
+    let dir = TempDir::new();
+    let record = dir.path("record");
+    let mut writer = Writer::open(&record, 1 << 20).unwrap();
+    let login = check_event("old-1", "ssh-password-login", State::Clean, None);
+    for event in [&target_line, &release, &release, &login] {
+        writer.append(event).unwrap();
+    }
+    drop(writer);
+    let out = status(&record, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("not_checked"), "{}", stdout(&out));
 }
 
 #[test]

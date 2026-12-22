@@ -17,8 +17,9 @@ This folder holds the area files of the check library that ship with Seawall, an
     *   Seven checks find a package: an FTP, NIS, rsh, telnet, talk or LDAP client, or `prelink`. They are human-only, because Seawall does not remove packages.
     *   `service-mta-local-only` finds a mail server that listens on port 25, 465 or 587 of a non-local address. `service-failed-units` finds a service in the state `failed`, and `service-restart-loop` one that restarted more than 5 times. The login prompts of the usual consoles, which the check names, do not count, because they restart at each logout. `service-ssh-active` finds a target whose `ssh.service` does not run. All four are human-only.
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
+*   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13 and Ubuntu 24.04. All 74 checks are in the profile `strict`, and 59 are also in `baseline`. These 15 are in `strict` only: `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every Debian and Ubuntu release. All 75 checks are in the profile `strict`, and 60 are also in `baseline`. These 15 are in `strict` only: `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
 
 ### The firewall checks
 
@@ -40,6 +41,16 @@ Each check runs on Debian 13 and Ubuntu 24.04. All 74 checks are in the profile 
 *   `firewall-default-drop` stays a finding on a target with firewalld. The base chain of firewalld accepts, and a rule at its end rejects.
 *   A stock cloud image of either distribution has no firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on it.
 *   The range plants `firewall-ufw-rate-limit` and `firewall-one-manager` with variants, and the others on each planted machine.
+
+### The release check
+
+`boot-os-supported` finds a Debian or Ubuntu release that no longer gets free security updates. It is human-only, and it has `retest = "always"`.
+
+*   The finding names the date on which the free support ended, and each extended support programme with its end. Debian ELTS is paid and comes from a third party. Ubuntu has Ubuntu Pro and its Legacy add-on. The check cannot see whether the server has any of them.
+*   The dates are in `SUPPORTED_RELEASES` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs), from the pages of Debian and Ubuntu. A release that is not in the table is `check_failed` with `release_unknown`.
+*   The day comes from the clock of the tool's machine. A day earlier than the one on which the dates were read is `check_failed` with `clock_too_early`. A wrong clock that shows a later day gives a wrong state, and the check cannot detect it.
+*   For Debian, the free support includes LTS, which covers fewer architectures and packages than the full support.
+*   The range plants the check with the variant `os-release-old`.
 
 ## Expected files
 

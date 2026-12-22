@@ -1,0 +1,18 @@
+# The boot area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "boot" of docs/designs/check_library_catalogue.md. The dates of boot-os-supported are in
+# the table SUPPORTED_RELEASES of crates/checks/src/tables.rs.
+
+[defaults]
+area = "boot"
+class = "human-only"
+profiles = ["baseline", "strict"]
+exposure = "initial-access"
+
+[[check]]
+id = "boot-os-supported"
+title = "The distribution release still gets security updates"
+# Every release of the two distributions: the check reads nothing but the release.
+distributions = ["debian *", "ubuntu *"]
+retest = "always"
+read = [{ fact = "os_release", finding_when = { support_ended = true } }]
+advice = "This release gets no free security updates from the date in this line on, so new weaknesses stay open. The line also names each extended support programme and its end, or says that none exists. Debian ELTS is paid and comes from a third party. Ubuntu Pro alone ends five years before Ubuntu Pro with the Legacy add-on. Seawall cannot see whether this server has any of them. Plan the upgrade to a supported release: a person does it, with a backup and a test."

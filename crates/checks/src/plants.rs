@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use protocol::args::{valid_account_name, valid_package_name, valid_unit_name};
+use protocol::args::{valid_account_name, valid_distribution, valid_package_name, valid_unit_name};
 use protocol::debver::valid_debian_version;
 use protocol::facts::Fact;
 use serde::Deserialize;
@@ -205,7 +205,8 @@ impl Plant {
         &self.check
     }
 
-    /// The distributions of the plant: those it lists, or else every distribution of its check.
+    /// The releases of the plant: those it lists, or else every release that its check lists. The
+    /// plant of a check with a pattern always lists its own.
     pub fn distributions(&self) -> &[String] {
         &self.distributions
     }
@@ -488,16 +489,26 @@ fn parse_plant(raw: RawPlant, library: &Library) -> Result<Plant, PlantError> {
         return Err(at.key("variant", "does not match ^[a-z][a-z0-9-]{0,30}$"));
     }
     let distributions = match raw.distributions {
+        // The library does not know which releases of a pattern the range has.
+        None if !check.names_exact_releases() => {
+            return Err(at.key(
+                "distributions",
+                "missing: the check runs on every release of an id, so its plant lists the releases",
+            ));
+        }
         None => check.distributions().to_vec(),
         Some(list) => {
             if list.is_empty() {
                 return Err(at.key("distributions", "needs one or more values"));
             }
             for (i, d) in list.iter().enumerate() {
-                if !check.distributions().contains(d) {
+                if !valid_distribution(d) {
+                    return Err(at.key("distributions", format_args!("{d:?} is not one release")));
+                }
+                if !check.runs_on(d) {
                     return Err(at.key(
                         "distributions",
-                        format_args!("the check does not list {d:?}"),
+                        format_args!("the check does not run on {d:?}"),
                     ));
                 }
                 if list[..i].contains(d) {

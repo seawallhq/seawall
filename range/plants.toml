@@ -1308,6 +1308,20 @@ distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.10.3ubuntu2" }]
 values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
 
+# The check runs on every release of its distributions, so its plants name the releases of the
+# range.
+[[plant]]
+check = "boot-os-supported"
+distributions = ["debian 13"]
+not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
+values = [{ fact = "os_release", planted_value = "debian 10", clean_value = "debian 13" }]
+
+[[plant]]
+check = "boot-os-supported"
+distributions = ["ubuntu 24.04"]
+not_on_range = "With the os-release file of another release, a planted machine would lose every other check. The variant os-release-old plants it."
+values = [{ fact = "os_release", planted_value = "ubuntu 18.04", clean_value = "ubuntu 24.04" }]
+
 # The variant dpkg-unreadable: a line without a colon at the end of the dpkg status file is not
 # a dpkg field, so dpkg-query exits 2, the helper's read fails and the check is check_failed
 # with the reason read_failed. The read has no planted value: it fails.
@@ -1756,3 +1770,33 @@ WantedBy=multi-user.target
   { action = "systemctl", verb = "enable-now", unit = "seawall-range-firewall.service" },
 ]
 values = [{ fact = "firewall_input", planted_value = "mixed drop yes no" }]
+
+# The variant os-release-old: the machine says that it runs a release whose free security support
+# has ended. Every check that names exact releases then has no line on it.
+[[plant]]
+check = "boot-os-supported"
+variant = "os-release-old"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/os-release", mode = "0644", owner = "root", group = "root", content = '''
+PRETTY_NAME="Debian GNU/Linux 10 (buster)"
+NAME="Debian GNU/Linux"
+VERSION_ID="10"
+ID=debian
+''' },
+]
+values = [{ fact = "os_release", planted_value = "debian 10" }]
+
+[[plant]]
+check = "boot-os-supported"
+variant = "os-release-old"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/os-release", mode = "0644", owner = "root", group = "root", content = '''
+PRETTY_NAME="Ubuntu 18.04 LTS"
+NAME="Ubuntu"
+VERSION_ID="18.04"
+ID=ubuntu
+''' },
+]
+values = [{ fact = "os_release", planted_value = "ubuntu 18.04" }]
