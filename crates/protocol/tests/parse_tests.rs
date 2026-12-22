@@ -15,7 +15,8 @@ use protocol::parse::os_release;
 use protocol::parse::passwd_shadow::{Letter, account_state, expiry, status_letter};
 use protocol::parse::ss::{Listening, listening};
 use protocol::parse::sshd::{
-    Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, match_flags, password_login,
+    Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, match_flags, match_keywords, option,
+    password_login,
 };
 use protocol::sshsig::PublicKey;
 
@@ -63,14 +64,19 @@ fn expander<'a>(
     }
 }
 
-/// The fact value of ssh_password_login from the sshd fixtures of a machine.
-fn ssh_value(machine: &str) -> (&'static str, Vec<String>) {
-    let global = effective(&fixture("sshd", &format!("{machine}.sshd-T"))).unwrap();
-    let drop_ins: Vec<String> = fixture_names("sshd", &format!("{machine}.sshd_config.d."))
+/// The drop-ins of a machine in the sshd fixtures, under the pattern that its main file includes.
+fn drop_ins(machine: &str) -> HashMap<&'static str, Vec<String>> {
+    let texts: Vec<String> = fixture_names("sshd", &format!("{machine}.sshd_config.d."))
         .iter()
         .map(|n| fixture("sshd", n))
         .collect();
-    let files = HashMap::from([("/etc/ssh/sshd_config.d/*.conf", drop_ins)]);
+    HashMap::from([("/etc/ssh/sshd_config.d/*.conf", texts)])
+}
+
+/// The fact value of ssh_password_login from the sshd fixtures of a machine.
+fn ssh_value(machine: &str) -> (&'static str, Vec<String>) {
+    let global = effective(&fixture("sshd", &format!("{machine}.sshd-T"))).unwrap();
+    let files = drop_ins(machine);
     let mut seen = Vec::new();
     let flags = match_flags(
         &fixture("sshd", &format!("{machine}.sshd_config")),
@@ -111,6 +117,95 @@ fn fixtures_ssh_password_login() {
         assert_eq!(value, want, "{machine}");
         assert_eq!(seen, ["/etc/ssh/sshd_config.d/*.conf"], "{machine}");
         assert!(Fact::SshPasswordLogin.can_print(value));
+    }
+}
+
+/// The keywords that the `ssh` area of the catalogue reads, and three with a value of another form,
+/// with the exact values of both distributions.
+#[test]
+fn fixtures_sshd_option() {
+    const DEBIAN_CIPHERS: &str = "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr";
+    const UBUNTU_CIPHERS: &str = "chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com";
+    const MACS: &str = "umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1";
+    const DEBIAN_KEX: &str = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521";
+    const UBUNTU_KEX: &str = "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256";
+    const HOST_KEYS: &str =
+        "/etc/ssh/ssh_host_rsa_key\n/etc/ssh/ssh_host_ecdsa_key\n/etc/ssh/ssh_host_ed25519_key";
+    // The keyword, its value on Debian and its value on Ubuntu.
+    let cases = [
+        ("allowusers", "unset", "unset"),
+        ("allowgroups", "unset", "unset"),
+        ("denyusers", "unset", "unset"),
+        ("denygroups", "unset", "unset"),
+        ("ciphers", DEBIAN_CIPHERS, UBUNTU_CIPHERS),
+        ("permitemptypasswords", "no", "no"),
+        ("gssapiauthentication", "no", "no"),
+        ("hostbasedauthentication", "no", "no"),
+        ("ignorerhosts", "yes", "yes"),
+        ("kexalgorithms", DEBIAN_KEX, UBUNTU_KEX),
+        ("logingracetime", "120", "120"),
+        ("macs", MACS, MACS),
+        ("maxauthtries", "6", "6"),
+        ("maxstartups", "10:30:100", "10:30:100"),
+        ("pubkeyauthentication", "yes", "yes"),
+        ("permitrootlogin", "without-password", "without-password"),
+        ("allowtcpforwarding", "yes", "yes"),
+        ("usepam", "yes", "yes"),
+        ("x11forwarding", "yes", "yes"),
+        ("permituserenvironment", "no", "no"),
+        ("loglevel", "INFO", "INFO"),
+        ("banner", "none", "none"),
+        ("clientalivecountmax", "3", "3"),
+        ("clientaliveinterval", "120", "0"),
+        ("maxsessions", "10", "10"),
+        ("x11uselocalhost", "yes", "yes"),
+        ("hostkey", HOST_KEYS, HOST_KEYS),
+        ("acceptenv", "LANG\nLC_*\nCOLORTERM\nNO_COLOR", "LANG\nLC_*"),
+        ("refuseconnection", "no", "unset"),
+        (
+            "listenaddress",
+            "[::]:22\n0.0.0.0:22",
+            "[::]:22\n0.0.0.0:22",
+        ),
+        (
+            "authorizedkeysfile",
+            ".ssh/authorized_keys .ssh/authorized_keys2",
+            ".ssh/authorized_keys .ssh/authorized_keys2",
+        ),
+        ("setenv", "set", "set"),
+        ("subsystem", "set", "set"),
+        ("forcecommand", "none", "none"),
+        ("authorizedkeyscommand", "none", "none"),
+        ("authorizedprincipalscommand", "none", "none"),
+    ];
+    for machine in MACHINES {
+        let dump = fixture("sshd", &format!("{machine}.sshd-T"));
+        for (keyword, debian, ubuntu) in cases {
+            let want = if machine.starts_with("debian") {
+                debian
+            } else {
+                ubuntu
+            };
+            let value = option(&dump, keyword).unwrap();
+            assert_eq!(value, want, "{machine} {keyword}");
+            assert!(Fact::SshdOption.can_print(&value), "{machine} {keyword}");
+        }
+    }
+}
+
+#[test]
+fn fixtures_sshd_match_keywords() {
+    for machine in MACHINES {
+        let files = drop_ins(machine);
+        let mut seen = Vec::new();
+        let value = match_keywords(
+            &fixture("sshd", &format!("{machine}.sshd_config")),
+            expander(&files, &mut seen),
+        )
+        .unwrap();
+        assert_eq!(value, "none", "{machine}");
+        assert_eq!(seen, ["/etc/ssh/sshd_config.d/*.conf"], "{machine}");
+        assert!(Fact::SshdMatchKeywords.can_print(&value));
     }
 }
 
@@ -246,6 +341,7 @@ fn fixtures_hold_no_secret_in_any_output() {
                 format!("{:?}", os_release::parse(&text)),
                 format!("{:?}", effective(&text)),
                 format!("{:?}", match_flags(&text, |_| Ok(Vec::new()))),
+                format!("{:?}", match_keywords(&text, |_| Ok(Vec::new()))),
                 format!("{:?}", status_letter(&text, "guest")),
                 format!("{:?}", status_letter(&text, "root")),
                 format!("{:?}", expiry(&text, "guest")),
@@ -256,6 +352,9 @@ fn fixtures_hold_no_secret_in_any_output() {
             ];
             if let Err(e) = os_release::parse(&text) {
                 outputs.push(e.to_string());
+            }
+            for keyword in text.lines().filter_map(|l| l.split_whitespace().next()) {
+                outputs.push(format!("{:?}", option(&text, keyword)));
             }
             for out in outputs {
                 assert!(!out.contains(TOKEN), "{module}/{name}: {out}");
@@ -542,6 +641,187 @@ fn sshd_include_depth() {
     // A loop is cut at the same depth.
     let looped = match_flags("Include self\n", |_| Ok(vec!["Include self\n".to_string()]));
     assert_eq!(looped, Err(ParseError("Include lines nest too deep")));
+}
+
+#[test]
+fn sshd_option_values() {
+    let read = |lines: &str, keyword: &str| option(&format!("port 22\n{lines}"), keyword);
+    let ok = |v: &str| Ok(v.to_string());
+    // One value per line, in the order of the output, blanks at both ends cut.
+    assert_eq!(
+        read(
+            "allowgroups b c\nbanner none\nallowgroups a\n",
+            "allowgroups"
+        ),
+        ok("b c\na")
+    );
+    assert_eq!(read("port 2222\n", "port"), ok("22\n2222"));
+    assert_eq!(
+        read(" banner \t /etc/issue  x \t\n", "banner"),
+        ok("/etc/issue  x")
+    );
+    // A keyword with no line, and one that is the start or the end of another.
+    for keyword in ["nosuchkeyword", "permitrootlogi", "rootlogin", "no"] {
+        assert_eq!(
+            read("permitrootlogin no\n", keyword),
+            ok("unset"),
+            "{keyword}"
+        );
+    }
+    // The five keywords whose value can hold a credential.
+    for keyword in [
+        "setenv",
+        "forcecommand",
+        "authorizedkeyscommand",
+        "authorizedprincipalscommand",
+        "subsystem",
+    ] {
+        for (lines, want) in [
+            (format!("{keyword} {TOKEN}-1 x\n"), "set"),
+            (format!("{keyword} {TOKEN}-1\n{keyword} {TOKEN}-2\n"), "set"),
+            (format!("{keyword} none\n{keyword} {TOKEN}-1\n"), "set"),
+            (format!("{keyword} none {TOKEN}-1\n"), "set"),
+            // The word unset is a command here, and `set` does not read as not set.
+            (format!("{keyword} unset\n"), "set"),
+            (format!("{keyword} none\n"), "none"),
+            (String::new(), "unset"),
+        ] {
+            assert_eq!(read(&lines, keyword), ok(want), "{lines:?}");
+        }
+    }
+}
+
+#[test]
+fn sshd_option_refuses() {
+    let err = |why| Err(ParseError(why));
+    let no_port = "sshd -T printed no port line";
+    for text in [
+        "",
+        "\n",
+        "banner none\n",
+        "Port 22\nbanner none\n",
+        "portx 22\n",
+    ] {
+        assert_eq!(option(text, "banner"), err(no_port), "{text:?}");
+        assert_eq!(option(text, "allowusers"), err(no_port), "{text:?}");
+    }
+    let no_value = "sshd -T printed a line of the keyword with no value";
+    for text in [
+        "port 22\nbanner\n",
+        "port 22\nbanner \t\n",
+        "banner none\nbanner\nport 22",
+    ] {
+        assert_eq!(option(text, "banner"), err(no_value), "{text:?}");
+    }
+    assert_eq!(option("port 22\nsetenv\n", "setenv"), err(no_value));
+    let unset = "the value of the keyword is the word unset";
+    for text in [
+        "port 22\nallowgroups unset\n",
+        "port 22\nallowgroups admins\nallowgroups unset\n",
+    ] {
+        assert_eq!(option(text, "allowgroups"), err(unset), "{text:?}");
+    }
+}
+
+fn keywords(main: &str) -> Result<String, ParseError> {
+    match_keywords(main, |_| Ok(Vec::new()))
+}
+
+#[test]
+fn sshd_match_keywords_lines() {
+    for (text, want) in [
+        ("", "none"),
+        ("PermitRootLogin yes\n", "none"),
+        ("Match User x\n", "none"),
+        ("# Match User x\nPermitRootLogin yes\n", "none"),
+        ("Match User x\n# PermitRootLogin yes\n", "none"),
+        (
+            "Port 22\nMatch User x\n  PermitRootLogin yes\n",
+            "permitrootlogin",
+        ),
+        ("Match all\nBanner none\n", "banner"),
+        (
+            "Match User x\nX11Forwarding=no\nBANNER\tnone\r\n",
+            "banner\nx11forwarding",
+        ),
+        // Two blocks in one file: a Match line is never listed.
+        (
+            "Match User x\nX11Forwarding no\nBanner none\nMatch Group y\nBanner /x\nAllowTcpForwarding no\n",
+            "allowtcpforwarding\nbanner\nx11forwarding",
+        ),
+        // The old names, each alone and together with the name that sshd -T prints.
+        (
+            "Match all\nChallengeResponseAuthentication yes\n",
+            "kbdinteractiveauthentication",
+        ),
+        (
+            "Match all\nSKeyAuthentication yes\nKbdInteractiveAuthentication no\n",
+            "kbdinteractiveauthentication",
+        ),
+        (
+            "Match all\nPubkeyAcceptedKeyTypes ssh-ed25519\n",
+            "pubkeyacceptedalgorithms",
+        ),
+        (
+            "Match all\nHostbasedAcceptedKeyTypes ssh-ed25519\n",
+            "hostbasedacceptedalgorithms",
+        ),
+    ] {
+        assert_eq!(keywords(text), Ok(want.to_string()), "{text:?}");
+        assert!(Fact::SshdMatchKeywords.can_print(want), "{want:?}");
+    }
+}
+
+#[test]
+fn sshd_match_keywords_includes() {
+    let files: HashMap<&str, Vec<String>> = HashMap::from([(
+        "/etc/ssh/d/*.conf",
+        vec![
+            "Match User a\nX11Forwarding no\nBanner none\n".to_string(),
+            "MaxAuthTries 3\nMatch User b\nPermitRootLogin yes\nBanner /x\n".to_string(),
+        ],
+    )]);
+    let mut seen = Vec::new();
+    // A Match block ends with its file, so the lines after the Include are global.
+    assert_eq!(
+        match_keywords(
+            "Include d/*.conf\nUsePAM yes\n",
+            expander(&files, &mut seen)
+        ),
+        Ok("banner\npermitrootlogin\nx11forwarding".to_string())
+    );
+    assert_eq!(seen, ["/etc/ssh/d/*.conf"]);
+}
+
+#[test]
+fn sshd_match_keywords_refuses() {
+    for text in [
+        "!Port 22\n",
+        "Match all\nBanner\n",
+        "Match\n",
+        "Include \"\"\n",
+        // No keyword of sshd: the word that means no keyword, and words outside the form.
+        "Match all\nNone x\n",
+        "Match all\nX y\n",
+        "Match all\n1ab y\n",
+        &format!("Match all\n{} y\n", "a".repeat(42)),
+    ] {
+        assert_eq!(keywords(text), Err(ParseError(LINE_FORM)), "{text:?}");
+    }
+    assert_eq!(
+        keywords("Match all\nInclude /etc/ssh/x\n"),
+        Err(ParseError("an Include line inside a Match block"))
+    );
+    assert_eq!(
+        match_keywords("Include self\n", |_| Ok(vec!["Include self\n".to_string()])),
+        Err(ParseError("Include lines nest too deep"))
+    );
+    assert_eq!(
+        match_keywords("Include x\n", |_| Err(ParseError(
+            "an sshd configuration file cannot be read"
+        ))),
+        Err(ParseError("an sshd configuration file cannot be read"))
+    );
 }
 
 // --- passwd_shadow ------------------------------------------------------------------------------

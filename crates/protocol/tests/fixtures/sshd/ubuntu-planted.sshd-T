@@ -54,7 +54,7 @@ modulifile /etc/ssh/moduli
 xauthlocation /usr/bin/xauth
 ciphers chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com
 macs umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1
-banner seawall-fixture-secret-2
+banner none
 forcecommand none
 chrootdirectory none
 trustedusercakeys none
@@ -80,6 +80,7 @@ hostkey /etc/ssh/ssh_host_ecdsa_key
 hostkey /etc/ssh/ssh_host_ed25519_key
 acceptenv LANG
 acceptenv LC_*
+setenv SEAWALL_FIXTURE=seawall-fixture-secret-2
 authenticationmethods any
 channeltimeout none
 subsystem sftp /usr/lib/openssh/sftp-server 

@@ -1,7 +1,8 @@
 //! The facts of the helper's `inspect`, with the forms of their arguments and of their values.
 
 use crate::args::{
-    ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id, valid_port,
+    ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id,
+    valid_port, valid_sshd_keyword,
 };
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
@@ -9,7 +10,7 @@ use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::LISTENING_VALUES;
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 8] = [
+pub const FACTS: [&str; 10] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -18,6 +19,8 @@ pub const FACTS: [&str; 8] = [
     "pending",
     "os_release",
     APPROVER_KEYS,
+    "sshd_option",
+    "sshd_match_keywords",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
@@ -37,6 +40,8 @@ pub enum ArgForm {
     Port,
     /// A package name: [`valid_package_name`].
     PackageName,
+    /// A keyword of the SSH server: [`valid_sshd_keyword`].
+    SshdKeyword,
 }
 
 impl ArgForm {
@@ -46,6 +51,7 @@ impl ArgForm {
             Self::AccountName => valid_account_name(word),
             Self::Port => valid_port(word),
             Self::PackageName => valid_package_name(word),
+            Self::SshdKeyword => valid_sshd_keyword(word),
         }
     }
 }
@@ -66,6 +72,12 @@ pub enum ValueForm {
     /// The enrolled approver keys: `none`, `invalid <reason>` with a reason of the approvers file,
     /// or 1 to 64 lines `<key id> <SHA256 fingerprint>` with no key id and no fingerprint twice.
     ApproverKeys,
+    /// The value of an option of the SSH server: one or more lines, each not empty, with no blank
+    /// at either end and no control character. The word `unset` is one of these values.
+    SshdOption,
+    /// `none`, or keywords of the SSH server ([`valid_sshd_keyword`]) other than `none`, one per
+    /// line, sorted and with no repeat.
+    SshdMatchKeywords,
 }
 
 impl ValueForm {
@@ -90,6 +102,16 @@ impl ValueForm {
             }
             Self::Distribution => valid_distribution(value),
             Self::ApproverKeys => valid_approver_keys(value),
+            Self::SshdOption => value.split('\n').all(|l| {
+                !l.is_empty() && l.trim_matches([' ', '\t']) == l && !l.contains(char::is_control)
+            }),
+            Self::SshdMatchKeywords => {
+                value == "none" || {
+                    let lines: Vec<&str> = value.split('\n').collect();
+                    lines.iter().all(|l| *l != "none" && valid_sshd_keyword(l))
+                        && lines.windows(2).all(|w| w[0] < w[1])
+                }
+            }
         }
     }
 }
@@ -145,11 +167,15 @@ pub enum Fact {
     OsRelease,
     /// `approver_keys`
     ApproverKeys,
+    /// `sshd_option <keyword>`
+    SshdOption,
+    /// `sshd_match_keywords`
+    SshdMatchKeywords,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -158,6 +184,8 @@ impl Fact {
         Self::Pending,
         Self::OsRelease,
         Self::ApproverKeys,
+        Self::SshdOption,
+        Self::SshdMatchKeywords,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -177,11 +205,13 @@ impl Fact {
             Self::AccountState => &[ArgForm::AccountName],
             Self::Listening => &[ArgForm::Port],
             Self::PackageVersion => &[ArgForm::PackageName],
+            Self::SshdOption => &[ArgForm::SshdKeyword],
             Self::SshPasswordLogin
             | Self::HelperChecksum
             | Self::Pending
             | Self::OsRelease
-            | Self::ApproverKeys => &[],
+            | Self::ApproverKeys
+            | Self::SshdMatchKeywords => &[],
         }
     }
 
@@ -196,6 +226,8 @@ impl Fact {
             Self::Pending => ValueForm::PlanIdsOrNone,
             Self::OsRelease => ValueForm::Distribution,
             Self::ApproverKeys => ValueForm::ApproverKeys,
+            Self::SshdOption => ValueForm::SshdOption,
+            Self::SshdMatchKeywords => ValueForm::SshdMatchKeywords,
         }
     }
 
@@ -216,7 +248,9 @@ impl Fact {
             | Self::HelperChecksum
             | Self::Pending
             | Self::OsRelease
-            | Self::ApproverKeys => MAX_OUTPUT,
+            | Self::ApproverKeys
+            | Self::SshdOption
+            | Self::SshdMatchKeywords => MAX_OUTPUT,
         }
     }
 
@@ -265,6 +299,8 @@ mod tests {
                 "pending",
                 "os_release",
                 "approver_keys",
+                "sshd_option",
+                "sshd_match_keywords",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -304,12 +340,17 @@ mod tests {
         assert_eq!(Fact::Pending.value_form(), ValueForm::PlanIdsOrNone);
         assert_eq!(Fact::OsRelease.value_form(), ValueForm::Distribution);
         assert_eq!(Fact::ApproverKeys.value_form(), ValueForm::ApproverKeys);
+        assert_eq!(Fact::SshdOption.value_form(), ValueForm::SshdOption);
+        assert_eq!(
+            Fact::SshdMatchKeywords.value_form(),
+            ValueForm::SshdMatchKeywords
+        );
     }
 
     #[test]
     fn can_print() {
         let hex = "0123456789abcdef".repeat(4);
-        let cases: [(Fact, &[&str], &[&str]); 7] = [
+        let cases: [(Fact, &[&str], &[&str]); 9] = [
             (
                 Fact::SshPasswordLogin,
                 &["enabled", "disabled"],
@@ -340,6 +381,46 @@ mod tests {
                 Fact::OsRelease,
                 &["debian 13", "ubuntu 24.04"],
                 &["", "debian", "Debian 13", "debian  13"],
+            ),
+            (
+                Fact::SshdOption,
+                &[
+                    "unset",
+                    "none",
+                    "no",
+                    "22\n2222",
+                    ".ssh/authorized_keys .ssh/authorized_keys2",
+                    "b\na\na",
+                ],
+                &[
+                    "",
+                    " no",
+                    "no ",
+                    "no\t",
+                    "no\n",
+                    "\nno",
+                    "a\n\nb",
+                    "a\n b",
+                    "a\tb",
+                    "a\rb",
+                    "a\u{1b}[0m",
+                    "a\0",
+                ],
+            ),
+            (
+                Fact::SshdMatchKeywords,
+                &["none", "permitrootlogin", "banner\npermitrootlogin"],
+                &[
+                    "",
+                    "a",
+                    "permitrootlogin\nbanner",
+                    "banner\nbanner",
+                    "PermitRootLogin",
+                    "banner\nnone",
+                    "none\nport",
+                    "permitrootlogin yes",
+                    "banner\n",
+                ],
             ),
         ];
         for (fact, good, bad) in cases {
@@ -411,12 +492,14 @@ mod tests {
         assert_eq!(Fact::AccountState.arguments(), &[ArgForm::AccountName]);
         assert_eq!(Fact::Listening.arguments(), &[ArgForm::Port]);
         assert_eq!(Fact::PackageVersion.arguments(), &[ArgForm::PackageName]);
+        assert_eq!(Fact::SshdOption.arguments(), &[ArgForm::SshdKeyword]);
         for fact in [
             Fact::SshPasswordLogin,
             Fact::HelperChecksum,
             Fact::Pending,
             Fact::OsRelease,
             Fact::ApproverKeys,
+            Fact::SshdMatchKeywords,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }

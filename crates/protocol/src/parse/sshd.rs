@@ -1,13 +1,18 @@
-//! `ssh_password_login`: the output of `sshd -T` and the text of `/etc/ssh/sshd_config` with the
-//! files its `Include` lines reach, as `fact_ssh_password_login`, `ssh_scan` and `ssh_include` of
-//! the shell helper read them.
+//! The facts of the SSH server, from the output of `sshd -T` and the text of
+//! `/etc/ssh/sshd_config` with the files its `Include` lines reach: `ssh_password_login`, as
+//! `fact_ssh_password_login`, `ssh_scan` and `ssh_include` of the shell helper read it,
+//! `sshd_option` ([`option`]) and `sshd_match_keywords` ([`match_keywords`]).
 //!
 //! The helper runs `sshd -T` and reads the files. It calls [`match_flags`] only when the global
 //! `passwordauthentication` is `no`, as the shell does.
 
-use super::{ParseError, fields, lines};
+use std::collections::BTreeSet;
 
-/// The deepest `Include` nesting that [`match_flags`] follows. The main file is depth 0.
+use super::{ParseError, fields, lines};
+use crate::args::valid_sshd_keyword;
+
+/// The deepest `Include` nesting that [`match_flags`] and [`match_keywords`] follow. The main file
+/// is depth 0.
 pub const MAX_INCLUDE_DEPTH: usize = 16;
 
 /// The global values of `sshd -T` that decide a password login.
@@ -34,6 +39,9 @@ pub struct MatchFlags {
 const SSHD_T_FORM: ParseError = ParseError(
     "sshd -T printed no single passwordauthentication, kbdinteractiveauthentication or usepam line",
 );
+const NO_DUMP: ParseError = ParseError("sshd -T printed no port line");
+const OPTION_FORM: ParseError = ParseError("sshd -T printed a line of the keyword with no value");
+const OPTION_UNSET: ParseError = ParseError("the value of the keyword is the word unset");
 const LINE_FORM: ParseError = ParseError("an sshd configuration line has an unexpected form");
 const INCLUDE_IN_MATCH: ParseError = ParseError("an Include line inside a Match block");
 const TOO_DEEP: ParseError = ParseError("Include lines nest too deep");
@@ -79,6 +87,52 @@ pub fn effective(sshd_t: &str) -> Result<Effective, ParseError> {
     }
 }
 
+/// The keywords whose value never leaves the target, because it can hold a credential: the value of
+/// an environment variable, or the arguments of a command.
+const SECRET_KEYWORDS: [&str; 5] = [
+    "setenv",
+    "forcecommand",
+    "authorizedkeyscommand",
+    "authorizedprincipalscommand",
+    "subsystem",
+];
+
+/// The value of `sshd_option`: the text after the keyword on each line of `sshd -T` whose first
+/// field is `keyword`, one value per line in the order of the output, or `unset` when no line has
+/// it. A keyword of [`SECRET_KEYWORDS`] gives `set` in place of its value, and keeps `none`.
+///
+/// Refused: an output with no `port` line, which is no output of `sshd -T`, a line of the keyword
+/// with no value, and a value that is the word `unset`, which would read as not set.
+pub fn option(sshd_t: &str, keyword: &str) -> Result<String, ParseError> {
+    let mut dump = false;
+    let mut values = Vec::new();
+    for line in lines(sshd_t) {
+        let line = line.trim_matches([' ', '\t']);
+        let (key, value) = line.split_once([' ', '\t']).unwrap_or((line, ""));
+        dump |= key == "port";
+        if key == keyword {
+            values.push(value.trim_start_matches([' ', '\t']));
+        }
+    }
+    if !dump {
+        return Err(NO_DUMP);
+    }
+    if values.is_empty() {
+        return Ok("unset".to_string());
+    }
+    if values.contains(&"") {
+        return Err(OPTION_FORM);
+    }
+    if SECRET_KEYWORDS.contains(&keyword) {
+        let none = values.iter().all(|v| *v == "none");
+        return Ok(if none { "none" } else { "set" }.to_string());
+    }
+    if values.contains(&"unset") {
+        return Err(OPTION_UNSET);
+    }
+    Ok(values.join("\n"))
+}
+
 /// Removes one pair of double quotes around the whole value.
 fn unquote(v: &str) -> &str {
     if v.len() >= 2 && v.starts_with('"') && v.ends_with('"') {
@@ -103,15 +157,68 @@ where
     F: FnMut(&str) -> Result<Vec<String>, ParseError>,
 {
     let mut flags = MatchFlags::default();
-    scan(main, 0, &mut expand, &mut flags)?;
+    scan(main, 0, &mut expand, &mut |keyword, rest| {
+        let first = rest.split([' ', '\t']).next().unwrap_or("");
+        if unquote(first).eq_ignore_ascii_case("yes") {
+            match keyword {
+                "passwordauthentication" => flags.password_yes = true,
+                "kbdinteractiveauthentication" | "challengeresponseauthentication" => {
+                    flags.kbd_yes = true;
+                }
+                _ => {}
+            }
+        }
+    })?;
     Ok(flags)
+}
+
+/// The old names that sshd takes in a `Match` block, each with the name that `sshd -T` prints.
+const OLD_NAMES: [(&str, &str); 4] = [
+    (
+        "challengeresponseauthentication",
+        "kbdinteractiveauthentication",
+    ),
+    ("skeyauthentication", "kbdinteractiveauthentication"),
+    ("pubkeyacceptedkeytypes", "pubkeyacceptedalgorithms"),
+    ("hostbasedacceptedkeytypes", "hostbasedacceptedalgorithms"),
+];
+
+/// The value of `sshd_match_keywords`: the lower-case keyword of each line inside a `Match` block,
+/// one per line, sorted, each once, or `none`. An old name gives the name that `sshd -T` prints.
+/// The value holds no value of an option and no condition of a `Match` line.
+///
+/// `main`, `expand` and the rules of the scan are those of [`match_flags`]. A keyword in a `Match`
+/// block that is not a [`valid_sshd_keyword`], or is the word `none`, is refused: sshd has no such
+/// keyword, and `none` would read as no keyword.
+pub fn match_keywords<F>(main: &str, mut expand: F) -> Result<String, ParseError>
+where
+    F: FnMut(&str) -> Result<Vec<String>, ParseError>,
+{
+    let mut keywords = BTreeSet::new();
+    scan(main, 0, &mut expand, &mut |keyword, _| {
+        let name = OLD_NAMES
+            .iter()
+            .find(|(old, _)| *old == keyword)
+            .map_or(keyword, |(_, name)| *name);
+        keywords.insert(name.to_string());
+    })?;
+    if keywords
+        .iter()
+        .any(|k| k == "none" || !valid_sshd_keyword(k))
+    {
+        return Err(LINE_FORM);
+    }
+    if keywords.is_empty() {
+        return Ok("none".to_string());
+    }
+    Ok(keywords.into_iter().collect::<Vec<_>>().join("\n"))
 }
 
 /// One record of a configuration line, as the awk program of `ssh_scan` prints it.
 enum Record<'a> {
     None,
-    Password,
-    Kbd,
+    /// A line inside a `Match` block: its lower-case keyword and the text after it.
+    InMatch(String, &'a str),
     /// The values of an `Include` line, then the error of a bad value after them, if any.
     Includes(Vec<&'a str>, Option<ParseError>),
 }
@@ -165,31 +272,18 @@ fn record<'a>(raw: &'a str, in_match: &mut bool) -> Result<Record<'a>, ParseErro
             }
             Ok(Record::Includes(values, None))
         }
-        "passwordauthentication"
-        | "kbdinteractiveauthentication"
-        | "challengeresponseauthentication"
-            if *in_match =>
-        {
-            let first = rest.split([' ', '\t']).next().unwrap_or("");
-            if unquote(first).eq_ignore_ascii_case("yes") {
-                Ok(if kw == "passwordauthentication" {
-                    Record::Password
-                } else {
-                    Record::Kbd
-                })
-            } else {
-                Ok(Record::None)
-            }
-        }
+        _ if *in_match => Ok(Record::InMatch(kw, rest)),
         _ => Ok(Record::None),
     }
 }
 
+/// Scans one file and the files that it includes, and hands each line inside a `Match` block to
+/// `in_match_line`: its lower-case keyword and the text after it.
 fn scan<F>(
     text: &str,
     depth: usize,
     expand: &mut F,
-    flags: &mut MatchFlags,
+    in_match_line: &mut dyn FnMut(&str, &str),
 ) -> Result<(), ParseError>
 where
     F: FnMut(&str) -> Result<Vec<String>, ParseError>,
@@ -201,8 +295,7 @@ where
     for raw in lines(text) {
         match record(raw, &mut in_match)? {
             Record::None => {}
-            Record::Password => flags.password_yes = true,
-            Record::Kbd => flags.kbd_yes = true,
+            Record::InMatch(keyword, rest) => in_match_line(&keyword, rest),
             Record::Includes(values, error) => {
                 for v in values {
                     let pattern = if v.starts_with('/') {
@@ -211,7 +304,7 @@ where
                         format!("/etc/ssh/{v}")
                     };
                     for included in expand(&pattern)? {
-                        scan(&included, depth + 1, expand, flags)?;
+                        scan(&included, depth + 1, expand, in_match_line)?;
                     }
                 }
                 if let Some(e) = error {

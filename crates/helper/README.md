@@ -1,6 +1,6 @@
 # crates/helper
 
-This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>]` for 8 facts, and `inspect batch` for a list of facts on its standard input. It also answers `apply`, `confirm` and `reverse` for 3 step types. `apply` runs a plan only with an approver's signature over it on its standard input.
+This crate is the helper `seawall-helper`, the static binary that runs on each target, with its read side and its write side. It answers `inspect <fact> [<argument>]` for 10 facts, and `inspect batch` for a list of facts on its standard input. It also answers `apply`, `confirm` and `reverse` for 3 step types. `apply` runs a plan only with an approver's signature over it on its standard input.
 
 It replaced an earlier POSIX shell helper, and it keeps that helper's interface. It takes the same argument words and refuses with the same reasons. It prints the same values and uses the same exit codes, 0, 1, 2 and 64. It adds one: `apply` exits 3 when another run of the helper holds the plan id or its nonce.
 
@@ -15,6 +15,8 @@ The facts, the forms of their arguments and values, and the parsers come from [c
 *   Each value must have the fact's form and fit in the fact's limit, `Fact::max_output()`, else the fact cannot be read. The limit is 64 KiB for every fact.
 
 `approver_keys` reads `/etc/seawall-target/approvers` with the file checks of a signed `apply`, below. It prints the enrolled keys, `none` or `invalid <reason>`, and exits 0 for each.
+
+`sshd_option` runs `sshd -T` once for each read and prints the value of one keyword. `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
 
 A refusal prints `seawall-helper: <reason>` on stderr and exits 64. A fact that cannot be read prints `seawall-helper: cannot read <fact>: <reason>` on stderr and exits 1, with nothing on stdout.
 
@@ -55,13 +57,13 @@ A write mode prints nothing on stdout. It exits 0 when it succeeded. Otherwise i
 
 *   [src/lib.rs](src/lib.rs): `parse_args`, which checks the words of a call in the shell helper's order, with `Command` and `Refusal`. `check_step` holds the input rules of a step. `read_batch` and `parse_batch` read and check the input of `inspect batch`. It builds on every host.
 *   [src/main.rs](src/main.rs): the thin binary. Off Linux, it prints `seawall-helper: Linux only` and exits 64.
-*   [src/inspect.rs](src/inspect.rs): the 8 facts and `batch_on`, behind the `Host` trait, so that the unit tests can use a fake machine.
+*   [src/inspect.rs](src/inspect.rs): the 10 facts and `batch_on`, behind the `Host` trait, so that the unit tests can use a fake machine.
 *   [src/signature.rs](src/signature.rs): the checks of a signed plan behind the `SigEnv` trait, which build on every host, and on Linux the nonce store. Its unit tests sign blocks with keys made from a fixed seed.
 *   [src/write.rs](src/write.rs): `apply`, `confirm` and `reverse`, behind the `Target` trait. The unit tests use it with a temporary folder, fake programs and a fixed clock.
 *   [src/run.rs](src/run.rs): runs a program and captures its standard output, or sends it to `/dev/null`, or writes to its standard input.
 *   [src/fsops.rs](src/fsops.rs): all file access of both sides. It reads a configuration file, expands an `Include` pattern of `sshd_config`, opens a file with no link on its path and lists the plan folders. It also reads the approvers file with its owner and mode checks, creates, renames, copies and removes the files of the write side, and takes the lock.
 *   [tests/common/mod.rs](tests/common/mod.rs): the refused-input list, the inputs that the helper must refuse with exit 64, each with its reason. Both test files below use it. The case `refused-forced` of the range test [crates/range-test](../range-test/README.md) uses it too, and sends each case through the forced commands of both accounts. So this module uses only `protocol` and the standard library.
-*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`. `the_shell_helpers_refusals` checks the reason of each refused case and asserts the count of 342, so a dropped case fails the test. It also checks that the reasons of a signed plan are the rows of the refusal table in the design. It checks every refusal of `parse_batch` with its reason, in the order of the checks.
+*   [tests/refused_input.rs](tests/refused_input.rs): runs every case on `parse_args`. `the_shell_helpers_refusals` checks the reason of each refused case and asserts the count of 363, so a dropped case fails the test. It also checks that the reasons of a signed plan are the rows of the refusal table in the design. It checks every refusal of `parse_batch` with its reason, in the order of the checks.
 *   [tests/binary.rs](tests/binary.rs): runs the built binary on every case. A refused case must exit 64 with no stdout and one stderr line. An accepted case must not exit 64, except `apply`, which comes with no input and must be refused with exactly `signature_missing`. It also sends `apply` empty input, a long input, a malformed block and a block with no signature, and checks the refusal of each. It sends `inspect batch` a good batch, whose entries must equal single `inspect` calls. It also sends a batch with an unknown fact, refused batches and a batch of 512 lines. It refuses to run as root unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
 *   [tests/dependencies.rs](tests/dependencies.rs): fails when `helper` has a direct dependency other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`, or names `ed25519-dalek` as anything but a dev-dependency. The helper's code reaches it through `protocol`.
 

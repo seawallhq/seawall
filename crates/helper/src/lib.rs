@@ -309,11 +309,13 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         Fact::AccountState => ("one account name", "the account name"),
         Fact::Listening => ("one port", "the port"),
         Fact::PackageVersion => ("one package name", "the package name"),
+        Fact::SshdOption => ("one keyword", "the keyword"),
         Fact::SshPasswordLogin
         | Fact::HelperChecksum
         | Fact::Pending
         | Fact::OsRelease
-        | Fact::ApproverKeys => {
+        | Fact::ApproverKeys
+        | Fact::SshdMatchKeywords => {
             return format!("{} takes no argument", fact.name());
         }
     };
@@ -369,6 +371,13 @@ mod tests {
             (Fact::Pending, count, "pending takes no argument"),
             (Fact::OsRelease, count, "os_release takes no argument"),
             (Fact::ApproverKeys, count, "approver_keys takes no argument"),
+            (Fact::SshdOption, count, "sshd_option takes one keyword"),
+            (Fact::SshdOption, form, "the keyword is not valid"),
+            (
+                Fact::SshdMatchKeywords,
+                count,
+                "sshd_match_keywords takes no argument",
+            ),
         ];
         for (fact, error, want) in cases {
             assert_eq!(argument_reason(fact, error), want, "{fact:?} {error:?}");
@@ -379,7 +388,7 @@ mod tests {
     #[test]
     fn a_replaced_character_is_refused_in_each_position() {
         let r = "\u{FFFD}";
-        let cases: [(&[&str], &str); 8] = [
+        let cases: [(&[&str], &str); 9] = [
             (&[r], "unknown mode"),
             (&["inspect", r], "unknown fact"),
             (&["inspect", "pending", r], "pending takes no argument"),
@@ -398,6 +407,10 @@ mod tests {
             (
                 &["inspect", "package_version", "vim\u{FFFD}"],
                 "the package name is not valid",
+            ),
+            (
+                &["inspect", "sshd_option", "banner\u{FFFD}"],
+                "the keyword is not valid",
             ),
             (&["\u{FFFD}inspect", "pending"], "unknown mode"),
         ];

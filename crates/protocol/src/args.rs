@@ -94,6 +94,15 @@ pub fn valid_package_name(s: &str) -> bool {
         })
 }
 
+/// A keyword of the SSH server's configuration, as `sshd -T` prints it: `^[a-z][a-z0-9]{1,40}$`.
+pub fn valid_sshd_keyword(s: &str) -> bool {
+    let b = s.as_bytes();
+    (2..=41).contains(&b.len())
+        && b[0].is_ascii_lowercase()
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit())
+}
+
 /// A value of `os_release`, also a distribution key of `detect.below`: `<id> <version>`, two
 /// parts of `^[a-z0-9._-]+$` separated by one space.
 pub fn valid_distribution(s: &str) -> bool {

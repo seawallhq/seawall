@@ -517,51 +517,114 @@ fn comparisons_fit_the_value_forms() {
         Fact::Pending,
         Fact::OsRelease,
         Fact::ApproverKeys,
+        Fact::SshdOption,
+        Fact::SshdMatchKeywords,
     ]
     .map(|f| (f, f.value_form()));
-    // The facts that each comparison fits, of today's 8. A single word such as `enabled` is
-    // also a plan id, a value that `pending` can print.
-    let cases: [(&str, &[Fact]); 25] = [
+    assert_eq!(forms.len(), Fact::ALL.len());
+    // The facts that each comparison fits, of today's 10. A single word such as `enabled` is
+    // also a plan id, a value of an SSH option and a keyword, values that `pending`,
+    // `sshd_option` and `sshd_match_keywords` can print.
+    let cases: [(&str, &[Fact]); 35] = [
         (
             "{ equals = \"enabled\" }",
-            &[Fact::SshPasswordLogin, Fact::Pending],
+            &[
+                Fact::SshPasswordLogin,
+                Fact::Pending,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+            ],
         ),
         (
             "{ not_equals = \"none\" }",
-            &[Fact::Pending, Fact::ApproverKeys],
+            &[
+                Fact::Pending,
+                Fact::ApproverKeys,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+            ],
         ),
         (
             "{ in = [\"absent\", \"unlocked\"] }",
-            &[Fact::AccountState, Fact::Pending],
+            &[
+                Fact::AccountState,
+                Fact::Pending,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+            ],
         ),
-        ("{ not_in = [\"debian 13\"] }", &[Fact::OsRelease]),
-        ("{ int_below = 1 }", &[]),
-        ("{ int_above = 1 }", &[]),
+        (
+            "{ not_in = [\"debian 13\"] }",
+            &[Fact::OsRelease, Fact::SshdOption],
+        ),
+        ("{ equals = \" no\" }", &[]),
+        ("{ int_below = 1 }", &[Fact::SshdOption]),
+        ("{ int_above = 1 }", &[Fact::SshdOption]),
         ("{ mode_exceeds = \"0644\" }", &[]),
         ("{ owner_not = \"root\" }", &[]),
         ("{ group_not_in = [\"root\"] }", &[]),
         ("{ word_missing = \"a\" }", &[]),
         ("{ word_present = \"a\" }", &[]),
-        ("{ list_has_any = [\"a\"] }", &[]),
+        ("{ list_has_any = [\"a\"] }", &[Fact::SshdOption]),
         // The text of a line comparison must be a line that the form can print.
-        ("{ has_line = \"p1\" }", &[Fact::Pending]),
-        ("{ lacks_line = \"p1\" }", &[Fact::Pending]),
+        (
+            "{ has_line = \"p1\" }",
+            &[Fact::Pending, Fact::SshdOption, Fact::SshdMatchKeywords],
+        ),
+        (
+            "{ lacks_line = \"p1\" }",
+            &[Fact::Pending, Fact::SshdOption, Fact::SshdMatchKeywords],
+        ),
         (
             "{ has_line = \"none\" }",
-            &[Fact::Pending, Fact::ApproverKeys],
+            &[
+                Fact::Pending,
+                Fact::ApproverKeys,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+            ],
         ),
-        ("{ has_line = \"plan 1\" }", &[]),
-        ("{ lacks_line = \"plan 1\" }", &[]),
-        ("{ any_line = { 1 = { equals = \"a\" } } }", &[]),
-        ("{ no_line = { 1 = { equals = \"a\" } } }", &[]),
-        ("{ not_empty = true }", &[Fact::Pending, Fact::ApproverKeys]),
+        ("{ has_line = \"plan 1\" }", &[Fact::SshdOption]),
+        ("{ lacks_line = \"plan 1\" }", &[Fact::SshdOption]),
+        // A text of two lines can never equal one line.
+        ("{ has_line = \"p1\\np2\" }", &[]),
+        ("{ lacks_line = \"p1\\np2\" }", &[]),
+        ("{ has_line = \"a\\nb\" }", &[]),
+        ("{ lacks_line = \"a\\nb\" }", &[]),
+        // A line of sshd_match_keywords has one field, a keyword.
+        (
+            "{ any_line = { 1 = { equals = \"banner\" } } }",
+            &[Fact::SshdMatchKeywords],
+        ),
+        (
+            "{ no_line = { 1 = { not_in = [\"banner\", \"port\"] } } }",
+            &[Fact::SshdMatchKeywords],
+        ),
+        ("{ any_line = { 2 = { equals = \"banner\" } } }", &[]),
+        (
+            "{ any_line = { 1 = { equals = \"banner\" }, 2 = { equals = \"port\" } } }",
+            &[],
+        ),
+        ("{ any_line = { 1 = { int_above = 1 } } }", &[]),
+        (
+            "{ any_line = { 1 = { in = [\"banner\", \"Port\"] } } }",
+            &[],
+        ),
+        ("{ no_line = { 1 = { equals = \"banner\\nport\" } } }", &[]),
+        (
+            "{ not_empty = true }",
+            &[Fact::Pending, Fact::ApproverKeys, Fact::SshdMatchKeywords],
+        ),
         ("{ duplicate_field = 1 }", &[]),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),
-        ("{ equals = \"maybe\" }", &[Fact::Pending]),
+        (
+            "{ equals = \"maybe\" }",
+            &[Fact::Pending, Fact::SshdOption, Fact::SshdMatchKeywords],
+        ),
         (
             "{ equals = \"not-installed\" }",
-            &[Fact::PackageVersion, Fact::Pending],
+            &[Fact::PackageVersion, Fact::Pending, Fact::SshdOption],
         ),
     ];
     for (text, fits) in cases {
@@ -642,6 +705,90 @@ fn one_check(text: &str, id: &str) -> Check {
         .check(id)
         .unwrap()
         .clone()
+}
+
+/// Checks with the reads and comparisons that the `ssh` area of the catalogue needs load, and give
+/// a finding and clean.
+#[test]
+fn evaluate_sshd_reads() {
+    let option = |keyword: &str, when: &str, unset_is: &str| {
+        format!(
+            "{{ fact = \"sshd_option\", argument = \"{keyword}\", finding_when = {{ {when} }}, unset_is = \"{unset_is}\" }}"
+        )
+    };
+    let read = |keyword: &str| key(Fact::SshdOption, &[keyword]);
+    let run = |check: &Check, reads: &[(ReadKey, &str)]| {
+        let reads: Vec<(ReadKey, ReadOutcome)> = reads
+            .iter()
+            .map(|(k, v)| (k.clone(), complete(v)))
+            .collect();
+        let e = evaluate(check, Some("debian 13"), &reads, &[]);
+        (e.state, e.items)
+    };
+
+    let lists = ["allowusers", "allowgroups", "denyusers", "denygroups"];
+    let reads = lists.map(|k| option(k, "equals = \"unset\"", "finding"));
+    let check = one_check(
+        &ssh_check(
+            "ssh-access-limited",
+            "combine = \"all\"",
+            &reads.each_ref().map(String::as_str),
+        ),
+        "ssh-access-limited",
+    );
+    let (state, items) = run(&check, &lists.map(|k| (read(k), "unset")));
+    assert_eq!(state, State::Finding);
+    assert_eq!(items, lists.map(|k| item(k, &["unset"])));
+    let mut one_set = lists.map(|k| (read(k), "unset"));
+    one_set[1].1 = "admins\nops";
+    assert_eq!(run(&check, &one_set).0, State::Clean);
+
+    let weak = option(
+        "ciphers",
+        "list_has_any = [\"3des-cbc\", \"aes256-cbc\"]",
+        "finding",
+    );
+    let check = one_check(&ssh_check("c", "", &[&weak]), "c");
+    let value = "aes128-ctr,aes256-cbc";
+    assert_eq!(
+        run(&check, &[(read("ciphers"), value)]),
+        (State::Finding, vec![item("ciphers", &[value])])
+    );
+    assert_eq!(
+        run(&check, &[(read("ciphers"), "aes128-ctr,aes256-ctr")]).0,
+        State::Clean
+    );
+
+    let above = option("logingracetime", "int_above = 60", "finding");
+    let zero = option("logingracetime", "equals = \"0\"", "finding");
+    let check = one_check(&ssh_check("c", "", &[&above, &zero]), "c");
+    for (value, state) in [
+        ("120", State::Finding),
+        ("0", State::Finding),
+        ("60", State::Clean),
+        ("1m", State::CheckFailed),
+    ] {
+        let got = run(&check, &[(read("logingracetime"), value)]).0;
+        assert_eq!(got, state, "{value}");
+    }
+
+    let overrides = "{ fact = \"sshd_match_keywords\", finding_when = { any_line = { 1 = { in = [\"permitrootlogin\", \"x11forwarding\"] } } }, unset_is = \"clean\" }";
+    let check = one_check(&ssh_check("c", "", &[overrides]), "c");
+    let keywords = key(Fact::SshdMatchKeywords, &[]);
+    assert_eq!(
+        run(&check, &[(keywords.clone(), "banner\npermitrootlogin")]),
+        (
+            State::Finding,
+            vec![item("permitrootlogin", &["permitrootlogin"])]
+        )
+    );
+    for value in ["none", "banner"] {
+        assert_eq!(
+            run(&check, &[(keywords.clone(), value)]).0,
+            State::Clean,
+            "{value}"
+        );
+    }
 }
 
 #[test]

@@ -142,13 +142,16 @@ fn first_line(stderr: &[u8]) -> String {
     }
 }
 
-/// Whether the value of the fact can have more than one line: the forms `PlanIdsOrNone` and
-/// `ApproverKeys`, which `pending` and `approver_keys` have.
+/// Whether the value of the fact can have more than one line: the forms of `pending`,
+/// `approver_keys`, `sshd_option` and `sshd_match_keywords`.
 fn multi_line(fact: &str) -> bool {
     Fact::from_name(fact).is_some_and(|f| {
         matches!(
             f.value_form(),
-            ValueForm::PlanIdsOrNone | ValueForm::ApproverKeys
+            ValueForm::PlanIdsOrNone
+                | ValueForm::ApproverKeys
+                | ValueForm::SshdOption
+                | ValueForm::SshdMatchKeywords
         )
     })
 }
@@ -875,6 +878,7 @@ mod tests {
             "pending",
             "os_release",
             "approver_keys",
+            "sshd_match_keywords",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -883,6 +887,7 @@ mod tests {
             ("account_state", "root"),
             ("listening", "22"),
             ("package_version", "openssh-server"),
+            ("sshd_option", "permitrootlogin"),
         ] {
             assert_eq!(
                 command(fact, Some(arg)).unwrap(),
@@ -891,9 +896,9 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 8);
+        assert_eq!(FACTS.len(), 10);
         for fact in FACTS {
-            let ok = ["root", "22", "libc6"]
+            let ok = ["root", "22", "libc6", "banner"]
                 .iter()
                 .any(|arg| command(fact, Some(arg)).is_ok())
                 || command(fact, None).is_ok();
@@ -1000,6 +1005,14 @@ mod tests {
         assert_eq!(
             outcome("approver_keys", Some(0), b"a x\nb y\n", b""),
             Ok("a x\nb y".to_string())
+        );
+        assert_eq!(
+            outcome("sshd_option", Some(0), b"22\n2222\n", b""),
+            Ok("22\n2222".to_string())
+        );
+        assert_eq!(
+            outcome("sshd_match_keywords", Some(0), b"banner\nport\n", b""),
+            Ok("banner\nport".to_string())
         );
     }
 

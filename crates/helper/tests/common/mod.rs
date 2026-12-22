@@ -17,10 +17,10 @@ pub struct Refused {
 pub const SSH_STEP: &str = "ssh_disable_password_login";
 pub const FW_STEP: &str = "firewall_restrict_port";
 
-/// The number of refused cases of the shell script: 5 modes, 4 step types, 9 ports, 29 address
+/// The number of refused cases: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
-/// delays, 13 extra and missing arguments, 11 x 19 metacharacter cases and 15 inspect refusals.
-pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 19 + 15;
+/// delays, 13 extra and missing arguments, 11 x 20 metacharacter cases and 25 inspect refusals.
+pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 20 + 25;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -42,6 +42,7 @@ const PORT: &str = "the port is not valid";
 const ADDRESSES: &str = "the list of allowed addresses is not valid";
 const ACCOUNT_NAME: &str = "the account name is not valid";
 const PLAN_ID: &str = "the plan id is not valid";
+const KEYWORD: &str = "the keyword is not valid";
 const DELAY: &str = "the guard delay is not a number of seconds from 30 to 3600";
 
 /// A plan id of 65 letters, one too long.
@@ -228,6 +229,7 @@ pub fn refused() -> Vec<Refused> {
             &["inspect", "os_release", &m("x")],
             "os_release takes no argument",
         );
+        add(&["inspect", "sshd_option", &m("banner")], KEYWORD);
     }
 
     // The inspect refusals stay.
@@ -273,6 +275,26 @@ pub fn refused() -> Vec<Refused> {
         &["inspect", "package_version", "-x"],
         "the package name is not valid",
     );
+    let one_keyword = "sshd_option takes one keyword";
+    add(&["inspect", "sshd_option"], one_keyword);
+    add(&["inspect", "sshd_option", "banner", "port"], one_keyword);
+    // The last word has 42 characters, one too many.
+    let long = "a".repeat(42);
+    for keyword in [
+        "",
+        "a",
+        "1ab",
+        "PermitRootLogin",
+        "permit_root",
+        "permit-root",
+        &long,
+    ] {
+        add(&["inspect", "sshd_option", keyword], KEYWORD);
+    }
+    add(
+        &["inspect", "sshd_match_keywords", "extra"],
+        "sshd_match_keywords takes no argument",
+    );
     cases
 }
 
@@ -290,6 +312,7 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
         "helper_checksum",
         "pending",
         "approver_keys",
+        "sshd_match_keywords",
     ] {
         calls.push(owned(&["inspect", fact]));
     }
@@ -302,6 +325,9 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
     }
     calls.push(owned(&["inspect", "package_version", "openssh-server"]));
     calls.push(owned(&["inspect", "package_version", "libde265-0"]));
+    for keyword in ["permitrootlogin", "ab", &"a".repeat(41)] {
+        calls.push(owned(&["inspect", "sshd_option", keyword]));
+    }
     calls
 }
 
