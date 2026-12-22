@@ -17,6 +17,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub use hickory_proto as proto;
+use proto::ProtoError;
 use proto::op::{Edns, Header, Message, MessageType, OpCode, Query, ResponseCode};
 use proto::rr::{DNSClass, Name, RData, Record, RecordType as RrType};
 use proto::serialize::binary::{BinDecodable, BinDecoder};
@@ -26,7 +27,8 @@ use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 
 use crate::lookup::{
-    Answers, Caa, MAX_TEXT, Mx, Rcode, RecordType, ResolveError, Resolved, Value, valid_name,
+    Answers, Caa, MAX_TEXT, Mx, ProofError, Rcode, RecordType, ResolveError, Resolved, Value,
+    valid_name,
 };
 use crate::net::Policy;
 
@@ -36,15 +38,18 @@ const UDP_SIZE: u16 = 1232;
 const QUERY_TIME: Duration = Duration::from_secs(5);
 /// When a query without a reply is sent again, in fifths of its time: after 1 and 3 seconds.
 const REPEATS: [u32; 2] = [1, 3];
-/// The longest time of one [`Resolver::resolve`]. The gateway waits 90 seconds.
+/// The longest time of one [`Resolver::resolve`], and of one proof request. The gateway waits 90
+/// seconds.
 const REQUEST_TIME: Duration = Duration::from_secs(80);
 /// The most random ports that a query tries to bind.
 const BIND_TRIES: usize = 16;
 /// The most links of a CNAME chain.
 const MAX_LINKS: usize = 8;
-/// The most referrals that one [`Resolver::resolve`] follows.
+/// The most referrals that one [`Resolver::resolve`] follows. A proof request counts them for each
+/// name that it looks up.
 const MAX_REFERRALS: usize = 16;
-/// The most queries that one [`Resolver::resolve`] sends.
+/// The most queries that one [`Resolver::resolve`] sends, and the search of a proof request for the
+/// name servers and their addresses.
 const MAX_QUERIES: usize = 64;
 /// How deep the lookup of a server's name can lead to the lookup of another server's name.
 const MAX_DEPTH: usize = 4;
@@ -270,9 +275,10 @@ impl Cache {
     }
 }
 
-/// What one [`Resolver::resolve`] has used up, over all its types and the names of its servers.
+/// What one request has used up: a [`Resolver::resolve`] over all its types and the names of its
+/// servers, or the search of a proof request.
 #[derive(Default)]
-struct Budget {
+pub(crate) struct Budget {
     referrals: usize,
     queries: usize,
     /// The NS names whose lookup gave no address, with the depth of that lookup. A name is looked
@@ -393,6 +399,39 @@ enum Asked {
     Reserved,
 }
 
+/// The authoritative servers of a name.
+pub(crate) struct NameServers {
+    /// The zone that the name is in. The root when no zone below it is known.
+    pub zone: Name,
+    /// The names of the servers, each once. Empty when no zone below the root is known.
+    pub names: Vec<String>,
+    /// Set when the names can be incomplete.
+    pub error: Option<ProofError>,
+}
+
+/// The addresses of a server name.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Addresses {
+    /// IPv4 before IPv6, each once.
+    pub known: Vec<IpAddr>,
+    /// The lookup of at least one family failed, so the name can have other addresses.
+    pub failed: bool,
+}
+
+/// The queries of the request, or the referrals of a name, are used up.
+pub(crate) struct Spent;
+
+/// What a server says about the TXT records of a name.
+pub(crate) enum TxtReply {
+    /// The records. Empty also after a reply that does not count, such as an error code or a
+    /// malformed one.
+    Texts(Vec<String>),
+    /// The first CNAME link of the name.
+    Link(String),
+    /// The server sent nothing, or the policy refuses its address.
+    Silent,
+}
+
 type Lookup<'a> = Pin<Box<dyn Future<Output = Result<Found, Failure>> + Send + 'a>>;
 
 impl Resolver {
@@ -446,7 +485,7 @@ impl Resolver {
         if !valid_name(name) {
             return Err(malformed);
         }
-        let name = Name::from_labels(name.split('.').map(str::as_bytes)).map_err(|_| malformed)?;
+        let name = wire_name(name).map_err(|_| malformed)?;
         let mut budget = Budget::default();
         let mut answers = Answers::empty(types);
         let mut cut = false;
@@ -504,11 +543,23 @@ impl Resolver {
         budget: &mut Budget,
         depth: usize,
     ) -> Result<(Vec<Name>, Option<End>, u32), Failure> {
-        let name = chain.last().cloned().unwrap_or_default();
-        let mut zone = self.closest_zone(&name);
+        let mut zone = self.closest_zone(chain.last().unwrap_or(&Name::root()));
+        self.walk(&mut zone, chain, rr_type, budget, depth).await
+    }
+
+    /// Asks for the last name of the chain, from this zone down to a zone that answers. Also after a
+    /// failure, `zone` is the last zone that the referrals led to.
+    async fn walk(
+        &self,
+        zone: &mut Zone,
+        chain: &[Name],
+        rr_type: RrType,
+        budget: &mut Budget,
+        depth: usize,
+    ) -> Result<(Vec<Name>, Option<End>, u32), Failure> {
         loop {
             let question = Question {
-                zone: &zone,
+                zone,
                 chain,
                 rr_type,
                 depth,
@@ -521,7 +572,7 @@ impl Resolver {
                     }
                     budget.referrals += 1;
                     self.cache().keep(&next);
-                    zone = next;
+                    *zone = next;
                 }
             }
         }
@@ -686,18 +737,13 @@ impl Resolver {
         question: Question<'_>,
         budget: &mut Budget,
     ) -> Result<Asked, Failure> {
-        let socket = self.config.socket(server);
-        let policy = self.config.policy;
-        if !policy.allows(server.ip()) || !policy.allows(socket.ip()) {
+        let Some(socket) = self.allowed_socket(server) else {
             return Ok(Asked::Reserved);
-        }
+        };
         if budget.queries == MAX_QUERIES {
             return Err(Failure::Spent);
         }
         budget.queries += 1;
-        if let Some(pace) = &self.config.pace {
-            pace.wait().await;
-        }
         let Question {
             zone,
             chain,
@@ -705,14 +751,12 @@ impl Resolver {
             ..
         } = question;
         let name = chain.last().cloned().unwrap_or_default();
-        let query = Query::query(name, rr_type);
-        let limit = self.config.query_time;
-        let reply = match timeout(limit, exchange(socket, &query, limit)).await {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(NoReply::Malformed)) => {
+        let reply = match self.send(socket, name, rr_type).await {
+            Ok(reply) => reply,
+            Err(NoReply::Malformed) => {
                 return Ok(Asked::Passed(Some(ResolveError::Malformed)));
             }
-            Ok(Err(NoReply::Nothing)) | Err(_) => {
+            Err(NoReply::Nothing | NoReply::Truncated) => {
                 return Ok(Asked::Passed(Some(ResolveError::Timeout)));
             }
         };
@@ -721,6 +765,163 @@ impl Resolver {
             Err(Unusable::PassOver(error)) => Ok(Asked::Passed(error)),
             Err(Unusable::Chain) => Err(Failure::Lookup(Some(ResolveError::Limit))),
         }
+    }
+
+    /// Where a query for the server goes, or `None` when the policy refuses its address.
+    fn allowed_socket(&self, server: SocketAddr) -> Option<SocketAddr> {
+        let socket = self.config.socket(server);
+        let policy = self.config.policy;
+        (policy.allows(server.ip()) && policy.allows(socket.ip())).then_some(socket)
+    }
+
+    /// Sends one query, when its turn has come, and waits for the reply.
+    async fn send(
+        &self,
+        socket: SocketAddr,
+        name: Name,
+        rr_type: RrType,
+    ) -> Result<Message, NoReply> {
+        if let Some(pace) = &self.config.pace {
+            pace.wait().await;
+        }
+        exchange(socket, &Query::query(name, rr_type), self.config.query_time).await
+    }
+
+    /// The longest time of a request.
+    pub(crate) fn request_time(&self) -> Duration {
+        self.config.request_time
+    }
+
+    /// The authoritative servers of the zone that the name is in. A server that only the delegation
+    /// or only the zone itself names counts too.
+    ///
+    /// The referrals end in a zone Z. It can still serve a zone below it, whose cut no referral
+    /// shows, so its servers are asked for the NS records of the name and of each parent up to Z.
+    /// The first name that has some is the zone. When not even Z has some, the names of its
+    /// delegation are all that is known, and they can be incomplete.
+    pub(crate) async fn name_servers(&self, name: &Name, budget: &mut Budget) -> NameServers {
+        let mut zone = self.closest_zone(name);
+        let mut asked = name.clone();
+        let (own, failure) = loop {
+            budget.referrals = 0;
+            let chain = std::slice::from_ref(&asked);
+            match self.walk(&mut zone, chain, RrType::NS, budget, 0).await {
+                Err(failure) => break (Vec::new(), Some(failure)),
+                Ok((links, Some(End::Records(values)), _)) if links.is_empty() => {
+                    break (values, None);
+                }
+                Ok(_) if asked == zone.name => break (Vec::new(), None),
+                Ok(_) => asked = asked.base_name(),
+            }
+            if asked.is_root() {
+                break (Vec::new(), None);
+            }
+        };
+        let mut servers = NameServers {
+            zone: asked,
+            names: Vec::new(),
+            error: None,
+        };
+        if let Some(failure) = failure {
+            let spent = matches!(failure, Failure::Spent);
+            servers.error = Some(failure.into());
+            // Only the delegation of the name itself says which zone it is in.
+            if spent || zone.name != *name {
+                servers.zone = Name::root();
+                return servers;
+            }
+        }
+        for value in own {
+            if let Value::Ns(name) = value
+                && !servers.names.contains(&name)
+            {
+                servers.names.push(name);
+            }
+        }
+        // The servers of a zone below the root replied, and named no server of it.
+        if servers.names.is_empty() && !servers.zone.is_root() {
+            servers.error.get_or_insert(ProofError::Servfail);
+        }
+        if servers.zone == zone.name {
+            for name in &zone.ns {
+                match name_text(name) {
+                    Some(name) if servers.names.contains(&name) => {}
+                    Some(name) => servers.names.push(name),
+                    None => {
+                        servers.error.get_or_insert(ProofError::Malformed);
+                    }
+                }
+            }
+        }
+        servers
+    }
+
+    /// The addresses of a server name, its two families looked up apart. A server that gave no reply
+    /// earlier in the request is not asked again.
+    pub(crate) async fn addresses(
+        &self,
+        name: &str,
+        budget: &mut Budget,
+    ) -> Result<Addresses, Spent> {
+        let mut addresses = Addresses::default();
+        let Ok(name) = wire_name(name) else {
+            addresses.failed = true;
+            return Ok(addresses);
+        };
+        budget.referrals = 0;
+        for family in [RrType::A, RrType::AAAA] {
+            match self.lookup(&name, family, budget, 1).await {
+                Ok(Found {
+                    end: End::Records(values),
+                    ..
+                }) => {
+                    for value in values {
+                        if let Value::Address(address) = value
+                            && !addresses.known.contains(&address)
+                        {
+                            addresses.known.push(address);
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(Failure::Lookup(_)) => addresses.failed = true,
+                Err(Failure::Spent) => return Err(Spent),
+            }
+        }
+        Ok(addresses)
+    }
+
+    /// Asks one server of the zone for the TXT records of the name. No answer of another server
+    /// stands in for its own, and nothing of it is kept.
+    pub(crate) async fn txt_of(&self, server: IpAddr, zone: &Name, name: &Name) -> TxtReply {
+        let Some(socket) = self.allowed_socket(dns_socket(server)) else {
+            return TxtReply::Silent;
+        };
+        let reply = match self.send(socket, name.clone(), RrType::TXT).await {
+            Ok(reply) => reply,
+            Err(NoReply::Nothing) => return TxtReply::Silent,
+            Err(NoReply::Malformed | NoReply::Truncated) => return TxtReply::Texts(Vec::new()),
+        };
+        let chain = std::slice::from_ref(name);
+        let Ok(Step::Answer { links, end, .. }) = read_reply(&reply, zone, chain, RrType::TXT)
+        else {
+            return TxtReply::Texts(Vec::new());
+        };
+        if let Some(link) = links.first() {
+            return name_text(link).map_or(TxtReply::Texts(Vec::new()), TxtReply::Link);
+        }
+        // A record in a reply that denies its name proves nothing.
+        if reply.metadata.response_code == ResponseCode::NXDomain {
+            return TxtReply::Texts(Vec::new());
+        }
+        let Some(End::Records(values)) = end else {
+            return TxtReply::Texts(Vec::new());
+        };
+        let text = |value| match value {
+            Value::Txt(text) => Some(text),
+            _ => None,
+        };
+        TxtReply::Texts(values.into_iter().filter_map(text).collect())
     }
 
     /// The zone closest to the name whose servers are known. That is the root at the least.
@@ -741,6 +942,22 @@ impl Failure {
             Failure::Spent => Some(ResolveError::Limit),
         }
     }
+}
+
+impl From<Failure> for ProofError {
+    fn from(failure: Failure) -> Self {
+        match failure.error() {
+            Some(ResolveError::Timeout) => ProofError::Timeout,
+            Some(ResolveError::Malformed) => ProofError::Malformed,
+            Some(ResolveError::Limit) => ProofError::Limit,
+            None => ProofError::Servfail,
+        }
+    }
+}
+
+/// The name of a message as the resolver works with it.
+pub(crate) fn wire_name(name: &str) -> Result<Name, ProtoError> {
+    Name::from_labels(name.split('.').map(str::as_bytes))
 }
 
 fn expiry(ttl: u32) -> Instant {
@@ -767,6 +984,8 @@ enum NoReply {
     Nothing,
     /// The reply does not parse, or breaks a size limit.
     Malformed,
+    /// A truncated reply came over UDP, and no whole one over TCP.
+    Truncated,
 }
 
 impl From<io::Error> for NoReply {
@@ -787,8 +1006,9 @@ enum Received {
 
 /// Sends the query and waits for its reply, over UDP and, after a truncated reply, over TCP. While
 /// no reply comes, it sends the same datagram again at the times of [`REPEATS`], since one can get
-/// lost. The caller ends the wait after `limit`.
+/// lost. The wait ends after `limit`, over both.
 async fn exchange(server: SocketAddr, query: &Query, limit: Duration) -> Result<Message, NoReply> {
+    let end = Instant::now() + limit;
     let id: u16 = rand::random();
     let mut message = Message::new(id, MessageType::Query, OpCode::Query);
     message.add_query(query.clone());
@@ -797,11 +1017,32 @@ async fn exchange(server: SocketAddr, query: &Query, limit: Duration) -> Result<
     message.set_edns(edns);
     let bytes = message.to_vec().map_err(|_| NoReply::Malformed)?;
 
+    let over_udp = exchange_udp(server, query, id, &bytes, limit);
+    if let Some(reply) = timeout_at(end, over_udp)
+        .await
+        .unwrap_or(Err(NoReply::Nothing))?
+    {
+        return Ok(reply);
+    }
+    match timeout_at(end, exchange_tcp(server, query, id, &bytes)).await {
+        Ok(Err(NoReply::Nothing)) | Err(_) => Err(NoReply::Truncated),
+        Ok(result) => result,
+    }
+}
+
+/// The exchange over UDP. `None` is a truncated reply.
+async fn exchange_udp(
+    server: SocketAddr,
+    query: &Query,
+    id: u16,
+    bytes: &[u8],
+    limit: Duration,
+) -> Result<Option<Message>, NoReply> {
     let socket = bind_random_port(server).await?;
     // From here on, the system drops a datagram of another sender, and reports a closed port.
     socket.connect(server).await?;
     let start = Instant::now();
-    socket.send(&bytes).await?;
+    socket.send(bytes).await?;
     let mut repeats = REPEATS.iter().map(|fifths| start + limit * *fifths / 5);
     let mut repeat = repeats.next();
     // One byte more than a reply can have, to see that it is too long.
@@ -813,7 +1054,7 @@ async fn exchange(server: SocketAddr, query: &Query, limit: Duration) -> Result<
             None => Ok(receive.await),
         };
         let Ok(received) = received else {
-            socket.send(&bytes).await?;
+            socket.send(bytes).await?;
             repeat = repeats.next();
             continue;
         };
@@ -827,17 +1068,24 @@ async fn exchange(server: SocketAddr, query: &Query, limit: Duration) -> Result<
             Received::Other => {}
             _ if length > UDP_SIZE.into() => return Err(NoReply::Malformed),
             Received::Malformed => return Err(NoReply::Malformed),
-            Received::Truncated => break,
-            Received::Reply(reply) => return Ok(*reply),
+            Received::Truncated => return Ok(None),
+            Received::Reply(reply) => return Ok(Some(*reply)),
         }
     }
+}
 
+async fn exchange_tcp(
+    server: SocketAddr,
+    query: &Query,
+    id: u16,
+    bytes: &[u8],
+) -> Result<Message, NoReply> {
     let mut stream = TcpStream::connect(server).await?;
     let mut framed = u16::try_from(bytes.len())
         .map_err(|_| NoReply::Malformed)?
         .to_be_bytes()
         .to_vec();
-    framed.extend(&bytes);
+    framed.extend(bytes);
     stream.write_all(&framed).await?;
     loop {
         let mut reply = vec![0; stream.read_u16().await?.into()];

@@ -17,10 +17,11 @@ use domain::dns::proto::rr::rdata::{A, AAAA, NS, TXT};
 use domain::dns::proto::rr::{Name, RData, Record, RecordType as RrType};
 use domain::line::{Line, read_line};
 use domain::lookup::{
-    MAX_RESPONSE, Rcode, RecordType, Refusal, Request, ResolveError, Resolved, Response,
-    parse_response,
+    Answer, DnsProof, MAX_RESPONSE, ProofError, Rcode, RecordType, Refusal, Request, ResolveError,
+    Resolved, Response, ServerAnswer, parse_response,
 };
 use domain::net::Policy;
+use domain::proof::{proved, record_value};
 use lookup::{LINE_TIME, MAX_CONNECTIONS, QUERY_GAP, Service};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UdpSocket, UnixStream};
@@ -31,6 +32,8 @@ const ROOT: &str = "198.51.100.1";
 const ZONE: &str = "198.51.100.2";
 const RUN_A: Option<&str> = Some("r000000000000000a");
 const RUN_B: Option<&str> = Some("r000000000000000b");
+
+const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
 
 /// The round trip of a query for a name that ends in `late.test`.
 const LATE: Duration = Duration::from_millis(500);
@@ -218,6 +221,21 @@ fn resolve(run: Option<&str>, name: &str, types: &[RecordType]) -> Request {
     }
 }
 
+fn prove(run: Option<&str>, domain: &str) -> Request {
+    Request::ProofDns {
+        run: run.map(str::to_owned),
+        domain: domain.to_owned(),
+        token: TOKEN.to_owned(),
+    }
+}
+
+fn proof(response: Response) -> DnsProof {
+    match response {
+        Response::Proof(proof) => proof,
+        other => panic!("{other:?}"),
+    }
+}
+
 fn is_busy(response: &Response) -> bool {
     matches!(response, Response::Refused(refused) if refused.error == Refusal::Busy)
 }
@@ -271,6 +289,20 @@ fn reply(address: &str, query: &Message, name: &str, tcp: bool) -> Option<Vec<u8
                 let data = TXT::try_new(strings.into_iter()).expect("strings");
                 reply.answers.push(record(name, RData::TXT(data)));
             }
+        }
+        ("test", RrType::NS) => {
+            let ns = Name::from_labels(["ns", "test"].map(str::as_bytes)).expect("name");
+            reply.answers.push(record(name, RData::NS(NS(ns))));
+        }
+        // The address that the root server gives as glue.
+        ("ns.test", RrType::A) => {
+            let data = RData::A(A(ZONE.parse().expect("address")));
+            reply.answers.push(record(name, data));
+        }
+        ("ns.test", RrType::AAAA) => {}
+        (_, RrType::TXT) if name.starts_with("_seawall-proof.") => {
+            let data = TXT::try_new([record_value(TOKEN).as_bytes()].into_iter()).expect("strings");
+            reply.answers.push(record(name, RData::TXT(data)));
         }
         (_, RrType::A) => {
             let data = RData::A(A([192, 0, 2, 1].into()));
@@ -474,6 +506,90 @@ async fn all_requests_together_keep_the_query_rate() {
     );
     assert_eq!(world.log.lock().expect("log").len(), 6);
     assert!(start.elapsed() >= 5 * QUERY_GAP);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The ownership proof.
+
+#[tokio::test]
+async fn a_proof_gives_the_answer_of_each_server() {
+    let world = World::new().await;
+    let proof = proof(world.ask(&prove(RUN_A, "www.test")).await);
+    let server = ServerAnswer {
+        name: "ns.test".to_owned(),
+        address: Some(ZONE.parse().expect("address")),
+        answer: Answer::Token,
+    };
+    assert_eq!((&proof.servers, proof.error), (&vec![server], None));
+    assert!(proved(&proof));
+}
+
+#[tokio::test]
+async fn a_run_keeps_the_zone_cuts_and_no_proof() {
+    let world = World::new().await;
+    for (n, (run, root_asked)) in [(RUN_A, 1), (RUN_A, 1), (None, 2), (None, 3), (RUN_A, 3)]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(proved(&proof(world.ask(&prove(run, "www.test")).await)));
+        assert_eq!(world.root_asked(), root_asked);
+        assert_eq!(world.asked(ZONE, "_seawall-proof.www.test"), n + 1);
+    }
+}
+
+#[tokio::test]
+async fn an_open_proof_and_an_open_resolve_hold_the_run() {
+    let open = [
+        prove(RUN_A, "slow.test"),
+        resolve(RUN_A, "slow.test", &[RecordType::A]),
+    ];
+    for request in open {
+        let world = World::new().await;
+        let first = world.send(&request).await;
+        world.wait_for("slow.test").await;
+        assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
+        assert!(is_busy(&world.ask(&prove(RUN_B, "www.test")).await));
+        assert!(proved(&proof(world.ask(&prove(None, "www.test")).await)));
+        world.release.add_permits(1);
+        assert!(!is_busy(&first.response(&request).await));
+        assert!(proved(&proof(world.ask(&prove(RUN_B, "www.test")).await)));
+    }
+}
+
+#[tokio::test]
+async fn a_caller_that_closes_ends_its_proof() {
+    let world = World::new().await;
+    let first = world.send(&prove(RUN_A, "silent.test")).await;
+    world.wait_for("silent.test").await;
+    assert!(is_busy(&world.resolve(RUN_B, "www.test").await));
+    drop(first);
+    assert_answered(world.resolve_when_free(RUN_B, "www.test").await);
+}
+
+#[tokio::test]
+async fn a_proof_with_the_standard_policy_asks_no_loopback_server() {
+    let world = World::with(|config| config, Policy::standard()).await;
+    let proof = proof(world.ask(&prove(RUN_A, "www.test")).await);
+    assert_eq!(proof.error, Some(ProofError::Limit));
+    assert_eq!(proof.servers, []);
+    assert!(world.log.lock().expect("log").is_empty());
+}
+
+#[tokio::test]
+async fn a_proof_request_of_another_form_is_refused() {
+    let world = World::new().await;
+    let bad_token = Request::ProofDns {
+        run: None,
+        domain: "www.test".to_owned(),
+        token: "ab".to_owned(),
+    };
+    for request in [prove(None, "www.test."), bad_token] {
+        let Response::Refused(refused) = world.ask(&request).await else {
+            panic!("no refusal");
+        };
+        assert_eq!(refused.error, Refusal::BadRequest);
+    }
+    assert!(world.log.lock().expect("log").is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------

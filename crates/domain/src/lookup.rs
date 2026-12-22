@@ -15,6 +15,7 @@ use std::str::FromStr;
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 
+use crate::proof::{record_name, valid_token};
 use crate::runs::valid_run_id;
 
 /// The most bytes of a request line, without its line feed.
@@ -27,6 +28,9 @@ pub const MAX_ENTRIES: usize = 64;
 pub const MAX_TEXT: usize = 4 * 1024;
 /// The most characters of the `detail` of a refused request.
 pub const MAX_DETAIL: usize = 256;
+
+/// The most entries of `proof_dns`, over its two lists.
+pub const MAX_PROOF_SERVERS: usize = 32;
 
 /// Whether the text is a DNS name as the messages carry it: lower case, no trailing dot, at most
 /// 253 characters, in labels of 1 to 63 characters from `a-z`, `0-9`, `-` and `_` that neither
@@ -69,6 +73,15 @@ pub enum Request {
         name: String,
         types: Vec<RecordType>,
     },
+    /// Ask every authoritative server of a domain for its proof record.
+    ProofDns {
+        /// The run that asks, or null outside a run.
+        #[serde(deserialize_with = "Option::deserialize")]
+        run: Option<String>,
+        /// A name short enough for the name of its proof record.
+        domain: String,
+        token: String,
+    },
     /// The run ended: drop what the resolver keeps for it.
     EndRun { run: String },
 }
@@ -78,6 +91,8 @@ pub enum Request {
 pub enum Response {
     /// `resolve` ran. It can still have failed: `rcode` and `error` say so.
     Resolved(Resolved),
+    /// `proof_dns` ran. It is no verdict: [`crate::proof::proved`] judges it.
+    Proof(DnsProof),
     /// `end_run` is done.
     Ended,
     /// The lookup service refused the request.
@@ -166,6 +181,67 @@ pub struct Caa {
     pub value: String,
 }
 
+/// The values of the `proof_dns` response: what each authoritative server of the domain says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsProof {
+    pub domain: String,
+    /// Set when the lists can be incomplete.
+    pub error: Option<ProofError>,
+    /// One entry for each address of each name server of the domain.
+    pub servers: Vec<ServerAnswer>,
+    /// The target of the proof record's CNAME, when a server answered with one.
+    pub cname: Option<CnameProof>,
+}
+
+/// The name that the proof record is an alias of, and what its servers say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CnameProof {
+    pub name: String,
+    pub servers: Vec<ServerAnswer>,
+}
+
+/// Why the server lists of a `proof_dns` can be incomplete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProofError {
+    /// No server replied in time.
+    Timeout,
+    /// A reply did not parse.
+    Malformed,
+    /// A limit ended the search, or there are too many servers.
+    Limit,
+    /// Servers replied, and none gave a usable reply, or a zone named no servers of its own.
+    Servfail,
+}
+
+/// What one address of a name server says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerAnswer {
+    pub name: String,
+    /// Null for a name without a known address, or with a failed address lookup.
+    #[serde(deserialize_with = "address_or_null")]
+    pub address: Option<IpAddr>,
+    pub answer: Answer,
+}
+
+/// An answer to the question for the proof record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    /// The record with the token.
+    Token,
+    /// An alias to the name in `cname`.
+    Cname,
+    /// TXT records without the token, or an alias to another name.
+    Other,
+    /// A reply without a TXT record that counts, or a failed lookup of the server's addresses.
+    None,
+    /// No reply, or a server name without an address.
+    NoAnswer,
+}
+
 /// Why the lookup service did not run a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
@@ -213,6 +289,26 @@ where
     T::deserialize(deserializer).map(Some)
 }
 
+/// An address in its canonical text form, or null.
+fn address_or_null<'de, D>(deserializer: D) -> Result<Option<IpAddr>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let word = Option::<String>::deserialize(deserializer)?;
+    word.map(canonical).transpose()
+}
+
+fn canonical<T, E>(word: String) -> Result<T, E>
+where
+    T: FromStr + ToString,
+    E: de::Error,
+{
+    word.parse::<T>()
+        .ok()
+        .filter(|address| address.to_string() == word)
+        .ok_or_else(|| E::custom("an address is not in its canonical form"))
+}
+
 /// A list of addresses, each in its canonical text form.
 fn addresses<'de, D, T>(deserializer: D) -> Result<Option<Vec<T>>, D::Error>
 where
@@ -220,15 +316,9 @@ where
     T: FromStr + ToString,
 {
     let words = Vec::<String>::deserialize(deserializer)?;
-    let parse = |word: String| {
-        word.parse::<T>()
-            .ok()
-            .filter(|address| address.to_string() == word)
-            .ok_or_else(|| de::Error::custom("an address is not in its canonical form"))
-    };
     words
         .into_iter()
-        .map(parse)
+        .map(canonical)
         .collect::<Result<_, _>>()
         .map(Some)
 }
@@ -253,6 +343,17 @@ impl Request {
                 }
                 if types.iter().collect::<BTreeSet<_>>().len() != types.len() {
                     return bad("`types` names a type twice");
+                }
+            }
+            Request::ProofDns { run, domain, token } => {
+                if run.as_deref().is_some_and(|run| !valid_run_id(run)) {
+                    return bad("`run` is not a run id");
+                }
+                if !valid_name(&record_name(domain)) {
+                    return bad("`domain` is not a lower-case DNS name of at most 238 characters");
+                }
+                if !valid_token(token) {
+                    return bad("`token` is not 64 lower-case hex digits");
                 }
             }
             Request::EndRun { run } => {
@@ -294,6 +395,18 @@ struct ResolvedLine {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ProofLine {
+    ok: bool,
+    domain: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    error: Option<ProofError>,
+    servers: Vec<ServerAnswer>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    cname: Option<CnameProof>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EndedLine {
     ok: bool,
 }
@@ -327,6 +440,16 @@ impl Response {
                     rcode: resolved.rcode,
                     error: resolved.error,
                     answers: resolved.answers,
+                })
+            }
+            Response::Proof(proof) => {
+                let proof = proof.clone();
+                serde_json::to_string(&ProofLine {
+                    ok: true,
+                    domain: proof.domain,
+                    error: proof.error,
+                    servers: proof.servers,
+                    cname: proof.cname,
                 })
             }
             Response::Ended => serde_json::to_string(&EndedLine { ok: true }),
@@ -372,6 +495,61 @@ pub fn parse_response(request: &Request, line: &[u8]) -> Result<Response, BadMes
             resolved.check(name, types)?;
             Ok(Response::Resolved(resolved))
         }
+        Request::ProofDns { domain, .. } => {
+            let line: ProofLine = serde_json::from_slice(line)?;
+            let proof = DnsProof {
+                domain: line.domain,
+                error: line.error,
+                servers: line.servers,
+                cname: line.cname,
+            };
+            proof.check(domain)?;
+            Ok(Response::Proof(proof))
+        }
+    }
+}
+
+impl DnsProof {
+    /// Whether these are values that a `proof_dns` of this domain can have.
+    fn check(&self, domain: &str) -> Result<(), BadMessage> {
+        if self.domain != domain {
+            return bad("`domain` is not the domain that was asked");
+        }
+        let of_target = self.cname.as_ref().map_or(&[][..], |cname| &cname.servers);
+        if self.servers.len() + of_target.len() > MAX_PROOF_SERVERS {
+            return bad("the server lists hold over 32 entries");
+        }
+        if self
+            .cname
+            .as_ref()
+            .is_some_and(|cname| !valid_name(&cname.name))
+        {
+            return bad("the name of `cname` is not a lower-case DNS name");
+        }
+        for list in [&self.servers, of_target] {
+            let mut seen = BTreeSet::new();
+            for entry in list {
+                if !valid_name(&entry.name) {
+                    return bad("a server name is not a lower-case DNS name");
+                }
+                if !seen.insert((&entry.name, entry.address)) {
+                    return bad("a list names a server address twice");
+                }
+                if entry.address.is_none()
+                    && !matches!(entry.answer, Answer::None | Answer::NoAnswer)
+                {
+                    return bad("a server without an address has an answer");
+                }
+            }
+        }
+        let is_link = |entry: &ServerAnswer| entry.answer == Answer::Cname;
+        if of_target.iter().any(is_link) {
+            return bad("a server of the CNAME target answers with a CNAME");
+        }
+        if self.servers.iter().any(is_link) != self.cname.is_some() {
+            return bad("`cname` and the answers do not fit together");
+        }
+        Ok(())
     }
 }
 
@@ -620,6 +798,183 @@ mod tests {
             ask(&[RecordType::Aaaa]).to_line().expect("line"),
             r#"{"op":"resolve","run":"r0123456789abcdef","name":"example.org","types":["AAAA"]}"#
         );
+    }
+
+    const TOKEN: &str = "abababababababababababababababababababababababababababababababab";
+
+    fn ask_proof() -> Request {
+        Request::ProofDns {
+            run: None,
+            domain: "example.org".into(),
+            token: TOKEN.into(),
+        }
+    }
+
+    #[test]
+    fn a_proof_request_round_trips() {
+        let request = ask_proof();
+        let line = request.to_line().expect("line");
+        let expected =
+            format!(r#"{{"op":"proof_dns","run":null,"domain":"example.org","token":"{TOKEN}"}}"#);
+        assert_eq!(line, expected);
+        assert_eq!(parse_request(line.as_bytes()), Ok(request));
+    }
+
+    #[test]
+    fn refused_proof_requests() {
+        // The name of the record has 15 characters more than the domain.
+        let of_length = |last: usize| {
+            let label = "a".repeat(63);
+            [&label, &label, &label, &"a".repeat(last)]
+                .map(String::as_str)
+                .join(".")
+        };
+        let good = json!({"op": "proof_dns", "run": RUN, "domain": of_length(46), "token": TOKEN});
+        assert_eq!(of_length(46).len(), 238);
+        assert!(request(&good).is_ok());
+        for (key, value) in [
+            ("run", json!("r1")),
+            ("domain", json!(of_length(47))),
+            ("domain", json!("Example.org")),
+            ("domain", json!("example.org.")),
+            ("domain", json!("")),
+            ("domain", json!(null)),
+            ("token", json!(TOKEN.to_uppercase())),
+            ("token", json!(TOKEN[1..])),
+            ("token", json!(format!("{TOKEN}a"))),
+            ("extra", json!(1)),
+        ] {
+            let mut json = good.clone();
+            json[key] = value;
+            assert!(request(&json).is_err(), "{json}");
+        }
+        for key in ["op", "run", "domain", "token"] {
+            let mut json = good.clone();
+            json.as_object_mut().expect("object").remove(key);
+            assert!(request(&json).is_err(), "{json}");
+        }
+    }
+
+    #[test]
+    fn proof_responses_round_trip() {
+        let entry = |name: &str, address: Option<&str>, answer| ServerAnswer {
+            name: name.into(),
+            address: address.map(|text| text.parse().expect("address")),
+            answer,
+        };
+        let empty = DnsProof {
+            domain: "example.org".into(),
+            error: Some(ProofError::Servfail),
+            servers: Vec::new(),
+            cname: None,
+        };
+        let full = DnsProof {
+            error: None,
+            servers: vec![
+                entry("ns1.example.org", Some("192.0.2.53"), Answer::Cname),
+                entry("ns1.example.org", Some("2001:db8::53"), Answer::NoAnswer),
+                entry("ns1.example.org", None, Answer::None),
+                entry("ns2.example.org", None, Answer::NoAnswer),
+                entry("ns3.example.org", Some("192.0.2.54"), Answer::Other),
+            ],
+            cname: Some(CnameProof {
+                name: "t.example.net".into(),
+                servers: vec![entry("ns1.example.org", Some("192.0.2.53"), Answer::Token)],
+            }),
+            ..empty.clone()
+        };
+        for (proof, expected) in [
+            (
+                empty,
+                r#"{"ok":true,"domain":"example.org","error":"servfail","servers":[],"cname":null}"#,
+            ),
+            (
+                full,
+                concat!(
+                    r#"{"ok":true,"domain":"example.org","error":null,"servers":["#,
+                    r#"{"name":"ns1.example.org","address":"192.0.2.53","answer":"cname"},"#,
+                    r#"{"name":"ns1.example.org","address":"2001:db8::53","answer":"no_answer"},"#,
+                    r#"{"name":"ns1.example.org","address":null,"answer":"none"},"#,
+                    r#"{"name":"ns2.example.org","address":null,"answer":"no_answer"},"#,
+                    r#"{"name":"ns3.example.org","address":"192.0.2.54","answer":"other"}],"#,
+                    r#""cname":{"name":"t.example.net","servers":["#,
+                    r#"{"name":"ns1.example.org","address":"192.0.2.53","answer":"token"}]}}"#,
+                ),
+            ),
+        ] {
+            let response = Response::Proof(proof);
+            let line = response.to_line().expect("line");
+            assert_eq!(line, expected);
+            assert_eq!(parse_response(&ask_proof(), line.as_bytes()), Ok(response));
+        }
+    }
+
+    #[test]
+    fn refused_proof_responses() {
+        let parse = |json: &Json| parse_response(&ask_proof(), json.to_string().as_bytes());
+        let entry = |n: usize, answer: &str| json!({"name": "ns.example.org", "address": format!("192.0.2.{n}"), "answer": answer});
+        let list = |from: usize, to: usize, answer: &str| -> Json {
+            (from..to).map(|n| entry(n, answer)).collect()
+        };
+        let good = json!({
+            "ok": true, "domain": "example.org", "error": null,
+            "servers": list(0, 20, "cname"),
+            "cname": {"name": "t.example.net", "servers": list(0, 12, "token")},
+        });
+        assert!(parse(&good).is_ok());
+        let null = |answer: &str| json!({"name": "a", "address": null, "answer": answer});
+        for (path, value) in [
+            ("/domain", json!("example.net")),
+            ("/error", json!("other")),
+            ("/servers", json!(null)),
+            ("/servers", list(0, 21, "cname")),
+            ("/servers", json!([])),
+            ("/servers", list(0, 20, "token")),
+            ("/servers/1", entry(0, "none")),
+            ("/servers/1", null("token")),
+            ("/servers/1", null("cname")),
+            ("/servers/1", null("other")),
+            ("/servers/1/name", json!("NS.example.org")),
+            ("/servers/1/name", json!(".")),
+            ("/servers/1/address", json!("192.0.2.01")),
+            ("/servers/1/address", json!("2001:DB8::1")),
+            ("/servers/1/address", json!("ns.example.org")),
+            ("/servers/1/answer", json!("proved")),
+            ("/servers/1", json!({"name": "a", "answer": "none"})),
+            (
+                "/servers/1",
+                json!({"name": "a", "address": null, "answer": "none", "x": 1}),
+            ),
+            ("/cname", json!(null)),
+            ("/cname/name", json!("T.example.net")),
+            ("/cname/servers", list(0, 13, "token")),
+            ("/cname/servers/1", entry(0, "token")),
+            ("/cname/servers/1", entry(1, "cname")),
+            ("/cname", json!({"name": "t.example.net"})),
+            (
+                "/cname",
+                json!({"name": "t.example.net", "servers": [], "x": 1}),
+            ),
+        ] {
+            let mut json = good.clone();
+            *json.pointer_mut(path).expect("a value") = value;
+            assert!(parse(&json).is_err(), "{path} {json}");
+        }
+        // One null entry of a name is fine, two are not.
+        let mut json = good.clone();
+        json["servers"][1] = null("none");
+        assert!(parse(&json).is_ok());
+        json["servers"][2] = null("no_answer");
+        assert!(parse(&json).is_err());
+
+        for key in ["ok", "domain", "error", "servers", "cname"] {
+            let mut json = good.clone();
+            json.as_object_mut().expect("object").remove(key);
+            assert!(parse(&json).is_err(), "{json}");
+        }
+        let mut json = good.clone();
+        json["extra"] = json!(1);
+        assert!(parse(&json).is_err());
     }
 
     #[test]
