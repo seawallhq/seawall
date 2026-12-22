@@ -15,12 +15,20 @@
 //! refuses the call, and the gateway then reads each fact with its own `inspect` on the same
 //! connection, within the same channel timeout and deadline.
 //!
+//! The health check `ssh_reconnect` and the executor connect through `connect_again`. sshd closes
+//! its listening socket for a moment when it reloads, and a connection in that moment fails before
+//! the target shows its host key. `connect_again` tries only such a connection again, until the
+//! caller's limit ends it. No failure after the host key is tried again, so no command is sent
+//! twice. `inspect` and `inspect_batch` make one attempt.
+//!
 //! On a target, the `authorized_keys` line of each account forces
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
 //! module sends holds only the helper's words, such as `inspect helper_checksum`.
 
 use std::borrow::Cow;
+use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -40,6 +48,8 @@ pub const READ_USER: &str = "seawall-read";
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one whole call may take, connect included.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long `connect_again` waits before it tries a failed connection again.
+pub const RETRY_PAUSE: Duration = Duration::from_millis(250);
 /// The facts of the closed list, as the helper names them, and the most bytes of stdout, and of
 /// stderr, that a call takes. Both come from crates/protocol.
 pub use protocol::facts::{FACTS, MAX_OUTPUT};
@@ -245,6 +255,8 @@ pub fn call_config() -> Arc<client::Config> {
 struct Pin {
     target: Target,
     offered: Arc<Mutex<Option<String>>>,
+    /// Whether the target showed a host key, the pinned one included.
+    seen: Arc<AtomicBool>,
 }
 
 impl client::Handler for Pin {
@@ -254,6 +266,7 @@ impl client::Handler for Pin {
         &mut self,
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        self.seen.store(true, Ordering::SeqCst);
         let fingerprint = match key {
             PublicKeyOrCertificate::PublicKey { key, .. } => {
                 if scope::same_key(&self.target.host_key, key) {
@@ -312,19 +325,116 @@ pub enum RunError {
     TimedOut(Duration),
 }
 
+/// The attempts of one `connect_again`. The caller keeps them outside its time limit, so it can
+/// name them also when the limit ended the call.
+#[derive(Debug, Default)]
+pub struct Attempts {
+    count: u32,
+    /// The last connection that failed and is tried again. A connection that opens and a failure
+    /// that is not tried again clear it.
+    last_failure: Option<String>,
+}
+
+impl Attempts {
+    /// `detail` with the last failed connection, when the caller's limit ended the attempts, and
+    /// with the number of attempts, when there was more than one.
+    pub fn describe(&self, mut detail: String) -> String {
+        if let Some(failure) = &self.last_failure {
+            detail.push_str(&format!(", last failure: {failure}"));
+        }
+        if self.count > 1 {
+            detail.push_str(&format!(", after {} attempts", self.count));
+        }
+        detail
+    }
+}
+
+/// Whether a failed connect can be tried again: the target refused, reset or closed the
+/// connection before it showed a host key, as sshd does while it reloads.
+fn closed_early(error: &russh::Error, key_seen: bool) -> bool {
+    let closed = match error {
+        russh::Error::Disconnect => true,
+        russh::Error::IO(e) => matches!(
+            e.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::ConnectionReset
+                | ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    };
+    closed && !key_seen
+}
+
+/// Why one attempt to connect failed.
+struct ConnectFail {
+    error: ReadError,
+    /// Whether `closed_early` holds, so that `connect_again` tries again.
+    again: bool,
+}
+
+impl From<ReadError> for ConnectFail {
+    /// A failure that is not tried again.
+    fn from(error: ReadError) -> ConnectFail {
+        ConnectFail {
+            error,
+            again: false,
+        }
+    }
+}
+
 /// Connects to the target, accepts only the pinned host key and signs in as `user` with
 /// `key`. The TCP connect and the SSH handshake have `CONNECT_TIMEOUT`. A host key that
-/// differs from the pin is `HostKeyMismatch`, and every other failure is `Unreachable`.
+/// differs from the pin is `HostKeyMismatch`, and every other failure is `Unreachable`. It makes
+/// one attempt.
 pub async fn connect(
     target: &Target,
     user: &str,
     key: Arc<PrivateKey>,
     config: Arc<client::Config>,
 ) -> Result<Connection, ReadError> {
+    connect_once(target, user, key, config)
+        .await
+        .map_err(|fail| fail.error)
+}
+
+/// Connects as `connect` does, and tries again after `RETRY_PAUSE` while the target refuses,
+/// resets or closes the connection before it shows a host key. Every other failure ends it at
+/// once. It has no limit of its own, so the caller must run it under one.
+pub async fn connect_again(
+    target: &Target,
+    user: &str,
+    key: Arc<PrivateKey>,
+    config: Arc<client::Config>,
+    attempts: &mut Attempts,
+) -> Result<Connection, ReadError> {
+    loop {
+        attempts.count += 1;
+        match connect_once(target, user, Arc::clone(&key), Arc::clone(&config)).await {
+            Err(fail) if fail.again => attempts.last_failure = Some(fail.error.detail()),
+            result => {
+                attempts.last_failure = None;
+                return result.map_err(|fail| fail.error);
+            }
+        }
+        tokio::time::sleep(RETRY_PAUSE).await;
+    }
+}
+
+/// One attempt of `connect` and `connect_again`.
+async fn connect_once(
+    target: &Target,
+    user: &str,
+    key: Arc<PrivateKey>,
+    config: Arc<client::Config>,
+) -> Result<Connection, ConnectFail> {
     let offered = Arc::new(Mutex::new(None));
+    let seen = Arc::new(AtomicBool::new(false));
     let handler = Pin {
         target: target.clone(),
         offered: Arc::clone(&offered),
+        seen: Arc::clone(&seen),
     };
     let connect = client::connect(config, (target.host.as_str(), target.port), handler);
     let connected = tokio::time::timeout(CONNECT_TIMEOUT, connect).await;
@@ -333,19 +443,24 @@ pub async fn connect(
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     if let Some(offered) = mismatch {
-        return Err(ReadError::HostKeyMismatch {
+        return Err(ConnectFail::from(ReadError::HostKeyMismatch {
             pinned: scope::fingerprint(&target.host_key),
             offered,
-        });
+        }));
     }
     let mut handle = match connected {
         Ok(Ok(handle)) => handle,
-        Ok(Err(e)) => return Err(ReadError::Unreachable(format!("connecting: {e}"))),
+        Ok(Err(e)) => {
+            return Err(ConnectFail {
+                again: closed_early(&e, seen.load(Ordering::SeqCst)),
+                error: ReadError::Unreachable(format!("connecting: {e}")),
+            });
+        }
         Err(_) => {
-            return Err(ReadError::Unreachable(format!(
+            return Err(ConnectFail::from(ReadError::Unreachable(format!(
                 "no connection within {} seconds",
                 CONNECT_TIMEOUT.as_secs()
-            )));
+            ))));
         }
     };
     let signed_in = match handle
@@ -363,7 +478,7 @@ pub async fn connect(
         Ok(()) => Ok(connection),
         Err(e) => {
             connection.disconnect().await;
-            Err(e)
+            Err(ConnectFail::from(e))
         }
     }
 }
@@ -910,8 +1025,88 @@ pub async fn inspect_batch_within(
 }
 
 #[cfg(test)]
+#[path = "../tests/support/ssh_server.rs"]
+mod ssh_server;
+
+#[cfg(test)]
 mod tests {
+    use russh::keys::PublicKey;
+
+    use super::ssh_server::{Reply, SshServer, helper_checksum, random_key};
     use super::*;
+
+    fn target(port: u16, pin: &PublicKey) -> Target {
+        Target {
+            name: "web-1".into(),
+            host: "127.0.0.1".into(),
+            port,
+            host_key: pin.clone(),
+            profile: "baseline".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_connection_that_closes_before_the_host_key_is_tried_again() {
+        let io = |kind: ErrorKind| russh::Error::IO(kind.into());
+        for error in [
+            io(ErrorKind::ConnectionRefused),
+            io(ErrorKind::ConnectionReset),
+            io(ErrorKind::ConnectionAborted),
+            io(ErrorKind::BrokenPipe),
+            io(ErrorKind::UnexpectedEof),
+            russh::Error::Disconnect,
+        ] {
+            assert!(closed_early(&error, false), "{error:?}");
+            assert!(!closed_early(&error, true), "{error:?}");
+        }
+        // A failed name lookup has the kind `Uncategorized`, which has no public name.
+        let lookup = std::net::ToSocketAddrs::to_socket_addrs(&("", 22)).unwrap_err();
+        for error in [
+            io(ErrorKind::TimedOut),
+            russh::Error::IO(lookup),
+            russh::Error::PacketSize(1),
+            russh::Error::UnknownKey,
+        ] {
+            assert!(!closed_early(&error, false), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn connect_makes_one_attempt() {
+        let key = random_key();
+        let server = SshServer::start(&key, Reply::checksum(&helper_checksum()));
+        server.reset_always();
+        let target = target(server.port, &server.host_key);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+            .unwrap();
+        let result = runtime.block_on(connect(&target, READ_USER, Arc::new(key), call_config()));
+        let Err(error) = result else {
+            panic!("the connection opened");
+        };
+        assert_eq!(error.reason(), "unreachable");
+        assert_eq!(server.connections(), 1);
+    }
+
+    #[test]
+    fn the_detail_names_the_attempts_and_the_last_failure() {
+        let describe = |count, last: Option<&str>| {
+            Attempts {
+                count,
+                last_failure: last.map(str::to_string),
+            }
+            .describe("x".into())
+        };
+        assert_eq!(describe(1, None), "x");
+        assert_eq!(describe(3, None), "x, after 3 attempts");
+        assert_eq!(describe(1, Some("y")), "x, last failure: y");
+        assert_eq!(
+            describe(2, Some("y")),
+            "x, last failure: y, after 2 attempts"
+        );
+    }
 
     #[test]
     fn each_fact_with_and_without_its_argument() {

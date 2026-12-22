@@ -1,5 +1,6 @@
-//! The test SSH server on `127.0.0.1` that the integration tests in `gateway_tests.rs` and the
-//! unit tests of `src/health.rs` share. It never touches a real server or a key of the user.
+//! The test SSH server on `127.0.0.1` that the integration tests in `gateway_tests.rs`, the unit
+//! tests of `src/health.rs` and `src/read.rs`, and the unit tests of `src/connect.rs` of
+//! `crates/range-test` share. It never touches a real server or a key of the user.
 //!
 //! Each crate that includes this file uses only part of it, so dead code is allowed here.
 
@@ -360,6 +361,8 @@ pub struct SshServer {
     stalled: Arc<Mutex<HashSet<String>>>,
     hold_opens: Arc<AtomicBool>,
     holding: Arc<Mutex<HashSet<String>>>,
+    /// How many of the next connections the server resets, or `usize::MAX` for all of them.
+    resets: Arc<AtomicUsize>,
 }
 
 impl SshServer {
@@ -429,6 +432,8 @@ impl SshServer {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let count = Arc::clone(&connections);
+        let resets = Arc::new(AtomicUsize::new(0));
+        let to_reset = Arc::clone(&resets);
         thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_io()
@@ -442,6 +447,15 @@ impl SshServer {
                         continue;
                     };
                     count.fetch_add(1, Ordering::SeqCst);
+                    let left = to_reset.load(Ordering::SeqCst);
+                    if left > 0 {
+                        if left != usize::MAX {
+                            to_reset.store(left - 1, Ordering::SeqCst);
+                        }
+                        // With a linger time of zero, the close sends a reset.
+                        let _ = socket.set_zero_linger();
+                        continue;
+                    }
                     let config = Arc::clone(&config);
                     let handler = handler.clone();
                     tokio::spawn(async move {
@@ -466,7 +480,18 @@ impl SshServer {
             stalled,
             hold_opens,
             holding,
+            resets,
         }
+    }
+
+    /// Resets the next `n` connections before any byte, as a target whose sshd reloads can do.
+    pub fn reset_next(&self, n: usize) {
+        self.resets.store(n, Ordering::SeqCst);
+    }
+
+    /// From now on, resets every connection before any byte.
+    pub fn reset_always(&self) {
+        self.resets.store(usize::MAX, Ordering::SeqCst);
     }
 
     /// The standard input of each command that the server ran, in order, as text.
