@@ -5,7 +5,7 @@
 //! gateway loads [`Library::built_in`] once at start and runs its checks on each target.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use protocol::args::valid_distribution;
 use protocol::facts::{Fact, ValueForm};
@@ -140,7 +140,7 @@ pub(crate) struct Fix {
     pub(crate) step: StepType,
     /// The allowed addresses of `firewall_restrict_port`.
     pub(crate) allowed: Option<String>,
-    /// The setting of `sshd_set`, an entry of its table `sshd_settings`.
+    /// The setting of `sshd_set` or `config_set`, an entry of the table of the step type.
     pub(crate) setting: Option<String>,
     /// The service of `service_disable`, an entry of its table `units_disable`.
     pub(crate) unit: Option<String>,
@@ -265,7 +265,7 @@ pub struct Evaluation {
 }
 
 /// One item of a finding: the account, path, port, package or unit, and its fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FindingItem {
     /// The account, path, port, package or unit.
     pub key: String,
@@ -399,7 +399,7 @@ impl Check {
         keys
     }
 
-    /// The setting of the fix, for a check whose step type is `sshd_set`.
+    /// The setting of the fix, for a check whose step type is `sshd_set` or `config_set`.
     pub fn setting(&self) -> Option<&str> {
         self.fix.as_ref()?.setting.as_deref()
     }
@@ -506,10 +506,12 @@ impl Check {
         };
         if finding {
             let mut items: Vec<FindingItem> = Vec::new();
+            // A long value of a target can give tens of thousands of items.
+            let mut seen: HashSet<FindingItem> = HashSet::new();
             for result in results {
                 if let ReadResult::Finding(found) = result {
                     for item in found {
-                        if !items.contains(&item) {
+                        if seen.insert(item.clone()) {
                             items.push(item);
                         }
                     }
@@ -819,7 +821,8 @@ mod tests {
     use super::*;
 
     /// Of the step types that the helper does not perform, the loader takes only `sshd_set`,
-    /// `firewall_default_drop` and `service_disable`, so the check is built by hand here.
+    /// `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop` and
+    /// `service_disable`, so the check is built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();

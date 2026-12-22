@@ -262,7 +262,12 @@ fn at_most_one_check_in_twenty_is_not_on_the_range() {
         .collect();
     assert_eq!(
         not_on_range,
-        BTreeSet::from(["service-ssh-active", "ssh-pubkey-auth"])
+        BTreeSet::from([
+            "accounts-root-gid0",
+            "accounts-root-locked-or-set",
+            "service-ssh-active",
+            "ssh-pubkey-auth"
+        ])
     );
     let checks = every_check(&library).len();
     assert!(
@@ -365,6 +370,35 @@ fn machine_selection() {
         "service-autofs-off",
         "service-ctrl-alt-del-off",
         "service-kdump-off",
+        "accounts-empty-password",
+        "accounts-password-shadowed",
+        "accounts-root-locked",
+        "accounts-duplicate-name",
+        "accounts-duplicate-uid",
+        "accounts-encrypt-method",
+        "accounts-home-owner-mode",
+        "accounts-invalid-shell-locked",
+        "accounts-root-path",
+        "accounts-shadow-group-empty",
+        "accounts-system-no-shell",
+        "accounts-uid0-only-root",
+        "groups-gid0-only-root",
+        "accounts-existing-max-age",
+        "accounts-existing-min-age",
+        "accounts-existing-inactive",
+        "accounts-gid-exists",
+        "accounts-home-exists",
+        "accounts-inactive",
+        "accounts-last-change-past",
+        "accounts-nologin-not-in-shells",
+        "accounts-pass-max-days",
+        "accounts-pass-min-days",
+        "accounts-pass-warn-age",
+        "accounts-root-umask",
+        "accounts-shell-timeout",
+        "accounts-umask-login-defs",
+        "groups-duplicate-gid",
+        "groups-duplicate-name",
     ];
     assert_eq!(checks_of(Role::Planted, "debian 13", None), base);
     assert_eq!(checks_of(Role::Clean, "ubuntu 24.04", None), base);
@@ -604,7 +638,6 @@ fn format_refusals() {
         );
     };
     for name in [
-        "chmod",
         "chown",
         "remove",
         "sysctl",
@@ -678,6 +711,63 @@ fn format_refusals() {
         "{ action = \"systemctl\", verb = \"mask\", unit = \"ssh.service\" }",
         "planted[0].verb: is not enable-now, try-reload-or-restart, mask-now or unmask",
     );
+    action(
+        "{ action = \"chmod\", path = \"etc/x\", mode = \"0777\" }",
+        "planted[0].path: needs an absolute path",
+    );
+    action(
+        "{ action = \"chmod\", path = \"/etc/x\", mode = \"777\" }",
+        "planted[0].mode: needs four octal digits",
+    );
+    action("{ action = \"chmod\", path = \"/etc/x\" }", "missing field");
+    let set_field = |path: &str, name: &str, field: usize, value: &str| {
+        format!(
+            "{{ action = \"set_field\", path = \"{path}\", name = \"{name}\", field = {field}, value = \"{value}\" }}"
+        )
+    };
+    for path in [
+        "/etc/gshadow",
+        "/etc/passwd-",
+        "etc/passwd",
+        "/etc/../etc/passwd",
+    ] {
+        action(
+            &set_field(path, "root", 2, "a"),
+            "planted[0].path: is not /etc/passwd, /etc/shadow or /etc/group",
+        );
+    }
+    for name in ["", "Root", "a b", "a:b"] {
+        action(
+            &set_field("/etc/passwd", name, 2, "a"),
+            "planted[0].name: does not match",
+        );
+    }
+    // Field 1 is the name, and each file has its own number of fields.
+    for (path, fields) in [("/etc/passwd", 7), ("/etc/shadow", 9), ("/etc/group", 4)] {
+        for field in [0, 1, fields + 1] {
+            action(
+                &set_field(path, "root", field, "a"),
+                &format!("planted[0].field: needs a field from 2 to {fields}"),
+            );
+        }
+        for field in [2, fields] {
+            let text = format!(
+                "planted = [{}]\n{SSH_VALUES}",
+                set_field(path, "root", field, "")
+            );
+            Plants::parse(&ssh_plant(&text), lib).unwrap();
+        }
+    }
+    for value in ["a:b", "a\\\\b", "a\\nb", "a\\u0000"] {
+        action(
+            &set_field("/etc/shadow", "root", 2, value),
+            "planted[0].value: has a colon, a backslash or a control character",
+        );
+    }
+    action(
+        "{ action = \"set_field\", path = \"/etc/shadow\", name = \"root\", field = 2 }",
+        "missing field",
+    );
     let useradd = |name: &str, uid: u32, shell: &str, password: &str| {
         format!(
             "{{ action = \"useradd\", name = \"{name}\", uid = {uid}, shell = \"{shell}\", password = \"{password}\" }}"
@@ -719,10 +809,16 @@ fn format_refusals() {
     );
     // Each built action loads.
     let all = format!(
-        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}]\n{SSH_VALUES}",
+        "planted = [{}, {{ action = \"append_line\", path = \"/etc/x\", line = \"it's 100% $HOME\" }}, {{ action = \"systemctl\", verb = \"enable-now\", unit = \"a@b.service\" }}, {}, {{ action = \"install_package\", name = \"libde265-0\", version = \"1:1.0-1\" }}, {{ action = \"systemctl\", verb = \"mask-now\", unit = \"a.target\" }}, {{ action = \"systemctl\", verb = \"unmask\", unit = \"a.target\" }}, {{ action = \"remove_package\", name = \"ftp\" }}, {{ action = \"chmod\", path = \"/home/guest\", mode = \"1777\" }}, {}]\n{SSH_VALUES}",
         write("/etc/x", "0644", "root", "a"),
         useradd("guest", 2000, "/bin/sh", "empty"),
+        set_field("/etc/shadow", "root", 2, "it's a $1 & text"),
     );
     let loaded = Plants::parse(&ssh_plant(&all), lib).unwrap();
-    assert_eq!(loaded.plants()[0].planted().len(), 8);
+    assert_eq!(loaded.plants()[0].planted().len(), 10);
+    assert!(matches!(
+        &loaded.plants()[0].planted()[9],
+        Action::SetField { path, name, field: 2, value }
+            if path == "/etc/shadow" && name == "root" && value == "it's a $1 & text"
+    ));
 }

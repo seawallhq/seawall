@@ -204,7 +204,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except `ssh-pubkey-auth`, `service-ssh-active` and the three checks that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the four checks that the range cannot plant and the three that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
 | `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
@@ -262,7 +262,13 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except `ssh-pubkey-auth`, `service-ssh-active` and the three checks that only a variant plants, which are `clean` there. The tool signs in with a key through `ssh.service`, so a machine without either refuses every read. A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
+Each planted machine has one weakness for each check of `checks-library/`, except seven checks, which are `clean` there. Only a variant plants three of them. The range cannot plant the other four:
+
+*   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
+*   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
+*   `accounts-root-gid0`: the files that `root` makes get the wrong group, which breaks services of the image.
+
+A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
 | Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
 | --- | --- | --- | --- |
@@ -275,6 +281,42 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 | `firewall-open-ports-ruled` | A listener on port 8081 of every address, as the unit `seawall-range-8081.service` | A line of `listening_ports`: `tcp 8081 non-local seawall-range-8081.service no` | No such line. The table names each port that listens on a non-local address, so each has `yes` |
 | `firewall-unexpected-listener` | A listener on port 9999 of every address, as the unit `seawall-range-9999.service` | A line of `listening_ports`: `tcp 9999 non-local seawall-range-9999.service no` | No such line. Each service that listens is on the list of expected services |
 | `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads until the machine reboots | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
+
+The other checks of accounts read the account and login files. Their plants come after the plants that install a package or start a service. A clean machine gets no account from them:
+
+| Check | Planted machine | Value that the check finds | Clean machine |
+| --- | --- | --- | --- |
+| `accounts-empty-password` | Account `guest2` with an empty password | `accounts`: state `empty` | No such account |
+| `accounts-password-shadowed` | A line `guest3` in `/etc/passwd` with a text in the password field | `accounts`: state `in-passwd` | No such line |
+| `accounts-root-locked` | A text in the password field of `root` in `/etc/shadow` | `accounts`: `root` with the state `set` | `locked` |
+| `accounts-duplicate-name` | Two lines `dupname` in `/etc/passwd` | `accounts`: `dupname` twice | No such line |
+| `accounts-duplicate-uid` | A line `guest4` with the user id of `guest` | `accounts`: `2000` twice | No such line |
+| `accounts-encrypt-method` | `ENCRYPT_METHOD MD5` in `/etc/login.defs` | `config_value`: `MD5` | The image: `YESCRYPT` (Debian), `SHA512` (Ubuntu) |
+| `accounts-home-owner-mode` | The home folder of `guest2` with mode 0777 | `accounts`: home mode `0777` | No such account |
+| `accounts-invalid-shell-locked` | Account `svcplant` with the shell `nologin` and a text in its password field | `accounts`: state `set` | No such account |
+| `accounts-root-path` | A line `PATH=` in `/etc/environment` with `/tmp` at the end | `root_path`: `/tmp` with mode `1777` | No such folder |
+| `accounts-shadow-group-empty` | `svcplant` in the group `shadow` | `groups`: `shadow` with the member `svcplant` | No member |
+| `accounts-system-no-shell` | The shell `/bin/bash` for `daemon` | `accounts`: `daemon` with `/bin/bash` | `/usr/sbin/nologin` |
+| `accounts-uid0-only-root` | A line `toor` with user id 0 | `accounts`: `toor` with `0` | No such line |
+| `groups-gid0-only-root` | A group `wheel0` with group id 0 | `groups`: `wheel0` with `0` | No such group |
+| `accounts-existing-max-age` | A maximum age of 99999 for `svcplant` | `accounts`: maximum `99999` | No account has a password |
+| `accounts-existing-min-age` | A minimum age of 0 for `svcplant` | `accounts`: minimum `0` | No account has a password |
+| `accounts-existing-inactive` | No inactive days for `svcplant` | `accounts`: inactive `-1` | No account has a password |
+| `accounts-gid-exists` | A line `guest5` with the group id 4242, which no group has | `accounts`: known group `no` | No such line |
+| `accounts-home-exists` | A line `guest6` with a home folder that does not exist | `accounts`: home mode `absent` | No such line |
+| `accounts-inactive` | `INACTIVE=-1` in `/etc/default/useradd` | `config_value`: `-1` | `INACTIVE=45` |
+| `accounts-last-change-past` | A last password change of `guest2` in the year 2049 | `accounts`: change in the future `yes` | No such account |
+| `accounts-nologin-not-in-shells` | A line `/usr/sbin/nologin` in `/etc/shells` | `shells`: that line | No such line |
+| `accounts-pass-max-days` | `PASS_MAX_DAYS 99999` in `/etc/login.defs` | `config_value`: `99999` | `PASS_MAX_DAYS 365` |
+| `accounts-pass-min-days` | `PASS_MIN_DAYS 0` in `/etc/login.defs` | `config_value`: `0` | `PASS_MIN_DAYS 1` |
+| `accounts-pass-warn-age` | `PASS_WARN_AGE 0` in `/etc/login.defs` | `config_value`: `0` | `PASS_WARN_AGE 7` |
+| `accounts-root-umask` | `umask 022` in the `.bashrc` of `root` | `shell_settings`: `umask_root 022 -` | `umask 027` |
+| `accounts-shell-timeout` | `TMOUT=0` in `/etc/profile.d/seawall-range-tmout.sh` | `shell_settings`: `tmout 0 not-readonly` | `TMOUT=900`, readonly |
+| `accounts-umask-login-defs` | `UMASK 022` in `/etc/login.defs` | `config_value`: `022` | `UMASK 027` |
+| `groups-duplicate-gid` | A group `dupgrp` with the group id 100 of `users` | `groups`: `100` twice | No such group |
+| `groups-duplicate-name` | Two lines `dupgroup` in `/etc/group` | `groups`: `dupgroup` twice | No such line |
+
+`guest` and `guest2` have an empty password. No password opens any other account of this table. A planted password field holds `seawall-range-no-password`, which is not a hash. An account with no line in `/etc/shadow` accepts no password. `svcplant`, the member of `shadow`, has no login shell, so no account with an empty password can read `/etc/shadow`.
 
 The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. The files hold these lines:
 

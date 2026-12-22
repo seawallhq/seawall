@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use protocol::parse::{FileMeta, config, passwd_shadow, shell_settings};
+
 use checks::{
     ACCOUNTS, Check, CheckLine, Class, Comparison, Context, Cover, Covers, Evaluation, Fact,
     FindingItem, FormatError, HealthSpec, Library, NoPlan, PlanInputs, ReadKey, ReadOutcome,
@@ -150,10 +152,57 @@ const SERVICE_CHECKS: [ServiceRow; 36] = [
     ("service-x-display-manager-off", "initial-access", true, Some("x-display-manager"), &["unit gdm.service", "unit gdm3.service", "unit lightdm.service", "unit sddm.service"]),
 ];
 
+/// The checks of `accounts` that read a fact of the account and login files, or a key of a
+/// configuration file: the id, the exposure, whether `baseline` has the check, the step type of its
+/// fix with the setting (`None` for a check that gives advice only) and its one read. The helper
+/// performs none of the step types.
+type AccountRow = (
+    &'static str,
+    &'static str,
+    bool,
+    Option<(StepType, Option<&'static str>)>,
+    &'static str,
+);
+
+#[rustfmt::skip]
+const ACCOUNT_CHECKS: [AccountRow; 31] = [
+    ("accounts-duplicate-name", "privilege-escalation", true, None, "accounts"),
+    ("accounts-duplicate-uid", "privilege-escalation", true, None, "accounts"),
+    ("accounts-empty-password", "initial-access", true, Some((StepType::AccountLockEmpty, None)), "accounts"),
+    ("accounts-encrypt-method", "privilege-escalation", true, Some((StepType::ConfigSet, Some("login_defs ENCRYPT_METHOD-YESCRYPT"))), "config_value login_defs ENCRYPT_METHOD"),
+    ("accounts-existing-inactive", "hardening", false, None, "accounts"),
+    ("accounts-existing-max-age", "hardening", false, None, "accounts"),
+    ("accounts-existing-min-age", "hardening", false, None, "accounts"),
+    ("accounts-gid-exists", "hardening", true, None, "accounts"),
+    ("accounts-home-exists", "hardening", true, None, "accounts"),
+    ("accounts-home-owner-mode", "privilege-escalation", true, None, "accounts"),
+    ("accounts-inactive", "hardening", false, Some((StepType::ConfigSet, Some("useradd_defaults INACTIVE-45"))), "config_value useradd_defaults INACTIVE"),
+    ("accounts-invalid-shell-locked", "privilege-escalation", false, None, "accounts"),
+    ("accounts-last-change-past", "hardening", true, None, "accounts"),
+    ("accounts-nologin-not-in-shells", "hardening", false, None, "shells"),
+    ("accounts-pass-max-days", "hardening", false, Some((StepType::ConfigSet, Some("login_defs PASS_MAX_DAYS-365"))), "config_value login_defs PASS_MAX_DAYS"),
+    ("accounts-pass-min-days", "hardening", false, Some((StepType::ConfigSet, Some("login_defs PASS_MIN_DAYS-1"))), "config_value login_defs PASS_MIN_DAYS"),
+    ("accounts-pass-warn-age", "hardening", true, Some((StepType::ConfigSet, Some("login_defs PASS_WARN_AGE-7"))), "config_value login_defs PASS_WARN_AGE"),
+    ("accounts-password-shadowed", "initial-access", true, None, "accounts"),
+    ("accounts-root-gid0", "privilege-escalation", true, None, "accounts"),
+    ("accounts-root-locked", "initial-access", false, None, "accounts"),
+    ("accounts-root-locked-or-set", "initial-access", true, None, "accounts"),
+    ("accounts-root-path", "privilege-escalation", true, None, "root_path"),
+    ("accounts-root-umask", "hardening", false, None, "shell_settings"),
+    ("accounts-shadow-group-empty", "privilege-escalation", true, None, "groups"),
+    ("accounts-shell-timeout", "hardening", false, None, "shell_settings"),
+    ("accounts-system-no-shell", "privilege-escalation", false, Some((StepType::AccountNologin, None)), "accounts"),
+    ("accounts-uid0-only-root", "privilege-escalation", true, None, "accounts"),
+    ("accounts-umask-login-defs", "hardening", false, Some((StepType::ConfigSet, Some("login_defs UMASK-027"))), "config_value login_defs UMASK"),
+    ("groups-duplicate-gid", "hardening", true, None, "groups"),
+    ("groups-duplicate-name", "hardening", true, None, "groups"),
+    ("groups-gid0-only-root", "privilege-escalation", true, None, "groups"),
+];
+
 #[test]
 fn the_checks_of_each_profile() {
     let library = built_in();
-    // The checks that are not in `SSHD_CHECKS` or `SERVICE_CHECKS`.
+    // The checks that are not in `SSHD_CHECKS`, `SERVICE_CHECKS` or `ACCOUNT_CHECKS`.
     const BOTH: &[&str] = &["baseline", "strict"];
     const STRICT: &[&str] = &["strict"];
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
@@ -266,17 +315,19 @@ fn the_checks_of_each_profile() {
     let mut expected: Vec<&str> = rows.iter().map(|r| r.0).collect();
     expected.extend(SSHD_CHECKS.iter().map(|row| row.0));
     expected.extend(SERVICE_CHECKS.iter().map(|row| row.0));
+    expected.extend(ACCOUNT_CHECKS.iter().map(|row| row.0));
     expected.sort_unstable();
     assert_eq!(ids("strict"), expected);
-    assert_eq!(expected.len(), 75);
+    assert_eq!(expected.len(), 106);
     let strict_only = |id: &str| {
         rows.iter().any(|r| r.0 == id && r.3 == STRICT)
             || SSHD_CHECKS.iter().any(|row| row.0 == id && !row.2)
             || SERVICE_CHECKS.iter().any(|row| row.0 == id && !row.2)
+            || ACCOUNT_CHECKS.iter().any(|row| row.0 == id && !row.2)
     };
     expected.retain(|id| !strict_only(id));
     assert_eq!(ids("baseline"), expected);
-    assert_eq!(expected.len(), 60);
+    assert_eq!(expected.len(), 78);
     for (id, area, class, profiles, exposure, retest) in rows {
         let check = get(&library, id);
         assert_eq!(check.area(), area, "{id}");
@@ -711,6 +762,301 @@ fn the_edge_values_of_the_other_service_checks() {
                 State::Clean,
                 "{id} {own}"
             );
+        }
+    }
+}
+
+/// The rows of checks-library/accounts.toml by id, for the parts that the library API does not give.
+fn accounts_file() -> BTreeMap<String, toml::Table> {
+    let text = fs::read_to_string(repo().join("checks-library/accounts.toml")).unwrap();
+    let area: toml::Table = toml::from_str(&text).unwrap();
+    let rows = area["check"].as_array().unwrap().iter();
+    rows.map(|row| row.as_table().unwrap().clone())
+        .map(|row| (row["id"].as_str().unwrap().to_string(), row))
+        .collect()
+}
+
+#[test]
+fn the_account_checks_match_their_table() {
+    let library = built_in();
+    let rows = accounts_file();
+    for (id, exposure, baseline, fix, read) in ACCOUNT_CHECKS {
+        let check = get(&library, id);
+        assert_eq!(check.area(), "accounts", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
+        let profiles: &[&str] = if baseline {
+            &["baseline", "strict"]
+        } else {
+            &["strict"]
+        };
+        assert_eq!(check.profiles(), profiles, "{id}");
+        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert!(check.requires().is_empty(), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+        let reads: Vec<String> = check
+            .needed_reads()
+            .iter()
+            .map(|k| {
+                [&[k.fact.name().to_string()], &k.words[..]]
+                    .concat()
+                    .join(" ")
+            })
+            .collect();
+        assert_eq!(reads, [read], "{id}");
+        // No check becomes a plan: a person makes the change.
+        let (class, refusal) = match fix {
+            Some(_) => (Class::Reversible, NoPlan::NotYetAvailable),
+            None => (Class::HumanOnly, NoPlan::HumanOnly),
+        };
+        assert_eq!(check.class(), class, "{id}");
+        let step = rows[id].get("fix").and_then(|f| f["step"].as_str());
+        assert_eq!(step, fix.map(|f| f.0.name()), "{id}");
+        assert_eq!(check.setting(), fix.and_then(|f| f.1), "{id}");
+        assert_eq!(check.no_plan(), Some(refusal), "{id}");
+        assert_eq!(
+            check.plan(&item("root", &["root"]), &PlanInputs::default()),
+            Err(refusal),
+            "{id}"
+        );
+    }
+}
+
+/// The states of the account checks on the files of the pinned image of each distribution, with the
+/// two accounts of helper/install.md, are those of checks-library/expected.
+#[test]
+fn the_account_checks_on_the_files_of_each_image() {
+    let library = built_in();
+    for (distribution, name) in [("debian-13", "debian 13"), ("ubuntu-24.04", "ubuntu 24.04")] {
+        let raw = |file: &str| {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/range");
+            fs::read_to_string(folder.join(format!("cat-{file}.clean.{distribution}"))).unwrap()
+        };
+        let passwd = raw("passwd");
+        let accounts = passwd_shadow::passwd(&passwd).unwrap();
+        let groups = passwd_shadow::group(&raw("group")).unwrap();
+        let login_defs = raw("login-defs");
+        let folder = |mode, uid, gid| FileMeta {
+            kind: "directory",
+            mode,
+            uid,
+            gid,
+        };
+        // The homes of root and of the two accounts that useradd makes are private. Every other home
+        // is a folder of root, and /nonexistent is absent.
+        let home = |path: &str| -> Result<Option<FileMeta>, ()> {
+            Ok(match path {
+                "/nonexistent" => None,
+                "/root" => Some(folder(0o700, 0, 0)),
+                _ => Some(match path.strip_prefix("/var/lib/seawall-") {
+                    Some(_) => {
+                        let line = passwd.lines().find(|l| l.contains(path)).unwrap();
+                        let field = |i| line.split(':').nth(i).unwrap().parse().unwrap();
+                        folder(0o700, field(2), field(3))
+                    }
+                    None => folder(0o755, 0, 0),
+                }),
+            })
+        };
+        let accounts_value = passwd_shadow::accounts_value(
+            &accounts,
+            &passwd_shadow::AccountContext {
+                shadow: &passwd_shadow::shadow(&raw("shadow")).unwrap(),
+                groups: &groups,
+                uid_min: shell_settings::uid_min(&login_defs).unwrap(),
+                today: 20_900,
+            },
+            home,
+        )
+        .unwrap();
+        for account in ["seawall-read", "seawall-write"] {
+            assert!(
+                accounts_value.contains(&format!("\n{account} ")),
+                "{name}: {account}"
+            );
+        }
+        let root_path = shell_settings::root_path_value(
+            &shell_settings::root_folders(&login_defs, &raw("etc-environment")).unwrap(),
+            |_| Ok::<_, ()>(Some(folder(0o755, 0, 0))),
+            |uid| passwd_shadow::owner_name(&accounts, uid),
+            |gid| passwd_shadow::group_name(&groups, gid),
+        )
+        .unwrap();
+        // The fixture has a line "==> <path> <==" before each file.
+        let profile_d = raw("profile-d")
+            .split("==> /etc/profile.d/")
+            .skip(1)
+            .map(|part| part.split_once(" <==\n").unwrap())
+            .filter(|(file, _)| file.ends_with(".sh"))
+            .map(|(file, text)| (file.to_string(), text.to_string()))
+            .collect();
+        let files = shell_settings::LoginFiles {
+            profile: raw("etc-profile"),
+            bash_bashrc: raw("etc-bash-bashrc"),
+            profile_d,
+            root_profile: raw("root-profile"),
+            root_bashrc: raw("root-bashrc"),
+        };
+        let config_value = |id: &str, key: &str| {
+            let texts = config::Texts {
+                main: Some(match id {
+                    "login_defs" => login_defs.clone(),
+                    "useradd_defaults" => raw("useradd-defaults"),
+                    _ => panic!("{id}"),
+                }),
+                drop_ins: vec![],
+            };
+            let file = protocol::tables::config_file(id).unwrap();
+            config::value(file, key, &texts, &mut |_| panic!("an include")).unwrap()
+        };
+        let value = |key: &ReadKey| match key.fact {
+            Fact::Accounts => accounts_value.clone(),
+            Fact::Groups => passwd_shadow::groups_value(&groups).unwrap(),
+            Fact::Shells => shell_settings::shells(&raw("etc-shells")),
+            Fact::RootPath => root_path.clone(),
+            Fact::ShellSettings => shell_settings::shell_settings(&files),
+            Fact::ConfigValue => config_value(&key.words[0], &key.words[1]),
+            fact => panic!("{fact:?}"),
+        };
+        let expected =
+            fs::read_to_string(repo().join(format!("checks-library/expected/{distribution}.toml")))
+                .unwrap();
+        let expected: toml::Table = toml::from_str(&expected).unwrap();
+        for (id, ..) in ACCOUNT_CHECKS {
+            let check = get(&library, id);
+            let read = check.needed_reads().remove(0);
+            let value = value(&read);
+            assert!(read.fact.can_print(&value), "{id}: {value}");
+            let (state, reason, items) = state_of(&check, name, &[(read, &value)]);
+            assert_eq!(reason, None, "{name} {id}");
+            assert_eq!(
+                Some(state.as_str()),
+                expected["expected"][id].as_str(),
+                "{name} {id}: {items:?}"
+            );
+        }
+    }
+}
+
+/// The accounts that accounts-system-no-shell leaves out are those that `account_nologin` never
+/// changes, by their whole name.
+#[test]
+fn the_exceptions_of_the_system_accounts() {
+    let check = &accounts_file()["accounts-system-no-shell"];
+    let line = &check["read"][0]["finding_when"]["any_line"];
+    let names: Vec<&str> = line["1"]["not_in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert_eq!(names, protocol::tables::NEVER_NOLOGIN);
+
+    let line =
+        |name: &str| format!("{name} 990 990 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes");
+    let state = |value: &str| state_of_value("accounts-system-no-shell", Fact::Accounts, value);
+    for name in names {
+        assert_eq!(state(&line(name)), (State::Clean, vec![]), "{name}");
+    }
+    assert_eq!(
+        state(&format!(
+            "{}\n{}",
+            line("seawall-read"),
+            line("seawall-read2")
+        )),
+        (State::Finding, vec!["seawall-read2".to_string()])
+    );
+}
+
+#[test]
+fn the_edge_values_of_the_account_checks() {
+    // root counts as each account with a password does.
+    let root = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes";
+    for id in [
+        "accounts-existing-inactive",
+        "accounts-existing-max-age",
+        "accounts-existing-min-age",
+    ] {
+        assert_eq!(
+            state_of_value(id, Fact::Accounts, root),
+            (State::Finding, vec!["root".to_string()]),
+            "{id}"
+        );
+        let locked = root.replace(" set ", " locked ");
+        assert_eq!(
+            state_of_value(id, Fact::Accounts, &locked).0,
+            State::Clean,
+            "{id}"
+        );
+    }
+    let settings = |root: &str, tmout: &str| {
+        format!("umask_system unset -\numask_root {root} -\ntmout {tmout}")
+    };
+    for (root, tmout, umask_state, tmout_state) in [
+        (
+            "unset",
+            "unset not-readonly",
+            State::Finding,
+            State::Finding,
+        ),
+        ("027", "900 readonly", State::Clean, State::Clean),
+        ("077", "901 readonly", State::Clean, State::Finding),
+        ("022", "900 not-readonly", State::Finding, State::Finding),
+    ] {
+        let value = settings(root, tmout);
+        for (id, state) in [
+            ("accounts-root-umask", umask_state),
+            ("accounts-shell-timeout", tmout_state),
+        ] {
+            assert_eq!(
+                state_of_value(id, Fact::ShellSettings, &value).0,
+                state,
+                "{id} {value}"
+            );
+        }
+    }
+    let library = built_in();
+    for (id, clean, finding) in [
+        (
+            "accounts-pass-max-days",
+            &["365", "1"][..],
+            &["-1", "366", "unset"][..],
+        ),
+        ("accounts-pass-min-days", &["1", "7"], &["0", "-1", "unset"]),
+        (
+            "accounts-pass-warn-age",
+            &["7", "14"],
+            &["6", "-1", "unset"],
+        ),
+        ("accounts-inactive", &["45", "0"], &["-1", "46", "unset"]),
+        (
+            "accounts-umask-login-defs",
+            &["027", "077"],
+            &["022", "unset"],
+        ),
+        (
+            "accounts-encrypt-method",
+            &["YESCRYPT", "SHA512"],
+            &["MD5", "SHA256", "unset"],
+        ),
+    ] {
+        let check = get(&library, id);
+        let read = check.needed_reads().remove(0);
+        for (values, want) in [(clean, State::Clean), (finding, State::Finding)] {
+            for value in values {
+                assert_eq!(
+                    state_of(&check, "debian 13", &[(read.clone(), value)]),
+                    (
+                        want,
+                        None,
+                        if want == State::Finding {
+                            vec![read.words.join(" ")]
+                        } else {
+                            vec![]
+                        }
+                    ),
+                    "{id} {value}"
+                );
+            }
         }
     }
 }
@@ -1632,12 +1978,12 @@ fn conditions_of_the_catalogue() {
         find(&["{ any_line = { 12 = { equals = \"no\" } } }"]),
         ["bob"]
     );
-    // The aging of the accounts with a password. -1 is no limit.
-    let set = "5 = { equals = \"set\" }, 14 = { equals = \"no\" }";
+    // The aging of the accounts with a password, of root and system accounts too. -1 is no limit.
+    let set = "5 = { equals = \"set\" }";
     for (field, bound) in [(7, 365), (9, 45)] {
         let above = format!("{{ any_line = {{ {set}, {field} = {{ int_above = {bound} }} }} }}");
         let none = format!("{{ any_line = {{ {set}, {field} = {{ equals = \"-1\" }} }} }}");
-        assert_eq!(find(&[&above, &none]), ["cid"]);
+        assert_eq!(find(&[&above, &none]), ["cid", "root"]);
     }
     // The home folder: its owner and mode. An absent home has a condition of its own, and one that
     // the helper cannot read is never clean. The shell of the stock account sync is no login shell.
@@ -3518,6 +3864,11 @@ fn items_of_the_built_in_checks() {
         ("default-account-unlocked", Some("guest"), Some("root")),
         ("management-port-public", Some("8080"), Some("22")),
         ("package-below-fixed", Some("libde265-0"), Some("openssl")),
+        (
+            "accounts-inactive",
+            Some("useradd_defaults INACTIVE"),
+            Some("INACTIVE"),
+        ),
         ("boot-os-supported", None, Some("os_release")),
     ] {
         let check = get(&library, id);

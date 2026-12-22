@@ -561,6 +561,143 @@ systemctl unmask -- 'ctrl-alt-del.target'
 DEBIAN_FRONTEND=noninteractive apt-get -y -q --no-install-recommends -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'kdump-tools=1:1.10.7'
 apt-mark hold 'kdump-tools'
 
+# accounts-empty-password
+useradd --create-home --uid '2002' --shell '/bin/bash' 'guest2'
+passwd -d 'guest2'
+
+# accounts-password-shadowed
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest3:seawall-range-no-password:2003:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-root-locked
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='root' -v field=2 -v value='seawall-range-no-password' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-duplicate-name
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'dupname:x:2008:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'dupname:x:2009:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-duplicate-uid
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest4:x:2000:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-encrypt-method
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'ENCRYPT_METHOD MD5' >>'/etc/login.defs'
+
+# accounts-home-owner-mode
+chmod '0777' '/home/guest2'
+
+# accounts-invalid-shell-locked
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'svcplant:x:2007:100::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+if [ -s '/etc/shadow' ] && [ -n "$(tail -c 1 '/etc/shadow')" ]; then printf '\n' >>'/etc/shadow'; fi
+printf '%s\n' 'svcplant:seawall-range-no-password:20000:1:365:7:30::' >>'/etc/shadow'
+
+# accounts-root-path
+if [ -s '/etc/environment' ] && [ -n "$(tail -c 1 '/etc/environment')" ]; then printf '\n' >>'/etc/environment'; fi
+printf '%s\n' 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/tmp"' >>'/etc/environment'
+
+# accounts-shadow-group-empty
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='shadow' -v field=4 -v value='svcplant' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/group' >"$entries"
+cat "$entries" >'/etc/group'
+rm -f "$entries"
+
+# accounts-system-no-shell
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='daemon' -v field=7 -v value='/bin/bash' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/passwd' >"$entries"
+cat "$entries" >'/etc/passwd'
+rm -f "$entries"
+
+# accounts-uid0-only-root
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'toor:x:0:0::/root:/usr/sbin/nologin' >>'/etc/passwd'
+
+# groups-gid0-only-root
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'wheel0:x:0:' >>'/etc/group'
+
+# accounts-existing-max-age
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='svcplant' -v field=5 -v value='99999' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-existing-min-age
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='svcplant' -v field=4 -v value='0' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-existing-inactive
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='svcplant' -v field=7 -v value='' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-gid-exists
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest5:x:2005:4242::/nonexistent:/usr/sbin/nologin' >>'/etc/passwd'
+
+# accounts-home-exists
+if [ -s '/etc/passwd' ] && [ -n "$(tail -c 1 '/etc/passwd')" ]; then printf '\n' >>'/etc/passwd'; fi
+printf '%s\n' 'guest6:x:2006:100::/home/guest6:/bin/bash' >>'/etc/passwd'
+
+# accounts-inactive
+if [ -s '/etc/default/useradd' ] && [ -n "$(tail -c 1 '/etc/default/useradd')" ]; then printf '\n' >>'/etc/default/useradd'; fi
+printf '%s\n' 'INACTIVE=-1' >>'/etc/default/useradd'
+
+# accounts-last-change-past
+entries=$(mktemp)
+awk -F: -v OFS=: -v name='guest2' -v field=3 -v value='29000' '$1 == name { $field = value; found = 1 } { print } END { exit !found }' '/etc/shadow' >"$entries"
+cat "$entries" >'/etc/shadow'
+rm -f "$entries"
+
+# accounts-nologin-not-in-shells
+if [ -s '/etc/shells' ] && [ -n "$(tail -c 1 '/etc/shells')" ]; then printf '\n' >>'/etc/shells'; fi
+printf '%s\n' '/usr/sbin/nologin' >>'/etc/shells'
+
+# accounts-pass-max-days
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_MAX_DAYS 99999' >>'/etc/login.defs'
+
+# accounts-pass-min-days
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_MIN_DAYS 0' >>'/etc/login.defs'
+
+# accounts-pass-warn-age
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'PASS_WARN_AGE 0' >>'/etc/login.defs'
+
+# accounts-root-umask
+if [ -s '/root/.bashrc' ] && [ -n "$(tail -c 1 '/root/.bashrc')" ]; then printf '\n' >>'/root/.bashrc'; fi
+printf '%s\n' 'umask 022' >>'/root/.bashrc'
+
+# accounts-shell-timeout
+mkdir -p '/etc/profile.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/profile.d/seawall-range-tmout.sh'
+printf '%s' 'TMOUT=0
+' >'/etc/profile.d/seawall-range-tmout.sh'
+
+# accounts-umask-login-defs
+if [ -s '/etc/login.defs' ] && [ -n "$(tail -c 1 '/etc/login.defs')" ]; then printf '\n' >>'/etc/login.defs'; fi
+printf '%s\n' 'UMASK 022' >>'/etc/login.defs'
+
+# groups-duplicate-gid
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'dupgrp:x:100:' >>'/etc/group'
+
+# groups-duplicate-name
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'dupgroup:x:2101:' >>'/etc/group'
+if [ -s '/etc/group' ] && [ -n "$(tail -c 1 '/etc/group')" ]; then printf '\n' >>'/etc/group'; fi
+printf '%s\n' 'dupgroup:x:2102:' >>'/etc/group'
+
 # boot-os-supported
 mkdir -p '/etc'
 install -o 'root' -g 'root' -m '0644' /dev/null '/etc/os-release'

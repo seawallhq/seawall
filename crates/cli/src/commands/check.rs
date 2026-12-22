@@ -22,12 +22,12 @@ use crate::gateway::{Limits, ask_map, refusal, str_of, string_or_null, with_reas
 use crate::output::Outcome;
 
 /// `retest`, which answers when its checks are done and makes one call for each read: 20 targets at
-/// 99 calls of 30 seconds each, 2970 seconds, plus a minute. The calls of a target are the gate,
+/// 110 calls of 30 seconds each, 3300 seconds, plus a minute. The calls of a target are the gate,
 /// `os_release` and each read of the library once. The gateway crate gives the size, from the values
 /// of the library. The test `the_retest_limits_hold_every_read_of_the_library` fails when the
-/// library outgrows them.
+/// library outgrows them. The timeout of packaging/seawall-retest.service is a minute longer.
 pub(crate) const CHECK_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(59460),
+    read_timeout: Duration::from_secs(66060),
     max_response: RETEST_MAX_RESPONSE,
     timeout_hint: "The gateway can still be checking: seawall status shows the states that the \
                    gateway has written so far",
@@ -407,15 +407,39 @@ mod tests {
             .filter(|read| read.fact != Fact::OsRelease)
             .collect();
         let calls = 2 + reads.len();
-        assert_eq!(calls, 99);
+        assert_eq!(calls, 110);
         let time = CALL_TIMEOUT * u32::try_from(TARGETS * calls).unwrap();
         assert!(time < CHECK_LIMITS.read_timeout, "{time:?}");
-        let size = TARGETS * calls * 64 * 1024;
-        assert!(size < usize::try_from(CHECK_LIMITS.max_response).unwrap());
+        // An answer repeats a value for each check that reads it.
+        let values = checks.iter().flat_map(|c| c.needed_reads());
+        let bytes: usize = values.map(|k| k.fact.max_output()).sum();
+        assert!(TARGETS * bytes < usize::try_from(CHECK_LIMITS.max_response).unwrap());
         // `fix plan` runs one check on one target.
         let largest = checks.iter().map(|c| c.needed_reads().len()).max().unwrap();
         let time = CALL_TIMEOUT * u32::try_from(2 + largest).unwrap();
         assert!(time < Duration::from_secs(360), "{time:?}");
+    }
+
+    /// systemd stops the service a minute after the command would give up by itself.
+    #[test]
+    fn the_retest_service_waits_longer_than_the_command() {
+        let unit = include_str!("../../../../packaging/seawall-retest.service");
+        let seconds = |line: &str, prefix: &str, end: &str| -> Option<u64> {
+            line.strip_prefix(prefix)?.strip_suffix(end)?.parse().ok()
+        };
+        let read = CHECK_LIMITS.read_timeout.as_secs();
+        let timeout = unit
+            .lines()
+            .find_map(|l| seconds(l, "TimeoutStartSec=", ""));
+        assert_eq!(timeout, Some(read + 60));
+        let comment = unit.lines().find_map(|l| {
+            seconds(
+                l,
+                "# The read timeout of seawall retest, ",
+                " seconds, plus a minute.",
+            )
+        });
+        assert_eq!(comment, Some(read));
     }
 
     #[test]

@@ -449,6 +449,8 @@ A home folder on a network mount that hangs blocks the helper until the mount an
 
 When `/etc/login.defs` has no `ENV_SUPATH`, `root_path` lists the built-in folders of `su` and `login` instead: `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. The programs of the two distributions differ, so the list holds the folders of all of them.
 
+When the last `ENV_SUPATH` line has the name and no value, `root_path` prints `.` first. The folders that it lists without that line follow. `su` reads such a line as an empty `PATH`, which is the current folder. A `PATH` in `/etc/environment` replaces the empty one for a login through `su`. The line `.` is then about `/etc/login.defs` alone. To remove the line `.`, give `ENV_SUPATH` a value or delete its line.
+
 `root_path` follows links, because `/bin` and `/sbin` are links with mode 0777. An empty element of `PATH` prints `.`. The owner and the group of id 0 print as `root`, also when another name has id 0. An id with no name prints as a number, and so does another id that is named `root`. The fact does not read the `PATH` that `/etc/profile` or root's own files set.
 
 `shell_settings` reads what an interactive login bash of root reads, and runs nothing. It puts each file at the line that sources it, because a later line wins:

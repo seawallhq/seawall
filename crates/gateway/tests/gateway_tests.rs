@@ -12,7 +12,7 @@ mod signing;
 #[path = "support/ssh_server.rs"]
 mod ssh_server;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -995,8 +995,9 @@ fn scope_check_when_the_approver_keys_read_fails() {
 
 // --- check -------------------------------------------------------------------------------
 
-/// The checks of `baseline` whose reads [`check_server`] answers by hand, in id order, with the
-/// facts they read. It answers the reads of the other checks with their clean values.
+/// The checks of `baseline` that a test gives a state of its own, in id order, with the facts they
+/// read. [`check_server`] answers the reads of the checks that are in neither this list nor
+/// [`STRICT_ONLY`] with their clean values.
 const CHECKS: [(&str, &str); 11] = [
     (RELEASE_CHECK, "os_release"),
     ("default-account-unlocked", "account_state"),
@@ -1053,27 +1054,35 @@ fn read_words(read: &ReadKey) -> String {
     words
 }
 
-/// The reads of the library's checks outside [`CHECKS`] and [`STRICT_ONLY`] with their clean
-/// values on Debian 13, from `range/plants.toml`.
-fn other_clean_reads() -> Vec<(String, String)> {
+/// Whether a test gives the check a state of its own.
+fn has_own_state(id: &str) -> bool {
+    CHECKS.iter().chain(&STRICT_ONLY).any(|(c, _)| *c == id)
+}
+
+/// The reads of the checks that are in neither [`CHECKS`] nor [`STRICT_ONLY`], with their clean
+/// values on Debian 13, from `range/plants.toml`. Checks that share a read have the same clean
+/// value there.
+fn clean_reads() -> BTreeMap<String, String> {
     let library = checks::Library::built_in().unwrap();
     let text = include_str!("../../../range/plants.toml");
     let plants = checks::plants::Plants::parse(text, &library).unwrap();
-    plants
+    let mut reads = BTreeMap::new();
+    for value in plants
         .plants()
         .iter()
         .filter(|p| p.variant().is_none() && p.distributions().iter().any(|d| d == "debian 13"))
-        .filter(|p| {
-            let mut own = CHECKS.iter().chain(&STRICT_ONLY);
-            !own.any(|(id, _)| *id == p.check())
-        })
+        .filter(|p| !has_own_state(p.check()))
         .flat_map(|p| p.values())
-        .map(|v| (read_words(&v.key), v.clean.clone().unwrap()))
-        .collect()
+    {
+        let clean = value.clean.clone().unwrap();
+        let words = read_words(&value.key);
+        let before = reads.insert(words.clone(), clean.clone());
+        assert!(before.is_none_or(|b| b == clean), "{words}");
+    }
+    reads
 }
 
-/// The checks that only `strict` has and whose reads [`check_server`] answers by hand, with the
-/// facts they read.
+/// The checks that only `strict` has and that read a fact of [`CHECKS`], with the facts they read.
 const STRICT_ONLY: [(&str, &str); 2] = [
     ("firewall-open-ports-ruled", "listening_ports"),
     ("firewall-ufw-rate-limit", "firewall_input"),
@@ -1088,10 +1097,9 @@ fn line_of<'a>(lines: &'a [Value], id: &str) -> &'a Value {
 }
 
 /// A server whose helper matches and that answers each read of the built-in checks. The account
-/// `guest` answers the value `guest`, and every other account `absent`. The facts
-/// `firewall_input`, `listening_ports` and `seawall_tables` have values that no check finds. The
-/// reads of the checks outside [`CHECKS`] and [`STRICT_ONLY`] answer their clean values. Any other
-/// command exits 1.
+/// `guest` answers the value `guest`, and every other account `absent`. The facts `firewall_input`,
+/// `listening_ports` and `seawall_tables` have values that no check finds. The reads of
+/// [`clean_reads`] answer their clean values. Any other command exits 1.
 fn check_server(
     key: &PrivateKey,
     ssh_password_login: Reply,
@@ -1128,7 +1136,7 @@ fn check_server(
             Reply::value(state),
         );
     }
-    for (words, value) in other_clean_reads() {
+    for (words, value) in clean_reads() {
         by_command.insert(format!("inspect {words}"), Reply::value(&value));
     }
     let default = Reply {
@@ -1384,8 +1392,8 @@ fn check_of_a_target_with_findings() {
         response["targets"],
         json!([{"target": "web-1", "profile": "baseline"}])
     );
-    let unlocked = &line_of(&lines, "default-account-unlocked")["outputs"];
-    let accounts = unlocked["results"].as_array().unwrap();
+    let unlocked = line_of(&lines, "default-account-unlocked");
+    let accounts = unlocked["outputs"]["results"].as_array().unwrap();
     assert_eq!(accounts.len(), 7);
     for (result, account) in accounts.iter().zip(ACCOUNTS) {
         assert_eq!(result["argument"], account);
@@ -1398,9 +1406,10 @@ fn check_of_a_target_with_findings() {
         assert!(result.get("state").is_none(), "{result}");
     }
     let guest = json!([{"key": "guest", "fields": ["unlocked"]}]);
-    assert_eq!(unlocked["items"], guest);
+    assert_eq!(unlocked["outputs"]["items"], guest);
     let entries = response["lines"].as_array().unwrap();
-    assert_eq!(line_of(entries, "default-account-unlocked")["items"], guest);
+    let entry = line_of(entries, "default-account-unlocked");
+    assert_eq!(entry["items"], guest);
     let port = &line_of(&lines, "management-port-public")["outputs"]["results"][0];
     assert_eq!(port["argument"], "8080");
     assert_eq!(port["value"], "non-local firewall=allowed");
@@ -1464,7 +1473,7 @@ fn check_of_a_target_with_findings() {
     let seqs = [reads[0]["seq"].clone(), password["seq"].clone()];
     assert_eq!(login, &seqs);
     assert_eq!(
-        unlocked["reads"].as_array().unwrap().len(),
+        unlocked["outputs"]["reads"].as_array().unwrap().len(),
         1 + ACCOUNTS.len()
     );
 }
@@ -1545,16 +1554,16 @@ fn check_when_the_helper_cannot_read_a_fact() {
 fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let key = random_key();
     let server = one_finding_server(&key);
-    for (words, _) in other_clean_reads() {
+    for words in clean_reads().into_keys() {
         server.set_reply(&format!("inspect {words}"), unknown_fact());
     }
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 75);
+    assert_eq!(lines.len(), 106);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
-        if CHECKS.iter().chain(&STRICT_ONLY).any(|(c, _)| *c == id) {
+        if has_own_state(id) {
             let state = match id {
                 "ssh-password-login" => "finding",
                 RELEASE_CHECK => release_state("debian 13"),
@@ -2160,7 +2169,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 59 - clean_exit(),
+                    "clean": 77 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2270,7 +2279,7 @@ fn report_gives_the_current_state_by_area_and_exposure() {
             "time": run_end_time(&gw),
             "no_checks": null,
             "by_area": {
-                "accounts": counts(1, 0),
+                "accounts": counts(32, 0),
                 "boot": counts_and_release(0, 0),
                 "firewall": counts(8, 0),
                 "packages": counts(1, 0),
@@ -2278,10 +2287,10 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "ssh": counts(27, 1),
             },
             "by_exposure": {
-                "initial-access": counts_and_release(56, 1),
-                "privilege-escalation": counts(2, 0),
+                "initial-access": counts_and_release(60, 1),
+                "privilege-escalation": counts(13, 0),
                 "detection": counts(3, 0),
-                "hardening": counts(12, 0),
+                "hardening": counts(28, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
         }],
@@ -2344,10 +2353,10 @@ fn report_of_a_clean_target_exits_0() {
     assert_eq!(
         report["targets"][0]["by_exposure"],
         json!({
-            "initial-access": counts_and_release(48, 0),
-            "privilege-escalation": counts(2, 0),
+            "initial-access": counts_and_release(51, 0),
+            "privilege-escalation": counts(11, 0),
             "detection": counts(2, 0),
-            "hardening": counts(7, 0),
+            "hardening": counts(13, 0),
         })
     );
     let findings = report["targets"][0]["findings"].as_array().unwrap();

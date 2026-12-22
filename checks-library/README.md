@@ -9,7 +9,7 @@ This folder holds the area files of the check library that ship with Seawall, an
     *   25 checks each read one option of the server, such as `permitrootlogin` or `ciphers`. They are reversible with the step `sshd_set`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
     *   `ssh-access-limited` finds a server that names no users or groups who can sign in. `ssh-match-overrides` finds a `Match` block that sets a checked keyword again. Both are human-only.
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
-*   [accounts.toml](accounts.toml): `default-account-unlocked` finds an unlocked account from the helper's account list. Reversible: the fix locks the account. The range plants the account `guest`.
+*   [accounts.toml](accounts.toml): the 32 checks of "The accounts checks" below.
 *   [firewall.toml](firewall.toml): the eight checks of "The firewall checks" below.
 *   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for Debian 13 and one for Ubuntu 24.04. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
 *   [services.toml](services.toml): 36 checks of services that run on the target and of packages that a server rarely needs.
@@ -19,7 +19,54 @@ This folder holds the area files of the check library that ship with Seawall, an
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every Debian and Ubuntu release. All 75 checks are in the profile `strict`, and 60 are also in `baseline`. These 15 are in `strict` only: `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every Debian and Ubuntu release. All 106 checks are in the profile `strict`, and 78 are also in `baseline`. The other 28 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 15 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+
+### The accounts checks
+
+| Check | A finding when | Profiles |
+| --- | --- | --- |
+| `default-account-unlocked` | An account of the helper's account list is unlocked | Both |
+| `accounts-empty-password` | An account has an empty password | Both |
+| `accounts-password-shadowed` | An account has its password hash in `/etc/passwd` | Both |
+| `accounts-root-locked` | `root` has a password | `strict` |
+| `accounts-root-locked-or-set` | `root` has an empty password | Both |
+| `accounts-duplicate-name` | Two accounts have the same name | Both |
+| `accounts-duplicate-uid` | Two accounts have the same user id | Both |
+| `accounts-encrypt-method` | `ENCRYPT_METHOD` is not `YESCRYPT` or `SHA512` | Both |
+| `accounts-home-owner-mode` | The home folder of a login account has another owner, is open to more users than mode 0750 allows, or cannot be read | Both |
+| `accounts-invalid-shell-locked` | An account with no login shell has a password | `strict` |
+| `accounts-root-gid0` | The primary group of `root` is not group 0 | Both |
+| `accounts-root-path` | A folder of root's `PATH` is relative, writable by others or not owned by `root` | Both |
+| `accounts-shadow-group-empty` | The group `shadow` has a member | Both |
+| `accounts-system-no-shell` | A system account has a login shell | `strict` |
+| `accounts-uid0-only-root` | An account other than `root` has user id 0 | Both |
+| `groups-gid0-only-root` | A group other than `root` has group id 0 | Both |
+| `accounts-existing-inactive` | An account with a password stays open for more than 45 days after the password expires | `strict` |
+| `accounts-existing-max-age` | The password of an account lasts more than 365 days | `strict` |
+| `accounts-existing-min-age` | An account can change its password again on the same day | `strict` |
+| `accounts-gid-exists` | The primary group of an account does not exist | Both |
+| `accounts-home-exists` | The home folder of a login account does not exist or cannot be read | Both |
+| `accounts-inactive` | `INACTIVE` for new accounts is unset, -1 or above 45 | `strict` |
+| `accounts-last-change-past` | The last password change of an account lies in the future | Both |
+| `accounts-nologin-not-in-shells` | `/etc/shells` lists `/usr/sbin/nologin` | `strict` |
+| `accounts-pass-max-days` | `PASS_MAX_DAYS` is unset, -1 or above 365 | `strict` |
+| `accounts-pass-min-days` | `PASS_MIN_DAYS` is unset or below 1 | `strict` |
+| `accounts-pass-warn-age` | `PASS_WARN_AGE` is unset or below 7 | Both |
+| `accounts-root-umask` | No shell file sets the umask 027 or 077 for `root` | `strict` |
+| `accounts-shell-timeout` | `TMOUT` is unset, 0, no plain number, above 900 or not readonly | `strict` |
+| `accounts-umask-login-defs` | `UMASK` in `/etc/login.defs` is not 027 or 077 | `strict` |
+| `groups-duplicate-gid` | Two groups have the same group id | Both |
+| `groups-duplicate-name` | Two groups have the same name | Both |
+
+*   The fix of `default-account-unlocked` locks the account. The helper performs it.
+*   Eight more checks are reversible, but the helper does not perform their steps yet. `seawall fix plan` gives the advice of the check and makes no plan. `accounts-empty-password` has the step `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`. `config_set` is the step of `accounts-encrypt-method`, `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-pass-warn-age` and `accounts-umask-login-defs`.
+*   The other 23 are human-only.
+*   `accounts-system-no-shell` leaves out `seawall-read` and `seawall-write`, because their forced command needs their shell. It also leaves out `root`, `sync`, `shutdown` and `halt`.
+*   The checks named `accounts-existing-*` cover every account with a password, `root` and system accounts included. The checks of `INACTIVE` and the `PASS_` keys cover the accounts that you make later. A maximum age on an old password can expire it at once.
+*   `accounts-root-umask` reads shell files only. It does not see a umask that only PAM sets, so it is a finding on such a server too.
+*   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
+*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`.
+*   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
 
 ### The firewall checks
 

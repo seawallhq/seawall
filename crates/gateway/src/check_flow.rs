@@ -610,7 +610,8 @@ mod tests {
         run(library, &checks, read, today)
     }
 
-    /// The checks that name exact releases and read no `sshd` fact, in id order.
+    /// The checks that name exact releases and read no `sshd` fact, no fact of the account and login
+    /// files and no key of a configuration file, in id order.
     const ALL: [&str; 11] = [
         "default-account-unlocked",
         "firewall-default-drop",
@@ -1062,9 +1063,20 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     }
 
     /// The batch input of the built-in checks of `baseline`, without `helper_checksum`: the
-    /// firewall facts come in the order of the first check that reads each.
+    /// facts of the account files and of the firewall come in the order of the first check that reads
+    /// each.
     fn all_reads() -> Vec<String> {
         let mut expected = vec!["os_release".to_string()];
+        expected.extend(
+            [
+                "accounts",
+                "config_value login_defs ENCRYPT_METHOD",
+                "config_value login_defs PASS_WARN_AGE",
+                "root_path",
+                "groups",
+            ]
+            .map(String::from),
+        );
         for account in checks::ACCOUNTS {
             expected.push(format!("account_state {account}"));
         }
@@ -2005,14 +2017,12 @@ read = [
         assert_eq!(calls, RETEST_CALLS);
         let one = |check: &&Check| {
             let calls = 1 + batch_reads(&library, &[*check]).len() as u64;
-            let bytes = |key: &ReadKey| {
-                let factor = match key.fact {
-                    Fact::ActiveUnits => ACTIVE_UNITS_FACTOR,
-                    _ => RESULT_FACTOR,
-                };
-                key.fact.max_output() as u64 * factor
-            };
-            (calls, check.needed_reads().iter().map(bytes).sum())
+            let bytes: u64 = check
+                .needed_reads()
+                .iter()
+                .map(|key| key.fact.max_output() as u64 * result_factor(key.fact))
+                .sum();
+            (calls, bytes)
         };
         let checks: Vec<(u64, u64)> = checks.iter().map(one).collect();
         assert_eq!(checks.iter().map(|c| c.0).max(), Some(FIX_PLAN_CALLS));
@@ -2021,8 +2031,98 @@ read = [
         let largest = checks.iter().map(|c| c.1).max().unwrap();
         assert!(largest + room <= FIX_PLAN_MAX_RESPONSE, "{largest}");
         let target: u64 = checks.iter().map(|c| c.1).sum::<u64>() + room;
-        assert!(TARGETS * target <= RETEST_MAX_RESPONSE, "{target}");
         assert!(target <= RESULTS_MAX_RESPONSE, "{target}");
+        assert!(TARGETS * target <= RETEST_MAX_RESPONSE, "{target}");
+    }
+
+    /// The `n`th of the shortest names, each a different one, that a group and a relative folder can
+    /// have. A double quote takes two bytes in JSON, and it is the first of them.
+    fn short_name(mut n: usize) -> String {
+        let letters: Vec<char> = ('"'..='~').filter(|c| !"\\+-/".contains(*c)).collect();
+        let mut name = String::new();
+        loop {
+            name.push(letters[n % letters.len()]);
+            n /= letters.len();
+            if n == 0 {
+                return name;
+            }
+            n -= 1;
+        }
+    }
+
+    /// One result of a fact whose field 1 is a free text takes at most its factor times
+    /// `max_output`, with every line an item of a real check: as many of the shortest lines as fit,
+    /// or one line whose field 1 fills the value with double quotes. The library gives an item once,
+    /// so each line is another one.
+    #[test]
+    fn a_result_with_free_names_stays_within_its_factor() {
+        let library = library();
+        // The check, its fact, the `n`th short line, and the fields after the long field 1.
+        type Row = (&'static str, Fact, fn(usize) -> String, &'static str);
+        let rows: [Row; 5] = [
+            (
+                "accounts-gid-exists",
+                Fact::Accounts,
+                |n| format!("a {n} 0 / set 0 0 0 0 0 no no 0700 no no"),
+                "0 0 / set 0 0 0 0 0 no no 0700 no no",
+            ),
+            (
+                "accounts-gid-exists",
+                Fact::Accounts,
+                |n| format!("\" {n} 0 \" set 0 0 0 0 0 no no 0700 no no"),
+                "0 0 \" set 0 0 0 0 0 no no 0700 no no",
+            ),
+            (
+                "groups-gid0-only-root",
+                Fact::Groups,
+                |n| format!("{} 0 -", short_name(n)),
+                "0 -",
+            ),
+            (
+                "groups-gid0-only-root",
+                Fact::Groups,
+                |n| format!("{} 0 \"", short_name(n)),
+                "0 \"",
+            ),
+            (
+                "accounts-root-path",
+                Fact::RootPath,
+                |n| format!("{} relative - - -", short_name(n)),
+                "relative - - -",
+            ),
+        ];
+        for (id, fact, short_line, rest) in rows {
+            // The helper counts the line feed after the value too.
+            let max = fact.max_output() - 1;
+            let mut short = short_line(0);
+            for line in (1..).map(short_line) {
+                if short.len() + 1 + line.len() > max {
+                    break;
+                }
+                short.push('\n');
+                short.push_str(&line);
+            }
+            let long = format!("{} {rest}", "\"".repeat(max - rest.len() - 1));
+            assert_eq!(long.len(), max);
+            for value in [short, long] {
+                let start = &value[..60];
+                assert!(fact.can_print(&value), "{id} {start}");
+                let mut fake =
+                    Fake::new(&[("os_release", Ok("debian 13")), (fact.name(), Ok(&value))]);
+                let lines = run_ids(&library, &[id], &mut fake);
+                let outputs = &lines[0].outputs;
+                let items = outputs["items"].as_array().unwrap();
+                assert_eq!(items.len(), value.lines().count(), "{id} {start}");
+                let bytes = json!({"items": items, "results": outputs["results"]})
+                    .to_string()
+                    .len();
+                let factor = usize::try_from(gateway::limits::result_factor(fact)).unwrap();
+                let bound = fact.max_output() * factor;
+                // The key names of one result, which the room of the test above holds.
+                let names = 128;
+                assert!(bytes <= bound + names, "{id} {start}: {bytes} > {bound}");
+            }
+        }
     }
 
     /// The bytes of one result whose value repeats the line up to the `max_output` of the fact, with
@@ -2047,11 +2147,11 @@ read = [
         format!("{}.service", "\\".repeat(255 - ".service".len()))
     }
 
-    /// One result of `listening_ports` takes at most `RESULT_FACTOR` times its value.
+    /// One result of `listening_ports` takes at most its factor times its value.
     #[test]
     fn a_result_of_listening_ports_stays_within_its_factor() {
         let fact = Fact::ListeningPorts;
-        let bound = fact.max_output() as u64 * gateway::limits::RESULT_FACTOR;
+        let bound = fact.max_output() as u64 * gateway::limits::result_factor(fact);
         for unit in ["-", &longest_service()] {
             let line = format!("tcp 1 non-local {unit} no");
             let bytes = largest_result("firewall-open-ports-ruled", fact, &line, "tcp/1");
@@ -2059,8 +2159,8 @@ read = [
         }
     }
 
-    /// One result of `active_units` takes at most `ACTIVE_UNITS_FACTOR` times its value. With the
-    /// longest names it takes more than `RESULT_FACTOR` times, so the fact needs its own factor.
+    /// One result of `active_units` takes at most its factor times its value. With the longest names
+    /// it takes more than the factor of `listening_ports`, so the fact needs a larger one.
     #[test]
     fn a_result_of_active_units_stays_within_its_factor() {
         let fact = Fact::ActiveUnits;
@@ -2075,12 +2175,12 @@ read = [
                 ("service-restart-loop", "- active running 6"),
             ] {
                 let bytes = bytes(id, name, rest);
-                let bound = max * gateway::limits::ACTIVE_UNITS_FACTOR;
+                let bound = max * gateway::limits::result_factor(fact);
                 assert!(bytes <= bound, "{id}: {bytes} > {bound}");
             }
         }
         let bytes = bytes("service-failed-units", &longest, "- failed failed 0");
-        let bound = max * gateway::limits::RESULT_FACTOR;
+        let bound = max * gateway::limits::result_factor(Fact::ListeningPorts);
         assert!(bytes > bound, "{bytes} <= {bound}");
     }
 }

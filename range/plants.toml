@@ -1307,6 +1307,195 @@ check = "service-kdump-off"
 distributions = ["ubuntu 24.04"]
 planted = [{ action = "install_package", name = "kdump-tools", version = "1:1.10.3ubuntu2" }]
 values = [{ fact = "unit", argument = "kdump-tools.service", planted_value = "enabled active", clean_value = "not-found" }]
+# The checks of the accounts. They come after every base plant that installs a package or starts a
+# service, because an odd entry of /etc/passwd can stop the scripts of a package. guest and guest2
+# have an empty password. No password opens any other planted account: a password field holds
+# seawall-range-no-password, which is no hash, or the account has no line in /etc/shadow. A clean
+# machine gets no account. The values of accounts and groups hold only some of the lines of a
+# machine: those that the check finds, and a few of the image that it must not find.
+
+[[plant]]
+check = "accounts-empty-password"
+planted = [{ action = "useradd", name = "guest2", uid = 2002, shell = "/bin/bash", password = "empty" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest 2000 2000 /bin/bash empty 0 99999 7 -1 -1 no yes 0700 no yes\nguest2 2002 2002 /bin/bash empty 0 99999 7 -1 -1 yes yes 0777 no yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-password-shadowed"
+planted = [{ action = "append_line", path = "/etc/passwd", line = "guest3:seawall-range-no-password:2003:100::/nonexistent:/usr/sbin/nologin" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest3 2003 100 /usr/sbin/nologin in-passwd -1 -1 -1 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-root-locked"
+planted = [{ action = "set_field", path = "/etc/shadow", name = "root", field = 2, value = "seawall-range-no-password" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-root-locked-or-set"
+not_on_range = "an empty root password opens the machine to the whole range network"
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash empty 0 99999 7 -1 -1 no yes 0700 yes yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-duplicate-name"
+planted = [
+  { action = "append_line", path = "/etc/passwd", line = "dupname:x:2008:100::/nonexistent:/usr/sbin/nologin" },
+  { action = "append_line", path = "/etc/passwd", line = "dupname:x:2009:100::/nonexistent:/usr/sbin/nologin" },
+]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\ndupname 2008 100 /usr/sbin/nologin locked -1 -1 -1 -1 -1 no yes absent no -\ndupname 2009 100 /usr/sbin/nologin locked -1 -1 -1 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-duplicate-uid"
+# The user id of guest, whose line comes first.
+planted = [{ action = "append_line", path = "/etc/passwd", line = "guest4:x:2000:100::/nonexistent:/usr/sbin/nologin" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest 2000 2000 /bin/bash empty 0 99999 7 -1 -1 no yes 0700 no yes\nguest4 2000 100 /usr/sbin/nologin locked -1 -1 -1 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-encrypt-method"
+# A clean Ubuntu machine has the SHA512 of its image, which is clean too.
+planted = [{ action = "append_line", path = "/etc/login.defs", line = "ENCRYPT_METHOD MD5" }]
+values = [{ fact = "config_value", argument = "login_defs ENCRYPT_METHOD", planted_value = "MD5", clean_value = "YESCRYPT" }]
+
+[[plant]]
+check = "accounts-home-owner-mode"
+# The account is the one of accounts-empty-password.
+planted = [{ action = "chmod", path = "/home/guest2", mode = "0777" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest 2000 2000 /bin/bash empty 0 99999 7 -1 -1 no yes 0700 no yes\nguest2 2002 2002 /bin/bash empty 0 99999 7 -1 -1 yes yes 0777 no yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-invalid-shell-locked"
+# The three plants of accounts-existing-* change the aging fields after this one.
+planted = [
+  { action = "append_line", path = "/etc/passwd", line = "svcplant:x:2007:100::/nonexistent:/usr/sbin/nologin" },
+  { action = "append_line", path = "/etc/shadow", line = "svcplant:seawall-range-no-password:20000:1:365:7:30::" },
+]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nsvcplant 2007 100 /usr/sbin/nologin set 0 99999 7 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-root-gid0"
+not_on_range = "the files that root makes would get the wrong group, which breaks services of the image"
+values = [{ fact = "accounts", planted_value = "root 0 100 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-root-path"
+# The last PATH line counts. The one of the Ubuntu image adds three folders that no check finds.
+planted = [{ action = "append_line", path = "/etc/environment", line = 'PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/tmp"' }]
+values = [{ fact = "root_path", planted_value = "/usr/local/sbin directory 0755 root root\n/usr/local/bin directory 0755 root root\n/usr/sbin directory 0755 root root\n/usr/bin directory 0755 root root\n/sbin directory 0755 root root\n/bin directory 0755 root root\n/tmp directory 1777 root root", clean_value = "/usr/local/sbin directory 0755 root root\n/usr/local/bin directory 0755 root root\n/usr/sbin directory 0755 root root\n/usr/bin directory 0755 root root\n/sbin directory 0755 root root\n/bin directory 0755 root root" }]
+
+[[plant]]
+check = "accounts-shadow-group-empty"
+# svcplant has no login shell, so no account with an empty password reads /etc/shadow.
+planted = [{ action = "set_field", path = "/etc/group", name = "shadow", field = 4, value = "svcplant" }]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+
+[[plant]]
+check = "accounts-system-no-shell"
+planted = [{ action = "set_field", path = "/etc/passwd", name = "daemon", field = 7, value = "/bin/bash" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /bin/bash locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-uid0-only-root"
+planted = [{ action = "append_line", path = "/etc/passwd", line = "toor:x:0:0::/root:/usr/sbin/nologin" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\ntoor 0 0 /usr/sbin/nologin locked -1 -1 -1 -1 -1 no yes 0700 yes yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "groups-gid0-only-root"
+planted = [{ action = "append_line", path = "/etc/group", line = "wheel0:x:0:" }]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\nwheel0 0 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+
+[[plant]]
+check = "accounts-existing-max-age"
+# The three aging plants change svcplant of accounts-invalid-shell-locked, which has a password.
+planted = [{ action = "set_field", path = "/etc/shadow", name = "svcplant", field = 5, value = "99999" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nsvcplant 2007 100 /usr/sbin/nologin set 0 99999 7 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-existing-min-age"
+planted = [{ action = "set_field", path = "/etc/shadow", name = "svcplant", field = 4, value = "0" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nsvcplant 2007 100 /usr/sbin/nologin set 0 99999 7 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-existing-inactive"
+planted = [{ action = "set_field", path = "/etc/shadow", name = "svcplant", field = 7, value = "" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nsvcplant 2007 100 /usr/sbin/nologin set 0 99999 7 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-gid-exists"
+planted = [{ action = "append_line", path = "/etc/passwd", line = "guest5:x:2005:4242::/nonexistent:/usr/sbin/nologin" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest5 2005 4242 /usr/sbin/nologin locked -1 -1 -1 -1 -1 no no absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-home-exists"
+# With no line in /etc/shadow, no password opens the account.
+planted = [{ action = "append_line", path = "/etc/passwd", line = "guest6:x:2006:100::/home/guest6:/bin/bash" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest6 2006 100 /bin/bash locked -1 -1 -1 -1 -1 no yes absent no -", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-inactive"
+# The last line of the key counts, here and in /etc/login.defs.
+planted = [{ action = "append_line", path = "/etc/default/useradd", line = "INACTIVE=-1" }]
+clean = [{ action = "append_line", path = "/etc/default/useradd", line = "INACTIVE=45" }]
+values = [{ fact = "config_value", argument = "useradd_defaults INACTIVE", planted_value = "-1", clean_value = "45" }]
+
+[[plant]]
+check = "accounts-last-change-past"
+# Day 29000 is in the year 2049.
+planted = [{ action = "set_field", path = "/etc/shadow", name = "guest2", field = 3, value = "29000" }]
+values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7 -1 -1 no yes 0700 yes yes\nguest 2000 2000 /bin/bash empty 0 99999 7 -1 -1 no yes 0700 no yes\nguest2 2002 2002 /bin/bash empty 0 99999 7 -1 -1 yes yes 0777 no yes", clean_value = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes\ndaemon 1 1 /usr/sbin/nologin locked 0 99999 7 -1 -1 no yes 0755 yes no\nsync 4 65534 /bin/sync locked 0 99999 7 -1 -1 no yes 0755 yes no\nseawall-read 999 989 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes\nseawall-write 995 987 /bin/sh locked -1 -1 -1 -1 -1 no yes 0700 yes yes" }]
+
+[[plant]]
+check = "accounts-nologin-not-in-shells"
+planted = [{ action = "append_line", path = "/etc/shells", line = "/usr/sbin/nologin" }]
+values = [{ fact = "shells", planted_value = "/bin/sh\n/bin/bash\n/usr/sbin/nologin", clean_value = "/bin/sh\n/bin/bash" }]
+
+[[plant]]
+check = "accounts-pass-max-days"
+planted = [{ action = "append_line", path = "/etc/login.defs", line = "PASS_MAX_DAYS 99999" }]
+clean = [{ action = "append_line", path = "/etc/login.defs", line = "PASS_MAX_DAYS 365" }]
+values = [{ fact = "config_value", argument = "login_defs PASS_MAX_DAYS", planted_value = "99999", clean_value = "365" }]
+
+[[plant]]
+check = "accounts-pass-min-days"
+planted = [{ action = "append_line", path = "/etc/login.defs", line = "PASS_MIN_DAYS 0" }]
+clean = [{ action = "append_line", path = "/etc/login.defs", line = "PASS_MIN_DAYS 1" }]
+values = [{ fact = "config_value", argument = "login_defs PASS_MIN_DAYS", planted_value = "0", clean_value = "1" }]
+
+[[plant]]
+check = "accounts-pass-warn-age"
+planted = [{ action = "append_line", path = "/etc/login.defs", line = "PASS_WARN_AGE 0" }]
+clean = [{ action = "append_line", path = "/etc/login.defs", line = "PASS_WARN_AGE 7" }]
+values = [{ fact = "config_value", argument = "login_defs PASS_WARN_AGE", planted_value = "0", clean_value = "7" }]
+
+[[plant]]
+check = "accounts-root-umask"
+# The values of shell_settings are those after the plant of accounts-shell-timeout too.
+planted = [{ action = "append_line", path = "/root/.bashrc", line = "umask 022" }]
+clean = [{ action = "append_line", path = "/root/.bashrc", line = "umask 027" }]
+values = [{ fact = "shell_settings", planted_value = "umask_system unset -\numask_root 022 -\ntmout 0 not-readonly", clean_value = "umask_system unset -\numask_root 027 -\ntmout 900 readonly" }]
+
+[[plant]]
+check = "accounts-shell-timeout"
+planted = [{ action = "write_file", path = "/etc/profile.d/seawall-range-tmout.sh", content = "TMOUT=0\n", mode = "0644", owner = "root", group = "root" }]
+clean = [{ action = "write_file", path = "/etc/profile.d/seawall-range-tmout.sh", content = "TMOUT=900\nreadonly TMOUT\nexport TMOUT\n", mode = "0644", owner = "root", group = "root" }]
+values = [{ fact = "shell_settings", planted_value = "umask_system unset -\numask_root 022 -\ntmout 0 not-readonly", clean_value = "umask_system unset -\numask_root 027 -\ntmout 900 readonly" }]
+
+[[plant]]
+check = "accounts-umask-login-defs"
+planted = [{ action = "append_line", path = "/etc/login.defs", line = "UMASK 022" }]
+clean = [{ action = "append_line", path = "/etc/login.defs", line = "UMASK 027" }]
+values = [{ fact = "config_value", argument = "login_defs UMASK", planted_value = "022", clean_value = "027" }]
+
+[[plant]]
+check = "groups-duplicate-gid"
+# The group id of users.
+planted = [{ action = "append_line", path = "/etc/group", line = "dupgrp:x:100:" }]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\ndupgrp 100 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
+
+[[plant]]
+check = "groups-duplicate-name"
+planted = [
+  { action = "append_line", path = "/etc/group", line = "dupgroup:x:2101:" },
+  { action = "append_line", path = "/etc/group", line = "dupgroup:x:2102:" },
+]
+values = [{ fact = "groups", planted_value = "root 0 -\nshadow 42 svcplant\nusers 100 -\ndupgroup 2101 -\ndupgroup 2102 -", clean_value = "root 0 -\nshadow 42 -\nusers 100 -" }]
 
 # The check runs on every release of its distributions, so its plants name the releases of the
 # range.

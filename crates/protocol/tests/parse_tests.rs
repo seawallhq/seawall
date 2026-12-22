@@ -2913,6 +2913,7 @@ fn root_folders_and_root_path() {
         "/sbin",
         "/bin",
     ];
+    let current = [vec!["."], default.clone()].concat();
     for (login_defs, environment, want) in [
         // With no ENV_SUPATH, the built-in folders of su and login.
         ("", "", default.clone()),
@@ -2945,6 +2946,16 @@ fn root_folders_and_root_path() {
             vec!["/s", "bin", "../x", "~/y"],
         ),
         ("ENV_SUPATH /s", "PATH=/a b:/a/", vec!["/s", "/a b", "/a/"]),
+        // The name alone: the current folder, then the folders without that entry.
+        ("ENV_SUPATH", "", current.clone()),
+        ("\tENV_SUPATH \t\r\n", "", current.clone()),
+        ("ENV_SUPATH /a\nENV_SUPATH\n", "", vec![".", "/a"]),
+        ("ENV_SUPATH\nENV_SUPATH /a\n", "", vec!["/a"]),
+        (
+            "ENV_SUPATH\nENV_SUPATHX\n#ENV_SUPATH /no\n",
+            "PATH=/bin:/c",
+            [current, vec!["/c"]].concat(),
+        ),
     ] {
         assert_eq!(
             root_folders(login_defs, environment).unwrap(),

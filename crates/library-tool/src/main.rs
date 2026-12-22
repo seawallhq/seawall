@@ -171,6 +171,27 @@ fn commands(action: &Action, role: Role) -> String {
                 q(line)
             )
         }
+        Action::Chmod { path, mode } => format!("chmod {} {}\n", q(mode), q(path)),
+        Action::SetField {
+            path,
+            name,
+            field,
+            value,
+        } => {
+            // cat writes into the file that is there, so its owner and mode stay. awk exits 1 for a
+            // name with no entry, which ends the script before the file changes.
+            let file = q(path);
+            format!(
+                "entries=$(mktemp)\n\
+                 awk -F: -v OFS=: -v name={} -v field={field} -v value={} \
+                 '$1 == name {{ $field = value; found = 1 }} {{ print }} END {{ exit !found }}' \
+                 {file} >\"$entries\"\n\
+                 cat \"$entries\" >{file}\n\
+                 rm -f \"$entries\"\n",
+                q(name),
+                q(value),
+            )
+        }
         Action::Systemctl { verb, unit } => {
             let command = match verb {
                 Verb::EnableNow => "enable --now",
@@ -242,11 +263,20 @@ mod tests {
         }
     }
 
-    /// Runs the commands of the action as a plant script does.
-    fn run(action: &Action) {
+    /// Whether the commands of the action, run as a plant script does, end well.
+    fn ends_well(action: &Action) -> bool {
         let script = format!("set -eu\numask 022\n{}", commands(action, Role::Planted));
         let status = Command::new("sh").args(["-c", &script]).status().unwrap();
-        assert!(status.success(), "{script}");
+        status.success()
+    }
+
+    /// Runs the commands of the action, which must end well.
+    fn run(action: &Action) {
+        assert!(ends_well(action), "{action:?}");
+    }
+
+    fn mode(path: &str) -> u32 {
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
     }
 
     fn id(flag: &str) -> String {
@@ -325,7 +355,7 @@ mod tests {
             owner: id("-un"),
             group: id("-gn"),
         };
-        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        let mode = || mode(&path);
         run(&action);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "it's\n%s\n");
         assert_eq!(mode(), 0o600);
@@ -337,5 +367,78 @@ mod tests {
         assert_eq!(mode(), 0o600);
         let text = commands(&action, Role::Planted);
         assert!(text.find("install ").unwrap() < text.find("printf ").unwrap());
+    }
+
+    #[test]
+    fn chmod_sets_the_mode() {
+        let dir = Temp::new("chmod");
+        let path = dir.path("a folder");
+        let action = Action::Chmod {
+            path: path.clone(),
+            mode: "0777".to_string(),
+        };
+        assert!(!ends_well(&action), "the path is absent");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for _ in 0..2 {
+            run(&action);
+            assert_eq!(mode(&path), 0o777);
+        }
+    }
+
+    #[test]
+    fn set_field_changes_one_field_of_each_entry_of_the_name() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = Temp::new("set-field");
+        let path = dir.path("shadow");
+        let before = "root:*:1:0:99999:7:::\ntwin:!:1::::::\nroot2:*:1::::::\ntwin:x:2:0:9:7:::\n";
+        std::fs::write(&path, before).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let file = || {
+            let meta = std::fs::metadata(&path).unwrap();
+            (meta.ino(), meta.uid(), meta.gid(), meta.mode())
+        };
+        let identity = file();
+        let set = |name: &str, field: usize, value: &str| Action::SetField {
+            path: path.clone(),
+            name: name.to_string(),
+            field,
+            value: value.to_string(),
+        };
+        // The second run of each action changes nothing.
+        for (action, after) in [
+            (
+                set("root", 2, "it's & a $1 text"),
+                "root:it's & a $1 text:1:0:99999:7:::\ntwin:!:1::::::\nroot2:*:1::::::\ntwin:x:2:0:9:7:::\n",
+            ),
+            (
+                set("twin", 7, "30"),
+                "root:it's & a $1 text:1:0:99999:7:::\ntwin:!:1::::30::\nroot2:*:1::::::\ntwin:x:2:0:9:7:30::\n",
+            ),
+            (
+                set("root", 6, ""),
+                "root:it's & a $1 text:1:0:99999::::\ntwin:!:1::::30::\nroot2:*:1::::::\ntwin:x:2:0:9:7:30::\n",
+            ),
+        ] {
+            for _ in 0..2 {
+                run(&action);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+                assert_eq!(file(), identity);
+            }
+        }
+        // A name with no entry fails, and the file stays.
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(!ends_well(&set("nobody", 2, "x")));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+        assert_eq!(file(), identity);
+        // So does a file that does not exist, and none is made.
+        let action = Action::SetField {
+            path: dir.path("gone"),
+            name: "root".to_string(),
+            field: 2,
+            value: "x".to_string(),
+        };
+        assert!(!ends_well(&action));
+        assert!(!Path::new(&dir.path("gone")).exists());
     }
 }

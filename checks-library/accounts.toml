@@ -1,10 +1,21 @@
-# The accounts area. The format is in "Check format" of docs/designs/check_library.md. The
-# accounts are the helper's closed account list of "Closed lists" in docs/designs/seawall.md, in
-# its order. account_state prints absent for an account that does not exist, which is clean.
-# The range plants the account guest.
+# The accounts area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "accounts" of docs/designs/check_library_catalogue.md. The fields of accounts, groups,
+# shells, root_path and shell_settings are in "Facts" there. The values that the range plants are in
+# range/plants.toml.
+#
+# The accounts of default-account-unlocked are the helper's closed account list of "Closed lists" in
+# docs/designs/seawall.md, in its order. account_state prints absent for an account that does not
+# exist, which is clean.
+#
+# "No login shell" is /usr/sbin/nologin or /bin/false. A number of -1 in the aging fields of accounts
+# is no limit. An unset key of a configuration file is a finding, because the default of the tool
+# is then in force: no maximum age, no inactive days or the umask 022. The helper does not perform
+# the steps config_set, account_lock_empty and account_nologin yet, so the advice of their checks
+# says what a person does.
 
 [defaults]
 area = "accounts"
+class = "human-only"
 distributions = ["debian 13", "ubuntu 24.04"]
 profiles = ["baseline", "strict"]
 exposure = "initial-access"
@@ -24,3 +35,269 @@ read = [
 ]
 fix = { step = "account_lock" }
 advice = "A default account is unlocked, and its well-known name makes it a target for password guessing. The fix locks the account. Whoever signs in as that account can no longer sign in."
+
+[[check]]
+id = "accounts-empty-password"
+title = "No account has an empty password"
+class = "reversible"
+read = [{ fact = "accounts", finding_when = { any_line = { 5 = { equals = "empty" } } } }]
+fix = { step = "account_lock_empty" }
+advice = "An account has an empty password, so anyone who reaches a login prompt can sign in as it. To fix it, lock its password with passwd -l <name>, or set a password with passwd <name>. A person or program that signs in with the empty password can no longer do so. A login with an SSH key goes on."
+
+[[check]]
+id = "accounts-password-shadowed"
+title = "Every password lives in the shadow file"
+read = [{ fact = "accounts", finding_when = { any_line = { 5 = { equals = "in-passwd" } } } }]
+advice = "An account has its password hash in /etc/passwd, which every user can read, so any user can try to guess the password offline. Move the hashes to /etc/shadow with pwconv, and then set a new password for the account. pwconv writes both files whole, so keep a copy of them first."
+
+[[check]]
+id = "accounts-root-locked"
+title = "Nobody logs in as root with a password"
+profiles = ["strict"]
+read = [{ fact = "accounts", finding_when = { any_line = { 1 = { equals = "root" }, 5 = { equals = "set" } } } }]
+advice = "root has a password, so a person who knows it can sign in as root and leaves no name of their own in the logs. When each administrator has an account with sudo, lock the password with passwd -l root. The password can be the only way in at the console when the server does not start, so decide first how you recover such a server."
+
+[[check]]
+id = "accounts-root-locked-or-set"
+title = "root has a password or is locked"
+read = [{ fact = "accounts", finding_when = { any_line = { 1 = { equals = "root" }, 5 = { equals = "empty" } } } }]
+advice = "root has an empty password, so anyone who reaches a login prompt or runs su becomes root. Lock the password now with passwd -l root, or set a strong one with passwd root. Then look for logins that you do not know, because the server was open."
+
+[[check]]
+id = "accounts-duplicate-name"
+title = "No two accounts share a name"
+exposure = "privilege-escalation"
+read = [{ fact = "accounts", finding_when = { duplicate_field = 1 } }]
+advice = "Two lines of /etc/passwd have the same account name. Programs use the first line, so the second account can be hidden from you, and a change can reach the wrong one. Decide which account is right. Then edit the files with vipw and vipw -s, and give the other one a name of its own or remove it."
+
+[[check]]
+id = "accounts-duplicate-uid"
+title = "No two accounts share a user id"
+exposure = "privilege-escalation"
+read = [{ fact = "accounts", finding_when = { duplicate_field = 2 } }]
+advice = "Two accounts have the same user id, so to the system they are one user: each can read, change and delete the files of the other. Decide which account keeps the id. Give the other one a free id with usermod -u <id> <name>, then correct the owner of its files outside its home folder."
+
+[[check]]
+id = "accounts-encrypt-method"
+title = "New passwords are hashed with yescrypt or SHA-512"
+class = "reversible"
+exposure = "privilege-escalation"
+read = [{ fact = "config_value", argument = "login_defs ENCRYPT_METHOD", finding_when = { not_in = ["YESCRYPT", "SHA512"] }, unset_is = "finding" }]
+fix = { step = "config_set", setting = "login_defs ENCRYPT_METHOD-YESCRYPT" }
+advice = "The tools that read /etc/login.defs hash a new password with a weak method, so a stolen hash is easy to guess. To fix it, set ENCRYPT_METHOD YESCRYPT in that file. The passwd command takes its method from the pam_unix.so line of /etc/pam.d/common-password, so read that line too. A password that is already set keeps its hash until it changes."
+
+[[check]]
+id = "accounts-home-owner-mode"
+title = "Login accounts own their home folder, closed to others"
+exposure = "privilege-escalation"
+read = [
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 15 = { equals = "no" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 13 = { mode_exceeds = "0750" }, 15 = { not_equals = "-" } } } },
+  { fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["sync", "shutdown", "halt"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 13 = { equals = "unreadable" } } } },
+]
+advice = "The home folder of a login account belongs to another user, is open to other users, or cannot be read by root. Another user can then read its files, or plant a file such as .ssh/authorized_keys. Set the owner with chown <name> <folder> and the mode with chmod 0750 <folder>. When a site shares the folder on purpose, or a web server reads files in it, move the shared files elsewhere first. An unreadable folder is often a network mount that refuses root."
+
+[[check]]
+id = "accounts-invalid-shell-locked"
+title = "Accounts without a valid shell are locked"
+profiles = ["strict"]
+exposure = "privilege-escalation"
+read = [{ fact = "accounts", finding_when = { any_line = { 4 = { in = ["/usr/sbin/nologin", "/bin/false"] }, 5 = { equals = "set" } } } }]
+advice = "An account with no login shell has a password. A service that does not look at the shell, such as a mail or FTP server, still accepts it. When nothing uses the password, lock it with passwd -l <name>. A program that signs in with it stops working, so find out first what uses the account."
+
+[[check]]
+id = "accounts-root-gid0"
+title = "root's primary group is group 0"
+exposure = "privilege-escalation"
+read = [{ fact = "accounts", finding_when = { any_line = { 1 = { equals = "root" }, 3 = { not_equals = "0" } } } }]
+advice = "The primary group of root is not group 0, so the files that root makes belong to another group, whose members can get access to them. Set it back with usermod -g 0 root. Then look for files of root with the wrong group and correct them."
+
+[[check]]
+id = "accounts-root-path"
+title = "root's PATH has no empty, relative or writable folder"
+exposure = "privilege-escalation"
+read = [
+  { fact = "root_path", finding_when = { any_line = { 2 = { equals = "relative" } } } },
+  { fact = "root_path", finding_when = { any_line = { 2 = { equals = "directory" }, 3 = { mode_exceeds = "0755" } } } },
+  { fact = "root_path", finding_when = { any_line = { 2 = { equals = "directory" }, 4 = { owner_not = "root" } } } },
+]
+advice = "A folder of root's PATH is relative, writable by others or not owned by root, so another user can place a program there that root runs. The folders come from ENV_SUPATH in /etc/login.defs and PATH in /etc/environment. Remove the folder, or give it to root with mode 0755. The entry . is the current folder: an empty element, or ENV_SUPATH with no value. A PATH in /etc/environment replaces that empty PATH for a login through su, and . is then about login.defs alone. Give ENV_SUPATH a value or remove its line."
+
+[[check]]
+id = "accounts-shadow-group-empty"
+title = "The shadow group has no members"
+exposure = "privilege-escalation"
+read = [{ fact = "groups", finding_when = { any_line = { 1 = { equals = "shadow" }, 3 = { not_equals = "-" } } } }]
+advice = "An account is a member of the group shadow, so it can read every password hash of the server and try to guess the passwords offline. Remove it with gpasswd -d <name> shadow. A service that checks passwords by itself can need the group, so find out first why the account is in it."
+
+[[check]]
+id = "accounts-system-no-shell"
+title = "System accounts have no login shell"
+class = "reversible"
+profiles = ["strict"]
+exposure = "privilege-escalation"
+read = [{ fact = "accounts", finding_when = { any_line = { 1 = { not_in = ["root", "sync", "shutdown", "halt", "seawall-read", "seawall-write"] }, 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 14 = { equals = "yes" } } } }]
+fix = { step = "account_nologin" }
+advice = "A system account has a login shell, so an attacker who gets into its service or its password can use it as a normal login. To fix it, run usermod -s /usr/sbin/nologin <name>. A person or job that signs in to the account, or runs a command through su without its own shell, can no longer do so. The check leaves out seawall-read and seawall-write, whose forced command needs their shell."
+
+[[check]]
+id = "accounts-uid0-only-root"
+title = "Only root has user id 0"
+exposure = "privilege-escalation"
+read = [{ fact = "accounts", finding_when = { any_line = { 1 = { not_equals = "root" }, 2 = { equals = "0" } } } }]
+advice = "An account other than root has user id 0, so it has every right of root under another name. An attacker can leave such an account to come back. When you do not know it, treat the server as broken into. Otherwise give the person an account with sudo, then remove this one with vipw and vipw -s. Do not use userdel, which can stop on the running processes of root."
+
+[[check]]
+id = "groups-gid0-only-root"
+title = "Only the root group has group id 0"
+exposure = "privilege-escalation"
+read = [{ fact = "groups", finding_when = { any_line = { 1 = { not_equals = "root" }, 2 = { equals = "0" } } } }]
+advice = "A group other than root has group id 0, so its members can open each file that the group root can. Decide what the group is for. Give it a free id with groupmod -g <id> <name>, or remove its line with vigr, and correct the group of its files."
+
+[[check]]
+id = "accounts-existing-inactive"
+title = "Existing accounts lock after inactivity"
+profiles = ["strict"]
+exposure = "hardening"
+read = [
+  { fact = "accounts", finding_when = { any_line = { 5 = { equals = "set" }, 9 = { equals = "-1" } } } },
+  { fact = "accounts", finding_when = { any_line = { 5 = { equals = "set" }, 9 = { int_above = 45 } } } },
+]
+advice = "An account with a password stays open for more than 45 days after the password expires, or for ever, so an account that nobody uses is not closed. Run chage -I 45 <name>. When the password has already expired for more than 45 days, this locks the account at once, so first read chage -l <name>. root counts as well, and a locked root password can cut off the console."
+
+[[check]]
+id = "accounts-existing-max-age"
+title = "Existing passwords expire within 365 days"
+profiles = ["strict"]
+exposure = "hardening"
+read = [
+  { fact = "accounts", finding_when = { any_line = { 5 = { equals = "set" }, 7 = { equals = "-1" } } } },
+  { fact = "accounts", finding_when = { any_line = { 5 = { equals = "set" }, 7 = { int_above = 365 } } } },
+]
+advice = "An account has a password with no maximum age, or one above 365 days, so a stolen password works for a long time. Run chage -M 365 <name>. A password older than that expires at once: the person must change it at the next login, and a program that signs in with it stops. So first read the date of the last change with chage -l <name>. root counts as well."
+
+[[check]]
+id = "accounts-existing-min-age"
+title = "Existing passwords have a minimum age of one day"
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "accounts", finding_when = { any_line = { 5 = { equals = "set" }, 6 = { int_below = 1 } } } }]
+advice = "An account can change its password again on the same day, so a person can go through the password history and return to the old one. Run chage -m 1 <name>. The person then waits a day after a change, also when the new password leaked, and root can still set a new one at any time."
+
+[[check]]
+id = "accounts-gid-exists"
+title = "Every account's primary group exists"
+exposure = "hardening"
+read = [{ fact = "accounts", finding_when = { any_line = { 12 = { equals = "no" } } } }]
+advice = "The primary group of an account is not in /etc/group. A group made later can get that id, and its members then get access to the files of the account. Decide which group is right and set it with usermod -g <group> <name>, or make the group with groupadd -g <id> <group>."
+
+[[check]]
+id = "accounts-home-exists"
+title = "Every login account's home folder exists"
+exposure = "hardening"
+read = [{ fact = "accounts", finding_when = { any_line = { 4 = { not_in = ["/usr/sbin/nologin", "/bin/false"] }, 13 = { in = ["absent", "unreadable"] } } } }]
+advice = "The home folder of a login account does not exist, or root cannot read it, so the person starts in / and their settings are missing. Make the folder with mkhomedir_helper <name>, or correct it with usermod -d <folder> <name>. When nobody uses the account, remove it. An unreadable folder is often a network mount that is down or refuses root."
+
+[[check]]
+id = "accounts-inactive"
+title = "Accounts lock 45 days after their password expires"
+class = "reversible"
+profiles = ["strict"]
+exposure = "hardening"
+read = [
+  { fact = "config_value", argument = "useradd_defaults INACTIVE", finding_when = { equals = "-1" }, unset_is = "finding" },
+  { fact = "config_value", argument = "useradd_defaults INACTIVE", finding_when = { int_above = 45 }, unset_is = "finding" },
+]
+fix = { step = "config_set", setting = "useradd_defaults INACTIVE-45" }
+advice = "A new account stays open for more than 45 days after its password expires, or for ever. To fix it, run useradd -D -f 45, which sets INACTIVE=45 in /etc/default/useradd. It applies to accounts made later, and accounts-existing-inactive finds the ones that exist. A person who returns after a long absence can no longer sign in."
+
+[[check]]
+id = "accounts-last-change-past"
+title = "No password change date lies in the future"
+exposure = "hardening"
+read = [{ fact = "accounts", finding_when = { any_line = { 11 = { equals = "yes" } } } }]
+advice = "The last password change of an account lies in the future, so the password does not expire until that day has passed. The clock of the server was wrong, or a person changed the date to avoid the expiry. Check the clock with timedatectl and find out who changed the account. Then let the person set a new password, which also sets the date."
+
+[[check]]
+id = "accounts-nologin-not-in-shells"
+title = "nologin is not listed as a valid shell"
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "shells", finding_when = { has_line = "/usr/sbin/nologin" }, unset_is = "clean" }]
+advice = "/etc/shells lists /usr/sbin/nologin as a valid login shell. A service that reads the file, such as an FTP server, then accepts accounts that must not sign in. Remove the line. A service that relies on it for accounts without a shell stops accepting them."
+
+[[check]]
+id = "accounts-pass-max-days"
+title = "New passwords expire within 365 days"
+class = "reversible"
+profiles = ["strict"]
+exposure = "hardening"
+read = [
+  { fact = "config_value", argument = "login_defs PASS_MAX_DAYS", finding_when = { equals = "-1" }, unset_is = "finding" },
+  { fact = "config_value", argument = "login_defs PASS_MAX_DAYS", finding_when = { int_above = 365 }, unset_is = "finding" },
+]
+fix = { step = "config_set", setting = "login_defs PASS_MAX_DAYS-365" }
+advice = "The password of a new account never expires, or only after more than 365 days. To fix it, set PASS_MAX_DAYS 365 in /etc/login.defs. It applies to accounts made later, and accounts-existing-max-age finds the ones that exist. A program that signs in with a password stops when it expires. Current advice of NIST is against forced expiry, so follow the rules that your site has."
+
+[[check]]
+id = "accounts-pass-min-days"
+title = "A new password cannot change again for one day"
+class = "reversible"
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "config_value", argument = "login_defs PASS_MIN_DAYS", finding_when = { int_below = 1 }, unset_is = "finding" }]
+fix = { step = "config_set", setting = "login_defs PASS_MIN_DAYS-1" }
+advice = "A person with a new account can change the password many times in one day, and so return to an old one. To fix it, set PASS_MIN_DAYS 1 in /etc/login.defs. It applies to accounts made later, and accounts-existing-min-age finds the ones that exist. A person who sets a password that leaks must ask an administrator to change it on that day."
+
+[[check]]
+id = "accounts-pass-warn-age"
+title = "Users are warned 7 days before a password expires"
+class = "reversible"
+exposure = "hardening"
+read = [{ fact = "config_value", argument = "login_defs PASS_WARN_AGE", finding_when = { int_below = 7 }, unset_is = "finding" }]
+fix = { step = "config_set", setting = "login_defs PASS_WARN_AGE-7" }
+advice = "A person with a new account gets less than 7 days of warning before the password expires, and can lose access. To fix it, set PASS_WARN_AGE 7 in /etc/login.defs. It applies to accounts made later. Set it for an account that exists with chage -W 7 <name>."
+
+[[check]]
+id = "accounts-root-umask"
+title = "root's umask closes new files to others"
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "shell_settings", finding_when = { any_line = { 1 = { equals = "umask_root" }, 2 = { not_in = ["027", "077"] } } } }]
+advice = "No shell file sets the umask 027 or 077 for root, so other users can read the files that root makes in a shell. Write the line umask 027 in /root/.bashrc. A service that reads a file that root makes later, such as a web server, then needs its group on that file. The check reads shell files only. It does not see a umask that only PAM sets, because its value depends on the way of login, and it reports that server too."
+
+[[check]]
+id = "accounts-shell-timeout"
+title = "Idle shells close after 15 minutes"
+profiles = ["strict"]
+exposure = "hardening"
+read = [
+  { fact = "shell_settings", finding_when = { any_line = { 1 = { equals = "tmout" }, 2 = { in = ["unset", "0", "other"] } } } },
+  { fact = "shell_settings", finding_when = { any_line = { 1 = { equals = "tmout" }, 2 = { int_above = 900 } } } },
+  { fact = "shell_settings", finding_when = { any_line = { 1 = { equals = "tmout" }, 3 = { equals = "not-readonly" } } } },
+]
+advice = "An idle shell stays open for more than 15 minutes, or a user can turn the limit off, so a person who finds an open session can use it. Write the lines TMOUT=900, readonly TMOUT and export TMOUT in a file such as /etc/profile.d/tmout.sh. A shell that waits at its prompt for 15 minutes then closes, also one inside screen or tmux. A user can still start another shell without the limit."
+
+[[check]]
+id = "accounts-umask-login-defs"
+title = "New files are private to their owner by default"
+class = "reversible"
+profiles = ["strict"]
+exposure = "hardening"
+read = [{ fact = "config_value", argument = "login_defs UMASK", finding_when = { not_in = ["027", "077"] }, unset_is = "finding" }]
+fix = { step = "config_set", setting = "login_defs UMASK-027" }
+advice = "A login gives new files a mode that lets every user read them. To fix it, set UMASK 027 in /etc/login.defs. Change the UMASK line that is there instead of adding a second one, because pam_umask and the other tools can choose different lines. A shared folder or a web server that relies on files that everyone can read then needs a common group."
+
+[[check]]
+id = "groups-duplicate-gid"
+title = "No two groups share a group id"
+exposure = "hardening"
+read = [{ fact = "groups", finding_when = { duplicate_field = 2 } }]
+advice = "Two groups have the same group id, so to the system they are one group: a member of either gets the files of both. Decide which group keeps the id. Give the other one a free id with groupmod -g <id> <name>, then correct the group of its files."
+
+[[check]]
+id = "groups-duplicate-name"
+title = "No two groups share a name"
+exposure = "hardening"
+read = [{ fact = "groups", finding_when = { duplicate_field = 1 } }]
+advice = "Two lines of /etc/group have the same group name. Programs use the first line, so a member that only the second one lists can miss rights, and a change can reach the wrong group. Decide which line is right, then edit the files with vigr and vigr -s."

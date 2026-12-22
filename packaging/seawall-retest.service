@@ -16,8 +16,8 @@ User=seawall-retest
 Group=seawall-retest
 UMask=0077
 ExecStart=/usr/local/bin/seawall retest
-# The read timeout of seawall retest, 59460 seconds, plus a minute.
-TimeoutStartSec=59520
+# The read timeout of seawall retest, 66060 seconds, plus a minute.
+TimeoutStartSec=66120
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
