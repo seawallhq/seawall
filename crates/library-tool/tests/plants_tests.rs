@@ -4,6 +4,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -128,12 +131,15 @@ fn the_same_input_gives_the_same_script() {
 
 #[test]
 fn a_closed_standard_output_is_one_line_and_exit_1() {
-    let (reader, writer) = std::io::pipe().unwrap();
-    drop(reader);
+    // Not a pipe with a dropped reader: a process that another test starts at that moment can
+    // hold a copy of the reader, and the write then succeeds. The shutdown belongs to the socket
+    // and not to one descriptor, so a copy changes nothing.
+    let (stdout, _peer) = UnixStream::pair().unwrap();
+    stdout.shutdown(Shutdown::Write).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_seawall-library"))
         .args(["plants", "debian-planted"])
         .env_remove("SEAWALL_RANGE_MACHINES")
-        .stdout(writer)
+        .stdout(OwnedFd::from(stdout))
         .output()
         .unwrap();
     assert_refused(&output, 1, "closed standard output");

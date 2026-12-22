@@ -552,7 +552,7 @@ pub struct Service {
     socket: PathBuf,
 }
 
-/// How long a starting service has for its socket.
+/// How long a starting service has to accept a connection on its socket.
 const SOCKET_WAIT: Duration = Duration::from_secs(30);
 
 /// How long a service has to end after SIGTERM, before SIGKILL.
@@ -560,8 +560,13 @@ const STOP_WAIT: Duration = Duration::from_secs(10);
 
 impl Service {
     /// Starts the program with its standard output and error appended to the log, and waits up
-    /// to 30 seconds for its socket. The socket is removed first, so it is there only once this
-    /// process listens.
+    /// to 30 seconds until a connection to its socket succeeds. The file alone is not enough: it
+    /// is there before the process listens, and a connection is refused until then. An old socket
+    /// file is removed first, so that the connection can only reach this process.
+    ///
+    /// The connection is closed at once and sends no request. The service can count it for a
+    /// moment against its limit (4 for each user in the gateway, 8 in the executor). That is
+    /// harmless here, because the cases make their calls one after another.
     pub fn start(
         program: &Path,
         args: &[OsString],
@@ -592,15 +597,16 @@ impl Service {
         };
         let start = Instant::now();
         loop {
-            if is_socket(socket) {
-                return Ok(service);
-            }
+            let refused = match try_connect(socket) {
+                Ok(()) => return Ok(service),
+                Err(e) => e,
+            };
             if let Ok(Some(status)) = service.child.try_wait() {
                 return Err(format!("{what} stopped at its start: {status}"));
             }
             if start.elapsed() >= SOCKET_WAIT {
                 return Err(format!(
-                    "{what} had no socket within {} seconds",
+                    "{what} accepted no connection within {} seconds: {refused}",
                     SOCKET_WAIT.as_secs()
                 ));
             }
@@ -647,15 +653,15 @@ impl Drop for Service {
     }
 }
 
+/// Connects to the socket and closes the connection.
 #[cfg(unix)]
-fn is_socket(path: &Path) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())
+fn try_connect(socket: &Path) -> std::io::Result<()> {
+    std::os::unix::net::UnixStream::connect(socket).map(drop)
 }
 
 #[cfg(not(unix))]
-fn is_socket(_path: &Path) -> bool {
-    false
+fn try_connect(_socket: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The result of one call of the command line.
@@ -1469,6 +1475,66 @@ mod tests {
             ),
             Some(SIGKILL)
         );
+    }
+
+    /// Starts a service whose program is the `sh` script, in a new folder. The folder holds
+    /// `stale`, a socket file where nothing listens, and `live`, the socket of the returned
+    /// listener. The script starts in the folder, and the socket of the service is `s`.
+    #[cfg(unix)]
+    fn start_script(
+        name: &str,
+        script: &str,
+    ) -> (
+        PathBuf,
+        std::os::unix::net::UnixListener,
+        Result<Service, String>,
+    ) {
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("range-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        drop(UnixListener::bind(dir.join("stale")).unwrap());
+        let live = UnixListener::bind(dir.join("live")).unwrap();
+        live.set_nonblocking(true).unwrap();
+        let args = [
+            "-c".into(),
+            format!("cd \"$1\" || exit 1; {script}").into(),
+            "sh".into(),
+            dir.clone().into_os_string(),
+        ];
+        let started = Service::start(
+            Path::new("sh"),
+            &args,
+            &dir.join("s"),
+            &dir.join("log"),
+            name,
+        );
+        (dir, live, started)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_service_has_started_once_it_accepts_a_connection() {
+        let (dir, live, started) = start_script(
+            "accepts",
+            "mv stale s; sleep 1; mv -f live s; exec sleep 60",
+        );
+        let service = started.unwrap_or_else(|e| panic!("{e}"));
+        // The start has connected to the live socket, not only seen the stale file.
+        live.accept().unwrap();
+        drop(service);
+        assert!(!dir.join("s").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_service_that_ends_before_it_accepts_has_not_started() {
+        let (dir, _live, started) = start_script("ends", "mv stale s; sleep 1; exit 7");
+        let error = started.err().expect("the service has not started");
+        assert!(error.contains("stopped at its start"), "{error}");
+        assert!(!dir.join("s").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
