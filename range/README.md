@@ -123,7 +123,7 @@ The variables:
 | `SEAWALL_RANGE_HELPER` | None: `up.sh` builds the helper | The absolute path of an amd64 helper binary to install on the machines. Without it, `up.sh` runs `cargo run --locked -p xtask -- helper-build --target x86_64-unknown-linux-musl` from the repository root and installs `target/helper/seawall-helper-x86_64`. Either binary must match the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. |
 | `SEAWALL_RANGE_PLANTS` | None: `up.sh` runs `seawall-library plants` | The absolute path of a folder of plant scripts, `<name>.sh` and `<name>.<variant>.sh`, as `seawall-library plants` writes them. Without it, `up.sh` runs `cargo run --locked -p library-tool -- plants <name> [<variant>]` from the repository root, with `SEAWALL_RANGE_MACHINES` passed on. |
 
-A run of four machines on the owner's range host took 47 to 78 seconds for `up.sh` with the images already downloaded, and less than a second for `down.sh`.
+In an `integration` run of 2026-12-21 on a GitHub-hosted runner, `up.sh` took 80 seconds for the six machines. The helper build took about 8 seconds and the download of both images 19. The machines were ready 53 seconds after the first one started. `down.sh` took about a second.
 
 ### What a run leaves in the range folder
 
@@ -137,7 +137,7 @@ A run of four machines on the owner's range host took 47 to 78 seconds for `up.s
 *   `<dir>/run/approvers.target`: the approvers file of the targets, one line `range-approver ssh-ed25519 <base64 public key> range-approver`. Each machine gets it as `/etc/seawall-target/approvers`.
 *   `<dir>/run/known_hosts`: the host keys of the run, one line for each forward on `127.0.0.1`.
 *   `<dir>/run/<name>.qga`: the Unix socket of a machine's admin channel, which "The admin channel" describes.
-*   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`. A machine restarted with a variant writes `<name>.<variant>.console` and `<name>.<variant>.qemu.log`, and one restarted by `--variant-end` writes `<name>.base.console` and `<name>.base.qemu.log`. `<name>.console-file` names the console file of the last start.
+*   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`. A machine restarted with a variant writes `<name>.<variant>.console` and `<name>.<variant>.qemu.log`, and one restarted by `--variant-end` writes `<name>.base.console` and `<name>.base.qemu.log`. When a log of that name exists from an earlier start, the new name also gets a number, such as `<name>.<variant>.2.console` or `<name>.base.3.qemu.log`. `<name>.console-file` names the console file of the last start.
 *   `<dir>/run/<name>.variant`: the name of the variant that a machine runs, while it runs one.
 *   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs, the variant ones among them, after a failed `up.sh` or after `down.sh`.
 
@@ -170,7 +170,7 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o
 
 The QEMU guest agent gives each machine a second way in, which SSH and sudo do not control. `up.sh` gives each machine a `virtio-serial` port named `org.qemu.guest_agent.0`, on the Unix socket `<dir>/run/<name>.qga` of the range host. `provision.sh` installs `qemu-guest-agent` from the machine's apt snapshot and starts it. The agent runs as root and answers JSON commands on the port, such as `guest-exec` and `guest-file-read`.
 
-The cases `signed-plans` and `one-sudo` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
+The cases `signed-plans` and `one-sudo` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. After a failed case, the test also reads the state of the apt jobs of the `default` machines through it. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
 
 ## The range test
 
@@ -222,13 +222,13 @@ Each case writes a scope file of its own in the scratch folder, with only the ta
 
 The options:
 
-*   `--case <name>` runs one case, and first the cases it needs: `build` for a case that uses a gateway, and `check` and `fix-closes` for `reverse`.
+*   `--case <name>` runs one case, and first the cases it needs: `build` for a case that uses a gateway, and `check` and `fix-closes` for `reverse`. After `fix-closes`, it also runs `reverse`, so that no fix stays applied.
 *   `--distribution <debian-13|ubuntu-24.04>` runs every case on the machines of one distribution. It goes with `up.sh --distribution`.
-*   `--export <folder>` copies the checked export of the fix cases' record to a folder that must not exist yet.
+*   `--export <folder>` copies the checked export of the fix cases' record to a folder that must not exist yet. The parent of the folder must exist.
 *   `--out <folder>` writes the helper calls of `signed-plans` to `<folder>/signed-plans.jsonl`.
 *   `--bless-expected` writes the expected files of the default machines from the range, for review in a pull request.
 
-Each case prints `ok <case>`, or `skip <case>: <reason>` when it needs a machine of another distribution. The first failure prints `FAIL <case>: <what differed>` and stops the run. The last line is `range-test: PASS` (exit 0) or `range-test: FAIL <case>` (exit 1). A usage error exits 2. [crates/range-test/README.md](../crates/range-test/README.md) gives each case in full.
+Each case prints `ok <case>`, or `skip <case>: <reason>` when it needs a machine of another distribution. The first failure prints `FAIL <case>: <what differed>` and stops the run. After it comes one line for each `default` machine with the state of its apt jobs. The last line is `range-test: PASS` (exit 0) or `range-test: FAIL <case>` (exit 1). A usage error exits 2. [crates/range-test/README.md](../crates/range-test/README.md) gives each case in full.
 
 The `integration` workflow runs the test through `scripts/check-integration.sh` on a GitHub-hosted runner, as [AGENTS.md](../AGENTS.md) "The integration check" says, with `--export <dir>/fixes-record` and `--out <dir>/signed-plans-record`. Then the step `conform` converts the export with `seawall-record-trace`, and `everystate conform` checks each plan's lines against `specs/Record.tla` and `specs/FixFlow.tla` ([specs/README.md](../specs/README.md), "Trace conformance"). The same step checks the helper calls of `signed-plans` against `specs/SignedPlans.tla` ([specs/README.md](../specs/README.md), "The signed-plans trace"). The proof that a record with a line out of order fails is `scripts/tests/test_record_conform.sh` in `scripts/check.sh`. The stub test of `check-integration.sh` covers only how the step is wired. The workflow uploads the export as the artifact `fixes-record` and the helper calls as the artifact `signed-plans-record`. The record of one such run is in [docs/runs/fixes/](../docs/runs/fixes/README.md), and the reason that each refused plan returned in a CI run is in [docs/runs/signed-plans/](../docs/runs/signed-plans/README.md). The record of a run on the owner's range host is not published, because its lines name the user that ran the test.
 
@@ -275,7 +275,7 @@ A `default` machine lets the checks read the state of a stock cloud image. It di
 *   The run's host key in place of the image's own host keys.
 *   The package lists and cache of the snapshot under `/var/lib/seawall-range/apt/`, which no apt command of the image reads.
 
-It keeps the image's apt sources, its apt timers, its default account (`debian` or `ubuntu`) and its `PasswordAuthentication` setting. It gets no `10-seawall-range.conf` and no plant. Its apt timers keep running after `up.sh` returns. So an upgrade from the image's own sources can restart a service during a test. The machine's console log shows such an upgrade.
+It keeps the image's apt sources, its apt timers, its default account (`debian` or `ubuntu`) and its `PasswordAuthentication` setting. It gets no `10-seawall-range.conf` and no plant. Its apt timers keep running after `up.sh` returns. So an upgrade from the image's own sources can restart a service during a test. The machine's console log shows such an upgrade. After a failed case, `seawall-range-test` prints the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on each `default` machine.
 
 ## Move a pin
 

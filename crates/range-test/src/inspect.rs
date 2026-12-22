@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
+use crate::tools::{Distribution, Machine};
+
 /// The checks of the library. A full check must give a line for each of them, no more.
 pub const CHECKS: [&str; 4] = [
     "default-account-unlocked",
@@ -223,10 +225,34 @@ pub fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The machine where `range/provision.sh` leaves `seawall-range-broken` half-installed.
+pub const BROKEN_MACHINE: &str = "debian-planted";
+
+/// Whether `helper-fails` runs. It is skipped only when Debian 13 is not one of the chosen
+/// distributions. With Debian 13 chosen, a machines file without its [`BROKEN_MACHINE`] is an error.
+pub fn runs_helper_fails(machines: &[Machine], chosen: &[Distribution]) -> Result<bool, String> {
+    let debian = Distribution::Debian13;
+    if !chosen.contains(&debian) {
+        return Ok(false);
+    }
+    if machines
+        .iter()
+        .any(|m| m.name == BROKEN_MACHINE && m.distribution == debian)
+    {
+        Ok(true)
+    } else {
+        Err(format!(
+            "the machines file has no machine {BROKEN_MACHINE} of {}",
+            debian.flag()
+        ))
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The check cases on the range.
 
+    use super::BROKEN_MACHINE;
     use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, swap_host_key};
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
@@ -317,17 +343,10 @@ pub mod linux {
         Ok(Outcome::Done)
     }
 
-    /// The machine where `range/provision.sh` leaves `seawall-range-broken` half-installed.
-    const BROKEN_MACHINE: &str = "debian-planted";
-
     /// `helper-fails`: the gateway whose package check names `seawall-range-broken` gets
     /// `check_failed` on [`BROKEN_MACHINE`].
     pub fn helper_fails(ctx: &mut Ctx) -> Result<Outcome, String> {
-        let chosen = ctx
-            .machines
-            .iter()
-            .any(|m| m.name == BROKEN_MACHINE && ctx.chosen.contains(&m.distribution));
-        if !chosen {
+        if !super::runs_helper_fails(&ctx.machines, &ctx.chosen)? {
             return Ok(ctx.skip(BROKEN_MACHINE));
         }
         let host = ctx.target_host.clone();
@@ -347,6 +366,7 @@ pub mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::Role;
     use serde_json::json;
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -411,6 +431,36 @@ mod tests {
         let mut out = response(full(&p, &c));
         out.as_object_mut().unwrap().remove("fingerprint");
         assert!(full_check(&out, &p, &c).is_err());
+    }
+
+    #[test]
+    fn helper_fails_is_skipped_only_without_debian() {
+        let machine = |name: &str, distribution| Machine {
+            name: name.to_string(),
+            role: Role::Planted,
+            distribution,
+            address: None,
+        };
+        let (debian, ubuntu) = (Distribution::Debian13, Distribution::Ubuntu2404);
+        let both = [
+            machine(BROKEN_MACHINE, debian),
+            machine("ubuntu-planted", ubuntu),
+        ];
+        assert_eq!(runs_helper_fails(&both, &Distribution::ALL), Ok(true));
+        assert_eq!(runs_helper_fails(&both, &[debian]), Ok(true));
+        assert_eq!(runs_helper_fails(&both, &[ubuntu]), Ok(false));
+        assert_eq!(runs_helper_fails(&[], &[ubuntu]), Ok(false));
+        // Debian is chosen, and its machine is missing or has another distribution.
+        for machines in [
+            vec![machine("ubuntu-planted", ubuntu)],
+            vec![machine(BROKEN_MACHINE, ubuntu)],
+        ] {
+            let err = runs_helper_fails(&machines, &Distribution::ALL).unwrap_err();
+            assert!(
+                err.contains("machines file") && err.contains(BROKEN_MACHINE),
+                "{err}"
+            );
+        }
     }
 
     #[test]

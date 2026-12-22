@@ -27,12 +27,12 @@ A variant needs a `planted` machine, and a plant of the machine's distribution m
 
 ## The script
 
-The script starts with `#!/bin/sh`, a comment that names the machine, its role, its distribution and the variant, and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. Then each plant has a comment with its check id and the commands of its actions:
+The script starts with `#!/bin/sh`, a comment that names the machine, its role, its distribution and the variant, and `set -eu`. When it has actions, `umask 022` follows, so a missing folder gets mode 0755. A plant with no action on the role adds nothing to the script. Each other plant has a comment with its check id and the commands of its actions:
 
 | Action | Commands |
 | --- | --- |
-| `write_file` | `mkdir -p` of the folder, `printf '%s'` of the content into the file, `chown` and `chmod` |
-| `append_line` | `printf '%s\n'` of the line, appended to the file |
+| `write_file` | `mkdir -p` of the folder, then `install` of `/dev/null` as the empty file with its owner, group and mode, then `printf '%s'` of the content into it. A file whose owner is not root fails in a sticky, world-writable folder such as `/tmp` |
+| `append_line` | When the last line of the file has no line feed, `printf '\n'` appended to the file. Then `printf '%s\n'` of the line, appended to the file |
 | `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>` or `systemctl try-reload-or-restart -- <unit>`. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
 | `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh`, then `apt-mark hold` on a `planted` machine only |
@@ -42,13 +42,13 @@ Each value from `range/plants.toml` is one single-quoted word, with each quote i
 ## Exit codes
 
 *   0: the script is on standard output.
-*   1: the tool refused the input, for example an unknown machine, a refused variant, or a file that does not load. One line `seawall-library: <reason>` goes to standard error, and nothing to standard output.
+*   1: the tool refused the input, for example an unknown machine, a refused variant, or a file that does not load. One line `seawall-library: <reason>` goes to standard error, and nothing to standard output. When the tool cannot write the script, for example to a closed pipe, it also prints one line, `seawall-library: standard output: <error>`.
 *   2: the arguments are wrong. The usage line goes to standard error.
 
 ## Files
 
-*   [src/main.rs](src/main.rs): the command and the commands of each action.
-*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals, among them a machine without `role`, and two machines with the role `default`, from a machines file in a temporary folder. One of them is on a distribution that no plant lists. A last test checks that only a `planted` machine holds its package.
+*   [src/main.rs](src/main.rs): the command and the commands of each action. Its unit tests run the commands of `write_file` and `append_line` with `sh` in a temporary folder.
+*   [tests/plants_tests.rs](tests/plants_tests.rs): runs the tool for each machine of `range/machines.toml`, and for each variant on each planted machine. It compares the output with the files of `tests/expected/`. A file there that no run writes fails the test. It also checks the refusals, among them a machine without `role`, and two machines with the role `default`, from a machines file in a temporary folder. One of them is on a distribution that no plant lists. Another test closes the standard output of the tool. A last test checks that only a `planted` machine holds its package.
 *   `tests/expected/`: the committed scripts, one per machine, `<machine>.sh`, and one per variant, `<machine>.<variant>.sh`. `scripts/check.sh` runs shellcheck on them. A copy of the folder is what `SEAWALL_RANGE_PLANTS` of `range/up.sh` names on a range host without `cargo`.
 
 ## Test

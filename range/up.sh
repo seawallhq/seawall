@@ -514,16 +514,29 @@ b64() {
 # ---------------------------------------------------------------------------------------
 # 4. Seed, disks and start.
 
+# log_stem <name> <log suffix>: the name of a start's logs without its ending: <name><log suffix>,
+# or with .2, .3 and so on added when an earlier start of the run has a log of that name.
+log_stem() {
+  stem=$1$2
+  n=1
+  while [ -e "$run/$stem.console" ] || [ -e "$run/$stem.qemu.log" ]; do
+    n=$((n + 1))
+    stem=$1$2.$n
+  done
+  printf '%s\n' "$stem"
+}
+
 # start_machine <table> <plant script> <log suffix>: writes the machine's seed and disks and
-# starts it. The console and QEMU logs are <name><log suffix>.console and .qemu.log, and
-# <name>.console-file names the console file for wait_ready.
+# starts it. The console and QEMU logs are <stem>.console and <stem>.qemu.log, with the stem of
+# log_stem, and <name>.console-file names the console file for wait_ready.
 start_machine() {
   m=$1
   name=$(get "$m" name)
   port=$(get "$m" ssh_port)
   image=$(get "$m" image)
   role=$(get "$m" role)
-  console=$run/$name$3.console
+  logs=$run/$(log_stem "$name" "$3")
+  console=$logs.console
   forwards="hostfwd=tcp:127.0.0.1:$port-:22"
   address=$(get_optional "$m" address)
   if [ -n "$address" ]; then
@@ -597,7 +610,7 @@ start_machine() {
   mcopy -i "$run/$name.seed.img" "$2" ::plants.sh
   cp "$ovmf_vars" "$run/$name.vars.fd"
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
-  qemu_log=$run/$name$3.qemu.log
+  qemu_log=$logs.qemu.log
   # The positional parameters become the extra QEMU arguments: the second disk, when set.
   set --
   if [ "$(get_optional "$m" second_disk)" = true ]; then

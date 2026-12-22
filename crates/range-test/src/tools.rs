@@ -411,22 +411,30 @@ pub const GATEWAYS: [&str; 4] = [
     "gateway-ssh-health",
 ];
 
-/// Copies the folder `from` to the new folder `to`, without the entries of `skip` at its top.
-/// Each copied file gets the current time as its modification time, so that Cargo builds a copy
-/// again in a build folder that holds an earlier copy. Symbolic links are copied as links.
-pub fn copy_tree(from: &Path, to: &Path, skip: &[&str]) -> Result<(), String> {
-    let now = SystemTime::now();
-    copy_folder(from, to, skip, now)
+/// Copies the folder `from` to the new folder `to`, without the entries of `skip`, which are paths
+/// relative to `from`. Each copied file gets the current time as its modification time, so that
+/// Cargo builds a copy again in a build folder that holds an earlier copy. Symbolic links are
+/// copied as links.
+pub fn copy_tree(from: &Path, to: &Path, skip: &[PathBuf]) -> Result<(), String> {
+    copy_folder(from, to, Path::new(""), skip, SystemTime::now())
 }
 
-fn copy_folder(from: &Path, to: &Path, skip: &[&str], now: SystemTime) -> Result<(), String> {
+/// Copies one folder of the tree. `inside` is its path relative to the top of the copy.
+fn copy_folder(
+    from: &Path,
+    to: &Path,
+    inside: &Path,
+    skip: &[PathBuf],
+    now: SystemTime,
+) -> Result<(), String> {
     std::fs::create_dir(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
     let entries =
         std::fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))?;
     for entry in entries {
         let entry = entry.map_err(|e| format!("cannot read {}: {e}", from.display()))?;
         let name = entry.file_name();
-        if name.to_str().is_some_and(|n| skip.contains(&n)) {
+        let relative = inside.join(&name);
+        if skip.contains(&relative) {
             continue;
         }
         let source = entry.path();
@@ -435,7 +443,7 @@ fn copy_folder(from: &Path, to: &Path, skip: &[&str], now: SystemTime) -> Result
             .file_type()
             .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
         if kind.is_dir() {
-            copy_folder(&source, &target, &[], now)?;
+            copy_folder(&source, &target, &relative, skip, now)?;
         } else if kind.is_file() {
             std::fs::copy(&source, &target).map_err(|e| {
                 format!(
@@ -547,6 +555,9 @@ pub struct Service {
 /// How long a starting service has for its socket.
 const SOCKET_WAIT: Duration = Duration::from_secs(30);
 
+/// How long a service has to end after SIGTERM, before SIGKILL.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+
 impl Service {
     /// Starts the program with its standard output and error appended to the log, and waits up
     /// to 30 seconds for its socket. The socket is removed first, so it is there only once this
@@ -597,8 +608,13 @@ impl Service {
         }
     }
 
-    /// Sends SIGTERM, waits for the process and removes its socket.
+    /// Sends SIGTERM, waits up to 10 seconds for the process, then kills it, and removes its
+    /// socket.
     pub fn stop(&mut self) {
+        self.stop_within(STOP_WAIT);
+    }
+
+    fn stop_within(&mut self, wait: Duration) {
         if let Ok(None) = self.child.try_wait() {
             let _ = Command::new("kill")
                 .arg("-TERM")
@@ -607,7 +623,19 @@ impl Service {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
-            let _ = self.child.wait();
+            let start = Instant::now();
+            while let Ok(None) = self.child.try_wait() {
+                if start.elapsed() >= wait {
+                    eprintln!(
+                        "seawall-range-test: the process {} did not end after SIGTERM, sending SIGKILL",
+                        self.child.id()
+                    );
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
         let _ = std::fs::remove_file(&self.socket);
     }
@@ -787,6 +815,22 @@ fn copy_out(target_dir: &Path, binary: &str, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))
 }
 
+/// The entries of the tree that its copies leave out, relative to the tree: `target`, `.git` and
+/// the build folder, when it lies inside the tree under another name. Both paths must exist, and
+/// `tree` must be canonical.
+fn copy_skips(tree: &Path, target_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut skip = vec![PathBuf::from("target"), PathBuf::from(".git")];
+    let target_dir = target_dir
+        .canonicalize()
+        .map_err(|e| format!("cannot find the build folder {}: {e}", target_dir.display()))?;
+    if let Ok(inside) = target_dir.strip_prefix(tree)
+        && !skip.iter().any(|s| s == inside)
+    {
+        skip.push(inside.to_path_buf());
+    }
+    Ok(skip)
+}
+
 /// The case `build`: the gateway, the executor and the command line of the tree, then the
 /// gateway of each changed copy of [`CHANGES`], built in [`BuildPlaces::copies_dir`]. Each
 /// gateway must differ from the other three.
@@ -810,9 +854,10 @@ pub fn build(places: &BuildPlaces, scratch: &Path) -> Result<Bins, String> {
     copy_out(&places.target_dir, "seawall-executord", &bins.executor())?;
     copy_out(&places.target_dir, "seawall", &bins.seawall())?;
     let copies = places.copies_dir();
+    let skip = copy_skips(&places.tree, &places.target_dir)?;
     for change in &CHANGES {
         let tree = scratch.join(format!("tree-{}", change.gateway));
-        copy_tree(&places.tree, &tree, &["target", ".git"])?;
+        copy_tree(&places.tree, &tree, &skip)?;
         let path = tree.join(change.file);
         let text = std::fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -1310,6 +1355,9 @@ mod tests {
         std::fs::create_dir_all(from.join("target/release")).unwrap();
         std::fs::create_dir_all(from.join(".git")).unwrap();
         std::fs::create_dir_all(from.join("crates/a/target")).unwrap();
+        std::fs::create_dir_all(from.join("out/build")).unwrap();
+        std::fs::write(from.join("out/build/bin"), "x").unwrap();
+        std::fs::write(from.join("out/kept"), "z").unwrap();
         std::fs::write(from.join("Cargo.toml"), "x").unwrap();
         std::fs::write(from.join("target/release/bin"), "x").unwrap();
         std::fs::write(from.join("crates/a/target/kept"), "y").unwrap();
@@ -1322,14 +1370,17 @@ mod tests {
             .set_modified(old)
             .unwrap();
         let to = dir.join("to");
-        copy_tree(&from, &to, &["target", ".git"]).unwrap();
+        let skip = ["target", ".git", "out/build"].map(PathBuf::from);
+        copy_tree(&from, &to, &skip).unwrap();
         assert_eq!(std::fs::read_to_string(to.join("Cargo.toml")).unwrap(), "x");
         assert_eq!(
             std::fs::read_to_string(to.join("crates/a/target/kept")).unwrap(),
             "y"
         );
+        assert_eq!(std::fs::read_to_string(to.join("out/kept")).unwrap(), "z");
         assert!(!to.join("target").exists());
         assert!(!to.join(".git").exists());
+        assert!(!to.join("out/build").exists());
         let modified = std::fs::metadata(to.join("Cargo.toml"))
             .unwrap()
             .modified()
@@ -1337,6 +1388,87 @@ mod tests {
         assert!(modified > old);
         assert!(copy_tree(&from, &to, &[]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_copies_skip_a_build_folder_inside_the_tree() {
+        let dir = std::env::temp_dir().join(format!("range-test-skips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["tree/target", "tree/build", "tree/out/build", "elsewhere"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        let dir = dir.canonicalize().unwrap();
+        let tree = dir.join("tree");
+        let skips = |target_dir: &str| -> Vec<String> {
+            copy_skips(&tree, &dir.join(target_dir))
+                .unwrap()
+                .iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(skips("tree/target"), ["target", ".git"]);
+        assert_eq!(skips("tree/build"), ["target", ".git", "build"]);
+        assert_eq!(skips("tree/out/build"), ["target", ".git", "out/build"]);
+        // A path with `..` names the same folder.
+        assert_eq!(
+            skips("elsewhere/../tree/build"),
+            ["target", ".git", "build"]
+        );
+        assert_eq!(skips("elsewhere"), ["target", ".git"]);
+        assert!(copy_skips(&tree, &dir.join("missing")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Stops a service whose program is the `sh` script, once the script has written its file
+    /// `ready`, and returns the signal that ended it.
+    #[cfg(unix)]
+    fn stop_script(name: &str, script: &str, wait: Duration) -> Option<i32> {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = std::env::temp_dir().join(format!("range-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("socket");
+        std::fs::write(&socket, "").unwrap();
+        let child = Command::new("sh")
+            .args(["-c", script])
+            .current_dir(&dir)
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut service = Service {
+            child,
+            socket: socket.clone(),
+        };
+        let start = Instant::now();
+        while !dir.join("ready").exists() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        service.stop_within(wait);
+        assert!(!socket.exists(), "{name}");
+        let status = service.child.try_wait().unwrap().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        status.signal()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_service_that_ignores_sigterm_is_killed() {
+        const SIGTERM: i32 = 15;
+        const SIGKILL: i32 = 9;
+        assert_eq!(
+            stop_script("term", ": >ready; exec sleep 60", Duration::from_secs(20)),
+            Some(SIGTERM)
+        );
+        // An ignored signal stays ignored after `exec`.
+        assert_eq!(
+            stop_script(
+                "kill",
+                "trap '' TERM; : >ready; exec sleep 60",
+                Duration::from_millis(300)
+            ),
+            Some(SIGKILL)
+        );
     }
 
     #[test]

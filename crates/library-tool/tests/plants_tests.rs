@@ -88,6 +88,14 @@ fn scripts_match_expected() {
             assert!(output.stderr.is_empty(), "{file}");
             let script = String::from_utf8(output.stdout).unwrap();
             assert!(script.starts_with("#!/bin/sh\n"), "{file}");
+            // A command follows the comment of each plant.
+            for plant in script.split("\n\n# ").skip(1) {
+                let next = plant.lines().nth(1).unwrap_or("");
+                assert!(
+                    !next.is_empty() && !next.starts_with('#'),
+                    "{file}: {plant}"
+                );
+            }
             let path = expected.join(&file);
             if bless {
                 fs::create_dir_all(&expected).unwrap();
@@ -116,6 +124,24 @@ fn the_same_input_gives_the_same_script() {
     let second = run(&["plants", "debian-planted"], None);
     assert_eq!(first.status.code(), Some(0));
     assert_eq!(first.stdout, second.stdout);
+}
+
+#[test]
+fn a_closed_standard_output_is_one_line_and_exit_1() {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_seawall-library"))
+        .args(["plants", "debian-planted"])
+        .env_remove("SEAWALL_RANGE_MACHINES")
+        .stdout(writer)
+        .output()
+        .unwrap();
+    assert_refused(&output, 1, "closed standard output");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("seawall-library: standard output: "),
+        "{stderr}"
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # crates/range-test
 
-This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest agent of each machine.
+This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest agent of each machine. After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
 "Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. [range/README.md](../../range/README.md), "The range test", gives an overview.
 
@@ -27,21 +27,21 @@ Without `--case`, the program runs every case, in this order:
 
 The options:
 
-*   `--case <name>` runs one case. It first runs the cases that the case needs: `build` for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`. `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
-*   `--distribution <debian-13|ubuntu-24.04>` limits every case to the machines whose `distribution` in the machines file is `debian 13` or `ubuntu 24.04`. It goes with `range/up.sh --distribution`, whose `scope.toml` lists only those machines. A case that needs a machine of the other distribution prints `skip <case>: <machine> is not in --distribution <d>` and does not fail. Only `helper-fails` needs one, `debian-planted`. A case that takes one machine of a role takes the one of the first chosen distribution, Debian before Ubuntu. Without `--distribution`, every machine of the machines file must be in the run's `scope.toml`.
+*   `--case <name>` runs one case. It first runs the cases that the case needs: `build` for each case that uses a gateway, and `build`, `check` and `fix-closes` for `reverse`. After `fix-closes`, it runs `reverse`, so that no fix stays applied. `verify-chain` checks the records of a run of every case, so `--case verify-chain` is a usage error.
+*   `--distribution <debian-13|ubuntu-24.04>` limits every case to the machines whose `distribution` in the machines file is `debian 13` or `ubuntu 24.04`. It goes with `range/up.sh --distribution`, whose `scope.toml` lists only those machines. A case that needs a machine of the other distribution prints `skip <case>: <machine> is not in --distribution <d>` and does not fail. Only `helper-fails` needs one, `debian-planted`. With Debian 13 chosen, a machines file without a Debian 13 machine `debian-planted` fails the case. A case that takes one machine of a role takes the one of the first chosen distribution, Debian before Ubuntu. Without `--distribution`, every machine of the machines file must be in the run's `scope.toml`.
 *   `--out <folder>` makes the case `signed-plans` write its call lines to `<folder>/signed-plans.jsonl` ("The call lines" below). The case creates the folder when it is missing, and starts the file empty.
-*   `--export <folder>` makes the case `verify-chain` copy the checked export of the fix cases' record to the folder. The folder must not exist yet. It takes no `--case`, because only a run of every case runs `verify-chain`.
+*   `--export <folder>` makes the case `verify-chain` copy the checked export of the fix cases' record to the folder. The folder must not exist yet, and its parent must exist. The option takes no `--case`, because only a run of every case runs `verify-chain`.
 *   `--bless-expected` runs `build` and the check of each chosen default machine, and writes the expected files ("The expected files" below). It takes no `--case`, `--export` or `--out`. It prints each path that it wrote.
 
 Without `--out` and `--export`, the program writes no file outside its scratch folder, the build folder and, with `--bless-expected`, `checks-library/expected/`.
 
-Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any. The last line is `range-test: PASS` or `range-test: FAIL <case>`.
+Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reason>`. The first failure prints `FAIL <case>: <what differed>` and stops the run. After it come the last 20 lines of the output of the gateway and of the executor, when they wrote any. Then comes one line for each default machine of the chosen distributions, with the state of its apt jobs ("The apt jobs after a failure" below). The last line is `range-test: PASS` or `range-test: FAIL <case>`.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Every case passed |
 | 1 | A case failed, or the setup failed: `range-test: FAIL setup` |
-| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case or the distribution is unknown, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, `--export` comes with `--case`, or the export folder exists. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
+| 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case or the distribution is unknown, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, `--export` comes with `--case`, the export folder exists, or its parent is not a folder. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
 | 64 | Not Linux. The program prints `seawall-range-test: Linux only` on standard error |
 
 The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/machines.toml` of the tree, the file that `range/up.sh` read. It takes the name, the role, the distribution and the address of each machine. A planted machine without an address `127.0.0.<n>`, with n from 2 to 254, fails the setup.
@@ -50,7 +50,7 @@ The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/mach
 
 The program works in a scratch folder under `TMPDIR`, or `/tmp`, and removes it at the end, also after a failure. It copies the run's keys there with mode 0600, with the run's `approvers`. It writes an approvers file with no key for the check cases, and an empty revoked file. It also writes the configuration of the fix gateway: a guard delay of 120 seconds and a plan expiry of 3600 seconds.
 
-The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree. Then it builds three gateways from changed copies of the tree, each in the scratch folder, without `target/` and `.git`:
+The case `build` runs `cargo build --release --locked -p gateway -p executor -p cli` on the tree, with `CARGO_TARGET_DIR` or else `target/` of the tree. Then it builds three gateways from changed copies of the tree, each in the scratch folder. A copy leaves out `target/`, `.git` and a `CARGO_TARGET_DIR` that lies inside the tree under another name:
 
 | Gateway | The change |
 | --- | --- |
@@ -60,7 +60,7 @@ The case `build` runs `cargo build --release --locked -p gateway -p executor -p 
 
 Each change must match exactly once, or the case fails before the build. The copies build in `<build folder>/range-test-copies`, so that they never replace a binary of the tree's own build. Each copied file gets a new modification time, so that Cargo builds each copy again. The four gateways must be four different binaries.
 
-A case starts the gateway that it needs and stops the one before, with SIGTERM. A fix gateway also has the executor, on the same scope file. Each waits up to 30 seconds for its socket. Each gateway gives both roles to the primary group of the user that runs the test, and the executor serves that user. A socket path over 107 bytes fails the case before the start: set a shorter `TMPDIR`.
+A case starts the gateway that it needs and stops the one before, with SIGTERM. A process that still runs 10 seconds later gets SIGKILL, and one line on standard error gives its process id. A fix gateway also has the executor, on the same scope file. Each waits up to 30 seconds for its socket. Each gateway gives both roles to the primary group of the user that runs the test, and the executor serves that user. A socket path over 107 bytes fails the case before the start: set a shorter `TMPDIR`.
 
 ## The scope files
 
@@ -110,7 +110,7 @@ The case runs `seawall check --target` on the default machine of each chosen dis
 
 ### The case one-sudo
 
-One check run of a target makes one helper call, with one `sudo`. On the default machine of each chosen distribution, the case counts the lines of `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`, read through the admin channel, that hold `COMMAND=/usr/local/sbin/seawall-helper`. It runs `seawall check --target` of the machine, then counts again. It reads the journal again, once a second for up to 10 seconds, while the count has not changed. Once the count changes, it reads on until the count stays the same for 3 seconds. A second entry that lands late still counts. Then the count must have grown by exactly 1. A failure gives the `COMMAND=` part of the new lines only.
+One check run of a target makes one helper call, with one `sudo`. On the default machine of each chosen distribution, the case counts the lines of `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`, read through the admin channel, that hold `COMMAND=/usr/local/sbin/seawall-helper`. It runs `seawall check --target` of the machine, then counts again. It reads the journal again, once a second for up to 10 seconds, while the count has not changed. Once the count changes, it reads on until the count stays the same for 3 seconds. A second entry that lands late still counts. When the count keeps changing, the reads stop after 20 seconds. Then the count must have grown by exactly 1. A failure gives the `COMMAND=` part of the new lines only.
 
 ## The fix cases
 
@@ -210,10 +210,20 @@ The agent answers one JSON object per line. The client first sends `guest-sync` 
 
 It tries to connect and sync for up to 60 seconds, for an agent that is still starting. A connect has 5 seconds, a command 30 seconds, and a program of `guest-exec` 60 seconds. The client reads at most 4 MiB for one command. A timeout, too many bytes, or an `error` answer of the agent fails the case. The message names the machine and the command.
 
+### The apt jobs after a failure
+
+A default machine keeps its apt timers, so an upgrade can restart a service during a case. After a failed case, also with `--bless-expected`, the program runs `systemctl is-active` through the agent for `apt-daily-upgrade.service` and `unattended-upgrades.service`. It prints one line for each default machine of the chosen distributions, with the state that `systemctl` gives:
+
+```text
+range-test: debian-default: apt-daily-upgrade.service is activating, unattended-upgrades.service is active
+```
+
+An empty answer prints as `unknown`. The read has 15 seconds for each machine. When it fails, the line gives the reason. The failed case and the exit code stay the same.
+
 ## Files
 
 *   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH client. These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal. So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. The SSH client and the cases are Linux only.
-*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits and the tree copy have unit tests.
+*   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy and the stop of a process have unit tests.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON as unit-tested functions.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo` and `--bless-expected`. The file format, the comparison and the count of the journal lines have unit tests.
 *   [src/fixes.rs](src/fixes.rs): the fix cases, with the checks of their JSON and the guard plan blocks as unit-tested functions.
