@@ -1040,6 +1040,156 @@ fn status_of_an_unknown_run() {
     assert_eq!(json_of(&out)["error"], "gateway_unreachable");
 }
 
+// ---- report ----
+
+/// Runs `seawall report` against a fake gateway with one response, and returns the output and
+/// the request line.
+fn report(response: String, extra: &[&str]) -> (Output, String) {
+    let dir = TempDir::new();
+    let socket = dir.path("gw.sock");
+    let gateway = fake_gateway(&socket, response);
+    let mut args = vec!["report", "--socket", socket.to_str().unwrap()];
+    args.extend_from_slice(extra);
+    let out = run(&args);
+    (out, gateway.join().unwrap())
+}
+
+/// The counts of an area or exposure: clean, finding, check_failed and not_checked.
+fn report_counts(counts: [u64; 4]) -> Value {
+    json!({
+        "clean": counts[0], "finding": counts[1],
+        "check_failed": counts[2], "not_checked": counts[3],
+    })
+}
+
+fn report_answer(exit: u8, targets: Vec<Value>) -> String {
+    json!({"ok": true, "targets": targets, "exit": exit, "fingerprint": FP}).to_string()
+}
+
+/// A checked target with two findings of different ranks.
+fn report_target() -> Value {
+    json!({
+        "target": "web-1",
+        "profile": "strict",
+        "corr": RUN,
+        "time": "2026-12-18T00:00:00Z",
+        "no_checks": null,
+        "by_area": {
+            "accounts": report_counts([1, 0, 1, 0]),
+            "ssh": report_counts([0, 2, 0, 1]),
+        },
+        "by_exposure": {
+            "hardening": report_counts([1, 1, 0, 1]),
+            "initial-access": report_counts([0, 1, 1, 0]),
+        },
+        "findings": [
+            {"check": "ssh-password-login", "rank": 1, "items": 1},
+            {"check": "a-hardening-check", "rank": 4, "items": 3},
+        ],
+    })
+}
+
+/// A target with no check line, with this state and reason.
+fn report_unchecked(name: &str, profile: Value, time: Value, state: &str, reason: &str) -> Value {
+    json!({
+        "target": name, "profile": profile, "corr": null, "time": time,
+        "no_checks": {"state": state, "reason": reason},
+        "by_area": {}, "by_exposure": {}, "findings": [],
+    })
+}
+
+#[test]
+fn report_prints_findings_exposures_and_areas() {
+    let time = json!("2026-12-18T00:00:00Z");
+    let response = report_answer(
+        1,
+        vec![
+            report_target(),
+            report_unchecked(
+                "db-1",
+                json!("baseline"),
+                time,
+                "refused",
+                "host_key_mismatch",
+            ),
+            report_unchecked(
+                "app-1",
+                Value::Null,
+                Value::Null,
+                "not_checked",
+                "no_complete_run",
+            ),
+        ],
+    );
+    let (out, request) = report(response.clone(), &[]);
+    assert_eq!(request, "{\"op\":\"report\"}\n");
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "web-1 strict clean=1 finding=2 check_failed=1 not_checked=1 time=2026-12-18T00:00:00Z\n\
+             web-1 ssh-password-login rank=1 items=1\n\
+             web-1 a-hardening-check rank=4 items=3\n\
+             web-1 exposure initial-access clean=0 finding=1 check_failed=1 not_checked=0\n\
+             web-1 exposure hardening clean=1 finding=1 check_failed=0 not_checked=1\n\
+             web-1 area accounts clean=1 finding=0 check_failed=1 not_checked=0\n\
+             web-1 area ssh clean=0 finding=2 check_failed=0 not_checked=1\n\
+             db-1 baseline refused host_key_mismatch time=2026-12-18T00:00:00Z\n\
+             app-1 - not_checked no_complete_run time=-\n\
+             fingerprint: {FP}\n"
+        )
+    );
+
+    let (out, _) = report(response.clone(), &["--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let mut expected: Value = serde_json::from_str(&response).unwrap();
+    expected["error"] = Value::Null;
+    expected["detail"] = Value::Null;
+    assert_eq!(json_of(&out), expected);
+}
+
+#[test]
+fn report_of_one_target_exits_with_the_answer() {
+    let mut target = report_target();
+    target["by_area"] = json!({"ssh": report_counts([1, 0, 0, 0])});
+    target["by_exposure"] = json!({"initial-access": report_counts([1, 0, 0, 0])});
+    target["findings"] = json!([]);
+    let (out, request) = report(report_answer(0, vec![target]), &["--target", "web-1"]);
+    assert_eq!(request, "{\"op\":\"report\",\"target\":\"web-1\"}\n");
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(last_line(&out), format!("fingerprint: {FP}"));
+}
+
+#[test]
+fn report_refused_malformed_and_with_no_gateway() {
+    let refusal = format!(r#"{{"ok":false,"error":"not_in_scope","fingerprint":"{FP}"}}"#);
+    let (out, _) = report(refusal, &["--target", "web-9"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "seawall: report refused: not_in_scope\n");
+    assert_eq!(stdout(&out), format!("fingerprint: {FP}\n"));
+
+    let mut no_counts = report_target();
+    no_counts["by_area"] = Value::Null;
+    let no_fingerprint = json!({"ok": true, "targets": [], "exit": 0}).to_string();
+    for bad in [
+        report_answer(7, vec![]),
+        report_answer(0, vec![no_counts]),
+        no_fingerprint,
+        "not json".into(),
+    ] {
+        let (out, _) = report(bad.clone(), &["--json"]);
+        assert_eq!(out.status.code(), Some(1), "{bad}");
+        assert_eq!(json_of(&out)["error"], "bad_response", "{bad}");
+    }
+
+    let dir = TempDir::new();
+    let socket = dir.path("none.sock");
+    let out = run(&["--json", "report", "--socket", socket.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["error"], "gateway_unreachable");
+}
+
 // ---- status ----
 
 fn check_event(target: &str, check: &str, state: State, reason: Option<&str>) -> Event {

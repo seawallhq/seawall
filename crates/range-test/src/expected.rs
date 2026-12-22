@@ -1,12 +1,15 @@
 //! The default machines: the expected file `checks-library/expected/<distribution>.toml`, the
 //! case `default-expected`, which compares every check on each `default` machine with it, the
 //! case `one-sudo`, which counts the `sudo` entries of one check run, and `--bless-expected`,
-//! which writes the expected files from a range run. The file format, the comparison and the
-//! count are portable, with unit tests. The cases are Linux only, as the range is.
+//! which writes the expected files from a range run. The case `time`, which limits a strict run of
+//! the planted machine, is here too, because it counts the `sudo` entries in the same way. The
+//! file format, the comparison, the count and the limit are portable, with unit tests. The cases
+//! are Linux only, as the range is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use checks::Library;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -134,13 +137,13 @@ pub fn compare(
 /// The program of the helper, as the `COMMAND=` field of a `sudo` entry names it.
 pub const HELPER_COMMAND: &str = "COMMAND=/usr/local/sbin/seawall-helper";
 
-/// How long `one-sudo` reads the journal again while it shows no new entry.
+/// How long `one-sudo` and `time` read the journal again while it shows no new entry.
 const JOURNAL_WAIT: Duration = Duration::from_secs(10);
 
-/// How long the count must stay the same after it changed before `one-sudo` compares it.
+/// How long the count must stay the same after it changed before a case compares it.
 const JOURNAL_SETTLE: Duration = Duration::from_secs(3);
 
-/// Whether `one-sudo` stops reading the journal. `changed` is the time since the count last
+/// Whether a case stops reading the journal. `changed` is the time since the count last
 /// changed, `None` while it equals the count before the run. With no change, the reads stop
 /// after `JOURNAL_WAIT`. After a change, they stop once the count has stayed the same for
 /// `JOURNAL_SETTLE`, or at twice `JOURNAL_WAIT` when it keeps changing.
@@ -173,6 +176,74 @@ pub fn sudo_commands(journal: &[u8], skip: usize) -> Vec<String> {
         .collect()
 }
 
+/// The helper's `sudo` entries that a check run added to a machine's journal.
+#[derive(Debug)]
+pub struct Added {
+    pub count: usize,
+    /// The `COMMAND=` words of the entries.
+    pub commands: Vec<String>,
+}
+
+/// One check run of a machine adds exactly one entry.
+pub fn one_entry(machine: &str, added: &Added) -> Result<(), String> {
+    if added.count != 1 {
+        return Err(format!(
+            "{machine}: one check run added {} sudo entries of the helper, not 1: {:?}",
+            added.count, added.commands
+        ));
+    }
+    Ok(())
+}
+
+/// The longest that a strict run of one machine can take.
+pub const TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// The checks of the profile `strict` that list the distribution.
+pub fn strict_checks(library: &Library, distribution: Distribution) -> BTreeSet<String> {
+    library
+        .profile("strict")
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| {
+            c.distributions()
+                .iter()
+                .any(|d| d == distribution.machines_value())
+        })
+        .map(|c| c.id().to_string())
+        .collect()
+}
+
+/// `time`: the run took at most [`TIME_LIMIT`], added one entry and checked everything: each of
+/// `checks` has a line that is not `check_failed`. A target that the gate stopped would pass as
+/// fast otherwise.
+pub fn time(
+    out: &Value,
+    machine: &str,
+    checks: &BTreeSet<String>,
+    elapsed: Duration,
+    added: &Added,
+) -> Result<(), String> {
+    let states = states_of(out, machine)?;
+    if checks.is_empty() {
+        return Err("the profile strict has no check".to_string());
+    }
+    for id in checks {
+        match states.get(id).map(String::as_str) {
+            None => return Err(format!("no line for {machine} {id}")),
+            Some("check_failed") => return Err(format!("{machine} {id} is check_failed")),
+            Some(_) => {}
+        }
+    }
+    if elapsed > TIME_LIMIT {
+        return Err(format!(
+            "the strict run of {machine} took {:.1} seconds, more than {}",
+            elapsed.as_secs_f64(),
+            TIME_LIMIT.as_secs()
+        ));
+    }
+    one_entry(machine, added)
+}
+
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The cases of the default machines on the range.
@@ -182,10 +253,15 @@ pub mod linux {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use checks::Library;
+    use serde_json::Value;
+
     use super::{
-        compare, file_of, journal_read_done, parse, states_of, sudo_commands, sudo_count, write,
+        Added, compare, file_of, journal_read_done, one_entry, parse, states_of, strict_checks,
+        sudo_commands, sudo_count, write,
     };
     use crate::agent::Agent;
+    use crate::inspect::{DEBIAN_PLANTED, runs_on_debian_planted};
     use crate::tools::{Ctx, Distribution, GatewaySpec, Outcome, Record, Role};
 
     /// The default machine of each chosen distribution.
@@ -219,19 +295,26 @@ pub mod linux {
         Ok(machines)
     }
 
-    /// `seawall check --target` of a default machine: it exits 0 or 1, the `exit` of its JSON.
-    /// Returns the state of each check.
-    fn check_states(ctx: &Ctx, machine: &str) -> Result<BTreeMap<String, String>, String> {
-        let out = ctx.seawall(&["check", "--target", machine])?;
+    /// `seawall check --target` of a machine, with more arguments: it exits 0 or 1, the `exit` of
+    /// its JSON. Returns the JSON.
+    fn check_machine(ctx: &Ctx, machine: &str, more: &[&str]) -> Result<Value, String> {
+        let mut args = vec!["check", "--target", machine];
+        args.extend_from_slice(more);
+        let out = ctx.seawall(&args)?;
         out.expect_exit(&[0, 1])?;
-        let exit = out.json.get("exit").and_then(serde_json::Value::as_i64);
+        let exit = out.json.get("exit").and_then(Value::as_i64);
         if exit != Some(i64::from(out.exit)) {
             return Err(format!(
                 "seawall check --target {machine} exited {}, and its JSON says exit {exit:?}",
                 out.exit
             ));
         }
-        states_of(&out.json, machine)
+        Ok(out.json)
+    }
+
+    /// The state of each check of one `seawall check --target` of a default machine.
+    fn check_states(ctx: &Ctx, machine: &str) -> Result<BTreeMap<String, String>, String> {
+        states_of(&check_machine(ctx, machine, &[])?, machine)
     }
 
     /// `default-expected`: every check on each chosen default machine has the state of
@@ -283,44 +366,85 @@ pub mod linux {
         Ok(out.stdout)
     }
 
+    /// Runs `run`, a check of the machine, and counts the `sudo` entries of the helper that it
+    /// added to the machine's journal. Entries land late, so the count is read until it settles.
+    async fn count_entries<T>(
+        ctx: &Ctx,
+        machine: &str,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<(T, Added), String> {
+        let socket = ctx.run.join(format!("{machine}.qga"));
+        if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
+            return Err(format!(
+                "{} is not the socket of the admin channel of {machine}",
+                socket.display()
+            ));
+        }
+        let mut agent = Agent::connect(&socket, machine).await?;
+        let before = sudo_count(&journal(&mut agent, machine).await?);
+        let result = run()?;
+        let start = Instant::now();
+        let mut last = before;
+        let mut changed_at: Option<Instant> = None;
+        let (after, text) = loop {
+            let text = journal(&mut agent, machine).await?;
+            let after = sudo_count(&text);
+            if after != last {
+                last = after;
+                changed_at = Some(Instant::now());
+            }
+            if journal_read_done(start.elapsed(), changed_at.map(|t| t.elapsed())) {
+                break (after, text);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        };
+        let added = Added {
+            count: after.saturating_sub(before),
+            commands: sudo_commands(&text, before),
+        };
+        Ok((result, added))
+    }
+
     /// `one-sudo`: one `seawall check --target` of each chosen default machine adds exactly one
     /// `sudo` entry of the helper to the machine's journal.
     pub async fn one_sudo(ctx: &mut Ctx) -> Result<Outcome, String> {
         let machines = default_gateway(ctx, "one-sudo")?;
         for (_, machine) in machines {
-            let socket = ctx.run.join(format!("{machine}.qga"));
-            if !std::fs::metadata(&socket).is_ok_and(|m| m.file_type().is_socket()) {
-                return Err(format!(
-                    "{} is not the socket of the admin channel of {machine}",
-                    socket.display()
-                ));
-            }
-            let mut agent = Agent::connect(&socket, &machine).await?;
-            let before = sudo_count(&journal(&mut agent, &machine).await?);
-            check_states(ctx, &machine)?;
-            let start = Instant::now();
-            let mut last = before;
-            let mut changed_at: Option<Instant> = None;
-            let (after, text) = loop {
-                let text = journal(&mut agent, &machine).await?;
-                let after = sudo_count(&text);
-                if after != last {
-                    last = after;
-                    changed_at = Some(Instant::now());
-                }
-                if journal_read_done(start.elapsed(), changed_at.map(|t| t.elapsed())) {
-                    break (after, text);
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            };
-            if after != before + 1 {
-                return Err(format!(
-                    "{machine}: one check run added {} sudo entries of the helper, not 1: {:?}",
-                    after.saturating_sub(before),
-                    sudo_commands(&text, before)
-                ));
-            }
+            let (_, added) = count_entries(ctx, &machine, || check_states(ctx, &machine)).await?;
+            one_entry(&machine, &added)?;
         }
+        Ok(Outcome::Done)
+    }
+
+    /// `time`: a run of the profile `strict` on [`DEBIAN_PLANTED`] takes at most
+    /// [`TIME_LIMIT`](super::TIME_LIMIT) and adds one `sudo` entry of the helper. The time is that
+    /// of the whole command, which asks for the end of the run every 2 seconds, so the measure is
+    /// never too low.
+    pub async fn time(ctx: &mut Ctx) -> Result<Outcome, String> {
+        if !runs_on_debian_planted(&ctx.machines, &ctx.chosen)? {
+            return Ok(ctx.skip(DEBIAN_PLANTED));
+        }
+        let library = Library::built_in().map_err(|e| format!("the library: {e:?}"))?;
+        let checks = strict_checks(&library, Distribution::Debian13);
+        let host = ctx.target_host.clone();
+        let scope = ctx.write_scope("time", &[(DEBIAN_PLANTED, &host)])?;
+        ctx.gateway(GatewaySpec {
+            gateway: "gateway-main",
+            scope,
+            record: Record::Inspect,
+        })?;
+        let run = || {
+            let start = Instant::now();
+            let out = check_machine(ctx, DEBIAN_PLANTED, &["--profile", "strict"])?;
+            Ok((out, start.elapsed()))
+        };
+        let ((out, elapsed), added) = count_entries(ctx, DEBIAN_PLANTED, run).await?;
+        println!(
+            "range-test: time: the strict run of {DEBIAN_PLANTED} took {:.1} seconds, with {} sudo entries",
+            elapsed.as_secs_f64(),
+            added.count
+        );
+        super::time(&out, DEBIAN_PLANTED, &checks, elapsed, &added)?;
         Ok(Outcome::Done)
     }
 }
@@ -432,6 +556,47 @@ mod tests {
             sudo_commands(journal, 1),
             ["COMMAND=/usr/local/sbin/seawall-helper inspect helper_checksum"]
         );
+    }
+
+    #[test]
+    fn the_limits_of_time() {
+        let library = Library::built_in().unwrap();
+        let checks = strict_checks(&library, Distribution::Debian13);
+        assert_eq!(
+            checks.iter().map(String::as_str).collect::<Vec<_>>(),
+            crate::inspect::CHECKS
+        );
+        let machine = "debian-planted";
+        let line = |check: Value, state: &str| json!({"target": machine, "check": check, "state": state, "reason": null, "fingerprint": FP});
+        let out =
+            |lines: Vec<Value>| json!({"ok": true, "exit": 1, "lines": lines, "fingerprint": FP});
+        let all =
+            |state: &str| -> Vec<Value> { checks.iter().map(|c| line(json!(c), state)).collect() };
+        let entries = |count: usize| Added {
+            count,
+            commands: vec![HELPER_COMMAND.to_string(); count],
+        };
+        let good = out(all("finding"));
+        let limit = Duration::from_secs(120);
+        let over = limit + Duration::from_millis(1);
+        assert_eq!(time(&good, machine, &checks, limit, &entries(1)), Ok(()));
+        let error = |out: &Value, elapsed: Duration, count: usize| {
+            time(out, machine, &checks, elapsed, &entries(count)).unwrap_err()
+        };
+        assert!(error(&good, over, 1).contains("more than 120"));
+        assert!(error(&good, limit, 0).contains("added 0 sudo entries"));
+        assert!(error(&good, limit, 2).contains("added 2 sudo entries"));
+        // A fast run that checked nothing, or not everything.
+        let fast = Duration::from_secs(1);
+        let refused = out(vec![line(Value::Null, "refused")]);
+        assert!(error(&refused, fast, 1).contains("a line with no check"));
+        let mut lines = all("finding");
+        lines.pop();
+        assert!(error(&out(lines), fast, 1).contains("no line for"));
+        let mut lines = all("finding");
+        lines[0]["state"] = json!("check_failed");
+        assert!(error(&out(lines), fast, 1).contains("is check_failed"));
+        assert!(time(&good, machine, &BTreeSet::new(), fast, &entries(1)).is_err());
     }
 
     /// The committed expected files parse, and name the same checks.

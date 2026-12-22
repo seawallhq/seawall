@@ -3,8 +3,9 @@
 //! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
 //! <dir>` and `evidence anchor <file>`. The approver's key commands are `key create` and `key
 //! show`. The check commands are `check`, which asks the gateway to start a run of the checks
-//! of its built-in library and follows the run until it ends, and `status`, which reads the latest
-//! state of each check from the record, or with `--run <corr>` asks the gateway about one run.
+//! of its built-in library and follows the run until it ends, `status`, which reads the latest
+//! state of each check from the record, or with `--run <corr>` asks the gateway about one run, and
+//! `report`, which asks the gateway for the state of each target by area and exposure.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run again the checks behind closed findings and open human-only findings,
 //! and every check with `retest = "always"` on every target, and `uninstall`, which removes the
@@ -16,7 +17,7 @@
 //!
 //! Exit codes: 0 when the command did what it asked and, for `scope check`, `retest` and
 //! `status`, every result is `clean`. `check` and `status --run` exit with the run's `exit`,
-//! which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
+//! and `report` with the answer's, which the gateway gives. `commands/fix.rs` and `commands/control.rs` give the exit 0
 //! of the fix commands. 1 for any other result. 2 for a usage error.
 //!
 //! This file holds the parser, the dispatch and the exit code. Each command group has its module
@@ -120,6 +121,16 @@ enum Command {
         /// The gateway's socket, for --run. Without it, /run/seawall/gateway.sock.
         #[arg(long, requires = "run")]
         socket: Option<PathBuf>,
+    },
+    /// Print the state of each target, or the one named, from its latest complete run of check:
+    /// its findings by rank, and its counts by exposure and area.
+    Report {
+        /// The name of one target. Without it, every target of the scope file.
+        #[arg(long)]
+        target: Option<String>,
+        /// The gateway's socket.
+        #[arg(long, default_value = DEFAULT_SOCKET)]
+        socket: PathBuf,
     },
     /// Plan, approve or reverse the fix of a finding.
     Fix {
@@ -352,6 +363,7 @@ fn main() -> ExitCode {
             ),
             None => commands::status::status(&record),
         },
+        Command::Report { target, socket } => commands::report::report(&socket, target.as_deref()),
         Command::Fix { command } => match command {
             FixCommand::Plan {
                 target,
@@ -393,7 +405,7 @@ mod tests {
 
     #[test]
     fn json_goes_before_or_after_the_command_words() {
-        let commands: [&[&str]; 29] = [
+        let commands: [&[&str]; 31] = [
             &["init"],
             &["key", "create", "--id", "alice-laptop"],
             &["key", "show"],
@@ -420,6 +432,8 @@ mod tests {
                 "--socket",
                 "s",
             ],
+            &["report"],
+            &["report", "--target", "web-1", "--socket", "s"],
             &["evidence", "verify"],
             &["evidence", "export", "out"],
             &["evidence", "anchor", "anchor.txt"],
@@ -522,6 +536,9 @@ mod tests {
             &["status", "--socket", "s"],
             &["status", "--run"],
             &["status", "--run", "r1", "--record", "r"],
+            &["report", "web-1"],
+            &["report", "--target"],
+            &["report", "--run", "r1"],
             &["uninstall", "now"],
             &["uninstall", "--root"],
             &[],
@@ -560,6 +577,21 @@ mod tests {
         let Command::Check { target, .. } = parse(&["check", "--target", "web-1"]).unwrap().command
         else {
             panic!("not check");
+        };
+        assert_eq!(target.as_deref(), Some("web-1"));
+    }
+
+    #[test]
+    fn report_parses_with_and_without_target() {
+        let Command::Report { target, socket } = parse(&["report"]).unwrap().command else {
+            panic!("not report");
+        };
+        assert_eq!(target, None);
+        assert_eq!(socket, PathBuf::from(DEFAULT_SOCKET));
+        let Command::Report { target, .. } =
+            parse(&["report", "--target", "web-1"]).unwrap().command
+        else {
+            panic!("not report");
         };
         assert_eq!(target.as_deref(), Some("web-1"));
     }

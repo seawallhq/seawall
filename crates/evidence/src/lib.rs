@@ -12,15 +12,16 @@
 //! The design's `append` is [`Writer::append`]: open a [`Writer`] with [`Writer::open`], then
 //! append each event. `append` returns only after the line is on disk, and an error means that
 //! the caller must not start the action. [`read_all`] reads every line, [`verify_chain`]
-//! checks the whole chain, and [`read_chain`] does both in one pass. One writer per directory:
-//! the crate takes no lock.
+//! checks the whole chain, and [`read_chain`] does both in one pass. A [`Snapshot`] fixes the end
+//! of the record, so a read can go on while the writer appends. One writer per directory: the
+//! crate takes no lock.
 
 mod event;
 mod writer;
 
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
@@ -150,7 +151,7 @@ fn lowered(version: u64, previous: u64) -> String {
 /// error, and a directory with no record files gives no lines.
 pub fn read_all(dir: impl AsRef<Path>) -> Result<Vec<Value>, Error> {
     let mut out = Vec::new();
-    for_each_line(dir.as_ref(), |file, line_no, raw| {
+    for_each_line(&Snapshot::unbounded(dir.as_ref())?, |file, line_no, raw| {
         let value = serde_json::from_str(raw).map_err(|e| malformed(file, line_no, e))?;
         out.push(value);
         Ok(())
@@ -168,7 +169,7 @@ pub fn read_all(dir: impl AsRef<Path>) -> Result<Vec<Value>, Error> {
 /// from 1, and its `prev` the fingerprint of the previous line. The error names the first
 /// failure with its file and line number.
 pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
-    walk_chain(dir.as_ref(), |_, _, _| Ok(()))
+    walk_chain(&Snapshot::unbounded(dir.as_ref())?, |_, _, _| Ok(()))
 }
 
 /// Checks the chain as [`verify_chain`] does and calls `f` with each line, parsed as JSON, in
@@ -178,7 +179,51 @@ pub fn verify_chain(dir: impl AsRef<Path>) -> Result<String, Error> {
 /// gateway appends. `f` sees each line after it has passed its checks, so on an error it has
 /// already seen the lines before the failure: a caller keeps nothing of a failed read.
 pub fn read_chain(dir: impl AsRef<Path>, mut f: impl FnMut(Value)) -> Result<String, Error> {
-    walk_chain(dir.as_ref(), |file, line_no, raw| {
+    read_values(&Snapshot::unbounded(dir.as_ref())?, &mut f)
+}
+
+/// The record as it is at one moment: its files and the length of the last one.
+///
+/// The writer only appends, so the lines of a snapshot stay as they are while the record grows.
+/// The caller takes the snapshot while no append runs, or its last line can be cut. The read
+/// needs no such care.
+#[derive(Debug, Clone)]
+pub struct Snapshot {
+    files: Vec<PathBuf>,
+    /// The bytes of the last file that belong to the snapshot.
+    last_len: u64,
+}
+
+impl Snapshot {
+    /// Fixes the end of the record in `dir`. It reads no line. A missing directory is an I/O
+    /// error.
+    pub fn take(dir: impl AsRef<Path>) -> Result<Snapshot, Error> {
+        let files = record_files(dir.as_ref())?;
+        let last_len = match files.last() {
+            Some(last) => fs::metadata(last)?.len(),
+            None => 0,
+        };
+        Ok(Snapshot { files, last_len })
+    }
+
+    /// The files of the record with no fixed end: the last file is read to its end.
+    fn unbounded(dir: &Path) -> Result<Snapshot, Error> {
+        Ok(Snapshot {
+            files: record_files(dir)?,
+            last_len: u64::MAX,
+        })
+    }
+
+    /// Reads the lines of the snapshot as [`read_chain`] reads those of the record, and returns
+    /// the fingerprint of the snapshot's last line.
+    pub fn read_chain(&self, mut f: impl FnMut(Value)) -> Result<String, Error> {
+        read_values(self, &mut f)
+    }
+}
+
+/// Checks the chain and calls `f` with each line, parsed as JSON.
+fn read_values(record: &Snapshot, f: &mut impl FnMut(Value)) -> Result<String, Error> {
+    walk_chain(record, |file, line_no, raw| {
         let value = serde_json::from_str(raw).map_err(|e| malformed(file, line_no, e))?;
         f(value);
         Ok(())
@@ -188,13 +233,13 @@ pub fn read_chain(dir: impl AsRef<Path>, mut f: impl FnMut(Value)) -> Result<Str
 /// Checks every line and the chain, calls `f` with each line that passed, and returns the last
 /// fingerprint.
 fn walk_chain(
-    dir: &Path,
+    record: &Snapshot,
     mut f: impl FnMut(&Path, usize, &str) -> Result<(), Error>,
 ) -> Result<String, Error> {
     let mut last_seq = 0u64;
     let mut last_fp = ZERO_FINGERPRINT.to_string();
     let mut last_version = MIN_VERSION;
-    for_each_line(dir, |file, line_no, raw| {
+    for_each_line(record, |file, line_no, raw| {
         let (event, seq, prev) = parse_line(file, line_no, raw)?;
         if event.version < last_version {
             return Err(malformed(
@@ -274,13 +319,18 @@ pub fn record_files(dir: &Path) -> Result<Vec<PathBuf>, Error> {
 /// Calls `f` with each line of the record, without its line feed. A file before the last that
 /// is empty, a line with no line feed and a line that is not UTF-8 are errors.
 fn for_each_line(
-    dir: &Path,
+    record: &Snapshot,
     mut f: impl FnMut(&Path, usize, &str) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    let files = record_files(dir)?;
-    let count = files.len();
-    for (i, file) in files.iter().enumerate() {
-        let bytes = fs::read(file)?;
+    let count = record.files.len();
+    for (i, file) in record.files.iter().enumerate() {
+        let len = if i + 1 < count {
+            u64::MAX
+        } else {
+            record.last_len
+        };
+        let mut bytes = Vec::new();
+        fs::File::open(file)?.take(len).read_to_end(&mut bytes)?;
         if bytes.is_empty() {
             if i + 1 < count {
                 return Err(Error::Malformed {

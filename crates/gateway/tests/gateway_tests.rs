@@ -1631,15 +1631,16 @@ fn check_of_a_target_not_in_scope_and_of_no_target() {
     );
     let lines = empty.records();
     assert_eq!(lines.len(), 2);
-    for (line, phase) in lines.iter().zip(["started", "complete"]) {
+    let outputs = [
+        json!({"phase": "started", "targets": [], "profiles": {}, "hosts": {}}),
+        json!({"phase": "complete", "targets": [], "profiles": {}}),
+    ];
+    for (line, outputs) in lines.iter().zip(outputs) {
         assert_eq!(line["kind"], "run");
         assert_eq!(line["action"], "check");
         assert_eq!(line["corr"], answer["corr"]);
         assert_eq!(line["state"], Value::Null);
-        assert_eq!(
-            line["outputs"],
-            json!({"phase": phase, "targets": [], "profiles": {}})
-        );
+        assert_eq!(line["outputs"], outputs);
     }
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(response["lines"], json!([]));
@@ -1696,9 +1697,15 @@ fn the_scope_file_and_the_request_choose_the_profile() {
         assert_eq!(line["outputs"]["profile"], "strict");
     }
     let started = &gw.records()[0];
+    let host_key = server.host_key.fingerprint(Default::default()).to_string();
     assert_eq!(
         started["outputs"],
-        json!({"phase": "started", "targets": ["web-1"], "profiles": {"web-1": "strict"}})
+        json!({
+            "phase": "started",
+            "targets": ["web-1"],
+            "profiles": {"web-1": "strict"},
+            "hosts": {"web-1": {"host": "127.0.0.1", "port": server.port, "host_key": host_key}},
+        })
     );
     assert_eq!(response["status"]["targets"][0]["profile"], "strict");
 
@@ -1873,6 +1880,230 @@ fn status_of_a_run_writes_no_line() {
         "malformed_request",
     );
     assert_eq!(gw.records().len(), count + 1);
+}
+
+// --- report ---------------------------------------------------------------------------------
+
+/// The counts of `report` for one area or exposure.
+fn counts(clean: u64, finding: u64) -> Value {
+    json!({"clean": clean, "finding": finding, "check_failed": 0, "not_checked": 0})
+}
+
+/// The entry of `report` for a target that no complete run has checked.
+fn never_checked(target: &str) -> Value {
+    json!({
+        "target": target,
+        "profile": null,
+        "corr": null,
+        "time": null,
+        "no_checks": {"state": "not_checked", "reason": "no_complete_run"},
+        "by_area": {},
+        "by_exposure": {},
+        "findings": [],
+    })
+}
+
+/// The `time` of the last `run` line of the record.
+fn run_end_time(gw: &Gateway) -> Value {
+    let records = gw.records();
+    let end = records.iter().rfind(|l| l["kind"] == "run").unwrap();
+    assert_eq!(end["outputs"]["phase"], "complete");
+    end["time"].clone()
+}
+
+#[test]
+fn report_gives_the_current_state_by_area_and_exposure() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let scope = server.target("web-1", &server.host_key);
+    let dir = prepare(Some(&scope), Some(&key));
+    let mut gw = Gateway::start_in(dir, &primary_group(), NO_GROUP);
+    let mut client = gw.connect();
+    let run = run_check(&mut client, r#"{"op":"check","profile":"strict"}"#);
+    let count = gw.records().len();
+    let connections = server.connections();
+    let expected = json!({
+        "ok": true,
+        "exit": 1,
+        "targets": [{
+            "target": "web-1",
+            "profile": "strict",
+            "corr": run["corr"],
+            "time": run_end_time(&gw),
+            "no_checks": null,
+            "by_area": {
+                "accounts": counts(1, 0),
+                "firewall": counts(1, 0),
+                "packages": counts(1, 0),
+                "ssh": counts(0, 1),
+            },
+            "by_exposure": {"initial-access": counts(3, 1)},
+            "findings": [{"check": "ssh-password-login", "rank": 1, "items": 1}],
+        }],
+        "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
+    });
+    // For an operator, and after a restart for an approver.
+    assert_eq!(client.send(r#"{"op":"report"}"#), expected);
+    assert_eq!(client.send(r#"{"op":"report","target":"web-1"}"#), expected);
+    gw.restart(NO_GROUP, &primary_group());
+    assert_eq!(gw.connect().send(r#"{"op":"report"}"#), expected);
+    // It writes no line and connects to no target.
+    assert_eq!(gw.records().len(), count);
+    assert_eq!(server.connections(), connections);
+}
+
+#[test]
+fn report_of_a_clean_target_exits_0() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    run_check(&mut client, r#"{"op":"check"}"#);
+    let report = client.send(r#"{"op":"report"}"#);
+    assert_eq!(report["exit"], 0, "{report}");
+    assert_eq!(report["targets"][0]["profile"], "baseline");
+    assert_eq!(
+        report["targets"][0]["by_exposure"],
+        json!({"initial-access": counts(4, 0)})
+    );
+    assert_eq!(report["targets"][0]["findings"], json!([]));
+}
+
+#[test]
+fn report_of_a_target_that_was_never_checked_exits_1() {
+    let key = random_key();
+    let server = check_server(
+        &key,
+        Reply::value("disabled"),
+        "absent",
+        "not-listening",
+        "1.1.3-0+deb13u1",
+    );
+    let scope = format!(
+        "{}{}",
+        server.target("web-1", &server.host_key),
+        server.target("web-2", &server.host_key)
+    );
+    let gw = scope_gateway(Some(&scope), Some(&key));
+    let mut client = gw.connect();
+    run_check(&mut client, r#"{"op":"check","target":"web-1"}"#);
+    let report = client.send(r#"{"op":"report"}"#);
+    assert_eq!(report["exit"], 1, "{report}");
+    assert_eq!(report["targets"][0]["target"], "web-1");
+    assert_eq!(report["targets"][0]["no_checks"], Value::Null);
+    assert_eq!(report["targets"][1], never_checked("web-2"));
+    let one = client.send(r#"{"op":"report","target":"web-1"}"#);
+    assert_eq!(one["exit"], 0, "{one}");
+    assert_eq!(one["targets"].as_array().unwrap().len(), 1);
+
+    // A scope file with no target.
+    fs::write(gw.dir.path("scope.toml"), "").unwrap();
+    let report = client.send(r#"{"op":"report"}"#);
+    assert_eq!(report["targets"], json!([]));
+    assert_eq!(report["exit"], 0);
+}
+
+/// The run of one machine is never the state of another machine that took its name.
+#[test]
+fn report_of_a_target_with_another_host_key_exits_1_until_its_next_run() {
+    let key = random_key();
+    let clean_server = || {
+        check_server(
+            &key,
+            Reply::value("disabled"),
+            "absent",
+            "not-listening",
+            "1.1.3-0+deb13u1",
+        )
+    };
+    let (old, new) = (clean_server(), clean_server());
+    let gw = scope_gateway(Some(&old.target("web-1", &old.host_key)), Some(&key));
+    let mut client = gw.connect();
+    run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], 0);
+
+    // The same host and port with another host key, then the new machine.
+    let scopes = [
+        old.target("web-1", &new.host_key),
+        new.target("web-1", &new.host_key),
+    ];
+    for scope in scopes {
+        fs::write(gw.dir.path("scope.toml"), scope).unwrap();
+        let report = client.send(r#"{"op":"report"}"#);
+        assert_eq!(report["exit"], 1, "{report}");
+        assert_eq!(report["targets"], json!([never_checked("web-1")]));
+    }
+    run_check(&mut client, r#"{"op":"check"}"#);
+    assert_eq!(client.send(r#"{"op":"report"}"#)["exit"], 0);
+}
+
+#[test]
+fn report_of_a_target_stopped_at_the_gate_exits_1() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let other = random_key();
+    let gw = scope_gateway(
+        Some(&server.target("web-1", other.public_key())),
+        Some(&key),
+    );
+    let mut client = gw.connect();
+    let run = run_check(&mut client, r#"{"op":"check"}"#);
+    let report = client.send(r#"{"op":"report"}"#);
+    assert_eq!(report["exit"], 1, "{report}");
+    let target = &report["targets"][0];
+    assert_eq!(target["corr"], run["corr"]);
+    assert_eq!(target["profile"], "baseline");
+    assert_eq!(
+        target["no_checks"],
+        json!({"state": "refused", "reason": "host_key_mismatch"})
+    );
+    assert_eq!(target["by_area"], json!({}));
+}
+
+#[test]
+fn report_refusals() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
+    let mut client = gw.connect();
+    refused(
+        &client.send(r#"{"op":"report","target":"web-9"}"#),
+        "not_in_scope",
+    );
+    refused(
+        &client.send(r#"{"op":"report","target":null}"#),
+        "malformed_request",
+    );
+    fs::write(gw.dir.path("scope.toml"), "not toml").unwrap();
+    refused(&client.send(r#"{"op":"report"}"#), "scope_file_invalid");
+    let lines = gw.records();
+    assert_eq!(lines.len(), 3);
+    for line in &lines {
+        assert_eq!(line["kind"], "refusal");
+        assert_eq!(line["action"], "report");
+    }
+    assert_eq!(lines[0]["target"], "web-9");
+
+    // A record that cannot be read gives the reason, with no state.
+    fs::write(
+        gw.dir.path("scope.toml"),
+        server.target("web-1", &server.host_key),
+    )
+    .unwrap();
+    let file = gw.record.join("evidence-000001.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replacen("web-9", "web-8", 1)).unwrap();
+    let response = client.send(r#"{"op":"report"}"#);
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["error"], "record_unreadable");
+    assert!(response["detail"].is_string());
+    assert_eq!(response.get("targets"), None);
 }
 
 #[test]

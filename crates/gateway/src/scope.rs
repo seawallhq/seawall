@@ -86,6 +86,19 @@ pub struct Target {
     pub profile: String,
 }
 
+impl Target {
+    /// What the `started` line of a run says about the machine behind the name: its host, its
+    /// port and the fingerprint of its pinned host key. Two entries with the same name and
+    /// another identity can be two machines.
+    pub fn identity(&self) -> Value {
+        json!({
+            "host": self.host,
+            "port": self.port,
+            "host_key": fingerprint(&self.host_key),
+        })
+    }
+}
+
 /// The targets of a valid scope file, in file order.
 #[derive(Debug, Clone)]
 pub struct Scope {

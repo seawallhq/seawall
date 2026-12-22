@@ -2,6 +2,7 @@
 //! it. The SSH cases use a test SSH server on `127.0.0.1` that accepts only `seawall-write` with a write
 //! key made for the test, never a real server or a key of the user.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -102,6 +103,8 @@ fn wait_exit(child: &mut Child) -> ExitStatus {
 struct Executor {
     child: Child,
     socket: PathBuf,
+    /// The connection that showed that the executor listens, until the first `connect` takes it.
+    first: RefCell<Option<Client>>,
     // Dropped after the process is killed.
     _dir: TempDir,
 }
@@ -109,6 +112,10 @@ struct Executor {
 impl Executor {
     /// Starts an executor for `gateway_user` whose folder holds the scope file `scope.toml` when
     /// `scope` is given, and the write key `write-key` with mode 0600 when `key` is given.
+    ///
+    /// It waits until a connection succeeds, because the socket file exists before the socket
+    /// listens. The first `connect` returns that connection: one that closed here could still hold
+    /// one of the executor's slots when the test starts.
     fn start(gateway_user: &str, scope: Option<&str>, key: Option<&PrivateKey>) -> Executor {
         let dir = TempDir::new();
         if let Some(scope) = scope {
@@ -128,7 +135,10 @@ impl Executor {
         let socket = dir.path("s.sock");
         let mut child = spawn(&socket, gateway_user);
         let start = Instant::now();
-        while !socket.exists() {
+        let first = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break Client::new(stream);
+            }
             if let Some(status) = child.try_wait().unwrap() {
                 panic!("the executor exited at start: {status}");
             }
@@ -137,16 +147,18 @@ impl Executor {
                 panic!("the executor did not listen");
             }
             thread::sleep(Duration::from_millis(20));
-        }
+        };
         Executor {
             child,
             socket,
+            first: RefCell::new(Some(first)),
             _dir: dir,
         }
     }
 
     fn connect(&self) -> Client {
-        Client::new(&self.socket)
+        let first = self.first.borrow_mut().take();
+        first.unwrap_or_else(|| Client::new(UnixStream::connect(&self.socket).unwrap()))
     }
 }
 
@@ -163,8 +175,7 @@ struct Client {
 }
 
 impl Client {
-    fn new(socket: &Path) -> Client {
-        let stream = UnixStream::connect(socket).unwrap();
+    fn new(stream: UnixStream) -> Client {
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
         let reader = BufReader::new(stream.try_clone().unwrap());
         Client { stream, reader }

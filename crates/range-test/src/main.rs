@@ -6,13 +6,14 @@
 //! [`expected`], [`tools`]). It talks to the machines over SSH, with the keys and the pinned host
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only
-//! `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest
-//! agent of [`agent`]. After a failed case, the program also reads the state of the apt jobs of the
-//! default machines through it. The cases, in the order of [`CASES`]:
+//! `signed-plans`, `one-sudo` and `time` read machine state through the admin channel, the QEMU
+//! guest agent of [`agent`]. After a failed case, the program also reads the state of the apt jobs
+//! of the default machines through it. The cases, in the order of [`CASES`]:
 //!
-//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`
-//!     and `helper-fails` ([`inspect`]).
-//! *   `default-expected` and `one-sudo` on the default machines ([`expected`]).
+//! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`,
+//!     `helper-fails` and `detect` ([`inspect`]).
+//! *   `default-expected` and `one-sudo` on the default machines, and `time` on the planted Debian
+//!     machine ([`expected`]).
 //! *   The fix cases `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`
 //!     ([`fixes`]).
 //! *   `refused-forced`: every refused case of the helper's tests, sent through the forced
@@ -63,15 +64,17 @@ use tools::Distribution;
 mod cases;
 
 /// The cases of the program, in the order that a run without `--case` runs them.
-const CASES: [&str; 16] = [
+const CASES: [&str; 18] = [
     "build",
     "full-check",
     "clean-target",
     "host-key",
     "helper-checksum",
     "helper-fails",
+    "detect",
     "default-expected",
     "one-sudo",
+    "time",
     "check",
     "fix-closes",
     "reverse",
@@ -83,14 +86,16 @@ const CASES: [&str; 16] = [
 ];
 
 /// The cases that use a gateway of the build, so that `--case` runs `build` first.
-const GATEWAY_CASES: [&str; 11] = [
+const GATEWAY_CASES: [&str; 13] = [
     "full-check",
     "clean-target",
     "host-key",
     "helper-checksum",
     "helper-fails",
+    "detect",
     "default-expected",
     "one-sudo",
+    "time",
     "check",
     "fix-closes",
     "reverse",
@@ -1420,8 +1425,10 @@ mod linux {
             "host-key" => inspect::linux::host_key(ctx),
             "helper-checksum" => inspect::linux::helper_checksum(ctx),
             "helper-fails" => inspect::linux::helper_fails(ctx),
+            "detect" => inspect::linux::detect(ctx),
             "default-expected" => exp::linux::default_expected(ctx),
             "one-sudo" => exp::linux::one_sudo(ctx).await,
+            "time" => exp::linux::time(ctx).await,
             "check" => fixes::linux::check(ctx),
             "fix-closes" => fixes::linux::fix_closes(ctx).await,
             "reverse" => fixes::linux::reverse(ctx).await,
@@ -1760,8 +1767,10 @@ mod tests {
                 "host-key",
                 "helper-checksum",
                 "helper-fails",
+                "detect",
                 "default-expected",
                 "one-sudo",
+                "time",
                 "check",
                 "fix-closes",
                 "reverse",
@@ -1805,6 +1814,8 @@ mod tests {
         // `signed-plans` needs `guest` unlocked, which the fix cases leave so.
         let at = |name: &str| CASES.iter().position(|c| *c == name).unwrap();
         assert!(at("health-fails") < at("signed-plans") && at("reverse") < at("signed-plans"));
+        // `detect` and `time` need the planted machines as provisioned, before a fix case.
+        assert!(at("detect") < at("check") && at("time") < at("check"));
     }
 
     #[test]

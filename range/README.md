@@ -170,7 +170,7 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o
 
 The QEMU guest agent gives each machine a second way in, which SSH and sudo do not control. `up.sh` gives each machine a `virtio-serial` port named `org.qemu.guest_agent.0`, on the Unix socket `<dir>/run/<name>.qga` of the range host. `provision.sh` installs `qemu-guest-agent` from the machine's apt snapshot and starts it. The agent runs as root and answers JSON commands on the port, such as `guest-exec` and `guest-file-read`.
 
-The cases `signed-plans` and `one-sudo` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. After a failed case, the test also reads the state of the apt jobs of the `default` machines through it. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
+The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. After a failed case, the test also reads the state of the apt jobs of the `default` machines through it. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
 
 ## The range test
 
@@ -203,8 +203,10 @@ The cases, in order:
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
 | `helper-fails` | A gateway whose `packages.toml` names `seawall-range-broken` gets `check_failed` with `read_failed` for `package-below-fixed` on `debian-planted` |
+| `detect` | Each check that `plants.toml` plants for a distribution is `finding` on its planted machine and `clean` on its clean one, in the profile `strict`. The plants of variants are not part of it |
 | `default-expected` | Every check on `debian-default` and `ubuntu-default` has the state of `checks-library/expected/<distribution>.toml` |
 | `one-sudo` | One check of a default machine adds exactly one `sudo` entry of the helper to the machine's journal |
+| `time` | A `strict` check of `debian-planted` takes at most 120 seconds and adds exactly one `sudo` entry of the helper |
 | `check` | `ssh-password-login`, `default-account-unlocked` and `management-port-public` are `finding` on each planted machine |
 | `fix-closes` | The fix of each of those checks on each planted machine, approved with the range's approver key, ends `applied`, and the check is then `clean` |
 | `reverse` | The reverse of each of those plans ends `reversed`, and the fact equals its value before the plan |

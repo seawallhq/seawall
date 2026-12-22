@@ -1,10 +1,12 @@
-//! The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum` and `helper-fails`.
-//! They run the checks of the gateway, read-only, against the planted and clean machines, and
+//! The check cases: `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails` and
+//! `detect`. They run the checks of the gateway, read-only, against the planted and clean machines, and
 //! check the JSON of `seawall --json check`. The assertions are portable functions over the JSON,
 //! with unit tests. The cases are Linux only, as the range is.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use checks::plants::{Plants, Role as PlantRole};
+use checks::{Check, Library};
 use serde_json::Value;
 
 use crate::tools::{Distribution, Machine};
@@ -225,35 +227,164 @@ pub fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The machine where `range/provision.sh` leaves `seawall-range-broken` half-installed.
-pub const BROKEN_MACHINE: &str = "debian-planted";
+/// The machine of `helper-fails` and `time`. `range/provision.sh` leaves `seawall-range-broken`
+/// half-installed on it.
+pub const DEBIAN_PLANTED: &str = "debian-planted";
 
-/// Whether `helper-fails` runs. It is skipped only when Debian 13 is not one of the chosen
-/// distributions. With Debian 13 chosen, a machines file without its [`BROKEN_MACHINE`] is an error.
-pub fn runs_helper_fails(machines: &[Machine], chosen: &[Distribution]) -> Result<bool, String> {
+/// Whether `helper-fails` and `time` run. They are skipped only when Debian 13 is not one of the
+/// chosen distributions. With Debian 13 chosen, a machines file without its [`DEBIAN_PLANTED`] is
+/// an error.
+pub fn runs_on_debian_planted(
+    machines: &[Machine],
+    chosen: &[Distribution],
+) -> Result<bool, String> {
     let debian = Distribution::Debian13;
     if !chosen.contains(&debian) {
         return Ok(false);
     }
     if machines
         .iter()
-        .any(|m| m.name == BROKEN_MACHINE && m.distribution == debian)
+        .any(|m| m.name == DEBIAN_PLANTED && m.distribution == debian)
     {
         Ok(true)
     } else {
         Err(format!(
-            "the machines file has no machine {BROKEN_MACHINE} of {}",
+            "the machines file has no machine {DEBIAN_PLANTED} of {}",
             debian.flag()
         ))
     }
+}
+
+/// What `detect` expects of the machines of one distribution, from `range/plants.toml`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Expected {
+    /// The checks that the base plants plant: `finding` on the planted machine and `clean` on
+    /// the clean one.
+    pub planted: BTreeSet<String>,
+    /// The checks that the range cannot plant (`not_on_range`): one line, in any state.
+    pub not_on_range: BTreeSet<String>,
+    /// The checks that each check requires, for the message of `requirement_not_met`.
+    pub requires: BTreeMap<String, Vec<String>>,
+}
+
+/// The expectation for a distribution, such as `debian 13`. A distribution with no base plant is
+/// an error, so the case never passes on nothing.
+pub fn expected_of(
+    plants: &Plants,
+    library: &Library,
+    distribution: &str,
+) -> Result<Expected, String> {
+    let planted: BTreeSet<String> = plants
+        .selected(PlantRole::Planted, distribution, None)
+        .map_err(|e| e.message().to_string())?
+        .into_iter()
+        .map(|(plant, _)| plant.check().to_string())
+        .collect();
+    if planted.is_empty() {
+        return Err(format!("no check is planted on {distribution}"));
+    }
+    let not_on_range: BTreeSet<String> = plants
+        .plants()
+        .iter()
+        .filter(|p| p.not_on_range().is_some())
+        .filter(|p| p.distributions().iter().any(|d| d == distribution))
+        .map(|p| p.check().to_string())
+        .collect();
+    let requires = planted
+        .iter()
+        .filter_map(|id| library.check(id))
+        .map(|c: &Check| (c.id().to_string(), c.requires().to_vec()))
+        .collect();
+    Ok(Expected {
+        planted,
+        not_on_range,
+        requires,
+    })
+}
+
+/// One machine of `detect`.
+pub struct Detected<'a> {
+    pub machine: &'a str,
+    /// Whether the machine is the planted one of its distribution, or the clean one.
+    pub planted: bool,
+    pub expected: &'a Expected,
+}
+
+/// `detect`: each machine has exactly one line for each check of its expectation and no other
+/// line. A planted check is `finding` on the planted machine and `clean` on the clean one, with
+/// no reason. The state of a check that the range cannot plant is not looked at.
+pub fn detect(out: &Value, machines: &[Detected]) -> Result<(), String> {
+    response_ok(out)?;
+    let mut seen: BTreeMap<(&str, &str), &Value> = BTreeMap::new();
+    for line in lines(out)? {
+        let (Some(target), Some(check)) = (text(line, "target"), text(line, "check")) else {
+            return Err(format!("an unexpected line: {line}"));
+        };
+        let Some(machine) = machines.iter().find(|m| m.machine == target) else {
+            return Err(format!("an unexpected line: {line}"));
+        };
+        let expected = machine.expected;
+        if !expected.planted.contains(check) && !expected.not_on_range.contains(check) {
+            return Err(format!(
+                "{target} has a line for {check}, which has no plant for its distribution"
+            ));
+        }
+        if !fingerprint(line.get("fingerprint")) {
+            return Err(format!("no fingerprint: {line}"));
+        }
+        if seen.insert((target, check), line).is_some() {
+            return Err(format!("a second line for {target} {check}"));
+        }
+    }
+    for machine in machines {
+        let (target, expected) = (machine.machine, machine.expected);
+        for check in expected.planted.iter().chain(&expected.not_on_range) {
+            if !seen.contains_key(&(target, check.as_str())) {
+                return Err(format!("no line for {target} {check}"));
+            }
+        }
+        let want = if machine.planted { "finding" } else { "clean" };
+        for check in &expected.planted {
+            let line = seen[&(target, check.as_str())];
+            let (state, reason) = (text(line, "state"), text(line, "reason"));
+            if state == Some(want) && line.get("reason").is_none_or(Value::is_null) {
+                continue;
+            }
+            let mut message =
+                format!("{target} {check} is {state:?} with reason {reason:?}, not {want}");
+            if reason == Some("requirement_not_met") {
+                // A response line does not name the requirement, so the library does.
+                let unmet: Vec<&str> = expected
+                    .requires
+                    .get(check)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .filter(|id| {
+                        seen.get(&(target, *id))
+                            .is_none_or(|l| text(l, "state") != Some("clean"))
+                    })
+                    .collect();
+                message.push_str(&format!(
+                    ": its requirement {} is not clean on the base planted machine",
+                    unmet.join(", ")
+                ));
+            }
+            return Err(message);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
 pub mod linux {
     //! The check cases on the range.
 
-    use super::BROKEN_MACHINE;
-    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, swap_host_key};
+    use checks::Library;
+    use checks::plants::Plants;
+
+    use super::DEBIAN_PLANTED;
+    use crate::tools::{Ctx, GatewaySpec, Outcome, Record, Role, machine_of, swap_host_key};
 
     /// `full-check`: `seawall check` of the planted and clean machines of the chosen
     /// distributions exits 1, with `finding` on each planted and `clean` on each clean machine.
@@ -344,21 +475,69 @@ pub mod linux {
     }
 
     /// `helper-fails`: the gateway whose package check names `seawall-range-broken` gets
-    /// `check_failed` on [`BROKEN_MACHINE`].
+    /// `check_failed` on [`DEBIAN_PLANTED`].
     pub fn helper_fails(ctx: &mut Ctx) -> Result<Outcome, String> {
-        if !super::runs_helper_fails(&ctx.machines, &ctx.chosen)? {
-            return Ok(ctx.skip(BROKEN_MACHINE));
+        if !super::runs_on_debian_planted(&ctx.machines, &ctx.chosen)? {
+            return Ok(ctx.skip(DEBIAN_PLANTED));
         }
         let host = ctx.target_host.clone();
-        let scope = ctx.write_scope("helper-fails", &[(BROKEN_MACHINE, &host)])?;
+        let scope = ctx.write_scope("helper-fails", &[(DEBIAN_PLANTED, &host)])?;
         ctx.gateway(GatewaySpec {
             gateway: "gateway-broken",
             scope,
             record: Record::Inspect,
         })?;
-        let out = ctx.seawall(&["check", "--target", BROKEN_MACHINE])?;
+        let out = ctx.seawall(&["check", "--target", DEBIAN_PLANTED])?;
         out.expect_exit(&[1])?;
-        super::helper_fails(&out.json, BROKEN_MACHINE)?;
+        super::helper_fails(&out.json, DEBIAN_PLANTED)?;
+        Ok(Outcome::Done)
+    }
+
+    /// `detect`: `seawall check --profile strict` of the planted and the clean machine of each
+    /// chosen distribution exits 1, with the states that `range/plants.toml` gives.
+    pub fn detect(ctx: &mut Ctx) -> Result<Outcome, String> {
+        let library = Library::built_in().map_err(|e| format!("the library: {e:?}"))?;
+        let path = ctx.places.tree.join("range/plants.toml");
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let plants = Plants::parse(&text, &library)
+            .map_err(|e| format!("range/plants.toml: {}", e.message()))?;
+        let mut expected = Vec::new();
+        for d in &ctx.chosen {
+            let name = |role: Role| {
+                machine_of(&ctx.machines, role, *d)
+                    .map(|m| m.name.clone())
+                    .ok_or_else(|| {
+                        format!("the machines file has no {role:?} machine of {}", d.flag())
+                    })
+            };
+            let states = super::expected_of(&plants, &library, d.machines_value())?;
+            expected.push((name(Role::Planted)?, name(Role::Clean)?, states));
+        }
+        let machines: Vec<super::Detected> = expected
+            .iter()
+            .flat_map(|(planted, clean, expected)| {
+                [(planted, true), (clean, false)].map(|(machine, planted)| super::Detected {
+                    machine,
+                    planted,
+                    expected,
+                })
+            })
+            .collect();
+        let host = ctx.target_host.clone();
+        let picks: Vec<(&str, &str)> = machines
+            .iter()
+            .map(|m| (m.machine, host.as_str()))
+            .collect();
+        let scope = ctx.write_scope("detect", &picks)?;
+        ctx.gateway(GatewaySpec {
+            gateway: "gateway-main",
+            scope,
+            record: Record::Inspect,
+        })?;
+        let out = ctx.seawall(&["check", "--profile", "strict"])?;
+        out.expect_exit(&[1])?;
+        super::detect(&out.json, &machines)?;
         Ok(Outcome::Done)
     }
 }
@@ -443,21 +622,21 @@ mod tests {
         };
         let (debian, ubuntu) = (Distribution::Debian13, Distribution::Ubuntu2404);
         let both = [
-            machine(BROKEN_MACHINE, debian),
+            machine(DEBIAN_PLANTED, debian),
             machine("ubuntu-planted", ubuntu),
         ];
-        assert_eq!(runs_helper_fails(&both, &Distribution::ALL), Ok(true));
-        assert_eq!(runs_helper_fails(&both, &[debian]), Ok(true));
-        assert_eq!(runs_helper_fails(&both, &[ubuntu]), Ok(false));
-        assert_eq!(runs_helper_fails(&[], &[ubuntu]), Ok(false));
+        assert_eq!(runs_on_debian_planted(&both, &Distribution::ALL), Ok(true));
+        assert_eq!(runs_on_debian_planted(&both, &[debian]), Ok(true));
+        assert_eq!(runs_on_debian_planted(&both, &[ubuntu]), Ok(false));
+        assert_eq!(runs_on_debian_planted(&[], &[ubuntu]), Ok(false));
         // Debian is chosen, and its machine is missing or has another distribution.
         for machines in [
             vec![machine("ubuntu-planted", ubuntu)],
-            vec![machine(BROKEN_MACHINE, ubuntu)],
+            vec![machine(DEBIAN_PLANTED, ubuntu)],
         ] {
-            let err = runs_helper_fails(&machines, &Distribution::ALL).unwrap_err();
+            let err = runs_on_debian_planted(&machines, &Distribution::ALL).unwrap_err();
             assert!(
-                err.contains("machines file") && err.contains(BROKEN_MACHINE),
+                err.contains("machines file") && err.contains(DEBIAN_PLANTED),
                 "{err}"
             );
         }
@@ -545,5 +724,149 @@ mod tests {
         assert!(helper_fails(&broken(two), "debian-planted").is_err());
         let all_finding = response(full(&["debian-planted"], &[]));
         assert!(helper_fails(&all_finding, "debian-planted").is_err());
+    }
+
+    /// The expectation of the committed plants for a distribution.
+    fn committed(distribution: &str) -> Expected {
+        let library = Library::built_in().unwrap();
+        let text = include_str!("../../../range/plants.toml");
+        let plants = Plants::parse(text, &library).unwrap();
+        expected_of(&plants, &library, distribution).unwrap()
+    }
+
+    fn pair<'a>(planted: &'a str, clean: &'a str, expected: &'a Expected) -> [Detected<'a>; 2] {
+        [(planted, true), (clean, false)].map(|(machine, planted)| Detected {
+            machine,
+            planted,
+            expected,
+        })
+    }
+
+    #[test]
+    fn the_committed_plants_give_the_expectation() {
+        for distribution in ["debian 13", "ubuntu 24.04"] {
+            let expected = committed(distribution);
+            let ids: Vec<&str> = expected.planted.iter().map(String::as_str).collect();
+            assert_eq!(ids, CHECKS, "{distribution}");
+            assert!(expected.not_on_range.is_empty(), "{distribution}");
+        }
+        let library = Library::built_in().unwrap();
+        let plants = Plants::parse(include_str!("../../../range/plants.toml"), &library).unwrap();
+        assert!(expected_of(&plants, &library, "debian 12").is_err());
+    }
+
+    #[test]
+    fn detect_needs_one_right_line_for_each_check() {
+        let (debian, ubuntu) = (committed("debian 13"), committed("ubuntu 24.04"));
+        let mut machines = Vec::from(pair("debian-planted", "debian-clean", &debian));
+        machines.extend(pair("ubuntu-planted", "ubuntu-clean", &ubuntu));
+        let good = || {
+            full(
+                &["debian-planted", "ubuntu-planted"],
+                &["debian-clean", "ubuntu-clean"],
+            )
+        };
+        let error = |lines: Vec<Value>| detect(&response(lines), &machines).unwrap_err();
+        assert_eq!(detect(&response(good()), &machines), Ok(()));
+
+        let mut lines = good();
+        lines[0]["state"] = json!("clean");
+        assert!(error(lines).contains("debian-planted default-account-unlocked is"));
+        let mut lines = good();
+        lines[15]["state"] = json!("finding");
+        assert!(error(lines).contains("not clean"));
+        let mut lines = good();
+        lines[0]["reason"] = json!("read_failed");
+        assert!(error(lines).contains("read_failed"));
+        let mut lines = good();
+        lines.pop();
+        assert_eq!(error(lines), "no line for ubuntu-clean ssh-password-login");
+        let mut lines = good();
+        lines.push(lines[0].clone());
+        assert!(error(lines).contains("a second line"));
+        let mut lines = good();
+        lines.push(line("debian-clean", "new-check", "clean", None));
+        assert!(error(lines).contains("new-check, which has no plant"));
+        let mut lines = good();
+        lines.push(line("debian-default", CHECKS[0], "clean", None));
+        assert!(error(lines).contains("an unexpected line"));
+        // A target that the gate stopped.
+        let mut lines = good();
+        lines[0]["check"] = Value::Null;
+        assert!(error(lines).contains("an unexpected line"));
+        let mut lines = good();
+        lines[0]["fingerprint"] = Value::Null;
+        assert!(error(lines).contains("no fingerprint"));
+    }
+
+    #[test]
+    fn detect_names_the_requirement_that_is_not_met() {
+        let mut expected = committed("debian 13");
+        expected.requires.insert(
+            "ssh-password-login".into(),
+            vec!["package-below-fixed".into()],
+        );
+        let mut lines = full(&["p"], &["c"]);
+        lines[3]["state"] = json!("not_checked");
+        lines[3]["reason"] = json!("requirement_not_met");
+        let error = detect(&response(lines), &pair("p", "c", &expected)).unwrap_err();
+        assert!(
+            error.contains("p ssh-password-login is Some(\"not_checked\")")
+                && error.contains("its requirement package-below-fixed is not clean"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_check_that_the_range_cannot_plant_passes_in_any_state() {
+        let library = Library::built_in().unwrap();
+        let text = r#"
+[[plant]]
+check = "ssh-password-login"
+planted = [{ action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" }]
+values = [{ fact = "ssh_password_login", planted_value = "enabled", clean_value = "disabled" }]
+
+[[plant]]
+check = "management-port-public"
+distributions = ["debian 13"]
+not_on_range = "A reason."
+values = [{ fact = "listening", argument = "8080", planted_value = "non-local firewall=allowed", clean_value = "not-listening" }]
+"#;
+        let plants = Plants::parse(text, &library).unwrap();
+        let expected = expected_of(&plants, &library, "debian 13").unwrap();
+        let ids = |set: &BTreeSet<String>| set.iter().cloned().collect::<Vec<_>>();
+        assert_eq!(ids(&expected.planted), ["ssh-password-login"]);
+        assert_eq!(ids(&expected.not_on_range), ["management-port-public"]);
+        // The other distribution has no such entry.
+        let ubuntu = expected_of(&plants, &library, "ubuntu 24.04").unwrap();
+        assert!(ubuntu.not_on_range.is_empty());
+
+        let machines = pair("p", "c", &expected);
+        let good = |state: &str| {
+            vec![
+                line("p", "ssh-password-login", "finding", None),
+                line("p", "management-port-public", state, None),
+                line("c", "ssh-password-login", "clean", None),
+                line("c", "management-port-public", state, None),
+            ]
+        };
+        for state in ["clean", "finding"] {
+            assert_eq!(detect(&response(good(state)), &machines), Ok(()));
+        }
+        let mut lines = good("clean");
+        lines.pop();
+        assert_eq!(
+            detect(&response(lines), &machines).unwrap_err(),
+            "no line for c management-port-public"
+        );
+        let mut lines = good("clean");
+        lines.push(lines[3].clone());
+        assert!(
+            detect(&response(lines), &machines)
+                .unwrap_err()
+                .contains("a second line")
+        );
+        // A check with no entry for the distribution.
+        assert!(detect(&response(good("clean")), &pair("p", "c", &ubuntu)).is_err());
     }
 }
