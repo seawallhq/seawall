@@ -55,7 +55,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use checks::{
-    Check, CheckLine, Covers, Fact, HealthSpec, Library, PlanInputs, ReadKey, counts_as_accepted,
+    Check, CheckLine, Covers, Fact, FindingItem, HealthSpec, Library, NoPlan, PlanInputs, PlanSpec,
+    ReadKey, counts_as_accepted,
 };
 use evidence::{Event, Kind, State, VERSION, Writer};
 use gateway::approvers::Approvers;
@@ -64,6 +65,7 @@ use gateway::scope;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::{Group, Uid, User};
+use protocol::plan_block::PlanError;
 use protocol::sums::{Arch, HelperSums, SumMatch};
 use russh::keys::PrivateKey;
 use serde_json::{Map, Value, json};
@@ -848,22 +850,166 @@ struct ActiveRun {
     current: Option<String>,
     /// Set by a `stop` during the run. The run checks it before each target.
     stop: bool,
-    /// The run's `run`, `check` and `refusal` lines written so far, in the form that `status`
-    /// reads (`kind`, `target`, `outputs` and `state`), so `status` of a running run reads no
-    /// record. `read` lines are left out: `status` does not use them.
-    lines: Vec<Value>,
-    /// The fingerprint of each line of `lines`.
-    fingerprints: Vec<String>,
+    /// The run's `run`, `check` and `refusal` lines written so far, so `status` of a running
+    /// run reads no record. `read` lines are left out: only an interrupted run needs them.
+    lines: Vec<RunLine>,
 }
 
-/// The view of a record line of a run that `status` reads.
-fn run_line_view(entry: &Entry) -> Value {
-    json!({
-        "kind": entry.kind.name(),
-        "target": entry.target,
-        "outputs": entry.outputs,
-        "state": entry.state.map(State::name),
-    })
+/// What `status` needs of one record line of a run. It never holds the line's `results` or the
+/// fields of its items, which can be large.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RunLine {
+    target: Option<String>,
+    body: RunLineBody,
+    fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RunLineBody {
+    /// A `run` line: its phase, and the targets of the run in order, each with its profile.
+    Run {
+        phase: String,
+        targets: Vec<(String, Option<String>)>,
+    },
+    /// A `read` line.
+    Read,
+    /// A `check` or `refusal` line.
+    Result {
+        subject: Subject,
+        /// The state of the line, or `refused` for a refusal.
+        state: String,
+        reason: Option<String>,
+        /// The keys of the items of a finding.
+        items: Vec<String>,
+        requirement: Option<String>,
+    },
+}
+
+/// What a `check` or `refusal` line is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Subject {
+    /// The gate, which stopped the target. The line has no `check` in its `outputs`.
+    Gate,
+    /// The target, on which no check of the run ran. The line has `check` null.
+    Target,
+    /// The check of this id.
+    Check(String),
+}
+
+impl RunLine {
+    /// The line of this kind, target, `outputs` and state, with its fingerprint. `None` for a
+    /// kind that a run does not write.
+    fn new(
+        kind: &str,
+        target: Option<&str>,
+        outputs: &Value,
+        state: Option<&str>,
+        fingerprint: String,
+    ) -> Option<RunLine> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        let list = |key: &str| outputs[key].as_array().into_iter().flatten();
+        let body = match kind {
+            "run" => RunLineBody::Run {
+                phase: text(&outputs["phase"]).unwrap_or_default(),
+                targets: list("targets")
+                    .filter_map(&text)
+                    .map(|name| {
+                        let profile = text(&outputs["profiles"][name.as_str()]);
+                        (name, profile)
+                    })
+                    .collect(),
+            },
+            "read" => RunLineBody::Read,
+            "check" | "refusal" => RunLineBody::Result {
+                subject: match outputs.get("check") {
+                    None => Subject::Gate,
+                    Some(check) => text(check).map_or(Subject::Target, Subject::Check),
+                },
+                state: match kind {
+                    "refusal" => "refused".to_owned(),
+                    _ => state.unwrap_or_default().to_owned(),
+                },
+                reason: text(&outputs["reason"]),
+                items: list("items").filter_map(|i| text(&i["key"])).collect(),
+                requirement: text(&outputs["requirement"]),
+            },
+            _ => return None,
+        };
+        Some(RunLine {
+            target: target.map(str::to_owned),
+            body,
+            fingerprint,
+        })
+    }
+
+    /// The line of an entry with this fingerprint.
+    fn of_entry(entry: &Entry, fingerprint: String) -> Option<RunLine> {
+        RunLine::new(
+            entry.kind.name(),
+            entry.target.as_deref(),
+            &entry.outputs,
+            entry.state.map(State::name),
+            fingerprint,
+        )
+    }
+
+    /// The line of a line of the record, with no fingerprint yet.
+    fn of_record(line: &Value) -> Option<RunLine> {
+        RunLine::new(
+            line["kind"].as_str()?,
+            line["target"].as_str(),
+            &line["outputs"],
+            line["state"].as_str(),
+            String::new(),
+        )
+    }
+
+    /// The phase of a `run` line.
+    fn phase(&self) -> Option<&str> {
+        match &self.body {
+            RunLineBody::Run { phase, .. } => Some(phase),
+            _ => None,
+        }
+    }
+
+    /// The view that `counts_as_accepted` reads, or `None` for a line that is not the line of
+    /// one check: a gate line, the target line, a `run` line or a `read` line.
+    fn check_line(&self) -> Option<CheckLine> {
+        let RunLineBody::Result {
+            subject: Subject::Check(check),
+            state,
+            reason,
+            items,
+            requirement,
+        } = &self.body
+        else {
+            return None;
+        };
+        let state = match state.as_str() {
+            "clean" => checks::State::Clean,
+            "finding" => checks::State::Finding,
+            "check_failed" => checks::State::CheckFailed,
+            "not_checked" => checks::State::NotChecked,
+            _ => return None,
+        };
+        Some(CheckLine {
+            check: check.clone(),
+            state,
+            reason: reason.clone(),
+            items: items.clone(),
+            requirement: requirement.clone(),
+        })
+    }
+}
+
+/// What `status` reads of a run from the record.
+struct RunRead {
+    /// Every line of the run.
+    lines: Vec<RunLine>,
+    /// The entries of the `check` and `refusal` lines of the target whose results were asked.
+    entries: Vec<Value>,
+    /// The last fingerprint of the record.
+    fingerprint: String,
 }
 
 /// Removes a run from the run table when its thread ends, by a return or by a panic, so a
@@ -933,33 +1079,6 @@ fn run_entry(line: &Value, fingerprint: &str) -> Value {
         "items": list("items"),
         "results": list("results"),
         "fingerprint": fingerprint,
-    })
-}
-
-/// The view of a run's `check` line that `counts_as_accepted` reads, or `None` for a line that
-/// is not the line of one check: a gate line or the target line.
-fn check_line_of(line: &Value) -> Option<CheckLine> {
-    let outputs = &line["outputs"];
-    let check = outputs.get("check")?.as_str()?.to_string();
-    let state = match line["state"].as_str()? {
-        "clean" => checks::State::Clean,
-        "finding" => checks::State::Finding,
-        "check_failed" => checks::State::CheckFailed,
-        "not_checked" => checks::State::NotChecked,
-        _ => return None,
-    };
-    let items = outputs["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|i| i["key"].as_str().map(str::to_owned))
-        .collect();
-    Some(CheckLine {
-        check,
-        state,
-        reason: outputs["reason"].as_str().map(str::to_owned),
-        items,
-        requirement: outputs["requirement"].as_str().map(str::to_owned),
     })
 }
 
@@ -1392,8 +1511,9 @@ impl Gateway {
                 corr: corr.clone(),
                 current: None,
                 stop: false,
-                lines: vec![run_line_view(&run_line("started"))],
-                fingerprints: vec![fingerprint.clone()],
+                lines: RunLine::of_entry(&run_line("started"), fingerprint.clone())
+                    .into_iter()
+                    .collect(),
             });
             drop(active);
             let gateway = Arc::clone(self);
@@ -1462,7 +1582,7 @@ impl Gateway {
         }
     }
 
-    /// Writes one record line of a run, and keeps its view and fingerprint in the run table for
+    /// Writes one record line of a run, and keeps its [`RunLine`] in the run table for
     /// `status`, except for a `read` line. It returns the fingerprint and the `seq` of the line,
     /// or `None` when the write failed.
     fn write_run(
@@ -1472,13 +1592,17 @@ impl Gateway {
         corr: &str,
         entry: Entry,
     ) -> Option<(String, u64)> {
-        let view = (entry.kind != Kind::Read).then(|| run_line_view(&entry));
+        let line = match entry.kind {
+            Kind::Read => None,
+            // The write below gives the fingerprint.
+            _ => RunLine::of_entry(&entry, String::new()),
+        };
         let written = self.write_seq(caller, Some("check"), request, Some(corr), entry)?;
-        if let Some(view) = view
+        if let Some(mut line) = line
             && let Some(run) = self.lock_runs().as_mut().filter(|r| r.corr == corr)
         {
-            run.lines.push(view);
-            run.fingerprints.push(written.0.clone());
+            line.fingerprint.clone_from(&written.0);
+            run.lines.push(line);
         }
         Some(written)
     }
@@ -1582,46 +1706,51 @@ impl Gateway {
     /// A run that goes in this gateway is read from the run table, and its `fingerprint` is that
     /// of its last line. An ended run, and the results of a target, are read from the record. A
     /// `corr` with no `started` line of a run is `unknown_run`.
+    ///
+    /// The progress of a target is `checking`, `waiting`, `done`, `partial` or `not_run`. In an
+    /// interrupted run, the last target with a line is `partial`, because the lines after its last
+    /// one can be missing. A gate line or a target line is all that its target gets, so that target
+    /// is `done`.
     fn status(&self, corr: &str, results: bool, target: Option<&str>) -> Value {
         // The table before the record: a run that left the table has written its end line by
         // then, so a run in neither is interrupted.
         let (running, kept) = match self.lock_runs().as_ref().filter(|r| r.corr == corr) {
             Some(run) => (
                 Some(run.current.clone()),
-                (!results).then(|| (run.lines.clone(), run.fingerprints.clone())),
+                (!results).then(|| run.lines.clone()),
             ),
             None => (None, None),
         };
-        let (lines, fingerprints, fingerprint) = match kept {
-            Some((lines, fingerprints)) => {
-                let last = fingerprints.last().cloned().unwrap_or_default();
-                (lines, fingerprints, last)
-            }
-            None => match self.run_lines(corr) {
+        let RunRead {
+            lines,
+            entries,
+            fingerprint,
+        } = match kept {
+            Some(lines) => RunRead {
+                fingerprint: lines
+                    .last()
+                    .map(|l| l.fingerprint.clone())
+                    .unwrap_or_default(),
+                lines,
+                entries: Vec::new(),
+            },
+            None => match self.run_lines(corr, target) {
                 Ok(read) => read,
                 Err(e) => {
                     return json!({ "ok": false, "error": "record_unreadable", "detail": e.to_string() });
                 }
             },
         };
-        fn phase(line: &Value) -> Option<&str> {
-            (line["kind"] == "run")
-                .then(|| line["outputs"]["phase"].as_str())
-                .flatten()
-        }
-        let Some(started) = lines.iter().find(|l| phase(l) == Some("started")) else {
+        let started = lines.iter().find_map(|line| match &line.body {
+            RunLineBody::Run { phase, targets } if phase == "started" => Some(targets),
+            _ => None,
+        });
+        let Some(started) = started else {
             return json!({ "ok": false, "error": "unknown_run" });
         };
-        let names: Vec<String> = started["outputs"]["targets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|t| t.as_str().map(str::to_owned))
-            .collect();
-        let profiles = started["outputs"]["profiles"].clone();
         let ended = lines
             .iter()
-            .filter_map(phase)
+            .filter_map(RunLine::phase)
             .find(|p| *p == "complete" || *p == "stopped");
         let state = match (ended, &running) {
             (Some(phase), _) => phase,
@@ -1630,25 +1759,30 @@ impl Gateway {
         };
         // A run whose end line is written can still be in the table for a moment.
         let current = running.flatten().filter(|_| state == "running");
-        if let Some(name) = target
-            && !names.iter().any(|n| n == name)
+        if let Some(wanted) = target
+            && !started.iter().any(|(name, _)| name == wanted)
         {
             return json!({ "ok": false, "error": "not_in_run" });
         }
+        let lines_of = |name: &str| {
+            lines
+                .iter()
+                .filter(|l| l.target.as_deref() == Some(name))
+                .collect::<Vec<_>>()
+        };
+        // The target that an interrupted run was cut off in, or had just ended.
+        let last = started
+            .iter()
+            .rev()
+            .map(|(name, _)| name)
+            .find(|name| state == "interrupted" && !lines_of(name).is_empty());
         let mut accepted = matches!(state, "complete" | "running");
-        let mut targets = Vec::with_capacity(names.len());
-        let mut wanted = Vec::new();
-        for name in &names {
-            let entries: Vec<(&Value, &String)> = lines
+        let mut targets = Vec::with_capacity(started.len());
+        for (name, profile) in started {
+            let own = lines_of(name);
+            let checked: BTreeMap<String, CheckLine> = own
                 .iter()
-                .zip(&fingerprints)
-                .filter(|(l, _)| {
-                    l["target"] == name.as_str() && (l["kind"] == "check" || l["kind"] == "refusal")
-                })
-                .collect();
-            let checked: BTreeMap<String, CheckLine> = entries
-                .iter()
-                .filter_map(|(l, _)| check_line_of(l))
+                .filter_map(|line| line.check_line())
                 .map(|l| (l.check.clone(), l))
                 .collect();
             let mut counts: BTreeMap<&str, u64> =
@@ -1657,24 +1791,34 @@ impl Gateway {
                     .map(|s| (s, 0))
                     .collect();
             let mut gate = Value::Null;
-            for (line, fp) in &entries {
-                let entry = run_entry(line, fp);
-                if let Some(n) = entry["state"].as_str().and_then(|s| counts.get_mut(s)) {
+            // Whether the target has a line that is all it gets.
+            let mut whole = false;
+            for line in &own {
+                let RunLineBody::Result {
+                    subject,
+                    state,
+                    reason,
+                    ..
+                } = &line.body
+                else {
+                    continue;
+                };
+                if let Some(n) = counts.get_mut(state.as_str()) {
                     *n += 1;
                 }
-                accepted &= check_line_of(line)
+                accepted &= line
+                    .check_line()
                     .is_some_and(|l| counts_as_accepted(&l, &checked, &Covers::default()));
-                // A gate line has no `check` in its outputs; the target line has `check` null.
-                if line["outputs"].get("check").is_none() {
-                    gate = json!({ "state": entry["state"], "reason": entry["reason"] });
+                if *subject == Subject::Gate {
+                    gate = json!({ "state": state, "reason": reason });
                 }
-                if target == Some(name.as_str()) {
-                    wanted.push(entry);
-                }
+                whole |= !matches!(subject, Subject::Check(_));
             }
             let progress = if current.as_deref() == Some(name.as_str()) {
                 "checking"
-            } else if !entries.is_empty() {
+            } else if last == Some(name) && !whole {
+                "partial"
+            } else if !own.is_empty() {
                 "done"
             } else if state == "running" {
                 "waiting"
@@ -1683,7 +1827,7 @@ impl Gateway {
             };
             targets.push(json!({
                 "target": name,
-                "profile": profiles.get(name.as_str()).cloned().unwrap_or(Value::Null),
+                "profile": profile,
                 "progress": progress,
                 "counts": counts,
                 "gate": gate,
@@ -1699,7 +1843,7 @@ impl Gateway {
         });
         if results {
             answer["target"] = json!(target);
-            answer["lines"] = json!(wanted);
+            answer["lines"] = json!(entries);
         }
         answer
     }
@@ -1732,27 +1876,40 @@ impl Gateway {
     }
 
     /// Reads the lines of the run with this `corr` from the record, with the fingerprint of each
-    /// line, and the last fingerprint of the record.
-    #[allow(clippy::type_complexity)]
-    fn run_lines(&self, corr: &str) -> Result<(Vec<Value>, Vec<String>, String), evidence::Error> {
-        let mut lines: Vec<Value> = Vec::new();
-        let mut fingerprints: Vec<String> = Vec::new();
-        let mut waiting: Option<usize> = None;
+    /// line, and the last fingerprint of the record. It keeps the whole `outputs` of a line only
+    /// in the entries of the target `wanted`.
+    fn run_lines(&self, corr: &str, wanted: Option<&str>) -> Result<RunRead, evidence::Error> {
+        let mut lines: Vec<RunLine> = Vec::new();
+        let mut entries: Vec<Value> = Vec::new();
+        // The last line read, when it is of the run: the kept line, and the whole line when its
+        // entry is wanted. They wait for their fingerprint, the `prev` of the line after.
+        let mut waiting: Option<(RunLine, Option<Value>)> = None;
+        let mut keep = |waiting: Option<(RunLine, Option<Value>)>, fingerprint: &str| {
+            let Some((mut kept, whole)) = waiting else {
+                return;
+            };
+            kept.fingerprint = fingerprint.to_owned();
+            entries.extend(whole.map(|line| run_entry(&line, fingerprint)));
+            lines.push(kept);
+        };
         let fingerprint = self.read_record(|line| {
-            // The fingerprint of a line is the `prev` of the line after it.
-            if let Some(i) = waiting.take() {
-                fingerprints[i] = line["prev"].as_str().unwrap_or_default().to_string();
-            }
-            if line["corr"] == corr && line["action"] == "check" {
-                lines.push(line);
-                fingerprints.push(String::new());
-                waiting = Some(lines.len() - 1);
+            keep(waiting.take(), line["prev"].as_str().unwrap_or_default());
+            if line["corr"] == corr
+                && line["action"] == "check"
+                && let Some(kept) = RunLine::of_record(&line)
+            {
+                let wanted = wanted.is_some()
+                    && kept.target.as_deref() == wanted
+                    && matches!(kept.body, RunLineBody::Result { .. });
+                waiting = Some((kept, wanted.then_some(line)));
             }
         })?;
-        if let Some(i) = waiting {
-            fingerprints[i] = fingerprint.clone();
-        }
-        Ok((lines, fingerprints, fingerprint))
+        keep(waiting, &fingerprint);
+        Ok(RunRead {
+            lines,
+            entries,
+            fingerprint,
+        })
     }
 
     /// The run table. A poisoned lock keeps its value: the table holds no state that a panic
@@ -2090,55 +2247,110 @@ impl<'a> Fix<'a> {
                 Err(response) => return response,
             };
             let item = finding_item(found, &lines, argument).cloned();
-            let plan = match item {
-                Some(item) => {
-                    // The loader and fits rule out a refused argument and a step type that the
-                    // helper does not perform for the built-in checks.
-                    let Ok(spec) = found.plan(&item, &PlanInputs::default()) else {
-                        return self.refuse(Some(name), None, "argument_not_in_file", None);
-                    };
-                    let made = fix_flow::Plan::new(
-                        id,
-                        name,
-                        check,
-                        spec,
-                        argument,
-                        settings,
-                        unix_secs(),
-                        &seal,
-                    );
-                    match made {
-                        Ok(plan) => Some(plan),
-                        Err(e) => {
-                            let detail = format!("the plan block: {e}");
-                            return self.refuse(Some(name), None, "plan_id_failed", Some(detail));
-                        }
-                    }
-                }
-                None => None,
+            let item = item.map(|item| {
+                let spec = found.plan(&item, &PlanInputs::default());
+                (item, spec)
+            });
+            let make = |spec| {
+                let now = unix_secs();
+                fix_flow::Plan::new(id, name, check, spec, argument, settings, now, &seal)
             };
-            let Some((entries, fingerprint)) = self.write_lines(name, check, lines, plan.as_ref())
-            else {
-                return record_failed();
-            };
-            match plan {
-                Some(plan) => {
-                    let shown = plan.json();
-                    let id = plan.id.clone();
-                    // A stop that came while the gate and the check ran keeps no plan.
-                    if let Err(reason) = reservation.insert(plan) {
-                        return self.refuse(Some(name), Some(&id), reason, None);
-                    }
-                    json!({
-                        "ok": true,
-                        "plan": shown,
-                        "lines": entries,
-                        "fingerprint": fingerprint,
-                    })
-                }
-                None => not_a_finding(entries),
-            }
+            self.answer_lines(name, found, lines, item, make, reservation)
         })
+    }
+
+    /// The answer of a `fix_plan` of a reversible check after its reads. `item` is the finding
+    /// item of the argument with the result of `Check::plan` for it, `make` makes the plan with its
+    /// block, and `reservation` keeps it. The check lines are written in every case, before the
+    /// refusal when there is no plan.
+    fn answer_lines(
+        &self,
+        name: &str,
+        check: &Check,
+        lines: Vec<check_flow::Line>,
+        item: Option<(FindingItem, Result<PlanSpec, NoPlan>)>,
+        make: impl FnOnce(PlanSpec) -> Result<fix_flow::Plan, PlanError>,
+        reservation: fix_flow::Reservation<'_>,
+    ) -> Value {
+        let made = match item {
+            None => None,
+            Some((item, Err(why))) => return self.no_plan(name, check, lines, &item, why),
+            Some((_, Ok(spec))) => Some(make(spec)),
+        };
+        let plan = match made {
+            None => None,
+            Some(Ok(plan)) => Some(plan),
+            Some(Err(e)) => {
+                let detail = format!("the plan block: {e}");
+                return self.refuse_lines(name, check, lines, "plan_id_failed", Some(detail));
+            }
+        };
+        let Some((entries, fingerprint)) = self.write_lines(name, check.id(), lines, plan.as_ref())
+        else {
+            return record_failed();
+        };
+        let Some(plan) = plan else {
+            return not_a_finding(entries);
+        };
+        let shown = plan.json();
+        let id = plan.id.clone();
+        // A stop that came while the gate and the check ran keeps no plan.
+        if let Err(reason) = reservation.insert(plan) {
+            return self.refuse(Some(name), Some(&id), reason, None);
+        }
+        json!({
+            "ok": true,
+            "plan": shown,
+            "lines": entries,
+            "fingerprint": fingerprint,
+        })
+    }
+
+    /// The answer for a finding item that has no plan: the check lines, then the refusal. A step
+    /// that this version does not perform is `fix_not_yet_available` and a human-only check
+    /// `not_reversible`, each with the advice of the item as `detail`. Words that the step type
+    /// refuses are `argument_not_in_file`.
+    fn no_plan(
+        &self,
+        name: &str,
+        check: &Check,
+        lines: Vec<check_flow::Line>,
+        item: &FindingItem,
+        why: NoPlan,
+    ) -> Value {
+        let reason = match why {
+            NoPlan::NotYetAvailable => "fix_not_yet_available",
+            NoPlan::HumanOnly => "not_reversible",
+            NoPlan::ArgumentRefused => {
+                return self.refuse_lines(name, check, lines, "argument_not_in_file", None);
+            }
+        };
+        let advice = check_flow::advice(check, item);
+        let mut response = self.refuse_lines(name, check, lines, reason, Some(advice.clone()));
+        if response["error"] == reason {
+            response["detail"] = json!(advice);
+        }
+        response
+    }
+
+    /// Writes the check lines of a `fix_plan` and then its refusal. The answer has the entries of
+    /// the check lines in `lines`.
+    fn refuse_lines(
+        &self,
+        name: &str,
+        check: &Check,
+        lines: Vec<check_flow::Line>,
+        reason: &str,
+        detail: Option<String>,
+    ) -> Value {
+        let Some((entries, _)) = self.write_lines(name, check.id(), lines, None) else {
+            return record_failed();
+        };
+        let mut response = self.refuse(Some(name), None, reason, detail);
+        if response["error"] == reason {
+            response["lines"] = json!(entries);
+        }
+        response
     }
 
     /// The `fix_plan` of a human-only check: the gate and the one check on the target, as `check`
@@ -2157,21 +2369,13 @@ impl<'a> Fix<'a> {
                 Ok(lines) => lines,
                 Err(response) => return response,
             };
-            let advice =
-                finding_item(check, &lines, argument).map(|item| check_flow::advice(check, item));
-            let Some((entries, _)) = self.write_lines(name, check.id(), lines, None) else {
-                return record_failed();
-            };
-            let Some(detail) = advice else {
-                return not_a_finding(entries);
-            };
-            let mut response =
-                self.refuse(Some(name), None, "not_reversible", Some(detail.clone()));
-            if response["error"] == "not_reversible" {
-                response["detail"] = json!(detail);
-                response["lines"] = json!(entries);
+            if let Some(item) = finding_item(check, &lines, argument).cloned() {
+                return self.no_plan(name, check, lines, &item, NoPlan::HumanOnly);
             }
-            response
+            match self.write_lines(name, check.id(), lines, None) {
+                Some((entries, _)) => not_a_finding(entries),
+                None => record_failed(),
+            }
         })
     }
 
@@ -2678,6 +2882,15 @@ fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) {
     }
 }
 
+/// Checks that the library has checks in the profile `strict`, which holds every check. Without
+/// one, a run and a `retest` would check nothing, and an empty `retest` reads as clean.
+fn strict_profile(library: &Library) -> Result<(), String> {
+    match library.profile("strict") {
+        Some(checks) if !checks.is_empty() => Ok(()),
+        _ => Err("the profile strict has no check".into()),
+    }
+}
+
 fn main() {
     let config = match parse_args(std::env::args().skip(1)) {
         Ok(config) => config,
@@ -2693,6 +2906,9 @@ fn main() {
         .unwrap_or_else(|e| fail(format_args!("opening the record: {e}")));
     let library = Library::built_in()
         .unwrap_or_else(|e| fail(format_args!("the built-in check library: {e}")));
+    if let Err(e) = strict_profile(&library) {
+        fail(format_args!("the built-in check library: {e}"));
+    }
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
     recover(&config, &mut writer, &plans);
@@ -3295,11 +3511,12 @@ mod tests {
             run_entry(&gate, "fp"),
             json!({"target": "web-1", "check": null, "state": "refused", "reason": "host_key_mismatch", "items": [], "results": [], "fingerprint": "fp"})
         );
-        assert_eq!(check_line_of(&gate), None);
+        let kept = |line: &Value| RunLine::of_record(line).unwrap();
+        assert_eq!(kept(&gate).check_line(), None);
         let failed = json!({"kind": "check", "target": "web-1", "state": "check_failed", "outputs": {"reason": "unreachable", "detail": "x"}});
         assert_eq!(run_entry(&failed, "fp")["check"], Value::Null);
         assert_eq!(run_entry(&failed, "fp")["state"], "check_failed");
-        assert_eq!(check_line_of(&failed), None);
+        assert_eq!(kept(&failed).check_line(), None);
         let line = json!({"kind": "check", "target": "web-1", "state": "not_checked", "outputs": {
             "check": "b", "reason": "requirement_not_met", "requirement": "a",
             "items": [], "results": [{"fact": "x"}], "profile": "baseline", "reads": [3]}});
@@ -3310,7 +3527,7 @@ mod tests {
         let finding = json!({"kind": "check", "target": "web-1", "state": "finding", "outputs": {
             "check": "a", "reason": null, "items": [{"key": "guest", "fields": ["unlocked"]}]}});
         assert_eq!(
-            check_line_of(&finding),
+            kept(&finding).check_line(),
             Some(CheckLine {
                 check: "a".into(),
                 state: checks::State::Finding,
@@ -3320,7 +3537,7 @@ mod tests {
             })
         );
         assert_eq!(
-            check_line_of(&line).unwrap().requirement.as_deref(),
+            kept(&line).check_line().unwrap().requirement.as_deref(),
             Some("a")
         );
     }
@@ -3635,7 +3852,6 @@ mod tests {
             current: None,
             stop: false,
             lines: Vec::new(),
-            fingerprints: Vec::new(),
         });
         let run = Arc::clone(&gateway);
         let joined = thread::spawn(move || {
@@ -3648,6 +3864,189 @@ mod tests {
         .join();
         assert!(joined.is_err());
         assert!(gateway.lock_runs().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_library_with_no_strict_check_fails_the_start() {
+        assert_eq!(strict_profile(&Library::built_in().unwrap()), Ok(()));
+        let empty = Library::parse_area("ssh", "").unwrap();
+        assert_eq!(
+            strict_profile(&empty),
+            Err("the profile strict has no check".to_string())
+        );
+    }
+
+    /// The entry of a `run` line of `web-1` with this phase.
+    fn run_entry_of(phase: &str) -> Entry {
+        Entry {
+            kind: Kind::Run,
+            target: None,
+            outputs: run_outputs(phase, &[(test_target(), "baseline".into())]),
+            state: None,
+        }
+    }
+
+    #[test]
+    fn the_status_of_a_running_run_reads_no_record_and_keeps_no_result() {
+        let (gateway, dir) = test_gateway("run-table");
+        let value = "x".repeat(64 * 1024);
+        let finding = Entry {
+            kind: Kind::Check,
+            target: Some("web-1".into()),
+            outputs: json!({
+                "check": "a",
+                "reason": null,
+                "items": [{"key": "guest", "fields": [value]}],
+                "results": [{"fact": "account_state", "argument": "guest", "value": value}],
+            }),
+            state: Some(State::Finding),
+        };
+        let line = RunLine::of_entry(&finding, "fp".into()).unwrap();
+        assert!(format!("{line:?}").len() < 1024);
+        assert_eq!(line.check_line().unwrap().items, ["guest"]);
+
+        *gateway.lock_runs() = Some(ActiveRun {
+            corr: "r1".into(),
+            current: Some("web-1".into()),
+            stop: false,
+            lines: vec![
+                RunLine::of_entry(&run_entry_of("started"), "first".into()).unwrap(),
+                line,
+            ],
+        });
+        // The record is empty, so the answer comes from the run table alone.
+        let answer = gateway.status("r1", false, None);
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["state"], "running");
+        assert_eq!(answer["exit"], 1);
+        assert_eq!(answer["fingerprint"], "fp");
+        assert_eq!(answer["targets"][0]["progress"], "checking");
+        assert_eq!(answer["targets"][0]["profile"], "baseline");
+        assert_eq!(answer["targets"][0]["counts"]["finding"], 1);
+        // The results come from the record, which has no line of the run.
+        let results = gateway.status("r1", true, Some("web-1"));
+        assert_eq!(results["error"], "unknown_run", "{results}");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The check line of a finding of `package-below-fixed`, as `check_flow::run` gives it.
+    fn package_finding(library: &Library) -> (Vec<check_flow::Line>, FindingItem) {
+        let check = library.check("package-below-fixed").unwrap();
+        let lines = check_flow::run(library, &[check], |fact: &str, _: Option<&str>| {
+            Ok(match fact {
+                "os_release" => "debian 13".to_string(),
+                _ => "1.0.11-1".to_string(),
+            })
+        });
+        let item = finding_item(check, &lines, Some("libde265-0"))
+            .unwrap()
+            .clone();
+        (lines, item)
+    }
+
+    /// The loader refuses a step that the helper does not perform, so no request reaches
+    /// `NotYetAvailable`, and the test gives each `NoPlan` itself.
+    #[test]
+    fn a_finding_without_a_plan_writes_its_check_line_and_then_the_refusal() {
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        let request = json!({"op": "fix_plan"});
+        for (why, reason, advised) in [
+            (NoPlan::NotYetAvailable, "fix_not_yet_available", true),
+            (NoPlan::HumanOnly, "not_reversible", true),
+            (NoPlan::ArgumentRefused, "argument_not_in_file", false),
+        ] {
+            let (gateway, dir) = test_gateway(reason);
+            let check = gateway.library.check("package-below-fixed").unwrap();
+            let advice = format!("libde265-0 1.0.11-1: {}", check.advice());
+            let fix = Fix::new(&gateway, &caller, "fix_plan", &request);
+            let answer = || {
+                let (lines, item) = package_finding(&gateway.library);
+                let reservation = gateway.plans.reserve("web-1", 0).unwrap();
+                fix.answer_lines(
+                    "web-1",
+                    check,
+                    lines,
+                    Some((item, Err(why))),
+                    |_| panic!("a plan is made without a step"),
+                    reservation,
+                )
+            };
+            let response = answer();
+            assert_eq!(response["ok"], false, "{response}");
+            assert_eq!(response["error"], reason);
+            assert_eq!(response["lines"].as_array().unwrap().len(), 1);
+            assert_eq!(response["lines"][0]["check"], "package-below-fixed");
+            assert_eq!(response["lines"][0]["state"], "finding");
+
+            let record = gateway.config.record.clone();
+            let lines = evidence::read_all(&record).unwrap();
+            assert_eq!(lines.len(), 2);
+            assert_eq!(lines[0]["kind"], "check");
+            assert_eq!(lines[0]["state"], "finding");
+            assert_eq!(lines[0]["corr"], Value::Null);
+            assert_eq!(lines[1]["kind"], "refusal");
+            assert_eq!(lines[1]["action"], "fix_plan");
+            assert_eq!(lines[1]["target"], "web-1");
+            let mut outputs = json!({"reason": reason});
+            if advised {
+                assert_eq!(response["detail"], advice);
+                outputs["detail"] = json!(advice);
+            } else {
+                assert!(response.get("detail").is_none(), "{response}");
+            }
+            assert_eq!(lines[1]["outputs"], outputs);
+            assert_eq!(
+                response["fingerprint"],
+                evidence::verify_chain(&record).unwrap()
+            );
+
+            // The reservation ended with the answer. A failed write says so and refuses nothing.
+            fs::remove_dir_all(&record).unwrap();
+            *gateway.record.lock().unwrap() = None;
+            assert_eq!(answer(), record_failed());
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// A finding whose plan block cannot be made also keeps its check line.
+    #[test]
+    fn a_plan_that_cannot_be_made_writes_its_check_line_and_then_the_refusal() {
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        let request = json!({"op": "fix_plan"});
+        let (gateway, dir) = test_gateway("plan-error");
+        let check = gateway.library.check("package-below-fixed").unwrap();
+        let (lines, item) = package_finding(&gateway.library);
+        let spec = PlanSpec {
+            step: protocol::steps::StepType::SshDisablePasswordLogin,
+            words: Vec::new(),
+            health: Vec::new(),
+            expected_closed_ports: Vec::new(),
+            expected_stopped_units: Vec::new(),
+        };
+        let response = Fix::new(&gateway, &caller, "fix_plan", &request).answer_lines(
+            "web-1",
+            check,
+            lines,
+            Some((item, Ok(spec))),
+            |_| Err(PlanError),
+            gateway.plans.reserve("web-1", 0).unwrap(),
+        );
+        assert_eq!(response["error"], "plan_id_failed", "{response}");
+        assert_eq!(response["lines"][0]["state"], "finding");
+        let lines = evidence::read_all(&gateway.config.record).unwrap();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["kind"], "check");
+        assert_eq!(lines[1]["outputs"]["reason"], "plan_id_failed");
+        assert!(lines[1]["outputs"]["detail"].is_string());
         fs::remove_dir_all(dir).unwrap();
     }
 

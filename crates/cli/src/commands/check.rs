@@ -4,7 +4,7 @@
 //! The gateway answers `check` at once with the run's `corr`. The command prints `run: <corr>`,
 //! asks `status` of the run at once and then every 2 seconds, and prints each target's line as
 //! the target is done. When the run has ended, it asks the results of each target that was
-//! checked and prints them as `<target> <check> <state> [<reason>]`. It exits with the run's
+//! checked, also in part, and prints them as `<target> <check> <state> [<reason>]`. It exits with the run's
 //! `exit`, which the gateway computes. With `--json`, it prints only the one JSON object at the
 //! end. An interrupted command line leaves the run going, and `seawall status --run <corr>`
 //! follows it again.
@@ -59,6 +59,19 @@ pub(crate) fn check(
     profile: Option<&str>,
     as_json: bool,
 ) -> Outcome {
+    check_within(socket, target, profile, as_json, POLL, follow_bound)
+}
+
+/// `check` with the pause between two `status` requests and the bound of a run of a number of
+/// targets given, so that a test can pass short ones.
+fn check_within(
+    socket: &Path,
+    target: Option<&str>,
+    profile: Option<&str>,
+    as_json: bool,
+    poll: Duration,
+    bound: impl Fn(usize) -> Duration,
+) -> Outcome {
     let mut request = Map::new();
     request.insert("op".into(), Value::from("check"));
     if let Some(name) = target {
@@ -71,7 +84,8 @@ pub(crate) fn check(
         Ok(started) => started,
         Err(outcome) => return outcome,
     };
-    let give_up = Instant::now() + follow_bound(targets);
+    let bound = bound(targets);
+    let give_up = Instant::now() + bound;
     if !as_json {
         println!("run: {corr}");
     }
@@ -79,7 +93,7 @@ pub(crate) fn check(
     let status = loop {
         let status = match run_status(socket, &corr, None) {
             Ok(status) => status,
-            Err(outcome) => return lost(outcome, &corr),
+            Err(outcome) => return lost(outcome, &corr, false),
         };
         let running = status.state() == "running";
         for item in status.targets() {
@@ -94,22 +108,19 @@ pub(crate) fn check(
             break status;
         }
         if Instant::now() >= give_up {
-            let detail = format!(
-                "the run did not end within {} seconds",
-                follow_bound(targets).as_secs()
-            );
-            return lost(Outcome::failure("run_timeout", detail, None), &corr);
+            let detail = format!("the run did not end within {} seconds", bound.as_secs());
+            return lost(Outcome::failure("run_timeout", detail, None), &corr, false);
         }
-        thread::sleep(POLL);
+        thread::sleep(poll);
     };
     let mut results = Vec::new();
     for item in status.targets() {
-        if str_of(item.get("progress")) != "done" {
+        if !matches!(str_of(item.get("progress")), "done" | "partial") {
             continue;
         }
         match run_status(socket, &corr, Some(str_of(item.get("target")))) {
             Ok(result) => results.push(result),
-            Err(outcome) => return lost(outcome, &corr),
+            Err(outcome) => return lost(outcome, &corr, true),
         }
     }
     finish(&corr, status, &results)
@@ -143,14 +154,22 @@ fn started(response: Map<String, Value>) -> Result<(String, usize), Outcome> {
     }
 }
 
-/// The outcome of a `status` request that failed while the command followed a run: its error,
-/// the run's `corr`, and the hint that the run goes on.
-fn lost(mut outcome: Outcome, corr: &str) -> Outcome {
+/// The outcome of a `status` request that failed while the command followed a run, or of a run
+/// that did not end in time: its error and the run's `corr`. `ended` says that an earlier answer
+/// gave the end of the run. Before that, only an unreachable gateway and a timeout leave it open
+/// whether the run goes on. Any other error is an answer of the gateway.
+fn lost(mut outcome: Outcome, corr: &str, ended: bool) -> Outcome {
     outcome.json.insert("corr".into(), Value::from(corr));
     let text = outcome.error_text.take().unwrap_or_default();
-    outcome.error_text = Some(format!(
-        "{text}. The run can still be going: seawall status --run {corr} follows it"
-    ));
+    let error = str_of(outcome.json.get("error"));
+    let run = if ended {
+        format!("The run {corr} has ended: seawall status --run {corr} shows it")
+    } else if matches!(error, "gateway_unreachable" | "run_timeout") {
+        format!("The run can still be going: seawall status --run {corr} follows it")
+    } else {
+        format!("The run is {corr}")
+    };
+    outcome.error_text = Some(format!("{text}. {run}"));
     outcome
 }
 
@@ -222,7 +241,11 @@ pub(crate) fn check_check_item(item: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    use crate::commands::status::parse_run_status;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+
+    use crate::commands::status::{STATUS_LIMITS, parse_run_status};
 
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const FP2: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -366,6 +389,7 @@ mod tests {
         let o = lost(
             Outcome::failure("gateway_unreachable", "cannot connect".into(), None),
             "r1",
+            false,
         );
         assert_eq!(o.json["corr"], "r1");
         assert_eq!(o.json["error"], "gateway_unreachable");
@@ -375,5 +399,117 @@ mod tests {
                 "gateway_unreachable: cannot connect. The run can still be going: seawall status --run r1 follows it"
             )
         );
+        // The text of a read timeout says once that the run can still be going.
+        let detail = format!("no answer in time: x. {}", STATUS_LIMITS.timeout_hint);
+        let o = lost(
+            Outcome::failure("gateway_unreachable", detail, None),
+            "r1",
+            false,
+        );
+        let text = o.error_text.unwrap();
+        assert_eq!(text.matches(STILL_GOING).count(), 1, "{text}");
+    }
+
+    const STILL_GOING: &str = "can still be going";
+
+    /// A fake gateway on a socket of its own: it answers one connection with each line, and closes
+    /// each later connection with no answer. With `repeat`, it answers every later connection with
+    /// the last line instead. The thread ends with the test process.
+    fn fake_gateway(name: &str, answers: Vec<String>, repeat: bool) -> PathBuf {
+        let socket = std::env::temp_dir().join(format!("chk-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_file(&socket);
+        let listener = UnixListener::bind(&socket).unwrap();
+        thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            let mut last = None;
+            for stream in listener.incoming() {
+                let stream = stream.unwrap();
+                let mut request = String::new();
+                BufReader::new(&stream).read_line(&mut request).unwrap();
+                let again = last.take().filter(|_| repeat);
+                if let Some(answer) = answers.next().or(again) {
+                    (&stream)
+                        .write_all(format!("{answer}\n").as_bytes())
+                        .unwrap();
+                    last = Some(answer);
+                }
+            }
+        });
+        socket
+    }
+
+    /// Follows a run of `web-1` against a fake gateway that gives these answers after `check`.
+    fn follow(name: &str, answers: &[String], repeat: bool) -> Outcome {
+        let started = format!(
+            r#"{{"ok":true,"corr":"r1","targets":[{{"target":"web-1","profile":"baseline"}}],"fingerprint":"{FP}"}}"#
+        );
+        let answers = [&[started], answers].concat();
+        let socket = fake_gateway(name, answers, repeat);
+        let bound = |targets: usize| {
+            assert_eq!(targets, 1);
+            Duration::from_millis(100)
+        };
+        let outcome = check_within(&socket, None, None, true, Duration::from_millis(10), bound);
+        let _ = std::fs::remove_file(&socket);
+        assert_eq!(outcome.code, 1);
+        assert_eq!(outcome.json["corr"], "r1");
+        outcome
+    }
+
+    fn run_answer(state: &str, targets: &str) -> String {
+        format!(
+            r#"{{"ok":true,"corr":"r1","state":"{state}","exit":1,"targets":[{targets}],"fingerprint":"{FP}"}}"#
+        )
+    }
+
+    #[test]
+    fn a_run_that_does_not_end_is_run_timeout() {
+        let o = follow("t", &[run_answer("running", "")], true);
+        assert_eq!(o.json["error"], "run_timeout");
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some(
+                "run_timeout: the run did not end within 0 seconds. The run can still be going: seawall status --run r1 follows it"
+            )
+        );
+    }
+
+    #[test]
+    fn an_answer_with_an_error_names_the_run_and_no_more() {
+        for (name, answer, error) in [
+            ("u", r#"{"ok":false,"error":"unknown_run"}"#, "unknown_run"),
+            (
+                "r",
+                r#"{"ok":false,"error":"record_unreadable","detail":"x"}"#,
+                "record_unreadable",
+            ),
+            ("b", "not json", "bad_response"),
+        ] {
+            let o = follow(name, &[answer.to_string()], false);
+            assert_eq!(o.json["error"], error);
+            let text = o.error_text.unwrap();
+            assert!(text.contains(error), "{text}");
+            assert!(text.ends_with(". The run is r1"), "{text}");
+            assert!(!text.contains(STILL_GOING), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_failed_request_for_the_results_says_that_the_run_has_ended() {
+        let complete = run_answer("complete", WEB);
+        let refused = r#"{"ok":false,"error":"record_unreadable"}"#.to_string();
+        for (name, answers, error) in [
+            ("e", vec![complete.clone()], "gateway_unreachable"),
+            ("f", vec![complete, refused], "record_unreadable"),
+        ] {
+            let o = follow(name, &answers, false);
+            assert_eq!(o.json["error"], error);
+            let text = o.error_text.unwrap();
+            assert!(
+                text.ends_with(". The run r1 has ended: seawall status --run r1 shows it"),
+                "{text}"
+            );
+            assert!(!text.contains(STILL_GOING), "{text}");
+        }
     }
 }

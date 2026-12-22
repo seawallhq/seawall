@@ -22,6 +22,10 @@ const AREAS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/areas.rs"));
 /// print one of them has `unset_is`.
 pub(crate) const UNSET_WORDS: [&str; 4] = ["unset", "absent", "none", "not-found"];
 
+/// The reason of a read whose fact is newer than the helper on the target, and of a check that such
+/// reads leave open.
+const HELPER_TOO_OLD: &str = "helper_too_old";
+
 /// The checks of the library, by id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Library {
@@ -205,7 +209,7 @@ pub enum State {
     Finding,
     /// The state cannot be known, for the reason of the evaluation.
     CheckFailed,
-    /// A required check does not count as accepted.
+    /// A required check is not `clean`, or the helper is from before a fact that the check reads.
     NotChecked,
     /// The check does not list the target's distribution. It writes no line.
     Skipped,
@@ -230,8 +234,8 @@ impl State {
 pub struct Evaluation {
     /// The state.
     pub state: State,
-    /// The reason of `check_failed` and `not_checked`, such as `read_failed` or
-    /// `requirement_not_met`.
+    /// The reason of `check_failed` and `not_checked`, such as `read_failed`,
+    /// `requirement_not_met` or `helper_too_old`.
     pub reason: Option<String>,
     /// For `requirement_not_met`: the id of the required check.
     pub requirement: Option<String>,
@@ -364,10 +368,36 @@ impl Check {
         keys
     }
 
+    /// Whether a finding of the check can have the item that `key` names, on any distribution.
+    /// `Some` is the key of the item: the line of `has_line`, a word that field 1 of
+    /// the fact's lines can print for `any_line`, or the argument words of the read. `None` is the item of a read that takes
+    /// no argument, whose key is the fact's name.
+    pub fn can_have_item(&self, key: Option<&str>) -> bool {
+        self.reads.iter().any(|read| {
+            let of_the_read = match key {
+                None => read.key.words.is_empty(),
+                Some(k) => !read.key.words.is_empty() && read.key.item_key() == k,
+            };
+            let fields = read.key.fact.value_form().fields();
+            let field_1 = |k: &str| fields.first().is_some_and(|form| form.check(k));
+            let mut comparisons =
+                std::iter::once(&read.finding_when).chain(read.by_distribution.values());
+            (of_the_read && read.unset_is_finding == Some(true))
+                || comparisons.any(|comparison| match comparison {
+                    Comparison::HasLine(line) => key == Some(line.as_str()),
+                    Comparison::AnyLine(_) => key.is_some_and(|k| field_1(k) || of_the_read),
+                    _ => of_the_read,
+                })
+        })
+    }
+
     /// The state of the check on a target. A distribution that is not known is `check_failed`
     /// with `no_distribution`, and one that the check does not list is `skipped`. A required
-    /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each read gives a finding, `clean` or a failure, and
-    /// `combine` joins them. `clean` needs every read complete.
+    /// check that is not `clean` makes it `not_checked` with `requirement_not_met`. Then each
+    /// read gives a finding, `clean` or a failure, and `combine` joins them. `clean` needs every
+    /// read complete. When the check is not a finding and every read that failed did so because the
+    /// helper is from before its fact, the check is `not_checked` with `helper_too_old`. Any other
+    /// failed read is `check_failed` with that read's reason.
     pub fn evaluate(&self, context: &Context<'_>) -> Evaluation {
         let ended = |state, reason: &str, reads| Evaluation {
             state,
@@ -430,12 +460,16 @@ impl Check {
                 items,
             };
         }
-        let failed = results.iter().find_map(|r| match r {
-            ReadResult::Failed(reason) => Some(reason.clone()),
-            _ => None,
-        });
-        match failed {
-            Some(reason) => ended(State::CheckFailed, &reason, reads),
+        let failed: Vec<&str> = results
+            .iter()
+            .filter_map(|r| match r {
+                ReadResult::Failed(reason) => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        match failed.iter().find(|reason| **reason != HELPER_TOO_OLD) {
+            Some(reason) => ended(State::CheckFailed, reason, reads),
+            None if !failed.is_empty() => ended(State::NotChecked, HELPER_TOO_OLD, reads),
             None => Evaluation {
                 state: State::Clean,
                 reason: None,
@@ -657,5 +691,29 @@ mod tests {
                 "{step:?}"
             );
         }
+    }
+
+    /// The loader refuses `any_line` on every fact that takes an argument, so the read is built by
+    /// hand here.
+    #[test]
+    fn an_any_line_read_with_an_argument_can_have_the_item_of_its_words() {
+        let library = Library::built_in().unwrap();
+        let mut check = library.check("ssh-password-login").unwrap().clone();
+        check.reads = vec![Read {
+            key: ReadKey {
+                fact: Fact::AccountState,
+                words: vec!["guest".to_string()],
+            },
+            finding_when: Comparison::AnyLine(BTreeMap::from([(
+                1,
+                Comparison::Equals("unlocked".to_string()),
+            )])),
+            by_distribution: BTreeMap::new(),
+            unset_is_finding: None,
+        }];
+        assert!(check.can_have_item(Some("guest")));
+        assert!(!check.can_have_item(Some("unlocked")));
+        assert!(!check.can_have_item(Some("admin")));
+        assert!(!check.can_have_item(None));
     }
 }

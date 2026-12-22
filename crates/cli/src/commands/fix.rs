@@ -76,6 +76,10 @@ pub(crate) fn plan(socket: &Path, target: &str, check: &str, argument: Option<&s
 /// The line after the advice of a human-only finding.
 const HUMAN_ONLY: &str = "a person must fix this: seawall applies no fix for a human-only check";
 
+/// The line after the advice of a finding whose fix this version cannot apply.
+const NOT_YET: &str =
+    "a person must fix this: this version of seawall cannot apply the step of the fix yet";
+
 /// The outcome of a `fix_plan` response line. `target` is the target of the command line, which
 /// the plan does not hold.
 fn plan_outcome(line: &[u8], target: &str) -> Outcome {
@@ -88,15 +92,20 @@ fn plan_outcome(line: &[u8], target: &str) -> Outcome {
     json.insert("target".into(), Value::from(target));
     if let Some(mut outcome) = refusal(&response, "fix plan") {
         match str_of(response.get("error")) {
-            "not_a_finding" => outcome.lines = lines,
-            // A human-only finding: the check line, the advice and who fixes it. A gateway
+            // The gateway refused after the check ran, or before it with no lines.
+            "not_a_finding" | "argument_not_in_file" | "plan_id_failed" => outcome.lines = lines,
+            // A finding with no plan: the check line, the advice and who fixes it. A gateway
             // older than the advice sends no detail, and then no advice line is printed.
-            "not_reversible" => {
+            error @ ("not_reversible" | "fix_not_yet_available") => {
                 outcome.lines = lines;
                 if let Some(detail) = response.get("detail").and_then(Value::as_str) {
                     outcome.lines.push(format!("advice: {detail}"));
                 }
-                outcome.lines.push(HUMAN_ONLY.to_string());
+                let who = match error {
+                    "not_reversible" => HUMAN_ONLY,
+                    _ => NOT_YET,
+                };
+                outcome.lines.push(who.to_string());
             }
             _ => {}
         }
@@ -597,6 +606,33 @@ mod tests {
             &json!({"ok": false, "error": "not_reversible", "fingerprint": FP}).to_string(),
         );
         assert_eq!(o.lines, [HUMAN_ONLY]);
+    }
+
+    #[test]
+    fn plan_of_a_step_that_is_not_available_yet_prints_the_advice() {
+        let response = json!({"ok": false, "error": "fix_not_yet_available", "detail": "x y: Do it.", "lines": [line("web-1", "a", "finding")], "fingerprint": FP});
+        let o = plan_of(&response.to_string());
+        assert_eq!(o.code, 1);
+        assert_eq!(o.lines, ["web-1 a finding", "advice: x y: Do it.", NOT_YET]);
+        assert_eq!(
+            o.error_text.as_deref(),
+            Some("fix plan refused: fix_not_yet_available")
+        );
+        let o = plan_of(
+            &json!({"ok": false, "error": "fix_not_yet_available", "fingerprint": FP}).to_string(),
+        );
+        assert_eq!(o.code, 1);
+        assert_eq!(o.lines, [NOT_YET]);
+    }
+
+    #[test]
+    fn a_refusal_after_the_check_prints_its_lines() {
+        for error in ["argument_not_in_file", "plan_id_failed"] {
+            let response = json!({"ok": false, "error": error, "lines": [line("web-1", "a", "finding")], "fingerprint": FP});
+            assert_eq!(plan_of(&response.to_string()).lines, ["web-1 a finding"]);
+            let response = json!({"ok": false, "error": error, "fingerprint": FP});
+            assert!(plan_of(&response.to_string()).lines.is_empty());
+        }
     }
 
     #[test]

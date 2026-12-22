@@ -8,7 +8,7 @@
 //! The gateway can also read a list of facts with one connection and one `inspect batch` call,
 //! through `inspect_batch`. The input holds one `<fact> [<words>]` line per read, and the output
 //! holds one framed entry per read, as "Batched reads" of docs/designs/check_library.md says.
-//! The batch has an output limit from the facts' limits, a channel timeout of 60 seconds, or 300
+//! The batch has an output limit from the facts' limits, a channel timeout of 120 seconds, or 300
 //! with a `scan`, and the caller's deadline. A read that the deadline cut off is
 //! `ReadError::Deadline`. The entries that arrived whole before the batch ended, or before its
 //! channel closed with no exit status, keep their results. A helper from before `inspect batch`
@@ -42,8 +42,10 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// The facts of the closed list, as the helper names them, and the most bytes of stdout, and of
 /// stderr, that a call takes. Both come from crates/protocol.
 pub use protocol::facts::{FACTS, MAX_OUTPUT};
-/// The channel timeout of a batch with no `scan`.
-pub const BATCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// The channel timeout of a batch with no `scan`: the time that a full `strict` run may take. It
+/// does not grow with `check_deadline_seconds`, so a target that hangs holds a run this long at
+/// most.
+pub const BATCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// The channel timeout of a batch with a `scan`.
 pub const SCAN_BATCH_TIMEOUT: Duration = Duration::from_secs(300);
 /// The most bytes of stdout that a batch takes, whatever its reads.
@@ -57,8 +59,8 @@ const BATCH_SESSION_MARGIN: Duration = Duration::from_secs(10);
 /// The time after the deadline that a batch has to end before it fails whole. It is longer than
 /// `CLOSE_TIMEOUT`, so a run that closes its channel after its end returns its output first.
 const BATCH_CLOSE_GRACE: Duration = Duration::from_secs(2);
-/// How long the closing of a channel may take after a run ended early, so that a target that
-/// stops reading cannot hold a run whose output has arrived.
+/// How long the closing of a channel after a run ended early, or the end of a session, may take,
+/// so that a target that stops reading cannot hold a run whose output has arrived.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 const _: () = assert!(CLOSE_TIMEOUT.as_millis() < BATCH_CLOSE_GRACE.as_millis());
 
@@ -77,6 +79,8 @@ pub enum ReadError {
     CannotRead(String),
     /// The helper exited 64: it refused the request.
     HelperRefused(String),
+    /// The helper is from before the fact: it refused the read as an unknown fact.
+    HelperTooOld(String),
     /// Any other exit, no exit status, output over the output limit of the call or the batch,
     /// or output of the wrong form.
     HelperFailed(String),
@@ -95,6 +99,7 @@ impl ReadError {
             ReadError::HostKeyMismatch { .. } => "host_key_mismatch",
             ReadError::CannotRead(_) => "cannot_read",
             ReadError::HelperRefused(_) => "helper_refused",
+            ReadError::HelperTooOld(_) => "helper_too_old",
             ReadError::HelperFailed(_) => "helper_failed",
             ReadError::Deadline(_) => "deadline",
         }
@@ -108,6 +113,7 @@ impl ReadError {
             | ReadError::Unreachable(d)
             | ReadError::CannotRead(d)
             | ReadError::HelperRefused(d)
+            | ReadError::HelperTooOld(d)
             | ReadError::HelperFailed(d)
             | ReadError::Deadline(d) => d.clone(),
             ReadError::HostKeyMismatch { pinned, offered } => {
@@ -142,6 +148,17 @@ fn first_line(stderr: &[u8]) -> String {
     }
 }
 
+/// The error of a read that the helper refused with this line. A helper that does not know the fact
+/// is from before it, so the read is `HelperTooOld`. Every helper knows `helper_checksum`, so that
+/// line about it is a plain refusal.
+fn refusal(fact: &str, line: String) -> ReadError {
+    if line == UNKNOWN_FACT_LINE && fact != Fact::HelperChecksum.name() {
+        ReadError::HelperTooOld(line)
+    } else {
+        ReadError::HelperRefused(line)
+    }
+}
+
 /// Whether the value of the fact can have more than one line: [`ValueForm::multi_line`].
 fn multi_line(fact: &str) -> bool {
     Fact::from_name(fact).is_some_and(|f| f.value_form().multi_line())
@@ -158,7 +175,7 @@ pub fn outcome(
     match exit {
         Some(0) => {}
         Some(1) => return Err(ReadError::CannotRead(first_line(stderr))),
-        Some(64) => return Err(ReadError::HelperRefused(first_line(stderr))),
+        Some(64) => return Err(refusal(fact, first_line(stderr))),
         Some(n) => return Err(ReadError::HelperFailed(format!("the helper exited {n}"))),
         None => return Err(ReadError::HelperFailed("no exit status".into())),
     }
@@ -231,13 +248,17 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Ends the session. An error does not matter here, so it is dropped.
+    /// Ends the session, within `CLOSE_TIMEOUT`: a target that stops reading can block the
+    /// message. An error does not matter here, so it is dropped, and dropping the handle ends the
+    /// session too.
     pub async fn disconnect(self) {
-        let _ = self
-            .handle
-            .disconnect(Disconnect::ByApplication, "", "en")
-            .await;
+        close_in_time(self.handle.disconnect(Disconnect::ByApplication, "", "en")).await;
     }
+}
+
+/// Waits for the end of a close, for at most `CLOSE_TIMEOUT`, and drops its result.
+async fn close_in_time<F: Future>(close: F) {
+    let _ = tokio::time::timeout(CLOSE_TIMEOUT, close).await;
 }
 
 /// The exit status and the output of one command.
@@ -330,7 +351,7 @@ struct Ran {
 /// Closes a channel after its run ended early, within `CLOSE_TIMEOUT`. An error does not matter
 /// here, so it is dropped.
 async fn close_within(channel: &russh::Channel<client::Msg>) {
-    let _ = tokio::time::timeout(CLOSE_TIMEOUT, channel.close()).await;
+    close_in_time(channel.close()).await;
 }
 
 /// Why the internal run of a command gave no `Ran`.
@@ -545,8 +566,8 @@ pub async fn inspect(
     }
 }
 
-/// The stderr line of a helper that does not know `inspect batch`. Such a helper reads `batch` as
-/// a fact.
+/// The stderr line of a helper that does not know the fact it is asked. A helper from before
+/// `inspect batch` prints it for a batch too, because it reads `batch` as a fact.
 const UNKNOWN_FACT_LINE: &str = "seawall-helper: unknown fact";
 
 /// The channel timeout of a batch of these facts: `SCAN_BATCH_TIMEOUT` when one is `scan`, else
@@ -618,7 +639,7 @@ fn entry_value(fact: Fact, entry: &batch::Entry<'_>) -> Result<String, ReadError
             outcome(fact.name(), Some(0), &stdout, b"")
         }
         EntryStatus::Cannot => Err(ReadError::CannotRead(first_line(entry.bytes))),
-        EntryStatus::Refused => Err(ReadError::HelperRefused(first_line(entry.bytes))),
+        EntryStatus::Refused => Err(refusal(fact.name(), first_line(entry.bytes))),
         EntryStatus::Skipped => Err(ReadError::Deadline(
             "the helper's batch deadline passed before the read started".into(),
         )),
@@ -959,6 +980,22 @@ mod tests {
             .reason(),
             "helper_refused"
         );
+        // Another fact that the helper does not know is newer than the helper.
+        assert_eq!(
+            outcome(
+                "sshd_option",
+                Some(64),
+                b"",
+                b"seawall-helper: unknown fact\n"
+            ),
+            Err(ReadError::HelperTooOld(
+                "seawall-helper: unknown fact".into()
+            ))
+        );
+        for line in ["seawall-helper: unknown fact x", "seawall-helper: refused"] {
+            let error = outcome("sshd_option", Some(64), b"", line.as_bytes()).unwrap_err();
+            assert_eq!(error, ReadError::HelperRefused(line.into()));
+        }
         assert_eq!(
             outcome("helper_checksum", Some(2), b"x\n", b"")
                 .unwrap_err()
@@ -1118,7 +1155,7 @@ mod tests {
             channel_timeout(["helper_checksum", "pending"]),
             BATCH_TIMEOUT
         );
-        assert_eq!(BATCH_TIMEOUT, Duration::from_secs(60));
+        assert_eq!(BATCH_TIMEOUT, Duration::from_secs(120));
         assert_eq!(
             channel_timeout(["helper_checksum", "scan"]),
             SCAN_BATCH_TIMEOUT
@@ -1242,6 +1279,19 @@ mod tests {
             ),
             Err(ReadError::HelperRefused("seawall-helper: y".into()))
         );
+        let unknown = |fact| {
+            entry_value(
+                fact,
+                &entry(EntryStatus::Refused, b"seawall-helper: unknown fact"),
+            )
+            .unwrap_err()
+        };
+        assert_eq!(unknown(Fact::Pending).reason(), "helper_too_old");
+        assert_eq!(
+            unknown(Fact::Pending).detail(),
+            "seawall-helper: unknown fact"
+        );
+        assert_eq!(unknown(Fact::HelperChecksum).reason(), "helper_refused");
         let skipped = entry_value(Fact::Pending, &entry(EntryStatus::Skipped, b"")).unwrap_err();
         assert_eq!(skipped.reason(), "deadline");
         assert_eq!(
@@ -1274,6 +1324,19 @@ mod tests {
         assert_eq!(batch_input(&[]).unwrap_err().reason(), "invalid_fact");
         let too_many = vec![read(Fact::Pending); batch::MAX_LINES + 1];
         assert_eq!(batch_input(&too_many).unwrap_err().reason(), "invalid_fact");
+    }
+
+    #[test]
+    fn a_close_that_never_ends_is_dropped_after_its_timeout() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let start = std::time::Instant::now();
+        runtime.block_on(close_in_time(std::future::pending::<()>()));
+        let took = start.elapsed();
+        assert!(took >= CLOSE_TIMEOUT, "{took:?}");
+        assert!(took < CLOSE_TIMEOUT * 5, "{took:?}");
     }
 
     #[test]

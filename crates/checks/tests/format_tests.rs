@@ -779,13 +779,23 @@ fn area_requires() {
         area_refused("ssh", &text, &names),
         FormatError::BadRequires(_)
     ));
-    let text = with(
+    let both_ways = with(
         SSH_AREA,
         "class = \"reversible\"\n",
         "class = \"reversible\"\nrequires = [\"ssh-no-pending-plan\"]\n",
     );
+    let text = with(&both_ways, "distributions = [\"debian 13\"]\n", "");
     let error = area_refused("ssh", &text, &["ssh", "requires", "cycle"]);
     assert!(matches!(error, FormatError::BadRequires(_)));
+    // The required check has no line on ubuntu 24.04, which the check that requires it lists. The
+    // other way round, in `SSH_AREA`, the required check lists more, and the file loads.
+    let error = area_refused(
+        "ssh",
+        &both_ways,
+        &["ssh-password-login", "requires", "ubuntu 24.04"],
+    );
+    assert!(matches!(error, FormatError::BadRequires(_)));
+    assert!(Library::parse_area("ssh", SSH_AREA).is_ok());
     let text = with(
         SSH_AREA,
         "requires = [\"ssh-password-login\"]",

@@ -86,8 +86,8 @@ pub enum FormatError {
     BadCombine(String),
     /// `retest` is not `findings` or `always`.
     BadRetest(String),
-    /// `requires` names an id that is not in the library or the check itself, or the
-    /// requirements form a cycle.
+    /// `requires` names an id that is not in the library, the check itself, or a check that does
+    /// not list each distribution of this one, or the requirements form a cycle.
     BadRequires(String),
     /// A `reversible` check has no `fix`.
     NoFix(String),
@@ -584,8 +584,8 @@ fn parse_fix(
     }))
 }
 
-/// Checks `requires` over the whole library: every id exists and is not the check itself,
-/// and the requirements form no cycle.
+/// Checks `requires` over the whole library: every id exists, is not the check itself and lists
+/// each distribution of the check that requires it, and the requirements form no cycle.
 pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), FormatError> {
     for check in checks.values() {
         for id in &check.requires {
@@ -603,10 +603,21 @@ pub(crate) fn check_requires(checks: &BTreeMap<String, Check>) -> Result<(), For
                     at.key("requires", format_args!("{id:?} is repeated")),
                 ));
             }
-            if !checks.contains_key(id) {
+            let Some(required) = checks.get(id) else {
                 return Err(FormatError::BadRequires(
                     at.key("requires", format_args!("{id:?} is not in the library")),
                 ));
+            };
+            // On such a distribution the required check has no line, so the check could never run.
+            let missing = check
+                .distributions
+                .iter()
+                .find(|d| !required.distributions.contains(d));
+            if let Some(distribution) = missing {
+                return Err(FormatError::BadRequires(at.key(
+                    "requires",
+                    format_args!("{id:?} does not list {distribution:?}, which this check lists"),
+                )));
             }
         }
     }

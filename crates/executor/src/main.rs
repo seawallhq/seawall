@@ -390,7 +390,10 @@ fn gate_failure(error: ReadError, target: &Target) -> Failure {
     let mut failure = Failure::new(reason, Some(error.detail()));
     if matches!(
         error,
-        ReadError::CannotRead(_) | ReadError::HelperRefused(_) | ReadError::HelperFailed(_)
+        ReadError::CannotRead(_)
+            | ReadError::HelperRefused(_)
+            | ReadError::HelperTooOld(_)
+            | ReadError::HelperFailed(_)
     ) {
         failure.host_key = Some(scope::fingerprint(&target.host_key));
     }

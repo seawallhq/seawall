@@ -16,17 +16,17 @@ use crate::output::Outcome;
 use crate::record::{RETRY_DELAY, record_failure};
 
 /// `status` of a run without results: a few lines per target.
-const STATUS_LIMITS: Limits = Limits {
+pub(crate) const STATUS_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(60),
     max_response: 1024 * 1024,
-    timeout_hint: "The run can still be going",
+    timeout_hint: "The gateway can still be reading the record",
 };
 
 /// `status` of a run with the results of one target, up to the gateway's 16 MiB.
 const RESULTS_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(60),
     max_response: 16 * 1024 * 1024,
-    timeout_hint: "The run can still be going",
+    timeout_hint: "The gateway can still be reading the record",
 };
 
 /// The answer to `status` of a run, in the form that [`parse_run_status`] checked.
@@ -133,7 +133,8 @@ fn check_run_status(map: Map<String, Value>) -> Result<RunStatus, String> {
 
 /// The text line of a target of a run: `<target> <profile> <state> [<reason>]` for a target
 /// stopped at the gate, `<target> <profile> clean=<n> finding=<n> check_failed=<n>
-/// not_checked=<n>` for a target that is done, and `<target> <profile> <progress>` otherwise.
+/// not_checked=<n>` for a target that is done, the same with `partial` before the counts for a
+/// target that the run was cut off in, and `<target> <profile> <progress>` otherwise.
 pub(crate) fn target_text(item: &Value) -> String {
     let name = str_of(item.get("target"));
     let profile = item.get("profile").and_then(Value::as_str).unwrap_or("-");
@@ -143,10 +144,11 @@ pub(crate) fn target_text(item: &Value) -> String {
             gate,
         );
     }
-    let progress = str_of(item.get("progress"));
-    if progress != "done" {
-        return format!("{name} {profile} {progress}");
-    }
+    let mark = match str_of(item.get("progress")) {
+        "done" => "",
+        "partial" => "partial ",
+        progress => return format!("{name} {profile} {progress}"),
+    };
     let count = |state: &str| {
         item.get("counts")
             .and_then(|c| c.get(state))
@@ -154,7 +156,7 @@ pub(crate) fn target_text(item: &Value) -> String {
             .unwrap_or(0)
     };
     format!(
-        "{name} {profile} clean={} finding={} check_failed={} not_checked={}",
+        "{name} {profile} {mark}clean={} finding={} check_failed={} not_checked={}",
         count("clean"),
         count("finding"),
         count("check_failed"),
@@ -246,7 +248,8 @@ impl Latest {
         );
     }
 
-    /// The outcome: one line per pair, exit 0 when every pair is `clean`.
+    /// The outcome: one line per pair, exit 0 when every pair is `clean`. The JSON of a target line
+    /// has `check` null, as in `check --json`.
     fn outcome(self, fingerprint: String) -> Outcome {
         let mut lines = Vec::new();
         let mut checks = Vec::new();
@@ -260,6 +263,7 @@ impl Latest {
             });
             let mut item = Map::new();
             item.insert("target".into(), Value::from(target));
+            let check = (check != TARGET_LINE).then_some(check);
             item.insert("check".into(), Value::from(check));
             item.insert("state".into(), Value::from(entry.state));
             item.insert(
@@ -460,6 +464,9 @@ mod tests {
         let o = latest.outcome(FP.to_string());
         assert_eq!(o.lines, ["web-1 - not_checked no_checks_for_distribution"]);
         assert_eq!(o.code, 1);
+        let json: Value = serde_json::from_str(&o.json_line()).unwrap();
+        assert!(json["checks"][0]["check"].is_null(), "{json}");
+        assert!(json["checks"][0].get("check").is_some(), "{json}");
 
         let mut latest = Latest::default();
         latest.add(&target_line);
@@ -493,6 +500,13 @@ mod tests {
                 "counts": {}, "gate": null})
             ),
             "db-1 strict waiting"
+        );
+        assert_eq!(
+            line(
+                serde_json::json!({"target": "db-1", "profile": "strict", "progress": "partial",
+                "counts": {"clean": 2, "finding": 1}, "gate": null})
+            ),
+            "db-1 strict partial clean=2 finding=1 check_failed=0 not_checked=0"
         );
     }
 

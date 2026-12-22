@@ -13,7 +13,9 @@
 //! `Check::evaluate`, a required check before the checks that require it. `run` takes the read
 //! as a function, so the unit tests give it a fake read with no SSH. After a read ends as
 //! `unreachable` or `host_key_mismatch`, `run` connects to the target no more: each
-//! remaining read fails with the cut-off reason, so an unreachable target costs one timeout.
+//! remaining read fails with the cut-off reason, so an unreachable target costs one timeout. When
+//! `os_release` gives no distribution, `run` tries no read of a check either, because no check
+//! can be evaluated.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,12 +36,12 @@ struct Failure {
 
 impl Failure {
     /// The outcome that the library evaluates: `deadline` for a read whose deadline passed,
-    /// `read_failed` for every other failure.
+    /// `helper_too_old` for a fact that the helper does not know, and `read_failed` for every
+    /// other failure.
     fn outcome(&self) -> ReadOutcome {
-        let reason = if self.reason == "deadline" {
-            "deadline"
-        } else {
-            "read_failed"
+        let reason = match self.reason {
+            "deadline" | "helper_too_old" => self.reason,
+            _ => "read_failed",
         };
         ReadOutcome::Failed {
             reason: reason.to_string(),
@@ -221,8 +223,9 @@ pub fn batch_reads(library: &Library, checks: &[&Check]) -> Vec<ReadKey> {
 
 /// Runs the checks on one target that passed the gate, with every check that they require. It
 /// reads `os_release` first, then each read of the checks that the target's distribution has,
-/// once. It gives one line for each check that is not `skipped`, in evaluation order, or the
-/// target line when no check has a line. The lines have no `profile`.
+/// once. When `os_release` gives no distribution, it makes no further read. It gives one line for
+/// each check that is not `skipped`, in evaluation order, or the target line when no check has a
+/// line. The lines have no `profile`.
 pub fn run<R>(library: &Library, checks: &[&Check], read: R) -> Vec<Line>
 where
     R: FnMut(&str, Option<&str>) -> Result<String, ReadError>,
@@ -235,7 +238,18 @@ where
     };
     let os_release_key = os_release_key();
     reader.read(&os_release_key);
-    let distribution = distribution(&reader.values[&os_release_key]);
+    let os_release = &reader.values[&os_release_key];
+    let distribution = distribution(os_release);
+    if distribution.is_none() && reader.cut.is_none() {
+        reader.cut = Some(Failure {
+            // A value of the wrong form is a failure of the helper.
+            reason: os_release
+                .as_ref()
+                .err()
+                .map_or("helper_failed", |f| f.reason),
+            detail: "not tried without a distribution".into(),
+        });
+    }
     let mut by_id = order.clone();
     by_id.sort_by(|a, b| a.id().cmp(b.id()));
     for check in by_id {
@@ -440,18 +454,16 @@ fn add_os_release(outputs: &mut Value, os_release: &Result<String, Failure>) {
     }
 }
 
-/// Whether the argument of a `fix_plan` fits the check: the words of one of its reads, joined
-/// by one space, or `None` for a check with a read that takes no argument.
+/// Whether the argument of a `fix_plan` fits the check: the key that an item of its finding can
+/// have, such as the words of one of its reads or a keyword of `sshd_match_keywords`, or `None`
+/// for the item of a read that takes no argument.
 pub fn fits(check: &Check, argument: Option<&str>) -> bool {
-    check.needed_reads().iter().any(|key| match argument {
-        None => key.words.is_empty(),
-        Some(a) => !key.words.is_empty() && key.words.join(" ") == a,
-    })
+    check.can_have_item(argument)
 }
 
 /// The item of a finding line for the argument of a `fix_plan`: the item whose key is the
-/// argument, or for `None` the item of the check's read that takes no argument, whose key is the
-/// fact's name. `None` when the line is not a finding or has no such item.
+/// argument, or for `None` the item of a read of the check that takes no argument, whose key is
+/// the fact's name. `None` when the line is not a finding or has no such item.
 pub fn finding_item<'a>(
     check: &Check,
     line: &'a Line,
@@ -460,17 +472,13 @@ pub fn finding_item<'a>(
     if line.state != State::Finding.as_str() {
         return None;
     }
-    let key = match argument {
-        Some(a) => a.to_string(),
-        None => check
-            .needed_reads()
-            .into_iter()
-            .find(|k| k.words.is_empty())?
-            .fact
-            .name()
-            .to_string(),
-    };
-    line.items.iter().find(|i| i.key == key)
+    let reads = check.needed_reads();
+    line.items.iter().find(|item| match argument {
+        Some(a) => item.key == a,
+        None => reads
+            .iter()
+            .any(|k| k.words.is_empty() && k.fact.name() == item.key),
+    })
 }
 
 /// The advice of a human-only finding item: `<item key> <item fields>: <advice of the check>`.
@@ -701,8 +709,22 @@ mod tests {
                 assert_eq!(line.reason.as_deref(), Some("no_distribution"));
                 assert!(line.items.is_empty());
             }
+            // No read of a check is tried, and each one says why.
+            assert_eq!(fake.calls, ["os_release"]);
+            let reason = match &os_release {
+                Err(e) => e.reason(),
+                Ok(_) => "helper_failed",
+            };
+            for line in &lines {
+                let results = line.outputs["results"].as_array().unwrap();
+                assert!(!results.is_empty());
+                for result in results {
+                    assert_eq!(result["value"], Value::Null);
+                    assert_eq!(result["read_reason"], reason);
+                    assert_eq!(result["detail"], "not tried without a distribution");
+                }
+            }
             let ssh = &lines[3].outputs;
-            assert_eq!(ssh["results"][0]["value"], "enabled");
             match os_release {
                 Err(_) => {
                     assert_eq!(ssh["os_release"], Value::Null);
@@ -1162,6 +1184,150 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
             key(finding_item(ssh, &lines[1], None)).as_deref(),
             Some("ssh_password_login")
         );
+    }
+
+    /// An area file of `ssh` with human-only checks of line comparisons.
+    const LINES: &str = r#"
+[defaults]
+area = "ssh"
+class = "human-only"
+distributions = ["debian 13"]
+profiles = ["strict"]
+exposure = "hardening"
+
+[[check]]
+id = "any-keyword"
+title = "No Match block sets the keywords"
+advice = "Some advice."
+read = [{ fact = "sshd_match_keywords", finding_when = { any_line = { 1 = { in = ["permitrootlogin", "x11forwarding"] } } }, unset_is = "clean" }]
+
+[[check]]
+id = "keyword-or-password"
+title = "No Match block sets the keyword, and no password login"
+advice = "Some advice."
+read = [
+  { fact = "sshd_match_keywords", finding_when = { any_line = { 1 = { equals = "permitrootlogin" } } }, unset_is = "clean" },
+  { fact = "ssh_password_login", finding_when = { equals = "enabled" } },
+]
+
+[[check]]
+id = "one-keyword"
+title = "No Match block sets the keyword"
+advice = "Some advice."
+read = [{ fact = "sshd_match_keywords", finding_when = { has_line = "x11forwarding" }, unset_is = "clean" }]
+
+[[check]]
+id = "one-port"
+title = "The SSH server does not listen on the port"
+advice = "Some advice."
+read = [{ fact = "sshd_option", argument = "port", finding_when = { has_line = "2222" }, unset_is = "clean" }]
+"#;
+
+    #[test]
+    fn the_item_of_a_line_comparison_is_named_by_its_key() {
+        let library = Library::parse_area("ssh", LINES).unwrap();
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            (
+                "sshd_match_keywords",
+                Ok("banner\npermitrootlogin\nx11forwarding"),
+            ),
+            ("ssh_password_login", Ok("enabled")),
+            ("sshd_option port", Ok("22\n2222")),
+        ]);
+        let ids = [
+            "any-keyword",
+            "keyword-or-password",
+            "one-keyword",
+            "one-port",
+        ];
+        let lines = run_ids(&library, &ids, &mut fake);
+        // The check and the advice of the item of this argument, or `None` for no item.
+        let advised = |id: &str, argument: Option<&str>| {
+            let check = library.check(id).unwrap();
+            let line = lines
+                .iter()
+                .find(|l| l.check.as_deref() == Some(id))
+                .unwrap();
+            assert_eq!(line.state, "finding", "{id}");
+            finding_item(check, line, argument).map(|item| advice(check, item))
+        };
+        let fits = |id: &str, argument: Option<&str>| fits(library.check(id).unwrap(), argument);
+
+        // Each keyword of an `any_line` finding has its own item.
+        for keyword in ["permitrootlogin", "x11forwarding"] {
+            assert!(fits("any-keyword", Some(keyword)));
+            assert_eq!(
+                advised("any-keyword", Some(keyword)),
+                Some(format!("{keyword} {keyword}: Some advice."))
+            );
+        }
+        // A keyword that is not in the finding fits, and has no item.
+        for keyword in ["banner", "ciphers"] {
+            assert!(fits("any-keyword", Some(keyword)));
+            assert_eq!(advised("any-keyword", Some(keyword)), None);
+        }
+        for argument in [
+            None,
+            Some(""),
+            Some("permitrootlogin\nx11forwarding"),
+            Some("Not A Keyword"),
+            Some("sshd_match_keywords"),
+        ] {
+            assert!(!fits("any-keyword", argument), "{argument:?}");
+        }
+
+        // With a second read that takes no argument, no argument is the item of that read.
+        assert!(fits("keyword-or-password", None));
+        assert_eq!(
+            advised("keyword-or-password", None).as_deref(),
+            Some("ssh_password_login enabled: Some advice.")
+        );
+        assert_eq!(
+            advised("keyword-or-password", Some("permitrootlogin")).as_deref(),
+            Some("permitrootlogin permitrootlogin: Some advice.")
+        );
+
+        // The item of `has_line` is the line, also for a read that takes an argument.
+        assert!(fits("one-keyword", Some("x11forwarding")));
+        assert!(!fits("one-keyword", Some("permitrootlogin")));
+        assert!(!fits("one-keyword", None));
+        assert_eq!(
+            advised("one-keyword", Some("x11forwarding")).as_deref(),
+            Some("x11forwarding: Some advice.")
+        );
+        assert!(fits("one-port", Some("2222")));
+        assert!(!fits("one-port", Some("port")));
+        assert!(!fits("one-port", None));
+        assert_eq!(
+            advised("one-port", Some("2222")).as_deref(),
+            Some("2222: Some advice.")
+        );
+    }
+
+    #[test]
+    fn a_fact_that_the_helper_does_not_know_gives_helper_too_old() {
+        let library = Library::parse_area("ssh", LINES).unwrap();
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            (
+                "sshd_match_keywords",
+                Err(ReadError::HelperTooOld(
+                    "seawall-helper: unknown fact".into(),
+                )),
+            ),
+            ("ssh_password_login", Ok("enabled")),
+            ("sshd_option port", Ok("22")),
+        ]);
+        let ids = ["any-keyword", "keyword-or-password", "one-port"];
+        let lines = run_ids(&library, &ids, &mut fake);
+        assert_eq!(lines[0].state, "not_checked");
+        assert_eq!(lines[0].reason.as_deref(), Some("helper_too_old"));
+        let result = &lines[0].outputs["results"][0];
+        assert_eq!(result["read_reason"], "helper_too_old");
+        assert_eq!(result["detail"], "seawall-helper: unknown fact");
+        assert_eq!(lines[1].state, "finding");
+        assert_eq!(lines[2].state, "clean");
     }
 
     #[test]
