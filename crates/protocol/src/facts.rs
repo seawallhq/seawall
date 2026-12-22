@@ -2,7 +2,7 @@
 
 use crate::args::{
     ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id,
-    valid_port, valid_seawall_table, valid_sshd_keyword,
+    valid_port, valid_seawall_table, valid_sshd_keyword, valid_unit_name,
 };
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
@@ -11,7 +11,7 @@ use crate::sshsig::{valid_fingerprint, valid_key_id};
 use crate::tables::LISTENING_VALUES;
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 13] = [
+pub const FACTS: [&str; 15] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -25,18 +25,69 @@ pub const FACTS: [&str; 13] = [
     "listening_ports",
     "firewall_input",
     "seawall_tables",
+    "unit",
+    "active_units",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
 /// keys of the target's approvers file.
 pub const APPROVER_KEYS: &str = "approver_keys";
 
-/// The most bytes that one `inspect` prints: [`Fact::max_output`] of every fact of [`FACTS`] but
-/// `listening_ports`. The tool treats a longer output as `helper_failed`.
+/// The most bytes that one `inspect` prints for a fact with no larger limit of its own:
+/// [`Fact::max_output`] gives the limit of each fact. The tool treats a longer output as
+/// `helper_failed`.
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
-/// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports`.
+/// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports` and
+/// `active_units`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
+
+/// The unit file states of `systemctl --state=help`. `-` stands for a unit with no unit file,
+/// such as a mount that systemd found in the kernel's mount table.
+const UNIT_FILE_STATES: [&str; 14] = [
+    "enabled",
+    "enabled-runtime",
+    "linked",
+    "linked-runtime",
+    "alias",
+    "masked",
+    "masked-runtime",
+    "static",
+    "disabled",
+    "indirect",
+    "generated",
+    "transient",
+    "bad",
+    "-",
+];
+
+/// The active states of `systemctl --state=help`.
+const ACTIVE_STATES: [&str; 8] = [
+    "active",
+    "reloading",
+    "inactive",
+    "failed",
+    "activating",
+    "deactivating",
+    "maintenance",
+    "refreshing",
+];
+
+/// The active states of the services that `active_units` lists.
+pub(crate) const LISTED_STATES: [&str; 3] = ["active", "activating", "failed"];
+
+/// The service types. `-` stands for a service that runs with no loaded unit file.
+const SERVICE_TYPES: [&str; 9] = [
+    "simple",
+    "exec",
+    "forking",
+    "oneshot",
+    "dbus",
+    "notify",
+    "notify-reload",
+    "idle",
+    "-",
+];
 
 /// The form of the argument word of a fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +100,8 @@ pub enum ArgForm {
     PackageName,
     /// A keyword of the SSH server: [`valid_sshd_keyword`].
     SshdKeyword,
+    /// A unit name: [`valid_unit_name`].
+    UnitName,
 }
 
 impl ArgForm {
@@ -59,6 +112,7 @@ impl ArgForm {
             Self::Port => valid_port(word),
             Self::PackageName => valid_package_name(word),
             Self::SshdKeyword => valid_sshd_keyword(word),
+            Self::UnitName => valid_unit_name(word),
         }
     }
 }
@@ -92,6 +146,11 @@ pub enum ValueForm {
     FirewallInput,
     /// `none`, or lines `seawall-<plan id> <loaded|missing>`, sorted and with no table twice.
     SeawallTables,
+    /// `not-found`, or `<unit file state> <active state>`.
+    UnitState,
+    /// 1 or more lines `<name> <type> <active state> <sub-state> <restarts>`, one per service,
+    /// sorted by the bytes of the name and with no name twice.
+    ActiveUnits,
 }
 
 /// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
@@ -107,6 +166,12 @@ pub enum FieldForm {
     SeawallTable,
     /// A keyword of the SSH server: [`valid_sshd_keyword`].
     SshdKeyword,
+    /// The full name of a service unit.
+    Service,
+    /// A sub-state of a unit: lower-case words joined by `-`.
+    SubState,
+    /// A decimal with no leading zero that fits in 32 bits.
+    Count,
 }
 
 impl FieldForm {
@@ -118,6 +183,24 @@ impl FieldForm {
             Self::UnitOrNone => word == "-" || valid_unit(word),
             Self::SeawallTable => valid_seawall_table(word),
             Self::SshdKeyword => valid_sshd_keyword(word),
+            Self::Service => word.ends_with(".service") && valid_unit(word),
+            Self::SubState => valid_sub_state(word),
+            Self::Count => valid_count(word),
+        }
+    }
+
+    /// The smallest and the largest number that the field can have. `None` for a field with no
+    /// numbers.
+    pub fn numbers(self) -> Option<(i64, i64)> {
+        match self {
+            Self::Port => Some((1, 65_535)),
+            Self::Count => Some((0, i64::from(u32::MAX))),
+            Self::OneOf(_)
+            | Self::UnitOrNone
+            | Self::SeawallTable
+            | Self::SshdKeyword
+            | Self::Service
+            | Self::SubState => None,
         }
     }
 }
@@ -167,6 +250,8 @@ impl ValueForm {
             Self::SeawallTables => {
                 value == "none" || sorted_lines(value, |line| self.split_fields(line).map(|f| f[0]))
             }
+            Self::UnitState => value == "not-found" || self.split_fields(value).is_some(),
+            Self::ActiveUnits => sorted_lines(value, |line| self.split_fields(line).map(|f| f[0])),
         }
     }
 
@@ -178,17 +263,20 @@ impl ValueForm {
             | Self::SshdOption
             | Self::SshdMatchKeywords
             | Self::ListeningPorts
-            | Self::SeawallTables => true,
+            | Self::SeawallTables
+            | Self::ActiveUnits => true,
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
             | Self::Distribution
-            | Self::FirewallInput => false,
+            | Self::FirewallInput
+            | Self::UnitState => false,
         }
     }
 
     /// The forms of the fields of a line, which one space separates. Empty for a form whose lines
-    /// have no fields to compare.
+    /// have no fields to compare. The value `not-found` of [`Self::UnitState`] is a word of its own
+    /// and has no fields.
     pub fn fields(self) -> &'static [FieldForm] {
         match self {
             Self::SshdMatchKeywords => &[FieldForm::SshdKeyword],
@@ -209,6 +297,17 @@ impl ValueForm {
                 FieldForm::SeawallTable,
                 FieldForm::OneOf(&["loaded", "missing"]),
             ],
+            Self::UnitState => &[
+                FieldForm::OneOf(&UNIT_FILE_STATES),
+                FieldForm::OneOf(&ACTIVE_STATES),
+            ],
+            Self::ActiveUnits => &[
+                FieldForm::Service,
+                FieldForm::OneOf(&SERVICE_TYPES),
+                FieldForm::OneOf(&LISTED_STATES),
+                FieldForm::SubState,
+                FieldForm::Count,
+            ],
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
@@ -217,6 +316,13 @@ impl ValueForm {
             | Self::ApproverKeys
             | Self::SshdOption => &[],
         }
+    }
+
+    /// Whether field `number`, counted from 1, of a line of this form can have this value. False
+    /// for a form with no fields and for a number past the last field.
+    pub fn check_field(self, number: usize, value: &str) -> bool {
+        let field = number.checked_sub(1).and_then(|i| self.fields().get(i));
+        field.is_some_and(|f| f.check(value))
     }
 
     /// The fields of a line, when it has the number of [`ValueForm::fields`] and each has its form.
@@ -235,6 +341,21 @@ fn sorted_lines<'a, K: PartialOrd>(value: &'a str, key: impl Fn(&'a str) -> Opti
         .map(key)
         .collect::<Option<Vec<K>>>()
         .is_some_and(|keys| keys.windows(2).all(|w| w[0] < w[1]))
+}
+
+/// A sub-state: lower-case words joined by `-`, such as `auto-restart`. The list of sub-states
+/// changes with the systemd version, so it is no closed list.
+fn valid_sub_state(value: &str) -> bool {
+    value
+        .split('-')
+        .all(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_lowercase()))
+}
+
+/// A decimal with no leading zero that fits in 32 bits, as `NRestarts` of systemd does.
+fn valid_count(value: &str) -> bool {
+    value.bytes().all(|c| c.is_ascii_digit())
+        && (value == "0" || !value.starts_with('0'))
+        && value.parse::<u32>().is_ok()
 }
 
 /// A value of [`ValueForm::ApproverKeys`].
@@ -298,11 +419,15 @@ pub enum Fact {
     FirewallInput,
     /// `seawall_tables`
     SeawallTables,
+    /// `unit <unit>`
+    Unit,
+    /// `active_units`
+    ActiveUnits,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -316,6 +441,8 @@ impl Fact {
         Self::ListeningPorts,
         Self::FirewallInput,
         Self::SeawallTables,
+        Self::Unit,
+        Self::ActiveUnits,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -336,6 +463,7 @@ impl Fact {
             Self::Listening => &[ArgForm::Port],
             Self::PackageVersion => &[ArgForm::PackageName],
             Self::SshdOption => &[ArgForm::SshdKeyword],
+            Self::Unit => &[ArgForm::UnitName],
             Self::SshPasswordLogin
             | Self::HelperChecksum
             | Self::Pending
@@ -344,7 +472,8 @@ impl Fact {
             | Self::SshdMatchKeywords
             | Self::ListeningPorts
             | Self::FirewallInput
-            | Self::SeawallTables => &[],
+            | Self::SeawallTables
+            | Self::ActiveUnits => &[],
         }
     }
 
@@ -364,6 +493,8 @@ impl Fact {
             Self::ListeningPorts => ValueForm::ListeningPorts,
             Self::FirewallInput => ValueForm::FirewallInput,
             Self::SeawallTables => ValueForm::SeawallTables,
+            Self::Unit => ValueForm::UnitState,
+            Self::ActiveUnits => ValueForm::ActiveUnits,
         }
     }
 
@@ -374,8 +505,8 @@ impl Fact {
     }
 
     /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
-    /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports`, and
-    /// [`MAX_OUTPUT`] for every other fact of [`FACTS`].
+    /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports` and
+    /// `active_units`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
     pub fn max_output(self) -> usize {
         match self {
             Self::SshPasswordLogin
@@ -389,8 +520,9 @@ impl Fact {
             | Self::SshdOption
             | Self::SshdMatchKeywords
             | Self::FirewallInput
-            | Self::SeawallTables => MAX_OUTPUT,
-            Self::ListeningPorts => MAX_LONG_OUTPUT,
+            | Self::SeawallTables
+            | Self::Unit => MAX_OUTPUT,
+            Self::ListeningPorts | Self::ActiveUnits => MAX_LONG_OUTPUT,
         }
     }
 
@@ -444,6 +576,8 @@ mod tests {
                 "listening_ports",
                 "firewall_input",
                 "seawall_tables",
+                "unit",
+                "active_units",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -453,7 +587,7 @@ mod tests {
         assert_eq!(Fact::from_name("ssh_password"), None);
         assert_eq!(MAX_OUTPUT, 65_536);
         for fact in Fact::ALL {
-            let want = if fact == Fact::ListeningPorts {
+            let want = if matches!(fact, Fact::ListeningPorts | Fact::ActiveUnits) {
                 262_144
             } else {
                 65_536
@@ -498,6 +632,8 @@ mod tests {
         assert_eq!(Fact::ListeningPorts.value_form(), ValueForm::ListeningPorts);
         assert_eq!(Fact::FirewallInput.value_form(), ValueForm::FirewallInput);
         assert_eq!(Fact::SeawallTables.value_form(), ValueForm::SeawallTables);
+        assert_eq!(Fact::Unit.value_form(), ValueForm::UnitState);
+        assert_eq!(Fact::ActiveUnits.value_form(), ValueForm::ActiveUnits);
         for fact in Fact::ALL {
             let form = fact.value_form();
             let several = [
@@ -507,6 +643,7 @@ mod tests {
                 Fact::SshdMatchKeywords,
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
+                Fact::ActiveUnits,
             ];
             assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
             let fields = match fact {
@@ -514,6 +651,8 @@ mod tests {
                 Fact::ListeningPorts => 5,
                 Fact::FirewallInput => 4,
                 Fact::SeawallTables => 2,
+                Fact::Unit => 2,
+                Fact::ActiveUnits => 5,
                 _ => 0,
             };
             assert_eq!(form.fields().len(), fields, "{fact:?}");
@@ -607,7 +746,9 @@ mod tests {
     #[test]
     fn can_print() {
         let hex = "0123456789abcdef".repeat(4);
-        let cases: [(Fact, &[&str], &[&str]); 9] = [
+        let longest = format!("{}.service simple active running 0", "a".repeat(247));
+        let over = format!("a{longest}");
+        let cases: [(Fact, &[&str], &[&str]); 11] = [
             (
                 Fact::SshPasswordLogin,
                 &["enabled", "disabled"],
@@ -679,6 +820,64 @@ mod tests {
                     "banner\n",
                 ],
             ),
+            (
+                Fact::Unit,
+                &[
+                    "not-found",
+                    "enabled active",
+                    "masked inactive",
+                    "- active",
+                    "enabled-runtime refreshing",
+                ],
+                &[
+                    "",
+                    "enabled",
+                    "not-found inactive",
+                    "enabled active running",
+                    "enabled  active",
+                    "enabled active\n",
+                    "enabled active\nenabled active",
+                    "Enabled active",
+                    "active enabled",
+                    "enabled unknown",
+                    "enabled -",
+                    "not-found\nnot-found",
+                ],
+            ),
+            (
+                Fact::ActiveUnits,
+                &[
+                    "a.service simple active running 0",
+                    "a.service - failed failed 0\nb.service notify-reload activating auto-restart 12",
+                    "getty@tty1.service idle active running 4294967295",
+                    r"x\x2dy:z_1.service oneshot active exited 0",
+                    // The order is by the bytes of the name.
+                    "Z.service simple active running 0\na.service simple active running 0",
+                    longest.as_str(),
+                ],
+                &[
+                    "",
+                    "none",
+                    "a.service simple active running",
+                    "a.service simple active running 0 x",
+                    "a.service simple active running 0\n",
+                    "a.service  active running 0",
+                    "a.service simple active running 01",
+                    "a.service simple active running -1",
+                    "a.service simple active running 4294967296",
+                    "a.service simple inactive dead 0",
+                    "a.service unknown active running 0",
+                    "a.service simple active Running 0",
+                    "a.service simple active auto--restart 0",
+                    "a.service simple active - 0",
+                    "a.socket simple active running 0",
+                    ".service simple active running 0",
+                    "a/b.service simple active running 0",
+                    "b.service simple active running 0\na.service simple active running 0",
+                    "a.service simple active running 0\na.service simple active running 1",
+                    over.as_str(),
+                ],
+            ),
         ];
         for (fact, good, bad) in cases {
             for value in good {
@@ -690,6 +889,72 @@ mod tests {
         }
         assert!(!Fact::HelperChecksum.can_print(&hex.to_uppercase()));
         assert!(!Fact::HelperChecksum.can_print(&hex[..63]));
+    }
+
+    #[test]
+    fn fields_of_a_line() {
+        let keywords = ValueForm::SshdMatchKeywords;
+        for (number, value, want) in [
+            (0, "banner", false),
+            (1, "banner", true),
+            (1, "none", true),
+            (1, "Banner", false),
+            (1, "banner\nport", false),
+            (2, "banner", false),
+        ] {
+            assert_eq!(
+                keywords.check_field(number, value),
+                want,
+                "{number} {value:?}"
+            );
+        }
+        let unit = ValueForm::UnitState;
+        for (number, value, want) in [
+            (0, "enabled", false),
+            (1, "enabled", true),
+            (1, "-", true),
+            (1, "active", false),
+            (1, "not-found", false),
+            (2, "active", true),
+            (2, "maintenance", true),
+            (2, "actve", false),
+            (2, "-", false),
+            (3, "active", false),
+        ] {
+            assert_eq!(unit.check_field(number, value), want, "{number} {value:?}");
+        }
+        let units = ValueForm::ActiveUnits;
+        for (number, value, want) in [
+            (0, "a.service", false),
+            (1, "a.service", true),
+            (1, "a.timer", false),
+            (2, "oneshot", true),
+            (2, "-", true),
+            (2, "", false),
+            (3, "failed", true),
+            // The fact lists no service in this state.
+            (3, "inactive", false),
+            (4, "auto-restart", true),
+            (4, "0", false),
+            (5, "0", true),
+            (5, "10", true),
+            (5, "00", false),
+            (5, "", false),
+            (6, "0", false),
+        ] {
+            assert_eq!(units.check_field(number, value), want, "{number} {value:?}");
+        }
+        for fact in Fact::ALL {
+            if matches!(
+                fact,
+                Fact::SshdMatchKeywords | Fact::Unit | Fact::ActiveUnits
+            ) {
+                continue;
+            }
+            for number in 0..3 {
+                assert!(!fact.value_form().check_field(number, "none"), "{fact:?}");
+            }
+        }
     }
 
     #[test]
@@ -750,6 +1015,7 @@ mod tests {
         assert_eq!(Fact::Listening.arguments(), &[ArgForm::Port]);
         assert_eq!(Fact::PackageVersion.arguments(), &[ArgForm::PackageName]);
         assert_eq!(Fact::SshdOption.arguments(), &[ArgForm::SshdKeyword]);
+        assert_eq!(Fact::Unit.arguments(), &[ArgForm::UnitName]);
         for fact in [
             Fact::SshPasswordLogin,
             Fact::HelperChecksum,
@@ -760,6 +1026,7 @@ mod tests {
             Fact::ListeningPorts,
             Fact::FirewallInput,
             Fact::SeawallTables,
+            Fact::ActiveUnits,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }

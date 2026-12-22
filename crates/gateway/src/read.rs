@@ -891,6 +891,7 @@ mod tests {
             "os_release",
             "approver_keys",
             "sshd_match_keywords",
+            "active_units",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -900,6 +901,7 @@ mod tests {
             ("listening", "22"),
             ("package_version", "openssh-server"),
             ("sshd_option", "permitrootlogin"),
+            ("unit", "ssh.service"),
         ] {
             assert_eq!(
                 command(fact, Some(arg)).unwrap(),
@@ -908,9 +910,9 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 13);
+        assert_eq!(FACTS.len(), 15);
         for fact in FACTS {
-            let ok = ["root", "22", "libc6", "banner"]
+            let ok = ["root", "22", "libc6", "banner", "ssh.service"]
                 .iter()
                 .any(|arg| command(fact, Some(arg)).is_ok())
                 || command(fact, None).is_ok();
@@ -944,6 +946,13 @@ mod tests {
         assert!(!package("a"));
         assert!(!package("openssh;rm"));
         assert!(!package(".a"));
+
+        let unit = |u: &str| command("unit", Some(u)).is_ok();
+        assert!(unit(&format!("{}.service", "a".repeat(128))));
+        assert!(!unit(&format!("{}.service", "a".repeat(129))));
+        assert!(unit("-.mount"));
+        assert!(!unit("ssh"));
+        assert!(!unit("*.service"));
     }
 
     #[test]
@@ -1051,6 +1060,22 @@ mod tests {
         }
         assert_eq!(
             outcome("firewall_input", Some(0), b"a x\nb y\n", b"")
+                .unwrap_err()
+                .reason(),
+            "helper_failed"
+        );
+        let units = "a.service simple active running 0\nb.service - failed failed 0";
+        assert_eq!(
+            outcome(
+                "active_units",
+                Some(0),
+                format!("{units}\n").as_bytes(),
+                b""
+            ),
+            Ok(units.to_string())
+        );
+        assert_eq!(
+            outcome("unit", Some(0), b"enabled active\nenabled active\n", b"")
                 .unwrap_err()
                 .reason(),
             "helper_failed"
@@ -1171,6 +1196,7 @@ mod tests {
             batch_output_limit(&[read(Fact::ListeningPorts), read(Fact::Pending)]),
             262_176 + 65_568
         );
+        assert_eq!(batch_output_limit(&[read(Fact::ActiveUnits)]), 262_176);
         let full = vec![read(Fact::Pending); batch::MAX_LINES];
         assert_eq!(batch_output_limit(&full), MAX_BATCH_OUTPUT);
         assert_eq!(MAX_BATCH_OUTPUT, 24 * 1024 * 1024);
@@ -1250,11 +1276,13 @@ mod tests {
         );
         // The limit is the fact's own.
         let long: &'static [u8] = Box::leak(vec![b'a'; 262_144].into_boxed_slice());
-        let read = |bytes| entry_value(Fact::ListeningPorts, &entry(EntryStatus::Ok, bytes));
-        assert_eq!(read(&long[..262_143]).unwrap().len(), 262_143);
-        let error = read(long).unwrap_err();
-        assert_eq!(error.reason(), "helper_failed");
-        assert_eq!(error.detail(), "the output is over 262144 bytes");
+        for fact in [Fact::ListeningPorts, Fact::ActiveUnits] {
+            let read = |bytes| entry_value(fact, &entry(EntryStatus::Ok, bytes));
+            assert_eq!(read(&long[..262_143]).unwrap().len(), 262_143);
+            let error = read(long).unwrap_err();
+            assert_eq!(error.reason(), "helper_failed");
+            assert_eq!(error.detail(), "the output is over 262144 bytes");
+        }
         assert_eq!(
             entry_value(Fact::SshPasswordLogin, &entry(EntryStatus::Ok, b"yes\nno"))
                 .unwrap_err()

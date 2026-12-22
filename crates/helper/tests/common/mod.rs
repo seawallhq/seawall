@@ -20,8 +20,10 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 /// The number of refused cases: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
 /// delays, 13 extra and missing arguments, 11 x 20 metacharacter cases and 25 inspect refusals. Then one
-/// refusal for each of the 3 facts of the network and the firewall.
-pub const REFUSED_COUNT: usize = 5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 20 + 25 + 3;
+/// refusal for each of the 3 facts of the network and the firewall, the cases of `unit`, 2 word
+/// counts, 12 names and 10 metacharacter cases, and 1 for `active_units`.
+pub const REFUSED_COUNT: usize =
+    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 20 + 25 + 3 + 2 + 12 + 10 + 1;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -44,6 +46,7 @@ const ADDRESSES: &str = "the list of allowed addresses is not valid";
 const ACCOUNT_NAME: &str = "the account name is not valid";
 const PLAN_ID: &str = "the plan id is not valid";
 const KEYWORD: &str = "the keyword is not valid";
+const UNIT_NAME: &str = "the unit name is not valid";
 const DELAY: &str = "the guard delay is not a number of seconds from 30 to 3600";
 
 /// A plan id of 65 letters, one too long.
@@ -51,7 +54,8 @@ pub fn long_id() -> String {
     "a".repeat(65)
 }
 
-/// The refused cases, in the order of the shell script.
+/// The refused cases, in the order of the shell script, then those of `unit` and
+/// `active_units`.
 pub fn refused() -> Vec<Refused> {
     let mut cases = Vec::new();
     let mut add = |words: &[&str], reason: &str| {
@@ -302,6 +306,39 @@ pub fn refused() -> Vec<Refused> {
             &format!("{fact} takes no argument"),
         );
     }
+
+    // Unit names.
+    add(&["inspect", "unit"], "unit takes one unit name");
+    add(
+        &["inspect", "unit", "ssh.service", "extra"],
+        "unit takes one unit name",
+    );
+    let long_name = format!("{}.service", "a".repeat(129));
+    for name in [
+        "",
+        ".service",
+        "ssh",
+        "ssh.",
+        "ssh.slice",
+        "ssh.Service",
+        "a/b.service",
+        "a\\x2db.service",
+        "a b.service",
+        "*.service",
+        "ssh.service.d",
+        &long_name,
+    ] {
+        add(&["inspect", "unit", name], UNIT_NAME);
+    }
+    // A leading - is left out: `-.mount` is a unit, so `-ssh.service` has the form.
+    for meta in METAS.into_iter().flatten() {
+        let name = format!("ssh.service{meta}");
+        add(&["inspect", "unit", &name], UNIT_NAME);
+    }
+    add(
+        &["inspect", "active_units", "extra"],
+        "active_units takes no argument",
+    );
     cases
 }
 
@@ -323,6 +360,7 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
         "listening_ports",
         "firewall_input",
         "seawall_tables",
+        "active_units",
     ] {
         calls.push(owned(&["inspect", fact]));
     }
@@ -337,6 +375,18 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
     calls.push(owned(&["inspect", "package_version", "libde265-0"]));
     for keyword in ["permitrootlogin", "ab", &"a".repeat(41)] {
         calls.push(owned(&["inspect", "sshd_option", keyword]));
+    }
+    let longest = format!("{}.timer", "a".repeat(128));
+    for unit in [
+        "ssh.service",
+        "-.mount",
+        "getty@tty1.service",
+        "ctrl-alt-del.target",
+        "a:b_c.path",
+        "x.socket",
+        &longest,
+    ] {
+        calls.push(owned(&["inspect", "unit", unit]));
     }
     calls
 }

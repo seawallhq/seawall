@@ -678,7 +678,7 @@ A scope file with no target gives `"targets":[]` and a fingerprint.
 | `check_failed` | `unreachable` | A timeout, a refused connection or a failed sign-in |
 | `check_failed` | `cannot_read` | The helper exited 1, also when the helper or its `sudo` rule is missing. |
 | `check_failed` | `helper_refused` | The helper exited 64. |
-| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports` and 64 KiB for every other fact. |
+| `check_failed` | `helper_failed` | Any other exit, no exit status, output over the fact's limit, output that is not UTF-8, no value, or more than one line for a fact of one line. The limit is 256 KiB for `listening_ports` and `active_units`, and 64 KiB for every other fact. |
 
 The record line of a `helper_checksum_mismatch` refusal has kind `refusal` and `outputs` `{"reason":"helper_checksum_mismatch","expected":{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{...}},"helper_arch":"none","helper_version":"none","installed":"<hex>"}`. `expected` holds the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, and `previous` is `{}` while that file has no line. The checksum matched no line, so `helper_arch` and `helper_version` are `none`. A clean target gets a line of kind `check`, with `host_key`, `helper_checksum`, `expected`, `helper_arch` (`x86_64` or `aarch64`) and `helper_version` in `outputs`. `helper_version` is `current`, or `previous` for a target on the previous helper. [evidence-schema.md](evidence-schema.md), "Gate lines", gives the fields.
 

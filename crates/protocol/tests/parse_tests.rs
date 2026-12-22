@@ -20,6 +20,7 @@ use protocol::parse::sshd::{
     Effective, MAX_INCLUDE_DEPTH, MatchFlags, effective, match_flags, match_keywords, option,
     password_login,
 };
+use protocol::parse::systemd_show::{self, active_units};
 use protocol::sshsig::PublicKey;
 
 const TOKEN: &str = "seawall-fixture-secret";
@@ -321,6 +322,76 @@ fn fixtures_listening() {
     }
 }
 
+/// The output of one unit from the fixture that holds many: the block with this `Id`.
+fn unit_block(name: &str, id: &str) -> String {
+    let text = fixture("systemd_show", name);
+    let blocks: Vec<&str> = text
+        .split("\n\n")
+        .filter(|block| block.lines().any(|l| l == format!("Id={id}")))
+        .collect();
+    assert_eq!(blocks.len(), 1, "{name}: {id}");
+    format!("{}\n", blocks[0])
+}
+
+#[test]
+fn fixtures_unit() {
+    for (id, debian, ubuntu) in [
+        // The block that holds the fake secret.
+        ("avahi-daemon.service", "not-found", "not-found"),
+        ("ssh.service", "enabled active", "disabled active"),
+        ("cron.service", "not-found", "enabled active"),
+        ("apt-daily.timer", "masked inactive", "masked inactive"),
+        ("systemd-journald.service", "static active", "static active"),
+        ("tmp.mount", "static active", "not-found"),
+        // The block of `ctrl-alt-del.target`, an alias.
+        ("reboot.target", "disabled inactive", "disabled inactive"),
+    ] {
+        for (name, want) in [
+            ("debian-clean.units", debian),
+            ("ubuntu-clean.units", ubuntu),
+        ] {
+            assert_eq!(
+                systemd_show::unit(&unit_block(name, id)).as_deref(),
+                Ok(want),
+                "{name} {id}"
+            );
+        }
+    }
+    for name in ["debian-clean.units", "ubuntu-clean.units"] {
+        let text = fixture("systemd_show", name);
+        let mut count = 0;
+        for block in text.split("\n\n") {
+            let value = systemd_show::unit(block).unwrap();
+            assert!(Fact::Unit.can_print(&value), "{name}: {value}");
+            count += 1;
+        }
+        assert_eq!(count, 55, "{name}");
+    }
+}
+
+#[test]
+fn fixtures_active_units() {
+    for (name, count, escaped) in [
+        (
+            "debian-clean.active-services",
+            40,
+            r"systemd-fsck@dev-disk-by\x2dpartuuid-083b0276\x2de603\x2d4f0b\x2da94e\x2d727e30dcf611.service oneshot active exited 0",
+        ),
+        (
+            "ubuntu-clean.active-services",
+            59,
+            r"systemd-fsck@dev-disk-by\x2dlabel-BOOT.service oneshot active exited 0",
+        ),
+    ] {
+        let value = active_units(&fixture("systemd_show", name)).unwrap();
+        let lines: Vec<&str> = value.split('\n').collect();
+        assert_eq!(lines.len(), count, "{name}");
+        assert!(lines.contains(&escaped), "{name}");
+        assert!(lines.is_sorted_by_key(|l| l.split(' ').next()), "{name}");
+        assert!(Fact::ActiveUnits.can_print(&value), "{name}");
+    }
+}
+
 /// Every parsed fixture file outside dpkg_status and ss holds a fake secret, and no parser output
 /// or error, on any fixture file, holds one.
 #[test]
@@ -333,6 +404,7 @@ fn fixtures_hold_no_secret_in_any_output() {
         "dpkg_status",
         "ss",
         "nft",
+        "systemd_show",
     ] {
         for name in fixture_names(module, "") {
             let text = fixture(module, &name);
@@ -359,7 +431,13 @@ fn fixtures_hold_no_secret_in_any_output() {
                     RuledPorts::read(&text).map(|r| r.has(&socket("tcp", 22, false, V4, &[])))
                 ),
                 format!("{:?}", seawall_tables(&text, &tables(&["seawall-p1"]))),
+                format!("{:?}", active_units(&text)),
+                format!("{:?}", systemd_show::unit(&text)),
             ];
+            // `unit` reads one block, and the secret is in the first one.
+            if let Some((first, _)) = text.split_once("\n\n") {
+                outputs.push(format!("{:?}", systemd_show::unit(first)));
+            }
             if let Err(e) = os_release::parse(&text) {
                 outputs.push(e.to_string());
             }
@@ -2018,6 +2096,109 @@ fn nft_input_refuses() {
         assert_eq!(firewall_input(text), Err(form));
         assert_eq!(RuledPorts::read(text), Err(form));
         assert_eq!(seawall_tables(text, &tables(&["seawall-p1"])), Err(form));
+    }
+}
+
+// --- systemd_show -------------------------------------------------------------------------------
+
+const SHOW_FORM: ParseError = ParseError("systemctl show printed an unexpected form");
+
+fn unit_show(load: &str, file: &str, active: &str) -> String {
+    format!("LoadState={load}\nActiveState={active}\nUnitFileState={file}\n")
+}
+
+#[test]
+fn systemd_unit() {
+    for (load, file, active, want) in [
+        ("loaded", "enabled", "active", "enabled active"),
+        ("loaded", "", "active", "- active"),
+        ("masked", "masked", "active", "masked active"),
+        ("not-found", "", "inactive", "not-found"),
+        // The file of the unit was deleted while it runs, or after it failed.
+        ("not-found", "", "active", "- active"),
+        ("not-found", "", "failed", "- failed"),
+    ] {
+        let value = systemd_show::unit(&unit_show(load, file, active)).unwrap();
+        assert_eq!(value, want);
+        assert!(Fact::Unit.can_print(&value), "{value}");
+    }
+    // The properties are read by name, and others are skipped.
+    assert_eq!(
+        systemd_show::unit(
+            "UnitFileState=static\nExecStart={ a=b }\nActiveState=active\nLoadState=loaded"
+        )
+        .as_deref(),
+        Ok("static active")
+    );
+    let one = unit_show("loaded", "enabled", "active");
+    for text in [
+        String::new(),
+        "\n\n".to_string(),
+        format!("{one}\n{one}"),
+        format!("{one}no property\n"),
+        format!("{one}ActiveState=active\n"),
+        one.replace("LoadState=loaded\n", ""),
+        one.replace("ActiveState=active\n", ""),
+        one.replace("UnitFileState=enabled\n", ""),
+    ] {
+        assert_eq!(systemd_show::unit(&text), Err(SHOW_FORM), "{text:?}");
+    }
+    // An unknown state is not a value of the fact.
+    let unknown = systemd_show::unit(&unit_show("loaded", "enabled", "sleeping")).unwrap();
+    assert!(!Fact::Unit.can_print(&unknown));
+}
+
+fn service_show(name: &str, kind: &str, active: &str, sub: &str, restarts: &str) -> String {
+    format!("Type={kind}\nNRestarts={restarts}\nId={name}\nActiveState={active}\nSubState={sub}\n")
+}
+
+#[test]
+fn systemd_active_units() {
+    let text = [
+        service_show("loop.service", "simple", "activating", "auto-restart", "2"),
+        service_show("broken.service", "oneshot", "failed", "failed", "0"),
+        // A running service whose file was deleted has no type.
+        service_show("Gone.service", "", "active", "running", "0"),
+        // This service ended between the list and its properties.
+        service_show("ended.service", "oneshot", "inactive", "dead", "0"),
+    ]
+    .join("\n");
+    let value = active_units(&text).unwrap();
+    assert_eq!(
+        value,
+        "Gone.service - active running 0\n\
+         broken.service oneshot failed failed 0\n\
+         loop.service simple activating auto-restart 2"
+    );
+    assert!(Fact::ActiveUnits.can_print(&value));
+
+    let one = service_show("a.service", "simple", "active", "running", "0");
+    for text in [
+        format!("{one}no property\n"),
+        format!("{one}Id=b.service\n"),
+        format!("{one}\nId=b.service\n"),
+        one.replace("Id=a.service\n", ""),
+        one.replace("Type=simple\n", ""),
+        one.replace("ActiveState=active\n", ""),
+        one.replace("SubState=running\n", ""),
+        one.replace("NRestarts=0\n", ""),
+    ] {
+        assert_eq!(active_units(&text), Err(SHOW_FORM), "{text:?}");
+    }
+    let none = Err(ParseError("systemctl show listed no active service"));
+    for text in [
+        String::new(),
+        "\n".to_string(),
+        service_show("a.service", "simple", "deactivating", "stop-sigterm", "0"),
+    ] {
+        assert_eq!(active_units(&text), none, "{text:?}");
+    }
+    // A service listed twice, and an unknown type, are not values of the fact.
+    for text in [
+        format!("{one}\n{one}"),
+        service_show("a.service", "other", "active", "running", "0"),
+    ] {
+        assert!(!Fact::ActiveUnits.can_print(&active_units(&text).unwrap()));
     }
 }
 

@@ -7,12 +7,12 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use protocol::facts::Fact;
+use protocol::facts::{Fact, ValueForm};
 use protocol::steps::{HealthType, IMPLEMENTED_STEPS, StepType};
 use protocol::tables::{ACCOUNTS, NEVER_LOCKED};
 
 use crate::Class;
-use crate::compare::Comparison;
+use crate::compare::{Comparison, Unexpected};
 use crate::format::{self, FormatError};
 
 /// The area files that build.rs embeds: the name of the area and the text of its file.
@@ -529,9 +529,29 @@ impl Check {
     }
 }
 
+/// The items of a finding on this value of the read, empty for a clean value. An `any_line` item
+/// has the key of its line's field 1. In a line of [`ValueForm::UnitState`] that field is the unit
+/// file state, so the item gets the key of the read, the unit: two units with the same value stay
+/// two items, and an exception for one never covers the other.
+fn finding_items(
+    read: &Read,
+    comparison: &Comparison,
+    value: &str,
+) -> Result<Vec<FindingItem>, Unexpected> {
+    let key = read.key.item_key();
+    let mut items = comparison.evaluate(&key, value)?;
+    if matches!(comparison, Comparison::AnyLine(_))
+        && read.key.fact.value_form() == ValueForm::UnitState
+    {
+        for item in &mut items {
+            item.key.clone_from(&key);
+        }
+    }
+    Ok(items)
+}
+
 /// The result of one read: its outcome against the comparison of the target's distribution.
 fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -> ReadResult {
-    let key = read.key.item_key();
     let comparison = read
         .by_distribution
         .get(distribution)
@@ -549,14 +569,14 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
             {
                 return if finding {
                     ReadResult::Finding(vec![FindingItem {
-                        key,
+                        key: read.key.item_key(),
                         fields: vec![value.clone()],
                     }])
                 } else {
                     ReadResult::Clean
                 };
             }
-            match comparison.evaluate(&key, value) {
+            match finding_items(read, comparison, value) {
                 Ok(items) if items.is_empty() => ReadResult::Clean,
                 Ok(items) => ReadResult::Finding(items),
                 Err(_) => ReadResult::Failed("unexpected_value".to_string()),
@@ -572,7 +592,7 @@ fn read_result(read: &Read, distribution: &str, outcome: Option<&ReadOutcome>) -
                     ReadResult::Failed("unexpected_value".to_string())
                 }
                 Some(lines) if comparison.proves_on_partial() => {
-                    match comparison.evaluate(&key, lines) {
+                    match finding_items(read, comparison, lines) {
                         Ok(items) if !items.is_empty() => ReadResult::Finding(items),
                         _ => ReadResult::Failed(reason.clone()),
                     }

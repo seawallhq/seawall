@@ -201,7 +201,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports` and `seawall_tables`. These print one plan id, key, value, keyword, socket or table per line.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables` and `active_units`. These print one plan id, key, value, keyword, socket, table or service per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -218,10 +218,14 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `listening_ports` | None | `<tcp or udp> <port> <local or non-local> <unit> <yes or no>` for each listening socket, or `none`. The lines are sorted, and none appears twice. The unit is the systemd unit that owns the socket, such as `ssh.service`, or `-` when the helper cannot tell. The last word is `yes` when accept rules name the port for every address family of the socket |
 | `firewall_input` | None | `<manager> <policy> <loopback guard> <SSH limit>`, such as `ufw drop no yes`. The manager is `none`, `ufw`, `firewalld`, `nftables` or `mixed`. The policy is `drop` or `accept`. The last two are `yes` or `no` |
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
+| `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
+| `active_units` | None | One line `<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `activating` or `failed`, sorted by name, such as `ssh.service notify active running 0`. The type is `-` for a unit that has none. A list with no service exits 1. The value has at most 256 KiB |
 
 `account_state` is `locked` only when the account is password-locked and expired. Password-locked means the letter `L` of `passwd -S`. Expired means that field 8 of `getent shadow <name>` is 1 or more and that today's day number has reached it. Any other state of an existing account is `unlocked`, so a half-locked account is still a finding.
 
 An empty field 8 means never, and the helper reads `0` as never too. `pam_unix` refuses a login for `0`, but shadow(5) says that `0` can mean never. The helper thus errs toward a finding. When the helper cannot read field 8, `account_state` exits 1.
+
+A service whose unit file was deleted while it runs gives `- active` for `unit`, and never `not-found`. So a deleted file does not hide a running service.
 
 `ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
 
@@ -264,6 +268,8 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `listening_ports` | `ss -Hlntup`, then `/proc/<pid>/cgroup` of each process that `ss` names, then `nft list ruleset` |
 | `firewall_input` | `nft list ruleset` |
 | `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` when the folder holds a table file |
+| `unit <unit>` | `systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- <unit>` |
+| `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,activating,failed '*'` |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 

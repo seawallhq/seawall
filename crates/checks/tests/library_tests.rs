@@ -532,13 +532,15 @@ fn comparisons_fit_the_value_forms() {
         Fact::ListeningPorts,
         Fact::FirewallInput,
         Fact::SeawallTables,
+        Fact::Unit,
+        Fact::ActiveUnits,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 13. A single word such as `enabled` is
+    // The facts that each comparison fits, of today's 15. A single word such as `enabled` is
     // also a plan id, a value of an SSH option and a keyword, values that `pending`,
     // `sshd_option` and `sshd_match_keywords` can print.
-    let cases: [(&str, &[Fact]); 64] = [
+    let cases: [(&str, &[Fact]); 86] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -678,10 +680,14 @@ fn comparisons_fit_the_value_forms() {
             "{ any_line = { 4 = { not_in = [\"ssh.service\", \"-\"] } } }",
             &[Fact::ListeningPorts],
         ),
-        ("{ any_line = { 4 = { not_in = [\"ssh\"] } } }", &[]),
+        // Field 4 of active_units is a sub-state, which can be any lower-case word.
+        (
+            "{ any_line = { 4 = { not_in = [\"ssh\"] } } }",
+            &[Fact::ActiveUnits],
+        ),
         (
             "{ any_line = { 4 = { equals = \"no\" } } }",
-            &[Fact::FirewallInput],
+            &[Fact::FirewallInput, Fact::ActiveUnits],
         ),
         ("{ any_line = { 5 = { equals = \"maybe\" } } }", &[]),
         ("{ any_line = { 6 = { equals = \"no\" } } }", &[]),
@@ -717,6 +723,78 @@ fn comparisons_fit_the_value_forms() {
             "{ equals = \"not-installed\" }",
             &[Fact::PackageVersion, Fact::Pending, Fact::SshdOption],
         ),
+        (
+            "{ equals = \"not-found\" }",
+            &[Fact::Pending, Fact::SshdOption, Fact::Unit],
+        ),
+        // Two words of this kind are also a distribution and a value of an SSH option.
+        (
+            "{ in = [\"enabled active\", \"- active\"] }",
+            &[Fact::OsRelease, Fact::SshdOption, Fact::Unit],
+        ),
+        (
+            "{ equals = \"enabled actve\" }",
+            &[Fact::OsRelease, Fact::SshdOption],
+        ),
+        (
+            "{ has_line = \"a.service simple active running 0\" }",
+            &[Fact::SshdOption, Fact::ActiveUnits],
+        ),
+        (
+            "{ lacks_line = \"a.service simple active running 0\" }",
+            &[Fact::SshdOption, Fact::ActiveUnits],
+        ),
+        ("{ has_line = \"a.service\" }", &[Fact::SshdOption]),
+        // Field 2 of unit is its active state, field 2 of active_units the service type.
+        (
+            "{ any_line = { 2 = { equals = \"active\" } } }",
+            &[Fact::Unit],
+        ),
+        (
+            "{ no_line = { 2 = { not_equals = \"active\" } } }",
+            &[Fact::Unit],
+        ),
+        (
+            "{ any_line = { 1 = { in = [\"enabled\", \"static\"] }, 2 = { equals = \"active\" } } }",
+            &[Fact::Unit],
+        ),
+        ("{ any_line = { 2 = { equals = \"actve\" } } }", &[]),
+        // Each word is also a keyword.
+        (
+            "{ any_line = { 1 = { in = [\"enabled\", \"enabeld\"] } } }",
+            &[Fact::SshdMatchKeywords],
+        ),
+        (
+            "{ any_line = { 3 = { equals = \"active\" } } }",
+            &[Fact::ActiveUnits],
+        ),
+        (
+            "{ any_line = { 3 = { equals = \"failed\" } } }",
+            &[Fact::ActiveUnits],
+        ),
+        (
+            "{ no_line = { 3 = { not_in = [\"active\", \"activating\"] } } }",
+            &[Fact::ActiveUnits],
+        ),
+        // The fact lists no inactive service.
+        ("{ any_line = { 3 = { equals = \"inactive\" } } }", &[]),
+        (
+            "{ any_line = { 5 = { int_above = 0 } } }",
+            &[Fact::ActiveUnits],
+        ),
+        (
+            "{ any_line = { 5 = { int_below = 9 } } }",
+            &[Fact::ActiveUnits],
+        ),
+        ("{ any_line = { 4 = { int_above = 0 } } }", &[]),
+        ("{ any_line = { 6 = { int_above = 0 } } }", &[]),
+        // One field that does not fit refuses the table.
+        (
+            "{ any_line = { 3 = { equals = \"active\" }, 6 = { equals = \"active\" } } }",
+            &[],
+        ),
+        ("{ any_line = { 2 = { word_present = \"active\" } } }", &[]),
+        ("{ any_line = { 2 = { not_empty = true } } }", &[]),
     ];
     for (text, fits) in cases {
         let c = comparison(text);
@@ -1087,6 +1165,100 @@ fn evaluate_lines_with_fields() {
     let guard = "{ any_line = { 3 = { equals = \"no\" } } }";
     let e = run(Fact::FirewallInput, guard, "", "ufw drop no yes");
     assert_eq!(e.items, [item("ufw", &["ufw", "drop", "no", "yes"])]);
+}
+
+/// The evaluation of a check of the unit facts on Debian 13, with one complete value per read.
+fn evaluate_units(reads: &[&str], values: &[(ReadKey, &str)]) -> Evaluation {
+    let check = one_check(&ssh_check("c", "", reads), "c");
+    let outcomes: Vec<(ReadKey, ReadOutcome)> = values
+        .iter()
+        .map(|(k, v)| (k.clone(), complete(v)))
+        .collect();
+    evaluate(&check, Some("debian 13"), &outcomes, &[])
+}
+
+#[test]
+fn evaluate_unit() {
+    let read = |unit: &str, table: &str| {
+        format!(
+            "{{ fact = \"unit\", argument = \"{unit}\", finding_when = {{ any_line = {table} }}, unset_is = \"clean\" }}"
+        )
+    };
+    let active = "{ 2 = { equals = \"active\" } }";
+    let service = key(Fact::Unit, &["avahi-daemon.service"]);
+    let socket = key(Fact::Unit, &["avahi-daemon.socket"]);
+    let one = read("avahi-daemon.service", active);
+    for (value, items) in [
+        ("not-found", vec![]),
+        ("enabled inactive", vec![]),
+        (
+            "disabled active",
+            vec![item("avahi-daemon.service", &["disabled", "active"])],
+        ),
+    ] {
+        let e = evaluate_units(&[&one], &[(service.clone(), value)]);
+        let state = if items.is_empty() {
+            State::Clean
+        } else {
+            State::Finding
+        };
+        assert_eq!(e.state, state, "{value}");
+        assert_eq!(e.items, items, "{value}");
+    }
+    let e = evaluate_units(&[&one], &[(service.clone(), "enabled sleeping")]);
+    assert_eq!(e.state, State::CheckFailed);
+    assert_eq!(e.reason.as_deref(), Some("unexpected_value"));
+    // Two units with the same value are two items.
+    let e = evaluate_units(
+        &[&one, &read("avahi-daemon.socket", active)],
+        &[
+            (service.clone(), "enabled active"),
+            (socket, "enabled active"),
+        ],
+    );
+    assert_eq!(
+        e.items,
+        [
+            item("avahi-daemon.service", &["enabled", "active"]),
+            item("avahi-daemon.socket", &["enabled", "active"]),
+        ]
+    );
+    // One unit read twice, for its unit file state and for its active state, is one item.
+    let enabled = read("avahi-daemon.service", "{ 1 = { equals = \"enabled\" } }");
+    let e = evaluate_units(&[&enabled, &one], &[(service, "enabled active")]);
+    assert_eq!(
+        e.items,
+        [item("avahi-daemon.service", &["enabled", "active"])]
+    );
+}
+
+#[test]
+fn evaluate_active_units() {
+    let failed_unit = "{ fact = \"active_units\", finding_when = { any_line = { 3 = { equals = \"failed\" } } } }";
+    let restarts =
+        "{ fact = \"active_units\", finding_when = { any_line = { 5 = { int_above = 0 } } } }";
+    let units = key(Fact::ActiveUnits, &[]);
+    let value = "a.service simple active running 0\n\
+                 b.service oneshot failed failed 0\n\
+                 c.service simple activating auto-restart 3";
+    let e = evaluate_units(&[failed_unit, restarts], &[(units.clone(), value)]);
+    assert_eq!(e.state, State::Finding);
+    assert_eq!(
+        e.items,
+        [
+            item(
+                "b.service",
+                &["b.service", "oneshot", "failed", "failed", "0"]
+            ),
+            item(
+                "c.service",
+                &["c.service", "simple", "activating", "auto-restart", "3"]
+            ),
+        ]
+    );
+    let clean = "a.service simple active running 0";
+    let e = evaluate_units(&[failed_unit, restarts], &[(units, clean)]);
+    assert_eq!(e.state, State::Clean);
 }
 
 #[test]

@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use protocol::args::{valid_account_name, valid_package_name};
+use protocol::args::{valid_account_name, valid_package_name, valid_unit_name};
 use protocol::debver::valid_debian_version;
 use protocol::facts::Fact;
 use serde::Deserialize;
@@ -336,23 +336,6 @@ fn valid_path(s: &str) -> bool {
 /// The path of a file: a valid path that is not `/` and does not end in `/`.
 fn valid_file_path(s: &str) -> bool {
     valid_path(s) && !s.ends_with('/')
-}
-
-/// A unit name, the argument form of the fact `unit`:
-/// `^[A-Za-z0-9@._:-]{1,128}\.(service|socket|timer|mount|path)$`.
-fn valid_unit(s: &str) -> bool {
-    ["service", "socket", "timer", "mount", "path"]
-        .iter()
-        .any(|suffix| {
-            s.strip_suffix(suffix)
-                .and_then(|rest| rest.strip_suffix('.'))
-                .is_some_and(|name| {
-                    (1..=128).contains(&name.len())
-                        && name
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || b"@._:-".contains(&c))
-                })
-        })
 }
 
 /// A mode: four octal digits.
@@ -695,7 +678,7 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
                 "try-reload-or-restart" => Verb::TryReloadOrRestart,
                 _ => return refused("verb", "is not enable-now or try-reload-or-restart"),
             };
-            if !valid_unit(&f.unit) {
+            if !valid_unit_name(&f.unit) {
                 return refused("unit", "is not a unit name");
             }
             Ok(Action::Systemctl { verb, unit: f.unit })
@@ -773,18 +756,13 @@ mod tests {
             "x.timer",
             "-.mount",
             "a:b.path",
+            "ssh.target",
         ] {
-            assert!(valid_unit(ok), "{ok:?}");
+            assert!(valid_unit_name(ok), "{ok:?}");
         }
         let long = format!("{}.service", "a".repeat(129));
-        for bad in [
-            ".service",
-            "ssh",
-            "ssh.target",
-            "a b.service",
-            long.as_str(),
-        ] {
-            assert!(!valid_unit(bad), "{bad:?}");
+        for bad in [".service", "ssh", "ssh.slice", "a b.service", long.as_str()] {
+            assert!(!valid_unit_name(bad), "{bad:?}");
         }
         assert!(valid_mode("0644") && valid_mode("4755"));
         assert!(!valid_mode("644") && !valid_mode("0648") && !valid_mode("00644"));
