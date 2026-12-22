@@ -14,6 +14,9 @@
 # SEAWALL_DOMAIN_OWNER, when it is set, goes into compose.env. scripts/check-integration.sh sets it, to
 # know the range that it started from another one. It has 1 to 64 letters, digits and "-".
 #
+# up.sh waits at most 120 seconds until each container answers, also when a docker call hangs.
+# SEAWALL_WAIT_LIMIT, in seconds, replaces the 120.
+#
 # It needs docker with Compose v2, and openssl: OpenSSL 3 or later, or the LibreSSL of macOS.
 #
 # Exit 0 when the range is up. On any failure, and on HUP, INT or TERM, it runs down.sh when it made run/.
@@ -27,11 +30,14 @@ umask 077
 exec 3>&1 4>&2
 
 here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
-wait_limit=120
+wait_limit=${SEAWALL_WAIT_LIMIT:-120}
 
 made=0
 signalled=0
 call=none
+watcher=none
+# The seconds that a call of run has. Empty is no limit.
+limit=
 # $! of the last background process. It is always set from here on.
 : &
 last=$!
@@ -47,6 +53,12 @@ finish() {
     none | starting) ;;
     *) kill -KILL -- "-$call" 2>/dev/null ;;
   esac
+  # The same for its watcher, which starts after the call.
+  [ "$watcher" = starting ] && [ "$!" != "$call" ] && watcher=$!
+  case "$watcher" in
+    none | starting) ;;
+    *) kill -KILL -- "-$watcher" 2>/dev/null ;;
+  esac
   if [ "$made" = 1 ]; then
     "$here/down.sh" "$dir" || echo "up.sh: down.sh failed, $dir/run stays: run $here/down.sh $dir" >&2
   fi
@@ -58,7 +70,8 @@ finish() {
 trap '' PIPE
 trap 'finish interrupted' HUP INT TERM
 
-# run <command>...: runs a command in a process group of its own and waits for it.
+# run <command>...: runs a command in a process group of its own and waits for it. With a limit, a watcher
+# in another group sends KILL to the group of the command after that time. macOS has no timeout(1).
 run() {
   local rc=0
   last=$!
@@ -66,9 +79,23 @@ run() {
   set -m
   "$@" </dev/null 3>&- 4>&- &
   call=$!
+  if [ -n "$limit" ]; then
+    watcher=starting
+    (
+      sleep "$limit"
+      kill -KILL -- "-$call"
+    ) </dev/null >/dev/null 2>&1 3>&- 4>&- &
+    watcher=$!
+  fi
   set +m
-  wait "$call" || rc=$?
+  wait "$call" 2>/dev/null || rc=$?
   call=none
+  if [ "$watcher" != none ]; then
+    # The watcher ends with the command, so no late KILL can reach another process.
+    kill -KILL -- "-$watcher" 2>/dev/null
+    wait "$watcher" 2>/dev/null
+    watcher=none
+  fi
   return "$rc"
 }
 
@@ -88,6 +115,9 @@ case "$owner" in
   *[!A-Za-z0-9-]*) setup_failed "SEAWALL_DOMAIN_OWNER holds another character than letters, digits and -" ;;
 esac
 [ "${#owner}" -le 64 ] || setup_failed "SEAWALL_DOMAIN_OWNER is longer than 64 characters"
+case "$wait_limit" in
+  0* | *[!0-9]*) setup_failed "SEAWALL_WAIT_LIMIT is not a number of seconds above 0: $wait_limit" ;;
+esac
 for tool in docker openssl; do
   command -v "$tool" >/dev/null 2>&1 || setup_failed "$tool is not installed"
 done
@@ -214,20 +244,29 @@ answers() {
   esac
 }
 
+# before_deadline: gives the next call the time that is left, or ends when none is left.
+before_deadline() {
+  limit=$((deadline - SECONDS))
+  if [ "$limit" -le 0 ]; then
+    echo "up.sh: $service does not answer: $(tail -n 3 "$run/answer") - see $dir/logs/" >&2
+    finish wait
+  fi
+}
+
 deadline=$((SECONDS + wait_limit))
+: >"$run/answer"
 for service in root ns-a ns-b sink capture-tool tool stub-ct; do
+  before_deadline
   until answers "$service" >"$run/answer" 2>&1; do
+    before_deadline
     # A container is never started again, so one that ended cannot answer any more.
     compose ps -a --status exited --services >"$run/exited" 2>/dev/null
     if grep -q . "$run/exited"; then
       echo "up.sh: ended by itself: $(grep . "$run/exited" | tr '\n' ' ')- see $dir/logs/" >&2
       finish wait
     fi
-    if [ "$SECONDS" -ge "$deadline" ]; then
-      echo "up.sh: $service does not answer: $(tail -n 3 "$run/answer") - see $dir/logs/" >&2
-      finish wait
-    fi
     sleep 1
+    before_deadline
   done
 done
 echo "up.sh: the domain range is up, its run folder is $dir"

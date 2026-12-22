@@ -260,7 +260,7 @@ async fn certspotter_pages_with_after() {
     assert!(entries.len() >= 2);
     let id = |entry: &Value| entry["id"].as_str().expect("an id").to_owned();
     let last = id(entries.last().expect("an entry"));
-    let link = format!("link: <https://stub:1/v1/issuances?after={last}&domain=range.test&");
+    let link = format!("link: <https://stub:1/issuances?after={last}&domain=range.test&");
     assert!(all.head.contains(&link), "{}", all.head);
     assert!(all.head.contains("rel=\"next\"; results=\"false\""));
 
@@ -270,6 +270,11 @@ async fn certspotter_pages_with_after() {
     assert_eq!(none.body, "[]");
     assert!(none.head.contains(&link), "{}", none.head);
     assert_eq!(get(address, &format!("{query}&after=x")).await.status, 400);
+
+    // The header can be followed as it stands.
+    let first = id(&entries[0]);
+    let next = format!("/issuances?after={first}&domain=range.test&expand=dns_names");
+    assert_eq!(get(address, &next).await.json(), entries[1..]);
 }
 
 #[tokio::test]
@@ -278,6 +283,8 @@ async fn other_requests_are_refused() {
     let certspotter = start(Kind::Certspotter, PATIENCE).await;
     for (address, target, status) in [
         (crtsh, "/v1/issuances?domain=range.test", 404),
+        (crtsh, "/issuances?domain=range.test", 404),
+        (certspotter, "/v1/x?domain=range.test", 404),
         (crtsh, "/x?q=%25.range.test&output=json", 404),
         (crtsh, "/", 400),
         (crtsh, "/?q=range.test&output=json", 400),

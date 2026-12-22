@@ -332,10 +332,11 @@ fn answer(kind: Kind, request: &Request, fixtures: &Fixtures) -> Answer {
         .split_once('?')
         .unwrap_or((&request.target, ""));
     let right_path = match kind {
-        Kind::Crtsh => "/",
-        Kind::Certspotter => "/v1/issuances",
+        Kind::Crtsh => path == "/",
+        // The second path is the one of the Link header.
+        Kind::Certspotter => matches!(path, "/v1/issuances" | "/issuances"),
     };
-    if path != right_path {
+    if !right_path {
         return Answer::refused(404);
     }
     let Some(query) = parse_query(query) else {
@@ -359,7 +360,7 @@ fn crtsh(query: &BTreeMap<String, String>, fixtures: &Fixtures) -> Option<Answer
 }
 
 /// `domain=<domain>&after=<id>`: the entries after the id, or all of them. The `Link` header names
-/// the next page, also after the last entry, as the real service does.
+/// the next page, also after the last entry and without `/v1`, as the real service does.
 fn certspotter(
     query: &BTreeMap<String, String>,
     host: &str,
@@ -380,7 +381,7 @@ fn certspotter(
     let mut answer = Answer::json(serde_json::to_string(&list).ok()?);
     if let Some(last) = page.last().map(|(id, _)| *id).or(after) {
         answer.link = Some(format!(
-            "<https://{host}/v1/issuances?after={last}&domain={domain}&expand=dns_names&include_subdomains=true>; rel=\"next\"; results=\"false\""
+            "<https://{host}/issuances?after={last}&domain={domain}&expand=dns_names&include_subdomains=true>; rel=\"next\"; results=\"false\""
         ));
     }
     Some(answer)

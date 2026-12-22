@@ -29,6 +29,8 @@ Both services speak HTTPS and take one GET request for each connection.
 | crt.sh | `/?q=%25.<domain>&output=json` | The fixture of the domain |
 | Cert Spotter | `/v1/issuances?domain=<domain>`, with `after=<id>` for the entries after an id | The entries of the fixture, and a `Link` header for the next request |
 
+The `Link` header names the path `/issuances` without `/v1`, as the real service does. The stub answers both paths.
+
 A domain with no fixture gets `[]`. Another path gets 404, and another method 405. A request that the program cannot read gets 400, and a request head over 8 KiB gets 431.
 
 A connection ends after 10 seconds. The program serves at most 32 connections at once, and more callers wait.

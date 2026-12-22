@@ -53,7 +53,16 @@ exit 0
 EOF
 chmod +x "$tmp/bin/docker"
 export PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls"
-unset SEAWALL_DOMAIN_OWNER SEAWALL_DOWN_LIMIT
+unset SEAWALL_DOMAIN_OWNER SEAWALL_DOWN_LIMIT SEAWALL_WAIT_LIMIT
+
+# A sleep that notes its process id, to see whether a watcher outlives its call.
+mkdir -p "$tmp/noted-sleep"
+cat >"$tmp/noted-sleep/sleep" <<'EOF'
+#!/bin/sh
+echo "$$" >>"$STUB_CALLS.sleeps"
+exec /bin/sleep "$@"
+EOF
+chmod +x "$tmp/noted-sleep/sleep"
 
 failures=0
 name=""
@@ -63,7 +72,7 @@ case_of() {
   dir="$tmp/range $((++cases))"
   export STUB_RUN="$dir/run"
   : >"$tmp/calls"
-  rm -f "$tmp/calls.hanging"
+  rm -f "$tmp/calls.hanging" "$tmp/calls.sleeps"
 }
 cases=0
 # check <what> <command>...: fails the case when the command fails.
@@ -99,6 +108,14 @@ wait_for() {
   return 1
 }
 hanging_gone() { ! kill -0 "$(cat "$tmp/calls.hanging")" 2>/dev/null; }
+# sleeps_gone: whether no noted sleep is left. A watcher can end before it starts its sleep.
+sleeps_gone() {
+  local pid
+  [ -e "$tmp/calls.sleeps" ] || return 0
+  while IFS= read -r pid; do
+    ! kill -0 "$pid" 2>/dev/null || return 1
+  done <"$tmp/calls.sleeps"
+}
 # in_time <seconds> <start>: whether at most the seconds have passed.
 in_time() { [ $((SECONDS - $2)) -le "$1" ]; }
 
@@ -198,11 +215,37 @@ ends 1 "up.sh: FAIL wait" env STUB_FAIL=exec STUB_EXITED=tool "$up" "$dir" looku
 check "it is named" grep -q "ended by itself: tool" "$tmp/out"
 check "run/ is gone" [ ! -e "$dir/run" ]
 
+# A docker call of the wait that hangs gets KILL at the deadline.
+for step in exec exited; do
+  case_of "a wait whose $step call hangs"
+  start=$SECONDS
+  # The call for the containers that ended comes only after an answer that failed.
+  fail=
+  [ "$step" = exec ] || fail="exec"
+  ends 1 "up.sh: FAIL wait" env PATH="$tmp/noted-sleep:$PATH" STUB_HANG="$step" STUB_FAIL="$fail" \
+    SEAWALL_WAIT_LIMIT=3 "$up" "$dir" lookup
+  check "the service is named" grep -q "^up.sh: root does not answer" "$tmp/out"
+  check "in time" in_time 20 "$start"
+  check "the call hung" test -s "$tmp/calls.hanging"
+  check "a watcher ran" grep -q . "$tmp/calls.sleeps"
+  check "the call is gone" wait_for hanging_gone
+  check "no watcher is left" wait_for sleeps_gone
+  check "run/ is gone" [ ! -e "$dir/run" ]
+done
+case_of "the watchers of a start"
+ends 0 "$(up_line)" env PATH="$tmp/noted-sleep:$PATH" "$up" "$dir" lookup
+check "none is left" wait_for sleeps_gone
+for limit in 0 2m -1; do
+  case_of "the wait limit '$limit'"
+  ends 1 "up.sh: FAIL setup" env SEAWALL_WAIT_LIMIT="$limit" "$up" "$dir" lookup
+  check "nothing is made" [ ! -e "$dir" ]
+done
+
 # TERM while the docker call hangs: the trap runs at once.
 for step in build start exec; do
   case_of "TERM during $step"
   start=$SECONDS
-  STUB_HANG=$step "$up" "$dir" lookup >"$tmp/out" 2>&1 &
+  PATH="$tmp/noted-sleep:$PATH" STUB_HANG=$step "$up" "$dir" lookup >"$tmp/out" 2>&1 &
   pid=$!
   check "the call hangs" wait_for test -s "$tmp/calls.hanging"
   kill -TERM "$pid"
@@ -212,6 +255,7 @@ for step in build start exec; do
   check "last line" [ "$(tail -n 1 "$tmp/out")" = "up.sh: FAIL interrupted" ]
   check "in time" in_time 20 "$start"
   check "the call is gone" wait_for hanging_gone
+  check "no watcher is left" wait_for sleeps_gone
   check "run/ is gone" [ ! -e "$dir/run" ]
 done
 
