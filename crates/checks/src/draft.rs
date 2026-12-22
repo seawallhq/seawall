@@ -40,7 +40,9 @@ pub struct Triple {
     pub fixed_version: String,
 }
 
-/// The binary packages to check for each source package.
+/// The binary packages to check for each source package. Each must have the version of its source.
+/// Some have their own: Debian builds `dmsetup` `2:1.02.205-2` from `lvm2` `2.03.31-2`. Compared
+/// with a fixed version of the source, such a package can be `clean` on a vulnerable target.
 pub type Map = BTreeMap<String, Vec<String>>;
 
 /// Why triples were not rendered. The message quotes a value only when the value passed its check.
@@ -101,8 +103,9 @@ pub(crate) fn valid_fixed_version(version: &str) -> bool {
 type Versions<'a> = BTreeMap<&'a str, &'a str>;
 
 /// The text of an area file `packages` with the one check `id`, which finds each package of the
-/// triples below its fixed version. A package with no entry in the map keeps its name. The bytes
-/// do not depend on the order of the triples.
+/// triples below its fixed version. A package with no entry in the map keeps its name. A binary
+/// package gets the fixed version of its source, and `render` cannot see that it has a version of
+/// its own (see [`Map`]). The bytes do not depend on the order of the triples.
 pub fn render(id: &str, triples: &[Triple], map: &Map) -> Result<String, DraftError> {
     if !valid_id(id) {
         return Err(DraftError::BadId(

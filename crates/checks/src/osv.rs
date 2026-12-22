@@ -73,7 +73,8 @@ impl SkipReason {
 pub enum OsvError {
     /// The text is not a record of a known form, or is over a limit.
     Invalid(String),
-    /// The record does not give one version from which a package is fixed.
+    /// The record does not give one version that splits the affected versions of a package, all
+    /// below it, from the fixed ones.
     Ambiguous(String),
     /// No entry gives a triple. The skipped entries say why.
     NoFixed(Vec<Skipped>),
@@ -348,7 +349,7 @@ impl<'a> Entry<'a> {
         introduced.chain(self.versions.iter().copied())
     }
 
-    /// Why a version at or above the fix can be affected by this entry, or have another fix.
+    /// Why "every version below the fix is affected, and no other" does not hold for this entry.
     fn contradicts(&self, fix: &str) -> Option<&'static str> {
         if self.ranges.iter().any(|r| r.kind == RangeType::Semver) {
             return Some("a SEMVER range stands next to a fixed version");
@@ -369,6 +370,17 @@ impl<'a> Entry<'a> {
                 .any(|e| matches!(e, Event::LastAffected))
             {
                 return Some("a last_affected version stands next to a fixed version");
+            }
+            if range.events.iter().any(|e| matches!(e, Event::Limit)) {
+                return Some("a limit stands next to a fixed version");
+            }
+            // A check has no lower bound, so it would call the versions before the range affected.
+            if !range
+                .events
+                .iter()
+                .any(|e| matches!(e, Event::Introduced("0")))
+            {
+                return Some("a range with a fixed version does not start at 0");
             }
         }
         self.affected_versions()
@@ -426,7 +438,7 @@ fn record(value: &Value) -> Result<(&str, &[Value]), OsvError> {
     if major != Some("1") {
         return Err(invalid(at, "schema_version is not a version 1"));
     }
-    if record.contains_key("withdrawn") {
+    if record.get("withdrawn").is_some_and(|v| !v.is_null()) {
         return Err(invalid(at, "the record is withdrawn"));
     }
     let id = name(record, "id", at)?;

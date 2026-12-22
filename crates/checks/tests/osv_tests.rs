@@ -315,9 +315,15 @@ fn a_record_that_contradicts_its_fix_is_ambiguous() {
     let semver = || json!({"type": "SEMVER", "events": [{"introduced": "0"}]});
     let cases: &[&[Value]] = &[
         // Two fixed versions, also when they sort equal or one of them is 0.
-        &[debian(json!([{"fixed": "5"}, {"fixed": "6"}]))],
-        &[debian(json!([{"fixed": "5"}, {"fixed": "5-0"}]))],
-        &[debian(json!([{"fixed": "0"}, {"fixed": "5"}]))],
+        &[debian(
+            json!([{"introduced": "0"}, {"fixed": "5"}, {"fixed": "6"}]),
+        )],
+        &[debian(
+            json!([{"introduced": "0"}, {"fixed": "5"}, {"fixed": "5-0"}]),
+        )],
+        &[debian(
+            json!([{"introduced": "0"}, {"fixed": "0"}, {"fixed": "5"}]),
+        )],
         &[five(), fixed("libde265", "Debian:13", "6")],
         &[five(), fixed("libde265", "Debian:13", "0")],
         // An entry or a range without a fix.
@@ -340,8 +346,13 @@ fn a_record_that_contradicts_its_fix_is_ambiguous() {
         &[debian(json!([
             {"introduced": "0"}, {"fixed": "5"}, {"introduced": "7"}, {"fixed": "5"}
         ]))],
-        &[debian(json!([{"introduced": "5"}, {"fixed": "5"}]))],
-        &[five(), debian(json!([{"introduced": "6"}, {"fixed": "5"}]))],
+        &[debian(
+            json!([{"introduced": "0"}, {"introduced": "5"}, {"fixed": "5"}]),
+        )],
+        &[
+            five(),
+            debian(json!([{"introduced": "0"}, {"introduced": "6"}, {"fixed": "5"}])),
+        ],
         // A last_affected version.
         &[debian(
             json!([{"introduced": "0"}, {"last_affected": "4"}, {"fixed": "5"}]),
@@ -360,6 +371,40 @@ fn a_record_that_contradicts_its_fix_is_ambiguous() {
     ];
     for entries in cases {
         refused("osv_ambiguous", entries);
+    }
+}
+
+#[test]
+fn a_range_that_does_not_cover_every_version_below_the_fix_is_ambiguous() {
+    let five = || fixed("libde265", "Debian:13", "5");
+    let start = "a range with a fixed version does not start at 0";
+    let limit = "a limit stands next to a fixed version";
+    for (events, why) in [
+        (json!([{"introduced": "3"}, {"fixed": "5"}]), start),
+        (json!([{"introduced": "0~"}, {"fixed": "5"}]), start),
+        (json!([{"fixed": "5"}]), start),
+        (
+            json!([{"introduced": "0"}, {"fixed": "5"}, {"limit": "4"}]),
+            limit,
+        ),
+    ] {
+        let error = convert_entries(&[debian(events.clone())]).unwrap_err();
+        assert_eq!(
+            error,
+            OsvError::Ambiguous(format!("affected[0]: {why}")),
+            "{events}"
+        );
+        refused("osv_ambiguous", &[five(), debian(events)]);
+    }
+    // Without a fix there is no comparison, so the entry is only listed.
+    for events in [
+        json!([{"introduced": "3"}]),
+        json!([{"introduced": "0"}, {"limit": "4"}]),
+    ] {
+        assert_eq!(
+            no_fixed(&[debian(events)]),
+            [skipped("libde265", "Debian:13", SkipReason::Unfixed)]
+        );
     }
 }
 
@@ -438,6 +483,7 @@ fn a_record_without_a_triple_keeps_its_skipped_entries() {
         r#"{"id": "EXAMPLE-1", "affected": []}"#,
         r#"{"id": "EXAMPLE-1"}"#,
         r#"{"id": "EXAMPLE-1", "affected": null}"#,
+        r#"{"id": "EXAMPLE-1", "withdrawn": null}"#,
     ] {
         assert_eq!(
             convert(text, &map()),
@@ -487,6 +533,7 @@ fn a_form_that_is_not_known_is_invalid() {
         ("", "schema_version", json!(1)),
         ("", "schema_version", Value::Null),
         ("", "withdrawn", json!("2026-01-01T00:00:00Z")),
+        ("", "withdrawn", json!(false)),
         ("", "affected", json!({"0": "MARKER"})),
         ("", "affected", text()),
         ("", "affected", json!(["MARKER"])),
