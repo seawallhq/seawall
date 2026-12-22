@@ -3,7 +3,7 @@
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
 //! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 17
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
-//! types. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
+//! types, and `load-tables`. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
 //!
 //! The argument checks and the checks of a signed plan are portable, so `cargo test --workspace`
@@ -79,6 +79,9 @@ pub enum Command {
         /// The plan id.
         plan_id: String,
     },
+    /// `load-tables`: loads the table files, for the boot unit `seawall-firewall.service`. The sudo
+    /// rule of the two accounts does not name this mode.
+    LoadTables,
 }
 
 /// The words of the call after the program name, as text. A word that is not UTF-8 gets U+FFFD in
@@ -105,6 +108,12 @@ pub fn parse_args(words: &[&str]) -> Result<Command, Refusal> {
         "reverse" => Ok(Command::Reverse {
             plan_id: one_plan_id(mode, rest)?,
         }),
+        "load-tables" => {
+            if !rest.is_empty() {
+                return Err(Refusal(format!("{mode} takes no argument")));
+            }
+            Ok(Command::LoadTables)
+        }
         _ => Err(Refusal::new("unknown mode")),
     }
 }

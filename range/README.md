@@ -170,7 +170,7 @@ ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o
 
 The QEMU guest agent gives each machine a second way in, which SSH and sudo do not control. `up.sh` gives each machine a `virtio-serial` port named `org.qemu.guest_agent.0`, on the Unix socket `<dir>/run/<name>.qga` of the range host. `provision.sh` installs `qemu-guest-agent` from the machine's apt snapshot and starts it. The agent runs as root and answers JSON commands on the port, such as `guest-exec` and `guest-file-read`.
 
-The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. After a failed case, the test also reads the state of the apt jobs of the `default` machines through it. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
+The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read machine state through this channel, so a fix to SSH or sudo cannot cut them off. The case `firewall-persist` reboots its machines and runs `systemctl` through it. After a failed case, the test also reads the state of the apt jobs of the `default` machines through it. The other cases read state over SSH, as the tool does. The channel adds no account, sudo rule or SSH setting to the machine. Only the range host reaches the socket, as with the forwards on `127.0.0.1`.
 
 ## The range test
 
@@ -212,6 +212,7 @@ The cases, in order:
 | `reverse` | The reverse of each of those plans ends `reversed`, and the fact equals its value before the plan |
 | `health-fails` | With a gateway whose `ssh_reconnect` limit is 1 millisecond, each fix ends `reversed`, and the fact equals its value before the plan |
 | `guard-reverse` | Two signed steps with a guard delay of 30 seconds and no `confirm` change their facts, and each planted machine reverses them by itself within 120 seconds |
+| `firewall-persist` | On each planted machine, a reboot before `confirm` removes the firewall rule. A confirmed rule is in force after a reboot, and after a start, a reload and a restart of `nftables.service`. After its reverse and a reboot, nothing of it is left. The case sets the plants of `nftables.service` and `seawall-range.nft` aside and puts them back |
 | `refused-forced` | Every refused case of the helper's tests, sent through the forced commands of both accounts, is refused. `pending` is unchanged, and `none` on each clean machine |
 | `signed-plans` | On `debian-planted`, a plan signed with the range's approver key applies and reverses, and each bad plan is refused with its reason |
 | `verify-chain` | The export of each record of the run passes `scripts/verify_chain.py` |
@@ -241,10 +242,10 @@ Each machine boots the official cloud image of its distribution with cloud-init 
 *   The machine gets one ed25519 host key from the run and no other.
 *   On a `clean` or `planted` machine, `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is on the account list of `default-account-unlocked`, and a clean machine must have no account of that list. `ssh_pwauth` is `true` on a planted machine and `false` on a clean one.
 *   On a `clean` or `planted` machine, `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
-*   `write_files` puts `provision.sh`, its settings and staging copies of the permission rule and of the approvers file under `/var/lib/seawall-range/`, and `runcmd` runs the script.
+*   `write_files` puts `provision.sh`, its settings and staging copies of four files under `/var/lib/seawall-range/`. These are the permission rule, the approvers file, `seawall-firewall.service` and `nftables-seawall.conf`. `runcmd` runs the script.
 *   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On a `default` machine, it leaves `/etc/apt` as it is. Each of its apt calls reads the snapshot list from `/var/lib/seawall-range/snapshot.list`. Each keeps its package lists and cache under `/var/lib/seawall-range/apt/`. So the packages come from the same snapshot. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
-*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs and enables the firewall boot unit with its drop-in. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
 
 Two keys of a machine in `machines.toml` are optional, and no machine sets them today:
 
@@ -267,7 +268,7 @@ Each planted machine has one weakness for each check of `checks-library/`, excep
 | `firewall-loopback-only-local` | The same service | `firewall_input`: `none accept no no` | `nftables drop yes no`, from the same table |
 | `firewall-open-ports-ruled` | A listener on port 8081 of every address, as the unit `seawall-range-8081.service` | A line of `listening_ports`: `tcp 8081 non-local seawall-range-8081.service no` | No such line. The table names each port that listens on a non-local address, so each has `yes` |
 | `firewall-unexpected-listener` | A listener on port 9999 of every address, as the unit `seawall-range-9999.service` | A line of `listening_ports`: `tcp 9999 non-local seawall-range-9999.service no` | No such line. Each service that listens is on the list of expected services |
-| `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
+| `firewall-seawall-tables-loaded` | The file `/etc/seawall-target/nftables/seawall-range.nft`, which nothing loads until the machine reboots | `seawall_tables`: `seawall-range missing` | `seawall-default loaded` |
 
 The other checks of the SSH server read `sshd_option` or `sshd_match_keywords`. Each keyword has its own file, `/etc/ssh/sshd_config.d/11-seawall-range-<keyword>.conf`, and the `Match` block has `11-seawall-range-match.conf`. The files hold these lines:
 
@@ -318,7 +319,7 @@ The Ubuntu image has ufw, and a variant installs it on Debian.
 
 A `default` machine lets the checks read the state of a stock cloud image. It differs from the stock image in these ways only:
 
-*   The steps of `helper/install.md`. These are the packages `openssh-server`, `iproute2`, `nftables` and `sudo` from the snapshot, the accounts `seawall-read` and `seawall-write`, and the permission rule. They also add the two public keys, the approvers file and the helper.
+*   The steps of `helper/install.md`. These are the packages `openssh-server`, `iproute2`, `nftables` and `sudo` from the snapshot, the accounts `seawall-read` and `seawall-write`, and the permission rule. They also add the two public keys, the approvers file, the firewall boot unit with its drop-in, and the helper.
 *   `qemu-guest-agent` from the snapshot, for the admin channel.
 *   The run's host key in place of the image's own host keys.
 *   The package lists and cache of the snapshot under `/var/lib/seawall-range/apt/`, which no apt command of the image reads.

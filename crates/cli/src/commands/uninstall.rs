@@ -83,11 +83,16 @@ const SCOPE: &str = "/etc/seawall/scope.toml";
 
 /// The commands that remove the items of "What the tool places on a target", the same on every
 /// target. The guard timers stop first, so none fires later and runs a helper that is gone.
-pub(crate) const TARGET_COMMANDS: [&str; 5] = [
+/// The boot unit is disabled while its file still exists. The table files go, so a firewall fix
+/// that is still applied lasts until the next restart of the target.
+pub(crate) const TARGET_COMMANDS: [&str; 8] = [
     "systemctl stop 'seawall-reverse-*.timer'",
+    "systemctl disable seawall-firewall.service",
     "userdel -r seawall-read",
     "userdel -r seawall-write",
-    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall",
+    "rm -f /usr/local/sbin/seawall-helper /etc/sudoers.d/seawall /etc/systemd/system/seawall-firewall.service /etc/systemd/system/nftables.service.d/seawall.conf",
+    "systemctl daemon-reload",
+    "rm -rf /etc/seawall-target/nftables",
     "rm -rf /var/lib/seawall-target",
 ];
 

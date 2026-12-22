@@ -1,5 +1,6 @@
 //! `seawall-helper`: the thin binary. [`helper::parse_args`] checks the words. On Linux,
-//! [`helper::inspect`] reads a fact and [`helper::write`] runs `apply`, `confirm` and `reverse`.
+//! [`helper::inspect`] reads a fact and [`helper::write`] runs `apply`, `confirm`, `reverse` and
+//! `load-tables`.
 //! `inspect batch` reads its list of facts on standard input, refuses the whole batch with exit 64
 //! when the list breaks a rule, and otherwise prints each fact behind its header and exits 0, or
 //! exits 1 when stdout cannot be written.
@@ -119,6 +120,7 @@ fn main() -> ExitCode {
         }
         Ok(Command::Confirm { plan_id }) => finish(write::confirm(&RealTarget, &plan_id)),
         Ok(Command::Reverse { plan_id }) => finish(write::reverse(&RealTarget, &plan_id)),
+        Ok(Command::LoadTables) => finish(write::load_tables(&RealTarget)),
     }
 }
 

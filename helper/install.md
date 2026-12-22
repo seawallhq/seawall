@@ -1,6 +1,15 @@
 # Install the helper on a target
 
-The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put five things on the target: two accounts, the helper binary, the permission rule, the tool's two public keys and the approvers file. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
+The operator installs the Seawall helper on each target server with their own administrator access. The tool never installs or updates the helper. These steps put six things on the target:
+
+*   Two accounts.
+*   The helper binary.
+*   The firewall boot unit with its drop-in.
+*   The permission rule.
+*   The tool's two public keys.
+*   The approvers file.
+
+The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
 
 The steps hold for Debian 13 and Ubuntu 24.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder.
 
@@ -66,6 +75,21 @@ Earlier versions of Seawall shipped the helper as a POSIX shell script at the sa
 
 If it prints anything but `none`, confirm or reverse each plan with the shell helper first. Use the tool, or the commands of "The saved states, the lock and the timers". Then install the binary as above.
 
+### Install the firewall boot unit
+
+The unit `seawall-firewall.service` loads the tables of the confirmed firewall steps again when the target boots. The drop-in `nftables-seawall.conf` does the same after each start and reload of `nftables.service`, whose configuration flushes every table. Install both files and enable the unit:
+
+```sh
+install -o root -g root -m 0644 seawall-firewall.service /etc/systemd/system/seawall-firewall.service
+install -d -o root -g root -m 0755 /etc/systemd/system/nftables.service.d
+install -o root -g root -m 0644 nftables-seawall.conf /etc/systemd/system/nftables.service.d/seawall.conf
+systemctl daemon-reload
+systemctl enable seawall-firewall.service
+systemctl is-enabled seawall-firewall.service
+```
+
+The last command prints `enabled`. If it prints anything else, `apply firewall_restrict_port` refuses each plan on this target with exit 1. Without the unit, the rule does not last over a reboot. "The firewall boot unit" below describes what the unit does.
+
 ## 4. Install the permission rule
 
 Check the rule first, then install it:
@@ -85,6 +109,7 @@ A wildcard needs a word after the mode, so each mode also has a rule for the mod
 *   No mode at all, such as an empty command over SSH.
 *   An unknown mode.
 *   A mode of the other account, such as `apply` for `seawall-read`.
+*   `load-tables`, the mode of the firewall boot unit. Only root runs it.
 
 We made these attempts with the rule and the `authorized_keys` line of step 5. Each was refused, or reached the helper as literal words:
 
@@ -369,9 +394,15 @@ What each step type does:
 | --- | --- | --- | --- |
 | `ssh_disable_password_login` | Writes `/etc/ssh/sshd_config.d/00-seawall.conf` with `PasswordAuthentication no` and `KbdInteractiveAuthentication no`, checks it with `sshd -t` and `ssh_password_login`, then runs `systemctl try-reload-or-restart ssh.service`. Open sessions stay | A copy of the file, when it existed | Puts the copy back or removes the file, runs `sshd -t` and reloads `ssh` the same way |
 | `account_lock <name>` | Runs `usermod -L -e 1 <name>`, which locks the password and expires the account. sshd then refuses a password login and a key login to the account. Open sessions stay | The status letter of `passwd -S` (`L`, `P` or `NP`) and the prior expiry date, field 8 of `getent shadow <name>`, which is empty for never | `L` changes nothing, `P` runs `usermod -U`, `NP` runs `passwd -d`. Then `chage -E -1 <name>` puts back an empty expiry date, and `chage -E <days> <name>` any other |
-| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves | The table name | Deletes the table |
+| `firewall_restrict_port <port> <allowed addresses>` | Adds the nftables table `inet seawall-<plan id>`, which drops new TCP connections to the port from addresses outside the list and accepts every other packet. Then checks that `listening <port>` gives `non-local firewall=restricted` or `non-local firewall=blocked`. It gives `blocked` when the list holds no entry of any family that the listener serves. The confirmed step also has the table file `/etc/seawall-target/nftables/seawall-<plan id>.nft`, which a reboot loads | The table name | Removes the table file, then deletes the table |
 
-The firewall step changes the running ruleset only. A reboot, or a `flush ruleset` that loads `/etc/nftables.conf`, removes the table, and the port is open again. `ufw reload` leaves the table alone.
+With a guard delay, `apply` changes the running ruleset only, and `confirm` writes the table file. So a reboot before `confirm` removes the rule, and a reboot after it loads the rule again. Without a guard delay, `apply` writes the file itself, after its checks passed.
+
+`apply firewall_restrict_port` exits 1 before it changes anything in these cases:
+
+*   `seawall-firewall.service` is not enabled.
+*   `/etc/seawall-target/nftables/` is a link or not a folder, or another account than root owns it. The same holds when its group or others can write to it. If the folder is missing, the helper creates it.
+*   The table or the table file of the plan id exists already.
 
 When a step does not take effect, `apply` restores the prior state and exits 1. A `Match` block that sets `PasswordAuthentication yes` is such a case for `ssh_disable_password_login`.
 
@@ -409,11 +440,42 @@ Before it changes anything, `apply` checks the signed plan in this order. It ref
 
 Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So a signed plan runs at most once, also when its step fails. A refusal before that point leaves no nonce file, and the same signed plan can come again. An `apply` whose wait for the lock ends creates the nonce file too, so a later copy gets `plan_replayed`.
 
+## The firewall boot unit
+
+`seawall-firewall.service` runs `seawall-helper load-tables`, before the network starts and after `nftables.service`, `ufw.service` and `firewalld.service`. This mode takes no argument. It loads each file `seawall-<plan id>.nft` in `/etc/seawall-target/nftables/`, in the order of the names, and leaves out every other name. Each file replaces its own table, so a second load never doubles a rule. With no folder or no table file, it loads nothing and exits 0.
+
+A file that does not load does not stop the others. `load-tables` then exits 1, and its one line in the journal names each table that failed. What systemd shows depends on the job:
+
+*   After a boot, a start or a restart of the unit, the unit is `failed`.
+*   After a reload, only the reload job fails. The unit stays `active`, so read the journal.
+*   `nftables.service` does not fail, because its drop-in ignores the exit code of the helper.
+
+`load-tables` reads only files that root owns and that nobody else can write. The folder must pass the same checks, and it must not be a link. If the folder fails a check, `load-tables` loads nothing and exits 1.
+
+To see the state of each table, and the reason of a failure, run as root:
+
+```sh
+/usr/local/sbin/seawall-helper inspect seawall_tables
+journalctl -u seawall-firewall.service -u nftables.service
+```
+
+After you repair the cause, run `systemctl restart seawall-firewall.service`.
+
+`load-tables` waits up to 5 minutes for another run of the helper to end. A start or reload of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. The unit and the drop-in stop a load that takes longer than 7 minutes. After a start or a restart, that service is then `failed`. After a reload, only the reload job fails and the service stays `active`.
+
+If the other run takes longer than 5 minutes, `load-tables` loads nothing. After a reload or a restart of `nftables.service`, an active `seawall-firewall.service` then runs its own load. That load also waits up to 5 minutes. After any other load, nothing tries again. For each load that gave up, the journal has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
+
+The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. These actions remove the tables until the next restart of the unit or the next reboot:
+
+*   A stop of `nftables.service`, which flushes every table.
+*   A `flush ruleset` by hand, such as `nft -f /etc/nftables.conf`.
+*   On Ubuntu 24.04, a start of `firewalld.service` while `nftables.service` runs. systemd then stops `nftables.service`.
+
 ## The saved states, the lock and the timers
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
 *   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm` and `reverse` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds. Then `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1.
+*   `apply`, `confirm`, `reverse` and `load-tables` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds. After that wait, `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text
@@ -422,7 +484,11 @@ Then `apply` creates the nonce file `/var/lib/seawall-target/signed/<nonce>`. So
 
     When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
 *   `confirm` takes the lock first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
-*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the step stays and its saved state lists the plan id in `pending`.
+*   For `firewall_restrict_port`, `confirm` writes the table file before it stops the timer. When it cannot write the file, or `seawall-firewall.service` is not enabled, it exits 2 and leaves the timer running. The target then reverses the step by itself. When it wrote the file but cannot stop the timer, it removes the file and exits 2. If that removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
+*   When `confirm` of a firewall step stopped the timer but cannot stop the service, it exits 2 and keeps the file. No timer is left to reverse the step, so the step lasts, also after a reboot. If a reverse of the timer already waits for the lock, it still removes the file and the table. To finish the `confirm`, send it again. To undo the step, run `reverse`.
+*   `confirm` removes only a table file that it wrote itself. If the right file was there before `confirm` started, the file stays. So a failed second `confirm` cannot undo a fix that already lasts.
+*   `reverse` of a `firewall_restrict_port` step removes the table file first, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove the file, it still deletes the table, so the port is open again. It then exits 2, and the reason names the file. The next load of the table files, such as at a reboot, brings the table back. Repair the cause, then run `reverse` again.
+*   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`, which is gone. `confirm` then exits 1 for that plan, and `reverse` clears its saved state.
 *   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.
 
 To list the applied steps and reverse one by hand, run as root:
@@ -435,8 +501,8 @@ To list the applied steps and reverse one by hand, run as root:
 The exit code of `apply`, `confirm` and `reverse` tells the result:
 
 *   0: the mode succeeded. It prints nothing.
-*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state.
-*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2.
+*   1: the mode failed and the target is as before: nothing changed, or the helper restored the saved state. `confirm` and `reverse` also exit 1 for a plan id with no saved state. `confirm` also exits 1 when the table of a `firewall_restrict_port` step is not loaded.
+*   2: the mode failed and the target can be changed. The saved state stays for a later `reverse`. `confirm` also exits 2 after a failed reverse of the plan, or after an `apply` of it that exited 2. It exits 2 too when it cannot make a firewall step last.
 *   3: `apply` only. Another run of the helper holds the plan id or its nonce. The plan id already has a saved state or a scheduled reverse. Or the 60-second wait for the lock ended, and another run had claimed the nonce of the plan. This run changed nothing, but the other run can change the target. A copy of the same signed plan that reached the helper first is one such run.
 *   64: the helper refused the input, as for `inspect`, or `apply` refused a signed plan ("A signed plan").
 
