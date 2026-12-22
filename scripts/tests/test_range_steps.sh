@@ -115,7 +115,7 @@ got="$(SERIAL="$work/serial" UPTIME="$work/none" sh -c "$run_step" sh "$work/ste
 
 # The steps that provision.sh marks, in their order.
 got="$(sed -n 's/^ *step "\{0,1\}\([a-z-]*\)"\{0,1\}$/\1/p' "$root/range/provision.sh" | tr '\n' ' ')"
-want="package-lists packages kernel accounts plants helper done "
+want="package-lists packages kernel accounts plant-packages plants helper done "
 [ "$got" = "$want" ] || fail "provision.sh marks the steps '$got', not '$want'"
 
 # The memory and the disk of the summary, with a stub ps and du.

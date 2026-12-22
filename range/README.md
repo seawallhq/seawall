@@ -23,10 +23,11 @@ Each forward on `127.0.0.1` goes to port 22 of its machine. Each planted machine
 
 The files:
 
-*   `machines.toml`: the cloud images, the planted package and the six machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`.
+*   `machines.toml`: the cloud images, the planted package and the six machines. Each machine has a distribution and a role, and each planted machine has an address. The header comment lists the keys of a machine. "How a machine is provisioned" describes the optional keys `second_disk` and `boot_kernel`, and "Move a pin" describes the keys of an image.
 *   `plants.toml`: the plants of "What is planted where" in the check library's format, for each check and distribution, and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`. `seawall-library plants` ([crates/library-tool](../crates/library-tool/README.md)) writes them as the plant script of a machine, and `provision.sh` runs that script.
 *   `up.sh` and `down.sh`: start and stop the range, a part of it, or one machine.
 *   The range test `seawall-range-test` is not in this folder. It is the crate [crates/range-test](../crates/range-test/README.md), and "The range test" describes it.
+*   `package-lists.sh`: gets the apt package lists of a release at the dated snapshot, once for all machines of the release. `up.sh` runs it.
 *   `provision.sh`: the script that provisions a machine from inside, at its first boot.
 *   `scope.toml`: the test scope file, one target for each machine.
 
@@ -89,6 +90,7 @@ range/down.sh
 `up.sh` refuses to start, with a one-line reason and exit 1, in these cases. It checks the arguments and `machines.toml` before it looks at the host, so these refusals come first:
 
 *   A machine of `machines.toml` lacks one of `name`, `image`, `distribution`, `role` and `ssh_port`. Or it has a value of the wrong form, or a key that is not one of these or `address`, `second_disk` and `boot_kernel`. `role` is `default`, `clean` or `planted`. `second_disk` is `true` or `false`. `boot_kernel` is a kernel release in the form of `uname -r`.
+*   The `codename` of an image has another character than a lower-case letter.
 *   `--distribution` names a distribution that no machine has.
 *   `--variant` or `--variant-end` names a folder that is not `<dir>/run` of a running range.
 *   `--variant` while a variant runs, or with a variant that no planted machine of the run can take.
@@ -106,15 +108,15 @@ These refusals follow:
 *   A forward port is in use. For the forwards of a planted machine's address, that means a listener on that address or on a wildcard address.
 *   `<dir>/run/` exists from an earlier run, or `<dir>/run.lock` exists.
 
-Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It makes `<dir>/run/` under the lock `<dir>/run.lock`, an empty file that it removes at once. Of two starts at the same time, only one goes on. It writes the keys, the plant scripts and the cloud-init data of the run to `<dir>/run/`. Then it starts the machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all of them are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
+Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It makes `<dir>/run/` under the lock `<dir>/run.lock`, an empty file that it removes at once. Of two starts at the same time, only one goes on. It writes the keys, the plant scripts and the cloud-init data of the run to `<dir>/run/`. It gets the package lists of each release into `<dir>/package-lists/`, as "The package lists" says. Then it starts the machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all of them are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
-A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
+A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The new seed gets the package lists that are in `<dir>/package-lists/`, and `up.sh` downloads none. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
 
-For each ready machine, `up.sh` prints how long its start took and the seconds of each step. The steps are the ones that `provision.sh` marks on the serial console, after `boot`, the time until the script starts:
+For each ready machine, `up.sh` prints how long its start took and the seconds of each step. The first step, `boot`, is the time until `provision.sh` starts. The script marks the start of each later step on the serial console:
 
 ```text
 up.sh: <name> ready
-up.sh: <name> took <n> seconds: boot <n> s, package-lists <n> s, packages <n> s, accounts <n> s, plants <n> s, helper <n> s
+up.sh: <name> took <n> seconds: boot <n> s, package-lists <n> s, packages <n> s, accounts <n> s, plant-packages <n> s, plants <n> s, helper <n> s
 ```
 
 When the time limit `SEAWALL_RANGE_TIMEOUT` ends the start, each machine that is not ready gets a line that names its slowest step:
@@ -123,9 +125,9 @@ When the time limit `SEAWALL_RANGE_TIMEOUT` ends the start, each machine that is
 up.sh: <name> not ready, the slowest step is <step> (<n> seconds, still running): <the steps>
 ```
 
-When a provision script fails, the message names the step in which it failed. After a full start, a table lists each machine with its port, the resident memory of its QEMU process (`MEMORY_MIB`) and the disk space of its files in `<dir>/run/` (`DISK_MIB`). A value that `up.sh` cannot read is `-`.
+When a provision script fails, the message names the step in which it failed. After a full start, a table lists each machine with its port. `MEMORY_MIB` is the resident memory of its QEMU process, and `DISK_MIB` is the disk space of its files in `<dir>/run/`. A value that `up.sh` cannot read is `-`.
 
-`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. It deletes the file `owner` last, so a deletion that is cut short leaves that file. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
+`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. It deletes the file `owner` last, so a deletion that is cut short leaves that file. The images, the package lists and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
 
 A start that was killed can leave `<dir>/run.lock` behind. The next `up.sh` then stops and names the file. If no other start is running, remove the file and run `up.sh` again. `down.sh` does not remove it.
 
@@ -145,8 +147,26 @@ The variables:
 
 In an `integration` run of 2026-12-22 on a GitHub-hosted runner, `up.sh` took 254 seconds for the six machines. The helper build took about 9 seconds and the download of both images 19. The clean and default machines were ready within 70 seconds of the first start. `debian-planted` was ready after 149 seconds and `ubuntu-planted` after 226. The planted machines take longer because they install 100 to 200 packages for the area `services`. `down.sh` took about a second.
 
+### The package lists
+
+The snapshot archives that pin the package versions can be slow. A machine needs up to 23 MB of package lists before it installs a package. So `up.sh` gets the lists once for each release. It runs `package-lists.sh` for each image that has the key `codename`, and copies the lists to the seed of each machine:
+
+*   The signed file `InRelease` of each suite comes from the snapshot archive on every start. It names each list by its SHA-256.
+*   Each list comes from the distribution's normal archive first and from the snapshot archive second. The script checks its SHA-256, so the normal archive can give only the list of the snapshot.
+*   A later start keeps each list whose SHA-256 is right, and gets any other list again.
+*   All downloads of a start end within 300 seconds. A list that is missing after that comes from the snapshot archive, on each machine that needs it.
+
+The script prints one line for each release:
+
+```text
+package-lists.sh: <distribution> <codename>: <n> of <m> lists, <k> kept, <s> seconds
+```
+
+A missing or damaged list makes a start slower and never changes a package version. `apt` in the machine checks the signature of `InRelease` and the SHA-256 of each list and package, as "How a machine is provisioned" says.
+
 ### What a run leaves in the range folder
 
+*   `<dir>/package-lists/<distribution>-<codename>-<snapshot>/`: the package lists of a release at one snapshot, about 23 MB for Ubuntu and 10 MB for Debian. You can delete the folder when no range runs. The next start gets the lists again.
 *   `<dir>/run/scope.toml`: the scope file of this run, with the targets of the started machines only and the host key of each filled in.
 *   `<dir>/run/owner`: the value of `SEAWALL_RANGE_OWNER`, when it was set at the start.
 *   `<dir>/run/machines`: the names of the started machines, one per line, which a variant start reads.
@@ -259,15 +279,19 @@ The `integration` workflow runs the test through `scripts/check-integration.sh` 
 
 ## How a machine is provisioned
 
-Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 16 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, and the machine's plant script as `plants.sh`, not in the user data. It uses `mkfs.vfat` and `mcopy`, which need no root.
+Each machine boots the official cloud image of its distribution with cloud-init and the NoCloud data source. `up.sh` writes a `user-data` and a `meta-data` file for each machine. It puts them on the seed, a vfat disk of 64 MiB labelled `CIDATA`. The helper binary goes on the seed as the file `seawall-helper`, and the machine's plant script as `plants.sh`, not in the user data. The package lists go on it last, as the folder `lists`. It uses `mkfs.vfat` and `mcopy`, which need no root.
 
 *   The machine gets one ed25519 host key from the run and no other.
 *   On a `clean` or `planted` machine, `users: []` turns off the image's default account, `debian` or `ubuntu`. That account is on the account list of `default-account-unlocked`, and a clean machine must have no account of that list. `ssh_pwauth` is `true` on a planted machine and `false` on a clean one.
 *   On a `clean` or `planted` machine, `bootcmd` stops and masks the automatic apt jobs, so that the package versions stay as planted.
 *   `write_files` puts `provision.sh`, its settings and staging copies of four files under `/var/lib/seawall-range/`. These are the permission rule, the approvers file, `seawall-firewall.service` and `nftables-seawall.conf`. `runcmd` runs the script.
-*   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On Ubuntu, those sources also have the suite `noble-updates`. On a `default` machine, it leaves `/etc/apt` as it is. Each of its apt calls reads the snapshot list from `/var/lib/seawall-range/snapshot.list`. Each keeps its package lists and cache under `/var/lib/seawall-range/apt/`. So the packages come from the same snapshot. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
+*   On a `clean` or `planted` machine, the script replaces the apt sources with the dated snapshot of `machines.toml`. On Ubuntu, those sources also have the suite `noble-updates`. On a `default` machine, it leaves `/etc/apt` as it is, and keeps its package lists and cache under `/var/lib/seawall-range/apt/`. The image's running apt jobs share only the `dpkg` lock with the script, and the script waits up to 300 seconds for it.
+*   The apt calls of the script use a source list of their own in `/var/lib/seawall-range/apt/`. `apt-get update` reads the lists on the seed first and the snapshot archive second. The packages then come from the distribution's normal archive first and from the snapshot archive second. The signed lists of the snapshot give the version and the SHA-256 of each package. So `apt` installs only packages of the snapshot. When a call fails, for example on a damaged list, the script runs it once more with the snapshot archive alone.
+*   The script gets all packages of the plants in one download, before it runs `plants.sh`.
 *   The script then follows `helper/install.md`: the packages `openssh-server`, `iproute2`, `nftables` and `sudo`, both accounts, the permission rule and the two public keys. It also installs `qemu-guest-agent` with the packages and starts it, for the admin channel. A `clean` or `planted` machine also gets `python3`, for the planted listeners.
-*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` and runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs and enables the firewall boot unit with its drop-in. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+*   It mounts the seed read-only from `/dev/disk/by-label/CIDATA` before the first apt call. After the accounts, it runs `plants.sh`, the output of `seawall-library plants` for the machine. The script runs the planted or the clean actions of "What is planted where", or none on a `default` machine. On `debian-planted` it then adds the fixture of the case `helper-fails`, which "The range test" describes. It then installs the approvers file `/etc/seawall-target/approvers` with the range's test approver key, owner root and mode 0644. It installs and enables the firewall boot unit with its drop-in. As its last step, it installs the helper binary from the seed. So a `helper_checksum` answer means that every step before it is done. It stops at the first error.
+
+To install a package by hand on a `clean` or `planted` machine, run `apt-get update` first. The lists that the script used do not fit the sources in `/etc/apt`.
 
 Two keys of a machine in `machines.toml` are optional, and no machine sets them today:
 
@@ -438,6 +462,8 @@ It keeps the image's apt sources, its apt timers, its default account (`debian` 
 The images and the package versions are pins in `machines.toml`.
 
 *   An image pin is a dated release build, never a daily build. A dated build can leave the mirror. If a download in `up.sh` fails, move the pin to the newest release build. Take its SHA-256 from the build's `SHA256SUMS` (Ubuntu), or compute it after the file matches the build's `SHA512SUMS` (Debian).
-*   On a clean or planted machine, the provision script replaces the apt sources with the snapshot at `apt_snapshot`. A default machine's apt calls read the same snapshot. The snapshot comes from `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. On a clean or planted Ubuntu machine it also enables the suite `noble-updates`. The image has libraries from that suite, and `slapd` and `ldap-utils` install only with a library of the same version. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
+*   On a clean or planted machine, the provision script replaces the apt sources with the snapshot at `apt_snapshot`. On a default machine, the apt calls of the script install from the same snapshot. The snapshot comes from `snapshot.debian.org` for Debian and `snapshot.ubuntu.com` for Ubuntu. It enables the `main` component, and on Ubuntu also `universe`, which holds `qemu-guest-agent`. On a clean or planted Ubuntu machine it also enables the suite `noble-updates`. The image has libraries from that suite, and `slapd` and `ldap-utils` install only with a library of the same version. The live indexes list only the newest version of a package, so a pin to them breaks at the next update. At the snapshot's time, the release suite holds `planted_version` and the security suite holds `fixed_version`.
+*   `codename` is the release name in the sources, such as `trixie` or `noble`. It changes only with a new release. It is optional: without it, the machines of the image read all lists from the snapshot archive.
+*   An old `apt_snapshot` makes the starts slower. The normal archive drops a package when it gets a newer version, and that package then comes from the snapshot archive.
 *   `apt_snapshot`, `planted_version` and `fixed_version` move together with a new image pin. Pick a snapshot time after the image build, and read both versions from the snapshot's `Packages` indexes. When the release suite of a Debian point release takes the fixed version, the package needs a new choice.
 *   A machine installs the package versions of `plants.toml`, not those of `machines.toml`. So the versions in `plants.toml` move with `planted_version` and `fixed_version`. These are the versions of the `install_package` actions and the `values` of `package-below-fixed`, in the base plants and in the variant `dpkg-unreadable`. The versions of the packages of `services` come from the same snapshot. Read each of them again from its `Packages` indexes. Then `SEAWALL_BLESS=1 cargo test --locked -p library-tool` rewrites the plant scripts in `crates/library-tool/tests/expected/`, which `SEAWALL_RANGE_PLANTS` copies.

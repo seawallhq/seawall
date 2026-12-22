@@ -53,6 +53,10 @@
 #                           scripts/check-integration.sh sets it, to know the range that it started
 #                           from another one.
 #
+# A full start gets the apt package lists of each image that has a codename in the machines file, with
+# range/package-lists.sh, into <dir>/package-lists/, which stays for the next start. Each machine gets
+# the lists of its release on its seed. A list that is missing makes the start slower and does not end it.
+#
 # A full start refuses when <dir>/run/ exists. It makes <dir>/run/ under the lock <dir>/run.lock, an empty
 # file that it removes at once, and refuses when that file exists. A start that gets KILL in that moment
 # leaves the file. Remove it then, when no other start is running.
@@ -81,6 +85,7 @@ sudoers=$repo/helper/sudoers.d/seawall
 boot_unit=$repo/helper/seawall-firewall.service
 boot_drop_in=$repo/helper/nftables-seawall.conf
 provision=$here/provision.sh
+package_lists=$here/package-lists.sh
 plants_file=$here/plants.toml
 
 die() {
@@ -347,7 +352,7 @@ esac
 for tool in $tools; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is missing"
 done
-for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision"; do
+for f in "$ovmf_code" "$ovmf_vars" "$sums" "$sudoers" "$boot_unit" "$boot_drop_in" "$provision" "$package_lists"; do
   [ -r "$f" ] || die "$f is missing"
 done
 
@@ -387,12 +392,41 @@ for image in $images; do
   check "$(get "image.$image" url)" 'https://[A-Za-z0-9./_+-]+' "url of image.$image"
   check "$(get "image.$image" sha256)" '[0-9a-f]{64}' "sha256 of image.$image"
   check "$(get "image.$image" apt_snapshot)" '[0-9]{8}T[0-9]{6}Z' "apt_snapshot of image.$image"
+  codename=$(get_optional "image.$image" codename)
+  [ -z "$codename" ] || check "$codename" '[a-z]+' "codename of image.$image"
 done
 
 # image_file <image>: the local copy, named after the image and its checksum, so that a new
 # pin of the same URL gets a new file.
 image_file() {
   printf '%s/images/%s-%s.qcow2\n' "$dir" "$1" "$(get "image.$1" sha256 | cut -c1-12)"
+}
+
+# lists_name <table>: the folder in <dir>/package-lists/ with the package lists of the machine,
+# <id>-<codename>-<snapshot>, or nothing when its image has no codename.
+lists_name() {
+  lists_image=image.$(get "$1" image)
+  lists_codename=$(get_optional "$lists_image" codename)
+  if [ -n "$lists_codename" ]; then
+    lists_id=$(get "$1" distribution)
+    printf '%s-%s-%s\n' "${lists_id%% *}" "$lists_codename" "$(get "$lists_image" apt_snapshot)"
+  fi
+}
+
+# get_lists: runs package-lists.sh once for each folder of lists_name of this start, all within the same
+# 300 seconds. A failure is a line and does not end the start.
+get_lists() {
+  lists_deadline=$(($(date +%s) + 300))
+  lists_done=""
+  for m in $machines; do
+    lists=$(lists_name "$m")
+    case " $lists_done " in *" $lists "*) continue ;; esac
+    lists_done="$lists_done $lists"
+    [ -n "$lists" ] || continue
+    rest=${lists#*-}
+    "$package_lists" "${lists%%-*}" "${rest%%-*}" "${rest#*-}" "$dir/package-lists/$lists" "$lists_deadline" ||
+      echo "up.sh: package-lists.sh failed for $lists, the machines read the snapshot archive" >&2
+  done
 }
 
 # fetch_plants <name> <variant or empty> <file>: the plant script of the machine, from
@@ -537,6 +571,7 @@ if [ "$mode" = all ]; then
     fetch_plants "$name" "" "$run/$name.plants.sh"
     printf '%s\n' "$name" >>"$run/machines"
   done
+  get_lists
 elif [ "$mode" = variant ]; then
   # Every script before any machine stops.
   for m in $machines; do
@@ -567,6 +602,13 @@ log_stem() {
     stem=$1$2.$n
   done
   printf '%s\n' "$stem"
+}
+
+# copy_lists <seed> <folder>: puts the package lists on the seed as the folder lists. A failure is a line and
+# does not end the start: apt in the machine refuses a cut list, and provision.sh then reads the snapshot.
+copy_lists() {
+  mcopy -s -i "$1" "$2" ::lists ||
+    echo "up.sh: the package lists did not fit or were not found, the machine reads the snapshot archive: $2" >&2
 }
 
 # start_machine <table> <plant script> <log suffix>: writes the machine's seed and disks and
@@ -644,14 +686,17 @@ start_machine() {
   # A new instance id on each start, so that cloud-init runs on the fresh disk.
   printf 'instance-id: seawall-range-%s-%s\nlocal-hostname: %s\n' "$name" "$(date +%s)" "$name" >"$run/$name.meta-data"
 
-  # A 16 MiB seed, with room for the helper binary. A restart gets fresh disks and a fresh copy
+  # A 64 MiB seed, with room for the helper binary and the package lists. The lists go last, so that a
+  # full seed never costs a file that the machine needs. A restart gets fresh disks and a fresh copy
   # of the UEFI variables, and the old admin channel socket goes.
   rm -f "$run/$name.seed.img" "$run/$name.qcow2" "$run/$name.disk2.img" "$run/$name.qga"
-  mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 16384 >/dev/null
+  mkfs.vfat -n CIDATA -C "$run/$name.seed.img" 65536 >/dev/null
   mcopy -i "$run/$name.seed.img" "$run/$name.user-data" ::user-data
   mcopy -i "$run/$name.seed.img" "$run/$name.meta-data" ::meta-data
   mcopy -i "$run/$name.seed.img" "$helper" ::seawall-helper
   mcopy -i "$run/$name.seed.img" "$2" ::plants.sh
+  lists=$(lists_name "$m")
+  [ -z "$lists" ] || copy_lists "$run/$name.seed.img" "$dir/package-lists/$lists"
   cp "$ovmf_vars" "$run/$name.vars.fd"
   qemu-img create -q -f qcow2 -F qcow2 -b "$(image_file "$image")" "$run/$name.qcow2" "${disk}G"
   qemu_log=$logs.qemu.log
