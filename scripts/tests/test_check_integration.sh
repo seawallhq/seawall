@@ -61,6 +61,7 @@ if [ "${STUB_OTHER:-}" = up-machines ]; then
   echo other >"$run/owner"
   echo machines >"$run/compose.env"
 fi
+die() { echo "up.sh: $*" >&2; exit 1; }
 . "$(dirname "$0")/claim_run.sh"
 mkdir -p "$SEAWALL_RANGE_DIR"
 claim_run

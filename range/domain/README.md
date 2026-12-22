@@ -58,6 +58,7 @@ The hosts `www`, `mail`, `ssh` and `shop` have addresses in the zones, and no co
 ## The run folder
 
 *   `run/` holds the keys, the certificates, the filled zones, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it. When it exists, `up.sh` stops and changes nothing.
+*   `run.lock` is an empty file that exists only while `up.sh` makes `run/`. It lets only one of two starts go on.
 *   `logs/` holds one log for each container of the last run. `down.sh` writes them.
 
 ## When something fails
@@ -66,7 +67,7 @@ The last line of a failed `up.sh` is `up.sh: FAIL <step>`, and the exit code is 
 
 | Step | What to look at |
 | --- | --- |
-| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` exists |
+| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` or `run.lock` exists |
 | `keys` | The output of `openssl` |
 | `build` | The output of the image build. It downloads from Docker Hub, crates.io and snapshot.debian.org |
 | `start` | The output of Docker, such as an address range that another network uses |
@@ -74,6 +75,8 @@ The last line of a failed `up.sh` is `up.sh: FAIL <step>`, and the exit code is 
 | `interrupted` | Nothing. A signal stopped the script |
 
 When `down.sh` exits 1, `run/` stays. Run `down.sh` again when Docker works. It ends within 270 seconds, also when Docker hangs.
+
+A start that was killed can leave `run.lock` behind. The next `up.sh` then stops and names the file. If no other start is running, remove the file and run `up.sh` again. `down.sh` does not remove it.
 
 ## Files
 
