@@ -55,8 +55,8 @@ impl Writer {
     /// When the last file is empty, `open` also removes a torn tail from the file before it.
     ///
     /// The last line can be of any version from [`MIN_VERSION`] to [`crate::VERSION`], so the
-    /// writer goes on from a record whose last line is version 1: the next line has the next
-    /// `seq`, the fingerprint of that line in `prev` and its own event's version in `v`.
+    /// writer goes on from a record whose last line has an older version: the next line has the
+    /// next `seq`, the fingerprint of that line in `prev` and its own event's version in `v`.
     pub fn open(dir: impl AsRef<Path>, max_bytes: u64) -> Result<Writer, Error> {
         let dir = dir.as_ref().to_path_buf();
         create_dirs(&dir)?;

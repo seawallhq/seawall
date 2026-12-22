@@ -673,8 +673,8 @@ fn helper_decision(sums: &HelperSums, installed: &str, use_: GateUse) -> HelperD
     }
 }
 
-/// The gate fields of a version 2 record line, as docs/designs/check_library.md "Record" gives
-/// them: `expected`, the lines of both files by architecture
+/// The gate fields of a record line from version 2 on, as docs/designs/check_library.md "Record"
+/// gives them: `expected`, the lines of both files by architecture
 /// (`{"current":{"x86_64":<hex>,"aarch64":<hex>},"previous":{...}}`, with `previous` `{}` while
 /// `helper/SHA256SUMS.previous` is empty), `helper_arch`, the architecture of the matched line or
 /// `none`, and `helper_version`, `current`, `previous` or `none`.
