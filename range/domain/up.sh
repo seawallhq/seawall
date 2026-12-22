@@ -7,9 +7,11 @@
 # The one stage is lookup. The run folder is outside the repository. up.sh makes these in it:
 #   run/    the keys, the certificates, the filled zones, the capture and compose.env, which holds what
 #           docker compose needs for this range: the project, compose.yaml, the profiles, the pins, the
-#           run folder and the user. down.sh removes run/.
-#   run.lock  the lock, an empty file next to run/. down.sh removes it last. When run/ or run.lock exists,
+#           run folder and the user. down.sh removes run/. When run/ exists,
 #           another range can be live there, so up.sh stops and changes nothing.
+#   run.lock  the lock, an empty file next to run/, only while up.sh makes run/. When another start holds
+#           it, up.sh stops and changes nothing. A start that gets KILL in that moment leaves it. Remove it
+#           then, when no other start is running.
 #   logs/   emptied here. down.sh writes one log for each container into it.
 #
 # SEAWALL_DOMAIN_OWNER, when it is set, goes into compose.env. scripts/check-integration.sh sets it, to
@@ -33,7 +35,6 @@ exec 3>&1 4>&2
 here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 wait_limit=${SEAWALL_WAIT_LIMIT:-120}
 
-locked=0
 made=0
 signalled=0
 call=none
@@ -63,8 +64,6 @@ finish() {
   esac
   if [ "$made" = 1 ]; then
     "$here/down.sh" "$dir" || echo "up.sh: down.sh failed, $dir/run stays: run $here/down.sh $dir" >&2
-  elif [ "$locked" = 1 ]; then
-    rm -f "$lock" || echo "up.sh: $lock stays: run $here/down.sh $dir" >&2
   fi
   echo "up.sh: FAIL $1"
   exit 1
@@ -142,21 +141,31 @@ lock=$dir/run.lock
 
 # The lock is a file that the shell makes itself: with noclobber, Bash opens it with O_EXCL, so only one of
 # two starts gets it. The exit code of mkdir is no lock: the mkdir of uutils coreutils 0.10.0 can exit 0 in
-# two calls at the same time. Only the holder of the lock looks at run/ and makes it.
+# two calls at the same time. Only the holder of the lock looks at run/ and makes it, and removes the lock at
+# once. From then on, run/ itself stops every other start.
 # A signal between a step and its variable would leave run.lock or run/ behind, so it waits for a moment.
-# mkdir ignores the signals, because a signal to the whole process group could end it after it made run/.
+# mkdir ignores the signals, because a signal to the whole process group could end it after it made run/. A
+# signal can end the first rm too, so the second one ignores them.
 trap 'signalled=1' HUP INT TERM
+locked=0
+unlocked=0
 set -C
-if { true >"$lock"; } 2>/dev/null; then
+if { true >"$lock"; }; then
   locked=1
 fi
 set +C
-if [ "$locked" = 1 ] && [ ! -e "$run" ] && [ ! -L "$run" ] && (trap '' HUP INT TERM && exec mkdir "$run"); then
-  made=1
+if [ "$locked" = 1 ]; then
+  if [ ! -e "$run" ] && [ ! -L "$run" ] && (trap '' HUP INT TERM && exec mkdir "$run"); then
+    made=1
+  fi
+  if rm -f "$lock" || { trap '' HUP INT TERM && rm -f "$lock"; }; then
+    unlocked=1
+  fi
 fi
 trap 'finish interrupted' HUP INT TERM
 [ "$signalled" = 0 ] || finish interrupted
-[ "$locked" = 1 ] || setup_failed "$lock exists or cannot be made: another range may run there, run $here/down.sh $dir first"
+[ "$locked" = 1 ] || setup_failed "$lock exists or cannot be made: another start may hold it, remove it only when no other start is running"
+[ "$unlocked" = 1 ] || setup_failed "$lock cannot be removed: remove it before the next start"
 [ "$made" = 1 ] || setup_failed "$run exists or cannot be made: another range may run there, run $here/down.sh $dir first"
 
 # Written before the first call that starts something, so down.sh can always read it.

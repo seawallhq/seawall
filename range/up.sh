@@ -53,8 +53,9 @@
 #                           scripts/check-integration.sh sets it, to know the range that it started
 #                           from another one.
 #
-# A full start first makes <dir>/run.lock, the lock, and then <dir>/run/. It refuses when one of the two
-# exists. range/down.sh removes both, the lock last.
+# A full start refuses when <dir>/run/ exists. It makes <dir>/run/ under the lock <dir>/run.lock, an empty
+# file that it removes at once, and refuses when that file exists. A start that gets KILL in that moment
+# leaves the file. Remove it then, when no other start is running.
 #
 # Exit 0 when every started machine is ready, or when --variant-end finds no variant to end.
 # Exit 2 on a wrong argument, with the usage. Exit 1 on any other failure. On any failure after
@@ -410,7 +411,7 @@ fetch_plants() {
 
 if [ "$mode" = all ]; then
   [ ! -e "$run" ] || die "$run exists from an earlier run, live or not: run range/down.sh first"
-  [ ! -e "$run.lock" ] || die "$run.lock exists: another range may run there, run range/down.sh first"
+  [ ! -e "$run.lock" ] || die "$run.lock exists: another start may hold it, remove it only when no other start is running"
   for m in $machines; do
     port=$(get "$m" ssh_port)
     if [ -n "$(ss -Hltn "sport = :$port")" ]; then
@@ -470,28 +471,32 @@ armed=0
 # claim_run: takes the lock run.lock, makes run/, which must not exist, and marks it with the owner before
 # anything starts. The shell makes the lock itself: with noclobber it opens the file with O_EXCL, so only one
 # of two starts gets it. The exit code of mkdir is no lock: the mkdir of uutils coreutils 0.10.0 can exit 0
-# in two calls at the same time. A signal waits until it is known what this start made. mkdir ignores the
-# signals, because a signal to the whole process group could end it after it made run/. The command is true
-# and not ":", because a failed redirection of ":" ends a POSIX sh.
+# in two calls at the same time. The holder removes the lock at once. From then on, run/ itself stops every
+# other start. A signal waits until it is known what this start made. mkdir ignores the signals, because a
+# signal to the whole process group could end it after it made run/. A signal can end the first rm too, so the
+# second one ignores them. The command is true and not ":", because a failed redirection of ":" ends a POSIX sh.
 claim_run() {
   locked=0
+  unlocked=0
   signalled=0
   trap 'signalled=1' HUP INT TERM
   set -C
-  if { true >"$run.lock"; } 2>/dev/null; then
+  if { true >"$run.lock"; }; then
     locked=1
   fi
   set +C
-  if [ "$locked" = 1 ] && [ ! -e "$run" ] && [ ! -L "$run" ] &&
-    (trap '' HUP INT TERM && exec mkdir -m 0700 "$run"); then
-    armed=1
-  elif [ "$locked" = 1 ]; then
-    trap '' HUP INT TERM
-    rm -f "$run.lock" || echo "up.sh: $run.lock stays: run range/down.sh" >&2
+  if [ "$locked" = 1 ]; then
+    if [ ! -e "$run" ] && [ ! -L "$run" ] && (trap '' HUP INT TERM && exec mkdir -m 0700 "$run"); then
+      armed=1
+    fi
+    if rm -f "$run.lock" || { trap '' HUP INT TERM && rm -f "$run.lock"; }; then
+      unlocked=1
+    fi
   fi
   trap 'exit 1' HUP INT TERM
   [ "$signalled" = 0 ] || exit 1
-  [ "$locked" = 1 ] || die "$run.lock exists or cannot be made: another range may run there, run range/down.sh first"
+  [ "$locked" = 1 ] || die "$run.lock exists or cannot be made: another start may hold it, remove it only when no other start is running"
+  [ "$unlocked" = 1 ] || die "$run.lock cannot be removed: remove it before the next start"
   [ "$armed" = 1 ] || die "$run exists or cannot be made: another range may run there, run range/down.sh first"
   if [ -n "${SEAWALL_RANGE_OWNER:-}" ]; then
     printf '%s\n' "$SEAWALL_RANGE_OWNER" >"$run/owner"

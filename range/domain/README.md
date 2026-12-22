@@ -57,8 +57,8 @@ The hosts `www`, `mail`, `ssh` and `shop` have addresses in the zones, and no co
 
 ## The run folder
 
-*   `run/` holds the keys, the certificates, the filled zones, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it.
-*   `run.lock` is the lock of the range, an empty file. `up.sh` makes it before `run/`, and `down.sh` removes it last. When `run/` or `run.lock` exists, `up.sh` stops and changes nothing.
+*   `run/` holds the keys, the certificates, the filled zones, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it. When it exists, `up.sh` stops and changes nothing.
+*   `run.lock` is an empty file that exists only while `up.sh` makes `run/`. It lets only one of two starts go on.
 *   `logs/` holds one log for each container of the last run. `down.sh` writes them.
 
 ## When something fails
@@ -74,9 +74,9 @@ The last line of a failed `up.sh` is `up.sh: FAIL <step>`, and the exit code is 
 | `wait` | The logs in `logs/`. A container ended, or did not answer within 120 seconds |
 | `interrupted` | Nothing. A signal stopped the script |
 
-When `down.sh` exits 1, `run/` or only `run.lock` stays, and the message names it. Run `down.sh` again when Docker works. It ends within 270 seconds, also when Docker hangs.
+When `down.sh` exits 1, `run/` stays. Run `down.sh` again when Docker works. It ends within 270 seconds, also when Docker hangs.
 
-A start that was killed can leave `run.lock` without `run/`. The next `up.sh` then stops and names the lock. If no start is running, run `down.sh` to remove the lock. `down.sh` cannot tell a lock that was left from the lock of a start that is about to make `run/`.
+A start that was killed can leave `run.lock` behind. The next `up.sh` then stops and names the file. If no other start is running, remove the file and run `up.sh` again. `down.sh` does not remove it.
 
 ## Files
 

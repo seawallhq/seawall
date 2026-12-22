@@ -104,15 +104,15 @@ These refusals follow:
 *   A plant script is missing, empty or does not start with `#!/bin/sh`: `SEAWALL_RANGE_PLANTS` has no `<name>.sh` or `<name>.<variant>.sh` for a machine, or `seawall-library plants` fails.
 *   The SHA-256 of the helper binary is not the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. The line names both: `up.sh: the helper <path> has SHA-256 <hex>, helper/SHA256SUMS says <hex>`.
 *   A forward port is in use. For the forwards of a planted machine's address, that means a listener on that address or on a wildcard address.
-*   `<dir>/run/` or its lock `<dir>/run.lock` exists from an earlier run.
+*   `<dir>/run/` exists from an earlier run, or `<dir>/run.lock` exists.
 
-Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. Then it makes the lock `<dir>/run.lock`, an empty file. Of two starts at once, only one goes on. It writes the keys, the plant scripts and the cloud-init data of the run to `<dir>/run/`. It starts the machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all of them are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
+Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256. It makes `<dir>/run/` under the lock `<dir>/run.lock`, an empty file that it removes at once. Of two starts at the same time, only one goes on. It writes the keys, the plant scripts and the cloud-init data of the run to `<dir>/run/`. Then it starts the machines and waits until each answers `helper_checksum` with the `seawall-helper-x86_64` line of `helper/SHA256SUMS`. It exits 0 when all of them are ready. On any failure after it created `<dir>/run/`, and on `HUP`, `INT` or `TERM`, it runs `down.sh` and exits 1.
 
 A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
 
-`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. In `<dir>/run/`, it deletes the file `owner` last, so a deletion that is cut short leaves that file. After `<dir>/run/`, it deletes `<dir>/run.lock`. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
+`down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. It deletes the file `owner` last, so a deletion that is cut short leaves that file. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
 
-A start that was killed can leave `<dir>/run.lock` without `<dir>/run/`. The next `up.sh` then stops and names the lock. If no start is running, run `down.sh` to remove the lock. `down.sh` cannot tell a lock that was left from the lock of a start that is about to make `<dir>/run/`.
+A start that was killed can leave `<dir>/run.lock` behind. The next `up.sh` then stops and names the file. If no other start is running, remove the file and run `up.sh` again. `down.sh` does not remove it.
 
 The variables:
 
