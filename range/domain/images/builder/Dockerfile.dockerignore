@@ -1,0 +1,9 @@
+# Only the sources that the build reads. range/ stays out, and with it range/local.env.
+*
+!Cargo.toml
+!Cargo.lock
+!checks-library
+!crates
+!helper
+!packaging
+**/target

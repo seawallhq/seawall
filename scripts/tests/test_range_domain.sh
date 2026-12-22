@@ -1,0 +1,288 @@
+#!/usr/bin/env bash
+# Tests range/domain/up.sh and range/domain/down.sh with a stub docker first on PATH, so no container
+# starts, and with the real openssl. It checks the files of <run folder>/run/ with their modes, the lock on
+# run/, each failing step, signals, the time limits of down.sh, and that a failed cleanup keeps run/ for
+# a second try.
+set -uo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd -P)" || exit 1
+up=$root/range/domain/up.sh
+down=$root/range/domain/down.sh
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "test_range_domain.sh: openssl is not installed, and range/domain/up.sh needs it" >&2
+  exit 1
+fi
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/range-domain-test.XXXXXX")" || exit 1
+tmp="$(cd "$tmp" && pwd -P)" || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+# The stub docker. It writes each call to $STUB_CALLS, with the profiles of its environment for down.
+# STUB_FAIL=<word> fails the compose call with that word. STUB_HANG=<word> makes it ignore TERM and wait,
+# with its process id in $STUB_CALLS.hanging. A call of docker run empties the folder as the real one does.
+mkdir -p "$tmp/bin"
+cat >"$tmp/bin/docker" <<'EOF'
+#!/usr/bin/env bash
+word=other
+case "$*" in
+  "compose version") word=version ;;
+  *" build") word=build ;;
+  *" up -d "*) word=start ;;
+  *" exec "*) word=exec ;;
+  *" --status exited "*) word=exited ;;
+  *" ps "*) word=ps ;;
+  *" logs "*) word=logs ;;
+  *" down "*) word=down ;;
+  run\ *) word=run ;;
+esac
+echo "$word ${COMPOSE_PROFILES:-}" >>"$STUB_CALLS"
+if [ "${STUB_HANG:-}" = "$word" ]; then
+  trap '' TERM
+  echo "$$" >"$STUB_CALLS.hanging"
+  sleep 60
+fi
+[ "${STUB_FAIL:-}" != "$word" ] || exit 1
+case "$word" in
+  start) printf '%024d' 0 >"$STUB_RUN/capture/tool.pcap" ;;
+  exited) [ -z "${STUB_EXITED:-}" ] || echo "$STUB_EXITED" ;;
+  ps) printf 'tool\nsink\n' ;;
+  logs) echo "log of ${*: -1}" ;;
+  run) chmod -R u+rwx "$STUB_RUN"; find "$STUB_RUN" -mindepth 1 ! -name compose.env -delete ;;
+esac
+exit 0
+EOF
+chmod +x "$tmp/bin/docker"
+export PATH="$tmp/bin:$PATH" STUB_CALLS="$tmp/calls"
+unset SEAWALL_DOMAIN_OWNER SEAWALL_DOWN_LIMIT
+
+failures=0
+name=""
+# case_of <name>: starts a case with a new run folder.
+case_of() {
+  name=$1
+  dir="$tmp/range $((++cases))"
+  export STUB_RUN="$dir/run"
+  : >"$tmp/calls"
+  rm -f "$tmp/calls.hanging"
+}
+cases=0
+# check <what> <command>...: fails the case when the command fails.
+check() {
+  local what=$1
+  shift
+  if "$@"; then
+    echo "ok: $name: $what"
+  else
+    echo "FAIL: $name: $what"
+    sed 's/^/  /' "$tmp/out"
+    failures=$((failures + 1))
+  fi
+}
+not() { ! "$@"; }
+# ends <want exit> <want last line> <command>...: runs the command and checks how it ends.
+ends() {
+  local want_rc=$1 want_last=$2 rc=0
+  shift 2
+  "$@" >"$tmp/out" 2>&1 || rc=$?
+  check "exit $want_rc, was $rc" [ "$rc" = "$want_rc" ]
+  check "last line '$want_last'" [ "$(tail -n 1 "$tmp/out")" = "$want_last" ]
+}
+calls_are() { [ "$(cut -d ' ' -f 1 "$tmp/calls" | tr '\n' ' ')" = "$1 " ]; }
+mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+# wait_for <command>...: waits at most 10 seconds until the command passes.
+wait_for() {
+  local i
+  for ((i = 0; i < 100; i++)); do
+    ! "$@" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+hanging_gone() { ! kill -0 "$(cat "$tmp/calls.hanging")" 2>/dev/null; }
+# in_time <seconds> <start>: whether at most the seconds have passed.
+in_time() { [ $((SECONDS - $2)) -le "$1" ]; }
+
+up_line() { echo "up.sh: the domain range is up, its run folder is $dir"; }
+down_line() { echo "down.sh: the domain range is stopped, its logs are in $dir/logs/"; }
+
+# The files, for two values of the caller's umask.
+modes_hold() {
+  local f want
+  while IFS= read -r f; do
+    case "$f" in
+      */capture/tool.pcap) continue ;;
+      */tls/stub-ct.key) want=600 ;;
+      *) if [ -d "$f" ]; then want=755; else want=644; fi ;;
+    esac
+    [ "$(mode "$f")" = "$want" ] || { echo "$f has the mode $(mode "$f"), not $want" >>"$tmp/out"; return 1; }
+  done < <(find "$dir/run/zones" "$dir/run/config" "$dir/run/fixtures" "$dir/run/tls" "$dir/run/capture")
+  [ "$(mode "$dir/run")" = 700 ] && [ "$(mode "$dir/run/keys")" = 700 ] || return 1
+  while IFS= read -r f; do
+    [ "$(mode "$f")" = 600 ] || return 1
+  done < <(find "$dir/run/keys" -type f)
+}
+with_umask() {
+  (umask "$1" && shift && "$@")
+}
+for mask in 077 002; do
+  case_of "a start with the umask $mask"
+  mkdir -p "$dir/logs" "$dir/export"
+  echo old >"$dir/logs/old.log"
+  echo kept >"$dir/export/record"
+  ends 0 "$(up_line)" with_umask "$mask" env SEAWALL_DOMAIN_OWNER=token-1 COMPOSE_PROJECT_NAME=wrong "$up" "$dir" lookup
+  check "the modes" modes_hold
+  check "no old log" [ ! -e "$dir/logs/old.log" ]
+  check "the owner" grep -qxF "SEAWALL_DOMAIN_OWNER=token-1" "$dir/run/compose.env"
+  check "the user" grep -qxF "SEAWALL_DOMAIN_UID=$(id -u)" "$dir/run/compose.env"
+  check "the group" grep -qxF "SEAWALL_DOMAIN_GID=$(id -g)" "$dir/run/compose.env"
+  check "the project" grep -qE '^COMPOSE_PROJECT_NAME=seawall-domain-[0-9]+$' "$dir/run/compose.env"
+  check "no marker is left in a zone" not grep -rqE '@[A-Z_]+@' "$dir/run/zones"
+  check "the certificate is for the stub" openssl verify -CAfile "$dir/run/config/ca.crt" "$dir/run/tls/stub-ct.crt"
+  ends 0 "$(down_line)" "$down" "$dir"
+  check "down gets the profile build" grep -qxF "down lookup,build" "$tmp/calls"
+  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "a log for each container" grep -qxF "log of sink" "$dir/logs/sink.log"
+  check "export/ stays" [ "$(cat "$dir/export/record")" = kept ]
+  ends 0 "down.sh: nothing to stop, $dir/run does not exist" "$down" "$dir"
+done
+
+case_of "an existing run/"
+mkdir -p "$dir/run" "$dir/logs" && echo other >"$dir/run/compose.env" && echo other >"$dir/logs/tool.log"
+ends 1 "up.sh: FAIL setup" "$up" "$dir" lookup
+check "it is unchanged" [ "$(cat "$dir/run/compose.env" "$dir/logs/tool.log" | tr '\n' ' ')" = "other other " ]
+check "no container call" calls_are "version"
+
+case_of "two starts at once"
+"$up" "$dir" lookup >"$tmp/first" 2>&1 &
+first=$!
+"$up" "$dir" lookup >"$tmp/second" 2>&1 &
+second=$!
+codes=0
+wait "$first" || codes=$((codes + 1))
+wait "$second" || codes=$((codes + 1))
+cat "$tmp/first" "$tmp/second" >"$tmp/out"
+check "one winner" [ "$codes" = 1 ]
+check "one refusal" [ "$(grep -cxF "up.sh: FAIL setup" "$tmp/out")" = 1 ]
+check "the range of the winner stays" [ -f "$dir/run/compose.env" ]
+
+for owner in "a b" "a/b" "$(printf 'a%.0s' {1..65})"; do
+  case_of "the owner '$owner'"
+  ends 1 "up.sh: FAIL setup" env SEAWALL_DOMAIN_OWNER="$owner" "$up" "$dir" lookup
+  check "nothing is made" [ ! -e "$dir" ]
+done
+case_of "wrong arguments"
+ends 1 "up.sh: FAIL setup" "$up" "$dir"
+ends 1 "up.sh: FAIL setup" "$up" "$dir" proof
+check "nothing is made" [ ! -e "$dir" ]
+case_of "no Compose"
+ends 1 "up.sh: FAIL setup" env STUB_FAIL=version "$up" "$dir" lookup
+check "nothing is made" [ ! -e "$dir" ]
+
+# A failing openssl for the step keys.
+mkdir -p "$tmp/no-keys"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/no-keys/openssl"
+chmod +x "$tmp/no-keys/openssl"
+case_of "a failing openssl"
+ends 1 "up.sh: FAIL keys" env PATH="$tmp/no-keys:$PATH" "$up" "$dir" lookup
+check "run/ is gone" [ ! -e "$dir/run" ]
+
+for step in build start; do
+  case_of "a failing $step"
+  ends 1 "up.sh: FAIL $step" env STUB_FAIL="$step" "$up" "$dir" lookup
+  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "down.sh ran" grep -q '^down ' "$tmp/calls"
+  ends 0 "$(up_line)" "$up" "$dir" lookup
+done
+case_of "a container that ended"
+ends 1 "up.sh: FAIL wait" env STUB_FAIL=exec STUB_EXITED=tool "$up" "$dir" lookup
+check "it is named" grep -q "ended by itself: tool" "$tmp/out"
+check "run/ is gone" [ ! -e "$dir/run" ]
+
+# TERM while the docker call hangs: the trap runs at once.
+for step in build start exec; do
+  case_of "TERM during $step"
+  start=$SECONDS
+  STUB_HANG=$step "$up" "$dir" lookup >"$tmp/out" 2>&1 &
+  pid=$!
+  check "the call hangs" wait_for test -s "$tmp/calls.hanging"
+  kill -TERM "$pid"
+  rc=0
+  wait "$pid" || rc=$?
+  check "exit 1, was $rc" [ "$rc" = 1 ]
+  check "last line" [ "$(tail -n 1 "$tmp/out")" = "up.sh: FAIL interrupted" ]
+  check "in time" in_time 20 "$start"
+  check "the call is gone" wait_for hanging_gone
+  check "run/ is gone" [ ! -e "$dir/run" ]
+done
+
+# started: a range that the stub keeps up.
+started() {
+  case_of "$1"
+  "$up" "$dir" lookup >"$tmp/out" 2>&1 || { echo "FAIL: $name: the start"; failures=$((failures + 1)); }
+  : >"$tmp/calls"
+}
+stays="down.sh: docker compose down failed or ran too long, "
+started "a failing docker compose down"
+ends 1 "$stays$dir/run stays: run $down $dir again" env STUB_FAIL=down "$down" "$dir"
+check "run/ stays" [ -f "$dir/run/compose.env" ]
+ends 0 "$(down_line)" "$down" "$dir"
+check "run/ is gone" [ ! -e "$dir/run" ]
+
+started "a down that hangs"
+start=$SECONDS
+ends 1 "$stays$dir/run stays: run $down $dir again" env STUB_HANG=down SEAWALL_DOWN_LIMIT=2 "$down" "$dir"
+check "in time" in_time 15 "$start"
+check "the call is gone" wait_for hanging_gone
+check "run/ stays" [ -f "$dir/run/compose.env" ]
+
+for step in ps logs; do
+  started "a $step call that hangs"
+  start=$SECONDS
+  ends 0 "$(down_line)" env STUB_HANG=$step SEAWALL_DOWN_LIMIT=2 "$down" "$dir"
+  check "a warning" grep -q "down.sh: warning" "$tmp/out"
+  check "in time" in_time 15 "$start"
+  check "run/ is gone" [ ! -e "$dir/run" ]
+done
+
+started "KILL to the group of a down.sh whose docker hangs"
+set -m
+STUB_HANG=down SEAWALL_DOWN_LIMIT=3 "$down" "$dir" >"$tmp/out" 2>&1 &
+pid=$!
+set +m
+check "the call hangs" wait_for test -s "$tmp/calls.hanging"
+kill -KILL -- "-$pid"
+wait "$pid" 2>/dev/null
+check "the call outlives down.sh" not hanging_gone
+check "the watcher ends it" wait_for hanging_gone
+check "run/ stays" [ -f "$dir/run/compose.env" ]
+
+# An rm that fails, as for the files of another user on Linux. The container then empties run/.
+mkdir -p "$tmp/no-rm"
+cat >"$tmp/no-rm/rm" <<'EOF'
+#!/bin/sh
+case "$*" in *run/capture*) exit 1 ;; esac
+exec /bin/rm "$@"
+EOF
+chmod +x "$tmp/no-rm/rm"
+started "files of a container user"
+ends 0 "$(down_line)" env PATH="$tmp/no-rm:$PATH" "$down" "$dir"
+check "the container emptied it" grep -q '^run ' "$tmp/calls"
+check "run/ is gone" [ ! -e "$dir/run" ]
+started "files that stay"
+ends 1 "down.sh: $dir/run cannot be emptied, $dir/run stays: run $down $dir again" \
+  env PATH="$tmp/no-rm:$PATH" STUB_FAIL=run "$down" "$dir"
+check "compose.env stays for the next try" [ -f "$dir/run/compose.env" ]
+ends 0 "$(down_line)" "$down" "$dir"
+
+case_of "a run/ without compose.env"
+mkdir -p "$dir/run/keys"
+ends 0 "$(down_line)" "$down" "$dir"
+check "no container call" [ ! -s "$tmp/calls" ]
+check "run/ is gone" [ ! -e "$dir/run" ]
+ends 1 "down.sh: SEAWALL_DOWN_LIMIT is not a number of seconds: 2m" env SEAWALL_DOWN_LIMIT=2m "$down" "$dir"
+
+if [ "$failures" -ne 0 ]; then
+  echo "test_range_domain.sh: $failures check(s) failed"
+  exit 1
+fi
+echo "test_range_domain.sh: all cases passed"

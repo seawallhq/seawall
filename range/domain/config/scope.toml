@@ -1,0 +1,10 @@
+# The scope file of the domain range: the domains whose zones exist.
+
+[[domain]]
+name = "range.test"
+ranges = ["10.89.0.0/24"]
+dkim_selectors = ["s1"]
+
+[[domain]]
+name = "clean.test"
+dkim_selectors = ["s1"]

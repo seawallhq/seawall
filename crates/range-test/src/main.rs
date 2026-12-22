@@ -28,6 +28,9 @@
 //! *   `verify-chain`: the export of both records of the run and `scripts/verify_chain.py` on
 //!     each.
 //!
+//! With `--suite domain` it runs the domain suite instead, on the containers of `range/domain/`
+//! ([`domain`]), and with `--lookup-request` it sends one request to the lookup service.
+//!
 //! The README gives the usage, the exit codes and the last lines.
 //!
 //! The argument parsing, the case order, the sendable filter, the expected outcome, the scope
@@ -51,6 +54,7 @@ use russh::keys::{HashAlg, PrivateKey, PublicKey};
 use serde::Deserialize;
 
 mod agent;
+mod domain;
 mod expected;
 mod fixes;
 mod inspect;
@@ -851,20 +855,68 @@ fn apt_jobs_line(machine: &str, read: &Result<[Vec<u8>; 2], String>) -> String {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The form of a call: the machine suite, which is the default, the domain suite, or one request to the
+/// lookup service.
+#[derive(Debug, PartialEq, Eq)]
+enum Form {
+    Machines,
+    Domain,
+    LookupRequest,
+}
+
+/// The form that the flags name. The value of a flag is never taken for a flag.
+fn form(args: &[String]) -> Form {
+    let mut rest = args.iter();
+    while let Some(flag) = rest.next() {
+        match flag.as_str() {
+            "--suite" => return Form::Domain,
+            "--lookup-request" => return Form::LookupRequest,
+            "--bless-expected" => {}
+            _ => {
+                rest.next();
+            }
+        }
+    }
+    Form::Machines
+}
+
+/// The socket of `--lookup-request <socket>`, which takes no other argument.
+fn lookup_socket(args: &[String]) -> Result<PathBuf, String> {
+    match args {
+        [flag, socket] if flag == "--lookup-request" => Ok(PathBuf::from(socket)),
+        _ => Err("--lookup-request takes a socket and no other argument".to_string()),
+    }
+}
+
+/// The domain suite and `--lookup-request` run on every host, the machine suite on Linux only.
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match form(&args) {
+        Form::Machines => return machines(&args),
+        Form::Domain => domain::parse_args(&args).map(|args| domain::main(&args)),
+        Form::LookupRequest => lookup_socket(&args).map(|socket| domain::request::main(&socket)),
+    };
+    std::process::exit(result.unwrap_or_else(|e| {
+        eprintln!("seawall-range-test: {e}");
+        eprintln!("{}", domain::USAGE);
+        2
+    }));
+}
+
+#[cfg(not(target_os = "linux"))]
+fn machines(_: &[String]) {
     eprintln!("seawall-range-test: Linux only");
     std::process::exit(64);
 }
 
 #[cfg(target_os = "linux")]
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args = match parse_args(&args).and_then(|a| check_folders(&a).map(|()| a)) {
+fn machines(args: &[String]) {
+    let args = match parse_args(args).and_then(|a| check_folders(&a).map(|()| a)) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("seawall-range-test: {e}");
             eprintln!("{USAGE}");
+            eprintln!("{}", domain::USAGE);
             std::process::exit(2);
         }
     };
@@ -1685,6 +1737,33 @@ mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_form_of_a_call() {
+        let form = |args: &[&str]| form(&args.iter().map(ToString::to_string).collect::<Vec<_>>());
+        assert_eq!(form(&[]), Form::Machines);
+        assert_eq!(form(&["--run", "/r", "--case", "check"]), Form::Machines);
+        assert_eq!(form(&["--run", "--suite"]), Form::Machines);
+        assert_eq!(form(&["--run", "/r", "--suite", "domain"]), Form::Domain);
+        assert_eq!(
+            form(&["--bless-expected", "--suite", "domain"]),
+            Form::Domain
+        );
+        assert_eq!(form(&["--lookup-request", "/s"]), Form::LookupRequest);
+        let socket = |args: &[&str]| {
+            lookup_socket(&args.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(socket(&["--lookup-request", "/s"]), Ok(PathBuf::from("/s")));
+        for bad in [
+            &["--lookup-request"][..],
+            &["--lookup-request", "/s", "--run", "/r"],
+            &["--run", "/r", "--lookup-request", "/s"],
+        ] {
+            assert!(socket(bad).is_err(), "{bad:?}");
+        }
+        // Neither flag of the other forms belongs to the machine suite.
+        assert!(parse_args(&["--stage".to_string(), "lookup".to_string()]).is_err());
+    }
 
     const KEY_A: &str =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJMxwkNMB5ymiGms7byjP5enLOf1/+LHWnDXBMI/E8S";

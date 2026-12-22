@@ -7,6 +7,10 @@
 # Before the range, scripts/check-integration.sh runs the tests of the helper for aarch64-unknown-linux-musl
 # under qemu-aarch64, from the packages qemu-user and qemu-user-binfmt.
 #
+# Then the script runs the domain range, the containers of range/domain/ (seawall-range-test --suite domain).
+# It needs Docker with Compose v2, which the runner image has. The step below installs both when the image
+# has them no more. The containers are on a network with no way out of the runner.
+#
 # The range test, seawall-range-test (crates/range-test), runs on the six range machines of range/, which
 # range/up.sh starts with qemu-kvm, so the job needs /dev/kvm. It runs
 # on a GitHub-hosted Linux runner, whose user can open /dev/kvm once the udev rule below is in place. CI
@@ -49,9 +53,11 @@ jobs:
   integration:
     runs-on: ubuntu-26.04
     # The aarch64 test build of the helper and its tests under qemu-aarch64, two image downloads of about 1 GB,
-    # the release build of seawall-range-test with the four gateways that it builds, and the range run on six
-    # machines.
-    timeout-minutes: 90
+    # the release build of seawall-range-test with the four gateways that it builds, the image build and the
+    # cases of the domain range, and the range run on six machines. The value is at least the time before the
+    # domain range plus 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30
+    # minutes for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
+    timeout-minutes: 50
     env:
       RUSTUP_VERSION: 1.29.4
       RUSTUP_SHA256: dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
@@ -91,6 +97,19 @@ jobs:
             exit 1
           fi
           cat "$entry"
+
+      # The domain range needs both. The user of the job is not in the group of a fresh docker.io, so the step
+      # opens the socket. The runner is thrown away after the job.
+      - name: Install Docker with Compose v2
+        run: |
+          if ! docker compose version; then
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              docker.io docker-compose-v2
+            sudo chmod o+rw /var/run/docker.sock
+            docker compose version
+          fi
+          docker version
+          openssl version
 
       # Lets the job's user open /dev/kvm, so that range/up.sh runs qemu-kvm without root.
       - name: Enable KVM

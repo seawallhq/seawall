@@ -2,6 +2,8 @@
 
 This crate is `seawall-range-test`, the range test. It runs every range case against the machines of one run of `range/up.sh`. It builds the gateway, the executor and the command line of the tree. It runs the checks and the fixes of the tool through them. It talks to the machines over SSH, with the keys and the pinned host keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only `signed-plans`, `one-sudo` and `time` read machine state through the admin channel, the QEMU guest agent of each machine. After a failed case, the program also reads the state of the apt jobs of the default machines through it.
 
+With `--suite domain`, the program runs the domain suite instead, on the containers of [range/domain/](../../range/domain/README.md). "The domain suite" below describes it. The other sections describe the machine suite.
+
 "Testing", "On the range", in [docs/designs/check_library.md](../../docs/designs/check_library.md), gives the range cases. [range/README.md](../../range/README.md), "The range test", gives an overview.
 
 ## Run
@@ -43,7 +45,7 @@ Each case that passes prints `ok <case>`, and a skipped case `skip <case>: <reas
 | 0 | Every case passed |
 | 1 | A case failed, or the setup failed: `range-test: FAIL setup` |
 | 2 | A usage error. `--run` is missing, a flag is unknown, given twice or has no value, the case or the distribution is unknown, the case is `verify-chain`, `--bless-expected` comes with `--case`, `--export` or `--out`, `--export` comes with `--case`, the export folder exists, or its parent is not a folder. Or the run folder lacks a readable `scope.toml`, `read_key`, `write_key`, `approver_ed25519` or `approvers`. The program prints one line on standard error, then the usage line |
-| 64 | Not Linux. The program prints `seawall-range-test: Linux only` on standard error |
+| 64 | Not Linux, for the machine suite. The program prints `seawall-range-test: Linux only` on standard error |
 
 The setup reads the machines file: `SEAWALL_RANGE_MACHINES`, or else `range/machines.toml` of the tree, the file that `range/up.sh` read. It takes the name, the role, the distribution and the address of each machine. A planted machine without an address `127.0.0.<n>`, with n from 2 to 254, fails the setup.
 
@@ -137,6 +139,42 @@ The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspe
 `guard-reverse` stands for a tool that is gone. The case sends the steps itself and never confirms them, so the target's own timer reverses them. The record holds no line of it. The case builds each plan block with `PlanBlock::to_bytes` of `crates/protocol`, as the gateway does. The block has the guard delay 30 and the fingerprint of the target's `host_key` in `scope.toml`. It also has a `not-after` time one hour ahead and a random nonce. It signs the block as `signed-plans` does. The plan ids are `guard-ssh-<16 hexadecimal digits>` and `guard-fw-<16 hexadecimal digits>`.
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine. End every run with `range/down.sh`.
+
+## The domain suite
+
+The suite starts the containers of [range/domain/](../../range/domain/README.md), runs its cases and stops the containers. Run it from the repository root, on Linux or macOS:
+
+```sh
+cargo run --release --locked -p range-test -- --suite domain --run <run folder> [--stage lookup]... [--case <name>]
+```
+
+It needs Docker with Compose v2, `openssl` and `python3`. The run folder is outside the repository, and the suite creates it when it is missing.
+
+*   `--stage <name>` chooses a stage. Without it, every stage runs. `lookup` is the only stage today.
+*   `--case <name>` runs one case, after the cases that it needs.
+
+The cases run in this order:
+
+| Case | What passes |
+| --- | --- |
+| `lookup-resolve` | The lookup service gives the addresses of `www.range.test`, both families, from the root of the range down |
+| `lookup-refused-key` | A request with an unknown key gets `bad_request` |
+| `lookup-scope-check` | The gateway accepts the scope file of the range |
+| `lookup-planted` | One packet to 192.0.2.1 and one to 2001:db8:ffff::1 leave `tool`, and `sink` logs both |
+| `lookup-record` | The exported record has at least one line, and `scripts/verify_chain.py` accepts it. The case needs `lookup-scope-check` |
+| `lookup-capture` | The capture of `tool` shows no packet to an address outside the range, apart from the two planted ones. The case needs `lookup-resolve` and `lookup-planted` |
+
+A case that passes prints `ok <case>`. The first failure prints `FAIL <case>: <what differed>`, and the suite stops the containers. The last line is `seawall-range-test: PASS domain` or `seawall-range-test: FAIL domain <case>`. The case is `up` or `down` when a script of the range failed, and `interrupted` after a signal.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every case passed |
+| 1 | A case or a script failed, or a signal came |
+| 2 | A usage error. The program prints one line on standard error, then the usage lines |
+
+`up.sh` has 30 minutes, and 5 more for its cleanup. `down.sh` has 5 minutes, and each call of `docker compose` 120 seconds. When a cleanup runs over its limit, `run/` stays, and the output names the `down.sh` command to run.
+
+`seawall-range-test --lookup-request <socket>` sends the line of its standard input to the lookup service and prints the answer. The suite calls it in the container `tool`. Without an answer within 95 seconds, it exits 1.
 
 ## A new check
 
@@ -242,6 +280,11 @@ An empty answer prints as `unknown`. The read has 15 seconds for each machine. W
 ## Files
 
 *   [src/main.rs](src/main.rs): the program: the arguments, the case order, `refused-forced`, `signed-plans` and `verify-chain`, and the SSH client. These parts run on every host: the argument parsing, the case order, the filter of the cases that the forced command can carry, and the expected refusal. So do the loader of `scope.toml`, the plan blocks, signed inputs and call lines of `signed-plans`, and the object checks. The SSH client and the cases are Linux only.
+*   [src/domain/mod.rs](src/domain/mod.rs): the domain suite: its arguments, the run of the scripts and the cases, the time limits and the signals. [src/domain/tests.rs](src/domain/tests.rs) runs it with stub scripts.
+*   [src/domain/lookup.rs](src/domain/lookup.rs): the cases of the stage `lookup`.
+*   [src/domain/capture.rs](src/domain/capture.rs): the reader of the capture and the rule for where a packet can go.
+*   [src/domain/request.rs](src/domain/request.rs): `--lookup-request`.
+*   [src/domain/range_files.rs](src/domain/range_files.rs): unit tests of the files of `range/domain/`, such as the Rust version of `pins.env`.
 *   [src/tools.rs](src/tools.rs): the machines file, the scratch folder, the builds, the gateway and executor processes, the calls of the command line and the scratch scope files. The loader, the scope edits, the source edits, the tree copy, and the start and the stop of a process have unit tests.
 *   [src/inspect.rs](src/inspect.rs): the check cases, with the checks of their JSON as unit-tested functions. The states that `detect` expects come from `range/plants.toml`, through the loader of `crates/checks`.
 *   [src/expected.rs](src/expected.rs): the expected files, `default-expected`, `one-sudo`, `time` and `--bless-expected`. The file format, the comparison, the count of the journal lines and the limits of `time` have unit tests.

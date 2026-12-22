@@ -140,8 +140,8 @@ fi
 # checks the crates that have the feature with it.
 if [ -f Cargo.toml ]; then
   step test-ranges
-  hook_crates=(-p domain -p lookup -p gateway -p cli
-    --features "domain/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges")
+  hook_crates=(-p domain -p lookup -p gateway -p cli -p range-stubs
+    --features "domain/test-ranges,lookup/test-ranges,gateway/test-ranges,cli/test-ranges,range-stubs/test-ranges")
   cargo clippy --locked --all-targets "${hook_crates[@]}" -- -D warnings || fail test-ranges
   cargo test --locked "${hook_crates[@]}" || fail test-ranges
 else

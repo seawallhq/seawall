@@ -12,30 +12,47 @@
 # counts as the deletion of its old path and the addition of its new path. A missing base, an
 # all-zero base (the push of a new branch) or a failed git command counts as heavy.
 #
+# SEAWALL_INTEGRATION_PART names what step 2 runs: machines (the aarch64 tests and the machine range),
+# domain (the domain range) or all, the default. Any other value is "FAIL setup".
+#
 # Step 2 first runs the tests of the helper for aarch64-unknown-linux-musl under qemu-aarch64:
 # cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl, from the
 # repository root, after the setup checks below and before anything touches <dir>. A failure
 # prints "FAIL aarch64", starts no range and runs no range/down.sh. A light change runs no
-# test. Then step 2 runs the range: range/up.sh, one call of seawall-range-test (crates/range-test,
+# test.
+#
+# Then comes the domain range: seawall-range-test --suite domain --run <dir>/domain, which starts and
+# stops the containers of range/domain/ itself. On a failure the step is "domain <case>", from its last
+# line, or "domain" without that line, and no virtual machine starts.
+#
+# Then step 2 runs the machine range: range/up.sh, one call of seawall-range-test (crates/range-test,
 # step label range-test), which runs every range case on <dir>/run with --export <dir>/fixes-record
 # and --out <dir>/signed-plans-record, the conformance check of <dir>/fixes-record and
 # <dir>/signed-plans-record against the TLA+ specs of specs/ (step label conform, below), and
-# range/down.sh from a trap on every exit after up.sh succeeded or was interrupted. The case
+# range/down.sh from a trap on every exit after up.sh succeeded. The case
 # verify-chain of seawall-range-test copies the checked export of the fix cases' record to
 # <dir>/fixes-record, and the case signed-plans writes one line per helper call to
 # <dir>/signed-plans-record/signed-plans.jsonl. The workflow uploads both folders, and the script
-# removes them, as left by an earlier run, before up.sh. A failed up.sh runs down.sh itself once
-# it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment. When <dir>/run/ exists
-# before the run, another range may be live there: the script then stops at once with
-# "FAIL setup" and touches nothing in <dir>. An everystate that is missing or not the pinned
+# removes them, as left by an earlier run, before up.sh. A failed or interrupted up.sh runs down.sh
+# itself once it has created <dir>/run/. SEAWALL_RANGE_DIR comes from the environment.
+#
+# When <dir>/run/ or <dir>/domain/run/ exists before the run, another range may be live there: the script
+# then stops at once with "FAIL setup" and touches nothing in <dir>, whatever the part is. It checks each
+# folder again just before the step that uses it. The trap cleans up only what this run started: it calls
+# range/down.sh only after range/up.sh gave exit 0, and range/domain/down.sh only when
+# <dir>/domain/run/compose.env holds the token of this run, which the script makes and up.sh writes there
+# (SEAWALL_DOMAIN_OWNER).
+#
+# An everystate that is missing or not the pinned
 # version (docs/dependencies.md) also fails setup, before the range starts. On a failure it prints
 # the last 50 lines of each console log of the run, the logs of a variant start
 # (<machine>.<variant>.console) among them: from <dir>/logs/ after down.sh, which empties that
-# folder and copies in the logs of this run, or from <dir>/run/ when down.sh failed.
+# folder and copies in the logs of this run, or from <dir>/run/ when down.sh failed. When the domain step
+# began, it also prints the last 50 lines of each log of <dir>/domain/logs/.
 #
 # The last line is "check-integration.sh: PASS light", "check-integration.sh: PASS range" or
-# "check-integration.sh: FAIL <step>" (exit 1). The steps of a FAIL line are setup, aarch64, up,
-# range-test, conform, down and interrupted.
+# "check-integration.sh: FAIL <step>" (exit 1). The steps of a FAIL line are setup, aarch64,
+# domain (with the case), up, range-test, conform, down and interrupted.
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd) || exit 1
@@ -94,35 +111,73 @@ if [ -z "$dir" ]; then
   exit 1
 fi
 export SEAWALL_RANGE_DIR=$dir
-if [ -e "$dir/run" ]; then
-  echo "check-integration.sh: $dir/run exists: another range may run there; run range/down.sh first" >&2
-  echo "check-integration.sh: FAIL setup"
-  exit 1
-fi
 
-# The conform step needs the pinned everystate. Checked before the range starts, so that no
-# range runs for nothing.
-everystate_version="everystate 0.4.13"
-if [ "$(everystate --version 2>/dev/null)" != "$everystate_version" ]; then
-  echo "check-integration.sh: $everystate_version is required (docs/dependencies.md)" >&2
-  echo "check-integration.sh: FAIL setup"
-  exit 1
-fi
+part=${SEAWALL_INTEGRATION_PART:-all}
+case "$part" in
+  all | machines | domain) ;;
+  *)
+    echo "check-integration.sh: SEAWALL_INTEGRATION_PART is not all, machines or domain: $part" >&2
+    echo "check-integration.sh: FAIL setup"
+    exit 1
+    ;;
+esac
 
-# The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
-cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl || {
-  echo "check-integration.sh: FAIL aarch64"
-  exit 1
+# free <folder> <script>: whether the run folder does not exist. An existing one can hold a live range.
+free() {
+  [ -e "$1" ] || [ -L "$1" ] || return 0
+  echo "check-integration.sh: $1 exists: another range may run there; run $2 first" >&2
+  return 1
 }
+if ! free "$dir/run" range/down.sh || ! free "$dir/domain/run" "range/domain/down.sh $dir/domain"; then
+  echo "check-integration.sh: FAIL setup"
+  exit 1
+fi
+
+if [ "$part" != domain ]; then
+  # The conform step needs the pinned everystate. Checked before the range starts, so that no
+  # range runs for nothing.
+  everystate_version="everystate 0.4.13"
+  if [ "$(everystate --version 2>/dev/null)" != "$everystate_version" ]; then
+    echo "check-integration.sh: $everystate_version is required (docs/dependencies.md)" >&2
+    echo "check-integration.sh: FAIL setup"
+    exit 1
+  fi
+fi
+
+# The token of this run. It tells the domain range that this run starts from any other one.
+owner=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+if [ "${#owner}" != 32 ]; then
+  echo "check-integration.sh: cannot make the token of this run" >&2
+  echo "check-integration.sh: FAIL setup"
+  exit 1
+fi
+export SEAWALL_DOMAIN_OWNER=$owner
+
+if [ "$part" != domain ]; then
+  # The aarch64 tests of the helper. No range runs yet, so a failure needs no range/down.sh.
+  cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl || {
+    echo "check-integration.sh: FAIL aarch64"
+    exit 1
+  }
+fi
 
 failed=""
+# Whether the domain step began, whether range/up.sh runs or ran, and whether it gave exit 0.
+domain_began=0
+up_called=0
+up_ok=0
 
 # shellcheck disable=SC2329 # the EXIT trap calls it
 finish() {
   local down_ok=1 f logs
   trap - EXIT HUP INT TERM
-  # A failed up.sh has already run down.sh on its own <dir>/run/, if it created one.
-  if [ "$failed" != up ]; then
+  # The range test stops its own range. This is for one that a kill of the range test left. A range of
+  # someone else has another token or none.
+  if grep -qxF "SEAWALL_DOMAIN_OWNER=$owner" "$dir/domain/run/compose.env" 2>/dev/null; then
+    "$root/range/domain/down.sh" "$dir/domain" || failed=${failed:-domain}
+  fi
+  # A failed or interrupted up.sh has already run down.sh on its own <dir>/run/, if it created one.
+  if [ "$up_ok" = 1 ] && [ -e "$dir/run" ]; then
     "$root/range/down.sh" || { down_ok=0; failed=${failed:-down}; }
   fi
   if [ -n "$failed" ]; then
@@ -131,8 +186,12 @@ finish() {
     else
       logs=$dir/run
     fi
-    # The glob takes the logs of a variant start, <machine>.<variant>.console, too.
-    for f in "$logs"/*.console; do
+    # The glob takes the logs of a variant start, <machine>.<variant>.console, too. Without a call of
+    # this run, a file there is of another run.
+    set --
+    [ "$domain_began" = 0 ] || set -- "$dir/domain/logs"/*.log
+    [ "$up_called" = 0 ] || set -- "$@" "$logs"/*.console
+    for f in "$@"; do
       [ -f "$f" ] || continue
       echo "==> the last 50 lines of $f"
       tail -n 50 "$f"
@@ -143,14 +202,49 @@ finish() {
   echo "check-integration.sh: PASS range"
   exit 0
 }
+# interrupted <exit code>: a signal came. Bash runs the trap when the call in the foreground has ended, with
+# the exit code of that call. So a signal during range/up.sh still shows whether the range is up.
+# shellcheck disable=SC2329 # the signal traps call it
+interrupted() {
+  if [ "$up_called" = 1 ] && [ "$1" = 0 ]; then
+    up_ok=1
+  fi
+  failed=${failed:-interrupted}
+  exit 1
+}
 trap finish EXIT
-trap 'failed=${failed:-interrupted}; exit 1' HUP INT TERM
+trap 'interrupted "$?"' HUP INT TERM
 
+# The domain range (range/domain/README.md). The range test runs up.sh, the cases and down.sh. Its output
+# goes on to standard error, and only its last line stays here. awk ignores the signals, because the range
+# test still writes while it cleans up.
+domain_range() {
+  local last rc=0
+  last=$(cargo run --release --locked -p range-test -- --suite domain --run "$dir/domain" 2>&1 |
+    (trap '' HUP INT TERM; exec awk '{ print >"/dev/stderr"; fflush("/dev/stderr"); last = $0 } END { print last }')) || rc=$?
+  [ "$rc" != 0 ] || [ "$last" != "seawall-range-test: PASS domain" ] || return 0
+  failed=domain
+  if [[ $last =~ ^seawall-range-test:\ FAIL\ domain\ ([a-z][a-z0-9-]*)$ ]]; then
+    failed="domain ${BASH_REMATCH[1]}"
+  fi
+  return 1
+}
+if [ "$part" != machines ]; then
+  free "$dir/domain/run" "range/domain/down.sh $dir/domain" || { failed=setup; exit 1; }
+  domain_began=1
+  domain_range || exit 1
+fi
+[ "$part" != domain ] || exit 0
+
+free "$dir/run" range/down.sh || { failed=setup; exit 1; }
 # The logs of an earlier run would pass for the logs of this one when up.sh fails before it
 # starts a machine. The same holds for the record of the fix cases and the calls of the case
 # signed-plans of an earlier run.
 rm -rf "$dir/logs" "$dir/fixes-record" "$dir/signed-plans-record"
+# The exit code of this line is 1, so that a signal before up.sh starts does not read as its exit 0.
+up_called=1 && [ "$up_ok" = 1 ]
 "$root/range/up.sh" || { failed=up; exit 1; }
+up_ok=1
 # Every range case, in the order of crates/range-test/README.md. The export folder must not exist.
 cargo run --locked --release -p range-test -- --run "$dir/run" --export "$dir/fixes-record" \
   --out "$dir/signed-plans-record" || { failed=range-test; exit 1; }

@@ -6,6 +6,8 @@ The range is six virtual machines that the range tests check and fix like any ta
 *   `clean`: the machine has none of them.
 *   `default`: the machine stays as its cloud image boots, with only the steps of [helper/install.md](../helper/install.md) and the guest agent added. "The default role" lists what differs from the stock image.
 
+The tests of domain assessment have a range of containers of their own, in [domain/](domain/README.md).
+
 Each distribution has one machine of each role. The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "Test range".
 
 | Machine | Distribution | Role | Forwards |
