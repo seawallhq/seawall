@@ -8,17 +8,21 @@
 # qemu-kvm (or qemu-system-x86_64), or for a launcher a timeout or setsid, whose command line
 # has the argument seawall-range-<name>. It sends TERM, then KILL after 20 seconds. A pid
 # file whose process is gone, or is another process, is left alone. Then <dir>/logs/ gets the
-# console and QEMU logs of the run, and <dir>/run/ is deleted with the pid files.
+# console and QEMU logs of the run, and <dir>/run/ is deleted with the pid files. Last goes <dir>/run.lock,
+# the lock of up.sh. A run.lock without run/ is left by a start that was cut short, and down.sh removes it.
+# It cannot tell such a lock from a start that is about to make run/, so run it on a lock alone only when no
+# start is running.
 #
 # With --machine <name>, it stops only that machine's two processes, with the same checks, removes
-# its two pid files and keeps <dir>/run/ and every log in it. up.sh uses it to restart a machine
+# its two pid files and keeps <dir>/run.lock, <dir>/run/ and every log in it. up.sh uses it to restart a machine
 # with a variant (range/README.md). Any other argument prints the usage and exits 2.
 #
 # SEAWALL_RANGE_DIR is the folder of up.sh, from the environment, or else from its line in
 # range/local.env, an untracked file that .gitignore lists. No tracked file names it.
 # Exit 0 when nothing of the range (or of the named machine) runs any more, also when there was
 # nothing to stop. Exit 1 when a machine still runs after KILL; <dir>/run/ then stays with its pid
-# files, so that a second down.sh can try again.
+# files, so that a second down.sh can try again. Exit 1 also when <dir>/run.lock cannot be removed, with a
+# message that names it.
 set -eu
 
 usage() {
@@ -48,7 +52,19 @@ esac
 run=$dir/run
 logs=$dir/logs
 
+unlock() {
+  rm -f "$run.lock" || {
+    echo "down.sh: $run.lock cannot be removed: run range/down.sh again" >&2
+    exit 1
+  }
+}
+
 if [ ! -d "$run" ]; then
+  if [ -z "$only" ] && [ -e "$run.lock" ]; then
+    unlock
+    echo "down.sh: nothing to stop, $run.lock of a start that was cut short is removed"
+    exit 0
+  fi
   echo "down.sh: nothing to stop, $run does not exist"
   exit 0
 fi
@@ -149,4 +165,6 @@ done
 # removal that is cut short must leave that file for the next try.
 find "$run" -mindepth 1 -maxdepth 1 ! -name owner -exec rm -rf {} +
 rm -rf "$run"
+# After run/, so that no start works in a run/ that is being removed.
+unlock
 echo "down.sh: the range is stopped, its logs are in $logs/"

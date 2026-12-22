@@ -53,6 +53,9 @@
 #                           scripts/check-integration.sh sets it, to know the range that it started
 #                           from another one.
 #
+# A full start first makes <dir>/run.lock, the lock, and then <dir>/run/. It refuses when one of the two
+# exists. range/down.sh removes both, the lock last.
+#
 # Exit 0 when every started machine is ready, or when --variant-end finds no variant to end.
 # Exit 2 on a wrong argument, with the usage. Exit 1 on any other failure. On any failure after
 # a machine was started or stopped, and on HUP, INT or TERM then, it runs range/down.sh, so that
@@ -407,6 +410,7 @@ fetch_plants() {
 
 if [ "$mode" = all ]; then
   [ ! -e "$run" ] || die "$run exists from an earlier run, live or not: run range/down.sh first"
+  [ ! -e "$run.lock" ] || die "$run.lock exists: another range may run there, run range/down.sh first"
   for m in $machines; do
     port=$(get "$m" ssh_port)
     if [ -n "$(ss -Hltn "sport = :$port")" ]; then
@@ -463,10 +467,32 @@ fi
 # INT or TERM runs down.sh.
 
 armed=0
-# claim_run: makes run/, which fails when it exists, and marks it with the owner before anything starts.
+# claim_run: takes the lock run.lock, makes run/, which must not exist, and marks it with the owner before
+# anything starts. The shell makes the lock itself: with noclobber it opens the file with O_EXCL, so only one
+# of two starts gets it. The exit code of mkdir is no lock: the mkdir of uutils coreutils 0.10.0 can exit 0
+# in two calls at the same time. A signal waits until it is known what this start made. mkdir ignores the
+# signals, because a signal to the whole process group could end it after it made run/. The command is true
+# and not ":", because a failed redirection of ":" ends a POSIX sh.
 claim_run() {
-  mkdir -m 0700 "$run"
-  armed=1
+  locked=0
+  signalled=0
+  trap 'signalled=1' HUP INT TERM
+  set -C
+  if { true >"$run.lock"; } 2>/dev/null; then
+    locked=1
+  fi
+  set +C
+  if [ "$locked" = 1 ] && [ ! -e "$run" ] && [ ! -L "$run" ] &&
+    (trap '' HUP INT TERM && exec mkdir -m 0700 "$run"); then
+    armed=1
+  elif [ "$locked" = 1 ]; then
+    trap '' HUP INT TERM
+    rm -f "$run.lock" || echo "up.sh: $run.lock stays: run range/down.sh" >&2
+  fi
+  trap 'exit 1' HUP INT TERM
+  [ "$signalled" = 0 ] || exit 1
+  [ "$locked" = 1 ] || die "$run.lock exists or cannot be made: another range may run there, run range/down.sh first"
+  [ "$armed" = 1 ] || die "$run exists or cannot be made: another range may run there, run range/down.sh first"
   if [ -n "${SEAWALL_RANGE_OWNER:-}" ]; then
     printf '%s\n' "$SEAWALL_RANGE_OWNER" >"$run/owner"
   fi

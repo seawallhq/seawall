@@ -5,13 +5,16 @@
 # Usage: down.sh <run folder>
 #
 # It writes logs/<container>.log, removes the containers, the network and the images of the range, and then
-# removes run/. export/ stays. Exit 0 also when there is nothing to stop.
+# removes run/ and last run.lock, the lock of up.sh. export/ stays. Exit 0 also when there is nothing to stop.
+# A run.lock without run/ is left by a start that was cut short, and down.sh removes it. It cannot tell such a
+# lock from a start that is about to make run/, so run it on a lock alone only when no start is running.
 #
 # Each docker call has a time limit, so down.sh ends within 270 seconds, also when Docker hangs: 60 seconds
 # for all log calls together, 180 for docker compose down and 30 for the container that empties run/.
 # SEAWALL_DOWN_LIMIT, in seconds, replaces the three. When docker compose down fails or reaches its limit,
-# or run/ cannot be emptied, down.sh exits 1 and run/ stays with its compose.env, so that a second down.sh
-# can try again. A log that cannot be written gives a warning only.
+# or run/ cannot be emptied, down.sh exits 1 and run/ stays with its compose.env and run.lock, so that a second
+# down.sh can try again. When only run.lock cannot be removed, it exits 1 and only run.lock stays. The message
+# names what stays. A log that cannot be written gives a warning only.
 #
 # Bash, for the process groups of set -m.
 set -uo pipefail
@@ -29,12 +32,25 @@ case "$limit" in
     exit 1
     ;;
 esac
-if ! dir=$(cd "$1" 2>/dev/null && pwd -P) || [ ! -d "$dir/run" ]; then
+if ! dir=$(cd "$1" 2>/dev/null && pwd -P) || { [ ! -d "$dir/run" ] && [ ! -e "$dir/run.lock" ]; }; then
   echo "down.sh: nothing to stop, $1/run does not exist"
   exit 0
 fi
 run=$dir/run
+lock=$dir/run.lock
 env_file=$run/compose.env
+
+unlock() {
+  rm -f "$lock" || {
+    echo "down.sh: $lock cannot be removed: run $0 $dir again" >&2
+    exit 1
+  }
+}
+if [ ! -d "$run" ]; then
+  unlock
+  echo "down.sh: nothing to stop, $lock of a start that was cut short is removed"
+  exit 0
+fi
 
 # limited <seconds> <command>...: runs the command, and sends it KILL when it runs longer. macOS has no
 # timeout(1). The command and its watcher each get a process group of their own, so the watcher still
@@ -107,4 +123,6 @@ else
   empty_run
 fi
 rmdir "$run" || failed "$run cannot be removed"
+# After run/, so that no start works in a run/ that is being removed.
+unlock
 echo "down.sh: the domain range is stopped, its logs are in $dir/logs/"

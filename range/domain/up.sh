@@ -7,7 +7,8 @@
 # The one stage is lookup. The run folder is outside the repository. up.sh makes these in it:
 #   run/    the keys, the certificates, the filled zones, the capture and compose.env, which holds what
 #           docker compose needs for this range: the project, compose.yaml, the profiles, the pins, the
-#           run folder and the user. down.sh removes run/. Its creation is the lock: when run/ exists,
+#           run folder and the user. down.sh removes run/.
+#   run.lock  the lock, an empty file next to run/. down.sh removes it last. When run/ or run.lock exists,
 #           another range can be live there, so up.sh stops and changes nothing.
 #   logs/   emptied here. down.sh writes one log for each container into it.
 #
@@ -32,6 +33,7 @@ exec 3>&1 4>&2
 here=$(cd "$(dirname "$0")" && pwd -P) || exit 1
 wait_limit=${SEAWALL_WAIT_LIMIT:-120}
 
+locked=0
 made=0
 signalled=0
 call=none
@@ -61,6 +63,8 @@ finish() {
   esac
   if [ "$made" = 1 ]; then
     "$here/down.sh" "$dir" || echo "up.sh: down.sh failed, $dir/run stays: run $here/down.sh $dir" >&2
+  elif [ "$locked" = 1 ]; then
+    rm -f "$lock" || echo "up.sh: $lock stays: run $here/down.sh $dir" >&2
   fi
   echo "up.sh: FAIL $1"
   exit 1
@@ -134,14 +138,25 @@ case "$here" in
   *:*) setup_failed "the path of the repository has a colon, which Compose cannot read: $here" ;;
 esac
 run=$dir/run
+lock=$dir/run.lock
 
-# A signal between mkdir and made=1 would leave run/ behind, so it waits for a moment.
+# The lock is a file that the shell makes itself: with noclobber, Bash opens it with O_EXCL, so only one of
+# two starts gets it. The exit code of mkdir is no lock: the mkdir of uutils coreutils 0.10.0 can exit 0 in
+# two calls at the same time. Only the holder of the lock looks at run/ and makes it.
+# A signal between a step and its variable would leave run.lock or run/ behind, so it waits for a moment.
+# mkdir ignores the signals, because a signal to the whole process group could end it after it made run/.
 trap 'signalled=1' HUP INT TERM
-if mkdir "$run"; then
+set -C
+if { true >"$lock"; } 2>/dev/null; then
+  locked=1
+fi
+set +C
+if [ "$locked" = 1 ] && [ ! -e "$run" ] && [ ! -L "$run" ] && (trap '' HUP INT TERM && exec mkdir "$run"); then
   made=1
 fi
 trap 'finish interrupted' HUP INT TERM
 [ "$signalled" = 0 ] || finish interrupted
+[ "$locked" = 1 ] || setup_failed "$lock exists or cannot be made: another range may run there, run $here/down.sh $dir first"
 [ "$made" = 1 ] || setup_failed "$run exists or cannot be made: another range may run there, run $here/down.sh $dir first"
 
 # Written before the first call that starts something, so down.sh can always read it.

@@ -41,8 +41,9 @@ git init -q -b main "$work" || exit 1
 mkdir -p "$work/scripts/lib" "$work/range/domain" "$work/docs" "$work/.claude" "$work/src"
 cp "$root/scripts/check-integration.sh" "$work/scripts/check-integration.sh"
 cp "$root/scripts/lib/git-env.sh" "$work/scripts/lib/git-env.sh"
-# As the real ones, up.sh makes <dir>/run/, removes it when it fails, and down.sh removes it. The stub
-# makes it with claim_run of the real up.sh, which refuses an existing one and writes the owner.
+# As the real ones, up.sh makes <dir>/run/ and its lock <dir>/run.lock, removes both when it fails, and
+# down.sh removes both. The stub makes them with claim_run of the real up.sh, which refuses an existing one
+# and writes the owner.
 # STUB_TERM=<exit> makes up.sh send TERM to the script that called it and end with that exit code.
 # STUB_LEFT=1 makes a failed one leave <dir>/run/, as when a second signal ends its cleanup.
 # STUB_OTHER=up-machines makes the run folder of another range appear just before it.
@@ -61,12 +62,13 @@ if [ "${STUB_OTHER:-}" = up-machines ]; then
   echo other >"$run/owner"
   echo machines >"$run/compose.env"
 fi
+die() { echo "up.sh: $*" >&2; exit 1; }
 . "$(dirname "$0")/claim_run.sh"
 mkdir -p "$SEAWALL_RANGE_DIR"
 claim_run
 [ -z "${STUB_TERM:-}" ] || kill -TERM "$PPID"
 if [ "${STUB_FAIL:-}" = up ] || [ "${STUB_TERM:-0}" != 0 ]; then
-  [ -n "${STUB_LEFT:-}" ] || rm -rf "$run"
+  [ -n "${STUB_LEFT:-}" ] || rm -rf "$run" "$run.lock"
   exit 1
 fi
 EOF
@@ -79,7 +81,7 @@ if [ -n "${STUB_CONSOLE:-}" ]; then
   mkdir -p "$SEAWALL_RANGE_DIR/logs" && echo "console of $STUB_CONSOLE" >"$SEAWALL_RANGE_DIR/logs/$STUB_CONSOLE"
 fi
 [ "${STUB_FAIL:-}" != down ] || exit 1
-rm -rf "$SEAWALL_RANGE_DIR/run"
+rm -rf "$SEAWALL_RANGE_DIR/run" "$SEAWALL_RANGE_DIR/run.lock"
 EOF
 # STUB_FAIL_DOMAIN_DOWN=1 fails the domain one, which then keeps <dir>/domain/run/.
 cat >"$work/range/domain/down.sh" <<'EOF'
@@ -287,7 +289,7 @@ expect "a missing everystate fails setup and calls nothing" "$base_sha" 1 "check
   PATH="$tmp/no-everystate"
 expect "a failing up.sh calls no other stub" "$base_sha" 1 "check-integration.sh: FAIL up" "${cargo_call}${domain_call}up ;" STUB_FAIL=up
 expect "a failing down.sh fails the check" "$base_sha" 1 "check-integration.sh: FAIL down" "$range_calls" STUB_FAIL=down
-rm -rf "$tmp/range-dir/run"
+rm -rf "$tmp/range-dir/run" "$tmp/range-dir/run.lock"
 expect "a signal during up.sh that ends well calls down.sh" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
   "${cargo_call}${domain_call}up ;down ;" STUB_TERM=0
 expect "a signal during up.sh that cleans up calls no down.sh" "$base_sha" 1 "check-integration.sh: FAIL interrupted" \
@@ -297,7 +299,7 @@ expect "a signal that ends the cleanup of up.sh calls down.sh" "$base_sha" 1 "ch
 if [ -e "$tmp/range-dir/run" ]; then
   echo "FAIL: <dir>/run/ stays after an interrupted cleanup of up.sh"
   failures=$((failures + 1))
-  rm -rf "$tmp/range-dir/run"
+  rm -rf "$tmp/range-dir/run" "$tmp/range-dir/run.lock"
 fi
 
 # printed <what> <line>: the output of the last case has the line.
@@ -398,7 +400,7 @@ if [ ! -f "$tmp/range-dir/run/keep/x.console" ]; then
   echo "FAIL: an existing <dir>/run/ was changed"
   failures=$((failures + 1))
 fi
-rm -rf "$tmp/range-dir/run"
+rm -rf "$tmp/range-dir/run" "$tmp/range-dir/run.lock"
 
 change README.md
 expect "light with GIT_DIR set to another repository" "$base_sha" 0 "check-integration.sh: PASS light" "" \

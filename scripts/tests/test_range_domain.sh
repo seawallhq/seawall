@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Tests range/domain/up.sh and range/domain/down.sh with a stub docker first on PATH, so no container
-# starts, and with the real openssl. It checks the files of <run folder>/run/ with their modes, the lock on
-# run/, each failing step, signals, the time limits of up.sh and down.sh, and that a failed cleanup keeps
-# run/ for a second try.
+# starts, and with the real openssl. It checks the files of <run folder>/run/ with their modes, the lock
+# <run folder>/run.lock (two starts at once, a mkdir that lies about who made run/, a lock that is left
+# alone), each failing step, signals, the time limits of up.sh and down.sh, and that a failed cleanup keeps
+# run/ and run.lock for a second try.
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd -P)" || exit 1
@@ -98,6 +99,9 @@ ends() {
   check "exit $want_rc, was $rc" [ "$rc" = "$want_rc" ]
   check "last line '$want_last'" [ "$(tail -n 1 "$tmp/out")" = "$want_last" ]
 }
+gone() { [ ! -e "$dir/run" ] && [ ! -e "$dir/run.lock" ]; }
+lock_alone() { [ -f "$dir/run.lock" ] && [ ! -e "$dir/run" ]; }
+both_stay() { [ -f "$dir/run/compose.env" ] && [ -f "$dir/run.lock" ]; }
 calls_are() { [ "$(cut -d ' ' -f 1 "$tmp/calls" | tr '\n' ' ')" = "$1 " ]; }
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 # wait_for <command>...: waits at most 10 seconds until the command passes.
@@ -150,6 +154,7 @@ for mask in 077 002; do
   echo kept >"$dir/export/record"
   ends 0 "$(up_line)" with_umask "$mask" env SEAWALL_DOMAIN_OWNER=token-1 COMPOSE_PROJECT_NAME=wrong "$up" "$dir" lookup
   check "the modes" modes_hold
+  check "run.lock is there" [ -f "$dir/run.lock" ]
   check "no old log" [ ! -e "$dir/logs/old.log" ]
   check "the owner" grep -qxF "SEAWALL_DOMAIN_OWNER=token-1" "$dir/run/compose.env"
   check "the user" grep -qxF "SEAWALL_DOMAIN_UID=$(id -u)" "$dir/run/compose.env"
@@ -160,30 +165,57 @@ for mask in 077 002; do
   check "the profiles" grep -qxF "COMPOSE_PROFILES=lookup" "$dir/run/compose.env"
   ends 0 "$(down_line)" env COMPOSE_PROFILES=wrong "$down" "$dir"
   check "down reads the profiles from compose.env only" grep -qxF "down " "$tmp/calls"
-  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "run/ and run.lock are gone" gone
   check "a log for each container" grep -qxF "log of sink" "$dir/logs/sink.log"
   check "export/ stays" [ "$(cat "$dir/export/record")" = kept ]
   ends 0 "down.sh: nothing to stop, $dir/run does not exist" "$down" "$dir"
 done
 
-case_of "an existing run/"
-mkdir -p "$dir/run" "$dir/logs" && echo other >"$dir/run/compose.env" && echo other >"$dir/logs/tool.log"
-ends 1 "up.sh: FAIL setup" "$up" "$dir" lookup
-check "it is unchanged" [ "$(cat "$dir/run/compose.env" "$dir/logs/tool.log" | tr '\n' ' ')" = "other other " ]
-check "no container call" calls_are "version"
+# STUB_MKDIR is what mkdir does with run/: lies makes it when it can and exits 0 also when it exists, as the
+# mkdir of uutils coreutils 0.10.0 can for two calls at the same time. term makes it, then sends TERM to
+# up.sh and to itself, as a signal to the process group. fail makes nothing. kill sends KILL to up.sh first.
+mkdir -p "$tmp/mkdir"
+cat >"$tmp/mkdir/mkdir" <<'EOF'
+#!/bin/sh
+case "${STUB_MKDIR:-}:$*" in
+  lies:*/run) /bin/mkdir "$@" 2>/dev/null; exit 0 ;;
+  term:*/run) /bin/mkdir "$@"; kill -TERM "$PPID" "$$"; exit 0 ;;
+  fail:*/run) exit 1 ;;
+  kill:*/run) kill -KILL "$PPID"; exit 1 ;;
+esac
+exec /bin/mkdir "$@"
+EOF
+chmod +x "$tmp/mkdir/mkdir"
+export PATH="$tmp/mkdir:$PATH"
+refusal="exists or cannot be made: another range may run there, run $down"
 
-case_of "two starts at once"
-"$up" "$dir" lookup >"$tmp/first" 2>&1 &
-first=$!
-"$up" "$dir" lookup >"$tmp/second" 2>&1 &
-second=$!
-codes=0
-wait "$first" || codes=$((codes + 1))
-wait "$second" || codes=$((codes + 1))
-cat "$tmp/first" "$tmp/second" >"$tmp/out"
-check "one winner" [ "$codes" = 1 ]
-check "one refusal" [ "$(grep -cxF "up.sh: FAIL setup" "$tmp/out")" = 1 ]
-check "the range of the winner stays" [ -f "$dir/run/compose.env" ]
+for how in real lies; do
+  case_of "an existing run/ without run.lock, mkdir $how"
+  mkdir -p "$dir/run" "$dir/logs" && echo other >"$dir/run/compose.env" && echo other >"$dir/logs/tool.log"
+  ends 1 "up.sh: FAIL setup" env STUB_MKDIR="$how" "$up" "$dir" lookup
+  check "the reason" grep -qxF "up.sh: $dir/run $refusal $dir first" "$tmp/out"
+  check "it is unchanged" [ "$(cat "$dir/run/compose.env" "$dir/logs/tool.log" | tr '\n' ' ')" = "other other " ]
+  check "no container call" calls_are "version"
+  check "no run.lock is left" [ ! -e "$dir/run.lock" ]
+done
+
+# With a mkdir that lies, only a refusal by run.lock can stop the second start, so a start that trusts mkdir
+# fails here whatever the timing is.
+for how in real lies; do
+  case_of "two starts at once, mkdir $how"
+  STUB_MKDIR=$how "$up" "$dir" lookup >"$tmp/first" 2>&1 &
+  first=$!
+  STUB_MKDIR=$how "$up" "$dir" lookup >"$tmp/second" 2>&1 &
+  second=$!
+  codes=0
+  wait "$first" || codes=$((codes + 1))
+  wait "$second" || codes=$((codes + 1))
+  cat "$tmp/first" "$tmp/second" >"$tmp/out"
+  check "one winner" [ "$codes" = 1 ]
+  check "one FAIL setup" [ "$(grep -cxF "up.sh: FAIL setup" "$tmp/out")" = 1 ]
+  check "one refusal" [ "$(grep -cF "another range may run there" "$tmp/out")" = 1 ]
+  check "the range of the winner stays" both_stay
+done
 
 for owner in "a b" "a/b" "$(printf 'a%.0s' {1..65})"; do
   case_of "the owner '$owner'"
@@ -207,25 +239,43 @@ case_of "no Compose"
 ends 1 "up.sh: FAIL setup" env STUB_FAIL=version "$up" "$dir" lookup
 check "nothing is made" [ ! -e "$dir" ]
 
+case_of "TERM while run/ is made"
+ends 1 "up.sh: FAIL interrupted" env STUB_MKDIR=term "$up" "$dir" lookup
+check "run/ and run.lock are gone" gone
+case_of "a mkdir that fails"
+ends 1 "up.sh: FAIL setup" env STUB_MKDIR=fail "$up" "$dir" lookup
+check "run/ and run.lock are gone" gone
+check "no container call" calls_are "version"
+
+case_of "a run.lock that a killed start left"
+{ STUB_MKDIR="kill" "$up" "$dir" lookup >"$tmp/out" 2>&1; } 2>/dev/null
+check "run.lock is there without run/" lock_alone
+ends 1 "up.sh: FAIL setup" "$up" "$dir" lookup
+check "it names run.lock and the command" grep -qxF "up.sh: $dir/run.lock $refusal $dir first" "$tmp/out"
+check "run.lock stays" [ -f "$dir/run.lock" ]
+ends 0 "down.sh: nothing to stop, $dir/run.lock of a start that was cut short is removed" "$down" "$dir"
+check "run/ and run.lock are gone" gone
+ends 0 "$(up_line)" "$up" "$dir" lookup
+
 # A failing openssl for the step keys.
 mkdir -p "$tmp/no-keys"
 printf '#!/bin/sh\nexit 1\n' >"$tmp/no-keys/openssl"
 chmod +x "$tmp/no-keys/openssl"
 case_of "a failing openssl"
 ends 1 "up.sh: FAIL keys" env PATH="$tmp/no-keys:$PATH" "$up" "$dir" lookup
-check "run/ is gone" [ ! -e "$dir/run" ]
+check "run/ and run.lock are gone" gone
 
 for step in build start; do
   case_of "a failing $step"
   ends 1 "up.sh: FAIL $step" env STUB_FAIL="$step" "$up" "$dir" lookup
-  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "run/ and run.lock are gone" gone
   check "down.sh ran" grep -q '^down ' "$tmp/calls"
   ends 0 "$(up_line)" "$up" "$dir" lookup
 done
 case_of "a container that ended"
 ends 1 "up.sh: FAIL wait" env STUB_FAIL=exec STUB_EXITED=tool "$up" "$dir" lookup
 check "it is named" grep -q "ended by itself: tool" "$tmp/out"
-check "run/ is gone" [ ! -e "$dir/run" ]
+check "run/ and run.lock are gone" gone
 
 # A docker call of the wait that hangs gets KILL at the deadline.
 for step in exec exited; do
@@ -242,7 +292,7 @@ for step in exec exited; do
   check "a watcher ran" grep -q . "$tmp/calls.sleeps"
   check "the call is gone" wait_for hanging_gone
   check "no watcher is left" wait_for sleeps_gone
-  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "run/ and run.lock are gone" gone
 done
 case_of "the watchers of a start"
 ends 0 "$(up_line)" env PATH="$tmp/noted-sleep:$PATH" "$up" "$dir" lookup
@@ -288,7 +338,7 @@ for step in build start exec; do
   check "in time" in_time 20 "$start"
   check "the call is gone" wait_for hanging_gone
   check "no watcher is left" wait_for sleeps_gone
-  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "run/ and run.lock are gone" gone
 done
 
 # started: a range that the stub keeps up.
@@ -300,16 +350,16 @@ started() {
 stays="down.sh: docker compose down failed or ran too long, "
 started "a failing docker compose down"
 ends 1 "$stays$dir/run stays: run $down $dir again" env STUB_FAIL=down "$down" "$dir"
-check "run/ stays" [ -f "$dir/run/compose.env" ]
+check "run/ and run.lock stay" both_stay
 ends 0 "$(down_line)" "$down" "$dir"
-check "run/ is gone" [ ! -e "$dir/run" ]
+check "run/ and run.lock are gone" gone
 
 started "a down that hangs"
 start=$SECONDS
 ends 1 "$stays$dir/run stays: run $down $dir again" env STUB_HANG=down SEAWALL_DOWN_LIMIT=2 "$down" "$dir"
 check "in time" in_time 15 "$start"
 check "the call is gone" wait_for hanging_gone
-check "run/ stays" [ -f "$dir/run/compose.env" ]
+check "run/ and run.lock stay" both_stay
 
 for step in ps logs; do
   started "a $step call that hangs"
@@ -317,7 +367,7 @@ for step in ps logs; do
   ends 0 "$(down_line)" env STUB_HANG=$step SEAWALL_DOWN_LIMIT=2 "$down" "$dir"
   check "a warning" grep -q "down.sh: warning" "$tmp/out"
   check "in time" in_time 15 "$start"
-  check "run/ is gone" [ ! -e "$dir/run" ]
+  check "run/ and run.lock are gone" gone
 done
 
 started "KILL to the group of a down.sh whose docker hangs"
@@ -330,7 +380,7 @@ kill -KILL -- "-$pid"
 wait "$pid" 2>/dev/null
 check "the call outlives down.sh" not hanging_gone
 check "the watcher ends it" wait_for hanging_gone
-check "run/ stays" [ -f "$dir/run/compose.env" ]
+check "run/ and run.lock stay" both_stay
 
 # An rm that fails, as for the files of another user on Linux. The container then empties run/.
 mkdir -p "$tmp/no-rm"
@@ -340,21 +390,35 @@ case "$*" in *run/capture*) exit 1 ;; esac
 exec /bin/rm "$@"
 EOF
 chmod +x "$tmp/no-rm/rm"
+mkdir -p "$tmp/no-unlock"
+cat >"$tmp/no-unlock/rm" <<'EOF'
+#!/bin/sh
+case "$*" in *run.lock*) exit 1 ;; esac
+exec /bin/rm "$@"
+EOF
+chmod +x "$tmp/no-unlock/rm"
+started "a run.lock that cannot be removed"
+ends 1 "down.sh: $dir/run.lock cannot be removed: run $down $dir again" env PATH="$tmp/no-unlock:$PATH" "$down" "$dir"
+check "only run.lock stays" lock_alone
+ends 0 "down.sh: nothing to stop, $dir/run.lock of a start that was cut short is removed" "$down" "$dir"
+check "run.lock is gone" gone
+
 started "files of a container user"
 ends 0 "$(down_line)" env PATH="$tmp/no-rm:$PATH" "$down" "$dir"
 check "the container emptied it" grep -q '^run ' "$tmp/calls"
-check "run/ is gone" [ ! -e "$dir/run" ]
+check "run/ and run.lock are gone" gone
 started "files that stay"
 ends 1 "down.sh: $dir/run cannot be emptied, $dir/run stays: run $down $dir again" \
   env PATH="$tmp/no-rm:$PATH" STUB_FAIL=run "$down" "$dir"
-check "compose.env stays for the next try" [ -f "$dir/run/compose.env" ]
+check "compose.env and run.lock stay for the next try" both_stay
 ends 0 "$(down_line)" "$down" "$dir"
+check "run/ and run.lock are gone" gone
 
 case_of "a run/ without compose.env"
 mkdir -p "$dir/run/keys"
 ends 0 "$(down_line)" "$down" "$dir"
 check "no container call" [ ! -s "$tmp/calls" ]
-check "run/ is gone" [ ! -e "$dir/run" ]
+check "run/ and run.lock are gone" gone
 ends 1 "down.sh: SEAWALL_DOWN_LIMIT is not a number of seconds: 2m" env SEAWALL_DOWN_LIMIT=2m "$down" "$dir"
 
 if [ "$failures" -ne 0 ]; then

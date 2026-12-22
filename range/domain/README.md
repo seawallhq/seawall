@@ -57,7 +57,8 @@ The hosts `www`, `mail`, `ssh` and `shop` have addresses in the zones, and no co
 
 ## The run folder
 
-*   `run/` holds the keys, the certificates, the filled zones, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it. When it exists, `up.sh` stops and changes nothing.
+*   `run/` holds the keys, the certificates, the filled zones, the capture and `compose.env`, the settings for `docker compose`. `up.sh` makes it and `down.sh` removes it.
+*   `run.lock` is the lock of the range, an empty file. `up.sh` makes it before `run/`, and `down.sh` removes it last. When `run/` or `run.lock` exists, `up.sh` stops and changes nothing.
 *   `logs/` holds one log for each container of the last run. `down.sh` writes them.
 
 ## When something fails
@@ -66,14 +67,16 @@ The last line of a failed `up.sh` is `up.sh: FAIL <step>`, and the exit code is 
 
 | Step | What to look at |
 | --- | --- |
-| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` exists |
+| `setup` | The line above it. Docker or `openssl` is missing, an argument is wrong, the path of the repository has a colon, or `run/` or `run.lock` exists |
 | `keys` | The output of `openssl` |
 | `build` | The output of the image build. It downloads from Docker Hub, crates.io and snapshot.debian.org |
 | `start` | The output of Docker, such as an address range that another network uses |
 | `wait` | The logs in `logs/`. A container ended, or did not answer within 120 seconds |
 | `interrupted` | Nothing. A signal stopped the script |
 
-When `down.sh` exits 1, `run/` stays. Run `down.sh` again when Docker works. It ends within 270 seconds, also when Docker hangs.
+When `down.sh` exits 1, `run/` or only `run.lock` stays, and the message names it. Run `down.sh` again when Docker works. It ends within 270 seconds, also when Docker hangs.
+
+A start that was killed can leave `run.lock` without `run/`. The next `up.sh` then stops and names the lock. If no start is running, run `down.sh` to remove the lock. `down.sh` cannot tell a lock that was left from the lock of a start that is about to make `run/`.
 
 ## Files
 
