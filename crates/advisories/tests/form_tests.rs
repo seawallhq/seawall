@@ -426,6 +426,20 @@ fn a_repeated_entry_is_invalid() {
 }
 
 #[test]
+fn two_spellings_of_one_version_are_a_repeated_entry() {
+    for [a, b] in [["1.0-1", "0:1.0-1"], ["1.0-1", "1.0-01"], ["1.0", "1.0-0"]] {
+        let (first, second) = (entry("alpha", a), entry("alpha", b));
+        // Another entry between the two does not hide them.
+        let entries = [first.clone(), entry("alpha", "2.0"), second.clone()];
+        invalid(parse_file(&release_file("ubuntu-24.04", &entries)), b);
+        let pro = with(second, "/channel", Some(json!("ubuntu-pro")));
+        parse_file(&release_file("ubuntu-24.04", &[first.clone(), pro])).unwrap();
+        let other = [first, entry("beta", b)];
+        parse_file(&release_file("ubuntu-24.04", &other)).unwrap();
+    }
+}
+
+#[test]
 fn a_bad_field_of_the_meta_file_is_invalid() {
     for bad in [
         "",
@@ -454,9 +468,12 @@ fn a_bad_field_of_the_meta_file_is_invalid() {
         "https:///data",
         "https://user:token@feed.example/data",
         "https://feed.example/a b",
+        "https://feed.example:0/data",
+        "https://feed.example:65536/data",
     ] {
         invalid(field("url", json!(bad)), bad);
     }
+    field("url", json!("https://feed.example:65535/data")).unwrap();
     for key in ["fetch_time", "feed_time", "data_time"] {
         for bad in [
             "",
@@ -489,15 +506,19 @@ fn a_data_time_that_is_not_the_earlier_time_is_invalid() {
     for time in ["2026-01-02T03:04:05Z", "2026-01-02T00:59:59Z"] {
         invalid(parse_meta(&with(meta(), key, Some(json!(time)))), time);
     }
-    // With no feed time, the data time is the fetch time.
-    let no_feed_time = with(meta(), "/releases/debian-13/feed_time", Some(Value::Null));
-    invalid(parse_meta(&no_feed_time), "no feed time");
-    parse_meta(&with(
-        no_feed_time,
-        key,
-        Some(json!("2026-01-02T03:04:05Z")),
-    ))
-    .unwrap();
+}
+
+#[test]
+fn without_a_feed_time_the_data_time_is_the_fetch_time() {
+    // `null`, and no key at all.
+    for feed_time in [Some(Value::Null), None] {
+        let meta = with(meta(), "/releases/debian-13/feed_time", feed_time);
+        invalid(parse_meta(&meta), "the data time is not the fetch time");
+        let key = "/releases/debian-13/data_time";
+        let meta = with(meta, key, Some(json!("2026-01-02T03:04:05Z")));
+        let release = &parse_meta(&meta).unwrap().releases["debian-13"];
+        assert_eq!(release.feed_time, None);
+    }
 }
 
 // --- Messages and reasons --------------------------------------------------------------------

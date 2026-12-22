@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.9.2",
+  "id": "LSN-0071-1",
+  "upstream": [
+    "UBUNTU-CVE-2020-14386"
+  ],
+  "related": [],
+  "published": "2020-09-10T07:49:49Z",
+  "modified": "2026-11-24T09:40:11Z",
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux-aws",
+        "purl": "pkg:deb/ubuntu/linux-aws@4.15.0-1082.86?arch=source&distro=bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-1082.86"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:Pro:18.04:LTS",
+        "name": "linux",
+        "purl": "pkg:deb/ubuntu/linux@4.15.0-117.118?arch=source&distro=bionic"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "4.15.0-117.118"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

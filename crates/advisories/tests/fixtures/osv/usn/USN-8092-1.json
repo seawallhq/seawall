@@ -1,0 +1,50 @@
+{
+  "schema_version": "1.9.2",
+  "id": "USN-8092-1",
+  "upstream": [],
+  "related": [],
+  "published": "2026-03-12T20:07:28Z",
+  "modified": "2026-11-24T09:38:32Z",
+  "affected": [
+    {
+      "package": {
+        "ecosystem": "Ubuntu:22.04:LTS",
+        "name": "sudo",
+        "purl": "pkg:deb/ubuntu/sudo@1.9.9-1ubuntu2.6?arch=source&distro=jammy"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "1.9.9-1ubuntu2.6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "package": {
+        "ecosystem": "Ubuntu:24.04:LTS",
+        "name": "sudo",
+        "purl": "pkg:deb/ubuntu/sudo@1.9.15p5-3ubuntu5.24.04.2?arch=source&distro=noble"
+      },
+      "ranges": [
+        {
+          "type": "ECOSYSTEM",
+          "events": [
+            {
+              "introduced": "0"
+            },
+            {
+              "fixed": "1.9.15p5-3ubuntu5.24.04.2"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
