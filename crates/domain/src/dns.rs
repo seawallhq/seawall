@@ -209,17 +209,39 @@ impl Cache {
         None
     }
 
-    /// Keeps a zone cut, unless it has expired already or the cache has no room for it.
+    /// Keeps a zone cut, unless it has expired already or the cache has no room for it. The expired
+    /// zones make room first. Without room, a zone of the same name stays as it was.
     fn keep(&mut self, zone: &Zone) {
-        if zone.expires <= Instant::now() {
+        let now = Instant::now();
+        if zone.expires <= now {
             return;
         }
+        if !self.has_room(zone) {
+            self.remove_expired(now);
+            if !self.has_room(zone) {
+                return;
+            }
+        }
+        self.remove(&zone.name);
+        self.bytes += zone.cost();
+        self.zones.insert(zone.name.clone(), zone.clone());
+    }
+
+    /// Whether the zone fits, in place of the one of its name.
+    fn has_room(&self, zone: &Zone) -> bool {
         let old = self.zones.get(&zone.name).map(Zone::cost);
         let bytes = self.bytes - old.unwrap_or(0) + zone.cost();
-        if (old.is_some() || self.zones.len() < MAX_ZONES) && bytes <= MAX_CACHE {
-            self.zones.insert(zone.name.clone(), zone.clone());
-            self.bytes = bytes;
-        }
+        (old.is_some() || self.zones.len() < MAX_ZONES) && bytes <= MAX_CACHE
+    }
+
+    fn remove_expired(&mut self, now: Instant) {
+        self.zones.retain(|_, zone| {
+            let live = zone.expires > now;
+            if !live {
+                self.bytes -= zone.cost();
+            }
+            live
+        });
     }
 
     fn remove(&mut self, name: &Name) -> Option<Zone> {
@@ -229,16 +251,21 @@ impl Cache {
     }
 
     /// Adds the addresses that a lookup of a server name found to a zone in the cache. The one that
-    /// just helped comes first, then the others of the lookup, then those known before.
+    /// just helped comes first, then the others of the lookup, then those known before. When the
+    /// larger zone does not fit, the old one stays.
     fn keep_servers(&mut self, zone: &Name, helped: SocketAddr, found: &[SocketAddr], ttl: u32) {
-        if let Some(mut zone) = self.remove(zone) {
+        if let Some(mut zone) = self.zones.get(zone).cloned() {
             zone.expires = zone.expires.min(expiry(ttl));
             zone.servers.retain(|known| !found.contains(known));
             let others = found.iter().copied().filter(|server| *server != helped);
             zone.servers
                 .splice(0..0, std::iter::once(helped).chain(others));
             zone.servers.truncate(MAX_SERVERS);
-            self.keep(&zone);
+            if zone.expires <= Instant::now() {
+                self.remove(&zone.name);
+            } else {
+                self.keep(&zone);
+            }
         }
     }
 }
@@ -1120,7 +1147,7 @@ mod tests {
             name: long(n),
             ns: ns.clone(),
             servers: servers.clone(),
-            expires: expiry(60),
+            expires: expiry(3600),
         }
     }
 
@@ -1153,6 +1180,61 @@ mod tests {
         assert_eq!((cache.zones.len(), cache.bytes), (kept - 1, sum(&cache)));
         cache.keep(&largest(MAX_ZONES));
         assert_eq!(cache.zones.len(), kept);
+    }
+
+    #[test]
+    fn a_zone_that_grows_past_the_cap_stays_as_it_was() {
+        let largest = largest_zones();
+        let mut cache = Cache::default();
+        let small = zone("small.test.", 3600);
+        cache.keep(&small);
+        for n in 0..2000 {
+            cache.keep(&largest(n));
+        }
+        // Fill the rest, so that less room is left than the addresses below take.
+        for n in 0..100 {
+            cache.keep(&zone(&format!("z{n}.test."), 3600));
+        }
+        let (kept, bytes) = (cache.zones.len(), cache.bytes);
+        let found = &largest(0).servers;
+        assert!(bytes + found.len() * size_of::<SocketAddr>() > MAX_CACHE);
+
+        cache.keep_servers(&small.name, found[0], found, 60);
+        assert_eq!(cache.zones[&small.name].servers, []);
+        assert_eq!((cache.zones.len(), cache.bytes), (kept, bytes));
+        assert!(cache.closest(&small.name).is_some());
+    }
+
+    #[test]
+    fn expired_zones_make_room_in_a_full_cache() {
+        let sum = |cache: &Cache| cache.zones.values().map(Zone::cost).sum::<usize>();
+        // Full by its bytes, then full by its number of zones.
+        let largest = largest_zones();
+        let common = |n: usize| zone(&format!("z{n}.test."), 3600);
+        let sources: [&dyn Fn(usize) -> Zone; 2] = [&largest, &common];
+        for source in sources {
+            let mut cache = Cache::default();
+            for n in 0..MAX_ZONES {
+                cache.keep(&source(n));
+            }
+            let kept = cache.zones.len();
+            let more = source(MAX_ZONES);
+            cache.keep(&more);
+            assert!(!cache.zones.contains_key(&more.name));
+            assert_eq!(cache.zones.len(), kept);
+
+            let live = source(0).name;
+            for zone in cache.zones.values_mut() {
+                if zone.name != live {
+                    zone.expires = Instant::now();
+                }
+            }
+            cache.keep(&more);
+            assert_eq!(cache.zones.len(), 2);
+            assert!(cache.zones.contains_key(&live));
+            assert!(cache.zones.contains_key(&more.name));
+            assert_eq!(cache.bytes, sum(&cache));
+        }
     }
 
     /// The zones of a run with 10,000 names, each with its own zone, fit.
