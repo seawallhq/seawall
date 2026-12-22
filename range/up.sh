@@ -662,6 +662,7 @@ start_machine() {
     set -- -drive "if=virtio,format=raw,file=$run/$name.disk2.img"
   fi
   printf '%s\n' "$console" >"$run/$name.console-file"
+  date +%s >"$run/$name.started"
 
   setsid timeout -k 20 "$lifetime" "$qemu" \
     -name "seawall-range-$name" \
@@ -698,6 +699,60 @@ start_machine() {
 # provision script installs the helper last, so the answer also means that the packages,
 # the accounts and the plants are in place.
 
+# step_report <console> <elapsed seconds> [ready]: the seconds of each step of a start, such as
+# "boot 21 s, package-lists 5 s, plants 90 s still running", from the marks that provision.sh writes to
+# the console. The step boot is the uptime at the first mark, and lasts until now without any mark. The
+# last step without a mark after it gets the rest of the elapsed time. With ready, it lacks the words
+# "still running": the helper answers a moment before the mark done.
+step_report() {
+  { cat "$1" 2>/dev/null || true; } | LC_ALL=C awk -v elapsed="$2" -v ready="${3:-}" '
+    function add(name, seconds, more) {
+      if (seconds < 0) seconds = 0
+      total += seconds
+      line = line (line == "" ? "" : ", ") name " " seconds " s" more
+    }
+    { sub(/\r$/, "") }
+    /^seawall-range: step [a-z-]+ [0-9]+ [0-9]+$/ {
+      if (last == "") add("boot", $5 + 0, "")
+      else add(last, $4 - since, "")
+      last = $3
+      since = $4
+    }
+    END {
+      if (last == "") last = "boot"
+      if (last != "done") add(last, elapsed - total, ready == "ready" ? "" : " still running")
+      print line
+    }'
+}
+
+# slowest_step <report>: the step of a step_report that took longest, such as
+# "plants (90 seconds, still running)".
+slowest_step() {
+  printf '%s\n' "$1" | tr ',' '\n' | awk '
+    BEGIN { most = -1 }
+    $2 + 0 > most { most = $2 + 0; name = $1; more = $4 == "still" ? ", still running" : "" }
+    END { print name " (" most " seconds" more ")" }'
+}
+
+# elapsed <name>: the seconds since the machine started.
+elapsed() {
+  echo "$(($(date +%s) - $(cat "$run/$1.started")))"
+}
+
+# memory_mib <pid>: the resident memory of the process in MiB, or - when it cannot be read.
+memory_mib() {
+  kib=$(ps -o rss= -p "$1" 2>/dev/null) || kib=""
+  printf '%s\n' "$kib" | awk '$1 ~ /^[0-9]+$/ { mib = int($1 / 1024) } END { print (mib == "" ? "-" : mib) }'
+}
+
+# disk_mib <name>: the disk space of the machine's files in run/ in MiB, or - when it cannot be read.
+disk_mib() {
+  kib=$(du -ck "$run/$1".* 2>/dev/null) || kib=""
+  printf '%s\n' "$kib" | awk '
+    $2 == "total" && $1 ~ /^[0-9]+$/ { mib = int($1 / 1024) }
+    END { print (mib == "" ? "-" : mib) }'
+}
+
 # wait_ready <tables>: waits for the machines, at most SEAWALL_RANGE_TIMEOUT seconds.
 wait_ready() {
   deadline=$(($(date +%s) + wait_s))
@@ -709,7 +764,9 @@ wait_ready() {
       port=$(get "$m" ssh_port)
       console=$(cat "$run/$name.console-file")
       if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
-        die "$name: the provision script failed, see ${console##*/} in $dir/logs/"
+        steps=$(step_report "$console" "$(elapsed "$name")")
+        steps=${steps##*, }
+        die "$name: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
       fi
       pid=$(cat "$run/$name.pid" 2>/dev/null || true)
       if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
@@ -721,7 +778,9 @@ wait_ready() {
         -i "$run/read_key" -p "$port" seawall-read@127.0.0.1 inspect helper_checksum \
         </dev/null 2>/dev/null) || got=""
       if [ "$got" = "$want_sum" ]; then
+        took=$(elapsed "$name")
         echo "up.sh: $name ready"
+        echo "up.sh: $name took $took seconds: $(step_report "$console" "$took" ready)"
       else
         next="$next $m"
       fi
@@ -730,7 +789,9 @@ wait_ready() {
     [ -n "$pending" ] || break
     if [ "$(date +%s)" -ge "$deadline" ]; then
       for m in $pending; do
-        echo "up.sh: $(get "$m" name) not ready" >&2
+        name=$(get "$m" name)
+        steps=$(step_report "$(cat "$run/$name.console-file")" "$(elapsed "$name")")
+        echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
       done
       die "not every machine was ready within $wait_s seconds"
     fi
@@ -801,9 +862,11 @@ awk -v run="$run" -v started="$started" '
   END { flush() }
 ' "$here/scope.toml" >"$run/scope.toml"
 
-printf '%-16s %-6s %s\n' MACHINE PORT STATE
+printf '%-16s %-6s %-6s %-11s %s\n' MACHINE PORT STATE MEMORY_MIB DISK_MIB
 for m in $machines; do
-  printf '%-16s %-6s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)" ready
+  name=$(get "$m" name)
+  printf '%-16s %-6s %-6s %-11s %s\n' "$name" "$(get "$m" ssh_port)" ready \
+    "$(memory_mib "$(cat "$run/$name.pid")")" "$(disk_mib "$name")"
 done
 echo "up.sh: the scope file of this run is $run/scope.toml, and its keys are in $run/"
 echo "up.sh: the admin channel of each machine is the socket $run/<machine>.qga"

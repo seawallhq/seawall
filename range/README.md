@@ -110,6 +110,21 @@ Otherwise it downloads each image once to `<dir>/images/` and checks its SHA-256
 
 A variant start gets every plant script it needs before it stops a machine. Then, for each machine, it runs `down.sh --machine <name>` and starts the machine again. The machine gets a fresh disk, a fresh copy of the UEFI variables and a new seed with a new instance id. So cloud-init and `provision.sh` run again. The host key, the keys and the helper stay those of the run: `up.sh` checks the run's copy of the helper against `helper/SHA256SUMS` again. On any failure after the first machine stopped, `down.sh` stops the whole range.
 
+For each ready machine, `up.sh` prints how long its start took and the seconds of each step. The steps are the ones that `provision.sh` marks on the serial console, after `boot`, the time until the script starts:
+
+```text
+up.sh: <name> ready
+up.sh: <name> took <n> seconds: boot <n> s, package-lists <n> s, packages <n> s, accounts <n> s, plants <n> s, helper <n> s
+```
+
+When the time limit `SEAWALL_RANGE_TIMEOUT` ends the start, each machine that is not ready gets a line that names its slowest step:
+
+```text
+up.sh: <name> not ready, the slowest step is <step> (<n> seconds, still running): <the steps>
+```
+
+When a provision script fails, the message names the step in which it failed. After a full start, a table lists each machine with its port, the resident memory of its QEMU process (`MEMORY_MIB`) and the disk space of its files in `<dir>/run/` (`DISK_MIB`). A value that `up.sh` cannot read is `-`.
+
 `down.sh` stops every machine of the run, copies the console and QEMU logs to `<dir>/logs/` and deletes `<dir>/run/`. It deletes the file `owner` last, so a deletion that is cut short leaves that file. The images and the logs stay. It exits 0 when nothing of the range runs any more, also when there was nothing to stop, so it can run twice. `down.sh --machine <name>` stops only that machine, removes its pid files and keeps `<dir>/run/` with every log.
 
 A start that was killed can leave `<dir>/run.lock` behind. The next `up.sh` then stops and names the file. If no other start is running, remove the file and run `up.sh` again. `down.sh` does not remove it.
@@ -143,7 +158,8 @@ In an `integration` run of 2026-12-22 on a GitHub-hosted runner, `up.sh` took 25
 *   `<dir>/run/approvers.target`: the approvers file of the targets, one line `range-approver ssh-ed25519 <base64 public key> range-approver`. Each machine gets it as `/etc/seawall-target/approvers`.
 *   `<dir>/run/known_hosts`: the host keys of the run, one line for each forward on `127.0.0.1`.
 *   `<dir>/run/<name>.qga`: the Unix socket of a machine's admin channel, which "The admin channel" describes.
-*   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script ends with the line `seawall-range: provision done` or `seawall-range: provision failed`. A machine restarted with a variant writes `<name>.<variant>.console` and `<name>.<variant>.qemu.log`, and one restarted by `--variant-end` writes `<name>.base.console` and `<name>.base.qemu.log`. When a log of that name exists from an earlier start, the new name also gets a number, such as `<name>.<variant>.2.console` or `<name>.base.3.qemu.log`. `<name>.console-file` names the console file of the last start.
+*   `<dir>/run/<name>.console`: the serial console of a machine. Read it during a run to follow cloud-init and the provision script. The script writes the line `seawall-range: step <name> <epoch seconds> <uptime seconds>` at the start of each step. It ends with the line `seawall-range: provision done` or `seawall-range: provision failed`. A machine restarted with a variant writes `<name>.<variant>.console` and `<name>.<variant>.qemu.log`, and one restarted by `--variant-end` writes `<name>.base.console` and `<name>.base.qemu.log`. When a log of that name exists from an earlier start, the new name also gets a number, such as `<name>.<variant>.2.console` or `<name>.base.3.qemu.log`. `<name>.console-file` names the console file of the last start.
+*   `<dir>/run/<name>.started`: the time of the machine's last start, in seconds since 1970.
 *   `<dir>/run/<name>.variant`: the name of the variant that a machine runs, while it runs one.
 *   `<dir>/logs/<name>.console` and `<dir>/logs/<name>.qemu.log`: the same logs, the variant ones among them, after a failed `up.sh` or after `down.sh`.
 

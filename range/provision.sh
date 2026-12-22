@@ -29,6 +29,10 @@
 # The script stops at the first error. Then it writes "seawall-range: provision failed" to the
 # serial console, where up.sh looks for it. It installs the helper as its last command, so a
 # helper_checksum read that works means that every step before it is done.
+#
+# At the start of each step, it writes "seawall-range: step <name> <epoch seconds> <uptime seconds>"
+# to the serial console, from which up.sh says how long each step took. The steps are package-lists,
+# packages, kernel (only with SEAWALL_BOOT_KERNEL), accounts, plants, helper and done.
 set -eu
 
 stage=/var/lib/seawall-range
@@ -41,6 +45,16 @@ on_exit() {
   fi
 }
 trap on_exit EXIT
+
+# step <name>: marks the start of a step on the serial console. The line feed before it ends a line that
+# the kernel or a service left open. A mark that cannot be written is lost, and the script goes on.
+step() {
+  uptime=0
+  {
+    read -r uptime _ </proc/uptime
+    printf '\nseawall-range: step %s %s %s\n' "$1" "$(date +%s)" "${uptime%%.*}" >/dev/ttyS0
+  } 2>/dev/null || true
+}
 
 # provision.env sets SEAWALL_ROLE (default, clean or planted), SEAWALL_BOOT_KERNEL (a kernel
 # release or empty), SEAWALL_APT_SNAPSHOT, SEAWALL_READ_KEY and SEAWALL_WRITE_KEY. up.sh checks
@@ -81,6 +95,7 @@ if [ -e "$stage/rebooting" ]; then
   systemctl disable seawall-range-provision.service
   rm -f "$stage/rebooting"
 else
+  step package-lists
   # The apt sources: the dated snapshot of range/machines.toml, so that the planted and the
   # fixed package versions stay installable. Ubuntu also needs universe, where qemu-guest-agent
   # is; Debian has it in main.
@@ -118,6 +133,7 @@ deb %s %s-security %s
   fi
   apt_get update
 
+  step packages
   # helper/install.md step 1: the packages. qemu-guest-agent answers on the admin channel that
   # range/up.sh gives the machine, and python3 serves the planted listener.
   packages="openssh-server iproute2 nftables sudo qemu-guest-agent"
@@ -129,6 +145,7 @@ deb %s %s-security %s
   systemctl start qemu-guest-agent
 
   if [ -n "$SEAWALL_BOOT_KERNEL" ]; then
+    step kernel
     apt_get install "linux-image-$SEAWALL_BOOT_KERNEL"
     update-grub
     # The ids of GRUB's menu entries, as /etc/grub.d/10_linux writes them: the submenu
@@ -164,6 +181,7 @@ EOF
   fi
 fi
 
+step accounts
 # Step 2: the two accounts.
 for account in seawall-read seawall-write; do
   useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
@@ -196,6 +214,7 @@ done
 mkdir -p "$seed"
 mount -o ro /dev/disk/by-label/CIDATA "$seed"
 
+step plants
 # The plants of the machine's role, from range/plants.toml.
 sh "$seed/plants.sh"
 
@@ -215,6 +234,7 @@ Version: 1.0
 Description: Seawall range fixture: a package that dpkg left half-installed' >>/var/lib/dpkg/status
 fi
 
+step helper
 # Step 6: the approvers file, with the range's test approver key.
 install -d -o root -g root -m 0755 /etc/seawall-target
 install -o root -g root -m 0644 "$stage/approvers" /etc/seawall-target/approvers
@@ -233,4 +253,5 @@ systemctl enable seawall-firewall.service
 # Step 3, last: the helper binary, from the seed. Nothing writes the helper's path before.
 install -o root -g root -m 0755 "$seed/seawall-helper" /usr/local/sbin/seawall-helper
 umount "$seed"
+step "done"
 echo "seawall-range: provision done" >/dev/ttyS0 || true
