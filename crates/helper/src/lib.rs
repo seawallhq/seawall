@@ -350,7 +350,12 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         | Fact::ListeningPorts
         | Fact::FirewallInput
         | Fact::SeawallTables
-        | Fact::ActiveUnits => {
+        | Fact::ActiveUnits
+        | Fact::Accounts
+        | Fact::Groups
+        | Fact::Shells
+        | Fact::RootPath
+        | Fact::ShellSettings => {
             return format!("{} takes no argument", fact.name());
         }
     };
@@ -454,6 +459,15 @@ mod tests {
             (Fact::Unit, count, "unit takes one unit name"),
             (Fact::Unit, form, "the unit name is not valid"),
             (Fact::ActiveUnits, count, "active_units takes no argument"),
+            (Fact::Accounts, count, "accounts takes no argument"),
+            (Fact::Groups, count, "groups takes no argument"),
+            (Fact::Shells, count, "shells takes no argument"),
+            (Fact::RootPath, count, "root_path takes no argument"),
+            (
+                Fact::ShellSettings,
+                count,
+                "shell_settings takes no argument",
+            ),
         ];
         for (fact, error, want) in cases {
             assert_eq!(argument_reason(fact, error), want, "{fact:?} {error:?}");

@@ -923,6 +923,11 @@ mod tests {
             "approver_keys",
             "sshd_match_keywords",
             "active_units",
+            "accounts",
+            "groups",
+            "shells",
+            "root_path",
+            "shell_settings",
         ] {
             assert_eq!(command(fact, None).unwrap(), format!("inspect {fact}"));
             assert!(command(fact, Some("x")).is_err(), "{fact}");
@@ -947,7 +952,7 @@ mod tests {
             assert!(command(fact, None).is_err(), "{fact}");
         }
         assert_eq!(command("fly", None).unwrap_err().reason(), "invalid_fact");
-        assert_eq!(FACTS.len(), 20);
+        assert_eq!(FACTS.len(), 25);
         for fact in FACTS {
             let ok = [
                 "root",
@@ -1229,6 +1234,34 @@ mod tests {
         assert_eq!(expected[0], kex::CURVE25519);
     }
 
+    #[test]
+    fn several_lines_only_for_the_facts_that_have_them() {
+        let several = [
+            "pending",
+            "approver_keys",
+            "sshd_option",
+            "sshd_match_keywords",
+            "listening_ports",
+            "seawall_tables",
+            "active_units",
+            "glob_meta",
+            "pam_stack",
+            "accounts",
+            "groups",
+            "shells",
+            "root_path",
+            "shell_settings",
+        ];
+        for fact in FACTS {
+            let value = outcome(fact, Some(0), b"a\nb\n", b"");
+            if several.contains(&fact) {
+                assert_eq!(value, Ok("a\nb".to_string()), "{fact}");
+            } else {
+                assert_eq!(value.unwrap_err().reason(), "helper_failed", "{fact}");
+            }
+        }
+    }
+
     /// A test SSH server on `127.0.0.1` that accepts only `seawall-write` with `key`. It
     /// answers no command: the test only signs in.
     #[derive(Clone)]
@@ -1345,6 +1378,10 @@ mod tests {
         );
         assert_eq!(batch_output_limit(&[read(Fact::ActiveUnits)]), 262_176);
         assert_eq!(batch_output_limit(&[read(Fact::PamStack)]), 262_176);
+        assert_eq!(
+            batch_output_limit(&[read(Fact::Accounts), read(Fact::Shells)]),
+            262_176 + 65_568
+        );
         let full = vec![read(Fact::Pending); batch::MAX_LINES];
         assert_eq!(batch_output_limit(&full), MAX_BATCH_OUTPUT);
         assert_eq!(MAX_BATCH_OUTPUT, 24 * 1024 * 1024);
@@ -1424,7 +1461,12 @@ mod tests {
         );
         // The limit is the fact's own.
         let long: &'static [u8] = Box::leak(vec![b'a'; 262_144].into_boxed_slice());
-        for fact in [Fact::ListeningPorts, Fact::ActiveUnits] {
+        for fact in [
+            Fact::ListeningPorts,
+            Fact::ActiveUnits,
+            Fact::Accounts,
+            Fact::Groups,
+        ] {
             let read = |bytes| entry_value(fact, &entry(EntryStatus::Ok, bytes));
             assert_eq!(read(&long[..262_143]).unwrap().len(), 262_143);
             let error = read(long).unwrap_err();

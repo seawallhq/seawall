@@ -132,6 +132,12 @@ fn mode(value: &str) -> Option<u32> {
     u32::from_str_radix(value, 8).ok()
 }
 
+/// The lines that `any_line`, `no_line` and `duplicate_field` read. A value of exactly `none` has
+/// no line: a fact prints it when it has nothing to list.
+fn field_lines(value: &str) -> impl Iterator<Item = &str> {
+    value.split('\n').filter(move |_| value != "none")
+}
+
 fn fields(line: &str) -> Vec<&str> {
     line.split(' ').collect()
 }
@@ -267,7 +273,10 @@ impl Comparison {
     /// `has_line` and `lacks_line` need a form of several lines, and their text must be one line
     /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
     /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, [`ValueForm::GlobMeta`], which
-    /// prints `absent`, and [`ValueForm::ActiveUnits`], which always has a line, do not fit it.
+    /// prints `absent`, and [`ValueForm::ActiveUnits`], [`ValueForm::Accounts`],
+    /// [`ValueForm::Groups`], [`ValueForm::RootPath`] and [`ValueForm::ShellSettings`], which always
+    /// have a line, do not fit it. One line is no value of [`ValueForm::ShellSettings`], which always
+    /// has three, so `has_line` and `lacks_line` do not fit it.
     /// `int_below` and `int_above` need [`ValueForm::SshdOption`], [`ValueForm::ConfigValue`] or
     /// [`ValueForm::LimitOrUnset`], and `list_has_any` needs one of the first two. Each word of
     /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
@@ -275,8 +284,9 @@ impl Comparison {
     /// [`ValueForm::ConfigValue`], and the word must be one word: not empty, with no blank and no
     /// comma.
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
-    /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`,
-    /// `group_not_in` and `duplicate_field` fit no form. Of the fields of
+    /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`
+    /// and `group_not_in` fit no form as a whole. `duplicate_field` needs [`ValueForm::Accounts`] or
+    /// [`ValueForm::Groups`], whose lines can repeat, and a field number that exists. Of the fields of
     /// [`ValueForm::FileMeta`] and [`ValueForm::GlobMeta`], no comparison reads one yet.
     pub fn fits(&self, form: ValueForm) -> bool {
         // A text with a line feed can never equal one line.
@@ -294,7 +304,13 @@ impl Comparison {
                 form.multi_line()
                     && !matches!(
                         form,
-                        ValueForm::SshdOption | ValueForm::ActiveUnits | ValueForm::GlobMeta
+                        ValueForm::SshdOption
+                            | ValueForm::ActiveUnits
+                            | ValueForm::GlobMeta
+                            | ValueForm::Accounts
+                            | ValueForm::Groups
+                            | ValueForm::RootPath
+                            | ValueForm::ShellSettings
                     )
             }
             Self::IntBelow(_) | Self::IntAbove(_) => matches!(
@@ -308,15 +324,18 @@ impl Comparison {
                         .iter()
                         .all(|w| one_line(w) && !w.contains(',') && w.trim() == w)
             }
-            Self::AnyLine(table) | Self::NoLine(table) => table.iter().all(|(number, c)| {
-                let field = number.checked_sub(1).and_then(|i| form.fields().get(i));
-                field.is_some_and(|f| c.fits_field(*f))
-            }),
+            Self::AnyLine(table) | Self::NoLine(table) => table
+                .iter()
+                .all(|(number, c)| field_form(form, *number).is_some_and(|f| c.fits_field(f))),
             Self::ModeExceeds(_) => form == ValueForm::ConfigValue,
             Self::WordMissing(word) | Self::WordPresent(word) => {
                 form == ValueForm::ConfigValue && is_one_word(word)
             }
-            Self::OwnerNot(_) | Self::GroupNotIn(_) | Self::DuplicateField(_) => false,
+            Self::DuplicateField(number) => {
+                matches!(form, ValueForm::Accounts | ValueForm::Groups)
+                    && field_form(form, *number).is_some()
+            }
+            Self::OwnerNot(_) | Self::GroupNotIn(_) => false,
         }
     }
 
@@ -324,7 +343,8 @@ impl Comparison {
     /// `equals`, `not_equals`, `in` and `not_in` must be words that the field can print, so a
     /// misspelled word is refused at load and cannot make a check always clean. A number
     /// comparison needs a bound that the field can have, with a number of the field on the side
-    /// that it finds. `word_missing` and `word_present` read the arguments of a PAM rule.
+    /// that it finds. `word_missing` and `word_present` read the arguments of a PAM rule,
+    /// `mode_exceeds` a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
     fn fits_field(&self, form: FieldForm) -> bool {
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
@@ -337,6 +357,11 @@ impl Comparison {
                 .is_some_and(|(min, max)| min <= *bound && *bound < max),
             Self::WordMissing(word) | Self::WordPresent(word) => {
                 form == FieldForm::PamArguments && is_one_word(word)
+            }
+            Self::ModeExceeds(_) => matches!(form, FieldForm::ModeOr(_)),
+            Self::OwnerNot(name) => form == FieldForm::NameOrNone && form.check(name),
+            Self::GroupNotIn(names) => {
+                form == FieldForm::NameOrNone && names.iter().all(|n| form.check(n))
             }
             _ => false,
         }
@@ -356,6 +381,8 @@ impl Comparison {
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the
     ///     field numbers of the table.
     /// *   Every other comparison: one item keyed by `key`, with the value.
+    ///
+    /// `any_line`, `no_line` and `duplicate_field` read a value of exactly `none` as no line.
     pub fn evaluate(&self, key: &str, value: &str) -> Result<Vec<FindingItem>, Unexpected> {
         let one = |field: String| {
             vec![FindingItem {
@@ -381,7 +408,7 @@ impl Comparison {
             }
             Self::AnyLine(table) => {
                 let mut items = Vec::new();
-                for line in value.split('\n') {
+                for line in field_lines(value) {
                     if line_matches(table, line)? {
                         let fields = fields(line);
                         items.push(FindingItem {
@@ -394,7 +421,7 @@ impl Comparison {
             }
             Self::NoLine(table) => {
                 let mut any = false;
-                for line in value.split('\n') {
+                for line in field_lines(value) {
                     any |= line_matches(table, line)?;
                 }
                 if any {
@@ -408,7 +435,7 @@ impl Comparison {
             }
             Self::DuplicateField(number) => {
                 let mut by_value: Vec<(String, Vec<String>)> = Vec::new();
-                for line in value.split('\n') {
+                for line in field_lines(value) {
                     let fields = fields(line);
                     let shared = fields.get(number - 1).ok_or(Unexpected)?;
                     match by_value.iter_mut().find(|(v, _)| v == shared) {
@@ -478,6 +505,14 @@ impl Comparison {
     }
 }
 
+/// The form of field `number`, from 1, of a line of this form. `None` for a number that is not there.
+fn field_form(form: ValueForm, number: usize) -> Option<FieldForm> {
+    number
+        .checked_sub(1)
+        .and_then(|i| form.fields().get(i))
+        .copied()
+}
+
 /// Whether `word_missing` and `word_present` can find the word: they split a value on blanks and
 /// commas.
 fn is_one_word(word: &str) -> bool {
@@ -498,14 +533,21 @@ fn whole_number(value: &str) -> Result<i128, Unexpected> {
 }
 
 /// Whether the line matches every field comparison of the table. A line without a field that
-/// the table names, or a field that its comparison cannot read, cannot be read. Every field is
-/// compared, so the result does not depend on the order of the table.
+/// the table names cannot be read. A comparison that is false settles the line, also when
+/// another one cannot read its field, such as a number comparison on the word of another line.
+/// With no false comparison, a field that cannot be read is an error. Every field is compared,
+/// so the result does not depend on the order of the table.
 fn line_matches(table: &BTreeMap<usize, Comparison>, line: &str) -> Result<bool, Unexpected> {
     let fields = fields(line);
-    let mut matches = true;
+    let mut matches = Ok(true);
+    let mut settled = false;
     for (number, comparison) in table {
         let field = fields.get(number - 1).ok_or(Unexpected)?;
-        matches &= comparison.finds(field)?;
+        match comparison.finds(field) {
+            Ok(true) => {}
+            Ok(false) => settled = true,
+            Err(Unexpected) => matches = Err(Unexpected),
+        }
     }
-    Ok(matches)
+    if settled { Ok(false) } else { matches }
 }

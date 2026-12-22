@@ -330,7 +330,7 @@ fn refused_address_lists() {
 fn fact_arguments() {
     let none: &[&str] = &[];
     let one = |w: &'static str| vec![w];
-    let cases: [(Fact, Option<&str>, &str); 19] = [
+    let cases: [(Fact, Option<&str>, &str); 24] = [
         (Fact::SshPasswordLogin, None, ""),
         (Fact::AccountState, Some("admin"), "Admin"),
         (Fact::Listening, Some("22"), "022"),
@@ -350,6 +350,11 @@ fn fact_arguments() {
         (Fact::GlobMeta, Some("bin_dirs"), "passwd"),
         (Fact::PamStack, Some("login"), "sshd"),
         (Fact::Limits, Some("core"), "Core"),
+        (Fact::Accounts, None, ""),
+        (Fact::Groups, None, ""),
+        (Fact::Shells, None, ""),
+        (Fact::RootPath, None, ""),
+        (Fact::ShellSettings, None, ""),
     ];
     for (fact, good, bad) in cases {
         match good {

@@ -14,7 +14,7 @@ use crate::tables::{
 };
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 20] = [
+pub const FACTS: [&str; 25] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -35,6 +35,11 @@ pub const FACTS: [&str; 20] = [
     "config_value",
     "pam_stack",
     "limits",
+    "accounts",
+    "groups",
+    "shells",
+    "root_path",
+    "shell_settings",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
@@ -47,7 +52,7 @@ pub const APPROVER_KEYS: &str = "approver_keys";
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
 /// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports`,
-/// `active_units`, `glob_meta` and `pam_stack`.
+/// `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
 
 /// The unit file states of `systemctl --state=help`. `-` stands for a unit with no unit file,
@@ -105,6 +110,20 @@ pub const FILE_TYPES: [&str; 8] = [
     "file",
     "directory",
     "link",
+    "fifo",
+    "socket",
+    "char-device",
+    "block-device",
+    "unknown",
+];
+
+/// The words of `root_path` for a folder: `absent`, `relative`, or its type after links, which is a
+/// type of [`FILE_TYPES`] other than `link`.
+const FOLDER_TYPES: [&str; 9] = [
+    "absent",
+    "relative",
+    "file",
+    "directory",
     "fifo",
     "socket",
     "char-device",
@@ -215,6 +234,21 @@ pub enum ValueForm {
     PamStack,
     /// A whole number, `unlimited` or `unset`.
     LimitOrUnset,
+    /// One line of 15 fields per account: name, UID, GID, shell, password state, minimum,
+    /// maximum, warning, inactive and expiry (each a number, or `-1` when empty),
+    /// `last_change_future`, `gid_known`, the mode of the home folder or `absent` or `unreadable`,
+    /// `system`, and `home_owned`, which is `-` when the home folder has no mode.
+    Accounts,
+    /// One line of 3 fields per group: name, GID, and the members with commas between them or `-`.
+    Groups,
+    /// `none`, or the absolute path of one login shell per line.
+    Shells,
+    /// One line of 5 fields per folder: the folder, `absent`, `relative` or its type
+    /// after links, mode, owner and group. The last three are `-` for `absent` and `relative`.
+    RootPath,
+    /// The three lines `umask_system <umask> -`, `umask_root <umask> -` and
+    /// `tmout <seconds> <readonly or not-readonly>`. A value is a number, `other` or `unset`.
+    ShellSettings,
 }
 
 /// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
@@ -240,6 +274,24 @@ pub enum FieldForm {
     PamWord,
     /// The arguments of a PAM rule, one word: joined by commas, or `-` for none.
     PamArguments,
+    /// The name of an account or a group: a word with escapes ([`valid_escaped`]) that does not
+    /// start with `+` or `-`.
+    Name,
+    /// The name of an owner or a group, or `-`.
+    NameOrNone,
+    /// The members of a group: words with escapes, joined by commas, or `-` for none.
+    Members,
+    /// A word with escapes ([`valid_escaped`]).
+    Escaped,
+    /// An absolute path with escapes ([`valid_escaped`]).
+    Path,
+    /// A number of days: a decimal as for [`Self::Count`], or `-1` for an empty field.
+    Days,
+    /// A mode of four octal digits, or one of these words.
+    ModeOr(&'static [&'static str]),
+    /// The value of a shell setting: the three octal digits of a umask, the seconds of `TMOUT`,
+    /// `other` or `unset`.
+    Setting,
 }
 
 impl FieldForm {
@@ -257,6 +309,18 @@ impl FieldForm {
             Self::PamWord | Self::PamArguments => {
                 !word.is_empty() && !word.contains(|c: char| c == ' ' || c.is_control())
             }
+            Self::Name => valid_name(word),
+            Self::NameOrNone => word == "-" || valid_name(word),
+            Self::Members => {
+                valid_escaped(word) && word.split(',').all(|member| !member.is_empty())
+            }
+            Self::Escaped => valid_escaped(word),
+            Self::Path => word.starts_with('/') && valid_escaped(word),
+            Self::Days => word == "-1" || valid_count(word),
+            Self::ModeOr(words) => valid_mode(word) || words.contains(&word),
+            Self::Setting => {
+                matches!(word, "unset" | "other") || valid_umask(word) || valid_count(word)
+            }
         }
     }
 
@@ -265,7 +329,8 @@ impl FieldForm {
     pub fn numbers(self) -> Option<(i64, i64)> {
         match self {
             Self::Port => Some((1, 65_535)),
-            Self::Count => Some((0, i64::from(u32::MAX))),
+            Self::Count | Self::Setting => Some((0, i64::from(u32::MAX))),
+            Self::Days => Some((-1, i64::from(u32::MAX))),
             Self::OneOf(_)
             | Self::UnitOrNone
             | Self::SeawallTable
@@ -273,7 +338,13 @@ impl FieldForm {
             | Self::Service
             | Self::SubState
             | Self::PamWord
-            | Self::PamArguments => None,
+            | Self::PamArguments
+            | Self::Name
+            | Self::NameOrNone
+            | Self::Members
+            | Self::Escaped
+            | Self::Path
+            | Self::ModeOr(_) => None,
         }
     }
 }
@@ -343,6 +414,29 @@ impl ValueForm {
                     (1..=20).contains(&digits.len()) && digits.bytes().all(|c| c.is_ascii_digit())
                 }
             }
+            Self::Accounts => value.split('\n').all(|line| {
+                self.split_fields(line)
+                    .is_some_and(|f| matches!(f[12], "absent" | "unreadable") == (f[14] == "-"))
+            }),
+            Self::Groups => value
+                .split('\n')
+                .all(|line| self.split_fields(line).is_some()),
+            Self::Shells => {
+                value == "none"
+                    || value
+                        .split('\n')
+                        .all(|line| self.split_fields(line).is_some())
+            }
+            Self::RootPath => value
+                .split('\n')
+                .all(|line| self.split_fields(line).is_some_and(|f| valid_folder(&f))),
+            Self::ShellSettings => {
+                let lines: Option<Vec<Vec<&str>>> = value
+                    .split('\n')
+                    .map(|line| self.split_fields(line))
+                    .collect();
+                lines.is_some_and(|lines| valid_shell_settings(&lines))
+            }
         }
     }
 
@@ -357,7 +451,12 @@ impl ValueForm {
             | Self::SeawallTables
             | Self::ActiveUnits
             | Self::GlobMeta
-            | Self::PamStack => true,
+            | Self::PamStack
+            | Self::Accounts
+            | Self::Groups
+            | Self::Shells
+            | Self::RootPath
+            | Self::ShellSettings => true,
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
@@ -390,7 +489,12 @@ impl ValueForm {
             | Self::UnitState
             | Self::ActiveUnits
             | Self::FileMeta
-            | Self::GlobMeta => &["unset", "absent", "none", "not-found"],
+            | Self::GlobMeta
+            | Self::Accounts
+            | Self::Groups
+            | Self::Shells
+            | Self::RootPath
+            | Self::ShellSettings => &["unset", "absent", "none", "not-found"],
         }
     }
 
@@ -434,6 +538,37 @@ impl ValueForm {
                 FieldForm::PamWord,
                 FieldForm::PamWord,
                 FieldForm::PamArguments,
+            ],
+            Self::Accounts => &[
+                FieldForm::Name,
+                FieldForm::Count,
+                FieldForm::Count,
+                FieldForm::Escaped,
+                FieldForm::OneOf(&["empty", "locked", "set", "in-passwd"]),
+                FieldForm::Days,
+                FieldForm::Days,
+                FieldForm::Days,
+                FieldForm::Days,
+                FieldForm::Days,
+                YES_NO,
+                YES_NO,
+                FieldForm::ModeOr(&["absent", "unreadable"]),
+                YES_NO,
+                FieldForm::OneOf(&["yes", "no", "-"]),
+            ],
+            Self::Groups => &[FieldForm::Name, FieldForm::Count, FieldForm::Members],
+            Self::Shells => &[FieldForm::Path],
+            Self::RootPath => &[
+                FieldForm::Escaped,
+                FieldForm::OneOf(&FOLDER_TYPES),
+                FieldForm::ModeOr(&["-"]),
+                FieldForm::NameOrNone,
+                FieldForm::NameOrNone,
+            ],
+            Self::ShellSettings => &[
+                FieldForm::OneOf(&["umask_system", "umask_root", "tmout"]),
+                FieldForm::Setting,
+                FieldForm::OneOf(&["-", "readonly", "not-readonly"]),
             ],
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
@@ -490,13 +625,28 @@ fn valid_count(value: &str) -> bool {
 }
 
 /// Whether a byte of a path or a name prints as itself: `!` to `~`, without the backslash.
-pub fn prints_plain(byte: u8) -> bool {
+fn prints_plain(byte: u8) -> bool {
     matches!(byte, b'!'..=b'~') && byte != b'\\'
 }
 
-/// Whether the word is a path or a name as `file_meta` and `glob_meta` print it: not empty, and
-/// each byte as itself ([`prints_plain`]), or else as a backslash and three octal digits. A byte
-/// has only one of the two forms, so two paths never print alike.
+/// A path or a name as one word: each byte that is not `!` to `~`, and the backslash, is a
+/// backslash and three octal digits. So a space or a line feed in a file name cannot look like
+/// another field or line.
+pub fn escape(bytes: &[u8]) -> String {
+    let mut word = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if prints_plain(byte) {
+            word.push(char::from(byte));
+        } else {
+            word.push_str(&format!("\\{byte:03o}"));
+        }
+    }
+    word
+}
+
+/// Whether the word is a path or a name as [`escape`] prints it: not empty, and each byte as itself
+/// ([`prints_plain`]), or else as a backslash and three octal digits. A byte has only one of the
+/// two forms, so two paths never print alike.
 fn valid_escaped(word: &str) -> bool {
     let mut rest = word.as_bytes();
     while let Some((&first, tail)) = rest.split_first() {
@@ -517,17 +667,18 @@ fn valid_escaped(word: &str) -> bool {
     !word.is_empty()
 }
 
+/// A mode of four octal digits.
+fn valid_mode(word: &str) -> bool {
+    word.len() == 4 && word.bytes().all(|c| matches!(c, b'0'..=b'7'))
+}
+
 /// The fields `<type> <mode> <owner> <group>`.
 fn valid_meta(text: &str) -> bool {
     let fields: Vec<&str> = text.split(' ').collect();
     let [kind, mode, owner, group] = fields[..] else {
         return false;
     };
-    FILE_TYPES.contains(&kind)
-        && mode.len() == 4
-        && mode.bytes().all(|c| matches!(c, b'0'..=b'7'))
-        && valid_escaped(owner)
-        && valid_escaped(group)
+    FILE_TYPES.contains(&kind) && valid_mode(mode) && valid_escaped(owner) && valid_escaped(group)
 }
 
 /// The lines of a value of [`ValueForm::GlobMeta`].
@@ -544,6 +695,45 @@ fn valid_glob_meta(value: &str) -> bool {
         last = path;
     }
     true
+}
+
+/// The name of an account or a group: a word with escapes that does not start with `+` or `-`,
+/// which mark an NIS entry.
+fn valid_name(word: &str) -> bool {
+    valid_escaped(word) && !word.starts_with(['+', '-'])
+}
+
+/// The last three octal digits of a umask.
+fn valid_umask(word: &str) -> bool {
+    word.len() == 3 && word.bytes().all(|c| matches!(c, b'0'..=b'7'))
+}
+
+/// The fields of a line of [`ValueForm::RootPath`], each of its own form: an absolute folder with
+/// its metadata or `absent`, or a relative one.
+fn valid_folder(fields: &[&str]) -> bool {
+    let absolute = fields[0].starts_with('/');
+    let no_meta = fields[2..].iter().all(|f| *f == "-");
+    match fields[1] {
+        "absent" => absolute && no_meta,
+        "relative" => !absolute && no_meta,
+        _ => absolute && !fields[2..].contains(&"-"),
+    }
+}
+
+/// The lines of a value of [`ValueForm::ShellSettings`], each field of its own form.
+fn valid_shell_settings(lines: &[Vec<&str>]) -> bool {
+    let [system, root, tmout] = lines else {
+        return false;
+    };
+    let unknown = |value: &str| matches!(value, "unset" | "other");
+    let umask = |line: &[&str], name: &str| {
+        line[0] == name && (unknown(line[1]) || valid_umask(line[1])) && line[2] == "-"
+    };
+    umask(system, "umask_system")
+        && umask(root, "umask_root")
+        && tmout[0] == "tmout"
+        && (unknown(tmout[1]) || valid_count(tmout[1]))
+        && tmout[2] != "-"
 }
 
 /// A value of [`ValueForm::ApproverKeys`].
@@ -621,11 +811,21 @@ pub enum Fact {
     PamStack,
     /// `limits <item>`
     Limits,
+    /// `accounts`
+    Accounts,
+    /// `groups`
+    Groups,
+    /// `shells`
+    Shells,
+    /// `root_path`
+    RootPath,
+    /// `shell_settings`
+    ShellSettings,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 25] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -646,6 +846,11 @@ impl Fact {
         Self::ConfigValue,
         Self::PamStack,
         Self::Limits,
+        Self::Accounts,
+        Self::Groups,
+        Self::Shells,
+        Self::RootPath,
+        Self::ShellSettings,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -681,7 +886,12 @@ impl Fact {
             | Self::ListeningPorts
             | Self::FirewallInput
             | Self::SeawallTables
-            | Self::ActiveUnits => &[],
+            | Self::ActiveUnits
+            | Self::Accounts
+            | Self::Groups
+            | Self::Shells
+            | Self::RootPath
+            | Self::ShellSettings => &[],
         }
     }
 
@@ -708,6 +918,11 @@ impl Fact {
             Self::ConfigValue => ValueForm::ConfigValue,
             Self::PamStack => ValueForm::PamStack,
             Self::Limits => ValueForm::LimitOrUnset,
+            Self::Accounts => ValueForm::Accounts,
+            Self::Groups => ValueForm::Groups,
+            Self::Shells => ValueForm::Shells,
+            Self::RootPath => ValueForm::RootPath,
+            Self::ShellSettings => ValueForm::ShellSettings,
         }
     }
 
@@ -719,7 +934,8 @@ impl Fact {
 
     /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
     /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports`,
-    /// `active_units`, `glob_meta` and `pam_stack`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
+    /// `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and [`MAX_OUTPUT`] for
+    /// every other fact of [`FACTS`].
     pub fn max_output(self) -> usize {
         match self {
             Self::SshPasswordLogin
@@ -737,10 +953,16 @@ impl Fact {
             | Self::Unit
             | Self::FileMeta
             | Self::ConfigValue
-            | Self::Limits => MAX_OUTPUT,
-            Self::ListeningPorts | Self::ActiveUnits | Self::GlobMeta | Self::PamStack => {
-                MAX_LONG_OUTPUT
-            }
+            | Self::Limits
+            | Self::Shells
+            | Self::RootPath
+            | Self::ShellSettings => MAX_OUTPUT,
+            Self::ListeningPorts
+            | Self::ActiveUnits
+            | Self::GlobMeta
+            | Self::PamStack
+            | Self::Accounts
+            | Self::Groups => MAX_LONG_OUTPUT,
         }
     }
 
@@ -824,6 +1046,11 @@ mod tests {
                 "config_value",
                 "pam_stack",
                 "limits",
+                "accounts",
+                "groups",
+                "shells",
+                "root_path",
+                "shell_settings",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -835,7 +1062,12 @@ mod tests {
         for fact in Fact::ALL {
             let want = if matches!(
                 fact,
-                Fact::ListeningPorts | Fact::ActiveUnits | Fact::GlobMeta | Fact::PamStack
+                Fact::ListeningPorts
+                    | Fact::ActiveUnits
+                    | Fact::GlobMeta
+                    | Fact::PamStack
+                    | Fact::Accounts
+                    | Fact::Groups
             ) {
                 262_144
             } else {
@@ -952,6 +1184,11 @@ mod tests {
         assert_eq!(Fact::ActiveUnits.value_form(), ValueForm::ActiveUnits);
         assert_eq!(Fact::FileMeta.value_form(), ValueForm::FileMeta);
         assert_eq!(Fact::GlobMeta.value_form(), ValueForm::GlobMeta);
+        assert_eq!(Fact::Accounts.value_form(), ValueForm::Accounts);
+        assert_eq!(Fact::Groups.value_form(), ValueForm::Groups);
+        assert_eq!(Fact::Shells.value_form(), ValueForm::Shells);
+        assert_eq!(Fact::RootPath.value_form(), ValueForm::RootPath);
+        assert_eq!(Fact::ShellSettings.value_form(), ValueForm::ShellSettings);
         for fact in Fact::ALL {
             let form = fact.value_form();
             let several = [
@@ -964,6 +1201,11 @@ mod tests {
                 Fact::ActiveUnits,
                 Fact::GlobMeta,
                 Fact::PamStack,
+                Fact::Accounts,
+                Fact::Groups,
+                Fact::Shells,
+                Fact::RootPath,
+                Fact::ShellSettings,
             ];
             assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
             let fields = match fact {
@@ -974,6 +1216,10 @@ mod tests {
                 Fact::Unit => 2,
                 Fact::ActiveUnits => 5,
                 Fact::PamStack => 4,
+                Fact::Accounts => 15,
+                Fact::Groups | Fact::ShellSettings => 3,
+                Fact::Shells => 1,
+                Fact::RootPath => 5,
                 _ => 0,
             };
             assert_eq!(form.fields().len(), fields, "{fact:?}");
@@ -1147,6 +1393,204 @@ mod tests {
         ] {
             assert!(!Fact::GlobMeta.can_print(value), "{value:?}");
         }
+    }
+
+    /// Replaces field `n`, from 1, of a line.
+    fn with(line: &str, n: usize, field: &str) -> String {
+        let mut fields: Vec<&str> = line.split(' ').collect();
+        fields[n - 1] = field;
+        fields.join(" ")
+    }
+
+    /// Checks one form: `good` line with each replacement of a field, good and bad, and the
+    /// rules that every form of fields has.
+    fn field_cases(form: ValueForm, good: &str, cases: &[(usize, &[&str], &[&str])]) {
+        assert!(form.check(good), "{good:?}");
+        assert!(form.check(&format!("{good}\n{good}")), "two lines");
+        for bad in [
+            String::new(),
+            format!("{good}\n"),
+            format!("\n{good}"),
+            format!("{good} "),
+            format!(" {good}"),
+            format!("{good} x"),
+            format!("{good}\nnone"),
+            good.rsplit_once(' ').unwrap().0.to_string(),
+            good.replacen(' ', "  ", 1),
+            good.replacen(' ', "\t", 1),
+        ] {
+            assert!(!form.check(&bad), "{bad:?}");
+        }
+        for (n, accepted, refused) in cases {
+            for field in *accepted {
+                let line = with(good, *n, field);
+                assert!(form.check(&line), "{line:?}");
+            }
+            for field in refused
+                .iter()
+                .chain(&["", "\u{e9}", "a\\", "a\\141", "\\400"])
+            {
+                let line = with(good, *n, field);
+                assert!(!form.check(&line), "{line:?}");
+            }
+        }
+    }
+
+    const ID_GOOD: &[&str] = &["0", "1", "4294967295"];
+    const ID_BAD: &[&str] = &[
+        "00",
+        "01",
+        "+1",
+        "-1",
+        "4294967296",
+        "x",
+        "99999999999999999999",
+    ];
+    const NAME_GOOD: &[&str] = &["a", "Bob", "a\\040b", "a\\134", "\\303\\251", "~", "!"];
+    const NAME_BAD: &[&str] = &["+", "-", "+nis", "-nis"];
+    const YES_NO: &[&str] = &["yes", "no"];
+    const NOT_YES_NO: &[&str] = &["-", "Yes", "true"];
+
+    #[test]
+    fn accounts_value_form() {
+        let days: (&[&str], &[&str]) = (
+            &["-1", "0", "4294967295"],
+            &["-", "-0", "-2", "01", "4294967296", "x"],
+        );
+        let good = "root 0 0 /bin/bash locked 0 99999 7 -1 -1 no yes 0700 yes yes";
+        field_cases(
+            ValueForm::Accounts,
+            good,
+            &[
+                (1, NAME_GOOD, NAME_BAD),
+                (2, ID_GOOD, ID_BAD),
+                (3, ID_GOOD, ID_BAD),
+                (4, &["/bin/sh", "x", "-"], &[]),
+                (5, &["empty", "locked", "set", "in-passwd"], &["x", "Set"]),
+                (6, days.0, days.1),
+                (7, days.0, days.1),
+                (8, days.0, days.1),
+                (9, days.0, days.1),
+                (10, days.0, days.1),
+                (11, YES_NO, NOT_YES_NO),
+                (12, YES_NO, NOT_YES_NO),
+                (
+                    13,
+                    &["0000", "7777"],
+                    &["700", "00700", "0800", "absent", "unreadable", "-"],
+                ),
+                (14, YES_NO, NOT_YES_NO),
+                (15, YES_NO, NOT_YES_NO),
+            ],
+        );
+        for word in ["absent", "unreadable"] {
+            let no_mode = with(&with(good, 13, word), 15, "-");
+            assert!(ValueForm::Accounts.check(&no_mode));
+            assert!(!ValueForm::Accounts.check(&with(&no_mode, 15, "yes")));
+        }
+        assert!(!ValueForm::Accounts.check("none"));
+    }
+
+    #[test]
+    fn groups_value_form() {
+        field_cases(
+            ValueForm::Groups,
+            "adm 4 syslog,alice",
+            &[
+                (1, NAME_GOOD, NAME_BAD),
+                (2, ID_GOOD, ID_BAD),
+                (3, &["-", "a", "a,b,c"], &[",", "a,", ",a", "a,,b"]),
+            ],
+        );
+        assert!(!ValueForm::Groups.check("none"));
+    }
+
+    #[test]
+    fn shells_value_form() {
+        for value in ["none", "/", "/bin/sh", "/bin/sh\n/bin/bash", "/a\\040b"] {
+            assert!(ValueForm::Shells.check(value), "{value:?}");
+        }
+        for value in [
+            "",
+            "bin/sh",
+            "/bin/sh\n",
+            "/bin/sh\nnone",
+            "/bin/sh x",
+            "/a\\",
+            "/\u{e9}",
+        ] {
+            assert!(!ValueForm::Shells.check(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn root_path_value_form() {
+        let good = "/usr/bin directory 0755 root root";
+        field_cases(
+            ValueForm::RootPath,
+            good,
+            &[
+                (1, &["/", "/a\\040b"], &[".", "bin", "-"]),
+                (2, &FOLDER_TYPES[2..], &["absent", "relative", "link", "-"]),
+                (3, &["0000", "7777"], &["755", "0855", "-"]),
+                (4, &["1000", "alice"], &["-"]),
+                (5, &["1000", "staff"], &["-"]),
+            ],
+        );
+        for value in ["/x absent - - -", ". relative - - -", "bin relative - - -"] {
+            assert!(ValueForm::RootPath.check(value), "{value:?}");
+        }
+        for value in [
+            "none",
+            "/x relative - - -",
+            ". absent - - -",
+            "/x absent 0755 - -",
+            "/x absent - root -",
+            "/x absent - - root",
+            "/x absent",
+        ] {
+            assert!(!ValueForm::RootPath.check(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn shell_settings_value_form() {
+        let value = |system: &str, root: &str, tmout: &str| {
+            format!("umask_system {system} -\numask_root {root} -\ntmout {tmout}")
+        };
+        for (system, root, tmout) in [
+            ("unset", "unset", "unset not-readonly"),
+            ("027", "000", "900 readonly"),
+            ("777", "other", "0 not-readonly"),
+            ("other", "077", "other readonly"),
+        ] {
+            let value = value(system, root, tmout);
+            assert!(ValueForm::ShellSettings.check(&value), "{value:?}");
+        }
+        let good = value("027", "027", "900 readonly");
+        let bad = [
+            String::new(),
+            "none".to_string(),
+            format!("{good}\n"),
+            good.replace("umask_root", "umask_system"),
+            good.replace("umask_system", "umask"),
+            good.replace("tmout", "TMOUT"),
+            good.rsplit_once('\n').unwrap().0.to_string(),
+            good.split_once('\n').unwrap().1.to_string(),
+            value("0027", "027", "900 readonly"),
+            value("028", "027", "900 readonly"),
+            value("", "027", "900 readonly"),
+            value("027", "27", "900 readonly"),
+            value("027", "027", "0900 readonly"),
+            value("027", "027", "-1 readonly"),
+            value("027", "027", "900"),
+            value("027", "027", "900 -"),
+            value("027 x", "027", "900 readonly"),
+        ];
+        for value in &bad {
+            assert!(!ValueForm::ShellSettings.check(value), "{value:?}");
+        }
+        assert!(!ValueForm::ShellSettings.check("umask_system unset -"));
     }
 
     #[test]
@@ -1461,6 +1905,11 @@ mod tests {
             Fact::FirewallInput,
             Fact::SeawallTables,
             Fact::ActiveUnits,
+            Fact::Accounts,
+            Fact::Groups,
+            Fact::Shells,
+            Fact::RootPath,
+            Fact::ShellSettings,
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }

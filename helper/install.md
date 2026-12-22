@@ -233,7 +233,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta` and `pam_stack`. These print one plan id, key, value, keyword, socket, table, service, file or rule per line. `config_value` takes two arguments. Every other fact takes at most one.
+`seawall-helper inspect <fact> [<argument>...]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units`, `glob_meta`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path` and `shell_settings`. These print one plan id, key, value, keyword, socket, table, service, file, rule, account, group, shell, folder or setting per line. `config_value` takes two arguments. Every other fact takes at most one.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -257,6 +257,11 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `config_value` | A file id and one of its keys, from the table in "Configuration files" | The value that the program of the file uses, `present` for a key that has no value of its own, or `unset` |
 | `pam_stack` | `common-auth`, `common-password`, `login` or `su` | The rules of the PAM service, one per line as `<type> <control> <module> <arguments>`, `absent` when the service has no file, or `none` when it has no rule |
 | `limits` | A limit item that matches `^[a-z]{2,16}$`, such as `core` | The hard limit for every user: a whole number, `unlimited` or `unset` |
+| `accounts` | None | One line for each account of `/etc/passwd`, with 15 fields. "The account and login files" lists them. A file with no account exits 1 |
+| `groups` | None | `<name> <GID> <members>` for each group of `/etc/group`. The members are separated by commas, and `-` stands for none. A file with no group exits 1 |
+| `shells` | None | The path of each line of `/etc/shells`, or `none` |
+| `root_path` | None | `<folder> <type> <mode> <owner> <group>` for each folder of root's `PATH`. The type is `directory`, or another file type such as `file`. It is `absent` for a folder that does not exist and `relative` for one that does not start with `/`. The last three fields are then `-` |
+| `shell_settings` | None | Three lines: `umask_system <value> -`, `umask_root <value> -` and `tmout <value> <readonly or not-readonly>`. The value is a number, `unset` when no file sets it, or `other` when the helper cannot tell it |
 
 `file_meta` and `glob_meta` print the metadata of files, never their content:
 
@@ -324,6 +329,11 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `config_value <file id> <key>` | The files of the file id, in the table in "Configuration files", with their drop-ins and the files that they include |
 | `pam_stack <service>` | `/etc/pam.d/<service>`, else `/usr/lib/pam.d/<service>`, and the files that it includes |
 | `limits <item>` | `/etc/security/limits.conf`, then `/etc/security/limits.d/*.conf` |
+| `accounts` | `/etc/passwd`, `/etc/shadow` and `/etc/group`, `UID_MIN` in `/etc/login.defs`, and the owner and mode of each home folder |
+| `groups` | `/etc/group` |
+| `shells` | `/etc/shells` |
+| `root_path` | `ENV_SUPATH` in `/etc/login.defs`, `PATH` in `/etc/environment`, the names in `/etc/passwd` and `/etc/group`, and the owner and mode of each folder |
+| `shell_settings` | `/etc/profile`, `/etc/bash.bashrc`, `/etc/profile.d/*.sh`, the first of `.bash_profile`, `.bash_login` and `.profile` in `/root`, and `.bashrc` there |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
@@ -370,6 +380,61 @@ auth requisite pam_deny.so -
 ```
 
 When an included PAM file is missing, or a file has a rule that PAM cannot use, `pam_stack` exits 1.
+
+### The account and login files
+
+`accounts`, `groups`, `shells`, `root_path` and `shell_settings` read files and run no program. They see the local files only, so an account from LDAP or another name service is not in them.
+
+Each line of `accounts` has these fields:
+
+| Field | Value |
+| --- | --- |
+| 1 to 3 | The name, the UID and the GID |
+| 4 | The login shell. `/bin/sh` for an empty field, as the login programs read it |
+| 5 | The password: `empty`, `locked`, `set`, or `in-passwd` when `/etc/passwd` itself holds a hash. The helper never prints the hash |
+| 6 to 10 | The minimum age, the maximum age, the warning, the inactive days and the expiry date of `/etc/shadow`. `-1` for an empty field |
+| 11 | `yes` when the date of the last password change is after today, else `no` |
+| 12 | `yes` when `/etc/group` has the GID, else `no` |
+| 13 | The mode of the home folder in four octal digits, `absent`, or `unreadable` when the helper cannot read it |
+| 14 | `yes` when the UID is below `UID_MIN`, 1000 when no file sets it, else `no` |
+| 15 | `yes` when the account owns its home folder, `no` when another UID does, or `-` when the folder is absent or unreadable |
+
+An account with `x` in `/etc/passwd` and no line in `/etc/shadow` is `locked`, because no password matches it, although `passwd -S` shows `P`. A home field that does not start with `/` counts as `absent`.
+
+A name, a path or a shell can hold a space, a backslash or a byte that is not printable ASCII. Each prints as a backslash and three octal digits, such as `\040` for a space. So every line has the same number of fields.
+
+These facts exit 1 when:
+
+*   `/etc/passwd`, `/etc/shadow` or `/etc/group` is missing, for a fact that reads it.
+*   A line of one of these files has an unexpected form. Examples are a missing field and an NIS entry that starts with `+`. Empty lines and lines that start with `#` are skipped.
+*   One of the other files exists, but the helper cannot read it. A missing one counts as empty.
+*   `UID_MIN` is not a decimal number, or starts with a zero, for `accounts`.
+*   A line of `/etc/environment` ends in a backslash, for `root_path`. Debian and Ubuntu join such a line to the next one in different ways.
+*   The helper cannot read the owner and mode of a folder of `PATH`, for `root_path`.
+*   The value is over 256 KiB for `accounts` or `groups`, or over 64 KiB for another fact.
+
+An account can make its own home folder unreadable, with a FUSE mount that root cannot enter or a loop of links. `accounts` then prints `unreadable` for that account. The other lines do not change.
+
+A home folder on a network mount that hangs blocks the helper until the mount answers. The caller's timeout ends the read, and a batch loses this fact and every later one. A home folder that is not mounted yet can print `absent`.
+
+When `/etc/login.defs` has no `ENV_SUPATH`, `root_path` lists the built-in folders of `su` and `login` instead: `/usr/local/sbin`, `/usr/local/bin`, `/usr/sbin`, `/usr/bin`, `/sbin` and `/bin`. The programs of the two distributions differ, so the list holds the folders of all of them.
+
+`root_path` follows links, because `/bin` and `/sbin` are links with mode 0777. An empty element of `PATH` prints `.`. The owner and the group of id 0 print as `root`, also when another name has id 0. An id with no name prints as a number, and so does another id that is named `root`. The fact does not read the `PATH` that `/etc/profile` or root's own files set.
+
+`shell_settings` reads what an interactive login bash of root reads, and runs nothing. It puts each file at the line that sources it, because a later line wins:
+
+*   `umask_system` and `tmout` come from `/etc/profile`, with `/etc/bash.bashrc` and the files of `/etc/profile.d` where it sources them. A file that it does not source does not count. On Debian 13, `/etc/profile` skips some files of `/etc/profile.d`, and so does the helper. Both take only names of letters, digits, `_`, `-` and `.`.
+*   `umask_root` is the last umask of those files and of root's profile, with root's `.bashrc` where the profile sources it.
+*   A umask prints as three octal digits. A symbolic or computed one, such as `u=rwx,g=rx`, is `other`.
+*   `TMOUT` prints as a decimal number, and `0` means no timeout. After `readonly TMOUT`, later assignments do not count, as in the shell.
+
+The helper does not evaluate the shell code, so `shell_settings` can differ from a real login:
+
+*   A line inside a condition, a function or a here-document counts as run.
+*   The helper does not see a umask or `TMOUT` that `eval`, a called program or a file sourced in another way sets.
+*   Commands in parentheses or backquotes do not count, because they run in another shell.
+*   A umask or `TMOUT` in a pipeline or a background command counts, although bash runs it in another shell.
+*   A quote or a parenthesis can still be open at the end of a file. The umask and `TMOUT` of that file are then `other`. An apostrophe in a here-document can cause this. Two of them hide the lines between them.
 
 ### A batch of facts
 
