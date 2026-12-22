@@ -1,0 +1,2 @@
+server ntp1.example.com iburst maxpoll 9
+# seawall-fixture-secret-44

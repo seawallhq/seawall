@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::Class;
 use crate::compare::Comparison;
-use crate::library::{Check, Fix, Read, ReadKey, UNSET_WORDS};
+use crate::library::{Check, Fix, Read, ReadKey};
 
 /// The 17 areas, one per line: the names of the area files.
 const AREAS: &str = include_str!("areas.txt");
@@ -451,7 +451,9 @@ fn parse_read(
         by_distribution.insert(distribution, parsed);
     }
     let unset_key = format!("{key}.unset_is");
-    let can_print_unset = UNSET_WORDS.iter().any(|w| fact.can_print(w));
+    // The words that the fact prints when the thing it reads is not set.
+    let unset_words = fact.value_form().unset_words();
+    let can_print_unset = unset_words.iter().any(|w| fact.can_print(w));
     let unset_is_finding = match (can_print_unset, raw.unset_is.as_deref()) {
         (true, None) => {
             return Err(FormatError::BadUnsetIs(at.key(

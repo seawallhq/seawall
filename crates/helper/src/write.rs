@@ -169,7 +169,7 @@ impl Target for RealTarget {
     }
 
     fn read_fact(&self, fact: Fact, argument: Option<&str>) -> String {
-        inspect::run(fact, argument).unwrap_or_default()
+        inspect::run(fact, argument.as_slice()).unwrap_or_default()
     }
 
     fn self_cgroup(&self) -> Option<String> {

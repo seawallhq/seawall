@@ -19,12 +19,12 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 
 /// The number of refused cases: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
-/// delays, 13 extra and missing arguments, 11 x 22 metacharacter cases and 33 inspect refusals.
-/// Then one refusal for each of the 3 facts of the network and the firewall. Then come the cases of
-/// `unit`, 2 word counts, 13 names and 10 metacharacter cases, and 1 for `active_units`. Last is 1
-/// for `load-tables`.
+/// delays, 13 extra and missing arguments, 11 x 26 metacharacter cases and 33 inspect refusals.
+/// Then one refusal for each of the 3 facts of the network and the firewall. Then the cases of
+/// `unit`, 2 word counts, 13 names and 10 metacharacter cases, and 1 for `active_units`. Then come
+/// 1 for `load-tables`, 10 cases of `config_value`, 5 of `pam_stack` and 6 of `limits`.
 pub const REFUSED_COUNT: usize =
-    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 22 + 33 + 3 + 2 + 13 + 10 + 1 + 1;
+    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 26 + 33 + 3 + 2 + 13 + 10 + 1 + 1 + 10 + 5 + 6;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -45,6 +45,9 @@ pub const METAS: [Option<&str>; 11] = [
 const PORT: &str = "the port is not valid";
 const ADDRESSES: &str = "the list of allowed addresses is not valid";
 const ACCOUNT_NAME: &str = "the account name is not valid";
+const CONFIG_KEY: &str = "the file id with its key is not valid";
+const PAM_SERVICE: &str = "the PAM service is not valid";
+const LIMIT_ITEM: &str = "the limit item is not valid";
 const PLAN_ID: &str = "the plan id is not valid";
 const KEYWORD: &str = "the keyword is not valid";
 const UNIT_NAME: &str = "the unit name is not valid";
@@ -57,8 +60,8 @@ pub fn long_id() -> String {
     "a".repeat(65)
 }
 
-/// The refused cases, in the order of the shell script, then those of `unit` and
-/// `active_units`.
+/// The refused cases, in the order of the shell script, then those of the facts that it did not
+/// have.
 pub fn refused() -> Vec<Refused> {
     let mut cases = Vec::new();
     let mut add = |words: &[&str], reason: &str| {
@@ -240,6 +243,16 @@ pub fn refused() -> Vec<Refused> {
         add(&["inspect", "sshd_option", &m("banner")], KEYWORD);
         add(&["inspect", "file_meta", &m("shadow")], PATH_ID);
         add(&["inspect", "glob_meta", &m("sudoers_d")], GLOB_ID);
+        add(
+            &["inspect", "config_value", &m("faillock"), "deny"],
+            CONFIG_KEY,
+        );
+        add(
+            &["inspect", "config_value", "faillock", &m("deny")],
+            CONFIG_KEY,
+        );
+        add(&["inspect", "pam_stack", &m("su")], PAM_SERVICE);
+        add(&["inspect", "limits", &m("core")], LIMIT_ITEM);
     }
 
     // The inspect refusals stay.
@@ -363,6 +376,42 @@ pub fn refused() -> Vec<Refused> {
 
     // The mode of the boot unit.
     add(&["load-tables", "x"], "load-tables takes no argument");
+
+    for words in [&[][..], &["faillock"], &["faillock", "deny", "extra"]] {
+        add(
+            &[&["inspect", "config_value"], words].concat(),
+            "config_value takes a file id and a key",
+        );
+    }
+    for (id, key) in [
+        ("shadow", "deny"),
+        ("/etc/security/faillock.conf", "deny"),
+        ("faillock", "minlen"),
+        ("faillock", "Deny"),
+        ("faillock", ""),
+        ("limits", "core"),
+        ("grub_defaults", "GRUB_CMDLINE_LINUX"),
+    ] {
+        add(&["inspect", "config_value", id, key], CONFIG_KEY);
+    }
+    for words in [&[][..], &["su", "extra"]] {
+        add(
+            &[&["inspect", "pam_stack"], words].concat(),
+            "pam_stack takes one PAM service",
+        );
+    }
+    for service in ["sshd", "../login", "/etc/pam.d/login"] {
+        add(&["inspect", "pam_stack", service], PAM_SERVICE);
+    }
+    for words in [&[][..], &["core", "extra"]] {
+        add(
+            &[&["inspect", "limits"], words].concat(),
+            "limits takes one limit item",
+        );
+    }
+    for item in ["c", "abcdefghijklmnopq", "Core", "c0re"] {
+        add(&["inspect", "limits", item], LIMIT_ITEM);
+    }
     cases
 }
 
@@ -417,6 +466,15 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
     }
     for (id, _) in protocol::tables::GLOB_PATTERNS {
         calls.push(owned(&["inspect", "glob_meta", id]));
+    }
+    for (id, key) in protocol::tables::CONFIG_KEYS {
+        calls.push(owned(&["inspect", "config_value", id, key]));
+    }
+    for service in protocol::tables::PAM_SERVICES {
+        calls.push(owned(&["inspect", "pam_stack", service]));
+    }
+    for item in ["as", "core", "maxsyslogins", "abcdefghijklmnop"] {
+        calls.push(owned(&["inspect", "limits", item]));
     }
     calls
 }

@@ -137,6 +137,50 @@ pub fn exists_or_link(path: &Path) -> bool {
     rustix::fs::lstat(path).is_ok()
 }
 
+/// What a path is after its links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A folder.
+    Folder,
+    /// The null device: `systemd` reads a link to `/dev/null` as an empty file.
+    Null,
+    /// Anything else.
+    Other,
+}
+
+/// What the path is after its links, or `None` when it does not exist, as for a link to nothing.
+pub fn kind(path: &Path) -> Result<Option<Kind>, FsError> {
+    let stat = match rustix::fs::stat(path) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(Some(match FileType::from_raw_mode(stat.st_mode) {
+        FileType::RegularFile => Kind::File,
+        FileType::Directory => Kind::Folder,
+        FileType::CharacterDevice if stat.st_rdev == rustix::fs::makedev(1, 3) => Kind::Null,
+        _ => Kind::Other,
+    }))
+}
+
+/// Whether the owner of the file can execute it. Links are followed.
+pub fn is_executable(path: &Path) -> Result<bool, FsError> {
+    Ok(rustix::fs::stat(path)?.st_mode & 0o100 != 0)
+}
+
+/// The names in a folder of configuration files. Links on its path are followed, as the programs
+/// that own the files do. An invalid UTF-8 byte of a name becomes U+FFFD, so the read of such a
+/// file fails and does not go unnoticed.
+pub fn list_config(dir: &Path) -> Result<Vec<String>, FsError> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        names.push(entry?.file_name().to_string_lossy().into_owned());
+    }
+    Ok(names)
+}
+
 /// Whether the path is a directory after links: the shell's `[ -d ]`.
 fn is_dir(path: &Path) -> bool {
     rustix::fs::stat(path).is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::Directory)
@@ -1165,6 +1209,60 @@ mod tests {
             read_config(&s.0.join("absent")),
             Err(FsError::Io(_))
         ));
+    }
+
+    #[test]
+    fn kinds_of_paths() {
+        let s = Scratch::new("kind");
+        let is = |name: &str| kind(&s.0.join(name)).unwrap();
+        s.file("file", "");
+        symlink("file", s.0.join("link")).unwrap();
+        symlink("nothing", s.0.join("dangling")).unwrap();
+        symlink("/dev/null", s.0.join("masked")).unwrap();
+        symlink("/dev/zero", s.0.join("zero")).unwrap();
+        assert_eq!(is("file"), Some(Kind::File));
+        assert_eq!(is("link"), Some(Kind::File));
+        assert_eq!(is("."), Some(Kind::Folder));
+        assert_eq!(is("masked"), Some(Kind::Null));
+        assert_eq!(is("zero"), Some(Kind::Other));
+        assert_eq!(is("dangling"), None);
+        assert_eq!(is("absent"), None);
+        assert!(kind(&s.0.join("file/x")).is_err());
+    }
+
+    #[test]
+    fn only_the_bit_of_the_owner_makes_a_file_executable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let s = Scratch::new("executable");
+        s.file("file", "");
+        symlink("file", s.0.join("link")).unwrap();
+        for (mode, want) in [(0o644, false), (0o611, false), (0o744, true), (0o755, true)] {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(s.0.join("file"), permissions).unwrap();
+            assert_eq!(is_executable(&s.0.join("file")).unwrap(), want, "{mode:o}");
+            assert_eq!(is_executable(&s.0.join("link")).unwrap(), want, "{mode:o}");
+        }
+        assert!(is_executable(&s.0.join("absent")).is_err());
+    }
+
+    #[test]
+    fn list_config_follows_links_and_gives_errors() {
+        let s = Scratch::new("list");
+        std::fs::create_dir(s.0.join("d")).unwrap();
+        s.file("d/a.conf", "");
+        std::fs::write(s.0.join("d").join(OsStr::from_bytes(b"\xff.conf")), "").unwrap();
+        symlink("d", s.0.join("link")).unwrap();
+        let mut names = list_config(&s.0.join("link")).unwrap();
+        names.sort();
+        assert_eq!(names, ["a.conf", "\u{FFFD}.conf"]);
+        assert!(read_config(&s.0.join("d").join(&names[1])).is_err());
+        let error = |name: &str| match list_config(&s.0.join(name)) {
+            Err(FsError::Io(e)) => e.kind(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(error("absent"), io::ErrorKind::NotFound);
+        assert_eq!(error("d/a.conf"), io::ErrorKind::NotADirectory);
     }
 
     #[test]

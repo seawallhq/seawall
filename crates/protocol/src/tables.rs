@@ -1,5 +1,9 @@
 //! The tables that the helper holds, and the programs that the helper runs.
 //!
+//! The tables of the facts name what `inspect` can read: the configuration files and their keys
+//! ([`CONFIG_FILES`], [`CONFIG_KEYS`]), the PAM services ([`PAM_SERVICES`]) and the module arguments
+//! that it prints ([`PAM_ARGUMENTS`]).
+//!
 //! The table of a step type holds the names of the Fix column of
 //! docs/designs/check_library_catalogue.md, and tests/tables_tests.rs keeps the two equal.
 //! [`PATH_FILES`] and [`GLOB_PATTERNS`] hold the path behind each path id and the patterns behind
@@ -772,6 +776,261 @@ pub fn patterns_of(id: &str) -> Option<&'static [&'static str]> {
 fn value_of<T: Copy>(table: &[(&str, T)], id: &str) -> Option<T> {
     table.iter().find(|(key, _)| *key == id).map(|(_, v)| *v)
 }
+
+/// How `config_value` reads a configuration file: the syntax of the program that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigParser {
+    /// `/etc/login.defs`: `KEY value`, the last line wins.
+    LoginDefs,
+    /// `/etc/default/useradd`: `KEY=value`, the last line wins.
+    UseraddDefaults,
+    /// `pwquality.conf`: `key = value`. The main file is read after its drop-ins.
+    Pwquality,
+    /// `faillock.conf`: `key = value`.
+    Faillock,
+    /// A file with sections, read as `systemd-analyze cat-config` reads it.
+    Systemd {
+        /// The section that holds the keys.
+        section: &'static str,
+    },
+    /// `chrony.conf` with the files that it includes.
+    Chrony,
+    /// `auditd.conf`: `key = value`.
+    Auditd,
+    /// `rsyslog.conf` with the files that it includes.
+    Rsyslog,
+    /// `ssh_config` with the files that it includes. The first value wins.
+    SshClient,
+    /// `aide.conf` with the files that it includes.
+    Aide,
+    /// No fact reads a key of this file. The fact `limits` reads the limits files.
+    NoKey,
+}
+
+/// A configuration file of [`CONFIG_FILES`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigFile {
+    /// The file id: the first argument word of `config_value`.
+    pub id: &'static str,
+    /// The paths of the main file. The first one that exists is read.
+    pub main: &'static [&'static str],
+    /// The folders whose `*.conf` files are read with the main file. Of two files with one name,
+    /// the one in the first folder counts.
+    pub drop_ins: &'static [&'static str],
+    /// The syntax of the file.
+    pub parser: ConfigParser,
+}
+
+/// A file of systemd: the main file and its drop-in folders, in the four folders that systemd
+/// searches, in its order.
+macro_rules! systemd_file {
+    ($id:literal, $name:literal, $section:literal) => {
+        ConfigFile {
+            id: $id,
+            main: &[
+                concat!("/etc/systemd/", $name),
+                concat!("/run/systemd/", $name),
+                concat!("/usr/local/lib/systemd/", $name),
+                concat!("/usr/lib/systemd/", $name),
+            ],
+            drop_ins: &[
+                concat!("/etc/systemd/", $name, ".d"),
+                concat!("/run/systemd/", $name, ".d"),
+                concat!("/usr/local/lib/systemd/", $name, ".d"),
+                concat!("/usr/lib/systemd/", $name, ".d"),
+            ],
+            parser: ConfigParser::Systemd { section: $section },
+        }
+    };
+}
+
+/// The configuration files that the helper reads, table `config_files`.
+pub const CONFIG_FILES: [ConfigFile; 15] = [
+    ConfigFile {
+        id: "login_defs",
+        main: &["/etc/login.defs"],
+        drop_ins: &[],
+        parser: ConfigParser::LoginDefs,
+    },
+    ConfigFile {
+        id: "useradd_defaults",
+        main: &["/etc/default/useradd"],
+        drop_ins: &[],
+        parser: ConfigParser::UseraddDefaults,
+    },
+    ConfigFile {
+        id: "pwquality",
+        main: &["/etc/security/pwquality.conf"],
+        drop_ins: &["/etc/security/pwquality.conf.d"],
+        parser: ConfigParser::Pwquality,
+    },
+    ConfigFile {
+        id: "faillock",
+        main: &["/etc/security/faillock.conf"],
+        drop_ins: &[],
+        parser: ConfigParser::Faillock,
+    },
+    systemd_file!("journald", "journald.conf", "Journal"),
+    systemd_file!("coredump", "coredump.conf", "Coredump"),
+    systemd_file!("timesyncd", "timesyncd.conf", "Time"),
+    ConfigFile {
+        id: "chrony",
+        main: &["/etc/chrony/chrony.conf"],
+        drop_ins: &[],
+        parser: ConfigParser::Chrony,
+    },
+    ConfigFile {
+        id: "auditd",
+        main: &["/etc/audit/auditd.conf"],
+        drop_ins: &[],
+        parser: ConfigParser::Auditd,
+    },
+    ConfigFile {
+        id: "rsyslog",
+        main: &["/etc/rsyslog.conf"],
+        drop_ins: &[],
+        parser: ConfigParser::Rsyslog,
+    },
+    ConfigFile {
+        id: "grub_defaults",
+        main: &["/etc/default/grub"],
+        drop_ins: &["/etc/default/grub.d"],
+        parser: ConfigParser::NoKey,
+    },
+    ConfigFile {
+        id: "limits",
+        main: &["/etc/security/limits.conf"],
+        drop_ins: &["/etc/security/limits.d"],
+        parser: ConfigParser::NoKey,
+    },
+    ConfigFile {
+        id: "ssh_client",
+        main: &["/etc/ssh/ssh_config"],
+        drop_ins: &[],
+        parser: ConfigParser::SshClient,
+    },
+    ConfigFile {
+        id: "aide",
+        main: &["/etc/aide/aide.conf"],
+        drop_ins: &[],
+        parser: ConfigParser::Aide,
+    },
+    systemd_file!("journal_upload", "journal-upload.conf", "Upload"),
+];
+
+/// The keys that `config_value` can read, table `config_keys`: the file id, then the key. A key
+/// that can hold a secret is never in it. `input_imtcp`, `input_imudp`, `action_omfwd` and
+/// `/usr/sbin/auditctl` name something that is `present` in the file or not.
+pub const CONFIG_KEYS: [(&str, &str); 46] = [
+    ("login_defs", "ENCRYPT_METHOD"),
+    ("login_defs", "PASS_MAX_DAYS"),
+    ("login_defs", "PASS_MIN_DAYS"),
+    ("login_defs", "PASS_WARN_AGE"),
+    ("login_defs", "UMASK"),
+    ("useradd_defaults", "INACTIVE"),
+    ("pwquality", "minlen"),
+    ("pwquality", "minclass"),
+    ("pwquality", "dcredit"),
+    ("pwquality", "ucredit"),
+    ("pwquality", "lcredit"),
+    ("pwquality", "ocredit"),
+    ("pwquality", "dictcheck"),
+    ("pwquality", "difok"),
+    ("pwquality", "enforcing"),
+    ("pwquality", "maxrepeat"),
+    ("pwquality", "maxsequence"),
+    ("pwquality", "enforce_for_root"),
+    ("faillock", "deny"),
+    ("faillock", "audit"),
+    ("faillock", "fail_interval"),
+    ("faillock", "even_deny_root"),
+    ("faillock", "unlock_time"),
+    ("journald", "Storage"),
+    ("journald", "Compress"),
+    ("journald", "ForwardToSyslog"),
+    ("coredump", "Storage"),
+    ("coredump", "ProcessSizeMax"),
+    ("timesyncd", "NTP"),
+    ("chrony", "server"),
+    ("chrony", "user"),
+    ("chrony", "maxpoll"),
+    ("auditd", "admin_space_left_action"),
+    ("auditd", "disk_error_action"),
+    ("auditd", "disk_full_action"),
+    ("auditd", "max_log_file"),
+    ("auditd", "max_log_file_action"),
+    ("auditd", "space_left_action"),
+    ("rsyslog", "$FileCreateMode"),
+    ("rsyslog", "input_imtcp"),
+    ("rsyslog", "input_imudp"),
+    ("rsyslog", "action_omfwd"),
+    ("ssh_client", "Ciphers"),
+    ("ssh_client", "MACs"),
+    ("aide", "/usr/sbin/auditctl"),
+    ("journal_upload", "URL"),
+];
+
+/// The configuration file of this id, if there is one.
+pub fn config_file(id: &str) -> Option<&'static ConfigFile> {
+    CONFIG_FILES.iter().find(|f| f.id == id)
+}
+
+/// The PAM services whose stack `pam_stack` reads, table `pam_services`.
+pub const PAM_SERVICES: [&str; 4] = ["common-auth", "common-password", "login", "su"];
+
+/// The form in which `pam_stack` prints a listed argument of a PAM module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PamArgument {
+    /// The name alone.
+    Flag,
+    /// `name=value`, the value a whole number with an optional leading `-`.
+    Number,
+    /// `name=value`, the value a group name: `^[a-z_][a-z0-9_-]{0,31}$`.
+    Group,
+}
+
+/// The arguments of PAM modules that `pam_stack` prints. An argument is free text and can hold a
+/// password, so any other argument, and a listed one in another form, is blanked with its name.
+pub const PAM_ARGUMENTS: [(&str, PamArgument); 38] = [
+    ("nullok", PamArgument::Flag),
+    ("yescrypt", PamArgument::Flag),
+    ("gost_yescrypt", PamArgument::Flag),
+    ("blowfish", PamArgument::Flag),
+    ("sha512", PamArgument::Flag),
+    ("sha256", PamArgument::Flag),
+    ("md5", PamArgument::Flag),
+    ("bigcrypt", PamArgument::Flag),
+    ("obscure", PamArgument::Flag),
+    ("shadow", PamArgument::Flag),
+    ("use_authtok", PamArgument::Flag),
+    ("try_first_pass", PamArgument::Flag),
+    ("use_first_pass", PamArgument::Flag),
+    ("use_uid", PamArgument::Flag),
+    ("enforce_for_root", PamArgument::Flag),
+    ("showfailed", PamArgument::Flag),
+    ("preauth", PamArgument::Flag),
+    ("authfail", PamArgument::Flag),
+    ("authsucc", PamArgument::Flag),
+    ("audit", PamArgument::Flag),
+    ("silent", PamArgument::Flag),
+    ("even_deny_root", PamArgument::Flag),
+    ("deny", PamArgument::Flag),
+    ("remember", PamArgument::Number),
+    ("delay", PamArgument::Number),
+    ("deny", PamArgument::Number),
+    ("unlock_time", PamArgument::Number),
+    ("fail_interval", PamArgument::Number),
+    ("minlen", PamArgument::Number),
+    ("minclass", PamArgument::Number),
+    ("difok", PamArgument::Number),
+    ("retry", PamArgument::Number),
+    ("rounds", PamArgument::Number),
+    ("dcredit", PamArgument::Number),
+    ("ucredit", PamArgument::Number),
+    ("lcredit", PamArgument::Number),
+    ("ocredit", PamArgument::Number),
+    ("group", PamArgument::Group),
+];
 
 /// The values that `listening` prints.
 pub const LISTENING_VALUES: [&str; 5] = [

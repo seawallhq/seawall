@@ -160,6 +160,27 @@ pub fn valid_table_id(s: &str) -> bool {
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
 }
 
+/// The form of a key of `config_value`: `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`. Every key of the table
+/// `config_keys` has this form, now and later.
+pub fn valid_config_key(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() <= 64
+        && b.first()
+            .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'/' | b'$'))
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"_./$-".contains(c))
+}
+
+/// The form of a PAM service that `pam_stack` takes: `^[a-z][a-z0-9_-]{0,63}$`. Every service of
+/// the table `pam_services` has this form, now and later.
+pub fn valid_pam_service(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() <= 64
+        && b.first().is_some_and(u8::is_ascii_lowercase)
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
+}
+
 /// A guard delay: a decimal number of seconds in [`GUARD_DELAY_SECONDS`], 30 to 3600, with no
 /// leading zero.
 pub fn valid_guard_delay(s: &str) -> bool {

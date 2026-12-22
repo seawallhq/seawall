@@ -2,6 +2,7 @@
 //! docs/designs/check_library_catalogue.md: every table entry has a row, and the key of every row
 //! has an entry. The paths and patterns behind the names, against the same catalogue and against
 //! the range captures of crates/checks.
+//! Then the tables of the facts against the reads of the catalogue.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -9,7 +10,10 @@ use std::path::Path;
 
 use protocol::args::valid_table_id;
 use protocol::steps::{STEP_TYPES, StepType};
-use protocol::tables::{GLOB_PATTERNS, GLOBS, PATH_FILES, PATHS, path_of, patterns_of};
+use protocol::tables::{
+    CONFIG_FILES, CONFIG_KEYS, GLOB_PATTERNS, GLOBS, PAM_SERVICES, PATH_FILES, PATHS, path_of,
+    patterns_of,
+};
 
 fn catalogue() -> String {
     let path =
@@ -316,4 +320,74 @@ fn a_difference_fails() {
     let text = with("and `ProcessSizeMax-0`", "and `ProcessSizeMax-1`");
     fails(&text, "no entry \"coredump ProcessSizeMax-1\"");
     assert_eq!(STEP_TYPES.len(), 18);
+}
+
+/// The argument words of each read of a fact that the catalogue names, such as `` `pam_stack su` ``.
+fn reads<'a>(text: &'a str, fact: &str) -> BTreeSet<&'a str> {
+    text.split('`')
+        .filter_map(|word| word.strip_prefix(fact)?.strip_prefix(' '))
+        .collect()
+}
+
+/// `config_keys` holds the pairs that the catalogue reads, and no other pair.
+#[test]
+fn the_configuration_keys_are_those_that_the_catalogue_reads() {
+    let text = catalogue();
+    let mut named: BTreeSet<(&str, &str)> = reads(&text, "config_value")
+        .into_iter()
+        .map(|pair| pair.split_once(' ').unwrap())
+        .collect();
+    // This row reads four more keys by their short names.
+    let row = text
+        .lines()
+        .find(|l| l.starts_with("| `pam-pwquality-classes`"))
+        .unwrap();
+    let short = ["dcredit", "ucredit", "lcredit", "ocredit"];
+    for key in short {
+        assert!(row.contains(&format!("`{key}`")), "{key}");
+        named.insert(("pwquality", key));
+    }
+    assert_eq!(named, BTreeSet::from(CONFIG_KEYS));
+    let ids: BTreeSet<&str> = CONFIG_FILES.iter().map(|f| f.id).collect();
+    assert_eq!(ids.len(), CONFIG_FILES.len());
+    assert!(CONFIG_KEYS.iter().all(|(id, _)| ids.contains(id)));
+}
+
+/// The table of helper/install.md lists the same files and keys.
+#[test]
+fn the_install_guide_lists_the_configuration_keys() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../helper/install.md");
+    let text = std::fs::read_to_string(path).unwrap();
+    let words = |cell: &str| -> Vec<String> {
+        cell.split('`')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_string)
+            .collect()
+    };
+    let mut listed = Vec::new();
+    for row in text
+        .lines()
+        .skip_while(|l| !l.starts_with("| File id |"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+    {
+        let cells: Vec<Vec<String>> = row.split('|').skip(1).take(3).map(words).collect();
+        let [id, main, keys] = cells.as_slice() else {
+            panic!("{row}");
+        };
+        let file = CONFIG_FILES.iter().find(|f| f.id == id[0]).unwrap();
+        assert_eq!(main[0], file.main[0], "{row}");
+        listed.extend(keys.iter().map(|key| (file.id, key.clone())));
+    }
+    let table: Vec<(&str, String)> = CONFIG_KEYS.map(|(id, key)| (id, key.to_string())).into();
+    assert_eq!(listed, table);
+}
+
+#[test]
+fn the_pam_services_are_those_that_the_catalogue_reads() {
+    assert_eq!(
+        reads(&catalogue(), "pam_stack"),
+        BTreeSet::from(PAM_SERVICES)
+    );
 }

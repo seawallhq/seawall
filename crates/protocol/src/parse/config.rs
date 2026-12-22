@@ -1,0 +1,594 @@
+//! `config_value`: the value of one key of a configuration file, as the program that owns the file
+//! reads it: its comments, its quoting, the order of its files, and which of two values counts.
+//!
+//! [`value`] takes the texts of the main file and of its drop-ins. The syntaxes with include lines
+//! get the included texts from an expand function, as [`super::sshd`] does, so nothing here reads a
+//! file. The value is printed as the file has it, except where two spellings mean the same to the
+//! program and a check compares one: `yes` and `no` of systemd, the action words of auditd in lower
+//! case, whole numbers in their shortest form, a `UMASK` that starts with `0` as three octal digits,
+//! a `ProcessSizeMax` of zero as `0`, and `unlock_time = never` as `0`. Of a URL, only the scheme, the
+//! host and the port are printed, and only the scheme when the host is not certain. A key that has no
+//! value of its own prints `present`. A line that the program refuses is an error, so a file that the
+//! program does not start with never gives a value.
+
+use super::{ParseError, all_digits};
+use crate::tables::{ConfigFile, ConfigParser};
+
+mod aide;
+mod chrony;
+mod rsyslog;
+mod ssh_client;
+
+pub use aide::name_matches;
+
+/// The deepest nesting of included files. The main file is depth 0.
+pub const MAX_INCLUDE_DEPTH: usize = 16;
+
+/// The most files that one value reads, so that files which include each other end.
+const MAX_FILES: usize = 1024;
+
+/// The value of a key that no file sets.
+const UNSET: &str = "unset";
+
+/// The value of a key that has no value of its own.
+const PRESENT: &str = "present";
+
+/// What stands for the parts of a URL that can hold a secret.
+const BLANKED: &str = "<blanked>";
+
+const NOT_A_NUMBER: ParseError = ParseError("a number in the file is not valid");
+const REFUSED_LINE: ParseError = ParseError("the file has a line that its program refuses");
+
+/// The files that an include line names. The path is as the file has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Include {
+    /// `$IncludeConfig` and `include(file="...")` of rsyslog: a file, a folder or a pattern.
+    Rsyslog {
+        /// The path or pattern.
+        path: String,
+        /// `mode="optional"`: a missing file is no error.
+        optional: bool,
+    },
+    /// `Include` of the SSH client: a path or pattern. A missing file is no error.
+    SshClient(String),
+    /// `include` of chrony: a path or pattern.
+    Chrony(String),
+    /// `confdir` and `sourcedir` of chrony: the files of the folders whose names end in the suffix.
+    ChronyFolders {
+        /// The folders, 1 to 10.
+        folders: Vec<String>,
+        /// `.conf` or `.sources`.
+        suffix: &'static str,
+    },
+    /// `@@include` and `@@x_include` of aide: a file, or the files of a folder whose names match
+    /// the expression ([`name_matches`]).
+    Aide {
+        /// The file or folder.
+        path: String,
+        /// The regular expression, for a folder.
+        expression: Option<String>,
+        /// `@@x_include`: aide runs a file that its owner can execute and reads the output. The
+        /// expand function runs nothing and leaves such a file out. aide reads any other file as
+        /// it is, also one that starts with `#!`.
+        runs: bool,
+    },
+}
+
+/// Gives the texts of the files that an include line names, in reading order.
+pub type Expand<'a> = &'a mut dyn FnMut(&Include) -> Result<Vec<String>, ParseError>;
+
+/// The texts of a configuration file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Texts {
+    /// The main file, or `None` when it does not exist.
+    pub main: Option<String>,
+    /// The files of the drop-in folders, in the order of [`drop_ins`].
+    pub drop_ins: Vec<String>,
+}
+
+/// The value of `key` in the file, or `unset`.
+pub fn value(
+    file: &ConfigFile,
+    key: &str,
+    texts: &Texts,
+    expand: Expand<'_>,
+) -> Result<String, ParseError> {
+    let main = texts.main.as_deref().unwrap_or_default();
+    let mut includes = Includes { expand, files: 0 };
+    let found = match file.parser {
+        ConfigParser::LoginDefs => login_defs(key, main)?,
+        ConfigParser::UseraddDefaults => useradd_defaults(key, main)?,
+        ConfigParser::Pwquality => {
+            // libpwquality reads the drop-ins first, so the main file beats them.
+            let ordered = texts.drop_ins.iter().map(String::as_str).chain([main]);
+            pwquality(key, ordered)?
+        }
+        ConfigParser::Faillock => faillock(key, main)?,
+        ConfigParser::Systemd { section } => {
+            let ordered = [main]
+                .into_iter()
+                .chain(texts.drop_ins.iter().map(String::as_str));
+            systemd(section, key, ordered)?
+        }
+        ConfigParser::Chrony => chrony::value(key, main, &mut includes)?,
+        ConfigParser::Auditd => auditd(key, main)?,
+        ConfigParser::Rsyslog => rsyslog::value(key, main, &mut includes)?,
+        ConfigParser::SshClient => ssh_client::value(key, main, &mut includes)?,
+        ConfigParser::Aide => aide::value(key, main, &mut includes)?,
+        ConfigParser::NoKey => return Err(ParseError("no fact reads a key of this file")),
+    };
+    Ok(found.unwrap_or_else(|| UNSET.to_string()))
+}
+
+/// The paths of the drop-ins of a file, in reading order, from the names in its folders.
+pub fn drop_ins(file: &ConfigFile, folders: &[(&str, Vec<String>)]) -> Vec<String> {
+    const SUFFIX: &str = ".conf";
+    if file.parser == ConfigParser::Pwquality {
+        // libpwquality also reads a hidden file, and wants the first `.conf` at the end of the name.
+        return sorted(folders, |name| {
+            name.find(SUFFIX)
+                .is_some_and(|at| at + SUFFIX.len() == name.len())
+        });
+    }
+    by_name(folders, SUFFIX)
+}
+
+/// The paths of the files in `folders` whose names end in `suffix`, sorted by name. Of two files
+/// with one name, only the one in the first folder is in the list. A hidden file is not in it. Each
+/// folder is its path and the names in it.
+pub fn by_name(folders: &[(&str, Vec<String>)], suffix: &str) -> Vec<String> {
+    sorted(folders, |name| {
+        name.ends_with(suffix) && !name.starts_with('.')
+    })
+}
+
+fn sorted(folders: &[(&str, Vec<String>)], wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    for (folder, names) in folders {
+        for name in names {
+            if wanted(name) && !found.iter().any(|(known, _)| known == name) {
+                found.push((name, folder));
+            }
+        }
+    }
+    found.sort_unstable();
+    found
+        .into_iter()
+        .map(|(name, folder)| format!("{}/{name}", folder.trim_end_matches('/')))
+        .collect()
+}
+
+/// The expand function with the limits on the depth and on the number of files.
+struct Includes<'a> {
+    expand: Expand<'a>,
+    files: usize,
+}
+
+impl Includes<'_> {
+    /// The texts of an include line in a file of this depth.
+    fn texts(&mut self, include: &Include, depth: usize) -> Result<Vec<String>, ParseError> {
+        let texts = (self.expand)(include)?;
+        self.files = self.files.saturating_add(texts.len());
+        if !texts.is_empty() && depth >= MAX_INCLUDE_DEPTH {
+            return Err(ParseError("the included files are nested too deeply"));
+        }
+        if self.files > MAX_FILES {
+            return Err(ParseError("the file includes too many files"));
+        }
+        Ok(texts)
+    }
+}
+
+/// The characters that the C library's `isspace` takes for blanks.
+fn is_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
+}
+
+/// A whole number with an optional sign, in its shortest form.
+fn whole_number(text: &str) -> Option<i64> {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if !all_digits(digits) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+/// A number that the program reads as C does, where `010` and `0x10` are not decimal. Such a form is
+/// an error, because its value is not the one that a reader sees. `None` is no number.
+fn c_number(text: &str) -> Result<Option<i64>, ParseError> {
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    if digits.len() > 1
+        && digits.starts_with('0')
+        && digits.bytes().all(|c| c.is_ascii_alphanumeric())
+    {
+        return Err(NOT_A_NUMBER);
+    }
+    Ok(whole_number(text))
+}
+
+/// `/etc/login.defs`: a name, blanks, and a value that can stand in `"`. A `#` starts a comment only
+/// at the start of a line. A line with a name alone is ignored.
+fn login_defs(key: &str, text: &str) -> Result<Option<String>, ParseError> {
+    let blanks = [' ', '\t'];
+    let mut found = None;
+    for line in text.split('\n') {
+        let line = line.trim_matches(blanks);
+        let Some((name, rest)) = line.split_once(blanks) else {
+            continue;
+        };
+        if name.starts_with('#') || name != key {
+            continue;
+        }
+        let value = rest.trim_start_matches([' ', '\t', '"']);
+        let value = value.split('"').next().unwrap_or_default();
+        found = match (value, key) {
+            ("", _) => None,
+            (_, "ENCRYPT_METHOD") => Some(value.to_string()),
+            (_, "UMASK") => Some(umask(value)),
+            _ => Some(c_number(value)?.map_or_else(|| value.to_string(), |n| n.to_string())),
+        };
+    }
+    Ok(found)
+}
+
+/// A mask that starts with `0`, as three octal digits. Any other text stays as it is: without the
+/// `0`, the programs that read the key do not agree on the number.
+fn umask(value: &str) -> String {
+    let octal = value.starts_with('0') && all_digits(value);
+    match u32::from_str_radix(value, 8) {
+        Ok(mask) if octal && mask <= 0o777 => format!("{mask:03o}"),
+        _ => value.to_string(),
+    }
+}
+
+/// `/etc/default/useradd`: `KEY=value` with no blank before the `=`. A value that is no number sets
+/// the default, as an empty one does.
+fn useradd_defaults(key: &str, text: &str) -> Result<Option<String>, ParseError> {
+    let mut found = None;
+    for line in text.split('\n') {
+        if let Some((name, value)) = line.split_once('=')
+            && name == key
+        {
+            found = c_number(value.trim_start_matches(is_space))?
+                .filter(|n| *n >= -1)
+                .map(|n| n.to_string());
+        }
+    }
+    Ok(found)
+}
+
+/// The name and the value of a line of `pwquality.conf` and `faillock.conf`: a `#` starts a comment
+/// anywhere, and blanks, one `=` or both stand between the two.
+fn name_and_value(line: &str) -> Option<(&str, &str)> {
+    let line = line.split('#').next().unwrap_or_default();
+    let line = line.trim_matches(is_space);
+    if line.is_empty() {
+        return None;
+    }
+    let end = line.find(|c| is_space(c) || c == '=').unwrap_or(line.len());
+    let (name, rest) = line.split_at(end);
+    let rest = rest.trim_start_matches(is_space);
+    let rest = rest.strip_prefix('=').unwrap_or(rest);
+    Some((name, rest.trim_start_matches(is_space)))
+}
+
+/// `pwquality.conf`, over its files in reading order. libpwquality stops at a name that it does not
+/// know and at a value that is no number, and reports an error, so either is one here.
+fn pwquality<'a>(
+    key: &str,
+    texts: impl Iterator<Item = &'a str>,
+) -> Result<Option<String>, ParseError> {
+    const NUMBERS: [&str; 15] = [
+        "difok",
+        "minlen",
+        "dcredit",
+        "ucredit",
+        "lcredit",
+        "ocredit",
+        "minclass",
+        "maxrepeat",
+        "maxclassrepeat",
+        "maxsequence",
+        "gecoscheck",
+        "dictcheck",
+        "usercheck",
+        "usersubstr",
+        "enforcing",
+    ];
+    const RETRY: &str = "retry";
+    const TEXTS: [&str; 2] = ["badwords", "dictpath"];
+    const FLAGS: [&str; 2] = ["enforce_for_root", "local_users_only"];
+    let mut found = None;
+    for text in texts {
+        for (name, value) in text.split('\n').filter_map(name_and_value) {
+            let name = name.to_ascii_lowercase();
+            let name = name.as_str();
+            let value = if NUMBERS.contains(&name) || name == RETRY {
+                whole_number(value)
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or(NOT_A_NUMBER)?
+                    .to_string()
+            } else if FLAGS.contains(&name) {
+                PRESENT.to_string()
+            } else if TEXTS.contains(&name) {
+                continue;
+            } else {
+                return Err(REFUSED_LINE);
+            };
+            if name == key {
+                found = Some(value);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// `faillock.conf`. A number that `pam_faillock` cannot read keeps the earlier one, and a flag
+/// needs no value.
+fn faillock(key: &str, text: &str) -> Result<Option<String>, ParseError> {
+    /// The longest time that `pam_faillock` takes: 7 days.
+    const MAX_TIME_INTERVAL: i64 = 604_800;
+    let mut found = None;
+    for (name, value) in text.split('\n').filter_map(name_and_value) {
+        if name != key {
+            continue;
+        }
+        if matches!(key, "audit" | "even_deny_root") {
+            found = Some(PRESENT.to_string());
+            continue;
+        }
+        if key == "unlock_time" && value == "never" {
+            found = Some("0".to_string());
+            continue;
+        }
+        // The C library reads the number at the start of the value.
+        let signed = value.strip_prefix(['-', '+']).unwrap_or(value);
+        let digits = signed
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(signed.len());
+        if digits == 0 {
+            continue;
+        }
+        let number = whole_number(&value[..value.len() - signed.len() + digits]);
+        let max = if key == "deny" {
+            i64::from(u16::MAX)
+        } else {
+            MAX_TIME_INTERVAL
+        };
+        match number {
+            Some(n) if (0..=max).contains(&n) => found = Some(n.to_string()),
+            // A time over the maximum is ignored. A negative number and a count over the maximum
+            // turn into another number, which is not in the file.
+            Some(n) if n > max && key != "deny" => {}
+            _ => return Err(NOT_A_NUMBER),
+        }
+    }
+    Ok(found)
+}
+
+/// What a line of a systemd file does to the value of its key.
+enum Assignment {
+    Set(String),
+    /// Adds words to those of earlier lines.
+    Add(String),
+    /// The value goes back to the default, whatever came before.
+    Clear,
+    /// systemd logs the line and ignores it.
+    Ignored,
+}
+
+/// A systemd file and its drop-ins, in reading order: the keys of one section, the last value
+/// wins. A line that starts with `#` or `;` is a comment, also inside a line that a `\` continues.
+fn systemd<'a>(
+    section: &str,
+    key: &str,
+    texts: impl Iterator<Item = &'a str>,
+) -> Result<Option<String>, ParseError> {
+    let mut found: Option<String> = None;
+    for text in texts {
+        let mut inside = false;
+        for line in systemd_lines(text) {
+            let line = line.trim_matches(is_space);
+            if let Some(header) = line.strip_prefix('[') {
+                inside = header.strip_suffix(']').ok_or(REFUSED_LINE)? == section;
+                continue;
+            }
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            if !inside || name.trim_end_matches(is_space) != key {
+                continue;
+            }
+            match assignment(section, key, value.trim_start_matches(is_space)) {
+                Assignment::Set(value) => found = Some(value),
+                Assignment::Add(words) => {
+                    found = Some(match found.take() {
+                        Some(earlier) => format!("{earlier} {words}"),
+                        None => words,
+                    });
+                }
+                Assignment::Clear => found = None,
+                Assignment::Ignored => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The lines of a systemd file without its comments. A line that ends in an odd number of `\` goes
+/// on in the next line, with a blank for the last `\`.
+fn systemd_lines(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut joined = String::new();
+    for line in text.trim_start_matches('\u{feff}').split('\n') {
+        if line.trim_start_matches(is_space).starts_with(['#', ';']) {
+            continue;
+        }
+        joined.push_str(line);
+        let slashes = joined.len() - joined.trim_end_matches('\\').len();
+        if slashes % 2 == 1 {
+            joined.pop();
+            joined.push(' ');
+            continue;
+        }
+        lines.push(std::mem::take(&mut joined));
+    }
+    if !joined.is_empty() {
+        lines.push(joined);
+    }
+    lines
+}
+
+/// How systemd reads the value of a key of [`crate::tables::CONFIG_KEYS`].
+fn assignment(section: &str, key: &str, value: &str) -> Assignment {
+    let one_of = |words: &[&str]| {
+        if words.contains(&value) {
+            Assignment::Set(value.to_string())
+        } else {
+            Assignment::Ignored
+        }
+    };
+    let yes_or_no = |on: bool| Assignment::Set(if on { "yes" } else { "no" }.to_string());
+    match (section, key) {
+        ("Journal", "Storage") => one_of(&["auto", "volatile", "persistent", "none"]),
+        ("Coredump", "Storage") => one_of(&["none", "external", "journal"]),
+        // An empty value turns the compression on.
+        (_, "Compress") if value.is_empty() => yes_or_no(true),
+        (_, "Compress") => match boolean(value) {
+            Some(on) => yes_or_no(on),
+            // A size turns the compression on for larger entries.
+            None if is_size(value) => Assignment::Set(value.to_string()),
+            None => Assignment::Ignored,
+        },
+        // Every way to write zero, such as `0K`, is the same size.
+        (_, "ProcessSizeMax") if is_size(value) && !value.contains(|c| matches!(c, '1'..='9')) => {
+            Assignment::Set("0".to_string())
+        }
+        (_, "ProcessSizeMax") if is_size(value) || value == "infinity" => {
+            Assignment::Set(value.to_string())
+        }
+        (_, "ForwardToSyslog") => boolean(value).map_or(Assignment::Ignored, yes_or_no),
+        (_, "NTP" | "URL") if value.is_empty() => Assignment::Clear,
+        (_, "NTP") => Assignment::Add(
+            value
+                .split(is_space)
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        (_, "URL") => Assignment::Set(blank_url(value)),
+        _ => Assignment::Ignored,
+    }
+}
+
+/// A boolean of systemd, in any letter case.
+fn boolean(value: &str) -> Option<bool> {
+    let is = |words: &[&str]| words.iter().any(|word| word.eq_ignore_ascii_case(value));
+    if is(&["1", "yes", "y", "true", "t", "on"]) {
+        Some(true)
+    } else if is(&["0", "no", "n", "false", "f", "off"]) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn after_digits(text: &str) -> &str {
+    text.trim_start_matches(|c: char| c.is_ascii_digit())
+}
+
+/// Whether systemd reads the text as a size: one or more numbers, each with an optional unit, from
+/// the largest unit to the smallest, such as `512K` or `1G 500M`.
+fn is_size(value: &str) -> bool {
+    let mut units = ["E", "P", "T", "G", "M", "K", "B", ""].as_slice();
+    let mut rest = value;
+    loop {
+        rest = rest.trim_start_matches(is_space);
+        rest = rest.strip_prefix('+').unwrap_or(rest);
+        let after = after_digits(rest);
+        if after.len() == rest.len() {
+            return false;
+        }
+        rest = after;
+        // The digits after the point can be missing.
+        if let Some(fraction) = rest.strip_prefix('.') {
+            rest = after_digits(fraction);
+        }
+        rest = rest.trim_start_matches(is_space);
+        let Some(at) = units.iter().position(|unit| rest.starts_with(unit)) else {
+            return false;
+        };
+        rest = &rest[units[at].len()..];
+        if rest.is_empty() {
+            return true;
+        }
+        units = &units[at + 1..];
+    }
+}
+
+/// The URL without the parts that can hold a secret: the user and the password, and what follows the
+/// host and the port, such as a token in the path or the query. When a `/`, `?` or `#` stands between
+/// the scheme and the last `@`, the text after that `@` can be the host, after a password that is not
+/// escaped, or a part of the path or the query. Such a URL prints no host, only its scheme.
+fn blank_url(url: &str) -> String {
+    let is_scheme = |text: &str| {
+        !text.is_empty()
+            && text
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+    };
+    let start = match url.find("://") {
+        Some(at) if is_scheme(&url[..at]) => at + 3,
+        _ => 0,
+    };
+    let (scheme, rest) = url.split_at(start);
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, after) = rest.split_at(end);
+    if after.contains('@') {
+        return format!("{scheme}{BLANKED}");
+    }
+    let (user, host) = match host.rfind('@') {
+        Some(at) => (BLANKED, &host[at..]),
+        None => ("", host),
+    };
+    match after {
+        "" | "/" => format!("{scheme}{user}{host}{after}"),
+        _ => format!("{scheme}{user}{host}{}{BLANKED}", &after[..1]),
+    }
+}
+
+/// `auditd.conf`: a name, `=` and a value with blanks between. A `#` starts a comment only as the
+/// first word. auditd does not start with a line that it cannot read, so such a line is an error.
+/// The option of an action, such as the program of `exec`, is not printed.
+fn auditd(key: &str, text: &str) -> Result<Option<String>, ParseError> {
+    let mut found = None;
+    for line in text.split('\n') {
+        let words = super::fields(line);
+        let Some(name) = words.first().filter(|word| !word.starts_with('#')) else {
+            continue;
+        };
+        let (Some(&"="), Some(value)) = (words.get(1), words.get(2)) else {
+            return Err(REFUSED_LINE);
+        };
+        if !name.eq_ignore_ascii_case(key) {
+            continue;
+        }
+        let takes_option = !key.starts_with("max_log_file");
+        if words.len() > 3 && !takes_option {
+            return Err(REFUSED_LINE);
+        }
+        found = Some(if key == "max_log_file" {
+            if !all_digits(value) {
+                return Err(NOT_A_NUMBER);
+            }
+            whole_number(value).ok_or(NOT_A_NUMBER)?.to_string()
+        } else {
+            let word = value.to_ascii_lowercase();
+            if !word.bytes().all(|c| c.is_ascii_lowercase() || c == b'_') {
+                return Err(REFUSED_LINE);
+            }
+            word
+        });
+    }
+    Ok(found)
+}

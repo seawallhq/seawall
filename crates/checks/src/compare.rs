@@ -268,13 +268,16 @@ impl Comparison {
     /// that the form can print. `not_empty` needs a form of several lines that prints `none` for
     /// no entry, so [`ValueForm::SshdOption`], which prints `unset`, [`ValueForm::GlobMeta`], which
     /// prints `absent`, and [`ValueForm::ActiveUnits`], which always has a line, do not fit it.
-    /// `int_below`, `int_above` and `list_has_any` need [`ValueForm::SshdOption`]. Each word of
+    /// `int_below` and `int_above` need [`ValueForm::SshdOption`], [`ValueForm::ConfigValue`] or
+    /// [`ValueForm::LimitOrUnset`], and `list_has_any` needs one of the first two. Each word of
     /// `list_has_any` must be one element of the split: not empty, with no comma, no line feed and
-    /// no blank at either end.
+    /// no blank at either end. `mode_exceeds`, `word_missing` and `word_present` need
+    /// [`ValueForm::ConfigValue`], and the word must be one word: not empty, with no blank and no
+    /// comma.
     /// `any_line` and `no_line` need a form whose lines have fields: each field number must exist,
-    /// and each comparison must be able to match its field ([`Self::fits_field`]). Every other
-    /// comparison fits no form. Of the fields of [`ValueForm::FileMeta`] and
-    /// [`ValueForm::GlobMeta`], no comparison reads one yet.
+    /// and each comparison must be able to match its field ([`Self::fits_field`]). `owner_not`,
+    /// `group_not_in` and `duplicate_field` fit no form. Of the fields of
+    /// [`ValueForm::FileMeta`] and [`ValueForm::GlobMeta`], no comparison reads one yet.
     pub fn fits(&self, form: ValueForm) -> bool {
         // A text with a line feed can never equal one line.
         let one_line = |text: &String| !text.contains('\n') && form.check(text);
@@ -294,10 +297,13 @@ impl Comparison {
                         ValueForm::SshdOption | ValueForm::ActiveUnits | ValueForm::GlobMeta
                     )
             }
-            Self::IntBelow(_) | Self::IntAbove(_) => form == ValueForm::SshdOption,
+            Self::IntBelow(_) | Self::IntAbove(_) => matches!(
+                form,
+                ValueForm::SshdOption | ValueForm::ConfigValue | ValueForm::LimitOrUnset
+            ),
             // Another word can never equal an element, so the check would always be clean.
             Self::ListHasAny(words) => {
-                form == ValueForm::SshdOption
+                matches!(form, ValueForm::SshdOption | ValueForm::ConfigValue)
                     && words
                         .iter()
                         .all(|w| one_line(w) && !w.contains(',') && w.trim() == w)
@@ -306,12 +312,11 @@ impl Comparison {
                 let field = number.checked_sub(1).and_then(|i| form.fields().get(i));
                 field.is_some_and(|f| c.fits_field(*f))
             }),
-            Self::ModeExceeds(_)
-            | Self::OwnerNot(_)
-            | Self::GroupNotIn(_)
-            | Self::WordMissing(_)
-            | Self::WordPresent(_)
-            | Self::DuplicateField(_) => false,
+            Self::ModeExceeds(_) => form == ValueForm::ConfigValue,
+            Self::WordMissing(word) | Self::WordPresent(word) => {
+                form == ValueForm::ConfigValue && is_one_word(word)
+            }
+            Self::OwnerNot(_) | Self::GroupNotIn(_) | Self::DuplicateField(_) => false,
         }
     }
 
@@ -319,7 +324,7 @@ impl Comparison {
     /// `equals`, `not_equals`, `in` and `not_in` must be words that the field can print, so a
     /// misspelled word is refused at load and cannot make a check always clean. A number
     /// comparison needs a bound that the field can have, with a number of the field on the side
-    /// that it finds.
+    /// that it finds. `word_missing` and `word_present` read the arguments of a PAM rule.
     fn fits_field(&self, form: FieldForm) -> bool {
         match self {
             Self::Equals(v) | Self::NotEquals(v) => form.check(v),
@@ -330,6 +335,9 @@ impl Comparison {
             Self::IntAbove(bound) => form
                 .numbers()
                 .is_some_and(|(min, max)| min <= *bound && *bound < max),
+            Self::WordMissing(word) | Self::WordPresent(word) => {
+                form == FieldForm::PamArguments && is_one_word(word)
+            }
             _ => false,
         }
     }
@@ -341,7 +349,8 @@ impl Comparison {
     /// *   `has_line`: one item per matching line, keyed by the line.
     /// *   `any_line`: one item per matching line, keyed by its field 1, with its fields. For a
     ///     value form with no name in field 1, `finding_items` of `library.rs` replaces this key:
-    ///     by the key of the read, or for `listening_ports` by `<protocol>/<port>`.
+    ///     by the key of the read, or for `listening_ports` by `<protocol>/<port>`. The matching
+    ///     rules of a `pam_stack` become one item there.
     /// *   `duplicate_field`: one item per shared value, keyed by it, with field 1 of each line
     ///     that shares it.
     /// *   `lacks_line` and `no_line`: one item keyed by `key`, with the given text or the
@@ -437,8 +446,8 @@ impl Comparison {
             Self::NotEquals(given) => value != given,
             Self::In(values) => values.iter().any(|v| v == value),
             Self::NotIn(values) => !values.iter().any(|v| v == value),
-            Self::IntBelow(bound) => whole_number(value)? < *bound,
-            Self::IntAbove(bound) => whole_number(value)? > *bound,
+            Self::IntBelow(bound) => whole_number(value)? < i128::from(*bound),
+            Self::IntAbove(bound) => whole_number(value)? > i128::from(*bound),
             Self::ModeExceeds(given) => mode(value).ok_or(Unexpected)? & !given != 0,
             Self::OwnerNot(given) => value != given,
             Self::GroupNotIn(values) => !values.iter().any(|v| v == value),
@@ -469,8 +478,18 @@ impl Comparison {
     }
 }
 
-/// A whole number, with an optional leading `-`.
-fn whole_number(value: &str) -> Result<i64, Unexpected> {
+/// Whether `word_missing` and `word_present` can find the word: they split a value on blanks and
+/// commas.
+fn is_one_word(word: &str) -> bool {
+    !word.is_empty() && !word.contains([' ', '\t', '\n', ','])
+}
+
+/// A whole number, with an optional leading `-`. `unlimited` is above every bound, so a limit that
+/// is not set to a number is too high and never too low. A limit can be over the largest `i64`.
+fn whole_number(value: &str) -> Result<i128, Unexpected> {
+    if value == "unlimited" {
+        return Ok(i128::MAX);
+    }
     let digits = value.strip_prefix('-').unwrap_or(value);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Unexpected);
