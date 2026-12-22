@@ -130,6 +130,15 @@ The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspe
 
 A run that fails in `fix-closes` can leave a fix applied on a planted machine. End every run with `range/down.sh`.
 
+## A new check
+
+[CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check", gives every step. In this crate, a new check changes these lists:
+
+*   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check. `full-check` and `clean-target` fail when it differs from the checks of a clean machine's lines. A unit test holds the ids of both expected files to it.
+*   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check. The cases `check`, `fix-closes`, `reverse` and `health-fails` run only the checks of this list.
+
+`full-check` expects a finding of every check on each planted machine. `helper-fails` expects a finding of every check but `package-below-fixed` on `debian-planted`. A check that the range does not plant also needs a change to these cases. A check for one distribution only needs a change to them, to `clean-target` and to the unit test of the expected files.
+
 ## The case refused-forced
 
 The case sends every refused case of the helper's tests, the list of `crates/helper/tests/common/mod.rs`, through the forced commands of the range machines. It sends each case as `seawall-read` and as `seawall-write`, to every machine of the chosen distributions.

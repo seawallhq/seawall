@@ -1,6 +1,6 @@
 # Contributing
 
-This file says how a contribution is licensed, how a change gets into the repository and how a release is made.
+This file says how a contribution is licensed, how a change gets into the repository, how to add a check and how a release is made.
 
 ## License of a contribution
 
@@ -15,6 +15,54 @@ Every change follows the process in [AGENTS.md](AGENTS.md). It starts from a tas
 To propose a change from outside, open an issue on [seawallhq/seawall](https://github.com/seawallhq/seawall/issues) that describes the change. Anyone can open one once the repository is public. The owner of the repository then creates the task and merges the result.
 
 Commits use Conventional Commits, such as `feat:`, `fix:` and `docs:`.
+
+## Add a check
+
+These steps are for a check that reads built facts and, when it has a fix, uses a built step type. The "Status" columns of [docs/designs/check_library.md](docs/designs/check_library.md), "Facts" and "Step types", name the built ones. Such a check needs no change to the helper.
+
+A new fact, step type or entry in a closed list of the helper needs a task of its own. It changes `crates/protocol`, so it also changes `helper/SHA256SUMS`, as [AGENTS.md](AGENTS.md), "Build and test", says.
+
+1.  Find or add the row of the check in [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md). "How to read a row" explains the columns. Every check of the library has a row, and no test compares the rows with the area files.
+    *   When the row exists, use its id.
+    *   When the row is new, update the count in the area heading, the "Summary" table and the totals in the text. Update the counts of `docs/designs/check_library.md` too.
+    *   In both cases, update the sentence of the catalogue's "Overview" that names the built rows. Also update the number of shipped checks in "Overview" of `docs/designs/check_library.md`.
+2.  Add a `[[check]]` entry to `checks-library/<area>.toml`. "Check format" in `docs/designs/check_library.md` gives the keys.
+    *   An id never changes and is never reused.
+    *   `profiles` always holds `strict`. "Profiles" gives the rule for `baseline`.
+    *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
+3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. "Range formats" in `docs/designs/check_library.md` gives the format and the built actions.
+    *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
+    *   `values` holds the planted value and the clean value of each read.
+    *   When the range cannot plant the check, write `not_on_range` with the reason, and `values` only.
+4.  Write the committed plant scripts again with the command that follows. Then read their diff.
+
+    ```sh
+    SEAWALL_BLESS=1 cargo test -p library-tool --locked
+    ```
+
+5.  Add the expected value to each file of [checks-library/expected/](checks-library/expected/). It is the state of the check on the stock cloud image, a finding included. Write the line `"<check id>" = "<state>"` by hand, sorted by id. On a Linux host with KVM, the range test can write the files instead, after `range/up.sh`:
+
+    ```sh
+    cargo run --locked --release -p range-test -- --run <run folder> --bless-expected
+    ```
+
+6.  Add the check to the tests that hold a fixed list of the checks:
+    *   `four_checks_in_four_areas` in `crates/checks/tests/library_tests.rs`
+    *   `machine_selection` in `crates/checks/tests/plant_tests.rs`, when the check has a plant
+    *   The unit tests of `crates/gateway/src/check_flow.rs`
+    *   `CHECKS` and the answers of `check_server` in `crates/gateway/tests/gateway_tests.rs`
+    *   `CHECKS` in `crates/range-test/src/inspect.rs`
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check, so that the fix cases run its fix
+7.  Update [checks-library/README.md](checks-library/README.md) and the table "What is planted where" of [range/README.md](range/README.md).
+8.  Run the tests:
+
+    ```sh
+    cargo test --workspace --locked
+    ```
+
+The range test expects every check to run on both distributions and to be a finding on every planted machine. A check with `not_on_range`, or for one distribution only, also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
+
+The workspace tests name a check without a plant. They do not find a check that is missing from both the expected files and `CHECKS` of the range test. The `integration` job finds it: `full-check` compares `CHECKS` with the library, and `default-expected` compares the expected files with a run.
 
 ## Releases
 
