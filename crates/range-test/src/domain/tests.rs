@@ -1,9 +1,11 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use super::*;
+
+#[path = "../../../cli/tests/support/script.rs"]
+mod script;
 
 /// How long a test waits for something that must happen.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -22,8 +24,7 @@ impl Folder {
 
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let path = self.0.join(name);
-        fs::write(&path, format!("#!/bin/bash\n{body}\n")).expect("write");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("mode");
+        script::write_script(&path, &format!("#!/bin/bash\n{body}\n"));
         path
     }
 }
@@ -331,4 +332,23 @@ async fn a_cleanup_without_an_end_is_killed_and_its_docker_call_ends_later() {
         // The call is in a group of its own, so only its limit ends it.
         stubs.gone("hanging").await;
     }
+}
+
+/// Linux refuses to start a script that a process has open for writing. macOS starts it, so this
+/// test checks nothing there.
+#[cfg(target_os = "linux")]
+#[test]
+fn scripts_start_while_other_threads_write_and_start_theirs() {
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                let folder = Folder::new();
+                for n in 0..125 {
+                    let path = folder.script(&format!("script-{n}"), "exit 0");
+                    let status = std::process::Command::new(&path).status();
+                    assert!(status.expect("a start").success());
+                }
+            });
+        }
+    });
 }

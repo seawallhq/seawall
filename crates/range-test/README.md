@@ -307,6 +307,8 @@ An empty answer prints as `unknown`. The read has 15 seconds for each machine. W
 
 That module uses only `protocol` and the standard library. A dev-dependency of `crates/helper` that this crate lacks breaks the build here. A unit test checks that the list holds `REFUSED_COUNT` cases.
 
+`src/domain/tests.rs` writes its stub scripts with [crates/cli/tests/support/script.rs](../cli/tests/support/script.rs), also with `#[path]`. That file uses only the standard library. On Linux, one test writes and starts scripts in four threads at the same time. It fails when a script start gives "Text file busy".
+
 The unit tests of every file run in `scripts/check.sh`.
 
 The SSH client follows `connect` and `run_command` of [crates/gateway/src/read.rs](../gateway/src/read.rs), but does not link `gateway`. The cases test the gateway from this program, through the binaries that `build` makes, so the test does not link the code it tests.

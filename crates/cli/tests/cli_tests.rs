@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
+#[path = "support/script.rs"]
+mod script;
+
 const BIN: &str = env!("CARGO_BIN_EXE_seawall");
 
 /// A temporary folder, removed on drop. Its name is short, so a socket path in it stays under
@@ -3091,8 +3094,7 @@ impl Installed {
         fs::create_dir_all(&stubs).unwrap();
         for name in ["systemctl", "chown", "userdel", "groupdel"] {
             let path = stubs.join(name);
-            fs::write(&path, STUB).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            script::write_script(&path, STUB);
         }
         let log = dir.path("log");
         fs::write(&log, "").unwrap();
