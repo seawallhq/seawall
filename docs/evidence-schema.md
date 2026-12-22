@@ -1,6 +1,6 @@
 # Evidence record format
 
-This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
+This page describes the record of Seawall for a reviewer who has only the record and this repository. The reasons for the format of version 1 are in the design section [Record](designs/seawall.md#record). Version 2 comes from the design section [Record](designs/check_library.md#record) of the check library. Version 3 comes from the design section [Record](designs/domain_assessment.md#record) of domain assessment. The writer is the `evidence` crate in [crates/evidence/](../crates/evidence/), and the verifier that needs only Python is [scripts/verify_chain.py](../scripts/verify_chain.py).
 
 ## Files
 
@@ -16,7 +16,7 @@ Each line is one JSON object in UTF-8 and ends with one line feed. The object ha
 
 | Key | Type |
 | --- | --- |
-| `v` | integer from `1` to `2`, the version of the line |
+| `v` | integer from `1` to `3`, the version of the line |
 | `installation` | string |
 | `seq` | integer from 1, the previous line's `seq` plus 1 |
 | `time` | string, as the caller writes it |
@@ -36,21 +36,26 @@ The crate writes every value with `serde_json`. It sorts the object keys inside 
 
 ## Versions
 
-Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes new lines as version 2. A record written before version 2 keeps its version 1 lines, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of the version 1 line in `prev`. So one record can hold version 1 lines and then version 2 lines. The keys, the fingerprints and the chain are the same in both versions.
+Each line carries its own version in `v`, and the readers check each line under the rules of its own version. The gateway writes new lines as version 3. A record that an older gateway wrote keeps its version 1 and version 2 lines, and the writer goes on from its last line. The next line has the next `seq` and the fingerprint of that older line in `prev`. So one record can hold version 1 lines, then version 2 lines and then version 3 lines. The keys, the fingerprints and the chain are the same in every version.
 
 A line's `v` is never lower than the `v` of the line before it, also across files. A version 1 line after a version 2 line is malformed: `v is 1, lower than v 2 of the previous line`.
+
+A gateway, a command line or a verifier that knows only versions 1 and 2 refuses a record that has a version 3 line. Upgrade all three before you read such a record.
 
 ## Kinds and states
 
 | Kind | Versions | States |
 | --- | --- | --- |
-| `check` | 1 and 2 | `finding`, `clean`, `not_checked` or `check_failed` |
+| `check` | 1 to 3 | `finding`, `clean`, `not_checked` or `check_failed` |
 | `outcome` | 1 | `applied`, `reversed`, `failed` or `unknown` |
 | `outcome` | 2 | the four of version 1, and `not_started`, `watch_passed` or `watch_failed` |
-| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 and 2 | `null` |
-| `run`, `read`, `exception`, `data_import` | 2 only | `null` |
+| `outcome` | 3 | the seven of version 2, and `completed` or `stopped` |
+| `intent`, `refusal`, `approval`, `placed`, `removed`, `control` | 1 to 3 | `null` |
+| `run`, `read`, `exception`, `data_import` | 2 and 3 | `null` |
+| `proof` | 3 | `proved`, `not_proved` or `null` |
+| `discovery` | 3 | `null` |
 
-A kind of version 2 only is malformed in a version 1 line, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 2 is malformed: `v is 3, not from 1 to 2`.
+A kind is malformed in a line of a version that does not have it, such as `kind run does not exist in version 1`. A state that the kind does not allow in the line's version is malformed too, such as `kind outcome does not allow state not_started in version 1`. A `v` outside 1 to 3 is malformed: `v is 4, not from 1 to 3`.
 
 What each kind of version 1 records is in the design section [Record](designs/seawall.md#record). The kinds of version 2 record these events:
 
@@ -59,9 +64,16 @@ What each kind of version 1 records is in the design section [Record](designs/se
 *   `exception`: an approver added or removed an exception.
 *   `data_import`: the gateway imported advisory data.
 
+The kinds of version 3 record these events:
+
+*   `proof`: the gateway made the token that proves control of a domain, or checked it. A line for a new token has state `null`. A line for a check has state `proved` or `not_proved`.
+*   `discovery`: a run found, changed or lost a host of a domain.
+
+The `outcome` states `completed` and `stopped` give the end of a run on domains. The readers accept the kinds and states that version 3 adds, but no part of the tool writes them (not built yet). The fields of these lines come with the code that writes them.
+
 ## Fields in outputs, version 2
 
-Version 2 adds no key to a line. Its new fields live in `outputs`:
+Version 2 adds no key to a line. Its new fields live in `outputs`, and version 3 lines have them too:
 
 | Kind | Fields in `outputs` |
 | --- | --- |
@@ -81,7 +93,7 @@ An `exception` line has `component` `gateway`, `target` the target's name, a new
 
 ### Gate lines
 
-The gate is the gateway's comparison of the helper installed on a target with the helpers that ship with the tool. When the target passes, the gate writes a `check` line with state `clean`. Otherwise it writes a `refusal` line with `helper_checksum_mismatch` or `helper_too_old`. In version 2, these lines carry three fields in `outputs`:
+The gate is the gateway's comparison of the helper installed on a target with the helpers that ship with the tool. When the target passes, the gate writes a `check` line with state `clean`. Otherwise it writes a `refusal` line with `helper_checksum_mismatch` or `helper_too_old`. From version 2 on, these lines carry three fields in `outputs`:
 
 *   `expected`: the lines of `helper/SHA256SUMS` and `helper/SHA256SUMS.previous` by architecture, `{"current":{"x86_64":"<hex>","aarch64":"<hex>"},"previous":{"x86_64":"<hex>","aarch64":"<hex>"}}`. `previous` is `{}` while `helper/SHA256SUMS.previous` has no line.
 *   `helper_arch`: the architecture of the line that the installed checksum matched, `x86_64` or `aarch64`, or `none` when it matched no line.
@@ -93,7 +105,7 @@ The passing line of `scope_check` also holds `approver_keys`: the approver keys 
 
 ## Reasons, version 2
 
-A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. A reason can appear on more than one kind.
+A line that gives a reason has it in `outputs.reason`. Version 2 brings the reasons in this table, beside the reasons of version 1, such as `helper_checksum_mismatch`. Version 3 lines use the same reasons. A reason can appear on more than one kind.
 
 | Reason | Kinds | When |
 | --- | --- | --- |
@@ -210,17 +222,18 @@ Only an anchor that the operator stored off the machine shows them, as `ANCHOR M
 
 ## The fixed samples
 
-[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds two records, each with its last fingerprint in `last-fingerprint`:
+[crates/evidence/tests/sample/](../crates/evidence/tests/sample/) holds three records, each with its last fingerprint in `last-fingerprint`:
 
 *   `v1/`, the version 1 sample: seven version 1 lines in two files, one line of each kind of version 1 but `control`. It is frozen: no test rewrites it.
-*   `mixed/`, the mixed sample: the version 1 sample, continued by the version 2 writer. It adds one line of each new kind, an `outcome` line with each new state, and a `check` and an `approval` line with version 2 fields. The version 1 sample is a byte prefix of it.
+*   `mixed/`, the mixed sample: the version 1 sample, continued with version 2 lines. It adds one line of each kind and one `outcome` line with each state that version 2 brings. It also adds a `check` and an `approval` line with version 2 fields. The version 1 sample is a byte prefix of it. It is frozen too.
+*   `v3/`, the version 3 sample: the mixed sample, continued with seven version 3 lines. Three are `proof` lines: one for each state, `null` included. The others are a `discovery` line, a `check` line of a domain, and an `outcome` line each for `completed` and `stopped`. The mixed sample is a byte prefix of it.
 
-The Rust tests `v1_sample_written_by_the_crate` and `mixed_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate` and `mixed_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on both samples and on edited copies of them.
+The Rust tests `v1_sample_written_by_the_crate`, `mixed_sample_written_by_the_crate` and `v3_sample_written_by_the_crate` in [crates/evidence/tests/chain_tests.rs](../crates/evidence/tests/chain_tests.rs) write the same events with the crate and compare the files byte for byte. The tests `v1_sample_verified_by_the_crate`, `mixed_sample_verified_by_the_crate` and `v3_sample_verified_by_the_crate` check the samples with the crate's `verify_chain`. [scripts/tests/test_verify_chain.sh](../scripts/tests/test_verify_chain.sh) runs the Python verifier on the three samples and on edited copies of them.
 
-After an intended change of the line format, rebuild the version 2 part of the mixed sample and commit it:
+After an intended change of the line format, rebuild the version 3 lines of `v3/` and commit them:
 
 ```sh
-EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests mixed_sample_written_by_the_crate
+EVIDENCE_BLESS=1 cargo test -p evidence --locked --test chain_tests v3_sample_written_by_the_crate
 ```
 
-Before it writes anything, the test checks that the version 1 sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 2 lines.
+Before it writes anything, the test checks that the mixed sample is still a byte prefix of the record that it wrote. So a rebuild changes only the version 3 lines.

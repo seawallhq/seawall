@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs domain assessment for Seawall. Nothing in it is built yet. The base design is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
+This document designs domain assessment for Seawall. Record version 3 is built: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). The rest is not built yet. The base design is [seawall.md](seawall.md). It checks Linux servers from the inside through the helper, applies reversible fixes after approval and writes every action to a record.
 
 Domain assessment takes a domain name as input. It comes in two parts:
 
@@ -31,7 +31,7 @@ Domain assessment builds on two other designs. The base design is [seawall.md](s
 *   **Helper:** the program `seawall-helper` on each target, a Rust binary from the check library. It is the only thing the tool's SSH accounts can run there.
 *   **Executor:** the service that holds the write key and applies fixes. Domain assessment does not change it.
 *   **Record:** the append-only log of everything the tool intended and did. Each line is one JSON object with the keys `v`, `installation`, `seq`, `time`, `corr`, `kind`, `component`, `target`, `action`, `inputs`, `outputs`, `state` and `prev`.
-*   **Kind:** what a record line records: `check`, `intent`, `outcome`, `refusal`, `approval`, `placed` or `removed`, and from version 2 (check library) `exception` and `data_import`.
+*   **Kind:** what a record line records: `check`, `intent`, `outcome`, `refusal`, `approval`, `placed` or `removed`, from version 2 (check library) `run`, `read`, `exception` and `data_import`, and from version 3 `proof` and `discovery`.
 *   **Fingerprint:** the SHA-256 that links one record line to the next.
 *   **Check states:** `finding` (the weakness is there), `clean` (it is not), `not_checked` (the check did not run on this target) and `check_failed` (it did not finish).
 *   **Check file:** one TOML file that says how to detect a weakness. The base design's files are inside check files.
@@ -1047,7 +1047,7 @@ Every reason that domain assessment writes, in one list. A reason appears in a `
 
 ### Record
 
-**Version 3.** The check library writes `v` 2, domain assessment writes `v` 3, and models and local operation `v` 4. The check library brings the rule that domain assessment relies on: the `evidence` crate's `Event` carries the `v` of each line, `verify_chain` and `read_chain` accept every version from 1 up to `VERSION`, and they check each line's kind and states against the lists of that line's version. Domain assessment sets `VERSION` to 3 and adds the kinds and states of the table below to the lists of version 3. Every line that a gateway of domain assessment writes has `v` 3, also for the earlier kinds. Lines with `v` 1 and 2 stay as they are, and a record holds all three in one chain. `scripts/verify_chain.py` gets the same rule and stays an independent verifier. An older verifier refuses a `v` 3 line, which is the intended signal to upgrade it.
+**Version 3.** The check library brings version 2, domain assessment version 3, and models and local operation version 4. The `evidence` crate's `Event` carries the `v` of each line. `verify_chain` and `read_chain` accept every version from 1 up to `VERSION`, which is 3, and they check each line's kind and states against the lists of that line's version. The lists of version 3 are those of version 2 and the kinds and states of the table below. `scripts/verify_chain.py` has the same rule in a table of its own and stays an independent verifier. The gateway writes every line with `v` 3, also for the earlier kinds. Lines with `v` 1 and 2 stay as they are, and a record holds all three in one chain. An older verifier refuses a `v` 3 line, which is the intended signal to upgrade it. No part writes the new kinds, states and fields below yet.
 
 **New kinds and states.**
 
@@ -1573,9 +1573,9 @@ Where part two changes a file again, the entry says what part two adds.
 
 #### 2. `crates/evidence/` and the verifier
 
-*   `crates/evidence/src/event.rs` (Modify): `VERSION` becomes 3, `MIN_VERSION` stays 1. `Kind` adds `Proof` and `Discovery`. `State` adds `Proved`, `NotProved`, `Completed` and `Stopped`. The version-3 lists hold the version-2 lists plus these, with the rules of "Record".
-*   `crates/evidence/src/lib.rs` (Modify): the version-3 lists in the per-version check that the check library added.
-*   `crates/evidence/src/writer.rs` (Modify): resumes a chain whose last line has any version from `MIN_VERSION` up, where the check library resumes only version 1.
+*   `crates/evidence/src/event.rs` (Modify): `VERSION` is 3, `MIN_VERSION` stays 1. `Kind` adds `Proof` and `Discovery`. `State` adds `Proved`, `NotProved`, `Completed` and `Stopped`. The version-3 lists hold the version-2 lists plus these, with the rules of "Record".
+*   `crates/evidence/src/lib.rs`: no change. Its per-version check reads the lists of `event.rs` and accepts every version up to `VERSION`.
+*   `crates/evidence/src/writer.rs`: no change of its logic. It resumes a chain whose last line has any version from `MIN_VERSION` to `VERSION`.
 *   `crates/evidence/tests/chain_tests.rs` and `crates/evidence/tests/sample/v3/` (Modify and Create, part one): `sample/v1/` and `sample/mixed/` stay frozen. `sample/v3/` is `sample/mixed/` resumed by the version-3 writer with a line of each new kind and state (a `proof` with no state, one `proved`, one `not_proved`, a `discovery`, an outside `check`, an `outcome` `completed` and one `stopped`). A test checks that its first lines equal `sample/mixed/` byte for byte. `EVIDENCE_BLESS=1` rewrites only the version-3 part. New cases: a v2 line with kind `proof`, a v2 `outcome` `completed`, a v3 `outcome` `proved`, `v` 4, and a writer that resumes after a v2 line. The lists of each version are `Kind::exists_in` and `Kind::allows` in `crates/evidence/src/event.rs`.
 *   `scripts/verify_chain.py` (Modify): the version-3 table, with the same rules as the crate. It stays Python, the record's independent verifier.
 *   `scripts/tests/test_verify_chain.sh` (Modify): the verifier on the new sample, on a copy with one edited v3 line, and on a copy whose v2 line has kind `proof`.

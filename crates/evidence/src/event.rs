@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// The version of new events, which the writer writes in `v`.
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 
 /// The lowest version that the reader accepts. Each line is checked under its own version, from
 /// `MIN_VERSION` to [`VERSION`].
@@ -98,10 +98,15 @@ pub enum Kind {
     Exception,
     /// The gateway imported advisory data. Version 2.
     DataImport,
+    /// The gateway made the token of an ownership proof, or a proof check of a domain ran.
+    /// Version 3.
+    Proof,
+    /// A run found, changed or lost a host of a domain. Version 3.
+    Discovery,
 }
 
 impl Kind {
-    const ALL: [Kind; 12] = [
+    const ALL: [Kind; 14] = [
         Kind::Check,
         Kind::Intent,
         Kind::Outcome,
@@ -114,6 +119,8 @@ impl Kind {
         Kind::Read,
         Kind::Exception,
         Kind::DataImport,
+        Kind::Proof,
+        Kind::Discovery,
     ];
 
     /// The name of the kind on the wire.
@@ -131,6 +138,8 @@ impl Kind {
             Kind::Read => "read",
             Kind::Exception => "exception",
             Kind::DataImport => "data_import",
+            Kind::Proof => "proof",
+            Kind::Discovery => "discovery",
         }
     }
 
@@ -141,21 +150,25 @@ impl Kind {
 
     /// Whether this kind exists in this version of the record.
     ///
-    /// The eight kinds of version 1 exist in versions 1 and 2. `run`, `read`, `exception` and
-    /// `data_import` exist in version 2 only. No kind exists in a version outside
+    /// Each version keeps the kinds of the version before it. The eight kinds of version 1 exist
+    /// in every version, `run`, `read`, `exception` and `data_import` from version 2 on, and
+    /// `proof` and `discovery` from version 3 on. No kind exists in a version outside
     /// [`MIN_VERSION`] to [`VERSION`].
     pub fn exists_in(self, version: u64) -> bool {
-        match self {
-            Kind::Run | Kind::Read | Kind::Exception | Kind::DataImport => version == 2,
-            _ => (MIN_VERSION..=VERSION).contains(&version),
-        }
+        let first = match self {
+            Kind::Run | Kind::Read | Kind::Exception | Kind::DataImport => 2,
+            Kind::Proof | Kind::Discovery => 3,
+            _ => MIN_VERSION,
+        };
+        (first..=VERSION).contains(&version)
     }
 
     /// Whether a line of this kind and this version can carry this state.
     ///
     /// `check` takes one of its four states. `outcome` takes one of its four states in version
-    /// 1, and also `not_started`, `watch_passed` or `watch_failed` in version 2. Every other kind
-    /// takes none. A kind that does not exist in the version allows nothing.
+    /// 1, also `not_started`, `watch_passed` or `watch_failed` from version 2 on, and also
+    /// `completed` or `stopped` from version 3 on. `proof` takes `proved`, `not_proved` or none.
+    /// Every other kind takes none. A kind that does not exist in the version allows nothing.
     pub fn allows(self, version: u64, state: Option<State>) -> bool {
         if !self.exists_in(version) {
             return false;
@@ -172,13 +185,15 @@ impl Kind {
             (Kind::Outcome, Some(State::NotStarted | State::WatchPassed | State::WatchFailed)) => {
                 version >= 2
             }
+            (Kind::Outcome, Some(State::Completed | State::Stopped)) => version >= 3,
+            (Kind::Proof, Some(State::Proved | State::NotProved)) => true,
             (Kind::Check | Kind::Outcome, _) => false,
             (_, state) => state.is_none(),
         }
     }
 }
 
-/// The state of a `check` or an `outcome` line.
+/// The state of a `check`, an `outcome` or a `proof` line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// The check found the weakness.
@@ -203,10 +218,18 @@ pub enum State {
     WatchPassed,
     /// The watch period after an apply failed. Version 2.
     WatchFailed,
+    /// The proof check found the token of the domain. Version 3.
+    Proved,
+    /// The proof check did not find the token of the domain. Version 3.
+    NotProved,
+    /// The run tried all its work. Version 3.
+    Completed,
+    /// The run was stopped before its end. Version 3.
+    Stopped,
 }
 
 impl State {
-    const ALL: [State; 11] = [
+    const ALL: [State; 15] = [
         State::Finding,
         State::Clean,
         State::NotChecked,
@@ -218,6 +241,10 @@ impl State {
         State::NotStarted,
         State::WatchPassed,
         State::WatchFailed,
+        State::Proved,
+        State::NotProved,
+        State::Completed,
+        State::Stopped,
     ];
 
     /// The name of the state on the wire.
@@ -234,6 +261,10 @@ impl State {
             State::NotStarted => "not_started",
             State::WatchPassed => "watch_passed",
             State::WatchFailed => "watch_failed",
+            State::Proved => "proved",
+            State::NotProved => "not_proved",
+            State::Completed => "completed",
+            State::Stopped => "stopped",
         }
     }
 
@@ -267,7 +298,7 @@ pub struct Event {
     pub inputs: Value,
     /// The outputs of the event.
     pub outputs: Value,
-    /// The state, for a `check` or an `outcome` line.
+    /// The state, for a `check`, an `outcome` or a `proof` line.
     pub state: Option<State>,
 }
 
@@ -324,19 +355,23 @@ mod tests {
         assert_eq!(State::from_name("pending"), None);
         assert_eq!(Kind::DataImport.name(), "data_import");
         assert_eq!(State::from_name("watch_failed"), Some(State::WatchFailed));
+        assert_eq!(Kind::from_name("discovery"), Some(Kind::Discovery));
+        assert_eq!(State::from_name("not_proved"), Some(State::NotProved));
     }
 
     #[test]
     fn exists_in_follows_the_versions() {
         for k in Kind::ALL {
-            let new = matches!(
+            let v2 = matches!(
                 k,
                 Kind::Run | Kind::Read | Kind::Exception | Kind::DataImport
             );
-            assert_eq!(k.exists_in(1), !new, "{k:?}");
-            assert!(k.exists_in(2), "{k:?}");
+            let v3 = matches!(k, Kind::Proof | Kind::Discovery);
             assert!(!k.exists_in(0), "{k:?}");
-            assert!(!k.exists_in(3), "{k:?}");
+            assert_eq!(k.exists_in(1), !v2 && !v3, "{k:?}");
+            assert_eq!(k.exists_in(2), !v3, "{k:?}");
+            assert!(k.exists_in(3), "{k:?}");
+            assert!(!k.exists_in(4), "{k:?}");
         }
     }
 
@@ -362,7 +397,9 @@ mod tests {
             State::Unknown,
         ];
         let v2_outcome = [State::NotStarted, State::WatchPassed, State::WatchFailed];
-        for version in [1, 2] {
+        let v3_outcome = [State::Completed, State::Stopped];
+        let proof_states = [State::Proved, State::NotProved];
+        for version in [1, 2, 3] {
             for s in State::ALL {
                 assert_eq!(
                     Kind::Check.allows(version, Some(s)),
@@ -370,11 +407,18 @@ mod tests {
                 );
                 assert_eq!(
                     Kind::Outcome.allows(version, Some(s)),
-                    v1_outcome.contains(&s) || (version == 2 && v2_outcome.contains(&s)),
+                    v1_outcome.contains(&s)
+                        || (version >= 2 && v2_outcome.contains(&s))
+                        || (version >= 3 && v3_outcome.contains(&s)),
+                    "{s:?} in version {version}"
+                );
+                assert_eq!(
+                    Kind::Proof.allows(version, Some(s)),
+                    version >= 3 && proof_states.contains(&s),
                     "{s:?} in version {version}"
                 );
                 for k in Kind::ALL {
-                    if !matches!(k, Kind::Check | Kind::Outcome) {
+                    if !matches!(k, Kind::Check | Kind::Outcome | Kind::Proof) {
                         assert!(!k.allows(version, Some(s)), "{k:?} {s:?}");
                     }
                 }
@@ -386,10 +430,16 @@ mod tests {
             assert!(Kind::Control.allows(version, None));
         }
         for k in [Kind::Run, Kind::Read, Kind::Exception, Kind::DataImport] {
-            assert!(k.allows(2, None), "{k:?}");
             assert!(!k.allows(1, None), "{k:?}");
+            assert!(k.allows(2, None), "{k:?}");
+            assert!(k.allows(3, None), "{k:?}");
         }
-        for version in [0, 3] {
+        for k in [Kind::Proof, Kind::Discovery] {
+            assert!(!k.allows(1, None), "{k:?}");
+            assert!(!k.allows(2, None), "{k:?}");
+            assert!(k.allows(3, None), "{k:?}");
+        }
+        for version in [0, 4] {
             for k in Kind::ALL {
                 assert!(!k.allows(version, None), "{k:?}");
                 for s in State::ALL {
@@ -403,7 +453,7 @@ mod tests {
     fn control_is_a_kind_with_no_state() {
         assert_eq!(Kind::Control.name(), "control");
         assert_eq!(Kind::from_name("control"), Some(Kind::Control));
-        for version in [1, 2] {
+        for version in [1, 2, 3] {
             assert!(Kind::Control.allows(version, None));
             for s in State::ALL {
                 assert!(!Kind::Control.allows(version, Some(s)), "{s:?}");
@@ -428,7 +478,7 @@ mod tests {
         };
         assert_eq!(
             event.to_line(7, "p"),
-            r#"{"v":2,"installation":"a\"b\n","seq":7,"time":"t","corr":null,"kind":"refusal","component":null,"target":null,"action":null,"inputs":null,"outputs":"x","state":null,"prev":"p"}"#
+            r#"{"v":3,"installation":"a\"b\n","seq":7,"time":"t","corr":null,"kind":"refusal","component":null,"target":null,"action":null,"inputs":null,"outputs":"x","state":null,"prev":"p"}"#
         );
         // Each event writes its own version.
         event.version = 1;

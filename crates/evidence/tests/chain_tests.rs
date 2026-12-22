@@ -1,5 +1,6 @@
 //! Tests of the record: the line format, the chain, rotation, reopening, failed writes, the
-//! version of each line, and the fixed samples in `tests/sample/v1/` and `tests/sample/mixed/`.
+//! version of each line, and the fixed samples in `tests/sample/v1/`, `tests/sample/mixed/` and
+//! `tests/sample/v3/`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -84,7 +85,7 @@ fn line_has_keys_in_order_no_whitespace_and_one_line_feed() {
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
     let fp = w.append(&event("host-a")).unwrap();
     let expected = concat!(
-        r#"{"v":2,"installation":"inst-1","seq":1,"time":"2026-12-17T10:00:00Z","corr":"c-1","#,
+        r#"{"v":3,"installation":"inst-1","seq":1,"time":"2026-12-17T10:00:00Z","corr":"c-1","#,
         r#""kind":"check","component":"gateway","target":"host-a","action":null,"#,
         r#""inputs":{"port":22,"step":"ssh"},"outputs":["x"],"state":"finding","#,
         r#""prev":"0000000000000000000000000000000000000000000000000000000000000000"}"#,
@@ -549,16 +550,13 @@ const MIXED_FILES: [&str; 5] = [
     "evidence-000005.jsonl",
 ];
 
-/// The mixed sample written by the crate: the version 2 writer opened on a copy of the version 1
+/// The mixed sample written by the crate: a writer opened on a copy of the version 1
 /// sample, with the sample's size limit, appends the version 2 events of the mixed sample. The
 /// files are exactly those of `tests/sample/mixed/record`, byte for byte, and the last fingerprint
 /// is in `tests/sample/mixed/last-fingerprint`.
 ///
-/// The version 1 sample is a byte prefix of the mixed record, checked before anything else. With
-/// the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
-/// `tests/sample/mixed/record` and the last fingerprint into `tests/sample/mixed/last-fingerprint`
-/// instead of comparing them. So a bless rewrites only the version 2 part. Use it only after an
-/// intended change of the line format.
+/// The version 1 sample is a byte prefix of the mixed record, checked before anything else. The
+/// mixed sample is frozen: no run rewrites it, also not under `EVIDENCE_BLESS=1`.
 #[test]
 fn mixed_sample_written_by_the_crate() {
     let v1 = sample_dir().join("v1").join("record");
@@ -593,16 +591,6 @@ fn mixed_sample_written_by_the_crate() {
     assert!(concatenated(&dir).starts_with(&concatenated(&v1)));
 
     let sample = sample_dir().join("mixed");
-    if blessing() {
-        let record = sample.join("record");
-        let _ = fs::remove_dir_all(&record);
-        fs::create_dir_all(&record).unwrap();
-        for name in &names {
-            fs::copy(dir.join(name), record.join(name)).unwrap();
-        }
-        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
-        return;
-    }
     assert_eq!(file_names(&sample.join("record")), MIXED_FILES);
     for name in &names {
         assert_eq!(
@@ -621,10 +609,6 @@ fn mixed_sample_written_by_the_crate() {
 /// the fingerprint in `tests/sample/mixed/last-fingerprint`, and the lines keep their own `v`.
 #[test]
 fn mixed_sample_verified_by_the_crate() {
-    // Under EVIDENCE_BLESS=1, the test above rewrites the mixed sample on another thread.
-    if blessing() {
-        return;
-    }
     let sample = sample_dir().join("mixed");
     let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
     let mut versions = Vec::new();
@@ -634,6 +618,191 @@ fn mixed_sample_verified_by_the_crate() {
     .unwrap();
     assert_eq!(fp, expected.trim_end_matches('\n'));
     assert_eq!(versions, [[1; 7].as_slice(), &[2; 9]].concat());
+}
+
+/// The version 3 events that the version 3 sample appends to the mixed sample: a `proof` with no
+/// state for the token and one with each state, a `discovery`, a `check` of a domain from
+/// outside, and an `outcome` with each new state. The names and the addresses are reserved ones.
+fn v3_sample_events() -> Vec<Event> {
+    let base = |time: &str, kind: Kind, state: Option<State>, action: &str| Event {
+        version: 3,
+        installation: "inst-sample".into(),
+        time: time.into(),
+        corr: Some("corr-3".into()),
+        kind,
+        component: Some("gateway".into()),
+        target: Some("range.test".into()),
+        action: Some(action.into()),
+        inputs: json!({}),
+        outputs: json!({}),
+        state,
+    };
+    let token = "ab".repeat(32);
+    let mut add = base("2026-12-19T09:00:00Z", Kind::Proof, None, "domain_add");
+    add.corr = None;
+    add.inputs = json!({"method": "dns"});
+    add.outputs = json!({
+        "token": token,
+        "label": "_seawall-proof.range.test",
+        "value": format!("seawall-proof={token}"),
+    });
+    let proof = |time: &str, state: State, answer: &str| {
+        let mut e = base(time, Kind::Proof, Some(state), "domain_prove");
+        e.corr = None;
+        e.inputs = json!({"method": "dns"});
+        e.outputs = json!({
+            "servers": [{"name": "ns1.range.test", "address": "192.0.2.53", "answer": answer}],
+            "lapsed": false,
+        });
+        e
+    };
+    let mut discovery = base("2026-12-19T09:03:00Z", Kind::Discovery, None, "discover");
+    discovery.target = Some("range.test/www.range.test".into());
+    discovery.outputs = json!({
+        "names": ["www.range.test"],
+        "cname": null,
+        "addresses": [{
+            "address": "2001:db8::10",
+            "class": "unconfirmed",
+            "provider": null,
+            "rdap_owner": null,
+            "rdap_reason": null,
+            "reverse": null,
+        }],
+        "sources": ["dns", "label"],
+        "wildcard_certificate": false,
+        "new": true,
+        "gone": false,
+    });
+    let mut check = base(
+        "2026-12-19T09:03:01Z",
+        Kind::Check,
+        Some(State::Finding),
+        "outside_check",
+    );
+    check.outputs = json!({
+        "check": "dmarc-weak",
+        "phase": "passive",
+        "observe": "dmarc_policy",
+        "part": null,
+        "scope_target": null,
+        "egress": null,
+        "reason": null,
+        "results": [{
+            "address": null,
+            "port": null,
+            "value": "none",
+            "state": "finding",
+            "reason": null,
+            "evidence": {"record": "v=DMARC1; p=none"},
+        }],
+    });
+    let outcome = |time: &str, corr: &str, state: State, done: u64, reason: Option<&str>| {
+        let mut e = base(time, Kind::Outcome, Some(state), "run");
+        e.corr = Some(corr.into());
+        e.outputs = json!({
+            "sessions": 2,
+            "sessions_done": done,
+            "reason": reason,
+            "domains": ["range.test"],
+        });
+        e
+    };
+    vec![
+        add,
+        proof("2026-12-19T09:01:00Z", State::Proved, "token"),
+        proof("2026-12-19T09:02:00Z", State::NotProved, "none"),
+        discovery,
+        check,
+        outcome("2026-12-19T09:04:00Z", "corr-4", State::Completed, 2, None),
+        outcome(
+            "2026-12-19T09:05:00Z",
+            "corr-5",
+            State::Stopped,
+            1,
+            Some("stopped"),
+        ),
+    ]
+}
+
+/// The version 3 sample written by the crate: a writer opened on a copy of the mixed sample, with
+/// the sample's size limit, appends the version 3 events. The files are exactly those of
+/// `tests/sample/v3/record`, byte for byte, and the last fingerprint is in
+/// `tests/sample/v3/last-fingerprint`.
+///
+/// The mixed sample is a byte prefix of the version 3 record, checked before anything else. With
+/// the environment variable `EVIDENCE_BLESS=1`, the test writes the files into
+/// `tests/sample/v3/record` and the last fingerprint into `tests/sample/v3/last-fingerprint`
+/// instead of comparing them. So a bless rewrites only the version 3 part. Use it only after an
+/// intended change of the line format.
+#[test]
+fn v3_sample_written_by_the_crate() {
+    let mixed = sample_dir().join("mixed").join("record");
+    let tmp = TempDir::new();
+    let dir = tmp.record();
+    fs::create_dir_all(&dir).unwrap();
+    for name in MIXED_FILES {
+        fs::copy(mixed.join(name), dir.join(name)).unwrap();
+    }
+    // The writer goes on from the last version 2 line: the next `seq`, and its fingerprint in
+    // `prev`.
+    let mixed_last = verify_chain(&mixed).unwrap();
+    let mut w = Writer::open(&dir, SAMPLE_MAX_BYTES).unwrap();
+    assert_eq!(w.seq(), 16);
+    let mut last = String::new();
+    for e in v3_sample_events() {
+        last = w.append(&e).unwrap();
+    }
+    drop(w);
+    assert!(concatenated(&dir).starts_with(&concatenated(&mixed)));
+    let first = &read_all(&dir).unwrap()[16];
+    assert_eq!(first["v"], 3);
+    assert_eq!(first["seq"], 17);
+    assert_eq!(first["prev"], mixed_last.as_str());
+
+    let names = file_names(&dir);
+    let sample = sample_dir().join("v3");
+    if blessing() {
+        let record = sample.join("record");
+        let _ = fs::remove_dir_all(&record);
+        fs::create_dir_all(&record).unwrap();
+        for name in &names {
+            fs::copy(dir.join(name), record.join(name)).unwrap();
+        }
+        fs::write(sample.join("last-fingerprint"), format!("{last}\n")).unwrap();
+        return;
+    }
+    assert_eq!(file_names(&sample.join("record")), names);
+    for name in &names {
+        assert_eq!(
+            fs::read(dir.join(name)).unwrap(),
+            fs::read(sample.join("record").join(name)).unwrap(),
+            "{name} differs from the version 3 sample"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(sample.join("last-fingerprint")).unwrap(),
+        format!("{last}\n")
+    );
+}
+
+/// The version 3 sample verified by the crate: `verify_chain` on `tests/sample/v3/record` returns
+/// the fingerprint in `tests/sample/v3/last-fingerprint`, and the lines keep their own `v`.
+#[test]
+fn v3_sample_verified_by_the_crate() {
+    // Under EVIDENCE_BLESS=1, the test above rewrites the version 3 sample on another thread.
+    if blessing() {
+        return;
+    }
+    let sample = sample_dir().join("v3");
+    let expected = fs::read_to_string(sample.join("last-fingerprint")).unwrap();
+    let mut versions = Vec::new();
+    let fp = read_chain(sample.join("record"), |line| {
+        versions.push(line["v"].as_u64().unwrap());
+    })
+    .unwrap();
+    assert_eq!(fp, expected.trim_end_matches('\n'));
+    assert_eq!(versions, [[1; 7].as_slice(), &[2; 9], &[3; 7]].concat());
 }
 
 /// A record of one version 1 line and then `bad`, written with `to_line` and the right `prev`.
@@ -657,9 +826,9 @@ fn reason_of(err: &Error) -> &str {
     }
 }
 
-/// Each line is checked under its own version: a kind of version 2 and an outcome state of
-/// version 2 are refused in a version 1 line and pass in a version 2 line, and `v` 0 and 3 are
-/// refused. The writer refuses the same events and writes nothing.
+/// Each line is checked under its own version: a kind and an outcome state are refused in a line
+/// of the version before the one that brings them, and pass in every version from that one on.
+/// `v` 0 and 4 are refused. The writer refuses the same events and writes nothing.
 #[test]
 fn lines_are_checked_under_their_own_version() {
     let with = |version: u64, kind: Kind, state: Option<State>| {
@@ -669,84 +838,105 @@ fn lines_are_checked_under_their_own_version() {
         e.state = state;
         e
     };
-    let mut cases = Vec::new();
-    for kind in [Kind::Run, Kind::Read, Kind::Exception, Kind::DataImport] {
-        cases.push((
-            kind,
-            None,
-            format!("kind {} does not exist in version 1", kind.name()),
-        ));
-    }
-    for state in [State::NotStarted, State::WatchPassed, State::WatchFailed] {
-        cases.push((
-            Kind::Outcome,
-            Some(state),
-            format!(
-                "kind outcome does not allow state {} in version 1",
-                state.name()
-            ),
-        ));
-    }
-    for (kind, state, text) in cases {
-        // Refused by the reader in a version 1 line, on line 2.
+    // Refused by the reader, on line 2, and by the writer, which writes nothing, with one text.
+    let refused = |version: u64, kind: Kind, state: Option<State>, text: &str| {
         let tmp = TempDir::new();
-        let err = second_line_error(&tmp, &with(1, kind, state)).expect("a version 1 line passed");
+        let err = second_line_error(&tmp, &with(version, kind, state)).expect("the line passed");
         assert!(matches!(&err, Error::Malformed { line: 2, .. }), "{err}");
         assert_eq!(reason_of(&err), text);
-        // Accepted in a version 2 line.
-        let tmp = TempDir::new();
-        assert!(second_line_error(&tmp, &with(2, kind, state)).is_none());
-        // Refused by the writer, which writes nothing.
         let tmp = TempDir::new();
         let dir = tmp.record();
         let mut w = Writer::open(&dir, 1 << 20).unwrap();
-        let err = w.append(&with(1, kind, state)).unwrap_err();
+        let err = w.append(&with(version, kind, state)).unwrap_err();
         assert!(
-            matches!(&err, Error::StateNotAllowed { version: 1, .. }),
+            matches!(&err, Error::StateNotAllowed { version: v, .. } if *v == version),
             "{err}"
         );
         assert_eq!(err.to_string(), text);
         assert!(!file(&dir, 1).exists());
+    };
+
+    // The version that brings the kind or the state, the kind and the state.
+    let mut cases = Vec::new();
+    for kind in [Kind::Run, Kind::Read, Kind::Exception, Kind::DataImport] {
+        cases.push((2, kind, None));
     }
-    // A version 1 kind with a state of version 1 is still checked in version 2.
-    let tmp = TempDir::new();
-    let err = second_line_error(&tmp, &with(2, Kind::Intent, Some(State::Applied))).unwrap();
-    assert_eq!(
-        reason_of(&err),
-        "kind intent does not allow state applied in version 2"
+    for state in [State::NotStarted, State::WatchPassed, State::WatchFailed] {
+        cases.push((2, Kind::Outcome, Some(state)));
+    }
+    for state in [None, Some(State::Proved), Some(State::NotProved)] {
+        cases.push((3, Kind::Proof, state));
+    }
+    cases.push((3, Kind::Discovery, None));
+    for state in [State::Completed, State::Stopped] {
+        cases.push((3, Kind::Outcome, Some(state)));
+    }
+    for (brought_by, kind, state) in cases {
+        let before = brought_by - 1;
+        let text = match (kind, state) {
+            (Kind::Outcome, Some(state)) => format!(
+                "kind outcome does not allow state {} in version {before}",
+                state.name()
+            ),
+            _ => format!("kind {} does not exist in version {before}", kind.name()),
+        };
+        refused(before, kind, state, &text);
+        for version in brought_by..=VERSION {
+            let tmp = TempDir::new();
+            let err = second_line_error(&tmp, &with(version, kind, state));
+            assert!(err.is_none(), "{kind:?} {state:?} in version {version}");
+        }
+    }
+
+    // A kind of an earlier version with a state that it does not take is still checked.
+    for version in [2, 3] {
+        refused(
+            version,
+            Kind::Intent,
+            Some(State::Applied),
+            &format!("kind intent does not allow state applied in version {version}"),
+        );
+    }
+    // The states of `proof` are its own, and `discovery` takes none.
+    refused(
+        3,
+        Kind::Outcome,
+        Some(State::Proved),
+        "kind outcome does not allow state proved in version 3",
+    );
+    refused(
+        3,
+        Kind::Discovery,
+        Some(State::Proved),
+        "kind discovery does not allow state proved in version 3",
     );
 
-    for v in [0, 3] {
-        let text = format!("v is {v}, not from 1 to 2");
-        let tmp = TempDir::new();
-        let err = second_line_error(&tmp, &with(v, Kind::Check, Some(State::Clean))).unwrap();
-        assert!(matches!(&err, Error::Malformed { line: 2, .. }), "{err}");
-        assert_eq!(reason_of(&err), text);
-        let tmp = TempDir::new();
-        let dir = tmp.record();
-        let mut w = Writer::open(&dir, 1 << 20).unwrap();
-        let err = w
-            .append(&with(v, Kind::Check, Some(State::Clean)))
-            .unwrap_err();
-        assert!(matches!(&err, Error::StateNotAllowed { .. }), "{err}");
-        assert_eq!(err.to_string(), text);
-        assert!(!file(&dir, 1).exists());
+    for v in [0, 4] {
+        refused(
+            v,
+            Kind::Check,
+            Some(State::Clean),
+            &format!("v is {v}, not from 1 to 3"),
+        );
     }
 }
 
-/// Events of version 1 and then version 2, written with the writer, come back with their own `v`.
-/// A version 1 line after a version 2 line is refused by the reader, also across files, and by
+/// Events of versions 1, 2 and 3, written with the writer, come back with their own `v`. A line
+/// of a lower version than the line before it is refused by the reader, also across files, and by
 /// the writer, also after it opens the record again.
 #[test]
 fn event_version_round_trips() {
+    let versioned = |target: &str, version: u64| {
+        let mut e = event(target);
+        e.version = version;
+        e
+    };
     let tmp = TempDir::new();
     let dir = tmp.record();
     let mut w = Writer::open(&dir, 1 << 20).unwrap();
-    let versions = [1, 1, 2, 2];
+    let versions = [1, 1, 2, 2, 3, 3];
     for v in versions {
-        let mut e = event("host-a");
-        e.version = v;
-        w.append(&e).unwrap();
+        w.append(&versioned("host-a", v)).unwrap();
     }
     let mut seen = Vec::new();
     let fp = read_chain(&dir, |line| seen.push(line["v"].as_u64().unwrap())).unwrap();
@@ -759,53 +949,62 @@ fn event_version_round_trips() {
     assert_eq!(all, versions);
 
     // The writer refuses a lower version and writes nothing, also after a reopen.
-    let mut old = event("host-b");
-    old.version = 1;
-    let text = "v is 1, lower than v 2 of the previous line";
-    let err = w.append(&old).unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            Error::VersionLowered {
-                version: 1,
-                previous: 2
-            }
-        ),
-        "{err}"
-    );
-    assert_eq!(err.to_string(), text);
-    drop(w);
-    let mut w = Writer::open(&dir, 1 << 20).unwrap();
-    assert!(matches!(w.append(&old), Err(Error::VersionLowered { .. })));
-    assert_eq!(verify_chain(&dir).unwrap(), fp);
-    assert_eq!(read_all(&dir).unwrap().len(), 4);
-
-    // The reader refuses a version 1 line after a version 2 line, in the same file and in the
-    // next file.
-    for next_file in [false, true] {
-        let tmp = TempDir::new();
-        let dir = tmp.record();
-        let mut w = Writer::open(&dir, 1 << 20).unwrap();
-        let prev = w.append(&event("host-a")).unwrap();
-        drop(w);
-        let (path, line) = if next_file {
-            (file(&dir, 2), 1)
-        } else {
-            (file(&dir, 1), 2)
-        };
-        let mut f = OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&path)
-            .unwrap();
-        writeln!(f, "{}", old.to_line(2, &prev)).unwrap();
-        drop(f);
-        let err = verify_chain(&dir).unwrap_err();
+    for old in [1, 2] {
+        let err = w.append(&versioned("host-b", old)).unwrap_err();
         assert!(
-            matches!(&err, Error::Malformed { line: l, file, .. } if *l == line && *file == path),
+            matches!(
+                &err,
+                Error::VersionLowered { version, previous: 3 } if *version == old
+            ),
             "{err}"
         );
-        assert_eq!(reason_of(&err), text);
+        assert_eq!(
+            err.to_string(),
+            format!("v is {old}, lower than v 3 of the previous line")
+        );
+    }
+    drop(w);
+    let mut w = Writer::open(&dir, 1 << 20).unwrap();
+    for old in [1, 2] {
+        assert!(matches!(
+            w.append(&versioned("host-b", old)),
+            Err(Error::VersionLowered { .. })
+        ));
+    }
+    assert_eq!(verify_chain(&dir).unwrap(), fp);
+    assert_eq!(read_all(&dir).unwrap().len(), 6);
+
+    // The reader refuses a lower version after a higher one, in the same file and in the next
+    // file.
+    for (old, previous) in [(1, 2), (1, 3), (2, 3)] {
+        for next_file in [false, true] {
+            let tmp = TempDir::new();
+            let dir = tmp.record();
+            let mut w = Writer::open(&dir, 1 << 20).unwrap();
+            let prev = w.append(&versioned("host-a", previous)).unwrap();
+            drop(w);
+            let (path, line) = if next_file {
+                (file(&dir, 2), 1)
+            } else {
+                (file(&dir, 1), 2)
+            };
+            let mut f = OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&path)
+                .unwrap();
+            writeln!(f, "{}", versioned("host-b", old).to_line(2, &prev)).unwrap();
+            drop(f);
+            let err = verify_chain(&dir).unwrap_err();
+            assert!(
+                matches!(&err, Error::Malformed { line: l, file, .. } if *l == line && *file == path),
+                "{err}"
+            );
+            assert_eq!(
+                reason_of(&err),
+                format!("v is {old}, lower than v {previous} of the previous line")
+            );
+        }
     }
 }
 
