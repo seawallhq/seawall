@@ -6,10 +6,9 @@ umask 022
 
 # ssh-password-login
 mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/10-seawall-range.conf'
 printf '%s' 'PasswordAuthentication yes
 ' >'/etc/ssh/sshd_config.d/10-seawall-range.conf'
-chown 'root:root' '/etc/ssh/sshd_config.d/10-seawall-range.conf'
-chmod '0644' '/etc/ssh/sshd_config.d/10-seawall-range.conf'
 systemctl daemon-reload
 systemctl try-reload-or-restart -- 'ssh.service'
 
@@ -19,11 +18,11 @@ passwd -d 'guest'
 
 # management-port-public
 mkdir -p '/var/lib/seawall-range/www'
+install -o 'root' -g 'root' -m '0644' /dev/null '/var/lib/seawall-range/www/index.html'
 printf '%s' 'Seawall range
 ' >'/var/lib/seawall-range/www/index.html'
-chown 'root:root' '/var/lib/seawall-range/www/index.html'
-chmod '0644' '/var/lib/seawall-range/www/index.html'
 mkdir -p '/etc/systemd/system'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/systemd/system/seawall-range-www.service'
 printf '%s' '[Unit]
 Description=Seawall range: the planted listener on port 8080
 After=network.target
@@ -35,8 +34,6 @@ ExecStart=/usr/bin/python3 -m http.server 8080 --directory /var/lib/seawall-rang
 [Install]
 WantedBy=multi-user.target
 ' >'/etc/systemd/system/seawall-range-www.service'
-chown 'root:root' '/etc/systemd/system/seawall-range-www.service'
-chmod '0644' '/etc/systemd/system/seawall-range-www.service'
 systemctl daemon-reload
 systemctl enable --now -- 'seawall-range-www.service'
 

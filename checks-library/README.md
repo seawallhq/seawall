@@ -13,7 +13,7 @@ Each check runs on Debian 13 and Ubuntu 24.04 and is in the profiles `baseline` 
 
 ## Expected files
 
-[expected/](expected/) holds one file for each distribution, `debian-13.toml` and `ubuntu-24.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. That machine is the stock cloud image with only the helper and its accounts added. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
+[expected/](expected/) holds one file for each distribution, `debian-13.toml` and `ubuntu-24.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. [range/README.md](../range/README.md), "The default role", lists what such a machine has besides its stock cloud image. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
 
 ## Provider files
 

@@ -134,8 +134,6 @@ pub fn compare(
 /// The program of the helper, as the `COMMAND=` field of a `sudo` entry names it.
 pub const HELPER_COMMAND: &str = "COMMAND=/usr/local/sbin/seawall-helper";
 
-/// The `sudo` entries of the helper in the output of
-/// `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`: the lines that hold [`HELPER_COMMAND`].
 /// How long `one-sudo` reads the journal again while it shows no new entry.
 const JOURNAL_WAIT: Duration = Duration::from_secs(10);
 
@@ -153,6 +151,8 @@ pub fn journal_read_done(elapsed: Duration, changed: Option<Duration>) -> bool {
     }
 }
 
+/// The `sudo` entries of the helper in the output of
+/// `journalctl -q -o cat SYSLOG_IDENTIFIER=sudo`: the lines that hold [`HELPER_COMMAND`].
 pub fn sudo_count(journal: &[u8]) -> usize {
     journal
         .split(|&c| c == b'\n')

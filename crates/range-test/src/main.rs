@@ -7,7 +7,8 @@
 //! keys of the run folder. The fix cases and `refused-forced` read each fact and `pending` as
 //! `seawall-read` over SSH, and `guard-reverse` applies its steps as `seawall-write`. Only
 //! `signed-plans` and `one-sudo` read machine state through the admin channel, the QEMU guest
-//! agent of [`agent`]. The cases, in the order of [`CASES`]:
+//! agent of [`agent`]. After a failed case, the program also reads the state of the apt jobs of the
+//! default machines through it. The cases, in the order of [`CASES`]:
 //!
 //! *   `build`, then the check cases `full-check`, `clean-target`, `host-key`, `helper-checksum`
 //!     and `helper-fails` ([`inspect`]).
@@ -101,6 +102,16 @@ fn needs(case: &str) -> &'static [&'static str] {
     match case {
         "reverse" => &["build", "check", "fix-closes"],
         c if GATEWAY_CASES.contains(&c) => &["build"],
+        _ => &[],
+    }
+}
+
+/// The cases that `--case <case>` runs after the case itself: `reverse` after `fix-closes`, so that
+/// a run that passes leaves no fix applied. A run stops at the first failed case, so a failure in
+/// `fix-closes` can leave one applied.
+fn follows(case: &str) -> &'static [&'static str] {
+    match case {
+        "fix-closes" => &["reverse"],
         _ => &[],
     }
 }
@@ -203,6 +214,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 Some(c) => {
                     let mut cases = needs(c).to_vec();
                     cases.push(*c);
+                    cases.extend(follows(c));
                     cases
                 }
                 None => return Err(format!("unknown case {name:?}")),
@@ -220,15 +232,33 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 }
 
 /// Checks the folders of the arguments before any case runs: the run folder holds its files,
-/// and the export folder does not exist yet.
+/// and the export folder does not exist yet but its parent does.
 fn check_folders(args: &Args) -> Result<(), String> {
     check_run_folder(&args.run)?;
-    if let Some(export) = &args.export
-        && std::fs::symlink_metadata(export).is_ok()
-    {
-        return Err(format!("the export folder {} exists", export.display()));
+    if let Some(export) = &args.export {
+        if std::fs::symlink_metadata(export).is_ok() {
+            return Err(format!("the export folder {} exists", export.display()));
+        }
+        check_export_parent(export)?;
     }
     Ok(())
+}
+
+/// Checks that the parent of the export folder is a folder, because `verify-chain`, the last case,
+/// creates only the export folder itself. The parent of a name of one part is the current folder.
+fn check_export_parent(export: &Path) -> Result<(), String> {
+    let parent = match export.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if std::fs::metadata(parent).is_ok_and(|m| m.is_dir()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the parent {} of the export folder is not a folder",
+            parent.display()
+        ))
+    }
 }
 
 /// Checks that the run folder holds a readable file of each name of `RUN_FILES`.
@@ -790,6 +820,31 @@ fn compare(
     Err(message)
 }
 
+/// The units of the apt jobs that a `default` machine keeps. An upgrade of theirs can restart a
+/// service during a case.
+const APT_UNITS: [&str; 2] = ["apt-daily-upgrade.service", "unattended-upgrades.service"];
+
+/// The line on the apt jobs of a default machine after a failed case: the state of each unit of
+/// [`APT_UNITS`] from the output of `systemctl is-active`, or why the read failed.
+fn apt_jobs_line(machine: &str, read: &Result<[Vec<u8>; 2], String>) -> String {
+    match read {
+        Ok(outputs) => {
+            let states: Vec<String> = APT_UNITS
+                .iter()
+                .zip(outputs)
+                .map(|(unit, output)| {
+                    let text = String::from_utf8_lossy(output);
+                    let state = text.lines().next().unwrap_or("").trim();
+                    let state = if state.is_empty() { "unknown" } else { state };
+                    format!("{unit} is {state}")
+                })
+                .collect();
+            format!("range-test: {machine}: {}", states.join(", "))
+        }
+        Err(e) => format!("range-test: {machine}: cannot read the state of the apt jobs: {e}"),
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn main() {
     eprintln!("seawall-range-test: Linux only");
@@ -830,6 +885,9 @@ fn main() {
     let fail = |ctx: tools::Ctx, case: &str, e: String| -> ! {
         println!("FAIL {case}: {e}");
         for line in ctx.log_tails() {
+            println!("{line}");
+        }
+        for line in runtime.block_on(linux::apt_jobs(&ctx)) {
             println!("{line}");
         }
         // Stops the services and removes the scratch folder before the exit.
@@ -876,10 +934,10 @@ mod linux {
     use super::agent::Agent;
     use super::tools::{Ctx, Outcome, Role};
     use super::{
-        Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, Refuser, Snapshot, Target,
-        VALID_FOR, account_lock_block, apply_command, call_line, check_done, check_refusal,
-        compare, expected, host_key_fingerprint, load_scope, new_plan_id, refused_plans,
-        sent_cases, signed_input,
+        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, Refuser, Snapshot,
+        Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line, check_done,
+        check_refusal, compare, expected, host_key_fingerprint, load_scope, new_plan_id,
+        refused_plans, sent_cases, signed_input,
     };
 
     /// How long the TCP connect, the SSH handshake and the sign-in may take.
@@ -1308,6 +1366,46 @@ mod linux {
         Ok(Outcome::Done)
     }
 
+    /// How long the read of the apt jobs of one machine may take.
+    const APT_JOBS_TIMEOUT: Duration = Duration::from_secs(15);
+
+    /// One line per default machine of the chosen distributions with the state of its apt jobs,
+    /// read through the admin channel after a failed case. A failed read gives its reason.
+    pub async fn apt_jobs(ctx: &Ctx) -> Vec<String> {
+        let mut lines = Vec::new();
+        for machine in ctx.of(&[Role::Default]) {
+            let read = tokio::time::timeout(APT_JOBS_TIMEOUT, unit_states(ctx, &machine.name))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(format!(
+                        "no answer within {} seconds",
+                        APT_JOBS_TIMEOUT.as_secs()
+                    ))
+                });
+            lines.push(apt_jobs_line(&machine.name, &read));
+        }
+        lines
+    }
+
+    /// The output of `systemctl is-active` for each unit of [`APT_UNITS`]. Its exit code is not
+    /// checked: it is not 0 for a unit that is not active.
+    async fn unit_states(ctx: &Ctx, machine: &str) -> Result<[Vec<u8>; 2], String> {
+        let socket = ctx.run.join(format!("{machine}.qga"));
+        // The connect would try a missing socket again until the timeout.
+        if !socket.exists() {
+            return Err(format!("{} does not exist", socket.display()));
+        }
+        let mut agent = Agent::connect(&socket, machine).await?;
+        let mut outputs = [Vec::new(), Vec::new()];
+        for (unit, output) in APT_UNITS.iter().zip(&mut outputs) {
+            *output = agent
+                .exec("/usr/bin/systemctl", &["is-active", unit])
+                .await?
+                .stdout;
+        }
+        Ok(outputs)
+    }
+
     /// Runs one case of the run.
     pub async fn run_case(ctx: &mut Ctx, case: &str, args: &Args) -> Result<Outcome, String> {
         use super::{expected as exp, fixes, inspect};
@@ -1681,10 +1779,12 @@ mod tests {
         };
         assert_eq!(cases_of("build"), ["build"]);
         for case in GATEWAY_CASES {
-            if case != "reverse" {
+            if !["fix-closes", "reverse"].contains(&case) {
                 assert_eq!(cases_of(case), ["build", case], "{case}");
             }
         }
+        // A passing run of `--case fix-closes` leaves no fix applied.
+        assert_eq!(cases_of("fix-closes"), ["build", "fix-closes", "reverse"]);
         assert_eq!(
             cases_of("reverse"),
             ["build", "check", "fix-closes", "reverse"]
@@ -1722,6 +1822,50 @@ mod tests {
         std::fs::create_dir(&export).unwrap();
         assert!(check_folders(&args).unwrap_err().contains("exists"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_export_folder_needs_a_parent() {
+        let dir = std::env::temp_dir().join(format!("range-test-parent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in RUN_FILES {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let run = dir.to_string_lossy().into_owned();
+        let check = |export: &str| {
+            check_folders(&parse_args(&strings(&["--run", &run, "--export", export])).unwrap())
+        };
+        assert!(check(&format!("{run}/export")).is_ok());
+        assert!(check("range-test-export-of-one-part").is_ok());
+        // A missing parent, and a parent that is a file.
+        for parent in [format!("{run}/missing"), format!("{run}/scope.toml")] {
+            let err = check(&format!("{parent}/export")).unwrap_err();
+            assert!(err.contains(&parent), "{err}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_line_on_the_apt_jobs() {
+        assert_eq!(
+            apt_jobs_line(
+                "debian-default",
+                &Ok([b"activating\n".to_vec(), b"active\n".to_vec()])
+            ),
+            "range-test: debian-default: apt-daily-upgrade.service is activating, unattended-upgrades.service is active"
+        );
+        assert_eq!(
+            apt_jobs_line("debian-default", &Ok([b"inactive\n".to_vec(), Vec::new()])),
+            "range-test: debian-default: apt-daily-upgrade.service is inactive, unattended-upgrades.service is unknown"
+        );
+        assert_eq!(
+            apt_jobs_line(
+                "ubuntu-default",
+                &Err("no answer within 15 seconds".to_string())
+            ),
+            "range-test: ubuntu-default: cannot read the state of the apt jobs: no answer within 15 seconds"
+        );
     }
 
     #[test]

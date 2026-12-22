@@ -6,6 +6,7 @@
 //! refused. range/up.sh puts the script on the machine's seed and range/provision.sh runs it.
 //! "Range formats" of docs/designs/check_library.md describes both files.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -29,8 +30,15 @@ fn main() -> ExitCode {
     };
     match plants(machine, variant) {
         Ok(script) => {
-            print!("{script}");
-            ExitCode::SUCCESS
+            // Not print!, which panics on a closed pipe.
+            let mut out = std::io::stdout().lock();
+            match out.write_all(script.as_bytes()).and_then(|()| out.flush()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("seawall-library: standard output: {e}");
+                    ExitCode::from(1)
+                }
+            }
         }
         Err(reason) => {
             eprintln!("seawall-library: {reason}");
@@ -92,9 +100,11 @@ fn plants(machine: &str, variant: Option<&str>) -> Result<String, String> {
     let library = Library::built_in().map_err(|e| format!("the built-in library: {e}"))?;
     let plants = Plants::parse(&read(&root().join("range/plants.toml"))?, &library)
         .map_err(|e| format!("range/plants.toml: {e}"))?;
-    let selected = plants
+    let mut selected = plants
         .selected(role, &distribution, variant)
         .map_err(|e| format!("{machine}: {e}"))?;
+    // A plant with no action on the role has no part in the script.
+    selected.retain(|(_, actions)| !actions.is_empty());
     let mut script = format!(
         "#!/bin/sh\n\
          # The plants of the range machine {machine}: role {}, distribution {distribution}, variant {}.\n\
@@ -137,19 +147,27 @@ fn commands(action: &Action, role: Role) -> String {
                 .and_then(Path::to_str)
                 .filter(|p| !p.is_empty())
                 .unwrap_or("/");
+            // The empty file has its final owner and mode before the content goes in.
             format!(
-                "mkdir -p {}\nprintf '%s' {} >{}\nchown {} {}\nchmod {} {}\n",
+                "mkdir -p {}\ninstall -o {} -g {} -m {} /dev/null {}\nprintf '%s' {} >{}\n",
                 q(parent),
-                q(content),
-                q(path),
-                q(&format!("{owner}:{group}")),
-                q(path),
+                q(owner),
+                q(group),
                 q(mode),
+                q(path),
+                q(content),
                 q(path),
             )
         }
         Action::AppendLine { path, line } => {
-            format!("printf '%s\\n' {} >>{}\n", q(line), q(path))
+            // A last line without a line feed gets one first. `$(...)` drops a line feed, so the
+            // test is true only for another last byte.
+            let file = q(path);
+            format!(
+                "if [ -s {file} ] && [ -n \"$(tail -c 1 {file})\" ]; then printf '\\n' >>{file}; fi\n\
+                 printf '%s\\n' {} >>{file}\n",
+                q(line)
+            )
         }
         Action::Systemctl { verb, unit } => {
             let command = match verb {
@@ -185,5 +203,95 @@ fn commands(action: &Action, role: Role) -> String {
             }
             out
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    /// A fresh temporary folder, removed when dropped.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let dir = std::env::temp_dir().join(format!(
+                "seawall-library-unit-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Temp(dir)
+        }
+
+        fn path(&self, name: &str) -> String {
+            self.0.join(name).to_str().unwrap().to_string()
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Runs the commands of the action as a plant script does.
+    fn run(action: &Action) {
+        let script = format!("set -eu\numask 022\n{}", commands(action, Role::Planted));
+        let status = Command::new("sh").args(["-c", &script]).status().unwrap();
+        assert!(status.success(), "{script}");
+    }
+
+    fn id(flag: &str) -> String {
+        let out = Command::new("id").arg(flag).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn append_line_starts_a_new_line() {
+        let dir = Temp::new("append");
+        for (name, before, after) in [
+            ("ended", Some("a\n"), "a\nit's x\n"),
+            ("not-ended", Some("a"), "a\nit's x\n"),
+            ("empty", Some(""), "it's x\n"),
+            ("missing", None, "it's x\n"),
+        ] {
+            let path = dir.path(name);
+            if let Some(text) = before {
+                std::fs::write(&path, text).unwrap();
+            }
+            run(&Action::AppendLine {
+                path: path.clone(),
+                line: "it's x".to_string(),
+            });
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), after, "{name}");
+        }
+    }
+
+    #[test]
+    fn write_file_sets_the_mode_before_the_content() {
+        let dir = Temp::new("write");
+        let path = dir.path("new/folder/file");
+        let action = Action::WriteFile {
+            path: path.clone(),
+            content: "it's\n%s\n".to_string(),
+            mode: "0600".to_string(),
+            owner: id("-un"),
+            group: id("-gn"),
+        };
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777;
+        run(&action);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "it's\n%s\n");
+        assert_eq!(mode(), 0o600);
+        // An existing file gets the mode and the content too.
+        std::fs::write(&path, "a longer text than the new one\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        run(&action);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "it's\n%s\n");
+        assert_eq!(mode(), 0o600);
+        let text = commands(&action, Role::Planted);
+        assert!(text.find("install ").unwrap() < text.find("printf ").unwrap());
     }
 }
