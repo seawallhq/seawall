@@ -227,6 +227,34 @@ fn a_batch_prints_each_fact_as_a_single_inspect_does() {
     assert_eq!(got[0].0, EntryStatus::Ok);
 }
 
+/// `/bin` is a link to `/usr/bin` on both distributions. The helper prints the link and not the
+/// folder behind it.
+#[test]
+fn a_link_is_printed_as_a_link() {
+    write_cases_run();
+    let link = std::fs::symlink_metadata("/bin").unwrap();
+    assert!(link.is_symlink(), "/bin is no link on this machine");
+    let (status, bytes) = single(&["glob_meta", "bin_dirs"]);
+    assert_eq!(status, EntryStatus::Ok);
+    let value = String::from_utf8(bytes.clone()).unwrap();
+    let lines: Vec<&str> = value.lines().collect();
+    assert!(lines.contains(&"/bin link 0777 root root"), "{value}");
+    assert!(
+        lines.iter().any(|l| l.starts_with("/usr/bin directory ")),
+        "{value}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("/bin directory")),
+        "{value}"
+    );
+    let out = batch_with(b"glob_meta bin_dirs\nfile_meta passwd\n");
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        entries(&out.stdout),
+        [(status, bytes), single(&["file_meta", "passwd"])]
+    );
+}
+
 #[test]
 fn an_unknown_fact_in_a_batch_is_status_64() {
     write_cases_run();
@@ -247,6 +275,27 @@ fn an_unknown_fact_in_a_batch_is_status_64() {
         ]
     );
     assert_eq!(single(&["scan"]), got[1]);
+}
+
+/// An id that the helper's table does not hold gets the answer of a single `inspect` in its own
+/// entry, and the entries around it are read.
+#[test]
+fn an_unknown_id_in_a_batch_is_status_64() {
+    write_cases_run();
+    let out = batch_with(b"os_release\nfile_meta nologin\nglob_meta nologin\nos_release");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+    let os = single(&["os_release"]);
+    let path = single(&["file_meta", "nologin"]);
+    let glob = single(&["glob_meta", "nologin"]);
+    assert_eq!(
+        path,
+        (
+            EntryStatus::Refused,
+            b"seawall-helper: the path id is not valid".to_vec()
+        )
+    );
+    assert_eq!(entries(&out.stdout), [os.clone(), path, glob, os]);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 These files are raw command outputs from the clean machines of the test range: `debian-clean` (Debian 13) and `ubuntu-clean` (Ubuntu 24.04 LTS). Both machines were freshly provisioned and had no plant. We read the outputs through the admin channel of [range/README.md](../../../../../range/README.md), the QEMU guest agent, with `guest-exec`. They are the commands that the facts and step types of [docs/designs/check_library.md](../../../../../docs/designs/check_library.md) run. Each parser copies its fixtures from these files.
 
-No test reads them.
+[crates/protocol/tests/tables_tests.rs](../../../../protocol/tests/tables_tests.rs) reads the `stat-paths` and `stat-globs` files. It compares their paths and patterns with the tables of `file_meta` and `glob_meta`. The captures do not name two patterns of the `glob_meta` table, `/run/log/journal/*` and `/run/log/journal/*/*`. The test lists them. No test reads the other files.
 
 ## Source
 

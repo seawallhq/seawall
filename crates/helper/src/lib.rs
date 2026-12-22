@@ -1,7 +1,7 @@
 //! The Rust port of `helper/seawall-helper`, read and write sides, as
 //! docs/designs/check_library.md, "The Rust helper", says. [`parse_args`] checks the words of a
 //! call as the shell helper does, in its order and with its reasons. [`parse_batch`] checks the
-//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 15
+//! standard input of `inspect batch`, a list of facts. On Linux, [`inspect`] reads the helper's 17
 //! facts, alone or as a batch, and [`write`] runs `apply`, `confirm` and `reverse` of the 3 step
 //! types. [`signature`] checks the signed plan block that `apply` reads on its standard input, and keeps
 //! the nonces of the blocks that it used.
@@ -145,6 +145,12 @@ pub enum BatchEntry {
     /// A line whose first word is no fact the helper knows. Its entry gets status 64, and the
     /// batch goes on.
     Unknown,
+    /// A known fact with an id that its table does not hold ([`Fact::is_unknown_id`]). Its entry
+    /// gets status 64 with the reason of a single `inspect`, and the batch goes on.
+    UnknownId {
+        /// The fact, `file_meta` or `glob_meta`.
+        fact: Fact,
+    },
 }
 
 /// Reads the standard input of `inspect batch`: at most one byte more than a batch can have, so
@@ -165,7 +171,9 @@ pub fn read_batch(reader: impl Read) -> Result<Vec<u8>, Refusal> {
 /// line, at most 512 lines), then each line in input order, its spacing before its fact and
 /// argument checks. The first line that fails refuses the whole batch with
 /// `batch line <n>: <reason>`. A line whose first word is no known fact is an
-/// [`BatchEntry::Unknown`] entry, not a refusal.
+/// [`BatchEntry::Unknown`] entry, not a refusal. So is a well-formed id that the table of
+/// `file_meta` or `glob_meta` does not hold, a [`BatchEntry::UnknownId`], because a later tool can
+/// know it.
 pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
     let refused = |e: BatchError| Refusal(e.reason());
     let lines = batch::check_input(input).map_err(refused)?;
@@ -183,6 +191,10 @@ pub fn parse_batch(input: &[u8]) -> Result<Vec<BatchEntry>, Refusal> {
             entries.push(BatchEntry::Unknown);
             continue;
         };
+        if fact.is_unknown_id(arguments) {
+            entries.push(BatchEntry::UnknownId { fact });
+            continue;
+        }
         fact.check_arguments(arguments)
             .map_err(|e| Refusal(batch::line_reason(number, &argument_reason(fact, e))))?;
         entries.push(BatchEntry::Fact {
@@ -311,6 +323,8 @@ pub fn argument_reason(fact: Fact, error: ArgError) -> String {
         Fact::PackageVersion => ("one package name", "the package name"),
         Fact::SshdOption => ("one keyword", "the keyword"),
         Fact::Unit => ("one unit name", "the unit name"),
+        Fact::FileMeta => ("one path id", "the path id"),
+        Fact::GlobMeta => ("one glob id", "the glob id"),
         Fact::SshPasswordLogin
         | Fact::HelperChecksum
         | Fact::Pending
@@ -363,6 +377,10 @@ mod tests {
                 "package_version takes one package name",
             ),
             (Fact::PackageVersion, form, "the package name is not valid"),
+            (Fact::FileMeta, count, "file_meta takes one path id"),
+            (Fact::FileMeta, form, "the path id is not valid"),
+            (Fact::GlobMeta, count, "glob_meta takes one glob id"),
+            (Fact::GlobMeta, form, "the glob id is not valid"),
             (
                 Fact::SshPasswordLogin,
                 count,

@@ -201,7 +201,7 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 
 ## The facts
 
-`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables` and `active_units`. These print one plan id, key, value, keyword, socket, table or service per line.
+`seawall-helper inspect <fact> [<argument>]` prints one fact and changes nothing on the target. Each fact is one line, except `pending`, `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `seawall_tables`, `active_units` and `glob_meta`. These print one plan id, key, value, keyword, socket, table, service or file per line.
 
 | Fact | Argument | Values |
 | --- | --- | --- |
@@ -220,6 +220,20 @@ After the install, step 7 prints the installed checksum, and `seawall scope chec
 | `seawall_tables` | None | `<table> <loaded or missing>` for each file `<table>.nft` in `/etc/seawall-target/nftables/`, sorted, or `none`. The table name is `seawall-<plan id>`. The helper leaves out every other file name |
 | `unit` | A unit name that matches `^[A-Za-z0-9@._:-]{1,128}\.(service\|socket\|timer\|mount\|path\|target)$`, with no `@` right before the suffix. A template such as `getty@.service` needs its instance, as in `getty@tty1.service` | `<unit file state> <active state>`, such as `enabled active` or `masked inactive`, or `not-found` for an inactive unit that systemd does not find. The unit file state is `-` for a unit with no unit file. An alias gives the state of its target |
 | `active_units` | None | One line `<name> <type> <active state> <sub-state> <restarts>` for each service that is `active`, `reloading`, `refreshing`, `activating` or `failed`, sorted by name, such as `ssh.service notify active running 0`. The type is `-` for a unit that has none. A list with no service exits 1. The value has at most 256 KiB |
+| `file_meta` | A path id, such as `passwd` or `sshd_config`: a key of `PATH_FILES` in [crates/protocol/src/tables.rs](../crates/protocol/src/tables.rs) | `<type> <mode> <owner> <group>` of the path behind the id, such as `file 0640 root shadow`, or `absent` |
+| `glob_meta` | A glob id, such as `sudoers_d` or `bin_dirs`: a key of `GLOB_PATTERNS` in the same file | `<path> <type> <mode> <owner> <group>` for each file that matches the patterns behind the id, one per line and sorted by the path, or `absent` when none matches |
+
+`file_meta` and `glob_meta` print the metadata of files, never their content:
+
+*   The type is `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`. The helper does not follow a link at the end of a path. It prints the link itself, as for `/bin`.
+*   The mode has four octal digits, such as `0640` or `4755`.
+*   The owner and the group are names. An id with no name prints as its number.
+*   Some bytes of a path or a name print as a backslash and three octal digits. These are the space (`\040`), the backslash (`\134`) and each byte that is not printable ASCII.
+*   In the name of an owner or a group, bytes that are not valid UTF-8 print as `\357\277\275`. Two names that differ only in such bytes print alike. Two paths never do.
+*   A path that does not exist is `absent`. When the helper cannot read a path or a folder, the fact exits 1.
+*   The output of `glob_meta` is at most 256 KiB, which is about 1,600 journal files. A longer value exits 1.
+
+The path of a journal file holds the machine id of the target, as in `/var/log/journal/<machine id>/system.journal`. So the output of `glob_meta journal_dirs` and `glob_meta journal_files` holds it too. The machine id is no credential.
 
 `account_state` is `locked` only when the account is password-locked and expired. Password-locked means the letter `L` of `passwd -S`. Expired means that field 8 of `getent shadow <name>` is 1 or more and that today's day number has reached it. Any other state of an existing account is `unlocked`, so a half-locked account is still a finding.
 
@@ -270,6 +284,8 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `seawall_tables` | The names in `/etc/seawall-target/nftables/`, opened with no link on its path, then `nft list ruleset` when the folder holds a table file |
 | `unit <unit>` | `systemctl show --no-pager -p LoadState,UnitFileState,ActiveState -- <unit>` |
 | `active_units` | `systemctl show --no-pager -p Id,Type,ActiveState,SubState,NRestarts --type=service --state=active,reloading,refreshing,activating,failed '*'` |
+| `file_meta <path id>` | The system call `lstat` on the path, then `getent passwd <uid>` and `getent group <gid>` for the names (exit 2 gives the number) |
+| `glob_meta <glob id>` | The folders of the patterns, then the same for each match. The helper looks up each id once |
 
 Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
@@ -299,11 +315,11 @@ The helper checks the whole input before it reads any fact. At the first check t
 | At most 512 lines | `the batch is over 512 lines` |
 | Each line, in order: words separated by one space, with no empty line, no leading, trailing or doubled space, no tab and no carriage return | `batch line <n>: the line is not words separated by one space` |
 | The same line: its fact is not `batch` | `batch line <n>: batch cannot nest` |
-| The same line: the argument words of a known fact pass the checks of a single `inspect` | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
+| The same line: the argument words of a known fact pass the checks of a single `inspect`, or are one unknown id | `batch line <n>:` and the reason of the single `inspect`, such as `batch line 2: the port is not valid` |
 
-`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines.
+`<n>` is the line number, from 1. A line whose fact the helper does not know is not refused. It gets status `64` in the output, and the helper reads the other lines. The same holds for an unknown id of `file_meta` or `glob_meta`. An unknown id is one word that matches `^[a-z][a-z0-9_]{0,63}$` and is not in the helper's table.
 
-So a helper that has `inspect batch` reads every fact it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
+So a helper that has `inspect batch` reads every fact and id it knows in a batch from a later tool. A helper from before `inspect batch` refuses the whole call with `seawall-helper: unknown fact`, exit 64, and prints no entry. The caller then reads each fact with its own `inspect` call.
 
 Then the helper reads the facts in the order of the lines. For each fact, it prints a header line, the bytes of the entry and a line feed:
 
@@ -314,7 +330,7 @@ Then the helper reads the facts in the order of the lines. For each fact, it pri
 *   `<index>` is the line number of the fact, from 1.
 *   `<status>` is `0`, `1` or `64`, the exit code of a single `inspect` of the fact, or `skipped`.
 *   `<length>` is the number of bytes of the entry, before its closing line feed.
-*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. A `skipped` entry has no bytes.
+*   For status `0`, the bytes are the value of the fact. For status `1` and `64`, they are the stderr line of a single `inspect`. Neither keeps its own line feed. For an unknown fact, they are `seawall-helper: unknown fact`. For an unknown id, they are `seawall-helper: the path id is not valid` or `seawall-helper: the glob id is not valid`. A `skipped` entry has no bytes.
 
 A batch has 280 seconds, from the end of the input checks. An entry that has not started by then is `skipped`. An entry that has started runs to its end.
 

@@ -118,7 +118,8 @@ pub enum EntryStatus {
     Ok,
     /// `1`: the helper cannot read the fact. The bytes are its stderr line.
     Cannot,
-    /// `64`: the helper does not know the fact. The bytes are its stderr line.
+    /// `64`: the helper does not know the fact, or the id that a table fact takes. The bytes are
+    /// its stderr line.
     Refused,
     /// `skipped`: the entry did not start before the deadline. No bytes.
     Skipped,

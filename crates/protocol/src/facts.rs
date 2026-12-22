@@ -2,16 +2,16 @@
 
 use crate::args::{
     ArgError, valid_account_name, valid_distribution, valid_package_name, valid_plan_id,
-    valid_port, valid_seawall_table, valid_sshd_keyword, valid_unit_name,
+    valid_port, valid_seawall_table, valid_sshd_keyword, valid_table_id, valid_unit_name,
 };
 use crate::debver::valid_debian_version;
 use crate::parse::approvers::{MAX_APPROVERS, REASONS};
 use crate::parse::cgroup::valid_unit;
 use crate::sshsig::{valid_fingerprint, valid_key_id};
-use crate::tables::LISTENING_VALUES;
+use crate::tables::{LISTENING_VALUES, path_of, patterns_of};
 
 /// The facts that the helper's `inspect` prints, in the order of "Closed lists".
-pub const FACTS: [&str; 15] = [
+pub const FACTS: [&str; 17] = [
     "ssh_password_login",
     "account_state",
     "listening",
@@ -27,6 +27,8 @@ pub const FACTS: [&str; 15] = [
     "seawall_tables",
     "unit",
     "active_units",
+    "file_meta",
+    "glob_meta",
 ];
 
 /// The name of the fact `approver_keys`, whose value has the form [`ValueForm::ApproverKeys`]: the
@@ -38,8 +40,8 @@ pub const APPROVER_KEYS: &str = "approver_keys";
 /// `helper_failed`.
 pub const MAX_OUTPUT: usize = 64 * 1024;
 
-/// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports` and
-/// `active_units`.
+/// The most bytes of the facts with many lines: [`Fact::max_output`] of `listening_ports`,
+/// `active_units` and `glob_meta`.
 pub const MAX_LONG_OUTPUT: usize = 256 * 1024;
 
 /// The unit file states of `systemctl --state=help`. `-` stands for a unit with no unit file,
@@ -92,6 +94,18 @@ const SERVICE_TYPES: [&str; 9] = [
     "-",
 ];
 
+/// The file types that `file_meta` and `glob_meta` print.
+pub const FILE_TYPES: [&str; 8] = [
+    "file",
+    "directory",
+    "link",
+    "fifo",
+    "socket",
+    "char-device",
+    "block-device",
+    "unknown",
+];
+
 /// The form of the argument word of a fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgForm {
@@ -105,6 +119,10 @@ pub enum ArgForm {
     SshdKeyword,
     /// A unit name: [`valid_unit_name`].
     UnitName,
+    /// A path id, a key of [`PATH_FILES`](crate::tables::PATH_FILES).
+    PathId,
+    /// A glob id, a key of [`GLOB_PATTERNS`](crate::tables::GLOB_PATTERNS).
+    GlobId,
 }
 
 impl ArgForm {
@@ -116,6 +134,8 @@ impl ArgForm {
             Self::PackageName => valid_package_name(word),
             Self::SshdKeyword => valid_sshd_keyword(word),
             Self::UnitName => valid_unit_name(word),
+            Self::PathId => path_of(word).is_some(),
+            Self::GlobId => patterns_of(word).is_some(),
         }
     }
 }
@@ -154,6 +174,13 @@ pub enum ValueForm {
     /// 1 or more lines `<name> <type> <active state> <sub-state> <restarts>`, one per service,
     /// sorted by the bytes of the name and with no name twice.
     ActiveUnits,
+    /// `absent`, or `<type> <mode> <owner> <group>`: a type of [`FILE_TYPES`], the mode in four
+    /// octal digits, and the owner and group as words with escapes ([`valid_escaped`]).
+    FileMeta,
+    /// `absent`, or lines `<path> <type> <mode> <owner> <group>`, sorted by the path with no path
+    /// twice: an absolute path with escapes ([`valid_escaped`]), then the fields of
+    /// [`ValueForm::FileMeta`].
+    GlobMeta,
 }
 
 /// The form of one field of a line, for a [`ValueForm`] whose lines have fields.
@@ -255,6 +282,8 @@ impl ValueForm {
             }
             Self::UnitState => value == "not-found" || self.split_fields(value).is_some(),
             Self::ActiveUnits => sorted_lines(value, |line| self.split_fields(line).map(|f| f[0])),
+            Self::FileMeta => value == "absent" || valid_meta(value),
+            Self::GlobMeta => value == "absent" || valid_glob_meta(value),
         }
     }
 
@@ -267,19 +296,22 @@ impl ValueForm {
             | Self::SshdMatchKeywords
             | Self::ListeningPorts
             | Self::SeawallTables
-            | Self::ActiveUnits => true,
+            | Self::ActiveUnits
+            | Self::GlobMeta => true,
             Self::OneOf(_)
             | Self::DebianVersionOrNotInstalled
             | Self::Sha256Hex
             | Self::Distribution
             | Self::FirewallInput
-            | Self::UnitState => false,
+            | Self::UnitState
+            | Self::FileMeta => false,
         }
     }
 
     /// The forms of the fields of a line, which one space separates. Empty for a form whose lines
-    /// have no fields to compare. The value `not-found` of [`Self::UnitState`] is a word of its own
-    /// and has no fields.
+    /// have no fields to compare, or whose fields no comparison reads yet, as for
+    /// [`Self::FileMeta`] and [`Self::GlobMeta`]. The value `not-found` of [`Self::UnitState`] is a
+    /// word of its own and has no fields.
     pub fn fields(self) -> &'static [FieldForm] {
         match self {
             Self::SshdMatchKeywords => &[FieldForm::SshdKeyword],
@@ -317,7 +349,9 @@ impl ValueForm {
             | Self::PlanIdsOrNone
             | Self::Distribution
             | Self::ApproverKeys
-            | Self::SshdOption => &[],
+            | Self::SshdOption
+            | Self::FileMeta
+            | Self::GlobMeta => &[],
         }
     }
 
@@ -359,6 +393,63 @@ fn valid_count(value: &str) -> bool {
     value.bytes().all(|c| c.is_ascii_digit())
         && (value == "0" || !value.starts_with('0'))
         && value.parse::<u32>().is_ok()
+}
+
+/// Whether a byte of a path or a name prints as itself: `!` to `~`, without the backslash.
+pub fn prints_plain(byte: u8) -> bool {
+    matches!(byte, b'!'..=b'~') && byte != b'\\'
+}
+
+/// Whether the word is a path or a name as `file_meta` and `glob_meta` print it: not empty, and
+/// each byte as itself ([`prints_plain`]), or else as a backslash and three octal digits. A byte
+/// has only one of the two forms, so two paths never print alike.
+fn valid_escaped(word: &str) -> bool {
+    let mut rest = word.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        rest = match (first, tail) {
+            (
+                b'\\',
+                [
+                    a @ b'0'..=b'3',
+                    b @ b'0'..=b'7',
+                    c @ b'0'..=b'7',
+                    after @ ..,
+                ],
+            ) if !prints_plain((a - b'0') * 64 + (b - b'0') * 8 + (c - b'0')) => after,
+            (byte, _) if prints_plain(byte) => tail,
+            _ => return false,
+        };
+    }
+    !word.is_empty()
+}
+
+/// The fields `<type> <mode> <owner> <group>`.
+fn valid_meta(text: &str) -> bool {
+    let fields: Vec<&str> = text.split(' ').collect();
+    let [kind, mode, owner, group] = fields[..] else {
+        return false;
+    };
+    FILE_TYPES.contains(&kind)
+        && mode.len() == 4
+        && mode.bytes().all(|c| matches!(c, b'0'..=b'7'))
+        && valid_escaped(owner)
+        && valid_escaped(group)
+}
+
+/// The lines of a value of [`ValueForm::GlobMeta`].
+fn valid_glob_meta(value: &str) -> bool {
+    let mut last = "";
+    for line in value.split('\n') {
+        let Some((path, meta)) = line.split_once(' ') else {
+            return false;
+        };
+        // The first path comes after the empty text.
+        if !path.starts_with('/') || !valid_escaped(path) || path <= last || !valid_meta(meta) {
+            return false;
+        }
+        last = path;
+    }
+    true
 }
 
 /// A value of [`ValueForm::ApproverKeys`].
@@ -426,11 +517,15 @@ pub enum Fact {
     Unit,
     /// `active_units`
     ActiveUnits,
+    /// `file_meta <path id>`
+    FileMeta,
+    /// `glob_meta <glob id>`
+    GlobMeta,
 }
 
 impl Fact {
     /// Every fact, in the order of [`FACTS`].
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::SshPasswordLogin,
         Self::AccountState,
         Self::Listening,
@@ -446,6 +541,8 @@ impl Fact {
         Self::SeawallTables,
         Self::Unit,
         Self::ActiveUnits,
+        Self::FileMeta,
+        Self::GlobMeta,
     ];
 
     /// The name of the fact, as in [`FACTS`].
@@ -467,6 +564,8 @@ impl Fact {
             Self::PackageVersion => &[ArgForm::PackageName],
             Self::SshdOption => &[ArgForm::SshdKeyword],
             Self::Unit => &[ArgForm::UnitName],
+            Self::FileMeta => &[ArgForm::PathId],
+            Self::GlobMeta => &[ArgForm::GlobId],
             Self::SshPasswordLogin
             | Self::HelperChecksum
             | Self::Pending
@@ -498,6 +597,8 @@ impl Fact {
             Self::SeawallTables => ValueForm::SeawallTables,
             Self::Unit => ValueForm::UnitState,
             Self::ActiveUnits => ValueForm::ActiveUnits,
+            Self::FileMeta => ValueForm::FileMeta,
+            Self::GlobMeta => ValueForm::GlobMeta,
         }
     }
 
@@ -508,8 +609,8 @@ impl Fact {
     }
 
     /// The most bytes of the fact's output, its line feed included, alone or as an entry of a
-    /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports` and
-    /// `active_units`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
+    /// batch. A longer value cannot be read. [`MAX_LONG_OUTPUT`] for `listening_ports`,
+    /// `active_units` and `glob_meta`, and [`MAX_OUTPUT`] for every other fact of [`FACTS`].
     pub fn max_output(self) -> usize {
         match self {
             Self::SshPasswordLogin
@@ -524,14 +625,27 @@ impl Fact {
             | Self::SshdMatchKeywords
             | Self::FirewallInput
             | Self::SeawallTables
-            | Self::Unit => MAX_OUTPUT,
-            Self::ListeningPorts | Self::ActiveUnits => MAX_LONG_OUTPUT,
+            | Self::Unit
+            | Self::FileMeta => MAX_OUTPUT,
+            Self::ListeningPorts | Self::ActiveUnits | Self::GlobMeta => MAX_LONG_OUTPUT,
         }
     }
 
     /// Checks the argument words of the fact: first their number, then the form of each.
     pub fn check_arguments(self, words: &[&str]) -> Result<(), ArgError> {
         check_words(self.arguments(), words, |form, word| form.check(word))
+    }
+
+    /// Whether the words are one id in the form of a table id ([`valid_table_id`]) that the fact's
+    /// table does not hold. A later version can have such an id, so a batch gives it an entry of
+    /// its own, as it does for an unknown fact.
+    pub fn is_unknown_id(self, words: &[&str]) -> bool {
+        match (self.arguments(), words) {
+            ([form @ (ArgForm::PathId | ArgForm::GlobId)], [word]) => {
+                valid_table_id(word) && !form.check(word)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -581,6 +695,8 @@ mod tests {
                 "seawall_tables",
                 "unit",
                 "active_units",
+                "file_meta",
+                "glob_meta",
             ]
         );
         assert_eq!(Fact::ALL.map(Fact::name), FACTS);
@@ -590,7 +706,10 @@ mod tests {
         assert_eq!(Fact::from_name("ssh_password"), None);
         assert_eq!(MAX_OUTPUT, 65_536);
         for fact in Fact::ALL {
-            let want = if matches!(fact, Fact::ListeningPorts | Fact::ActiveUnits) {
+            let want = if matches!(
+                fact,
+                Fact::ListeningPorts | Fact::ActiveUnits | Fact::GlobMeta
+            ) {
                 262_144
             } else {
                 65_536
@@ -637,6 +756,8 @@ mod tests {
         assert_eq!(Fact::SeawallTables.value_form(), ValueForm::SeawallTables);
         assert_eq!(Fact::Unit.value_form(), ValueForm::UnitState);
         assert_eq!(Fact::ActiveUnits.value_form(), ValueForm::ActiveUnits);
+        assert_eq!(Fact::FileMeta.value_form(), ValueForm::FileMeta);
+        assert_eq!(Fact::GlobMeta.value_form(), ValueForm::GlobMeta);
         for fact in Fact::ALL {
             let form = fact.value_form();
             let several = [
@@ -647,6 +768,7 @@ mod tests {
                 Fact::ListeningPorts,
                 Fact::SeawallTables,
                 Fact::ActiveUnits,
+                Fact::GlobMeta,
             ];
             assert_eq!(form.multi_line(), several.contains(&fact), "{fact:?}");
             let fields = match fact {
@@ -743,6 +865,91 @@ mod tests {
             for value in bad {
                 assert!(!fact.can_print(value), "{fact:?} {value:?}");
             }
+        }
+    }
+
+    #[test]
+    fn file_meta_value_form() {
+        for kind in FILE_TYPES {
+            let value = format!("{kind} 0644 root root");
+            assert!(Fact::FileMeta.can_print(&value), "{value:?}");
+            let line = format!("/a {value}");
+            assert!(Fact::GlobMeta.can_print(&line), "{line:?}");
+        }
+        for value in [
+            "absent",
+            "file 7777 1000 4294967295",
+            "file 0000 a\\040b x\\134y",
+            "link 0777 root DOMAIN\\134group",
+            "file 0644 \\357\\277\\275 root",
+        ] {
+            assert!(Fact::FileMeta.can_print(value), "{value:?}");
+        }
+        for value in [
+            "",
+            "absent ",
+            "absent\n",
+            "File 0644 root root",
+            "socket-file 0644 root root",
+            "file 644 root root",
+            "file 00644 root root",
+            "file 0648 root root",
+            "file 0644 root",
+            "file 0644  root",
+            "file 0644 root ",
+            "file 0644 root root ",
+            " file 0644 root root",
+            "file  0644 root root",
+            "file 0644 root root extra",
+            "file 0644 root root\n",
+            "file 0644 root root\nfile 0644 root root",
+            "file 0644 root ro\tot",
+            "file 0644 caf\u{e9} root",
+            // A backslash with no three octal digits after it.
+            "file 0644 a\\b root",
+            "file 0644 a\\04 root",
+            "file 0644 a\\ root",
+            "file 0644 a\\048 root",
+            "file 0644 a\\400 root",
+            // A byte that prints as itself has no escape.
+            "file 0644 \\141 root",
+        ] {
+            assert!(!Fact::FileMeta.can_print(value), "{value:?}");
+            // The same text after a path is no line of `glob_meta` either.
+            let line = format!("/a {value}");
+            assert!(!Fact::GlobMeta.can_print(&line), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn glob_meta_value_form() {
+        for value in [
+            "absent",
+            "/bin link 0777 root root",
+            "/a file 0644 root root\n/b file 0644 root root",
+            // The order is the one of the bytes, so / comes before a letter and - before /.
+            "/a directory 0755 root root\n/a-b file 0644 root root\n/a/b file 0644 root root",
+            "/a\\012b file 0644 root root",
+        ] {
+            assert!(Fact::GlobMeta.can_print(value), "{value:?}");
+        }
+        for value in [
+            "",
+            "/a",
+            "file 0644 root root",
+            "a file 0644 root root",
+            "\\057a file 0644 root root",
+            "/a\\b file 0644 root root",
+            "/a  file 0644 root root",
+            "/b file 0644 root root\n/a file 0644 root root",
+            "/a file 0644 root root\n/a file 0644 root root",
+            "/a file 0644 root root\n",
+            "/a file 0644 root root\n\n/b file 0644 root root",
+            "absent\n/a file 0644 root root",
+            "/a file 0644 root root\nabsent",
+            "/a absent",
+        ] {
+            assert!(!Fact::GlobMeta.can_print(value), "{value:?}");
         }
     }
 
@@ -1024,6 +1231,23 @@ mod tests {
         assert_eq!(Fact::PackageVersion.arguments(), &[ArgForm::PackageName]);
         assert_eq!(Fact::SshdOption.arguments(), &[ArgForm::SshdKeyword]);
         assert_eq!(Fact::Unit.arguments(), &[ArgForm::UnitName]);
+        assert_eq!(Fact::FileMeta.arguments(), &[ArgForm::PathId]);
+        assert_eq!(Fact::GlobMeta.arguments(), &[ArgForm::GlobId]);
+        for (form, good, bad) in [
+            (
+                ArgForm::PathId,
+                ["passwd", "hosts_equiv"],
+                ["bin_dirs", "/etc/passwd", "", "Passwd"],
+            ),
+            (
+                ArgForm::GlobId,
+                ["bin_dirs", "sudoers_d"],
+                ["passwd", "/bin", "", "bin_dirs "],
+            ),
+        ] {
+            assert!(good.iter().all(|w| form.check(w)), "{form:?}");
+            assert!(!bad.iter().any(|w| form.check(w)), "{form:?}");
+        }
         for fact in [
             Fact::SshPasswordLogin,
             Fact::HelperChecksum,
@@ -1038,5 +1262,34 @@ mod tests {
         ] {
             assert!(fact.arguments().is_empty(), "{fact:?}");
         }
+    }
+
+    #[test]
+    fn an_unknown_id_has_the_form_of_a_table_id() {
+        for fact in [Fact::FileMeta, Fact::GlobMeta] {
+            for word in ["nologin", "a", "later_2", &"a".repeat(64)] {
+                assert!(fact.is_unknown_id(&[word]), "{fact:?} {word:?}");
+            }
+            for word in [
+                "",
+                "Nologin",
+                "_x",
+                "2x",
+                "a-b",
+                "a;id",
+                "/etc/x",
+                &"a".repeat(65),
+            ] {
+                assert!(!fact.is_unknown_id(&[word]), "{fact:?} {word:?}");
+            }
+            assert!(!fact.is_unknown_id(&[]));
+            assert!(!fact.is_unknown_id(&["nologin", "later"]));
+        }
+        // A key of the table is known. A key of the other table is not.
+        assert!(!Fact::FileMeta.is_unknown_id(&["passwd"]));
+        assert!(Fact::GlobMeta.is_unknown_id(&["passwd"]));
+        // The other facts take no table id.
+        assert!(!Fact::PackageVersion.is_unknown_id(&["nologin"]));
+        assert!(!Fact::Pending.is_unknown_id(&["nologin"]));
     }
 }

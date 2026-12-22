@@ -1,33 +1,36 @@
-//! `inspect`: reads one of the helper's 15 facts, or each fact of a batch ([`batch_on`]). The
+//! `inspect`: reads one of the helper's 17 facts, or each fact of a batch ([`batch_on`]). The
 //! first 7 read as `run_fact` and the `fact_*` functions of `helper/seawall-helper` read them.
 //! `approver_keys` reads the approvers file with the file checks of a signed `apply`
 //! ([`crate::signature`]). `sshd_option` runs `sshd -T`, and `sshd_match_keywords` reads
 //! `sshd_config` and its `Include` files. `listening_ports`, `firewall_input` and
 //! `seawall_tables` read the sockets and the ruleset, and `unit` and `active_units` read
-//! `systemctl show`. The programs run through [`crate::run`] and the files are read through
-//! [`crate::fsops`], behind the [`Host`] trait, so the unit tests drive every branch with a fake
-//! host. The parsers of `protocol::parse` turn the outputs into the values.
+//! `systemctl show`. `file_meta` and `glob_meta` print the `lstat` of the paths behind a table
+//! key. The programs run through [`crate::run`] and the files are read through [`crate::fsops`],
+//! behind the [`Host`] trait, so the unit tests drive every branch with a fake host. The parsers
+//! of `protocol::parse` turn the outputs into the values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use protocol::args::{valid_plan_id, valid_seawall_table};
+use protocol::args::{ArgError, valid_plan_id, valid_seawall_table};
 use protocol::batch::{self, DEADLINE_SECONDS, EntryStatus, UNKNOWN_FACT};
-use protocol::facts::Fact;
+use protocol::facts::{Fact, prints_plain};
 use protocol::parse::approvers::{self, ApproversError};
 use protocol::parse::{
     ParseError, cgroup, dpkg_status, nft, nft_input, os_release, passwd_shadow, ss, sshd,
     systemd_show,
 };
-use protocol::tables::Program;
+use protocol::tables::{Program, path_of, patterns_of};
+use rustix::fs::FileType;
 use sha2::{Digest, Sha256};
 
-use crate::fsops::{self, FsError};
+use crate::fsops::{self, FsError, Meta};
 use crate::run::{self, Output, RunError};
 use crate::signature::{self, APPROVERS_FILE, SIGNED_DIR};
-use crate::{BatchEntry, PREFIX};
+use crate::{BatchEntry, PREFIX, argument_reason};
 
 /// The path of the installed helper, which `helper_checksum` hashes.
 pub const HELPER_PATH: &str = "/usr/local/sbin/seawall-helper";
@@ -66,6 +69,10 @@ pub trait Host {
     fn glob(&self, pattern: &str) -> Vec<PathBuf>;
     /// `[ -e ] || [ -L ]`: [`fsops::exists_or_link`].
     fn exists_or_link(&self, path: &Path) -> bool;
+    /// The metadata of a path, its last link not followed: [`fsops::lstat_meta`].
+    fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError>;
+    /// The paths that match a pattern: [`fsops::glob_existing`].
+    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError>;
     /// Opens a regular file with no link on its path ([`fsops::open_no_follow`]) and hands its
     /// bytes to `sink` in pieces, to the end.
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError>;
@@ -99,6 +106,14 @@ impl Host for RealHost {
 
     fn exists_or_link(&self, path: &Path) -> bool {
         fsops::exists_or_link(path)
+    }
+
+    fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+        fsops::lstat_meta(path)
+    }
+
+    fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+        fsops::glob_existing(pattern)
     }
 
     fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
@@ -160,6 +175,8 @@ pub fn run_on(host: &dyn Host, fact: Fact, argument: Option<&str>) -> Result<Str
         Fact::SeawallTables => seawall_tables(host)?,
         Fact::Unit => unit(host, arg)?,
         Fact::ActiveUnits => active_units(host)?,
+        Fact::FileMeta => file_meta(host, arg)?,
+        Fact::GlobMeta => glob_meta(host, arg)?,
     };
     if !fact.can_print(&value) || value.len() + 1 > fact.max_output() {
         return Err(Cannot::new("the value has an unexpected form"));
@@ -176,9 +193,9 @@ pub fn batch(entries: &[BatchEntry], out: &mut dyn Write) -> io::Result<()> {
 /// Reads each entry of a checked batch through `host`, in order, and writes each to `out` as
 /// soon as it is read: the header line `#seawall <index> <status> <length>`, then the bytes and
 /// a line feed. The bytes are the value of a single `inspect` for status 0, and its stderr line
-/// for status 1 and for an unknown fact, status 64. All without their line feed. The deadline
-/// is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by then is
-/// `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
+/// for status 1 and for an unknown fact or an unknown id, status 64. All without their line feed.
+/// The deadline is [`DEADLINE_SECONDS`] after the first reading of `now`. An entry not started by
+/// then is `skipped`, whatever its fact. An entry that has started runs to its end. A failed write
 /// stops the batch.
 pub fn batch_on(
     host: &dyn Host,
@@ -193,6 +210,10 @@ pub fn batch_on(
         } else {
             match entry {
                 BatchEntry::Unknown => (EntryStatus::Refused, format!("{PREFIX}{UNKNOWN_FACT}")),
+                BatchEntry::UnknownId { fact } => {
+                    let reason = argument_reason(*fact, ArgError::Form { index: 1 });
+                    (EntryStatus::Refused, format!("{PREFIX}{reason}"))
+                }
                 BatchEntry::Fact { fact, argument } => {
                     match run_on(host, *fact, argument.as_deref()) {
                         Ok(value) => (EntryStatus::Ok, value),
@@ -520,6 +541,136 @@ fn os_release(host: &dyn Host) -> Result<String, Cannot> {
     Ok(os_release::parse(&text)?.value())
 }
 
+/// A path or a name as one word: each byte that is not `!` to `~`, and the backslash, is a
+/// backslash and three octal digits. So a space or a line feed in a file name cannot look like
+/// another field or line.
+fn escape(bytes: &[u8]) -> String {
+    let mut word = String::with_capacity(bytes.len());
+    for &byte in bytes {
+        if prints_plain(byte) {
+            word.push(char::from(byte));
+        } else {
+            word.push_str(&format!("\\{byte:03o}"));
+        }
+    }
+    word
+}
+
+/// The word of a file type, one of `protocol::facts::FILE_TYPES`.
+fn type_word(kind: FileType) -> &'static str {
+    match kind {
+        FileType::RegularFile => "file",
+        FileType::Directory => "directory",
+        FileType::Symlink => "link",
+        FileType::Fifo => "fifo",
+        FileType::Socket => "socket",
+        FileType::CharacterDevice => "char-device",
+        FileType::BlockDevice => "block-device",
+        FileType::Unknown => "unknown",
+    }
+}
+
+/// The names of the owners and groups of one fact read. Each id is looked up once.
+struct Names<'a> {
+    host: &'a dyn Host,
+    users: BTreeMap<u32, String>,
+    groups: BTreeMap<u32, String>,
+}
+
+impl<'a> Names<'a> {
+    fn new(host: &'a dyn Host) -> Self {
+        Self {
+            host,
+            users: BTreeMap::new(),
+            groups: BTreeMap::new(),
+        }
+    }
+
+    /// The fields `<type> <mode> <owner> <group>` of a file.
+    fn fields(&mut self, meta: Meta) -> Result<String, Cannot> {
+        // A passwd line has 7 fields and a group line has 4.
+        let owner = name_of(self.host, &mut self.users, "passwd", 7, meta.uid)?;
+        let group = name_of(self.host, &mut self.groups, "group", 4, meta.gid)?;
+        let kind = type_word(meta.kind);
+        Ok(format!("{kind} {:04o} {owner} {group}", meta.mode))
+    }
+}
+
+/// The name of an id in the database, as one word, or the number when `getent` reports the id as
+/// unknown (exit 2). Any other end of `getent` makes the fact unreadable.
+fn name_of(
+    host: &dyn Host,
+    known: &mut BTreeMap<u32, String>,
+    database: &str,
+    line_fields: usize,
+    id: u32,
+) -> Result<String, Cannot> {
+    if let Some(name) = known.get(&id) {
+        return Ok(name.clone());
+    }
+    let number = id.to_string();
+    let name = match exit_code(host, Program::Getent, &[database, &number]) {
+        (Some(0), out) => {
+            let fields: Vec<&str> = out.split(':').collect();
+            if out.contains('\n')
+                || fields.len() != line_fields
+                || fields[0].is_empty()
+                || fields[2] != number
+            {
+                return Err(Cannot::new("getent printed an unexpected line"));
+            }
+            escape(fields[0].as_bytes())
+        }
+        (Some(2), _) => number,
+        _ => return Err(Cannot::new("getent failed")),
+    };
+    known.insert(id, name.clone());
+    Ok(name)
+}
+
+const LSTAT_FAILED: &str = "lstat failed";
+
+fn file_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
+    // parse_args checked the id, so this does not fail.
+    let path = path_of(id).ok_or_else(|| Cannot::new("the path id is not valid"))?;
+    match host.lstat(Path::new(path)) {
+        Ok(Some(meta)) => Names::new(host).fields(meta),
+        Ok(None) => Ok("absent".to_string()),
+        Err(_) => Err(Cannot::new(LSTAT_FAILED)),
+    }
+}
+
+fn glob_meta(host: &dyn Host, id: &str) -> Result<String, Cannot> {
+    // parse_args checked the id, so this does not fail.
+    let patterns = patterns_of(id).ok_or_else(|| Cannot::new("the glob id is not valid"))?;
+    let mut names = Names::new(host);
+    // By the printed path, so the lines are sorted and no path comes twice.
+    let mut files = BTreeMap::new();
+    for pattern in patterns {
+        let paths = host
+            .glob_existing(pattern)
+            .map_err(|_| Cannot::new("a folder or file of the pattern cannot be read"))?;
+        for path in paths {
+            match host.lstat(&path) {
+                Ok(Some(meta)) => {
+                    files.insert(escape(path.as_os_str().as_bytes()), names.fields(meta)?);
+                }
+                // The file went away after its folder was listed.
+                Ok(None) => {}
+                Err(_) => return Err(Cannot::new(LSTAT_FAILED)),
+            }
+        }
+    }
+    if files.is_empty() {
+        return Ok("absent".to_string());
+    }
+    let lines: Vec<String> = files
+        .into_iter()
+        .map(|(path, fields)| format!("{path} {fields}"))
+        .collect();
+    Ok(lines.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,6 +678,9 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::io;
     use std::time::Duration;
+
+    use protocol::facts::FILE_TYPES;
+    use protocol::tables::{GLOB_PATTERNS, PATH_FILES};
 
     use crate::signature::testing;
 
@@ -587,6 +741,12 @@ mod tests {
         tables: Result<Vec<String>, fn() -> FsError>,
         /// The programs that ran, in order.
         ran: RefCell<Vec<String>>,
+        /// The metadata of each path. A path with no entry is absent.
+        metas: HashMap<PathBuf, Meta>,
+        /// The matches of each pattern of `glob_existing`. A pattern with no entry has none.
+        matches: HashMap<String, Vec<PathBuf>>,
+        /// Patterns with a folder that cannot be read.
+        closed: HashSet<String>,
     }
 
     impl Fake {
@@ -605,6 +765,9 @@ mod tests {
                 cgroups_read: RefCell::new(Vec::new()),
                 tables: Err(|| FsError::Io(io::Error::from(io::ErrorKind::NotFound))),
                 ran: RefCell::new(Vec::new()),
+                metas: HashMap::new(),
+                matches: HashMap::new(),
+                closed: HashSet::new(),
             }
         }
 
@@ -635,6 +798,39 @@ mod tests {
                 paths.iter().map(PathBuf::from).collect(),
             );
             self
+        }
+
+        fn meta(mut self, path: impl AsRef<Path>, kind: FileType, mode: u32, ids: u32) -> Self {
+            let meta = Meta {
+                kind,
+                mode,
+                uid: ids,
+                gid: ids,
+            };
+            self.metas.insert(path.as_ref().to_path_buf(), meta);
+            self
+        }
+
+        fn matching(mut self, pattern: &str, paths: &[&str]) -> Self {
+            self.matches.insert(
+                pattern.to_string(),
+                paths.iter().map(PathBuf::from).collect(),
+            );
+            self
+        }
+
+        /// `getent` knows this id as this name, in both databases.
+        fn named(self, id: u32, name: &str) -> Self {
+            self.program(
+                &format!("getent passwd {id}"),
+                0,
+                &format!("{name}:x:{id}:{id}:{name}:/:/bin/sh\n"),
+            )
+            .program(
+                &format!("getent group {id}"),
+                0,
+                &format!("{name}:x:{id}:\n"),
+            )
         }
 
         fn read(&self, fact: Fact, argument: Option<&str>) -> Result<String, String> {
@@ -679,6 +875,20 @@ mod tests {
 
         fn exists_or_link(&self, path: &Path) -> bool {
             self.files.contains_key(path) || self.unreadable.contains(path)
+        }
+
+        fn lstat(&self, path: &Path) -> Result<Option<Meta>, FsError> {
+            if self.unreadable.contains(path) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
+            Ok(self.metas.get(path).copied())
+        }
+
+        fn glob_existing(&self, pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+            if self.closed.contains(pattern) {
+                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+            }
+            Ok(self.matches.get(pattern).cloned().unwrap_or_default())
         }
 
         fn read_no_follow(&self, path: &Path, sink: &mut dyn FnMut(&[u8])) -> Result<(), FsError> {
@@ -1892,6 +2102,307 @@ mod tests {
         );
     }
 
+    // --- file_meta and glob_meta -----------------------------------------------------------
+
+    const FILE: FileType = FileType::RegularFile;
+
+    #[test]
+    fn file_meta_reads_the_path_of_each_id() {
+        for (i, (id, path)) in PATH_FILES.iter().enumerate() {
+            let mode = 0o600 + u32::try_from(i).unwrap();
+            let fake = Fake::new().meta(path, FILE, mode, 0).named(0, "root");
+            assert_eq!(
+                fake.read(Fact::FileMeta, Some(id)).unwrap(),
+                format!("file {mode:04o} root root"),
+                "{id}"
+            );
+            assert_eq!(
+                Fake::new().read(Fact::FileMeta, Some(id)).unwrap(),
+                "absent"
+            );
+        }
+    }
+
+    #[test]
+    fn glob_meta_reads_the_patterns_of_each_id() {
+        for (id, patterns) in GLOB_PATTERNS {
+            let mut fake = Fake::new().named(0, "root");
+            let mut want = Vec::new();
+            for (i, pattern) in patterns.iter().enumerate() {
+                let path = format!("/match-{i}");
+                fake = fake.matching(pattern, &[&path]).meta(&path, FILE, 0o640, 0);
+                want.push(format!("{path} file 0640 root root"));
+            }
+            assert_eq!(
+                fake.read(Fact::GlobMeta, Some(id)).unwrap(),
+                want.join("\n"),
+                "{id}"
+            );
+            assert_eq!(
+                Fake::new().read(Fact::GlobMeta, Some(id)).unwrap(),
+                "absent"
+            );
+        }
+    }
+
+    #[test]
+    fn each_type_and_mode_prints_its_word() {
+        let kinds = [
+            FILE,
+            FileType::Directory,
+            FileType::Symlink,
+            FileType::Fifo,
+            FileType::Socket,
+            FileType::CharacterDevice,
+            FileType::BlockDevice,
+            FileType::Unknown,
+        ];
+        assert_eq!(kinds.map(type_word), FILE_TYPES);
+        for kind in kinds {
+            for (mode, text) in [(0, "0000"), (0o44, "0044"), (0o6755, "6755")] {
+                let fake = Fake::new()
+                    .meta("/etc/passwd", kind, mode, 0)
+                    .named(0, "root");
+                assert_eq!(
+                    fake.read(Fact::FileMeta, Some("passwd")).unwrap(),
+                    format!("{} {text} root root", type_word(kind))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_id_without_a_name_prints_as_its_number() {
+        let fake = Fake::new()
+            .meta("/etc/passwd", FILE, 0o644, 4242)
+            .program("getent passwd 4242", 2, "")
+            .program("getent group 4242", 2, "");
+        assert_eq!(
+            fake.read(Fact::FileMeta, Some("passwd")).unwrap(),
+            "file 0644 4242 4242"
+        );
+    }
+
+    #[test]
+    fn a_lookup_that_fails_makes_the_fact_unreadable() {
+        let passwd = "root:x:0:0:root:/root:/bin/bash\n";
+        let host = |user: Option<Exit>, group: Option<Exit>| {
+            let mut fake = Fake::new()
+                .meta("/etc/passwd", FILE, 0o644, 0)
+                .meta("/bin", FileType::Symlink, 0o777, 0)
+                .matching("/bin", &["/bin"]);
+            for (command, exit) in [("getent passwd 0", user), ("getent group 0", group)] {
+                if let Some(exit) = exit {
+                    fake.programs.insert(command.to_string(), exit);
+                }
+            }
+            fake
+        };
+        let code = |code: i32, out: &str| Some(Exit::Code(code, out.to_string()));
+        let failed = "getent failed";
+        let line = "getent printed an unexpected line";
+        let cases = [
+            // Missing, killed, and exits other than 0 and 2.
+            (None, code(0, "root:x:0:"), failed),
+            (Some(Exit::Signal), code(0, "root:x:0:"), failed),
+            (code(1, ""), code(0, "root:x:0:"), failed),
+            (code(3, passwd), code(0, "root:x:0:"), failed),
+            (code(0, passwd), None, failed),
+            (code(0, passwd), Some(Exit::Signal), failed),
+            // A line of another form: empty, cut, without a name, of another id, or two lines.
+            (code(0, ""), code(0, "root:x:0:"), line),
+            (code(0, "root:x:0"), code(0, "root:x:0:"), line),
+            (
+                code(0, ":x:0:0:root:/root:/bin/sh"),
+                code(0, "root:x:0:"),
+                line,
+            ),
+            (
+                code(0, "adm:x:3:0:adm:/root:/bin/sh"),
+                code(0, "root:x:0:"),
+                line,
+            ),
+            (code(0, &passwd.repeat(2)), code(0, "root:x:0:"), line),
+            (code(0, passwd), code(0, "root:x:0"), line),
+            (code(0, passwd), code(0, "root:x:1:"), line),
+            (code(0, passwd), code(0, "root:x:0:\nadm:x:0:"), line),
+        ];
+        for (i, (user, group, want)) in cases.into_iter().enumerate() {
+            let fake = host(user, group);
+            for (fact, id) in [(Fact::FileMeta, "passwd"), (Fact::GlobMeta, "bin_dirs")] {
+                assert_eq!(fake.read(fact, Some(id)).unwrap_err(), want, "case {i}");
+            }
+        }
+        let good = host(code(0, passwd), code(0, "root:x:0:\n"));
+        assert_eq!(
+            good.read(Fact::FileMeta, Some("passwd")).unwrap(),
+            "file 0644 root root"
+        );
+    }
+
+    #[test]
+    fn each_id_is_looked_up_once() {
+        let fake = Fake::new()
+            .matching("/etc/sudoers.d/*", &["/a", "/b", "/c"])
+            .meta("/a", FILE, 0o440, 0)
+            .meta("/b", FILE, 0o440, 7)
+            .meta("/c", FILE, 0o440, 0)
+            .named(0, "root")
+            .program("getent passwd 7", 2, "")
+            .program("getent group 7", 0, "lp:x:7:\n");
+        assert_eq!(
+            fake.read(Fact::GlobMeta, Some("sudoers_d")).unwrap(),
+            "/a file 0440 root root\n/b file 0440 7 lp\n/c file 0440 root root"
+        );
+        assert_eq!(
+            *fake.ran.borrow(),
+            [
+                "getent passwd 0",
+                "getent group 0",
+                "getent passwd 7",
+                "getent group 7"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_read_is_never_absent() {
+        let file = Fake::new().unreadable("/etc/shadow");
+        assert_eq!(
+            file.read(Fact::FileMeta, Some("shadow")).unwrap_err(),
+            "lstat failed"
+        );
+        let listed = Fake::new()
+            .matching("/etc/sudoers.d/*", &["/etc/sudoers.d/x"])
+            .unreadable("/etc/sudoers.d/x");
+        assert_eq!(
+            listed.read(Fact::GlobMeta, Some("sudoers_d")).unwrap_err(),
+            "lstat failed"
+        );
+        // The second pattern fails after the first one matched.
+        let mut closed = Fake::new()
+            .matching("/etc/ssl/private", &["/etc/ssl/private"])
+            .meta("/etc/ssl/private", FileType::Directory, 0o700, 0)
+            .named(0, "root");
+        closed.closed.insert("/etc/ssl/private/*".to_string());
+        assert_eq!(
+            closed
+                .read(Fact::GlobMeta, Some("ssl_private"))
+                .unwrap_err(),
+            "a folder or file of the pattern cannot be read"
+        );
+    }
+
+    #[test]
+    fn a_match_that_went_away_is_left_out() {
+        let fake = Fake::new()
+            .matching("/etc/sudoers.d/*", &["/gone", "/here"])
+            .meta("/here", FILE, 0o440, 0)
+            .named(0, "root");
+        assert_eq!(
+            fake.read(Fact::GlobMeta, Some("sudoers_d")).unwrap(),
+            "/here file 0440 root root"
+        );
+        let all = Fake::new().matching("/etc/sudoers.d/*", &["/gone"]);
+        assert_eq!(
+            all.read(Fact::GlobMeta, Some("sudoers_d")).unwrap(),
+            "absent"
+        );
+    }
+
+    /// No file name forges a field or a line, and no two paths print alike.
+    #[test]
+    fn a_name_with_other_bytes_is_escaped() {
+        use std::ffi::OsStr;
+        let names: [(&[u8], &str); 7] = [
+            (b"/d/a b", "/d/a\\040b"),
+            (b"/d/a\\040b", "/d/a\\134040b"),
+            (
+                b"/d/x\n/etc/y file 0644 root root",
+                "/d/x\\012/etc/y\\040file\\0400644\\040root\\040root",
+            ),
+            (b"/d/\xff", "/d/\\377"),
+            (b"/d/\xfe", "/d/\\376"),
+            ("/d/\u{e9}".as_bytes(), "/d/\\303\\251"),
+            (b"/d/\x7f\t~!", "/d/\\177\\011~!"),
+        ];
+        let mut fake = Fake::new().program("getent passwd 5", 0, "a b\\c:x:5:5::/:/bin/sh\n");
+        fake = fake.program("getent group 5", 0, "caf\u{e9}:x:5:\n");
+        let mut paths = Vec::new();
+        let mut want = Vec::new();
+        for (raw, printed) in names {
+            let path = PathBuf::from(OsStr::from_bytes(raw));
+            fake = fake.meta(&path, FILE, 0o600, 5);
+            paths.push(path);
+            want.push(format!("{printed} file 0600 a\\040b\\134c caf\\303\\251"));
+        }
+        fake.matches.insert("/etc/sudoers.d/*".to_string(), paths);
+        want.sort();
+        assert_eq!(
+            fake.read(Fact::GlobMeta, Some("sudoers_d")).unwrap(),
+            want.join("\n")
+        );
+    }
+
+    #[test]
+    fn the_lines_of_all_patterns_are_sorted_with_no_path_twice() {
+        let fake = Fake::new()
+            .matching("/etc/audit/*.conf", &["/m", "/z"])
+            .matching("/etc/audit/rules.d/*", &["/a", "/m"])
+            .meta("/a", FILE, 0o600, 0)
+            .meta("/m", FILE, 0o600, 0)
+            .meta("/z", FILE, 0o600, 0)
+            .named(0, "root");
+        assert_eq!(
+            fake.read(Fact::GlobMeta, Some("audit_conf")).unwrap(),
+            "/a file 0600 root root\n/m file 0600 root root\n/z file 0600 root root"
+        );
+    }
+
+    /// A host whose `audit_logs` prints `lines` lines of 64 bytes, the line feed included.
+    fn many_files(lines: usize) -> Fake {
+        let paths: Vec<PathBuf> = (0..lines)
+            .map(|i| PathBuf::from(format!("/{i:042}")))
+            .collect();
+        let mut fake = Fake::new().named(0, "root");
+        for path in &paths {
+            fake = fake.meta(path, FILE, 0o600, 0);
+        }
+        fake.matches.insert("/var/log/audit/*".to_string(), paths);
+        fake
+    }
+
+    #[test]
+    fn a_glob_meta_value_over_its_limit_is_unreadable() {
+        // 4096 lines of 64 bytes are 256 KiB with the last line feed.
+        let fits = many_files(4096);
+        let value = fits.read(Fact::GlobMeta, Some("audit_logs")).unwrap();
+        assert_eq!(value.len() + 1, 262_144);
+        let over = many_files(4097);
+        let reason = "the value has an unexpected form";
+        assert_eq!(
+            over.read(Fact::GlobMeta, Some("audit_logs")).unwrap_err(),
+            reason
+        );
+        // In a batch, the next entry still reads.
+        let out = run_batch(
+            &over,
+            &[
+                entry(Fact::GlobMeta, Some("audit_logs")),
+                entry(Fact::FileMeta, Some("passwd")),
+            ],
+            clock(usize::MAX, Duration::ZERO),
+        );
+        let line = format!("seawall-helper: cannot read glob_meta: {reason}");
+        assert_eq!(
+            out,
+            format!(
+                "#seawall 1 1 {}\n{line}\n#seawall 2 0 6\nabsent\n",
+                line.len()
+            )
+        );
+    }
+
     // --- the value check -------------------------------------------------------------------
 
     #[test]
@@ -1970,6 +2481,30 @@ mod tests {
             statuses,
             [EntryStatus::Ok, EntryStatus::Refused, EntryStatus::Cannot]
         );
+    }
+
+    /// An id that a later helper can know costs its own entry only.
+    #[test]
+    fn an_unknown_id_is_status_64_and_the_batch_goes_on() {
+        let entries =
+            crate::parse_batch(b"file_meta nologin\nos_release\nglob_meta nologin\nos_release\n")
+                .unwrap();
+        let out = run_batch(&batch_host(), &entries, clock(usize::MAX, Duration::ZERO));
+        let parsed = batch::parse_output(out.as_bytes()).unwrap();
+        let got: Vec<(EntryStatus, &[u8])> = parsed.iter().map(|e| (e.status, e.bytes)).collect();
+        let want: [(EntryStatus, &[u8]); 4] = [
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the path id is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+            (
+                EntryStatus::Refused,
+                b"seawall-helper: the glob id is not valid",
+            ),
+            (EntryStatus::Ok, b"debian 13"),
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]

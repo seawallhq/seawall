@@ -99,6 +99,39 @@ pub fn open_no_follow(path: &Path) -> Result<OwnedFd, FsError> {
     Ok(fd)
 }
 
+/// The metadata of a path that `file_meta` and `glob_meta` print.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Meta {
+    /// The file type.
+    pub kind: FileType,
+    /// The permission bits with setuid, setgid and sticky: `st_mode & 0o7777`.
+    pub mode: u32,
+    /// The user id of the owner.
+    pub uid: u32,
+    /// The group id.
+    pub gid: u32,
+}
+
+/// Whether the error says that no file has this path.
+fn is_absent(e: rustix::io::Errno) -> bool {
+    e == rustix::io::Errno::NOENT || e == rustix::io::Errno::NOTDIR
+}
+
+/// The metadata of a path, or `None` when no file has it. A link as the last name of the path is
+/// not followed: its own metadata comes back. Links in the folders before it are followed.
+pub fn lstat_meta(path: &Path) -> Result<Option<Meta>, FsError> {
+    match rustix::fs::lstat(path) {
+        Ok(stat) => Ok(Some(Meta {
+            kind: FileType::from_raw_mode(stat.st_mode),
+            mode: stat.st_mode & 0o7777,
+            uid: stat.st_uid,
+            gid: stat.st_gid,
+        })),
+        Err(e) if is_absent(e) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Whether the path exists, or is a link to nothing: the shell's `[ -e ] || [ -L ]`.
 pub fn exists_or_link(path: &Path) -> bool {
     rustix::fs::lstat(path).is_ok()
@@ -566,26 +599,47 @@ pub fn lock_within(fd: &OwnedFd, wait: Duration) -> Result<bool, FsError> {
 /// them as an escape and a class. A pattern that matches nothing gives the pattern itself, as the
 /// shell does, and the caller skips a path that does not exist.
 pub fn glob(pattern: &str) -> Vec<PathBuf> {
-    let bytes = pattern.as_bytes();
-    if !has_meta(bytes) {
+    if !has_meta(pattern.as_bytes()) {
         return vec![PathBuf::from(pattern)];
     }
+    // The shell skips a folder that it cannot read, so the error is dropped.
+    let (found, _) = expand_pattern(pattern);
+    if found.is_empty() {
+        return vec![PathBuf::from(pattern)];
+    }
+    found
+}
+
+/// The paths that match the pattern, with the matching rules of [`glob`], in byte order. A
+/// pattern that matches nothing gives an empty list, also when it has no metacharacter. A folder
+/// or a path that cannot be read is an error, so it never looks like one with no match. A path
+/// that does not exist, or goes through a file, has no match.
+pub fn glob_existing(pattern: &str) -> Result<Vec<PathBuf>, FsError> {
+    match expand_pattern(pattern) {
+        (_, Some(error)) => Err(error),
+        (found, None) => Ok(found),
+    }
+}
+
+/// The paths that match the pattern, sorted and with no path twice, and the first error of a
+/// folder, a folder entry or a path that cannot be read.
+fn expand_pattern(pattern: &str) -> (Vec<PathBuf>, Option<FsError>) {
+    let bytes = pattern.as_bytes();
     let (start, rest): (Vec<u8>, &[u8]) = match bytes.strip_prefix(b"/") {
         Some(rest) => (b"/".to_vec(), rest),
         None => (Vec::new(), bytes),
     };
     let components: Vec<&[u8]> = rest.split(|&c| c == b'/').collect();
     let mut found = Vec::new();
-    expand(start, &components, &mut found);
-    if found.is_empty() {
-        return vec![PathBuf::from(pattern)];
-    }
+    let mut error = None;
+    expand(start, &components, &mut found, &mut error);
     found.sort();
     found.dedup();
-    found
+    let paths = found
         .into_iter()
         .map(|p| PathBuf::from(OsStr::from_bytes(&p)))
-        .collect()
+        .collect();
+    (paths, error)
 }
 
 /// Whether a pattern holds `*`, `?` or `[`.
@@ -593,15 +647,25 @@ fn has_meta(p: &[u8]) -> bool {
     p.iter().any(|c| matches!(c, b'*' | b'?' | b'['))
 }
 
-/// Expands the components after `prefix`, which is empty or ends in `/`, into `found`.
-fn expand(mut prefix: Vec<u8>, components: &[&[u8]], found: &mut Vec<Vec<u8>>) {
+/// Expands the components after `prefix`, which is empty or ends in `/`, into `found`. What cannot
+/// be read is left out, and the first such error goes into `error`.
+fn expand(
+    mut prefix: Vec<u8>,
+    components: &[&[u8]],
+    found: &mut Vec<Vec<u8>>,
+    error: &mut Option<FsError>,
+) {
     // Literal components before the first one with a metacharacter are copied, as in dash.
     let Some(meta) = components.iter().position(|c| has_meta(c)) else {
         // The rest is literal: the path counts when it exists, or is a link (lstat).
         let mut path = prefix;
         path.extend_from_slice(&components.join(&b'/'));
-        if exists_or_link(Path::new(OsStr::from_bytes(&path))) {
-            found.push(path);
+        match lstat_meta(Path::new(OsStr::from_bytes(&path))) {
+            Ok(Some(_)) => found.push(path),
+            Ok(None) => {}
+            Err(e) => {
+                error.get_or_insert(e);
+            }
         }
         return;
     };
@@ -616,13 +680,24 @@ fn expand(mut prefix: Vec<u8>, components: &[&[u8]], found: &mut Vec<Vec<u8>>) {
     } else {
         PathBuf::from(OsStr::from_bytes(&prefix))
     };
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            if !rustix::io::Errno::from_io_error(&e).is_some_and(is_absent) {
+                error.get_or_insert(e.into());
+            }
+            return;
+        }
     };
-    let mut names: Vec<Vec<u8>> = entries
-        .flatten()
-        .map(|e| e.file_name().as_bytes().to_vec())
-        .collect();
+    let mut names: Vec<Vec<u8>> = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => names.push(entry.file_name().as_bytes().to_vec()),
+            Err(e) => {
+                error.get_or_insert(e.into());
+            }
+        }
+    }
     // readdir also gives . and .., which a pattern with a leading literal . can match.
     names.push(b".".to_vec());
     names.push(b"..".to_vec());
@@ -639,7 +714,7 @@ fn expand(mut prefix: Vec<u8>, components: &[&[u8]], found: &mut Vec<Vec<u8>>) {
             found.push(path);
         } else {
             path.push(b'/');
-            expand(path, after, found);
+            expand(path, after, found, error);
         }
     }
 }
@@ -807,6 +882,114 @@ mod tests {
         assert!(exists_or_link(&s.0.join("z.conf")));
         assert!(!exists_or_link(&s.0.join("nothing")));
         assert!(read_config(&s.0.join("z.conf")).is_err());
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn lstat_meta_reads_the_path_itself() {
+        let s = Scratch::new("meta");
+        let (uid, gid) = (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        );
+        let read = |name: &str| {
+            lstat_meta(&s.0.join(name))
+                .unwrap()
+                .map(|m| (m.kind, m.mode))
+        };
+        let file = s.file("file", "text");
+        for mode in [0o644, 0o000, 0o4755, 0o2755, 0o7777] {
+            set_mode(&file, mode);
+            assert_eq!(read("file"), Some((FileType::RegularFile, mode)));
+        }
+        let meta = lstat_meta(&file).unwrap().unwrap();
+        assert_eq!((meta.uid, meta.gid), (uid, gid));
+        let dir = s.0.join("dir");
+        std::fs::create_dir(&dir).unwrap();
+        set_mode(&dir, 0o1777);
+        assert_eq!(read("dir"), Some((FileType::Directory, 0o1777)));
+        // A link is not followed, whatever it points at.
+        symlink(&dir, s.0.join("link")).unwrap();
+        symlink(s.0.join("nothing"), s.0.join("dangling")).unwrap();
+        assert_eq!(read("link"), Some((FileType::Symlink, 0o777)));
+        assert_eq!(read("dangling"), Some((FileType::Symlink, 0o777)));
+        // A link in a folder before the last name is followed.
+        s.file("dir/in", "");
+        set_mode(&dir.join("in"), 0o600);
+        assert_eq!(read("link/in"), Some((FileType::RegularFile, 0o600)));
+        rustix::fs::mknodat(
+            CWD,
+            s.0.join("fifo"),
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        assert_eq!(read("fifo"), Some((FileType::Fifo, 0o600)));
+        assert_eq!(read("absent"), None);
+        assert_eq!(read("absent/x"), None);
+        assert_eq!(read("file/x"), None);
+    }
+
+    #[test]
+    fn glob_existing_gives_only_the_matches() {
+        let s = Scratch::new("existing");
+        for dir in ["d", "e"] {
+            std::fs::create_dir(s.0.join(dir)).unwrap();
+        }
+        for name in ["b.conf", "a.conf", ".hidden.conf", "d/two", "d/one"] {
+            s.file(name, "");
+        }
+        symlink(s.0.join("nothing"), s.0.join("z.conf")).unwrap();
+        let base = s.0.to_str().unwrap();
+        let read = |pattern: &str| -> Vec<String> {
+            glob_existing(&format!("{base}/{pattern}"))
+                .unwrap()
+                .into_iter()
+                .map(|p| p.strip_prefix(&s.0).unwrap().to_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(read("*.conf"), ["a.conf", "b.conf", "z.conf"]);
+        // `a.conf` is a file, so the pattern has no match below it.
+        assert_eq!(read("*/*"), ["d/one", "d/two"]);
+        assert_eq!(read("*/one"), ["d/one"]);
+        assert_eq!(read("a.conf"), ["a.conf"]);
+        for none in ["*.none", "missing", "missing/*", "a.conf/*", "a.conf/x"] {
+            assert!(read(none).is_empty(), "{none}");
+        }
+    }
+
+    /// A folder that cannot be read is an error, where `glob` finds no match.
+    #[test]
+    fn glob_existing_reports_what_it_cannot_read() {
+        // Root reads every folder.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        let s = Scratch::new("denied");
+        let closed = s.0.join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        s.file("closed/in", "");
+        set_mode(&closed, 0o000);
+        let base = s.0.to_str().unwrap();
+        // The folder of a pattern, a literal pattern and the literal tail of a pattern.
+        let patterns = ["closed/*", "closed/in", "*/in"].map(|p| format!("{base}/{p}"));
+        let results = patterns.each_ref().map(|p| glob_existing(p));
+        let shell = patterns.each_ref().map(|p| glob(p));
+        let meta = lstat_meta(&closed.join("in"));
+        set_mode(&closed, 0o700);
+        for (pattern, result) in patterns.iter().zip(results) {
+            assert!(matches!(result, Err(FsError::Io(_))), "{pattern}");
+        }
+        assert!(matches!(meta, Err(FsError::Io(_))));
+        for (pattern, paths) in patterns.iter().zip(shell) {
+            assert_eq!(paths, [PathBuf::from(pattern)]);
+        }
+        assert_eq!(glob_existing(&patterns[2]).unwrap().len(), 1);
     }
 
     #[test]

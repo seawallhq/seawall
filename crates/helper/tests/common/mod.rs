@@ -19,11 +19,11 @@ pub const FW_STEP: &str = "firewall_restrict_port";
 
 /// The number of refused cases: 5 modes, 4 step types, 9 ports, 29 address
 /// lists, 9 accounts, 12 plan ids in 3 modes, 4 guard delays in the place of the plan id, 9 guard
-/// delays, 13 extra and missing arguments, 11 x 20 metacharacter cases and 25 inspect refusals.
+/// delays, 13 extra and missing arguments, 11 x 22 metacharacter cases and 33 inspect refusals.
 /// Then one refusal for each of the 3 facts of the network and the firewall. Last come the cases of
 /// `unit`, 2 word counts, 13 names and 10 metacharacter cases, and 1 for `active_units`.
 pub const REFUSED_COUNT: usize =
-    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 20 + 25 + 3 + 2 + 13 + 10 + 1;
+    5 + 4 + 9 + 29 + 9 + 36 + 4 + 9 + 13 + 11 * 22 + 33 + 3 + 2 + 13 + 10 + 1;
 
 /// The metacharacters of the shell test, each appended to a valid word. `None` stands for the
 /// leading `-`.
@@ -47,6 +47,8 @@ const ACCOUNT_NAME: &str = "the account name is not valid";
 const PLAN_ID: &str = "the plan id is not valid";
 const KEYWORD: &str = "the keyword is not valid";
 const UNIT_NAME: &str = "the unit name is not valid";
+const PATH_ID: &str = "the path id is not valid";
+const GLOB_ID: &str = "the glob id is not valid";
 const DELAY: &str = "the guard delay is not a number of seconds from 30 to 3600";
 
 /// A plan id of 65 letters, one too long.
@@ -235,6 +237,8 @@ pub fn refused() -> Vec<Refused> {
             "os_release takes no argument",
         );
         add(&["inspect", "sshd_option", &m("banner")], KEYWORD);
+        add(&["inspect", "file_meta", &m("shadow")], PATH_ID);
+        add(&["inspect", "glob_meta", &m("sudoers_d")], GLOB_ID);
     }
 
     // The inspect refusals stay.
@@ -340,6 +344,21 @@ pub fn refused() -> Vec<Refused> {
         &["inspect", "active_units", "extra"],
         "active_units takes no argument",
     );
+
+    // The argument of file_meta and glob_meta is a key of its own table, never a path.
+    let path_count = "file_meta takes one path id";
+    add(&["inspect", "file_meta"], path_count);
+    add(&["inspect", "file_meta", "shadow", "passwd"], path_count);
+    add(&["inspect", "file_meta", "/etc/shadow"], PATH_ID);
+    add(&["inspect", "file_meta", "sudoers_d"], PATH_ID);
+    let glob_count = "glob_meta takes one glob id";
+    add(&["inspect", "glob_meta"], glob_count);
+    add(
+        &["inspect", "glob_meta", "sudoers_d", "at_files"],
+        glob_count,
+    );
+    add(&["inspect", "glob_meta", "/etc/*"], GLOB_ID);
+    add(&["inspect", "glob_meta", "shadow"], GLOB_ID);
     cases
 }
 
@@ -388,6 +407,12 @@ pub fn accepted_read_only() -> Vec<Vec<String>> {
         &longest,
     ] {
         calls.push(owned(&["inspect", "unit", unit]));
+    }
+    for (id, _) in protocol::tables::PATH_FILES {
+        calls.push(owned(&["inspect", "file_meta", id]));
+    }
+    for (id, _) in protocol::tables::GLOB_PATTERNS {
+        calls.push(owned(&["inspect", "glob_meta", id]));
     }
     calls
 }

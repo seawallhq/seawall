@@ -534,13 +534,15 @@ fn comparisons_fit_the_value_forms() {
         Fact::SeawallTables,
         Fact::Unit,
         Fact::ActiveUnits,
+        Fact::FileMeta,
+        Fact::GlobMeta,
     ]
     .map(|f| (f, f.value_form()));
     assert_eq!(forms.len(), Fact::ALL.len());
-    // The facts that each comparison fits, of today's 15. A single word such as `enabled` is
+    // The facts that each comparison fits, of today's 17. A single word such as `enabled` is
     // also a plan id, a value of an SSH option and a keyword, values that `pending`,
     // `sshd_option` and `sshd_match_keywords` can print.
-    let cases: [(&str, &[Fact]); 96] = [
+    let cases: [(&str, &[Fact]); 98] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -575,6 +577,17 @@ fn comparisons_fit_the_value_forms() {
             &[Fact::OsRelease, Fact::SshdOption],
         ),
         ("{ equals = \" no\" }", &[]),
+        (
+            "{ equals = \"absent\" }",
+            &[
+                Fact::AccountState,
+                Fact::Pending,
+                Fact::SshdOption,
+                Fact::SshdMatchKeywords,
+                Fact::FileMeta,
+                Fact::GlobMeta,
+            ],
+        ),
         ("{ int_below = 1 }", &[Fact::SshdOption]),
         ("{ int_above = 1 }", &[Fact::SshdOption]),
         ("{ mode_exceeds = \"0644\" }", &[]),
@@ -712,6 +725,10 @@ fn comparisons_fit_the_value_forms() {
             &[Fact::SshdOption, Fact::ListeningPorts],
         ),
         ("{ has_line = \"ufw drop yes yes\" }", &[Fact::SshdOption]),
+        (
+            "{ has_line = \"/bin link 0777 root root\" }",
+            &[Fact::SshdOption, Fact::GlobMeta],
+        ),
         ("{ duplicate_field = 1 }", &[]),
         ("{ version_below = \"1.0-1\" }", &[Fact::PackageVersion]),
         ("{ version_below = \"not a version\" }", &[]),

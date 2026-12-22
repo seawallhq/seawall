@@ -1,8 +1,10 @@
 //! The tables that the helper holds, and the programs that the helper runs.
 //!
 //! The table of a step type holds the names of the Fix column of
-//! docs/designs/check_library_catalogue.md, and tests/tables_tests.rs keeps the two equal. The
-//! values behind the names, such as a path with its mode, come with the code that performs the step.
+//! docs/designs/check_library_catalogue.md, and tests/tables_tests.rs keeps the two equal.
+//! [`PATH_FILES`] and [`GLOB_PATTERNS`] hold the path behind each path id and the patterns behind
+//! each glob id, which the facts `file_meta` and `glob_meta` read. The other values behind the
+//! names, such as the mode of a path, come with the code that performs the step.
 
 /// The accounts that `account_lock` may lock: the helper's closed account list.
 pub const ACCOUNTS: [&str; 7] = ["admin", "debian", "guest", "pi", "test", "ubuntu", "user"];
@@ -656,6 +658,119 @@ table! {
     "var_tmp noexec",
     /// A setuid program that is unpacked in `/var/tmp` and started there runs without its rights.
     "var_tmp nosuid",
+}
+
+/// The path behind each path id, the table `paths` of the fact `file_meta`, sorted by id. It holds
+/// each entry of [`PATHS`], and `at_allow` and `hosts_equiv`, which a check reads and no step
+/// changes.
+pub const PATH_FILES: &[(&str, &str)] = &[
+    ("at_allow", "/etc/at.allow"),
+    ("auth_log", "/var/log/auth.log"),
+    ("cloud_init_log", "/var/log/cloud-init.log"),
+    ("cron_allow", "/etc/cron.allow"),
+    ("cron_d", "/etc/cron.d"),
+    ("cron_daily", "/etc/cron.daily"),
+    ("cron_hourly", "/etc/cron.hourly"),
+    ("cron_monthly", "/etc/cron.monthly"),
+    ("cron_weekly", "/etc/cron.weekly"),
+    ("crontab", "/etc/crontab"),
+    ("group", "/etc/group"),
+    ("group_backup", "/etc/group-"),
+    ("grub_cfg", "/boot/grub/grub.cfg"),
+    ("gshadow", "/etc/gshadow"),
+    ("gshadow_backup", "/etc/gshadow-"),
+    ("hosts_equiv", "/etc/hosts.equiv"),
+    ("issue", "/etc/issue"),
+    ("issue_net", "/etc/issue.net"),
+    ("journalctl", "/usr/bin/journalctl"),
+    ("motd", "/etc/motd"),
+    ("opasswd", "/etc/security/opasswd"),
+    ("passwd", "/etc/passwd"),
+    ("passwd_backup", "/etc/passwd-"),
+    ("shadow", "/etc/shadow"),
+    ("shadow_backup", "/etc/shadow-"),
+    ("shells", "/etc/shells"),
+    ("sshd_config", "/etc/ssh/sshd_config"),
+    ("sudoers", "/etc/sudoers"),
+    ("syslog_file", "/var/log/syslog"),
+    ("var_log", "/var/log"),
+    ("var_log_audit", "/var/log/audit"),
+];
+
+/// The absolute path of a path id of [`PATH_FILES`].
+pub fn path_of(id: &str) -> Option<&'static str> {
+    value_of(PATH_FILES, id)
+}
+
+/// The patterns behind each glob id, the table `globs` of the fact `glob_meta`, sorted by id. A
+/// pattern with no `*` names one path. `*` does not match a name that starts with `.`.
+pub const GLOB_PATTERNS: &[(&str, &[&str])] = &[
+    ("at_files", &["/etc/at.allow", "/etc/at.deny"]),
+    ("audit_conf", &["/etc/audit/*.conf", "/etc/audit/rules.d/*"]),
+    ("audit_logs", &["/var/log/audit/*"]),
+    (
+        "audit_tools",
+        &[
+            "/sbin/auditctl",
+            "/sbin/aureport",
+            "/sbin/ausearch",
+            "/sbin/autrace",
+            "/sbin/auditd",
+            "/sbin/augenrules",
+        ],
+    ),
+    (
+        "bin_dirs",
+        &[
+            "/bin",
+            "/sbin",
+            "/usr/bin",
+            "/usr/sbin",
+            "/usr/local/bin",
+            "/usr/local/sbin",
+        ],
+    ),
+    (
+        "journal_dirs",
+        &[
+            "/var/log/journal",
+            "/var/log/journal/*",
+            "/run/log/journal",
+            "/run/log/journal/*",
+        ],
+    ),
+    (
+        "journal_files",
+        &["/var/log/journal/*/*", "/run/log/journal/*/*"],
+    ),
+    (
+        "lib_dirs",
+        &["/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/local/lib"],
+    ),
+    (
+        "login_records",
+        &[
+            "/var/log/wtmp",
+            "/var/log/btmp",
+            "/var/log/lastlog",
+            "/var/log/lastlog2.db",
+            "/run/utmp",
+        ],
+    ),
+    ("ssh_host_private_keys", &["/etc/ssh/ssh_host_*_key"]),
+    ("ssh_host_public_keys", &["/etc/ssh/ssh_host_*_key.pub"]),
+    ("sshd_dropins", &["/etc/ssh/sshd_config.d/*"]),
+    ("ssl_private", &["/etc/ssl/private", "/etc/ssl/private/*"]),
+    ("sudoers_d", &["/etc/sudoers.d/*"]),
+];
+
+/// The patterns of a glob id of [`GLOB_PATTERNS`].
+pub fn patterns_of(id: &str) -> Option<&'static [&'static str]> {
+    value_of(GLOB_PATTERNS, id)
+}
+
+fn value_of<T: Copy>(table: &[(&str, T)], id: &str) -> Option<T> {
+    table.iter().find(|(key, _)| *key == id).map(|(_, v)| *v)
 }
 
 /// The values that `listening` prints.
