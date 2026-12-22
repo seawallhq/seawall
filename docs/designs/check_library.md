@@ -8,7 +8,8 @@
 
 ## Overview
 
-This document designs the check library of Seawall: broad coverage of Debian and Ubuntu LTS servers, on the scale of the CIS Benchmarks and the DISA STIGs. It extends the base design of Seawall, [docs/designs/seawall.md](seawall.md) ("the base design" below), and keeps its parts: the helper as the trust boundary, checks built from closed lists, the approval model, the lock-out guard and the record.
+This document designs the check library of Seawall: broad coverage of Debian and Ubuntu LTS servers, on the scale of the CIS Benchmarks and the DISA STIGs.
+It extends the base design of Seawall, [docs/designs/seawall.md](seawall.md) ("the base design" below), and keeps its parts: the helper as the trust boundary, checks built from closed lists, the approval model, the lock-out guard and the record.
 
 The check library has four design documents:
 
@@ -17,49 +18,94 @@ The check library has four design documents:
 *   [check_library_profiles.md](check_library_profiles.md): custom profiles, exceptions, the mapping to CIS and STIG identifiers, and the published coverage measure.
 *   [check_library_catalogue.md](check_library_catalogue.md): every check, one row each, with its reads, expected values, profiles, fix, benchmark identifiers and range plant.
 
-Seawall ships 106 checks today. The check library brings it to 342 checks in 17 areas, each tied to the benchmark identifiers it covers, with a reversible fix wherever a safe reverse exists. It makes the base design's containment claim stronger: a target applies a change only when an approver's own key signed that exact change, so a compromised tool machine without an approver's key cannot change any target.
+Seawall ships 106 checks today.
+The check library brings it to 342 checks in 17 areas, each tied to the benchmark identifiers it covers, with a reversible fix wherever a safe reverse exists.
+It makes the base design's containment claim stronger: a target applies a change only when an approver's own key signed that exact change, so a compromised tool machine without an approver's key cannot change any target.
 
-Built today: the Rust helper with the base design's 7 facts, the facts `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `limits`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules`, 3 step types, the declaration of the other 15 step types of "Step types" in `crates/protocol` with the names of their closed tables, the paths and patterns behind the tables `paths` and `globs`, the firewall boot unit with its table files and its mode `load-tables`, its check of a signed plan on the standard input of `apply` with its nonce store, its batch mode `inspect batch`, the gateway's batch read of it in `crates/gateway/src/read.rs`, which each run of `check` uses, its reproducible build and release, the helper checksum files, the plan block and signature check of `crates/protocol`, record version 2, the range's admin channel, and the range test `seawall-range-test` with the cases of the two former shell tests, `detect` on the base planted machines, `default-expected`, `one-sudo`, `time`, `firewall-persist`, `refused-forced`, `signed-plans`, `--distribution` and `--bless-expected`, with the expected files `checks-library/expected/<distribution>.toml`. Approver-signed plans are built end to end: the approver's key commands, `plan_show`, the signature check of the gateway, the executor's transfer of the signed block, `seawall fix approve` and `seawall fix export`, and the report of each target's approver keys in `seawall scope check`. Every `apply` needs a signed plan block. `crates/checks` has the area-file format, the 20 comparisons, the library API, the lookup of the built-in profiles and `counts_as_accepted` ("Check format", "Profiles" and "Exit codes"). The base design's four checks and seven more checks of the `firewall` area are entries of the area files `ssh.toml`, `accounts.toml`, `firewall.toml` and `packages.toml`, and `ssh.toml` holds 27 more checks, which read `sshd_option` and `sshd_match_keywords`. `accounts.toml` holds 31 more, which read `accounts`, `groups`, `shells`, `root_path`, `shell_settings` and `config_value`. `services.toml` holds the 36 checks of its area, which read `unit`, `package_version`, `active_units` and `listening_ports`. `boot.toml` holds `boot-os-supported`, which runs on every Debian and Ubuntu release and finds one without free security updates. The gateway runs them all through the library API: `requires`, `distributions` and the evidence rule of "Changes to the gateway's check flow" are built. So are runs of `check` with their `corr`, one batch and one deadline per target, `run` and `read` lines, the scope file's `profile` key and `seawall check --profile`, `status` of a run with its `exit`, and `seawall status --run`, and the operation `report` with `seawall report`, which give the current state of each target by area and exposure. `range/plants.toml` holds the plants of the 106 checks and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`, its loader `crates/checks/src/plants.rs` and `plant_tests.rs` check it against the library, and `seawall-library plants` writes the plant script of a machine. The range has twelve machines, a planted, a clean and a default one for each release: `debian-planted`, `debian-clean` and `debian-default` for Debian 13, and the same three names with the prefix `ubuntu` for Ubuntu 24.04, `debian12` for Debian 12 and `ubuntu2204` for Ubuntu 22.04. Each has a `distribution` and a `role` (`default`, `clean` or `planted`) in `range/machines.toml`. `range/up.sh` puts each machine's plant script on its seed and `range/provision.sh` runs it, and `up.sh` takes `--distribution`, `--variant` and `--variant-end` ("Range formats"). Every other part of this document is not built yet, and its section or table row says so.
+Built today: the Rust helper with the base design's 7 facts, the facts `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `limits`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules`, 3 step types, the declaration of the other 15 step types of "Step types" in `crates/protocol` with the names of their closed tables, the paths and patterns behind the tables `paths` and `globs`, the firewall boot unit with its table files and its mode `load-tables`, its check of a signed plan on the standard input of `apply` with its nonce store, its batch mode `inspect batch`, the gateway's batch read of it in `crates/gateway/src/read.rs`, which each run of `check` uses, its reproducible build and release, the helper checksum files, the plan block and signature check of `crates/protocol`, record version 2, the range's admin channel, and the range test `seawall-range-test` with the cases of the two former shell tests, `detect` on the base planted machines, `default-expected`, `one-sudo`, `time`, `firewall-persist`, `refused-forced`, `signed-plans`, `--distribution` and `--bless-expected`, with the expected files `checks-library/expected/<distribution>.toml`.
+Approver-signed plans are built end to end: the approver's key commands, `plan_show`, the signature check of the gateway, the executor's transfer of the signed block, `seawall fix approve` and `seawall fix export`, and the report of each target's approver keys in `seawall scope check`.
+Every `apply` needs a signed plan block.
+`crates/checks` has the area-file format, the 20 comparisons, the library API, the lookup of the built-in profiles and `counts_as_accepted` ("Check format", "Profiles" and "Exit codes").
+The base design's four checks and seven more checks of the `firewall` area are entries of the area files `ssh.toml`, `accounts.toml`, `firewall.toml` and `packages.toml`, and `ssh.toml` holds 27 more checks, which read `sshd_option` and `sshd_match_keywords`.
+`accounts.toml` holds 31 more, which read `accounts`, `groups`, `shells`, `root_path`, `shell_settings` and `config_value`.
+`services.toml` holds the 36 checks of its area, which read `unit`, `package_version`, `active_units` and `listening_ports`.
+`boot.toml` holds `boot-os-supported`, which runs on every Debian and Ubuntu release and finds one without free security updates.
+The gateway runs them all through the library API: `requires`, `distributions` and the evidence rule of "Changes to the gateway's check flow" are built.
+So are runs of `check` with their `corr`, one batch and one deadline per target, `run` and `read` lines, the scope file's `profile` key and `seawall check --profile`, `status` of a run with its `exit`, and `seawall status --run`, and the operation `report` with `seawall report`, which give the current state of each target by area and exposure.
+`range/plants.toml` holds the plants of the 106 checks and the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`, its loader `crates/checks/src/plants.rs` and `plant_tests.rs` check it against the library, and `seawall-library plants` writes the plant script of a machine.
+The range has twelve machines, a planted, a clean and a default one for each release: `debian-planted`, `debian-clean` and `debian-default` for Debian 13, and the same three names with the prefix `ubuntu` for Ubuntu 24.04, `debian12` for Debian 12 and `ubuntu2204` for Ubuntu 22.04.
+Each has a `distribution` and a `role` (`default`, `clean` or `planted`) in `range/machines.toml`.
+`range/up.sh` puts each machine's plant script on its seed and `range/provision.sh` runs it, and `up.sh` takes `--distribution`, `--variant` and `--variant-end` ("Range formats").
+Every other part of this document is not built yet, and its section or table row says so.
 
 ## Vocabulary
 
-The base design defines operator, approver, target, scope file, helper, check file, step type, finding, plan, fix card, saved state, lock-out guard, record, fingerprint and range. The check library adds:
+The base design defines operator, approver, target, scope file, helper, check file, step type, finding, plan, fix card, saved state, lock-out guard, record, fingerprint and range.
+The check library adds:
 
-*   **Check:** one entry of the library with a stable id. A check reads one or more facts, decides a state, and for class `reversible` names one fix.
-*   **Area:** one of the 17 groups of checks listed in "The areas". Each area has one area file.
+*   **Check:** one entry of the library with a stable id.
+    A check reads one or more facts, decides a state, and for class `reversible` names one fix.
+*   **Area:** one of the 17 groups of checks listed in "The areas".
+    Each area has one area file.
 *   **Area file:** the TOML file of one area in `checks-library/`, such as `ssh.toml`, with one `[[check]]` entry per check.
 *   **Table-keyed fact:** a fact whose argument must be a key of a closed table, such as `file_meta <path id>`.
 *   **Free-argument fact:** a read-only fact whose argument has a fixed form that cannot name a secret or a file, such as `sysctl <key>`.
-*   **Setting id:** one entry of a closed table that a step type applies, such as `permitrootlogin-no`. The tables are Rust constants in the shared crate `crates/protocol`, compiled into the helper. The tool names the entry and never sends the value.
+*   **Setting id:** one entry of a closed table that a step type applies, such as `permitrootlogin-no`.
+    The tables are Rust constants in the shared crate `crates/protocol`, compiled into the helper.
+    The tool names the entry and never sends the value.
 *   **Property-gated step:** a step type that takes a free argument, such as an account name, and applies only when the helper itself reads, at apply time, the property that the step repairs, such as an empty password.
-*   **Object of a step:** the one file, path, unit, module or mount that a step changes. At most one plan's saved state holds an object at a time.
-*   **Staged step type:** a step type that `crates/protocol` declares, with its tables, before the helper implements it. A check can name it. Until it is implemented, the check's findings get no plan and show the check's advice, as a human-only finding does.
-*   **Approver key:** an Ed25519 key pair of one approver, used only to sign plans. Its public key is enrolled on each target by a person with root there.
+*   **Object of a step:** the one file, path, unit, module or mount that a step changes.
+    At most one plan's saved state holds an object at a time.
+*   **Staged step type:** a step type that `crates/protocol` declares, with its tables, before the helper implements it.
+    A check can name it.
+    Until it is implemented, the check's findings get no plan and show the check's advice, as a human-only finding does.
+*   **Approver key:** an Ed25519 key pair of one approver, used only to sign plans.
+    Its public key is enrolled on each target by a person with root there.
 *   **Signed plan:** the plan block ("Approver-signed plans") with an approver's SSH signature over it.
-*   **Run:** one `check` request over its targets, identified by its `corr` value. A run is complete for a target when every check of the target's profile has a line.
+*   **Run:** one `check` request over its targets, identified by its `corr` value.
+    A run is complete for a target when every check of the target's profile has a line.
 *   **Current state** of a target: the lines of its latest complete run with the profile that the scope file gives it.
-*   **Read line:** a record line of kind `read` that holds one fact value read in a run. Check lines name the read lines they used.
+*   **Read line:** a record line of kind `read` that holds one fact value read in a run.
+    Check lines name the read lines they used.
 *   **Watch period:** an optional time after a fix's confirm in which the gateway re-runs the step's health types and reverses the fix when one fails.
-*   **Range role:** what a range machine is for. `default` is the cloud image with only the helper and its accounts installed. `clean` is hardened so that every check is clean. `planted` has one weakness for each check.
+*   **Range role:** what a range machine is for.
+    `default` is the cloud image with only the helper and its accounts installed.
+    `clean` is hardened so that every check is clean.
+    `planted` has one weakness for each check.
 *   **Default-machine expectations:** the committed file of the expected state of every check on a `default` machine, `checks-library/expected/<distribution>.toml`.
-*   **Profile, exception, mapping file, benchmark, coverage:** defined in [check_library_profiles.md](check_library_profiles.md). The built-in profiles `baseline` and `strict` are defined here, in "Profiles".
+*   **Profile, exception, mapping file, benchmark, coverage:** defined in [check_library_profiles.md](check_library_profiles.md).
+    The built-in profiles `baseline` and `strict` are defined here, in "Profiles".
 *   **Advisory data, feed, generation:** defined in [check_library_advisories.md](check_library_advisories.md), "Vocabulary".
 
 ## The Problem
 
-The base design answers one question: which weaknesses that automated attackers use can a person close, safely and with a record? The check library widens the question to the one a defender asks when choosing a server checker: does it check what my auditor checks? The common answer in the field is a CIS Benchmark or a DISA STIG, each with a few hundred recommendations or rules for a Linux server. Seawall's 4 checks answer that question with no, and the defender runs a second tool.
+The base design answers one question: which weaknesses that automated attackers use can a person close, safely and with a record?
+The check library widens the question to the one a defender asks when choosing a server checker: does it check what my auditor checks?
+The common answer in the field is a CIS Benchmark or a DISA STIG, each with a few hundred recommendations or rules for a Linux server.
+Seawall's 4 checks answer that question with no, and the defender runs a second tool.
 
-The move from attacker exposure to auditor parity is the owner's decision (2026-12-18): a defender keeps one tool only when it covers the benchmark. Goal CG9 puts the checks that an attacker uses for initial access and privilege escalation first.
+The move from attacker exposure to auditor parity is the owner's decision (2026-12-18): a defender keeps one tool only when it covers the benchmark.
+Goal CG9 puts the checks that an attacker uses for initial access and privilege escalation first.
 
 The existing tools that cover a benchmark leave three gaps:
 
-1.  **Their fixes have no per-change reverse.** OpenSCAP can remediate (`oscap xccdf eval --remediate`) with the shell or Ansible fixes of its content, and hardening roles apply many settings at once. Neither saves the prior state of each change or reverses a change when the server stops working. A defender without a security team then avoids the fixes, because a broken production server costs more than a finding.
-2.  **They run as root with content from elsewhere.** A scanner that interprets benchmark content as root on the server trusts that content. A compromised content source or tool machine runs code on every server.
-3.  **Their records do not tie a reading to a change.** OVAL results and ARF reports can carry the items a scanner collected, so a reviewer can see what it read. They do not hold an append-only, chained record that ties each read to the finding, the approved fix, its health check and its reverse. Seawall's record does.
+1.  **Their fixes have no per-change reverse.** OpenSCAP can remediate (`oscap xccdf eval --remediate`) with the shell or Ansible fixes of its content, and hardening roles apply many settings at once.
+    Neither saves the prior state of each change or reverses a change when the server stops working.
+    A defender without a security team then avoids the fixes, because a broken production server costs more than a finding.
+2.  **They run as root with content from elsewhere.** A scanner that interprets benchmark content as root on the server trusts that content.
+    A compromised content source or tool machine runs code on every server.
+3.  **Their records do not tie a reading to a change.** OVAL results and ARF reports can carry the items a scanner collected, so a reviewer can see what it read.
+    They do not hold an append-only, chained record that ties each read to the finding, the approved fix, its health check and its reverse.
+    Seawall's record does.
 
-The library must also stay true. A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
+The library must also stay true.
+A check that was right for one OpenSSH version can be wrong for the next, a distribution can change a default in a point release, and a benchmark renumbers its recommendations between versions.
 
-Two more problems come with the size. First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 45 facts, more than six times as many, with configuration parsing that is unsafe in root shell. The owner decided that the helper becomes a Rust binary. Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3. The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
+Two more problems come with the size.
+First, the helper: the shell helper that Seawall first shipped had 1609 lines for 7 facts and 3 step types, and the check library needs 45 facts, more than six times as many, with configuration parsing that is unsafe in root shell.
+The owner decided that the helper becomes a Rust binary.
+Second, the reach of a compromised tool machine: with 18 step types, an attacker who holds the executor can apply many more changes than with the base design's 3.
+The owner decided (2026-12-18) that every change must carry an approver's signature, checked on the target.
 
 ## Goals
 
@@ -75,30 +121,39 @@ Two more problems come with the size. First, the helper: the shell helper that S
 | CG8 A check is data | A check that uses an existing fact and step type is an entry in an area file, a plant on the range and a line in a mapping file. Table-driven tests cover it with no new test code. | Table-driven tests over every check. | A new table entry, fact or step type is root code: it needs a spec review and a new helper on every target. |
 | CG9 Exposure first | The checks tagged `initial-access` or `privilege-escalation` come first in `seawall report`. | The `exposure` key. | Ordering only. No check is left out. |
 
-The coverage targets are in [check_library_profiles.md](check_library_profiles.md), "Coverage targets". They are an owner decision: fixes are added until they are met, and a target is lowered only where a fix cannot be made safe, with the reason recorded.
+The coverage targets are in [check_library_profiles.md](check_library_profiles.md), "Coverage targets".
+They are an owner decision: fixes are added until they are met, and a target is lowered only where a fix cannot be made safe, with the reason recorded.
 
-**Design size:** the base design's size holds: one operator and up to 20 targets per installation. A full run of one target on the `strict` profile reads about 250 distinct facts with their arguments, in one helper call, and writes about 250 read lines and 278 check lines.
+**Design size:** the base design's size holds: one operator and up to 20 targets per installation.
+A full run of one target on the `strict` profile reads about 250 distinct facts with their arguments, in one helper call, and writes about 250 read lines and 278 check lines.
 
 ## Non-Goals
 
 *   No package upgrade, install or removal by the tool.
-*   No change that needs a reboot to take effect: kernel command line, bootloader password, audit immutable mode, partitioning. They stay human-only.
+*   No change that needs a reboot to take effect: kernel command line, bootloader password, audit immutable mode, partitioning.
+    They stay human-only.
 *   No CIS text in the repository or in the tool's output, and no claim of compliance or certification ([check_library_profiles.md](check_library_profiles.md)).
-*   No other distribution than Debian 13, 12 and 11 and Ubuntu 26.04, 24.04, 22.04 and 20.04 LTS, except that `boot-os-supported` runs on every Debian and Ubuntu release. "Decisions" gives what is built for each.
-*   No desktop, GUI or smart-card rules. Seawall's targets are servers.
+*   No other distribution than Debian 13, 12 and 11 and Ubuntu 26.04, 24.04, 22.04 and 20.04 LTS, except that `boot-os-supported` runs on every Debian and Ubuntu release.
+    "Decisions" gives what is built for each.
+*   No desktop, GUI or smart-card rules.
+    Seawall's targets are servers.
 *   No SCAP or XCCDF result files ("Future Improvements").
 *   No check content from outside the repository.
-*   No benchmark content, OVAL or audit script runs on a target. Only the helper runs there.
+*   No benchmark content, OVAL or audit script runs on a target.
+    Only the helper runs there.
 
 ## What the library claims
 
-A clean check means: the facts that the check read had, at this time on this target, values that the check accepts. It does not mean that the target meets the benchmark recommendation that the check maps to. Partial or stale evidence can prove a finding, never a clean state: a cut-off scan, a read past the deadline or old advisory data never gives `clean`.
+A clean check means: the facts that the check read had, at this time on this target, values that the check accepts.
+It does not mean that the target meets the benchmark recommendation that the check maps to.
+Partial or stale evidence can prove a finding, never a clean state: a cut-off scan, a read past the deadline or old advisory data never gives `clean`.
 
 ## Open Questions
 
 ### Decided on 2026-12-18
 
-The owner decided these questions. This table is the decision record that the "Rejected by owner" entries of "Alternatives Considered" in the three documents refer to, with the trade-off the owner accepted.
+The owner decided these questions.
+This table is the decision record that the "Rejected by owner" entries of "Alternatives Considered" in the three documents refer to, with the trade-off the owner accepted.
 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
@@ -121,7 +176,8 @@ The owner decided these questions. This table is the decision record that the "R
 
 ### Decided on 2026-12-22
 
-The owner decided this question too. It replaces the earlier non-goal, which allowed no release older than Debian 13 and Ubuntu 24.04 LTS.
+The owner decided this question too.
+It replaces the earlier non-goal, which allowed no release older than Debian 13 and Ubuntu 24.04 LTS.
 
 | Question | Decision | Trade-off accepted |
 | --- | --- | --- |
@@ -129,19 +185,36 @@ The owner decided this question too. It replaces the earlier non-goal, which all
 
 ### Assumptions
 
-Each is marked where the document relies on it. A part that relies on an assumption is built only after a run on the range checks it.
+Each is marked where the document relies on it.
+A part that relies on an assumption is built only after a run on the range checks it.
 
 *   **A1.** `seawall-guard.service`, with `DefaultDependencies=no`, `After=local-fs.target` and `Before=sysinit.target systemd-sysctl.service systemd-modules-load.service ssh.service seawall-firewall.service`, runs before those units at boot on both distributions without an ordering cycle.
-*   **A2.** A systemd drop-in with `Options=` applies to a mount unit that `systemd-fstab-generator` creates from `/etc/fstab`. A range run on both images confirmed it: the drop-in's options hold after a reboot, and at runtime `mount -o remount,<option>` or `systemctl reload <unit>` applies them. A plain `mount -o remount` keeps the options of `/etc/fstab`. `Options=` in a drop-in replaces the fstab options, so the drop-in carries all of them. If a target differs, `mount_option_add` does not ship and the mount-option checks stay human-only.
-*   **A3.** Debian 13 mounts `/tmp` as tmpfs with `nosuid` and `nodev`. Ubuntu 24.04 keeps `/tmp` on the root file system. The default-machine expectations record what the images do.
-*   **A4.** A GitHub-hosted `ubuntu-26.04` runner for a public repository has 4 vCPUs and 16 GB of memory, enough for 6 range machines of 1 GiB. Each leg of the `integration` workflow runs six machines of 1 GiB on such a runner.
+*   **A2.** A systemd drop-in with `Options=` applies to a mount unit that `systemd-fstab-generator` creates from `/etc/fstab`.
+    A range run on both images confirmed it: the drop-in's options hold after a reboot, and at runtime `mount -o remount,<option>` or `systemctl reload <unit>` applies them.
+    A plain `mount -o remount` keeps the options of `/etc/fstab`.
+    `Options=` in a drop-in replaces the fstab options, so the drop-in carries all of them.
+    If a target differs, `mount_option_add` does not ship and the mount-option checks stay human-only.
+*   **A3.** Debian 13 mounts `/tmp` as tmpfs with `nosuid` and `nodev`.
+    Ubuntu 24.04 keeps `/tmp` on the root file system.
+    The default-machine expectations record what the images do.
+*   **A4.** A GitHub-hosted `ubuntu-26.04` runner for a public repository has 4 vCPUs and 16 GB of memory, enough for 6 range machines of 1 GiB.
+    Each leg of the `integration` workflow runs six machines of 1 GiB on such a runner.
 *   **A5.** OpenSSH 9.6 and 10.0 accept a `-` prefix in `Ciphers`, `MACs` and `KexAlgorithms`.
-*   **A8.** `cvtsudoers -f sudoers` ships with `sudo` on both distributions and expands `@include` and `@includedir`. Runs on Debian 13 (sudo 1.9.16p2) and Ubuntu 24.04 (sudo 1.9.15p5) confirmed it. Its output does not name the file of a rule, so the helper also converts each drop-in alone ("Sudo values").
-*   **A9.** `ReloadPropagatedFrom=nftables.service` and `PartOf=nftables.service` on `seawall-firewall.service` load Seawall's tables again after a reload or restart of `nftables.service`. Container runs on both distributions confirmed it. They also showed two cases that these directives do not cover: a first start of `nftables.service` while the unit is active, and a reload of `nftables.service` while the unit is failed. The drop-in of "The firewall boot unit" covers both.
-*   **A10.** `rustix` exposes `ioprio_set`. If not, the scan runs at the normal I/O class with the lowest CPU priority.
+*   **A8.** `cvtsudoers -f sudoers` ships with `sudo` on both distributions and expands `@include` and `@includedir`.
+    Runs on Debian 13 (sudo 1.9.16p2) and Ubuntu 24.04 (sudo 1.9.15p5) confirmed it.
+    Its output does not name the file of a rule, so the helper also converts each drop-in alone ("Sudo values").
+*   **A9.** `ReloadPropagatedFrom=nftables.service` and `PartOf=nftables.service` on `seawall-firewall.service` load Seawall's tables again after a reload or restart of `nftables.service`.
+    Container runs on both distributions confirmed it.
+    They also showed two cases that these directives do not cover: a first start of `nftables.service` while the unit is active, and a reload of `nftables.service` while the unit is failed.
+    The drop-in of "The firewall boot unit" covers both.
+*   **A10.** `rustix` exposes `ioprio_set`.
+    If not, the scan runs at the normal I/O class with the lowest CPU priority.
 *   **A11.** `/usr/bin/getent` resolves names from directory services and `DynamicUser` units on both distributions.
 *   **A12.** `sudo -n` under the forced command passes standard input to the helper, with `use_pty` set or not, also with Ubuntu 26.04's `sudo-rs`.
-*   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026. The catalogue's Debian numbers are still those of the CIS Debian Linux 12 Benchmark v1.1.0. The mapping to the Debian 13 benchmark is not built yet. "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
+*   **A13.** CIS publishes a CIS Debian Linux 13 Benchmark: v1.0.0 since January 2026 and v1.1.0 since September 2026.
+    The catalogue's Debian numbers are still those of the CIS Debian Linux 12 Benchmark v1.1.0.
+    The mapping to the Debian 13 benchmark is not built yet.
+    "The CIS mapping" of [check_library_profiles.md](check_library_profiles.md) names the Debian benchmark it maps.
 *   **A15.** The pinned apt snapshots of both distributions hold `qemu-guest-agent`, and its `guest-exec` and `guest-file-*` commands work on the range machines.
 
 ## Critical User Journeys (CUJs)
@@ -152,37 +225,51 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 
 *   **Given**: An installation with three targets, two on Debian 13 and one on Ubuntu 24.04, each with the Rust helper of the check library.
 *   **When**: The operator runs `seawall check` and then `seawall report`.
-*   **Then**: `check` prints the run's `corr` at once, then one line per target as each finishes, and exits as "Exit codes" says. Each target ran the checks of its profile that list its distribution, in one helper call. The record has one read line per distinct read and one `check` line for each such check and target. `report` groups the current state by area and puts the `initial-access` and `privilege-escalation` findings first. Nothing on the targets changed.
+*   **Then**: `check` prints the run's `corr` at once, then one line per target as each finishes, and exits as "Exit codes" says.
+    Each target ran the checks of its profile that list its distribution, in one helper call.
+    The record has one read line per distinct read and one `check` line for each such check and target.
+    `report` groups the current state by area and puts the `initial-access` and `privilege-escalation` findings first.
+    Nothing on the targets changed.
 
 ### CUJ 2: Fix a group of findings in one approval
 
-*   **Given**: Six findings of the `ssh` area on one target, each from a reversible check. An approver whose key is enrolled on the target.
-*   **When**: The operator runs `seawall fix plan --target web1 --area ssh`. The approver runs `seawall fix approve` with the six plan ids.
-*   **Then**: The command line prints each fix card from the plan block it is about to sign, asks for the key's passphrase once, signs the six blocks, and sends the signatures. The gateway writes one `approval` line per plan with the key id and signature, and applies them one at a time. Each target-side `apply` checks its signature. When a plan's health check fails, the gateway reverses that plan, writes an `outcome` line with state `not_started` and reason `run_stopped` for each plan after it, and withdraws their approvals.
+*   **Given**: Six findings of the `ssh` area on one target, each from a reversible check.
+    An approver whose key is enrolled on the target.
+*   **When**: The operator runs `seawall fix plan --target web1 --area ssh`.
+    The approver runs `seawall fix approve` with the six plan ids.
+*   **Then**: The command line prints each fix card from the plan block it is about to sign, asks for the key's passphrase once, signs the six blocks, and sends the signatures.
+    The gateway writes one `approval` line per plan with the key id and signature, and applies them one at a time.
+    Each target-side `apply` checks its signature.
+    When a plan's health check fails, the gateway reverses that plan, writes an `outcome` line with state `not_started` and reason `run_stopped` for each plan after it, and withdraws their approvals.
 
 ### CUJ 3: A compromised executor tries a change
 
 *   **Given**: An attacker with the `seawall-exec` user and its write key on the tool's machine, and no approver's private key.
 *   **When**: The attacker sends `apply sysctl_set net.ipv4.ip_forward-0 …` to a target, first with no signature, then with the signature of an old approved plan and changed arguments, then with an old plan's block and signature unchanged.
-*   **Then**: The helper refuses each with exit 64 and the reasons `signature_missing`, `plan_mismatch` and `plan_replayed` (or `plan_expired`). The target is unchanged.
+*   **Then**: The helper refuses each with exit 64 and the reasons `signature_missing`, `plan_mismatch` and `plan_replayed` (or `plan_expired`).
+    The target is unchanged.
 
 ### CUJ 4: A distribution changes a default
 
 *   **Given**: A maintainer moves the Ubuntu image pin of `range/machines.toml` to a newer build, in which a default changed.
 *   **When**: The `integration` job runs on the pull request.
-*   **Then**: The range test compares every check on `ubuntu-default` with `checks-library/expected/ubuntu-24.04.toml` and fails with the check id, the expected and the read state. The maintainer updates the file in the same pull request, so its diff shows the changed default.
+*   **Then**: The range test compares every check on `ubuntu-default` with `checks-library/expected/ubuntu-24.04.toml` and fails with the check id, the expected and the read state.
+    The maintainer updates the file in the same pull request, so its diff shows the changed default.
 
 ### CUJ 5: A contributor adds a check
 
 *   **Given**: A contributor wants a check for an SSH setting that an existing fact and setting id cover.
 *   **When**: The contributor adds an entry to `checks-library/ssh.toml`, a plant to `range/plants.toml`, the expected state to `checks-library/expected/` and the identifiers to the mapping files (not built yet), and runs `scripts/check.sh`.
-*   **Then**: The table-driven tests load the entry, evaluate it on its planted and clean values, check its profile and its mapping (not built yet), and name a missing plant. The contributor writes no new test, but adds the check to the tests that hold a fixed list of the checks, which "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) names. The `integration` job plants and checks it on each distribution.
+*   **Then**: The table-driven tests load the entry, evaluate it on its planted and clean values, check its profile and its mapping (not built yet), and name a missing plant.
+    The contributor writes no new test, but adds the check to the tests that hold a fixed list of the checks, which "Add a check" of [CONTRIBUTING.md](../../CONTRIBUTING.md) names.
+    The `integration` job plants and checks it on each distribution.
 
 ### CUJ 6: An operator checks the helper before installing it
 
 *   **Given**: An operator who downloads `seawall-helper-x86_64` from a Seawall release.
 *   **When**: The operator follows `helper/install.md`, "Rebuild and compare": installs the pinned Rust toolchain, runs `cargo run --locked -p xtask -- helper-build` on the release's source, and compares the output's SHA-256 with `helper/SHA256SUMS`, with the release file and with what `seawall scope check` reports after the install.
-*   **Then**: All four values are equal. A target whose helper differs is refused with `helper_checksum_mismatch`, as in the base design.
+*   **Then**: All four values are equal.
+    A target whose helper differs is refused with `helper_checksum_mismatch`, as in the base design.
 
 ## Technical Plan (Architecture)
 
@@ -214,7 +301,22 @@ The journeys of custom profiles, exceptions, benchmarks and packages are in the 
 
 ### What the check library changes
 
-Built today: the Rust helper with the 7 facts and 3 step types, which replaced the shell helper with the same interface, and the helper checksum files, current and previous. `crates/protocol` declares all 18 step types with the names of their closed tables, and the helper performs 3 of them ("Step types"). The helper also reads the facts `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `limits`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules` ("Facts"), and its `apply` checks a signed plan block on standard input ("Approver-signed plans"). A confirmed `firewall_restrict_port` step is loaded again at boot ("The firewall boot unit"). The helper's `inspect batch` is built too, and so is the gateway's batch read in `crates/gateway/src/read.rs`, with its output limits, multi-line forms, channel timeouts, deadline and fallback. A run of `check` sends one batch per target ("Batched reads"). Record version 2 is built too. The per-line version, the reader, the writer and `scripts/verify_chain.py` accept every kind and state of version 2, and the gateway writes its gate lines with `helper_arch`, `helper_version` and the object form of `expected`. A run of `check` writes the new kinds `run` and `read`, and `profile` and `reads` on its check lines. No part writes the new kinds `exception` and `data_import` or the new outcome states yet. Of the "`apply`" and "Approval" rows, approver-signed plans are built: the plan block and the signature check of `crates/protocol`, the helper's checks of a signed plan, which refuse an unsigned one, the parts of the gateway, the executor and the command line that sign and send plans, and the report of the approver keys of each target in `scope check` ("Approver-signed plans"). Of the "Check files" row, `crates/checks` has the area-file format and the library API ("Check format"), and the gateway runs the 106 checks of the area files with it. The "`check` request" row is built: the gateway answers at once with the run's `corr`. The "Range" row is built too: the twelve machines, the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`, and `seawall-range-test` with the cases that the row names as today's. The other variants are not built yet. The rows "Lock-out guard", "Health types" and "Plans" are not built yet.
+Built today: the Rust helper with the 7 facts and 3 step types, which replaced the shell helper with the same interface, and the helper checksum files, current and previous.
+`crates/protocol` declares all 18 step types with the names of their closed tables, and the helper performs 3 of them ("Step types").
+The helper also reads the facts `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `limits`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules` ("Facts"), and its `apply` checks a signed plan block on standard input ("Approver-signed plans").
+A confirmed `firewall_restrict_port` step is loaded again at boot ("The firewall boot unit").
+The helper's `inspect batch` is built too, and so is the gateway's batch read in `crates/gateway/src/read.rs`, with its output limits, multi-line forms, channel timeouts, deadline and fallback.
+A run of `check` sends one batch per target ("Batched reads").
+Record version 2 is built too.
+The per-line version, the reader, the writer and `scripts/verify_chain.py` accept every kind and state of version 2, and the gateway writes its gate lines with `helper_arch`, `helper_version` and the object form of `expected`.
+A run of `check` writes the new kinds `run` and `read`, and `profile` and `reads` on its check lines.
+No part writes the new kinds `exception` and `data_import` or the new outcome states yet.
+Of the "`apply`" and "Approval" rows, approver-signed plans are built: the plan block and the signature check of `crates/protocol`, the helper's checks of a signed plan, which refuse an unsigned one, the parts of the gateway, the executor and the command line that sign and send plans, and the report of the approver keys of each target in `scope check` ("Approver-signed plans").
+Of the "Check files" row, `crates/checks` has the area-file format and the library API ("Check format"), and the gateway runs the 106 checks of the area files with it.
+The "`check` request" row is built: the gateway answers at once with the run's `corr`.
+The "Range" row is built too: the twelve machines, the variants `dpkg-unreadable`, `ufw-allow-ssh`, `two-managers` and `os-release-old`, and `seawall-range-test` with the cases that the row names as today's.
+The other variants are not built yet.
+The rows "Lock-out guard", "Health types" and "Plans" are not built yet.
 
 | Part | Base design | Check library |
 | --- | --- | --- |
@@ -233,61 +335,152 @@ Built today: the Rust helper with the 7 facts and 3 step types, which replaced t
 
 ### The Rust helper
 
-**Crates.** `crates/helper` (package `helper`, binary `seawall-helper`, following the workspace's short package names) has `src/lib.rs` with every mode as a function and a thin `src/main.rs`. `crates/protocol` holds everything that the helper and the tool must agree on. The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian version order. This replaced the earlier tests that held four copies of the lists equal.
+**Crates.** `crates/helper` (package `helper`, binary `seawall-helper`, following the workspace's short package names) has `src/lib.rs` with every mode as a function and a thin `src/main.rs`.
+`crates/protocol` holds everything that the helper and the tool must agree on.
+The gateway, the executor, the command line and `crates/checks` depend on `crates/protocol`, so the tool and the helper have one copy of every fact, form, table, step type and of Debian version order.
+This replaced the earlier tests that held four copies of the lists equal.
 
-**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, and 3 for `apply` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/`, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them. The check library adds four things to that interface: `apply` reads a required signed plan block from standard input ("Approver-signed plans"), `inspect batch` reads its list from standard input ("Batched reads"), `load-tables` loads the table files of the confirmed firewall steps ("The firewall boot unit"), and `reverse --boot` reverses every unconfirmed saved state. The first three are built, and `reverse --boot` is not built yet. It changes one step type: `firewall_restrict_port` needs the enabled boot unit and keeps its table in a file. The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_keys` lines and `helper/sudoers.d/seawall` do not change: its rules already allow `inspect *` and `reverse *`.
+**Same interface.** The modes, argument words, exit codes (0, 1, 2, 64, and 3 for `apply` only, which [seawall.md](seawall.md), "The helper", gives), the one stderr line, the plan id and guard delay forms, the saved-state folder `/var/lib/seawall-target/`, the lock, the transient timers `seawall-reverse-<plan id>.timer` and the `reverse-failed` marker stay as the base design and [helper/install.md](../../helper/install.md) define them.
+The check library adds four things to that interface: `apply` reads a required signed plan block from standard input ("Approver-signed plans"), `inspect batch` reads its list from standard input ("Batched reads"), `load-tables` loads the table files of the confirmed firewall steps ("The firewall boot unit"), and `reverse --boot` reverses every unconfirmed saved state.
+The first three are built, and `reverse --boot` is not built yet.
+It changes one step type: `firewall_restrict_port` needs the enabled boot unit and keeps its table in a file.
+The binary is installed at `/usr/local/sbin/seawall-helper`, so the `authorized_keys` lines and `helper/sudoers.d/seawall` do not change: its rules already allow `inspect *` and `reverse *`.
 
 **Code rules.**
 
-*   `#![forbid(unsafe_code)]` in `crates/helper` and `crates/protocol`. System calls go through `rustix` (`openat2` with `RESOLVE_NO_SYMLINKS`, `openat` and `statat` for the second way below, `fstat`, `fchmod`, `fchown`, `flock`, `mkdirat`, `renameat`, `unlinkat`, `futimens`, `umask`, `statx`, `setpriority`, `uname`).
-*   **Opens with no link on the path.** Every open that must refuse a link goes through one function of `crates/helper/src/fsops.rs`. It calls `openat2` with `RESOLVE_NO_SYMLINKS`, which needs Linux 5.6. When the kernel answers `ENOSYS`, and after no other error, it takes a second way with the same guarantee, for Ubuntu 20.04 with Linux 5.4:
-    *   The path is opened one part at a time with `openat`, from `/` or from the folder descriptor of the caller. Each folder on the way is opened with `O_PATH`, `O_DIRECTORY` and `O_NOFOLLOW`, and the last part with the caller's flags and `O_NOFOLLOW`. So a link at any part is refused, also one that appears during the walk.
+*   `#![forbid(unsafe_code)]` in `crates/helper` and `crates/protocol`.
+    System calls go through `rustix` (`openat2` with `RESOLVE_NO_SYMLINKS`, `openat` and `statat` for the second way below, `fstat`, `fchmod`, `fchown`, `flock`, `mkdirat`, `renameat`, `unlinkat`, `futimens`, `umask`, `statx`, `setpriority`, `uname`).
+*   **Opens with no link on the path.** Every open that must refuse a link goes through one function of `crates/helper/src/fsops.rs`.
+    It calls `openat2` with `RESOLVE_NO_SYMLINKS`, which needs Linux 5.6.
+    When the kernel answers `ENOSYS`, and after no other error, it takes a second way with the same guarantee, for Ubuntu 20.04 with Linux 5.4:
+    *   The path is opened one part at a time with `openat`, from `/` or from the folder descriptor of the caller.
+        Each folder on the way is opened with `O_PATH`, `O_DIRECTORY` and `O_NOFOLLOW`, and the last part with the caller's flags and `O_NOFOLLOW`.
+        So a link at any part is refused, also one that appears during the walk.
     *   The errors are those of `openat2`: `ELOOP` for a link and `ENOTDIR` for another file in the place of a folder.
     *   It refuses with `EINVAL` what it cannot give, before it opens anything: a flag that no caller uses, such as `O_PATH`, `O_CREAT` with `O_DIRECTORY`, a resolve flag other than `RESOLVE_NO_SYMLINKS` and `RESOLVE_BENEATH`, a call without `RESOLVE_NO_SYMLINKS`, and a `..` part.
     *   There is no plain open to fall back to, and the helper keeps no state about the kernel: each open tries `openat2` first.
-    *   The unit tests compare both ways on the same paths. The second way ran in containers of the four older releases with `openat2` answering `ENOSYS`, on a newer kernel. It has not run on Linux 5.4 yet.
-*   `panic = "abort"`. A panic exits with a signal status. In `inspect`, the gateway records it as `helper_failed`. In `apply`, a panic after the saved state and the reverse timer exist leaves them, so the timer reverses the step, and the executor records `no_result`, as the base design does for a lost result.
-*   External programs run with `std::process::Command`, by absolute path, with the environment cleared except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`. No shell runs. The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query` and `getent`. Each is a table entry of `crates/protocol` with its path.
-*   `cargo deny` checks the helper's dependencies with the rest of the workspace, with the two musl targets in `deny.toml`'s `[graph] targets`. `crates/helper/tests/dependencies.rs` fails when `cargo metadata` shows a direct dependency of `helper` other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`.
-*   The library builds on every host, so `cargo test --workspace` runs the argument checks, the parsers and the signature checks on macOS. Off Linux, `main` prints `seawall-helper: Linux only` and exits 64, as "Linux-only code" below says.
+    *   The unit tests compare both ways on the same paths.
+        The second way ran in containers of the four older releases with `openat2` answering `ENOSYS`, on a newer kernel.
+        It has not run on Linux 5.4 yet.
+*   `panic = "abort"`.
+    A panic exits with a signal status.
+    In `inspect`, the gateway records it as `helper_failed`.
+    In `apply`, a panic after the saved state and the reverse timer exist leaves them, so the timer reverses the step, and the executor records `no_result`, as the base design does for a lost result.
+*   External programs run with `std::process::Command`, by absolute path, with the environment cleared except `PATH=/usr/sbin:/usr/bin:/sbin:/bin` and `LC_ALL=C`.
+    No shell runs.
+    The programs are `sshd`, `systemctl`, `systemd-run`, `nft`, `ss`, `usermod`, `chage`, `passwd`, `sysctl`, `modprobe`, `auditctl`, `augenrules`, `visudo`, `cvtsudoers`, `findmnt`, `mount`, `timedatectl`, `apt-config`, `aa-status`, `dpkg`, `dpkg-query` and `getent`.
+    Each is a table entry of `crates/protocol` with its path.
+*   `cargo deny` checks the helper's dependencies with the rest of the workspace, with the two musl targets in `deny.toml`'s `[graph] targets`.
+    `crates/helper/tests/dependencies.rs` fails when `cargo metadata` shows a direct dependency of `helper` other than `protocol`, `rustix`, `sha2` and `ed25519-dalek`.
+*   The library builds on every host, so `cargo test --workspace` runs the argument checks, the parsers and the signature checks on macOS.
+    Off Linux, `main` prints `seawall-helper: Linux only` and exits 64, as "Linux-only code" below says.
 
-**Reproducible builds.** The Rust build tool `crates/xtask` (package `xtask`, `publish = false`) has the subcommand `helper-build [--target <triple>] [--check]`. It builds `-p helper --profile helper --locked` for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, with the flags set by itself in `CARGO_ENCODED_RUSTFLAGS`: `-C target-feature=+crt-static -C linker=rust-lld -C link-arg=-T<workspace>/target/xtask/no-comment-<hash>.ld --remap-path-prefix=<workspace>=/seawall --remap-path-prefix=<cargo home>=/cargo`, so the bytes do not depend on the folders. The linker script `crates/xtask/no-comment.ld` drops the `.comment` section, where `rust-lld` writes a version text that differs between macOS and Linux. The flag names a copy whose `<hash>` covers the script and the version of the metadata scheme. So cargo rebuilds after a change to either. `xtask` is also the `RUSTC_WRAPPER` of that build, around the caller's own wrapper. Cargo mixes the host triple into the `-C metadata` value of a crate through the build scripts (cargo issue 8140). So for each crate built with `--target`, the wrapper replaces that value with a hash. The hash covers the scheme version, the package name and version, the crate name, the crate types and the target. It also covers `--test`, the `--emit` values, the enabled features and the `-C` values that hold no host path. Two builds of one crate that differ in features or codegen settings never share a value. The bytes then do not depend on the build host either. It copies the outputs to `target/helper/seawall-helper-x86_64` and `target/helper/seawall-helper-aarch64`. With `--check`, it fails when either SHA-256 differs from `helper/SHA256SUMS`. The profile `helper` in the root `Cargo.toml` has `inherits = "release"`, `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`. `scripts/check.sh`, `range/up.sh`, `.github/workflows/release.yml` and `helper/install.md` all use this one command.
+**Reproducible builds.** The Rust build tool `crates/xtask` (package `xtask`, `publish = false`) has the subcommand `helper-build [--target <triple>] [--check]`.
+It builds `-p helper --profile helper --locked` for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, with the flags set by itself in `CARGO_ENCODED_RUSTFLAGS`: `-C target-feature=+crt-static -C linker=rust-lld -C link-arg=-T<workspace>/target/xtask/no-comment-<hash>.ld --remap-path-prefix=<workspace>=/seawall --remap-path-prefix=<cargo home>=/cargo`, so the bytes do not depend on the folders.
+The linker script `crates/xtask/no-comment.ld` drops the `.comment` section, where `rust-lld` writes a version text that differs between macOS and Linux.
+The flag names a copy whose `<hash>` covers the script and the version of the metadata scheme.
+So cargo rebuilds after a change to either.
+`xtask` is also the `RUSTC_WRAPPER` of that build, around the caller's own wrapper.
+Cargo mixes the host triple into the `-C metadata` value of a crate through the build scripts (cargo issue 8140).
+So for each crate built with `--target`, the wrapper replaces that value with a hash.
+The hash covers the scheme version, the package name and version, the crate name, the crate types and the target.
+It also covers `--test`, the `--emit` values, the enabled features and the `-C` values that hold no host path.
+Two builds of one crate that differ in features or codegen settings never share a value.
+The bytes then do not depend on the build host either.
+It copies the outputs to `target/helper/seawall-helper-x86_64` and `target/helper/seawall-helper-aarch64`.
+With `--check`, it fails when either SHA-256 differs from `helper/SHA256SUMS`.
+The profile `helper` in the root `Cargo.toml` has `inherits = "release"`, `opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true` and `debug = false`.
+`scripts/check.sh`, `range/up.sh`, `.github/workflows/release.yml` and `helper/install.md` all use this one command.
 
-**`helper/SHA256SUMS`** has exactly two lines in `sha256sum` form, in this order: `<64 hex>  seawall-helper-x86_64` and `<64 hex>  seawall-helper-aarch64`. A change to the helper's source updates it in the same commit. `helper/SHA256SUMS.previous` has the same form for the helper of the previous release, or no line before the first release that changes the helper. The release that changes the helper moves the old lines into it.
+**`helper/SHA256SUMS`** has exactly two lines in `sha256sum` form, in this order: `<64 hex>  seawall-helper-x86_64` and `<64 hex>  seawall-helper-aarch64`.
+A change to the helper's source updates it in the same commit.
+`helper/SHA256SUMS.previous` has the same form for the helper of the previous release, or no line before the first release that changes the helper.
+The release that changes the helper moves the old lines into it.
 
-**The gate.** `scope.rs` gets `expected_helper_checksums() -> &'static HelperSums` from `include_str!` of both files. The executor accepts only a current line. The gateway accepts a current or a previous line for reads, and `scope check` names the targets on the previous helper. A read that the previous helper refuses with 64 because it does not know the fact fails with the reason `helper_too_old`, in a batch and in a single `inspect` call. The refusal must be exactly `seawall-helper: unknown fact`, and any other refusal stays `helper_refused`. `helper_checksum` never fails with `helper_too_old`, because every helper knows it. A check that is not a finding, and whose failed reads all have that reason, is `not_checked` with `helper_too_old`. When another read failed too, the check is `check_failed` with the reason of that read. The gate's record line has `outputs.expected`, an object `{"current": {"x86_64": <hex>, "aarch64": <hex>}, "previous": {…}}`, `outputs.helper_arch` (`x86_64`, `aarch64` or `none`) and `outputs.helper_version` (`current`, `previous` or `none`).
+**The gate.** `scope.rs` gets `expected_helper_checksums() -> &'static HelperSums` from `include_str!` of both files.
+The executor accepts only a current line.
+The gateway accepts a current or a previous line for reads, and `scope check` names the targets on the previous helper.
+A read that the previous helper refuses with 64 because it does not know the fact fails with the reason `helper_too_old`, in a batch and in a single `inspect` call.
+The refusal must be exactly `seawall-helper: unknown fact`, and any other refusal stays `helper_refused`.
+`helper_checksum` never fails with `helper_too_old`, because every helper knows it.
+A check that is not a finding, and whose failed reads all have that reason, is `not_checked` with `helper_too_old`.
+When another read failed too, the check is `check_failed` with the reason of that read.
+The gate's record line has `outputs.expected`, an object `{"current": {"x86_64": <hex>, "aarch64": <hex>}, "previous": {…}}`, `outputs.helper_arch` (`x86_64`, `aarch64` or `none`) and `outputs.helper_version` (`current`, `previous` or `none`).
 
-**The checksum files in code.** `crates/protocol/src/sums.rs` has `pub enum Arch { X86_64, Aarch64 }`, `pub struct HelperSums { pub current: BTreeMap<Arch, [u8; 32]>, pub previous: BTreeMap<Arch, [u8; 32]> }`, `HelperSums::parse(current: &str, previous: &str) -> Result<HelperSums, SumsError>` and `HelperSums::matches(&self, hex: &str) -> SumMatch`, with `SumMatch::Current(Arch)`, `Previous(Arch)` or `Unknown`. `parse` reads two-space lines `<64 hex>  seawall-helper-<x86_64 or aarch64>`, each architecture at most once per file, and `previous` can be empty. The helper never embeds the file, because its own hash is in it. The gateway embeds both files with `include_str!` in `crates/gateway/src/scope.rs` (`pub fn expected_helper_checksums() -> &'static HelperSums`), and the executor calls that function through the gateway library. The gateway accepts `Current` for every operation and `Previous` for reads only: `fix_plan` refuses a target on the previous helper with `helper_too_old`. `Unknown` keeps the base design's mismatch refusal. While `helper/SHA256SUMS.previous` is empty, `helper_too_old` cannot occur. A version 1 gate line keeps `outputs.expected` as one hex string: the line that matched, or else the current line of the target's architecture.
+**The checksum files in code.** `crates/protocol/src/sums.rs` has `pub enum Arch { X86_64, Aarch64 }`, `pub struct HelperSums { pub current: BTreeMap<Arch, [u8; 32]>, pub previous: BTreeMap<Arch, [u8; 32]> }`, `HelperSums::parse(current: &str, previous: &str) -> Result<HelperSums, SumsError>` and `HelperSums::matches(&self, hex: &str) -> SumMatch`, with `SumMatch::Current(Arch)`, `Previous(Arch)` or `Unknown`.
+`parse` reads two-space lines `<64 hex>  seawall-helper-<x86_64 or aarch64>`, each architecture at most once per file, and `previous` can be empty.
+The helper never embeds the file, because its own hash is in it.
+The gateway embeds both files with `include_str!` in `crates/gateway/src/scope.rs` (`pub fn expected_helper_checksums() -> &'static HelperSums`), and the executor calls that function through the gateway library.
+The gateway accepts `Current` for every operation and `Previous` for reads only: `fix_plan` refuses a target on the previous helper with `helper_too_old`.
+`Unknown` keeps the base design's mismatch refusal.
+While `helper/SHA256SUMS.previous` is empty, `helper_too_old` cannot occur.
+A version 1 gate line keeps `outputs.expected` as one hex string: the line that matched, or else the current line of the target's architecture.
 
-**Shared argument checks.** `crates/protocol/src/args.rs` holds `valid_account_name`, `valid_port`, `valid_package_name`, `valid_plan_id`, `valid_guard_delay` and the other word forms, and `Fact::check_arguments(&[&str]) -> Result<(), ArgError>`, which `crates/gateway/src/read.rs` and the helper both call. `crates/protocol/src/tables.rs` holds `ACCOUNTS`, `NEVER_LOCKED`, `NEVER_NOLOGIN` (the accounts that `account_nologin` never changes), `LISTENING_VALUES` and the 11 tables of "Step types". The executor and `crates/checks` use the same functions and tables and keep no copy.
+**Shared argument checks.** `crates/protocol/src/args.rs` holds `valid_account_name`, `valid_port`, `valid_package_name`, `valid_plan_id`, `valid_guard_delay` and the other word forms, and `Fact::check_arguments(&[&str]) -> Result<(), ArgError>`, which `crates/gateway/src/read.rs` and the helper both call.
+`crates/protocol/src/tables.rs` holds `ACCOUNTS`, `NEVER_LOCKED`, `NEVER_NOLOGIN` (the accounts that `account_nologin` never changes), `LISTENING_VALUES` and the 11 tables of "Step types".
+The executor and `crates/checks` use the same functions and tables and keep no copy.
 
-**Linux-only code.** `crates/helper/src/lib.rs` holds the argument and plan parsing, which is portable. `inspect.rs`, `write.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]`. Off Linux, `main.rs` prints `seawall-helper: Linux only` to standard error and exits 64. `tests/refused_input.rs` runs everywhere. `tests/binary.rs` and `tests/dependencies.rs` start with `#![cfg(target_os = "linux")]`. `crates/range-test/src/main.rs` is the same: off Linux it prints `seawall-range-test: Linux only` and exits 64.
+**Linux-only code.** `crates/helper/src/lib.rs` holds the argument and plan parsing, which is portable.
+`inspect.rs`, `write.rs`, `fsops.rs` and `run.rs` are `#[cfg(target_os = "linux")]`.
+Off Linux, `main.rs` prints `seawall-helper: Linux only` to standard error and exits 64.
+`tests/refused_input.rs` runs everywhere.
+`tests/binary.rs` and `tests/dependencies.rs` start with `#![cfg(target_os = "linux")]`.
+`crates/range-test/src/main.rs` is the same: off Linux it prints `seawall-range-test: Linux only` and exits 64.
 
-**The aarch64 tests.** `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` sets the same flags in `CARGO_ENCODED_RUSTFLAGS` and the same rustc wrapper as `helper-build`, and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`. So the flags live in one place, and the build needs no `.cargo/config.toml`. The `integration` job installs `qemu-user` and `qemu-user-binfmt`, whose binfmt entry lets `tests/binary.rs` start the aarch64 binary.
+**The aarch64 tests.** `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl` sets the same flags in `CARGO_ENCODED_RUSTFLAGS` and the same rustc wrapper as `helper-build`, and `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64`.
+So the flags live in one place, and the build needs no `.cargo/config.toml`.
+The `integration` job installs `qemu-user` and `qemu-user-binfmt`, whose binfmt entry lets `tests/binary.rs` start the aarch64 binary.
 
 **The range seed.** `range/up.sh` copies the helper binary into the cloud-init seed with `mcopy`, as it copies `user-data`, and sizes the seed at 64 MiB (`mkfs.vfat -C ... 65536`), because a static helper of a few MiB does not fit a 1024 KiB seed in base64, and the package lists of an Ubuntu release take up to 26 MB ("Range formats").
 
-**Fixture secrets.** Parser fixtures carry only the fake secrets `seawall-fixture-secret-<n>`. `.gitleaks.toml` has one allowlist for that pattern under `crates/protocol/tests/fixtures/`. Tests that sign make their keys at run time from a fixed 32-byte seed array in the test code, and fixtures hold public keys and signatures only.
+**Fixture secrets.** Parser fixtures carry only the fake secrets `seawall-fixture-secret-<n>`.
+`.gitleaks.toml` has one allowlist for that pattern under `crates/protocol/tests/fixtures/`.
+Tests that sign make their keys at run time from a fixed 32-byte seed array in the test code, and fixtures hold public keys and signatures only.
 
-**Rebuild and compare.** `helper/install.md` has a section for the operator: install rustup, which reads `rust-toolchain.toml` and its two musl targets. Run `cargo run --locked -p xtask -- helper-build --check` in the release's source tree. Compare the outputs with the release files. After the install, `seawall scope check` prints the installed checksum.
+**Rebuild and compare.** `helper/install.md` has a section for the operator: install rustup, which reads `rust-toolchain.toml` and its two musl targets.
+Run `cargo run --locked -p xtask -- helper-build --check` in the release's source tree.
+Compare the outputs with the release files.
+After the install, `seawall scope check` prints the installed checksum.
 
 **`helper_checksum`.** The helper opens `/usr/local/sbin/seawall-helper` with no-follow, hashes the file it opened, and prints the value, as today.
 
 ### Approver-signed plans
 
-Built: the plan block, the signature check and the approvers parser in `crates/protocol` (`plan_block.rs`, `sshsig.rs` and `parse/approvers.rs`), the helper's part below ("The helper"): the checks of a signed plan, the nonce store and the fact `approver_keys`, and `SIGNED_PLANS_REQUIRED = true`, so every `apply` needs a signature. Built too: the approver's key commands `seawall key create` and `seawall key show`, `plan_show`, the gateway's check of the signature against the approvers files of the tool's machine (`crates/gateway/src/approvers.rs`), the executor's transfer of the block and the signature, `seawall fix approve` with its three signers, `seawall fix export`, and `scope check` reading `approver_keys`. Not built yet: the list form of `fix_approve` ("Approving several plans"). A target applies a change only when an approver's key signed the exact change. The base design's approval stays: the approver's group membership on the tool's machine, the `approval` line, the executor. The signature is added on top, and the helper checks it, so a compromised gateway or executor cannot apply anything that no approver signed.
+Built: the plan block, the signature check and the approvers parser in `crates/protocol` (`plan_block.rs`, `sshsig.rs` and `parse/approvers.rs`), the helper's part below ("The helper"): the checks of a signed plan, the nonce store and the fact `approver_keys`, and `SIGNED_PLANS_REQUIRED = true`, so every `apply` needs a signature.
+Built too: the approver's key commands `seawall key create` and `seawall key show`, `plan_show`, the gateway's check of the signature against the approvers files of the tool's machine (`crates/gateway/src/approvers.rs`), the executor's transfer of the block and the signature, `seawall fix approve` with its three signers, `seawall fix export`, and `scope check` reading `approver_keys`.
+Not built yet: the list form of `fix_approve` ("Approving several plans").
+A target applies a change only when an approver's key signed the exact change.
+The base design's approval stays: the approver's group membership on the tool's machine, the `approval` line, the executor.
+The signature is added on top, and the helper checks it, so a compromised gateway or executor cannot apply anything that no approver signed.
 
 **The approver's key.**
 
-*   **Kinds.** `ssh-ed25519`, and `sk-ssh-ed25519@openssh.com` for a FIDO hardware key. No other kind is accepted.
-*   **Creation.** `seawall key create`, run as the approver, writes an Ed25519 key pair in OpenSSH form to `~/.config/seawall/approver_ed25519` (mode 0600) and `.pub`, encrypted with a passphrase that it requires. A hardware key is created with `ssh-keygen -t ed25519-sk -C <key id>`, because `seawall key show` takes the key id from the comment of the `.pub` line. `seawall key show [--key <file>]` prints the enrollment line `<key id> <key type> <base64 public key> <user>`. The key id matches `^[a-z0-9][a-z0-9-]{0,31}$` and is chosen by the approver.
-*   **Enrollment on a target.** A person with root on the target adds the line to `/etc/seawall-target/approvers` (owner root, mode 0644, a regular file), as `helper/install.md` describes. Seawall never writes this file, so a compromised tool cannot enroll a key of its own. The file holds at most 64 lines of `<key id> <key type> <base64 public key> [comment]`, and lines starting with `#`. A file that is missing, not owned by root, writable by group or others, a link, or with a line of another form is invalid: every `apply` is refused with `approvers_file_invalid`, and `confirm` and `reverse` still work.
-*   **Enrollment on the tool's machine.** `/etc/seawall/approvers` (root, 0644) holds `<key id> <user> <key type> <base64 public key>` per approver. The gateway reads it to check, before any target call, that a signature verifies and that the key belongs to the calling user. `/etc/seawall/approvers-revoked` holds the SHA-256 fingerprints of revoked keys.
-*   **The fact `approver_keys`** prints `<key id> <SHA256 fingerprint>` per enrolled key, `none`, or `invalid <reason>`. `seawall scope check` reads it on each target that passes the gate and lists, per target, the approvers of the tool's machine whose key is missing (`key_missing`) and every revoked key that is still enrolled (`key_revoked`). A key that `/etc/seawall/approvers-revoked` lists is never reported missing. An invalid approvers file on the target prints `target_approvers_invalid <reason>`, and a read that fails, or approvers files of the tool's machine that do not load, print `approver_keys_unread <reason>`. Each such line makes the command exit 1, while the target's state stays that of the gate.
-*   **Rotation.** Enroll the new key on every target and on the tool's machine, sign with it, then remove the old lines. Both keys work in between.
-*   **Revocation.** Add the fingerprint to `/etc/seawall/approvers-revoked`, which makes the gateway refuse it at once with `key_revoked`, and remove the line from every target, which `scope check` then confirms. A plan signed with the key before the revocation can still reach a target until its `not-after` time if an attacker holds the executor, at most `plan_expiry_seconds` (up to 7 days). The fix card says so, and `helper/install.md` tells the operator to remove the line on the targets first when a key is lost.
+*   **Kinds.** `ssh-ed25519`, and `sk-ssh-ed25519@openssh.com` for a FIDO hardware key.
+    No other kind is accepted.
+*   **Creation.** `seawall key create`, run as the approver, writes an Ed25519 key pair in OpenSSH form to `~/.config/seawall/approver_ed25519` (mode 0600) and `.pub`, encrypted with a passphrase that it requires.
+    A hardware key is created with `ssh-keygen -t ed25519-sk -C <key id>`, because `seawall key show` takes the key id from the comment of the `.pub` line.
+    `seawall key show [--key <file>]` prints the enrollment line `<key id> <key type> <base64 public key> <user>`.
+    The key id matches `^[a-z0-9][a-z0-9-]{0,31}$` and is chosen by the approver.
+*   **Enrollment on a target.** A person with root on the target adds the line to `/etc/seawall-target/approvers` (owner root, mode 0644, a regular file), as `helper/install.md` describes.
+    Seawall never writes this file, so a compromised tool cannot enroll a key of its own.
+    The file holds at most 64 lines of `<key id> <key type> <base64 public key> [comment]`, and lines starting with `#`.
+    A file that is missing, not owned by root, writable by group or others, a link, or with a line of another form is invalid: every `apply` is refused with `approvers_file_invalid`, and `confirm` and `reverse` still work.
+*   **Enrollment on the tool's machine.** `/etc/seawall/approvers` (root, 0644) holds `<key id> <user> <key type> <base64 public key>` per approver.
+    The gateway reads it to check, before any target call, that a signature verifies and that the key belongs to the calling user.
+    `/etc/seawall/approvers-revoked` holds the SHA-256 fingerprints of revoked keys.
+*   **The fact `approver_keys`** prints `<key id> <SHA256 fingerprint>` per enrolled key, `none`, or `invalid <reason>`.
+    `seawall scope check` reads it on each target that passes the gate and lists, per target, the approvers of the tool's machine whose key is missing (`key_missing`) and every revoked key that is still enrolled (`key_revoked`).
+    A key that `/etc/seawall/approvers-revoked` lists is never reported missing.
+    An invalid approvers file on the target prints `target_approvers_invalid <reason>`, and a read that fails, or approvers files of the tool's machine that do not load, print `approver_keys_unread <reason>`.
+    Each such line makes the command exit 1, while the target's state stays that of the gate.
+*   **Rotation.** Enroll the new key on every target and on the tool's machine, sign with it, then remove the old lines.
+    Both keys work in between.
+*   **Revocation.** Add the fingerprint to `/etc/seawall/approvers-revoked`, which makes the gateway refuse it at once with `key_revoked`, and remove the line from every target, which `scope check` then confirms.
+    A plan signed with the key before the revocation can still reach a target until its `not-after` time if an attacker holds the executor, at most `plan_expiry_seconds` (up to 7 days).
+    The fix card says so, and `helper/install.md` tells the operator to remove the line on the targets first when a key is lost.
 
-**The plan block.** The gateway builds it at `fix_plan` and stores it with the plan. It is ASCII, nine lines, each ending in a line feed, with no other bytes:
+**The plan block.** The gateway builds it at `fix_plan` and stores it with the plan.
+It is ASCII, nine lines, each ending in a line feed, with no other bytes:
 
 ```text
 seawall-plan 1
@@ -301,16 +494,36 @@ not-after <UTC time, YYYY-MM-DDTHH:MM:SSZ>
 nonce <32 lowercase hex digits from the gateway's random source>
 ```
 
-`guard` is `-` for a step that `apply` runs without a guard delay, until every step is guarded ("The lock-out guard on every step"). `not-after` is the plan's expiry, `plan_expiry_seconds` after the plan was made. `crates/protocol/src/plan_block.rs` writes and parses the block, so the gateway, the command line and the helper share one form.
+`guard` is `-` for a step that `apply` runs without a guard delay, until every step is guarded ("The lock-out guard on every step").
+`not-after` is the plan's expiry, `plan_expiry_seconds` after the plan was made.
+`crates/protocol/src/plan_block.rs` writes and parses the block, so the gateway, the command line and the helper share one form.
 
 **Signing.** The signature is an OpenSSH signature (`SSHSIG`, the form of `ssh-keygen -Y sign`) with the namespace `seawall-plan` and hash `sha512`, over the block's bytes.
 
-*   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), prints each fix card from the block itself (step type, setting id and the step type's description and worst effect from `crates/protocol`. The worst effect of a table entry on the card is not built yet), asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`. Until the list form of "Approving several plans" is built, it sends one `fix_approve` for each plan, in the order given, and stops at the first plan that does not end `applied`. `--key <file>` chooses the key. `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.
-*   **Off the tool's machine.** `seawall fix export <plan>... --out <folder>` writes each block as `<plan id>.plan`. The approver copies the folder to their own machine, checks each block, runs `ssh-keygen -Y sign -n seawall-plan -f <key> <plan id>.plan` on each, copies the `.sig` files back, and runs `seawall fix approve <plan>... --signatures <folder>`. This keeps the key off the tool's machine.
+*   **On the tool's machine.** `seawall fix approve <plan>...` asks the gateway for each block (`plan_show`), prints each fix card from the block itself (step type, setting id and the step type's description and worst effect from `crates/protocol`.
+    The worst effect of a table entry on the card is not built yet), asks once for the key's passphrase, signs each block with the `ssh-key` crate, and sends `fix_approve`.
+    Until the list form of "Approving several plans" is built, it sends one `fix_approve` for each plan, in the order given, and stops at the first plan that does not end `applied`.
+    `--key <file>` chooses the key.
+    `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.
+*   **Off the tool's machine.** `seawall fix export <plan>... --out <folder>` writes each block as `<plan id>.plan`.
+    The approver copies the folder to their own machine, checks each block, runs `ssh-keygen -Y sign -n seawall-plan -f <key> <plan id>.plan` on each, copies the `.sig` files back, and runs `seawall fix approve <plan>... --signatures <folder>`.
+    This keeps the key off the tool's machine.
 
-**The gateway.** `fix_approve` takes `{"plan_id": <id>, "signature": <armored SSHSIG>}`, and, not built yet, a list of these in `plans` ("Approving several plans"). It finds the key by the signature's public key bytes, as the helper does, so no key id comes with it. The base design's form without a signature is refused with `signature_missing`. The gateway reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and each `scope_check`, at most 64 KiB each and not through a link. `fix_approve` refuses, as a `refusal` line and before any target call, in this order: `stopped`, `signature_missing`, the base design's `unknown_plan`, `plan_expired` and `plan_not_pending`, `signature_invalid` for a plan that recovery restored without a block, `approvers_file_invalid`, `key_unknown` (not in `/etc/seawall/approvers`) or `signature_invalid` (over the plan's block), `key_revoked`, `key_not_yours` (the key belongs to another user), then the base design's scope and read key checks. `key_revoked` comes after the signature check, so a forged signature never shows whether a key is revoked. `plan_show` writes no record line. The `approval` line's `outputs` hold `key_id`, `key_fingerprint`, `block_sha256` and `signature`. The executor's `apply` request gains `block` and `signature`, which the executor writes to the helper's standard input.
+**The gateway.** `fix_approve` takes `{"plan_id": <id>, "signature": <armored SSHSIG>}`, and, not built yet, a list of these in `plans` ("Approving several plans").
+It finds the key by the signature's public key bytes, as the helper does, so no key id comes with it.
+The base design's form without a signature is refused with `signature_missing`.
+The gateway reads `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked` at each `fix_approve` and each `scope_check`, at most 64 KiB each and not through a link.
+`fix_approve` refuses, as a `refusal` line and before any target call, in this order: `stopped`, `signature_missing`, the base design's `unknown_plan`, `plan_expired` and `plan_not_pending`, `signature_invalid` for a plan that recovery restored without a block, `approvers_file_invalid`, `key_unknown` (not in `/etc/seawall/approvers`) or `signature_invalid` (over the plan's block), `key_revoked`, `key_not_yours` (the key belongs to another user), then the base design's scope and read key checks.
+`key_revoked` comes after the signature check, so a forged signature never shows whether a key is revoked.
+`plan_show` writes no record line.
+The `approval` line's `outputs` hold `key_id`, `key_fingerprint`, `block_sha256` and `signature`.
+The executor's `apply` request gains `block` and `signature`, which the executor writes to the helper's standard input.
 
-**The helper.** `apply` reads its standard input [Assumption A12], until the end or 8193 bytes: the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed, at most 8192 bytes in all. `sshsig::verify` finds the key by its public key bytes, so no key id line comes with it. Empty input is an unsigned plan, which the helper refuses with `signature_missing`, because `SIGNED_PLANS_REQUIRED` is `true`. After the base design's argument checks, and before any other check or change, also before the state folder exists, the helper checks any other input in the order of the table. It refuses with exit 64, the target unchanged, and one stderr line `seawall-helper: refused: <reason>`:
+**The helper.** `apply` reads its standard input [Assumption A12], until the end or 8193 bytes: the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a line feed, at most 8192 bytes in all.
+`sshsig::verify` finds the key by its public key bytes, so no key id line comes with it.
+Empty input is an unsigned plan, which the helper refuses with `signature_missing`, because `SIGNED_PLANS_REQUIRED` is `true`.
+After the base design's argument checks, and before any other check or change, also before the state folder exists, the helper checks any other input in the order of the table.
+It refuses with exit 64, the target unchanged, and one stderr line `seawall-helper: refused: <reason>`:
 
 | Reason | When |
 | --- | --- |
@@ -324,34 +537,102 @@ nonce <32 lowercase hex digits from the gateway's random source>
 | `plan_expired` | The target's clock is past `not-after`, or `not-after` is more than 7 days and 5 minutes ahead |
 | `plan_replayed` | `/var/lib/seawall-target/signed/<nonce>` exists. Checked last, under the lock. Before it, a plan id with a saved state or a loaded timer exits 3, not 64: another run, such as a copy of the same block, applied it |
 
-The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`. For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it. The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each. Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it. The nonce comes after the checks that change nothing. Under the lock, after the base design's refusal of a plan id with a saved state or a loaded timer and after the precondition of the step type, right before the first change, the helper reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`, since the wait for the lock can outlast it. It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`. An existing file gives `plan_replayed`. It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read. A refusal before the nonce file leaves none, so the same signed plan can come again. An `apply` whose wait for the lock ends claims the nonce without the lock. It exits 1, or 3 when another run claimed the nonce first. After it, the plan is used, also when its step fails. The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read. The plan id `signed` names the nonce folder: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
+The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sha2`, and parses `SSHSIG` and the OpenSSH public key form in `crates/protocol`.
+For a hardware key, the signed message is the SHA-256 of the key's application string, the flags byte, the counter and the SHA-256 of the `SSHSIG` data, as OpenSSH defines it.
+The host keys are the files `/etc/ssh/ssh_host_*_key.pub` of any key type, read with no link on the path and at most 16 KiB each.
+Their fingerprint is the SHA-256 of the decoded blob, as `ssh-keygen -l` prints it.
+The nonce comes after the checks that change nothing.
+Under the lock, after the base design's refusal of a plan id with a saved state or a loaded timer and after the precondition of the step type, right before the first change, the helper reads the clock again and refuses a block whose `not-after` has passed with `plan_expired`, since the wait for the lock can outlast it.
+It then creates `/var/lib/seawall-target/signed/<nonce>` with `O_EXCL`, in a folder of mode 0700, holding the line `not-after <time>`.
+An existing file gives `plan_replayed`.
+It then removes the files whose `not-after` passed more than a day ago, and leaves a file it cannot read.
+A refusal before the nonce file leaves none, so the same signed plan can come again.
+An `apply` whose wait for the lock ends claims the nonce without the lock.
+It exits 1, or 3 when another run claimed the nonce first.
+After it, the plan is used, also when its step fails.
+The saved state of a signed `apply` holds the file `signature` with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <hex>`, which `confirm` and `reverse` do not read.
+The plan id `signed` names the nonce folder: `apply`, `confirm` and `reverse` refuse it with exit 1 before any change, and `pending` skips it.
 
-**Confirm and reverse** need no signature. `confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding. The base design's threat model already gives the executor that power through the guard.
+**Confirm and reverse** need no signature.
+`confirm` and `reverse` act only on a saved state that a signed `apply` created, so their worst effect is to keep a change that an approver signed, or to undo it, which reopens a finding.
+The base design's threat model already gives the executor that power through the guard.
 
-**What it protects against.** A compromised gateway, executor, service user, write key or record can no longer change a target: they cannot apply an unsigned plan, change the arguments of a signed one, use it on another target, use it after its expiry, or use it twice. When approvers read and sign the block off the tool's machine, this holds against root on the tool's machine too. A hardware key on the tool's machine stops only the theft of the key: root there can show one plan's card and pass another block to the key, and the touch signs it. Each change in the record names the key that signed it.
+**What it protects against.** A compromised gateway, executor, service user, write key or record can no longer change a target: they cannot apply an unsigned plan, change the arguments of a signed one, use it on another target, use it after its expiry, or use it twice.
+When approvers read and sign the block off the tool's machine, this holds against root on the tool's machine too.
+A hardware key on the tool's machine stops only the theft of the key: root there can show one plan's card and pass another block to the key, and the touch signs it.
+Each change in the record names the key that signed it.
 
-**What it does not protect against.** A stolen approver key with its passphrase, or a hardware key in an attacker's hands. Root on the tool's machine when the approver signs there: with a key file, root can read the file and the passphrase, and with a hardware key, root can pass a block of its choice to the key at each touch. An approver who signs a plan without reading its card. A wrong step in a merged check file: the approver signs the step that the check names. Denial of service: an attacker with the executor can still undo or hold back signed changes, and the gateway can still lie about facts. A careless enrollment by a person with root on the target. A wrong clock on the target, which moves the expiry. The `time` area checks the clock's sync.
+**What it does not protect against.** A stolen approver key with its passphrase, or a hardware key in an attacker's hands.
+Root on the tool's machine when the approver signs there: with a key file, root can read the file and the passphrase, and with a hardware key, root can pass a block of its choice to the key at each touch.
+An approver who signs a plan without reading its card.
+A wrong step in a merged check file: the approver signs the step that the check names.
+Denial of service: an attacker with the executor can still undo or hold back signed changes, and the gateway can still lie about facts.
+A careless enrollment by a person with root on the target.
+A wrong clock on the target, which moves the expiry.
+The `time` area checks the clock's sync.
 
 **Interfaces.**
 
 *   **`fix_plan` answer**, added fields: `"block"` (the 9-line plan block of "Approver-signed plans", each line ending in a newline) and `"block_sha256"`.
 *   **`plan_show`**, operators and approvers: `{"op":"plan_show","plan_id":"<id>"}` answers `{"ok":true,"plan_id":"<id>","target":"<name>","block":"<block>","block_sha256":"<hex>","card":{"check":"<id>","step":"<type>","words":["..."],"health":["..."],"worst_effect":"<text>"},"not_after":"<RFC 3339 UTC>"}`, or `{"ok":false,"error":"unknown_plan"}`.
-*   **`fix_approve`** keeps the base design's `plan_id`: `{"op":"fix_approve","plan_id":"<id>","signature":"<armored SSHSIG>"}`. A request without `signature` is refused with `signature_missing`. "Approving several plans" adds the list form.
+*   **`fix_approve`** keeps the base design's `plan_id`: `{"op":"fix_approve","plan_id":"<id>","signature":"<armored SSHSIG>"}`.
+    A request without `signature` is refused with `signature_missing`.
+    "Approving several plans" adds the list form.
 *   **Gateway to executor**: the `apply` request gets `"block"` and `"signature"`, strings.
-*   **Executor to helper**: `apply` writes to the helper's standard input the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a newline, at most 8192 bytes in all. The helper reads until end of input or 8193 bytes. It refuses more, or bytes after the block that are not one armored signature, with `plan_malformed`, and a block with nothing after it with `signature_missing`. `crates/gateway/src/read.rs` has `run_command(session, command, stdin: Option<&[u8]>, timeout)`, which writes the bytes and then the end of input. The executor's `apply` passes the block and the signature. Every other call passes none, and the end of input follows the command at once. The executor refuses an `apply` request without `block` and `signature` strings, or with more than 8192 bytes of them, as `malformed_request` before any connection.
-*   **Approver files**: the gateway gets the arguments `--approvers <file>` and `--approvers-revoked <file>`, both required. `packaging/seawall-gatewayd.service` passes `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked`. The range test passes the run folder's files.
+*   **Executor to helper**: `apply` writes to the helper's standard input the block's bytes, then the armored signature from `-----BEGIN SSH SIGNATURE-----` to `-----END SSH SIGNATURE-----` and a newline, at most 8192 bytes in all.
+    The helper reads until end of input or 8193 bytes.
+    It refuses more, or bytes after the block that are not one armored signature, with `plan_malformed`, and a block with nothing after it with `signature_missing`.
+    `crates/gateway/src/read.rs` has `run_command(session, command, stdin: Option<&[u8]>, timeout)`, which writes the bytes and then the end of input.
+    The executor's `apply` passes the block and the signature.
+    Every other call passes none, and the end of input follows the command at once.
+    The executor refuses an `apply` request without `block` and `signature` strings, or with more than 8192 bytes of them, as `malformed_request` before any connection.
+*   **Approver files**: the gateway gets the arguments `--approvers <file>` and `--approvers-revoked <file>`, both required.
+    `packaging/seawall-gatewayd.service` passes `/etc/seawall/approvers` and `/etc/seawall/approvers-revoked`.
+    The range test passes the run folder's files.
 
-**Changes to the base design's contract.** Built today: `fix_approve` needs a signature, the executor's `apply` request carries `block` and `signature`, the helper's `apply` reads a required signed plan from standard input and refuses an `apply` without one, the helper reads the fact `approver_keys`, and `helper/install.md` adds the approvers file to the install. [docs/install.md](../install.md) adds the approvers files of the tool's machine. The base design, `docs/agents.md` and `docs/threat-model.md` describe these changes.
+**Changes to the base design's contract.** Built today: `fix_approve` needs a signature, the executor's `apply` request carries `block` and `signature`, the helper's `apply` reads a required signed plan from standard input and refuses an `apply` without one, the helper reads the fact `approver_keys`, and `helper/install.md` adds the approvers file to the install.
+[docs/install.md](../install.md) adds the approvers files of the tool's machine.
+The base design, `docs/agents.md` and `docs/threat-model.md` describe these changes.
 
 ### Rules of the helper
 
-1.  **The helper reads, parses and normalises. The tool judges.** A fact prints the target's value in the fixed form that `crates/protocol` defines. The helper parses configuration in Rust with the parsers of `crates/protocol`, and uses a system's own tool where one gives the effective value: `sshd -T`, `systemctl show`, `findmnt`, `auditctl -l`, `apt-config dump`, `sysctl -n`, `cvtsudoers`. Only the value a check needs leaves the target, never a whole file.
-2.  **Every argument is one of five kinds.** A key of a closed table. A free argument of a read-only fact, with a form that cannot name a secret: `sysctl`, `sysctl_persisted`, `unit`, `kmod`, `limits`, and the excluded paths of `scan`, which only narrow what the walk reads. `sshd_option` takes any keyword of its form, and for the five keywords of rule 3 it prints only `set`, `unset` or `none`. A free argument of a property-gated step: `account_lock_empty`, `account_nologin`, `logfile_restrict`. A bounded port list of a firewall step, with the base design's rules. A plan id or guard delay. Nothing else is accepted.
-3.  **No fact prints a secret, and no fact takes a free key into a file that can hold one.** A password hash, a key or a credential never leaves the target. `accounts` prints whether a password field is empty, locked or set. `grub_password` prints `set` or `unset`. `sshd_option` prints `set` in place of the value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem`, because an environment variable or a command can hold a credential. `config_value` and `apt_setting` read only the keys their tables list, and no listed key holds a secret. `sudo_rules` prints command paths without arguments. `kernel_cmdline` reads only the parameters of its table. URLs that a fact prints, such as the sources of [check_library_advisories.md](check_library_advisories.md), have their user and password part blanked (`http://<blanked>@proxy`). Fixture tests hold secrets in every parsed file and check that none is printed.
-4.  **Files are changed through a no-follow descriptor.** A step opens its object with no link on its path ("Opens with no link on the path" of "The Rust helper"), refuses anything but the expected file type, changes mode and owner with `fchmod` and `fchown` on that descriptor, and writes a new file with `O_CREAT | O_EXCL` into a folder it opened the same way, then renames it. The saved state records the device and inode. A reverse opens the same way and exits 2, leaving the `reverse-failed` marker, when the device or inode differs.
-5.  **One saved state per object.** `apply` exits 1 with `busy` when another plan's saved state holds the same object. The object of a line edit is the whole file, so a second key of the same file waits until the first plan is reversed or confirmed and its saved state is gone. Reverses never meet stale state, whatever their order.
-6.  **Every `apply` is signed and guarded.** It needs a valid signed plan block ("Approver-signed plans"), and a guard delay for every step type ("The lock-out guard on every step"). Built today: every `apply` needs a signed plan block, which the helper checks in full. The guard on every step type is not built yet.
-7.  **The target can narrow.** When `/etc/seawall-target/allow` exists, `apply` refuses with exit 64 and `not_allowed_here` any step that the file does not allow. The file is owned by root, mode 0644 or narrower, a regular file. Each line is `step <step type>`, which allows every use of the step type, or `setting <step type> <table key>`, which allows one entry. The table key of `config_set` and `mount_option_add` is both words, for example `setting config_set journald Storage-persistent`. Blank lines and lines starting with `#` are ignored. A gated step with a free argument is matched by its step type only. Any other line makes the file invalid, and `apply` then refuses every step with `allow_file_invalid`. `confirm` and `reverse` are never narrowed. Example:
+1.  **The helper reads, parses and normalises. The tool judges.** A fact prints the target's value in the fixed form that `crates/protocol` defines.
+    The helper parses configuration in Rust with the parsers of `crates/protocol`, and uses a system's own tool where one gives the effective value: `sshd -T`, `systemctl show`, `findmnt`, `auditctl -l`, `apt-config dump`, `sysctl -n`, `cvtsudoers`.
+    Only the value a check needs leaves the target, never a whole file.
+2.  **Every argument is one of five kinds.** A key of a closed table.
+    A free argument of a read-only fact, with a form that cannot name a secret: `sysctl`, `sysctl_persisted`, `unit`, `kmod`, `limits`, and the excluded paths of `scan`, which only narrow what the walk reads.
+    `sshd_option` takes any keyword of its form, and for the five keywords of rule 3 it prints only `set`, `unset` or `none`.
+    A free argument of a property-gated step: `account_lock_empty`, `account_nologin`, `logfile_restrict`.
+    A bounded port list of a firewall step, with the base design's rules.
+    A plan id or guard delay.
+    Nothing else is accepted.
+3.  **No fact prints a secret, and no fact takes a free key into a file that can hold one.** A password hash, a key or a credential never leaves the target.
+    `accounts` prints whether a password field is empty, locked or set.
+    `grub_password` prints `set` or `unset`.
+    `sshd_option` prints `set` in place of the value of `setenv`, `forcecommand`, `authorizedkeyscommand`, `authorizedprincipalscommand` and `subsystem`, because an environment variable or a command can hold a credential.
+    `config_value` and `apt_setting` read only the keys their tables list, and no listed key holds a secret.
+    `sudo_rules` prints command paths without arguments.
+    `kernel_cmdline` reads only the parameters of its table.
+    URLs that a fact prints, such as the sources of [check_library_advisories.md](check_library_advisories.md), have their user and password part blanked (`http://<blanked>@proxy`).
+    Fixture tests hold secrets in every parsed file and check that none is printed.
+4.  **Files are changed through a no-follow descriptor.** A step opens its object with no link on its path ("Opens with no link on the path" of "The Rust helper"), refuses anything but the expected file type, changes mode and owner with `fchmod` and `fchown` on that descriptor, and writes a new file with `O_CREAT | O_EXCL` into a folder it opened the same way, then renames it.
+    The saved state records the device and inode.
+    A reverse opens the same way and exits 2, leaving the `reverse-failed` marker, when the device or inode differs.
+5.  **One saved state per object.** `apply` exits 1 with `busy` when another plan's saved state holds the same object.
+    The object of a line edit is the whole file, so a second key of the same file waits until the first plan is reversed or confirmed and its saved state is gone.
+    Reverses never meet stale state, whatever their order.
+6.  **Every `apply` is signed and guarded.** It needs a valid signed plan block ("Approver-signed plans"), and a guard delay for every step type ("The lock-out guard on every step").
+    Built today: every `apply` needs a signed plan block, which the helper checks in full.
+    The guard on every step type is not built yet.
+7.  **The target can narrow.** When `/etc/seawall-target/allow` exists, `apply` refuses with exit 64 and `not_allowed_here` any step that the file does not allow.
+    The file is owned by root, mode 0644 or narrower, a regular file.
+    Each line is `step <step type>`, which allows every use of the step type, or `setting <step type> <table key>`, which allows one entry.
+    The table key of `config_set` and `mount_option_add` is both words, for example `setting config_set journald Storage-persistent`.
+    Blank lines and lines starting with `#` are ignored.
+    A gated step with a free argument is matched by its step type only.
+    Any other line makes the file invalid, and `apply` then refuses every step with `allow_file_invalid`.
+    `confirm` and `reverse` are never narrowed.
+    Example:
 
     ```text
     # This web server takes kernel and SSH settings only.
@@ -362,27 +643,88 @@ The helper verifies with `ed25519-dalek` (BSD-3-Clause, `verify_strict`) and `sh
 
 ### Batched reads
 
-Built today: the helper's `inspect batch`, its input rules and output framing in `crates/protocol/src/batch.rs`, and `Fact::max_output()` for each fact. Built too: the gateway's batch read, `inspect_batch` in `crates/gateway/src/read.rs`. It reads a list of facts on one target with one connection and one `inspect batch` call, with the output limits below, the multi-line forms, the channel timeouts and a deadline from the caller. It keeps the entries that arrived before the deadline, the channel timeout or a channel that closed with no exit status. It falls back to one `inspect` per fact for a helper from before `inspect batch`, within the same channel timeout and deadline. A run of `check` or `retest` sends one batch per target, `helper_checksum` first, and takes the gate's decision from that entry. The gate of `scope_check` and the fix flow still read each fact with its own `inspect` call. Built facts have the limits below, 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and 64 KiB for every other one. Not built yet: the facts `scan` and `package_versions` with their limit of 4 MiB, and the cut of an entry at its limit.
+Built today: the helper's `inspect batch`, its input rules and output framing in `crates/protocol/src/batch.rs`, and `Fact::max_output()` for each fact.
+Built too: the gateway's batch read, `inspect_batch` in `crates/gateway/src/read.rs`.
+It reads a list of facts on one target with one connection and one `inspect batch` call, with the output limits below, the multi-line forms, the channel timeouts and a deadline from the caller.
+It keeps the entries that arrived before the deadline, the channel timeout or a channel that closed with no exit status.
+It falls back to one `inspect` per fact for a helper from before `inspect batch`, within the same channel timeout and deadline.
+A run of `check` or `retest` sends one batch per target, `helper_checksum` first, and takes the gate's decision from that entry.
+The gate of `scope_check` and the fix flow still read each fact with its own `inspect` call.
+Built facts have the limits below, 256 KiB for `listening_ports`, `active_units`, `glob_meta`, `pam_stack`, `accounts` and `groups`, and 64 KiB for every other one.
+Not built yet: the facts `scan` and `package_versions` with their limit of 4 MiB, and the cut of an entry at its limit.
 
-`seawall-helper inspect batch` takes no further word. It reads from standard input [Assumption A12] at most 512 lines and 64 KiB, each `<fact> [<argument words>]`. A line is the bytes up to a line feed, and the last line can leave out its line feed. The words of a line are separated by exactly one space. Before it reads any fact, the helper checks the input in this order. At the first check that fails, it refuses the whole batch with exit 64 and one stderr line `seawall-helper: <reason>`:
+`seawall-helper inspect batch` takes no further word.
+It reads from standard input [Assumption A12] at most 512 lines and 64 KiB, each `<fact> [<argument words>]`.
+A line is the bytes up to a line feed, and the last line can leave out its line feed.
+The words of a line are separated by exactly one space.
+Before it reads any fact, the helper checks the input in this order.
+At the first check that fails, it refuses the whole batch with exit 64 and one stderr line `seawall-helper: <reason>`:
 
 1.  Standard input cannot be read: `the batch cannot be read`.
 2.  More than 65,536 bytes: `the batch is over 65536 bytes`.
 3.  Not UTF-8: `the batch is not UTF-8`.
 4.  No line: `the batch is empty`.
 5.  More than 512 lines: `the batch is over 512 lines`.
-6.  Each line in input order, its spacing first. An empty line, a leading, trailing or doubled space, a tab or a carriage return gives `batch line <n>: the line is not words separated by one space`. The fact word `batch` gives `batch line <n>: batch cannot nest`. A known fact whose argument words fail the checks of a single `inspect` gives `batch line <n>: <reason>`, with the reason of the single call. The one exception is an unknown id, below. `<n>` counts from 1.
+6.  Each line in input order, its spacing first.
+    An empty line, a leading, trailing or doubled space, a tab or a carriage return gives `batch line <n>: the line is not words separated by one space`.
+    The fact word `batch` gives `batch line <n>: batch cannot nest`.
+    A known fact whose argument words fail the checks of a single `inspect` gives `batch line <n>: <reason>`, with the reason of the single call.
+    The one exception is an unknown id, below.
+    `<n>` counts from 1.
 
-A line whose first word is no fact that the helper knows does not refuse the batch. Its entry gets status `64`, and the batch goes on. The same holds for an unknown id: argument words in the form of an id that the helper's table does not hold. For `file_meta` and `glob_meta`, the form is one word that matches `^[a-z][a-z0-9_]{0,63}$`. For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`. For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`. Every entry of the four tables has its form, so a new entry needs no new fact name. A previous helper that has `inspect batch` still reads every fact and id it knows in a batch that holds a newer one. The gateway gives the read of an unknown fact the reason `helper_too_old` ("The gate."). The read of an unknown id gets `helper_refused`, and `helper_too_old` for it is not built yet. A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact` and prints no entry. The gateway then reads each fact of the batch with its own `inspect` call. The argument forms of a fact never change, and a new form needs a new fact name. So a previous helper never refuses a whole batch for an argument that a later helper accepts.
+A line whose first word is no fact that the helper knows does not refuse the batch.
+Its entry gets status `64`, and the batch goes on.
+The same holds for an unknown id: argument words in the form of an id that the helper's table does not hold.
+For `file_meta` and `glob_meta`, the form is one word that matches `^[a-z][a-z0-9_]{0,63}$`.
+For `pam_stack`, it is one word that matches `^[a-z][a-z0-9_-]{0,63}$`.
+For `config_value`, it is a file id that matches `^[a-z][a-z0-9_]{0,63}$` and a key that matches `^[A-Za-z/$][A-Za-z0-9_./$-]{0,63}$`.
+Every entry of the four tables has its form, so a new entry needs no new fact name.
+A previous helper that has `inspect batch` still reads every fact and id it knows in a batch that holds a newer one.
+The gateway gives the read of an unknown fact the reason `helper_too_old` ("The gate.").
+The read of an unknown id gets `helper_refused`, and `helper_too_old` for it is not built yet.
+A helper from before `inspect batch` refuses the whole call with exit 64 and `seawall-helper: unknown fact` and prints no entry.
+The gateway then reads each fact of the batch with its own `inspect` call.
+The argument forms of a fact never change, and a new form needs a new fact name.
+So a previous helper never refuses a whole batch for an argument that a later helper accepts.
 
-The helper then reads the facts in the given order and prints, for each, a header line `#seawall <index> <status> <length>` followed by `<length>` bytes and a line feed. The index counts from 1, as the line numbers do. The length is a decimal with no leading zero. The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before the batch's deadline of 280 seconds. The deadline counts from the moment the input passed its checks, and an entry that has started runs to its end. For status 0, the bytes are the value of a single `inspect` without its final line feed. For status 1 and 64, they are the single call's stderr line without its line feed. For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid` or `the file id with its key is not valid`. A `skipped` entry has no bytes. The batch exits 0 when it printed every header. When stdout cannot be written, it stops with exit 1 and the stderr line `seawall-helper: cannot write batch`. `crates/protocol/src/batch.rs` also reads the whole output back, for the gateway.
+The helper then reads the facts in the given order and prints, for each, a header line `#seawall <index> <status> <length>` followed by `<length>` bytes and a line feed.
+The index counts from 1, as the line numbers do.
+The length is a decimal with no leading zero.
+The status is the single call's exit code (`0`, `1` or `64`), or `skipped` for an entry not started before the batch's deadline of 280 seconds.
+The deadline counts from the moment the input passed its checks, and an entry that has started runs to its end.
+For status 0, the bytes are the value of a single `inspect` without its final line feed.
+For status 1 and 64, they are the single call's stderr line without its line feed.
+For 64, that is `seawall-helper: unknown fact`, or `seawall-helper:` and the reason `the path id is not valid`, `the glob id is not valid`, `the PAM service is not valid` or `the file id with its key is not valid`.
+A `skipped` entry has no bytes.
+The batch exits 0 when it printed every header.
+When stdout cannot be written, it stops with exit 1 and the stderr line `seawall-helper: cannot write batch`.
+`crates/protocol/src/batch.rs` also reads the whole output back, for the gateway.
 
-The gateway sends one batch per target and run: `helper_checksum` first, then every read of the run, fast facts before `scan`. It checks the checksum line before it uses any other value, and treats a mismatch as the base design's gate refusal. The plan-time and health-check reads of the fix flow are batches of their own. One batch is one `sudo` session, so a run writes one `sudo` entry per target to the target's authentication log instead of about 250.
+The gateway sends one batch per target and run: `helper_checksum` first, then every read of the run, fast facts before `scan`.
+It checks the checksum line before it uses any other value, and treats a mismatch as the base design's gate refusal.
+The plan-time and health-check reads of the fix flow are batches of their own.
+One batch is one `sudo` session, so a run writes one `sudo` entry per target to the target's authentication log instead of about 250.
 
-**Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact. Of these facts, `scan` and `package_versions` are not built yet. A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`. For a fact whose value ends in `complete` or `incomplete <reason>`, such as `scan`, the helper instead cuts the entry at its limit and marks it `incomplete output_limit`. `crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 300 seconds for a batch with `scan` and 120 seconds for one without. The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow"). They do not grow with `check_deadline_seconds`: that value bounds a whole target and can be an hour, and a target that hangs can then hold the run for all of it. The earlier of the timeout and the deadline ends the batch.
+**Output limits.** Each fact has `Fact::max_output()` in `crates/protocol`, its line feed included: 4 MiB for `scan` and `package_versions`, 256 KiB for `accounts`, `groups`, `active_units`, `listening_ports`, `pam_stack` and `glob_meta`, and 64 KiB for every other fact.
+Of these facts, `scan` and `package_versions` are not built yet.
+A value over the limit of its fact cannot be read: exit 1 alone, status 1 in a batch, with the reason `the value has an unexpected form`.
+For a fact whose value ends in `complete` or `incomplete <reason>`, such as `scan`, the helper instead cuts the entry at its limit and marks it `incomplete output_limit`.
+`crates/gateway/src/read.rs` replaces the base design's fixed 64 KiB limit and one-line rule with the batch's sum of limits, at most 24 MiB, accepts the multi-line forms of `crates/protocol`, and uses a channel timeout of 300 seconds for a batch with `scan` and 120 seconds for one without.
+The 120 seconds are the limit of a full `strict` run without `scan` ("Changes to the gateway's check flow").
+They do not grow with `check_deadline_seconds`: that value bounds a whole target and can be an hour, and a target that hangs can then hold the run for all of it.
+The earlier of the timeout and the deadline ends the batch.
 ### Facts
 
-The base design's 7 facts are built and keep their forms. `approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `limits`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules` are built. The checks of the `ssh` area read `sshd_option` and `sshd_match_keywords`, and those of the `firewall` area `listening_ports`, `firewall_input` and `seawall_tables`. Those of the `services` area read `unit`, `package_version`, `active_units` and `listening_ports`. Those of the `accounts` area read `accounts`, `groups`, `shells`, `root_path`, `shell_settings` and `config_value`. No check reads `file_meta`, `glob_meta`, `pam_stack`, `limits`, `sudo_defaults` or `sudo_rules` yet. The other new facts below are not built yet. The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md). "Free" names the form of a free argument. "Table" names a table of `crates/protocol`.
+The base design's 7 facts are built and keep their forms.
+`approver_keys`, `sshd_option`, `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `file_meta`, `glob_meta`, `config_value`, `pam_stack`, `limits`, `accounts`, `groups`, `shells`, `root_path`, `shell_settings`, `sudo_defaults` and `sudo_rules` are built.
+The checks of the `ssh` area read `sshd_option` and `sshd_match_keywords`, and those of the `firewall` area `listening_ports`, `firewall_input` and `seawall_tables`.
+Those of the `services` area read `unit`, `package_version`, `active_units` and `listening_ports`.
+Those of the `accounts` area read `accounts`, `groups`, `shells`, `root_path`, `shell_settings` and `config_value`.
+No check reads `file_meta`, `glob_meta`, `pam_stack`, `limits`, `sudo_defaults` or `sudo_rules` yet.
+The other new facts below are not built yet.
+The facts `package_versions` and `apt_sources` are in [check_library_advisories.md](check_library_advisories.md).
+"Free" names the form of a free argument.
+"Table" names a table of `crates/protocol`.
 
 | Fact | Argument | Prints |
 | --- | --- | --- |
@@ -423,58 +765,144 @@ The base design's 7 facts are built and keep their forms. `approver_keys`, `sshd
 | `apt_setting` | Table `apt_keys` | The value from `apt-config dump`, blanked when it carries a user, or `unset` |
 | `approver_keys` | None | `<key id> <SHA256 fingerprint>` per key of `/etc/seawall-target/approvers`, `none`, or `invalid <reason>` ("Approver-signed plans") |
 
-That is 36 new facts here and 2 in the advisories document: 45 with the base design's 7. [check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
+That is 36 new facts here and 2 in the advisories document: 45 with the base design's 7.
+[check_library_catalogue.md](check_library_catalogue.md) names the facts that each check reads.
 
-`config_files` holds, for each file id, the main path, the drop-in folders if any, the parser and, for a systemd file, the section. Each program has its own parser, because each has its own comments, quotes and order of files. The file ids: `login_defs`, `useradd_defaults`, `pwquality`, `faillock`, `journald`, `coredump`, `timesyncd`, `chrony`, `auditd`, `rsyslog`, `grub_defaults`, `limits`, `ssh_client` (first value wins, as `ssh` reads it), `aide` and `journal_upload`. `config_keys` lists the readable keys of each file: the pairs that the catalogue reads, and no other. The helper checks the file id and the key as a pair, and refuses a pair that is not in the table with exit 64. `grub_defaults` and `limits` have no readable key, and the fact `limits` takes its paths from its entry. A key that can hold a secret, such as an `rsyslog` action password, is never in the table.
+`config_files` holds, for each file id, the main path, the drop-in folders if any, the parser and, for a systemd file, the section.
+Each program has its own parser, because each has its own comments, quotes and order of files.
+The file ids: `login_defs`, `useradd_defaults`, `pwquality`, `faillock`, `journald`, `coredump`, `timesyncd`, `chrony`, `auditd`, `rsyslog`, `grub_defaults`, `limits`, `ssh_client` (first value wins, as `ssh` reads it), `aide` and `journal_upload`.
+`config_keys` lists the readable keys of each file: the pairs that the catalogue reads, and no other.
+The helper checks the file id and the key as a pair, and refuses a pair that is not in the table with exit 64.
+`grub_defaults` and `limits` have no readable key, and the fact `limits` takes its paths from its entry.
+A key that can hold a secret, such as an `rsyslog` action password, is never in the table.
 
 How `config_value` reads a file:
 
-*   **Missing and unreadable files.** A main file that does not exist counts as empty. A key is then `unset` when no drop-in sets it either. Any other error, a folder in the place of a file, and a drop-in that disappears before the read exit 1. So does a value that the program itself refuses.
-*   **Order.** The last value wins, except in `ssh_client`, where the first one does. For `pwquality`, the main file is read after its drop-ins and beats them. A systemd file (`journald`, `coredump`, `timesyncd`, `journal_upload`) is read like `systemd-analyze cat-config`: the main file is the first that exists in `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd`. The drop-ins of the four folders follow in file-name order, and the first folder with a name hides that name in the later ones. A link to `/dev/null` is an empty file that still hides.
-*   **Values.** A value is printed as the file has it, except where two spellings mean the same to the program. A systemd switch prints `yes` or `no`, an `auditd` action prints in lower case, `unlock_time = never` prints `0`, and a number prints in its shortest form. A `UMASK` that starts with `0` prints as three octal digits, so `0027` is `027`, and a `ProcessSizeMax` of zero, such as `0K`, prints `0`. A flag, such as `audit` of `faillock`, prints `present`. Of a URL, the scheme, the host and the port print. The user, the password, the path and the query can hold a secret and print as `<blanked>`. If a `/`, `?` or `#` stands between the scheme and the last `@`, the parser cannot tell the host from a secret. Such a URL prints no host, only the scheme and `<blanked>`.
-*   **Empty values.** The result is what the program does with the line. It ignores the line and an earlier value stays (`Storage`, `ForwardToSyslog`, `ProcessSizeMax` and the numbers of `faillock`), it goes back to its default (`yes` for `Compress`, `unset` for `NTP`, `URL`, `INACTIVE` and a `login_defs` value of `""`), or it refuses the file (exit 1 for the numbers of `pwquality` and for each key of `auditd`, `chrony`, `ssh_client` and `$FileCreateMode`).
-*   **`chrony`.** `server` is the names of the `server`, `pool` and `peer` lines, sorted, with one space between. `maxpoll` is the greatest of the source lines, where a line that sets none counts as 10, or `unset` when no line sets one. `include`, `confdir` and `sourcedir` are followed.
+*   **Missing and unreadable files.** A main file that does not exist counts as empty.
+    A key is then `unset` when no drop-in sets it either.
+    Any other error, a folder in the place of a file, and a drop-in that disappears before the read exit 1.
+    So does a value that the program itself refuses.
+*   **Order.** The last value wins, except in `ssh_client`, where the first one does.
+    For `pwquality`, the main file is read after its drop-ins and beats them.
+    A systemd file (`journald`, `coredump`, `timesyncd`, `journal_upload`) is read like `systemd-analyze cat-config`: the main file is the first that exists in `/etc/systemd`, `/run/systemd`, `/usr/local/lib/systemd` and `/usr/lib/systemd`.
+    The drop-ins of the four folders follow in file-name order, and the first folder with a name hides that name in the later ones.
+    A link to `/dev/null` is an empty file that still hides.
+*   **Values.** A value is printed as the file has it, except where two spellings mean the same to the program.
+    A systemd switch prints `yes` or `no`, an `auditd` action prints in lower case, `unlock_time = never` prints `0`, and a number prints in its shortest form.
+    A `UMASK` that starts with `0` prints as three octal digits, so `0027` is `027`, and a `ProcessSizeMax` of zero, such as `0K`, prints `0`.
+    A flag, such as `audit` of `faillock`, prints `present`.
+    Of a URL, the scheme, the host and the port print.
+    The user, the password, the path and the query can hold a secret and print as `<blanked>`.
+    If a `/`, `?` or `#` stands between the scheme and the last `@`, the parser cannot tell the host from a secret.
+    Such a URL prints no host, only the scheme and `<blanked>`.
+*   **Empty values.** The result is what the program does with the line.
+    It ignores the line and an earlier value stays (`Storage`, `ForwardToSyslog`, `ProcessSizeMax` and the numbers of `faillock`), it goes back to its default (`yes` for `Compress`, `unset` for `NTP`, `URL`, `INACTIVE` and a `login_defs` value of `""`), or it refuses the file (exit 1 for the numbers of `pwquality` and for each key of `auditd`, `chrony`, `ssh_client` and `$FileCreateMode`).
+*   **`chrony`.** `server` is the names of the `server`, `pool` and `peer` lines, sorted, with one space between.
+    `maxpoll` is the greatest of the source lines, where a line that sets none counts as 10, or `unset` when no line sets one.
+    `include`, `confdir` and `sourcedir` are followed.
 *   **`timesyncd`.** `NTP` is the words of all its lines, and an empty line starts again.
-*   **`ssh_client`.** Only a value outside every block, in `Host *` or in `Match all` counts. A `+`, `^` or `-` before a list changes the default list of `ssh`, for which the word `default` stands: `+a,b` prints `default,a,b`, `^a,b` prints `a,b,default` and `-a,b` prints `default,-a,-b`. So `list_has_any` finds what a line adds and not what it removes.
-*   **`aide`.** A path is `present` when a selection line names exactly it, with or without a final `$`. A line inside an `@@if` block, and an include with a path prefix, do not count. `@@x_include` runs a file that its owner can execute. The helper does not run it and skips it. Any other included file is read, also one that starts with `#!`. A `!` or `-` line that excludes the path is not seen, so the fact can say `present` for a file that `aide` does not watch.
-*   **`rsyslog`.** `input_imtcp`, `input_imudp` and `action_omfwd` are `present` or `unset`, never the arguments. An `input()` object or the directives `$InputTCPServerRun` and `$UDPServerRun` count as an input, with any argument. Loading the module alone does not count, because `rsyslog` then listens nowhere. An `action(type="omfwd")` whose `config.enabled` is missing or `on` and a legacy action `@host` or `@@host` count as forwarding. The parser follows the lexer of `rsyslog`: a `/*` or a `#` inside a directive or a legacy action, such as `$IncludeConfig /etc/rsyslog.d/*.conf`, starts no comment. A line that ends in `\` goes on in the next one, and an empty or blank line ends it. A line of more than 10238 bytes exits 1, because `rsyslog` splits it. A `config.enabled` of `omfwd` in backticks makes `action_omfwd` exit 1, unless another action forwards, because its value is not in the files. An `include` with `text=` or with a file name in backticks exits 1.
-*   **`$FileCreateMode`.** Each value applies to the file actions after it, so the fact is the bitwise OR of all values, as four octal digits, or `unset` with no directive. The default 0644 is part of the OR when a legacy file action stands where the default holds. A value that is not `0` and three octal digits exits 1. The directive does not change `action(type="omfile")`, so the fact says nothing about the mode of the files of such an action.
-*   **Includes.** Includes nest at most 16 deep, over at most 1024 files. A pattern that matches nothing adds no file. A missing file or folder is what the program makes of it: no file for `ssh_client`, for a `confdir` or `sourcedir` of `chrony`, for the folder of an `rsyslog` pattern and for an `rsyslog` include with `mode="optional"`, and exit 1 for every other include. An include with a relative path exits 1, except for `ssh_client`, which starts it at `/etc/ssh`. So does a pattern with a `\` or a character class such as `[[:alpha:]]`.
+*   **`ssh_client`.** Only a value outside every block, in `Host *` or in `Match all` counts.
+    A `+`, `^` or `-` before a list changes the default list of `ssh`, for which the word `default` stands: `+a,b` prints `default,a,b`, `^a,b` prints `a,b,default` and `-a,b` prints `default,-a,-b`.
+    So `list_has_any` finds what a line adds and not what it removes.
+*   **`aide`.** A path is `present` when a selection line names exactly it, with or without a final `$`.
+    A line inside an `@@if` block, and an include with a path prefix, do not count.
+    `@@x_include` runs a file that its owner can execute.
+    The helper does not run it and skips it.
+    Any other included file is read, also one that starts with `#!`.
+    A `!` or `-` line that excludes the path is not seen, so the fact can say `present` for a file that `aide` does not watch.
+*   **`rsyslog`.** `input_imtcp`, `input_imudp` and `action_omfwd` are `present` or `unset`, never the arguments.
+    An `input()` object or the directives `$InputTCPServerRun` and `$UDPServerRun` count as an input, with any argument.
+    Loading the module alone does not count, because `rsyslog` then listens nowhere.
+    An `action(type="omfwd")` whose `config.enabled` is missing or `on` and a legacy action `@host` or `@@host` count as forwarding.
+    The parser follows the lexer of `rsyslog`: a `/*` or a `#` inside a directive or a legacy action, such as `$IncludeConfig /etc/rsyslog.d/*.conf`, starts no comment.
+    A line that ends in `\` goes on in the next one, and an empty or blank line ends it.
+    A line of more than 10238 bytes exits 1, because `rsyslog` splits it.
+    A `config.enabled` of `omfwd` in backticks makes `action_omfwd` exit 1, unless another action forwards, because its value is not in the files.
+    An `include` with `text=` or with a file name in backticks exits 1.
+*   **`$FileCreateMode`.** Each value applies to the file actions after it, so the fact is the bitwise OR of all values, as four octal digits, or `unset` with no directive.
+    The default 0644 is part of the OR when a legacy file action stands where the default holds.
+    A value that is not `0` and three octal digits exits 1.
+    The directive does not change `action(type="omfile")`, so the fact says nothing about the mode of the files of such an action.
+*   **Includes.** Includes nest at most 16 deep, over at most 1024 files.
+    A pattern that matches nothing adds no file.
+    A missing file or folder is what the program makes of it: no file for `ssh_client`, for a `confdir` or `sourcedir` of `chrony`, for the folder of an `rsyslog` pattern and for an `rsyslog` include with `mode="optional"`, and exit 1 for every other include.
+    An include with a relative path exits 1, except for `ssh_client`, which starts it at `/etc/ssh`.
+    So does a pattern with a `\` or a character class such as `[[:alpha:]]`.
 
-How `pam_stack` reads a service: the helper looks for a service, an `include` and a `substack` in `/etc/pam.d`, then in `/usr/lib/pam.d`, and for an `@include` in `/etc/pam.d` only, as `libpam` does. The type prints in lower case without its `-`. A bracketed control prints as its pairs with commas between them and no blanks, as in `[success=1,default=ignore]`. A jump count prints as the file has it and is not counted again after the expansion. A missing include, a target with a `/`, a chain of more than 16 files, more than 4096 rules and a rule that PAM cannot use exit 1, so the helper never prints a stack that PAM does not run.
+How `pam_stack` reads a service: the helper looks for a service, an `include` and a `substack` in `/etc/pam.d`, then in `/usr/lib/pam.d`, and for an `@include` in `/etc/pam.d` only, as `libpam` does.
+The type prints in lower case without its `-`.
+A bracketed control prints as its pairs with commas between them and no blanks, as in `[success=1,default=ignore]`.
+A jump count prints as the file has it and is not counted again after the expansion.
+A missing include, a target with a `/`, a chain of more than 16 files, more than 4096 rules and a rule that PAM cannot use exit 1, so the helper never prints a stack that PAM does not run.
 
-The arguments of a PAM module are free text and can hold a password. So the fourth field holds only the arguments of the table `PAM_ARGUMENTS`, in their order, with a comma between them: flags such as `nullok`, numbers such as `remember=5`, and `group=`. Any other argument prints as `<blanked>`, with its name. An argument that holds a comma or a blank is blanked too, so `word_present` and `word_missing` find an argument at any place in the field. For `pam_unix.so`, a word that starts with `nullok`, such as `nullok_secure`, prints `nullok`, because the module compares only those letters.
+The arguments of a PAM module are free text and can hold a password.
+So the fourth field holds only the arguments of the table `PAM_ARGUMENTS`, in their order, with a comma between them: flags such as `nullok`, numbers such as `remember=5`, and `group=`.
+Any other argument prints as `<blanked>`, with its name.
+An argument that holds a comma or a blank is blanked too, so `word_present` and `word_missing` find an argument at any place in the field.
+For `pam_unix.so`, a word that starts with `nullok`, such as `nullok_secure`, prints `nullok`, because the module compares only those letters.
 
-`limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins. A line for a user or a group does not count.
+`limits` reads `/etc/security/limits.conf`, then the `*.conf` files of `/etc/security/limits.d` by name, and the last line for `*` wins.
+A line for a user or a group does not count.
 
 **File metadata.** The values of `file_meta` and `glob_meta` have these rules:
 
-*   **Type.** `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`. The last name of a path is never followed, so a link prints as `link` with mode `0777`. Links in the folders above it are followed. `/bin`, `/sbin`, `/lib` and `/lib64` of the tables print as links on both distributions.
+*   **Type.** `file`, `directory`, `link`, `fifo`, `socket`, `char-device`, `block-device` or `unknown`.
+    The last name of a path is never followed, so a link prints as `link` with mode `0777`.
+    Links in the folders above it are followed.
+    `/bin`, `/sbin`, `/lib` and `/lib64` of the tables print as links on both distributions.
 *   **Mode.** `st_mode & 0o7777`, so setuid, setgid and sticky are in the first digit.
-*   **Owner and group.** The name that `getent` gives for the id, asked once per id and fact read. An id that `getent` reports as unknown (exit 2) prints as its number. Any other failure of `getent`, or a line of another form, makes the fact unreadable.
-*   **One word per field.** Each byte of a path or a name outside `!` to `~`, and the backslash, prints as a backslash and three octal digits, such as `\040` for a space. So a file name cannot forge a field or a line. The bytes of a path are escaped as they are, so two paths never print alike. The output of `getent` is read as text first, so bytes of an owner or group name that are not valid UTF-8 print as `\357\277\275`, the escape of U+FFFD. Two names that differ only in such bytes print alike.
-*   **Errors.** A path that does not exist, or that goes through a file, is `absent` or no match. Any other error of `lstat` or of listing a folder makes the fact unreadable, so a path that cannot be read never prints as `absent`. A match that is gone before its `lstat` is left out.
+*   **Owner and group.** The name that `getent` gives for the id, asked once per id and fact read.
+    An id that `getent` reports as unknown (exit 2) prints as its number.
+    Any other failure of `getent`, or a line of another form, makes the fact unreadable.
+*   **One word per field.** Each byte of a path or a name outside `!` to `~`, and the backslash, prints as a backslash and three octal digits, such as `\040` for a space.
+    So a file name cannot forge a field or a line.
+    The bytes of a path are escaped as they are, so two paths never print alike.
+    The output of `getent` is read as text first, so bytes of an owner or group name that are not valid UTF-8 print as `\357\277\275`, the escape of U+FFFD.
+    Two names that differ only in such bytes print alike.
+*   **Errors.** A path that does not exist, or that goes through a file, is `absent` or no match.
+    Any other error of `lstat` or of listing a folder makes the fact unreadable, so a path that cannot be read never prints as `absent`.
+    A match that is gone before its `lstat` is left out.
 *   **Patterns.** `*` does not match a name that starts with `.`.
 
-No area file reads the two facts yet. Of the comparisons, `equals`, `not_equals`, `in` and `not_in` fit both today, and `has_line` and `lacks_line` fit `glob_meta`. The comparisons of their fields, `any_line` and `no_line` included, are not built yet, and the loader refuses them.
+No area file reads the two facts yet.
+Of the comparisons, `equals`, `not_equals`, `in` and `not_in` fit both today, and `has_line` and `lacks_line` fit `glob_meta`.
+The comparisons of their fields, `any_line` and `no_line` included, are not built yet, and the loader refuses them.
 
-**Sudo values.** `sudo_defaults` and `sudo_rules` print `none` or lines of fields with one blank between them. A word has the escapes of "File metadata": each byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits. In a list, a comma inside a member prints as `\054`. So a name or a path never splits a field or a list.
+**Sudo values.** `sudo_defaults` and `sudo_rules` print `none` or lines of fields with one blank between them.
+A word has the escapes of "File metadata": each byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
+In a list, a comma inside a member prints as `\054`.
+So a name or a path never splits a field or a list.
 
 A line of `sudo_defaults` has three fields, and the lines are sorted:
 
 1.  The name of the setting, with `!` in front when it is negated (`!use_pty`).
-2.  `-` for a flag or a negated setting, `set` for a setting with a value. The value itself only for the names of the table `SUDO_DEFAULT_VALUES`, `logfile` and `timestamp_timeout`, because `env_keep`, `passprompt` and others are free text that can hold a secret. `timestamp_timeout` is a whole number, rounded away from zero (`15.5` is `16`, `-0.5` is `-1`), and any text that is not a decimal number is `set`.
-3.  The scope: `all`, `user`, `host`, `runas` or `command`, from `Defaults`, `Defaults:`, `Defaults@`, `Defaults>` and `Defaults!`. A check for a setting that must hold for everyone also asks for `all`. For the scope `all`, the last entry of a name wins, as in sudo. Entries of the other scopes are all printed, without the names that they bind.
+2.  `-` for a flag or a negated setting, `set` for a setting with a value.
+    The value itself only for the names of the table `SUDO_DEFAULT_VALUES`, `logfile` and `timestamp_timeout`, because `env_keep`, `passprompt` and others are free text that can hold a secret.
+    `timestamp_timeout` is a whole number, rounded away from zero (`15.5` is `16`, `-0.5` is `-1`), and any text that is not a decimal number is `set`.
+3.  The scope: `all`, `user`, `host`, `runas` or `command`, from `Defaults`, `Defaults:`, `Defaults@`, `Defaults>` and `Defaults!`.
+    A check for a setting that must hold for everyone also asks for `all`.
+    For the scope `all`, the last entry of a name wins, as in sudo.
+    Entries of the other scopes are all printed, without the names that they bind.
 
-A line of `sudo_rules` has five fields, and the lines are in the order that sudo reads them. Of identical lines only the last stays, because the last match wins:
+A line of `sudo_rules` has five fields, and the lines are in the order that sudo reads them.
+Of identical lines only the last stays, because the last match wins:
 
 1.  The file: `/etc/sudoers.d/<name>` when that drop-in gives the rule, itself or through a file that it includes, else `/etc/sudoers`, also for a rule from any other included file.
-2.  The user list, aliases expanded, with commas between the members and `!` kept. `%!sudo` is a member of a negated alias: everyone outside the group `sudo`.
-3.  The run-as part: `<users>`, `<users>:<groups>`, `:<groups>`, `()` for an empty one, which allows only the users themselves, or `-` for none, which means the default run-as user: root, unless the setting `runas_default` names another user. Inside a name, a parenthesis and a colon print as `\050`, `\051` and `\072` here.
-4.  The tags in force for the command, with commas between them (`NOPASSWD,SETENV`), or `-`. `!authenticate` is a setting and no tag, so it is in `sudo_defaults`.
+2.  The user list, aliases expanded, with commas between the members and `!` kept.
+    `%!sudo` is a member of a negated alias: everyone outside the group `sudo`.
+3.  The run-as part: `<users>`, `<users>:<groups>`, `:<groups>`, `()` for an empty one, which allows only the users themselves, or `-` for none, which means the default run-as user: root, unless the setting `runas_default` names another user.
+    Inside a name, a parenthesis and a colon print as `\050`, `\051` and `\072` here.
+4.  The tags in force for the command, with commas between them (`NOPASSWD,SETENV`), or `-`.
+    `!authenticate` is a setting and no tag, so it is in `sudo_defaults`.
 5.  The command without its digest and arguments: `ALL`, a path, a `^...$` pattern, `sudoedit`, `list` or the name of an undefined alias, with `!` kept.
 
-Hosts and options such as `NOTAFTER=` are left out, so a rule for another host or an expired rule still shows. Of `/etc/sudoers.d/seawall`, the helper leaves out only the rules that `helper/sudoers.d/seawall` installs, compared by their full text. Every other rule there shows under the name of that file: an added rule, a changed copy, a rule of an earlier version and a rule of a file that it includes. A rule for `seawall-read` in another file shows too. `cvtsudoers` prints nothing when any sudoers file has a syntax error. The fact then cannot be read, and neither can it when the output has a form that the parser does not know. A rule is never skipped.
+Hosts and options such as `NOTAFTER=` are left out, so a rule for another host or an expired rule still shows.
+Of `/etc/sudoers.d/seawall`, the helper leaves out only the rules that `helper/sudoers.d/seawall` installs, compared by their full text.
+Every other rule there shows under the name of that file: an added rule, a changed copy, a rule of an earlier version and a rule of a file that it includes.
+A rule for `seawall-read` in another file shows too.
+`cvtsudoers` prints nothing when any sudoers file has a syntax error.
+The fact then cannot be read, and neither can it when the output has a form that the parser does not know.
+A rule is never skipped.
 
 **Sources and parsers.** Each new fact has a parser module in `crates/protocol/src/parse/` with fixtures in `crates/protocol/tests/fixtures/<module>/`, taken from both range images and with secrets added:
 
@@ -506,27 +934,74 @@ Hosts and options such as `NOTAFTER=` are left out, so a rule for another host o
 
 The base design's 7 facts keep their logic, in the modules `os_release`, `sshd`, `passwd_shadow`, `dpkg_status`, `ss` and `nft`.
 
-**The account and login facts.** The lines of `accounts`, `groups`, `shells`, `root_path` and `shell_settings` have a fixed number of fields, 15, 3, 1, 5 and 3, separated by one space, and no empty field, because the comparisons split a line on single spaces. In a name, a path or a shell, any byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits. A line of `/etc/passwd`, `/etc/shadow` or `/etc/group` of an unexpected form makes the fact exit 1, so no line is left out in silence. [helper/install.md](../../helper/install.md) says how each file is read and what the facts do not see.
+**The account and login facts.** The lines of `accounts`, `groups`, `shells`, `root_path` and `shell_settings` have a fixed number of fields, 15, 3, 1, 5 and 3, separated by one space, and no empty field, because the comparisons split a line on single spaces.
+In a name, a path or a shell, any byte outside `!` to `~`, and the backslash, prints as a backslash and three octal digits.
+A line of `/etc/passwd`, `/etc/shadow` or `/etc/group` of an unexpected form makes the fact exit 1, so no line is left out in silence.
+[helper/install.md](../../helper/install.md) says how each file is read and what the facts do not see.
 
-The raw outputs of these sources on freshly provisioned clean machines of Debian 13 and Ubuntu 24.04 are in `crates/checks/tests/fixtures/range/`, and each parser copies its fixtures from them. The firewall fixtures of `nft_input` were recorded in containers, because the clean machines have no firewall.
+The raw outputs of these sources on freshly provisioned clean machines of Debian 13 and Ubuntu 24.04 are in `crates/checks/tests/fixtures/range/`, and each parser copies its fixtures from them.
+The firewall fixtures of `nft_input` were recorded in containers, because the clean machines have no firewall.
 
 ### Firewall values
 
-The facts `listening_ports`, `firewall_input` and `seawall_tables` read the text form of `nft list ruleset`, as `listening` does. The JSON form does not show the ports of ufw's multi-port rules, and `nft` of Ubuntu 24.04 does not print the `dormant` flag in it. The helper reads the tables of the families `ip`, `ip6` and `inet`, leaves out tables with `flags dormant`, and follows each input base chain through its jumps and gotos. The matches of a jump count for every rule that it leads to. When the helper is unsure, each field has the value that gives a finding: policy `accept`, `loopback_guard`, `ssh_limit` and `ruled` `no`, unit `-`, and table `missing`. A ruleset or `ss` output of another structure exits 1.
+The facts `listening_ports`, `firewall_input` and `seawall_tables` read the text form of `nft list ruleset`, as `listening` does.
+The JSON form does not show the ports of ufw's multi-port rules, and `nft` of Ubuntu 24.04 does not print the `dormant` flag in it.
+The helper reads the tables of the families `ip`, `ip6` and `inet`, leaves out tables with `flags dormant`, and follows each input base chain through its jumps and gotos.
+The matches of a jump count for every rule that it leads to.
+When the helper is unsure, each field has the value that gives a finding: policy `accept`, `loopback_guard`, `ssh_limit` and `ruled` `no`, unit `-`, and table `missing`.
+A ruleset or `ss` output of another structure exits 1.
 
-The text differs between nftables versions. nftables 1.0.2 of Ubuntu 22.04 prints a match that it does not know as a comment, such as `# recent: SET name: ...`, and newer versions print `xt match recent`. The helper reads both forms of `recent`, and it keeps a rule whose line starts with such a comment. Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`. The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`. Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
+The text differs between nftables versions.
+nftables 1.0.2 of Ubuntu 22.04 prints a match that it does not know as a comment, such as `# recent: SET name: ...`, and newer versions print `xt match recent`.
+The helper reads both forms of `recent`, and it keeps a rule whose line starts with such a comment.
+Any other comment is an unknown match, and none of its words is read as a part of the rule: the name of a set or of a `recent` list can be `accept` or `reject`.
+The matches after a comment count when its end is clear, as for `recent`, `match-set` and `#conn`.
+Otherwise they are left out up to the counter, which leaves the accept or jump of the rule with fewer matches, so an open port is not hidden.
 
-*   **Unit.** The unit comes from the `0::` line of `/proc/<pid>/cgroup` of each process that holds the socket: the outermost part of the path that ends in `.service` or `.scope`, so a service cannot take another name with a folder of its own. Pid 1 does not count when another process holds the socket too, as with socket activation. The unit is `-` when `ss` names no process, a process has gone, the processes have different units, or the process name does not let the helper read the line for certain. A process chooses its own name.
-*   **Ruled.** An accept that an input base chain reaches names the port for that protocol, by a value, a range, a set or a verdict map, and can let in a new packet from another interface than `lo`. The value is `yes` only when such an accept is there for each address family that the socket serves, so a rule for IPv4 only does not rule the port of an IPv6 socket. The addresses `*`, `[::]` and an IPv4-mapped address count for both families. A port match that covers more than half of all ports names none. So the table of `firewall_restrict_port`, which accepts every port but one, does not make every port ruled.
-*   **Manager.** `ufw` when an input base chain leads to `ufw-before-input` or `ufw6-before-input` and that chain has a rule. A disabled ufw leaves the chain empty. The chain `INPUT` that ufw writes for IPv6 with `IPV6=no` belongs to ufw too. `firewalld` when the table `inet firewalld` has an input base chain. `nftables` when another input base chain has `policy drop` or reaches an accept, a table of Seawall included. A chain that only drops or rejects, such as that of fail2ban, is no manager. Two or more give `mixed`.
-*   **Policy.** `drop` when IPv4 and IPv6 each have an input base chain with `policy drop` that no broad accept opens. An accept is broad unless one of these matches narrows it: a source address, a multicast or broadcast destination, a destination port match of at most half of all ports, a protocol other than TCP and UDP, the interface `lo` alone, or a `ct state` with neither `new` nor `untracked`. No other match narrows an accept, and nor does a negated one. Accepts that only a source address or a destination port narrows are also judged together, for TCP and for UDP: they are broad when they let every source address reach more than half of all ports. So `tcp dport 0-32767 accept` with `tcp dport 32768-65535 accept` is broad, and so are two accepts that each take half of the source addresses. An accept of everything on an interface other than `lo` is broad, because the helper cannot tell a VPN interface from a public one. firewalld has `policy accept` and ends in a reject, so it gives `accept`.
-*   **`loopback_guard`.** `yes` when, for IPv4 and for IPv6, an input base chain drops all of `127.0.0.0/8` or `::1` before an accept opens the guard. The drop counts only when it has no match but the source and an interface other than `lo`. The end of a chain with `policy drop` counts as the drop. An accept opens the guard when it takes new TCP or UDP packets that can have a loopback source and come from another interface than `lo`. An accept to a multicast address or of a DHCP client reply does not open it, because ufw has both before the rules that a person adds. So such packets can come in with a forged loopback source when the value is `yes`.
-*   **`ssh_limit`.** `yes` when ufw is active, at least one address family has a limit rule for TCP port 22, and each other family has one too or lets in no new connection to TCP port 22 except from `lo`. A limit rule leads to `ufw-user-limit` or `ufw6-user-limit` and matches only TCP, the port, `ct state new` and `recent`. A rule for one source or one interface limits only some connections and does not count. An accept of TCP port 22 before the rule makes the value `no`, unless it has a source match, which is an exemption that a person chose.
-*   **`loaded`.** The table `inet <name>` has an input base chain with at least one rule. The file `<name>.nft` gives the name, `seawall-<plan id>`, and the helper does not read its content. Another file name is left out, and an absent folder gives `none`. A link in place of the folder exits 1.
+*   **Unit.** The unit comes from the `0::` line of `/proc/<pid>/cgroup` of each process that holds the socket: the outermost part of the path that ends in `.service` or `.scope`, so a service cannot take another name with a folder of its own.
+    Pid 1 does not count when another process holds the socket too, as with socket activation.
+    The unit is `-` when `ss` names no process, a process has gone, the processes have different units, or the process name does not let the helper read the line for certain.
+    A process chooses its own name.
+*   **Ruled.** An accept that an input base chain reaches names the port for that protocol, by a value, a range, a set or a verdict map, and can let in a new packet from another interface than `lo`.
+    The value is `yes` only when such an accept is there for each address family that the socket serves, so a rule for IPv4 only does not rule the port of an IPv6 socket.
+    The addresses `*`, `[::]` and an IPv4-mapped address count for both families.
+    A port match that covers more than half of all ports names none.
+    So the table of `firewall_restrict_port`, which accepts every port but one, does not make every port ruled.
+*   **Manager.** `ufw` when an input base chain leads to `ufw-before-input` or `ufw6-before-input` and that chain has a rule.
+    A disabled ufw leaves the chain empty.
+    The chain `INPUT` that ufw writes for IPv6 with `IPV6=no` belongs to ufw too.
+    `firewalld` when the table `inet firewalld` has an input base chain.
+    `nftables` when another input base chain has `policy drop` or reaches an accept, a table of Seawall included.
+    A chain that only drops or rejects, such as that of fail2ban, is no manager.
+    Two or more give `mixed`.
+*   **Policy.** `drop` when IPv4 and IPv6 each have an input base chain with `policy drop` that no broad accept opens.
+    An accept is broad unless one of these matches narrows it: a source address, a multicast or broadcast destination, a destination port match of at most half of all ports, a protocol other than TCP and UDP, the interface `lo` alone, or a `ct state` with neither `new` nor `untracked`.
+    No other match narrows an accept, and nor does a negated one.
+    Accepts that only a source address or a destination port narrows are also judged together, for TCP and for UDP: they are broad when they let every source address reach more than half of all ports.
+    So `tcp dport 0-32767 accept` with `tcp dport 32768-65535 accept` is broad, and so are two accepts that each take half of the source addresses.
+    An accept of everything on an interface other than `lo` is broad, because the helper cannot tell a VPN interface from a public one.
+    firewalld has `policy accept` and ends in a reject, so it gives `accept`.
+*   **`loopback_guard`.** `yes` when, for IPv4 and for IPv6, an input base chain drops all of `127.0.0.0/8` or `::1` before an accept opens the guard.
+    The drop counts only when it has no match but the source and an interface other than `lo`.
+    The end of a chain with `policy drop` counts as the drop.
+    An accept opens the guard when it takes new TCP or UDP packets that can have a loopback source and come from another interface than `lo`.
+    An accept to a multicast address or of a DHCP client reply does not open it, because ufw has both before the rules that a person adds.
+    So such packets can come in with a forged loopback source when the value is `yes`.
+*   **`ssh_limit`.** `yes` when ufw is active, at least one address family has a limit rule for TCP port 22, and each other family has one too or lets in no new connection to TCP port 22 except from `lo`.
+    A limit rule leads to `ufw-user-limit` or `ufw6-user-limit` and matches only TCP, the port, `ct state new` and `recent`.
+    A rule for one source or one interface limits only some connections and does not count.
+    An accept of TCP port 22 before the rule makes the value `no`, unless it has a source match, which is an exemption that a person chose.
+*   **`loaded`.** The table `inet <name>` has an input base chain with at least one rule.
+    The file `<name>.nft` gives the name, `seawall-<plan id>`, and the helper does not read its content.
+    Another file name is left out, and an absent folder gives `none`.
+    A link in place of the folder exits 1.
 
-Rules that ufw loads through `iptables-legacy` are not in `nft list ruleset`, so the manager is `none` and the policy `accept`. A filter outside nftables, such as a cloud firewall, is not seen.
+Rules that ufw loads through `iptables-legacy` are not in `nft list ruleset`, so the manager is `none` and the policy `accept`.
+A filter outside nftables, such as a cloud firewall, is not seen.
 
-`iptables-legacy` is the default of Ubuntu 20.04. Most checks then err towards a finding, but two can be `clean` by mistake: `firewall-ufw-rate-limit`, when such a ufw does not limit SSH, and `firewall-one-manager`, when such a ufw stands beside another manager. So neither check can list `ubuntu 20.04` before the helper detects legacy rules, for example by giving an uncertain manager.
+`iptables-legacy` is the default of Ubuntu 20.04.
+Most checks then err towards a finding, but two can be `clean` by mistake: `firewall-ufw-rate-limit`, when such a ufw does not limit SSH, and `firewall-one-manager`, when such a ufw stands beside another manager.
+So neither check can list `ubuntu 20.04` before the helper detects legacy rules, for example by giving an uncertain manager.
 
 ### The scan
 
@@ -534,21 +1009,38 @@ Not built yet.
 
 The fact `scan` walks the local file systems once and collects every class on the way:
 
-*   `setuid <mode> <owner> <group> <package or none> <verified, modified or unknown> <path>`: a file with the setuid or setgid bit. The package comes from `/var/lib/dpkg/info/*.list`. The helper runs `dpkg --verify <package>` once for each owning package, at most 64, and marks the file `modified` when `dpkg` lists it.
+*   `setuid <mode> <owner> <group> <package or none> <verified, modified or unknown> <path>`: a file with the setuid or setgid bit.
+    The package comes from `/var/lib/dpkg/info/*.list`.
+    The helper runs `dpkg --verify <package>` once for each owning package, at most 64, and marks the file `modified` when `dpkg` lists it.
 *   `world_writable <mode> <owner> <group> <path>`: a regular file writable by others.
 *   `sticky_missing <mode> <owner> <group> <path>`: a folder writable by others without the sticky bit.
-*   `unowned <uid> <gid> <path>` and `unresolved <uid> <gid> <path>`: a file whose owner or group is not in `/etc/passwd` or `/etc/group`. The static helper has no name service, so it asks `/usr/bin/getent passwd <uid>` and `getent group <gid>` once for each such id, at most 256 ids [Assumption A11]. An id that `getent` finds is not printed. An id that `getent` reports as unknown is `unowned`. An id that `getent` did not answer is `unresolved`, and the `unowned` check is `check_failed` with `owner_lookup_failed` when only `unresolved` lines remain.
+*   `unowned <uid> <gid> <path>` and `unresolved <uid> <gid> <path>`: a file whose owner or group is not in `/etc/passwd` or `/etc/group`.
+    The static helper has no name service, so it asks `/usr/bin/getent passwd <uid>` and `getent group <gid>` once for each such id, at most 256 ids [Assumption A11].
+    An id that `getent` finds is not printed.
+    An id that `getent` reports as unknown is `unowned`.
+    An id that `getent` did not answer is `unresolved`, and the `unowned` check is `check_failed` with `owner_lookup_failed` when only `unresolved` lines remain.
 *   `log_file <mode> <owner> <group> <path>`: a regular file under `/var/log/` whose mode is wider than 0640, except `wtmp`, `btmp` and `lastlog`, whose modes the login tools need.
 
-**Order and limits.** The local file systems are the mounts whose type is `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` or `vfat`. The walk starts with the root file system, then the others in `findmnt` order, opens each folder with no-follow, stays on the mount it started on, and skips the paths of its arguments. It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ioprio_set` [Assumption A10]. A path with a byte outside printable ASCII is printed as `<unprintable>`. For each class, the helper prints its first 2000 lines, then `count <class> <n>` and `sha256 <class> <hex>` over every line of the class. The last line is `complete`, or `incomplete deadline` after 240 seconds, or `incomplete output_limit`.
+**Order and limits.** The local file systems are the mounts whose type is `ext2`, `ext3`, `ext4`, `xfs`, `btrfs`, `f2fs`, `zfs`, `tmpfs` or `vfat`.
+The walk starts with the root file system, then the others in `findmnt` order, opens each folder with no-follow, stays on the mount it started on, and skips the paths of its arguments.
+It lowers its CPU priority to the lowest with `setpriority` and its I/O class to idle with `ioprio_set` [Assumption A10].
+A path with a byte outside printable ASCII is printed as `<unprintable>`.
+For each class, the helper prints its first 2000 lines, then `count <class> <n>` and `sha256 <class> <hex>` over every line of the class.
+The last line is `complete`, or `incomplete deadline` after 240 seconds, or `incomplete output_limit`.
 
-**Excluded paths.** The scope file gets `scan_exclude` per target, a list of 0 to 16 absolute paths, such as a large data volume. The gateway passes it as the `scan` argument, and the read line records it.
+**Excluded paths.** The scope file gets `scan_exclude` per target, a list of 0 to 16 absolute paths, such as a large data volume.
+The gateway passes it as the `scan` argument, and the read line records it.
 
-**States.** A check that reads `scan` is a `finding` when its class has a line, whether the scan was complete or not. It is `clean` only when the scan is `complete` and the class is empty. A class that is empty in an incomplete scan gives `not_checked` with `scan_incomplete`. The range case `scan` requires `complete` on a machine with 200000 planted files.
+**States.** A check that reads `scan` is a `finding` when its class has a line, whether the scan was complete or not.
+It is `clean` only when the scan is `complete` and the class is empty.
+A class that is empty in an incomplete scan gives `not_checked` with `scan_incomplete`.
+The range case `scan` requires `complete` on a machine with 200000 planted files.
 
 ### Step types
 
-Each new step type follows the base design's `apply` order, with the signature first: check the input, check the signed plan, refuse a plan id with a saved state or a loaded timer, check the allow file and the precondition, refuse a busy object, save the prior state, schedule the reverse, perform the step through a no-follow descriptor, check that it took effect, and restore when it did not. A file that a step writes has `seawall` and the setting id in its name, so an operator can tell it apart and `seawall uninstall` can list it. Every step type is guarded ("The lock-out guard on every step").
+Each new step type follows the base design's `apply` order, with the signature first: check the input, check the signed plan, refuse a plan id with a saved state or a loaded timer, check the allow file and the precondition, refuse a busy object, save the prior state, schedule the reverse, perform the step through a no-follow descriptor, check that it took effect, and restore when it did not.
+A file that a step writes has `seawall` and the setting id in its name, so an operator can tell it apart and `seawall uninstall` can list it.
+Every step type is guarded ("The lock-out guard on every step").
 
 | Step type | Argument | What it does | Saved prior state | Reverse | Status |
 | --- | --- | --- | --- | --- | --- |
@@ -571,52 +1063,121 @@ Each new step type follows the base design's `apply` order, with the signature f
 | `mount_option_add` | Table `mounts`: the mount point, then `nodev`, `nosuid` or `noexec`, for example `tmp nodev` | Writes a drop-in for the mount unit with the next-boot options plus the new one, `systemctl daemon-reload`, `mount -o remount,<option>`. Ships only if A2 holds | Whether the drop-in existed, the running options | Removes the drop-in, `daemon-reload`, `mount -o remount` with the opposite option (`dev`, `suid` or `exec`) when the running options did not have the new one | not built yet |
 | `ssh_disable_password_login` | None | Unchanged | Unchanged | Unchanged | built |
 
-**Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs. Today `STEP_TYPES` holds all 18 step types, and `IMPLEMENTED_STEPS` the base design's 3. Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`. The area-file loader refuses it too, except `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `service_disable` and `firewall_default_drop`. The checks with `sshd_set`, `config_set` and `service_disable` are built with their setting or unit. `Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`. `retest` does not select such a finding, so a person who made the change runs `seawall check` to read it again. The `advice` list of a plan request for more than one finding is not built yet. A step type joins the list in the same change that implements it.
+**Staging.** `crates/protocol` declares each step type and its tables, with `IMPLEMENTED_STEPS` listing those that the helper performs.
+Today `STEP_TYPES` holds all 18 step types, and `IMPLEMENTED_STEPS` the base design's 3.
+Until a step type is in that list, `StepType::implemented` does not give it, so every part that takes a step type by its name refuses it as an unknown one: the helper with exit 64, the executor with `malformed_request`, and the plan block with `plan_malformed`.
+The area-file loader refuses it too, except `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `service_disable` and `firewall_default_drop`.
+The checks with `sshd_set`, `config_set` and `service_disable` are built with their setting or unit.
+`Check::plan` returns no plan for such a check: `fix_plan` writes the check line of the finding, then refuses with `fix_not_yet_available`, with the check line in `lines` and the advice of the finding in `detail`.
+`retest` does not select such a finding, so a person who made the change runs `seawall check` to read it again.
+The `advice` list of a plan request for more than one finding is not built yet.
+A step type joins the list in the same change that implements it.
 
-**Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment. An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused. Of the values behind the names, the paths of `paths` and the patterns of `globs` are built, as `PATH_FILES` and `GLOB_PATTERNS`, which `file_meta` and `glob_meta` read. `PATH_FILES` also holds `at_allow` and `hosts_equiv`, which a check reads and no step type changes. The other values (maximum modes, owners, groups, unit names, configuration lines) are not built yet: each comes with the code that performs its step type. The worst effect of an entry on the fix card is not built yet either. The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal. Examples:
+**Tables.** `crates/protocol/src/tables.rs` holds the name of each table entry, with its worst effect as a doc comment.
+An entry of `config_settings` and of `mounts` is a pair of words, so a pair that is not in the table, such as `var noexec`, is refused.
+Of the values behind the names, the paths of `paths` and the patterns of `globs` are built, as `PATH_FILES` and `GLOB_PATTERNS`, which `file_meta` and `glob_meta` read.
+`PATH_FILES` also holds `at_allow` and `hosts_equiv`, which a check reads and no step type changes.
+The other values (maximum modes, owners, groups, unit names, configuration lines) are not built yet: each comes with the code that performs its step type.
+The worst effect of an entry on the fix card is not built yet either.
+The Fix column of [check_library_catalogue.md](check_library_catalogue.md) names every entry, and `crates/protocol/tests/tables_tests.rs` keeps the two equal.
+Examples:
 
 *   `sshd_settings`: `permitrootlogin-no`, `permitemptypasswords-no`, `hostbasedauthentication-no`, `ignorerhosts-yes`, `permituserenvironment-no`, `x11forwarding-no`, `allowtcpforwarding-no`, `maxauthtries-4`, `maxsessions-10`, `maxstartups-10-30-60`, `logingracetime-60`, `clientaliveinterval-300`, `clientalivecountmax-1`, `x11uselocalhost-yes`, `loglevel-verbose`, `usepam-yes`, `gssapiauthentication-no`, `banner-issue-net`, and `ciphers-no-weak`, `macs-no-weak` and `kexalgorithms-no-weak`, which remove weak algorithms with the `-` prefix [Assumption A5].
 *   `sysctl_settings`: the IPv4 and IPv6 redirect, source-route, forwarding, martian-logging, reverse-path, SYN-cookie, broadcast-ICMP and router-advertisement keys, and `kernel.randomize_va_space`, `kernel.yama.ptrace_scope`, `kernel.kptr_restrict`, `kernel.dmesg_restrict`, `kernel.unprivileged_bpf_disabled`, `net.core.bpf_jit_harden`, `fs.suid_dumpable`, `fs.protected_hardlinks`, `fs.protected_symlinks`, `fs.protected_fifos`, `fs.protected_regular`.
-*   `units_disable`: `apport`, `autofs`, `avahi`, `bluetooth`, `chrony`, `ctrl-alt-del`, `cups`, `dhcp-server`, `dns-server`, `dnsmasq`, `ftp-server`, `inetd`, `journal-remote`, `kdump`, `ldap-server`, `mail-imap`, `nfs-server`, `nis-server`, `rpcbind`, `rsync-server`, `samba`, `snmp`, `systemd-timesyncd`, `telnet-server`, `tftp-server`, `web-proxy`, `web-server`, `x-display-manager`. An entry is a name of its own, not a unit name: `dhcp-server` stands for the units of each DHCP server package. `chrony` and `systemd-timesyncd` are there for a second time daemon. The units of `ssh`, `systemd-*` except those of `systemd-timesyncd` and `journal-remote`, `cron` and `seawall-*` are never behind an entry.
-*   `modules`: `cramfs`, `freevxfs`, `hfs`, `hfsplus`, `jffs2`, `udf`, `usb-storage`, `dccp`, `sctp`, `rds`, `tipc`, `squashfs`. `squashfs` and `udf` are `strict` only, and `kmod_disable` refuses `squashfs` while `snapd.service` is active, because snaps mount it.
-*   `audit_rulesets`: `time-change`, `identity`, `system-locale`, `mac-policy`, `logins`, `session`, `perm-mod`, `access`, `mounts`, `delete`, `sudoers`, `sudo-log`, `modules`, `cron`, `journal`, `perm-tools`, `priv-standard`. `priv-standard` covers the standard paths of privileged commands that exist on both distributions. A ruleset of each target's own setuid files is not a table entry, and its check is human-only.
+*   `units_disable`: `apport`, `autofs`, `avahi`, `bluetooth`, `chrony`, `ctrl-alt-del`, `cups`, `dhcp-server`, `dns-server`, `dnsmasq`, `ftp-server`, `inetd`, `journal-remote`, `kdump`, `ldap-server`, `mail-imap`, `nfs-server`, `nis-server`, `rpcbind`, `rsync-server`, `samba`, `snmp`, `systemd-timesyncd`, `telnet-server`, `tftp-server`, `web-proxy`, `web-server`, `x-display-manager`.
+    An entry is a name of its own, not a unit name: `dhcp-server` stands for the units of each DHCP server package.
+    `chrony` and `systemd-timesyncd` are there for a second time daemon.
+    The units of `ssh`, `systemd-*` except those of `systemd-timesyncd` and `journal-remote`, `cron` and `seawall-*` are never behind an entry.
+*   `modules`: `cramfs`, `freevxfs`, `hfs`, `hfsplus`, `jffs2`, `udf`, `usb-storage`, `dccp`, `sctp`, `rds`, `tipc`, `squashfs`.
+    `squashfs` and `udf` are `strict` only, and `kmod_disable` refuses `squashfs` while `snapd.service` is active, because snaps mount it.
+*   `audit_rulesets`: `time-change`, `identity`, `system-locale`, `mac-policy`, `logins`, `session`, `perm-mod`, `access`, `mounts`, `delete`, `sudoers`, `sudo-log`, `modules`, `cron`, `journal`, `perm-tools`, `priv-standard`.
+    `priv-standard` covers the standard paths of privileged commands that exist on both distributions.
+    A ruleset of each target's own setuid files is not a table entry, and its check is human-only.
 
 ### The lock-out guard on every step
 
-In the base design, two step types carry a guard delay, and a reboot cleared their change because it lived only in the running state. With the check library, step types write files that a boot reads (`sysctl.d`, `modprobe.d`, `sshd_config.d`, the firewall files), and several can cut the tool's way in: SSH, PAM through `faillock` and `login.defs`, `sudo`, the shadow file through `file_restrict`, mounts. `firewall_restrict_port` needs no boot-time reverse, because only `confirm` writes its file. For the others, not built yet:
+In the base design, two step types carry a guard delay, and a reboot cleared their change because it lived only in the running state.
+With the check library, step types write files that a boot reads (`sysctl.d`, `modprobe.d`, `sshd_config.d`, the firewall files), and several can cut the tool's way in: SSH, PAM through `faillock` and `login.defs`, `sudo`, the shadow file through `file_restrict`, mounts.
+`firewall_restrict_port` needs no boot-time reverse, because only `confirm` writes its file.
+For the others, not built yet:
 
-*   **Every `apply` takes a guard delay** (30 to 3600 seconds, the base design's `guard_delay_seconds`), and the helper starts the transient reverse timer for every step type. The gateway sends `confirm` after the health checks pass, as it does for the base design's two guarded steps.
-*   **`helper/seawall-guard.service`** is installed with the helper. It is a static unit, `DefaultDependencies=no`, `After=local-fs.target`, `Before=sysinit.target systemd-sysctl.service systemd-modules-load.service ssh.service seawall-firewall.service` [Assumption A1], and runs `seawall-helper reverse --boot`. That form reverses every saved state that has no confirm marker, newest first, and leaves the `reverse-failed` marker for any it cannot reverse. So a change that was applied but not confirmed before a reboot is gone before SSH, the kernel settings, the module rules or the firewall files take effect.
-*   The executor can send `reverse --boot` too, through the existing `reverse *` rule. Its worst effect is to reverse unconfirmed changes, which the executor can already do one by one.
-*   A confirmed change stays across a reboot. That is the fix's purpose.
+*   **Every `apply` takes a guard delay** (30 to 3600 seconds, the base design's `guard_delay_seconds`), and the helper starts the transient reverse timer for every step type.
+    The gateway sends `confirm` after the health checks pass, as it does for the base design's two guarded steps.
+*   **`helper/seawall-guard.service`** is installed with the helper.
+    It is a static unit, `DefaultDependencies=no`, `After=local-fs.target`, `Before=sysinit.target systemd-sysctl.service systemd-modules-load.service ssh.service seawall-firewall.service` [Assumption A1], and runs `seawall-helper reverse --boot`.
+    That form reverses every saved state that has no confirm marker, newest first, and leaves the `reverse-failed` marker for any it cannot reverse.
+    So a change that was applied but not confirmed before a reboot is gone before SSH, the kernel settings, the module rules or the firewall files take effect.
+*   The executor can send `reverse --boot` too, through the existing `reverse *` rule.
+    Its worst effect is to reverse unconfirmed changes, which the executor can already do one by one.
+*   A confirmed change stays across a reboot.
+    That is the fix's purpose.
 
 ### The firewall boot unit
 
 Built.
 
-`helper/seawall-firewall.service` (Q5), installed with the helper, loads each file in `/etc/seawall-target/nftables/` at boot. It has `After=nftables.service`, so it loads after `nftables.service` flushes the ruleset at boot, `ReloadPropagatedFrom=nftables.service` with an `ExecReload=` that loads the files again, and `PartOf=nftables.service`, so a restart of `nftables.service` restarts it and loads them again [Assumption A9]. It is a oneshot unit with `RemainAfterExit=yes` and `DefaultDependencies=no`. It starts before `network-pre.target` and after `ufw.service` and `firewalld.service`, and holds only `CAP_NET_ADMIN`. A system call outside `SystemCallFilter=@system-service` gets `ENOSYS` (`SystemCallErrorNumber=`) and does not kill the helper. The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refuses it there, and the helper then opens files the second way ("The Rust helper").
+`helper/seawall-firewall.service` (Q5), installed with the helper, loads each file in `/etc/seawall-target/nftables/` at boot.
+It has `After=nftables.service`, so it loads after `nftables.service` flushes the ruleset at boot, `ReloadPropagatedFrom=nftables.service` with an `ExecReload=` that loads the files again, and `PartOf=nftables.service`, so a restart of `nftables.service` restarts it and loads them again [Assumption A9].
+It is a oneshot unit with `RemainAfterExit=yes` and `DefaultDependencies=no`.
+It starts before `network-pre.target` and after `ufw.service` and `firewalld.service`, and holds only `CAP_NET_ADMIN`.
+A system call outside `SystemCallFilter=@system-service` gets `ENOSYS` (`SystemCallErrorNumber=`) and does not kill the helper.
+The first libseccomp of Ubuntu 20.04 does not know `openat2`, so the filter refuses it there, and the helper then opens files the second way ("The Rust helper").
 
-*   **The loader is a mode of the helper.** The unit runs `seawall-helper load-tables`, not `nft -f` in a shell line. So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock. Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file. A file that fails does not stop the others. The mode then exits 1 with one line that names each failed table. The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
-*   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`. The unit's own directives lose the tables in the two cases that A9 names. The lines start with `-`, so an exit code of the helper never fails `nftables.service`. Both the unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock. `nftables.service` is a oneshot unit, which has no start timeout by default, so this also ends a load that hangs. After such a timeout, a start or a restart of `nftables.service` ends `failed`. On a reload, only the reload job fails and the service stays `active`. A run whose wait for the lock ends loads no table. After a reload or a restart of `nftables.service`, the active unit then runs its own load, with a wait of its own. Otherwise, no table is loaded until the next restart of the unit, reload or reboot.
-*   **The file.** It starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded. So a load replaces the table in one transaction. "The helper" in [seawall.md](seawall.md) gives who writes and removes it, and in which order.
-*   **Beside ufw and firewalld.** The tables stay through a reload, a restart and a stop of either one. On Ubuntu 24.04, a start of `firewalld.service` stops a running `nftables.service`, which removes them.
+*   **The loader is a mode of the helper.** The unit runs `seawall-helper load-tables`, not `nft -f` in a shell line.
+    So the load uses the helper's file access with no link on the path, its owner and mode checks, its table names and its lock.
+    Each file goes to `nft -f -`, and the table must then be loaded, because `nft` accepts an empty file.
+    A file that fails does not stop the others.
+    The mode then exits 1 with one line that names each failed table.
+    The unit opens the lock for writing, so it has `ReadWritePaths=-/var/lib/seawall-target`.
+*   **A drop-in of `nftables.service`.** `helper/nftables-seawall.conf`, installed as `/etc/systemd/system/nftables.service.d/seawall.conf`, adds `ExecStartPost=` and `ExecReload=` lines that run `load-tables`.
+    The unit's own directives lose the tables in the two cases that A9 names.
+    The lines start with `-`, so an exit code of the helper never fails `nftables.service`.
+    Both the unit and the drop-in set `TimeoutStartSec=420`, which covers the 5 minutes that `load-tables` waits for the lock.
+    `nftables.service` is a oneshot unit, which has no start timeout by default, so this also ends a load that hangs.
+    After such a timeout, a start or a restart of `nftables.service` ends `failed`.
+    On a reload, only the reload job fails and the service stays `active`.
+    A run whose wait for the lock ends loads no table.
+    After a reload or a restart of `nftables.service`, the active unit then runs its own load, with a wait of its own.
+    Otherwise, no table is loaded until the next restart of the unit, reload or reboot.
+*   **The file.** It starts with `table inet <table>` and `delete table inet <table>`, then holds the rules that `apply` loaded.
+    So a load replaces the table in one transaction.
+    "The helper" in [seawall.md](seawall.md) gives who writes and removes it, and in which order.
+*   **Beside ufw and firewalld.** The tables stay through a reload, a restart and a stop of either one.
+    On Ubuntu 24.04, a start of `firewalld.service` stops a running `nftables.service`, which removes them.
 
-A stop of `nftables.service`, or a flush by any other means, removes the tables until the next restart of the unit or the next reboot. The check `firewall-seawall-tables-loaded` reads `seawall_tables`, is a finding while a file's table is missing, and has `retest = "always"`. So it covers a confirmed `firewall_restrict_port` step, which has a file. An unconfirmed step has no file, so the check does not see its table, and a reboot removes that table for good.
+A stop of `nftables.service`, or a flush by any other means, removes the tables until the next restart of the unit or the next reboot.
+The check `firewall-seawall-tables-loaded` reads `seawall_tables`, is a finding while a file's table is missing, and has `retest = "always"`.
+So it covers a confirmed `firewall_restrict_port` step, which has a file.
+An unconfirmed step has no file, so the check does not see its table, and a reboot removes that table for good.
 
 ### Health types
 
-The base design's `ssh_reconnect` runs after every step, first. It tests the SSH login of `seawall-read`, PAM's account and session stacks for it, `sudo` and the helper, so it covers the tool's own path through what `sshd_set`, `sudo_default_set` and `config_set` change. The new types:
+The base design's `ssh_reconnect` runs after every step, first.
+It tests the SSH login of `seawall-read`, PAM's account and session stacks for it, `sudo` and the helper, so it covers the tool's own path through what `sshd_set`, `sudo_default_set` and `config_set` change.
+The new types:
 
-*   **`ports_unchanged`.** Before the step, the fix flow reads `listening_ports` and opens a TCP connection from the tool's machine to each non-local TCP port, at most 64 ports, 8 at a time, 10 seconds each. After the step, every port that listened still listens, and every port that accepted a connection still accepts one. The plan's expected closed ports are left out. It fails with `port_lost` and the port.
-*   **`units_unchanged`.** Before the step, the fix flow reads `active_units`. Ten seconds after the step, it reads them again. It fails with `unit_lost` and the unit when a unit that was active is now `failed`, when a unit of a long-running type (`simple`, `exec`, `forking`, `notify`, `dbus`, `notify-reload`) was active and is now inactive, when its sub-state is `auto-restart`, or when its `NRestarts` rose. Units of type `oneshot` are left out, so `apt-daily`, `man-db`, `logrotate` and `fstrim` cannot fail it by ending. The plan's expected stopped units are left out.
-*   **`fact_value`.** Reads one fact through the helper after the step and compares it with the plan's value. It fails with `value_differs`.
+*   **`ports_unchanged`.** Before the step, the fix flow reads `listening_ports` and opens a TCP connection from the tool's machine to each non-local TCP port, at most 64 ports, 8 at a time, 10 seconds each.
+    After the step, every port that listened still listens, and every port that accepted a connection still accepts one.
+    The plan's expected closed ports are left out.
+    It fails with `port_lost` and the port.
+*   **`units_unchanged`.** Before the step, the fix flow reads `active_units`.
+    Ten seconds after the step, it reads them again.
+    It fails with `unit_lost` and the unit when a unit that was active is now `failed`, when a unit of a long-running type (`simple`, `exec`, `forking`, `notify`, `dbus`, `notify-reload`) was active and is now inactive, when its sub-state is `auto-restart`, or when its `NRestarts` rose.
+    Units of type `oneshot` are left out, so `apt-daily`, `man-db`, `logrotate` and `fstrim` cannot fail it by ending.
+    The plan's expected stopped units are left out.
+*   **`fact_value`.** Reads one fact through the helper after the step and compares it with the plan's value.
+    It fails with `value_differs`.
 
 | Health type | Status |
 | --- | --- |
 | `ssh_reconnect`, `tcp_connect` | built |
 | `ports_unchanged`, `units_unchanged`, `fact_value` | not built yet |
 
-The health types of each step type are fixed in `crates/protocol`. A step type that the helper does not perform yet declares only `ssh_reconnect` there. The other health types of its row are not built yet, and it gets its full list before the helper performs it. A check cannot name, add or remove them. The plan stores the "before" reads, so the record holds what the health check compared.
+The health types of each step type are fixed in `crates/protocol`.
+A step type that the helper does not perform yet declares only `ssh_reconnect` there.
+The other health types of its row are not built yet, and it gets its full list before the helper performs it.
+A check cannot name, add or remove them.
+The plan stores the "before" reads, so the record holds what the health check compared.
 
 | Step type | Health types |
 | --- | --- |
@@ -631,19 +1192,34 @@ The health types of each step type are fixed in `crates/protocol`. A step type t
 
 ### Watch period
 
-A failure can show later than the health window: a crash-looping unit that restarts after a minute, a module that a service loads at its next start, a firewall rule that stops a protocol used once an hour. An approver can add a watch period to a fix. Not built yet.
+A failure can show later than the health window: a crash-looping unit that restarts after a minute, a module that a service loads at its next start, a firewall rule that stops a protocol used once an hour.
+An approver can add a watch period to a fix.
+Not built yet.
 
-*   `fix_approve` takes `watch_hours`, 0 to 72, default `watch_hours_default` of the configuration file (default 0). The command line's `--watch <hours>` sets it.
-*   After `confirm`, the gateway re-runs the step's health types against the plan's "before" reads every 15 minutes until the period ends. It reads the facts in one batch per run.
-*   When one fails, the gateway reverses the fix through the base design's `fix_reverse` path, as the approver chose by setting a watch, and writes an `outcome` line with state `watch_failed`, the health type and its reason. When the period ends with every run passing, it writes an `outcome` line with state `watch_passed`.
+*   `fix_approve` takes `watch_hours`, 0 to 72, default `watch_hours_default` of the configuration file (default 0).
+    The command line's `--watch <hours>` sets it.
+*   After `confirm`, the gateway re-runs the step's health types against the plan's "before" reads every 15 minutes until the period ends.
+    It reads the facts in one batch per run.
+*   When one fails, the gateway reverses the fix through the base design's `fix_reverse` path, as the approver chose by setting a watch, and writes an `outcome` line with state `watch_failed`, the health type and its reason.
+    When the period ends with every run passing, it writes an `outcome` line with state `watch_passed`.
 *   A watch survives a gateway restart: the gateway rebuilds the open watches from the record at start.
 *   The fix card names the failures that a watch cannot see, such as `noexec` on `/tmp` breaking a package's install script at the next upgrade weeks later.
 
 ### Check format
 
-`crates/checks` has this format and its library API: `format.rs` loads an area file, `compare.rs` holds the comparisons, and `library.rs` the checks, their evaluation, their plans and `counts_as_accepted`. `build.rs` embeds each area file of `checks-library/`. Built too: the area files `ssh.toml`, `accounts.toml`, `firewall.toml`, `packages.toml` `services.toml` and `boot.toml` with 106 checks, 28 of them in `ssh.toml`, 32 in `accounts.toml`, 8 in `firewall.toml` and 36 in `services.toml`, and the gateway's use of the format, which loads `Library::built_in()` at start, evaluates each check with `Check::evaluate` and builds each plan with `Check::plan`. A run of `check` marks a required check outside the target's profile with the profile `requirement`. Not built yet: the other area files, `evaluator`, `refs` and `refs_reason`, and the staged step types of `fix` with their table keys, except `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `service_disable` and `firewall_default_drop`, the `setting` of `sshd_set` and `config_set`, and the `unit` of `service_disable`. Until their parts are built, the loader refuses those keys and step types as unknown, also a step type that `crates/protocol` declares and the helper does not perform. `src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `EXPECTED_LISTENERS`, and its tests hold the area files equal to them. It also holds `SUPPORTED_RELEASES`, the ends of support that the comparison `support_ended` reads, and a test holds each release that a check lists to a row of it. The example below uses a fact and a step type that are not built yet.
+`crates/checks` has this format and its library API: `format.rs` loads an area file, `compare.rs` holds the comparisons, and `library.rs` the checks, their evaluation, their plans and `counts_as_accepted`.
+`build.rs` embeds each area file of `checks-library/`.
+Built too: the area files `ssh.toml`, `accounts.toml`, `firewall.toml`, `packages.toml` `services.toml` and `boot.toml` with 106 checks, 28 of them in `ssh.toml`, 32 in `accounts.toml`, 8 in `firewall.toml` and 36 in `services.toml`, and the gateway's use of the format, which loads `Library::built_in()` at start, evaluates each check with `Check::evaluate` and builds each plan with `Check::plan`.
+A run of `check` marks a required check outside the target's profile with the profile `requirement`.
+Not built yet: the other area files, `evaluator`, `refs` and `refs_reason`, and the staged step types of `fix` with their table keys, except `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `service_disable` and `firewall_default_drop`, the `setting` of `sshd_set` and `config_set`, and the `unit` of `service_disable`.
+Until their parts are built, the loader refuses those keys and step types as unknown, also a step type that `crates/protocol` declares and the helper does not perform.
+`src/tables.rs` holds the lists that a check repeats in its area file, `MANAGEMENT_PORTS` and `EXPECTED_LISTENERS`, and its tests hold the area files equal to them.
+It also holds `SUPPORTED_RELEASES`, the ends of support that the comparison `support_ended` reads, and a test holds each release that a check lists to a row of it.
+The example below uses a fact and a step type that are not built yet.
 
-A check is a `[[check]]` entry of an area file. The area file's `[defaults]` table gives keys that each check inherits unless it sets them. `crates/checks` refuses an unknown key at any level, as in the base design.
+A check is a `[[check]]` entry of an area file.
+The area file's `[defaults]` table gives keys that each check inherits unless it sets them.
+`crates/checks` refuses an unknown key at any level, as in the base design.
 
 ```toml
 [defaults]
@@ -667,22 +1243,52 @@ fix = { step = "sysctl_set", setting = "net.ipv4.ip_forward-0" }
 
 The keys:
 
-*   `id` matches `^[a-z0-9][a-z0-9-]{0,63}$` and is unique across the library. An id never changes and is never reused, because the record names it.
+*   `id` matches `^[a-z0-9][a-z0-9-]{0,63}$` and is unique across the library.
+    An id never changes and is never reused, because the record names it.
 *   `title` is 1 to 100 characters, in Seawall's own words.
 *   `area` is the area file's name without `.toml`, one of the 17 of "The areas".
 *   `class` is `reversible` or `human-only`.
 *   `exposure` is `initial-access`, `privilege-escalation`, `detection` (logging and audit) or `hardening`.
-*   `distributions` lists values of `os_release`, such as `debian 13`, or patterns: `debian *` matches every release of `debian`. The loader refuses a pattern unless every read of the check is `os_release`, because an expected value of any other fact holds only for the releases it was tested on. It also refuses `*` alone, a part of a version such as `debian 1*`, and a pattern beside an exact release of the same id. `profiles` lists `baseline`, `strict` or both, and always holds `strict` ("Profiles").
-*   `read` lists 1 to 8 reads. Each has `fact`, `argument` when the fact takes one (two words for `config_value`, written `"journald Storage"`), `finding_when` with one comparison, and `unset_is` (`finding` or `clean`), required when the fact can print one of its unset words. These are `unset` for `config_value` and `limits`, `absent` and `none` for `pam_stack`, and `unset`, `absent`, `none` and `not-found` for every other fact. So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`. A read can also have `finding_when_by_distribution`, a table from distribution to comparison. Its keys are exact releases, never patterns.
-*   `combine` is `any` (a finding when any read is a finding, the default) or `all`. `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
-*   `retest` is `findings` (the default: the re-test timer re-runs the check while it has a closed finding, as in the base design) or `always` (the re-test timer runs it on every target each time). `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
-*   `requires` lists check ids. The loader refuses a cycle. It refuses a check that has more than 12 reads together with all its requirements, direct and indirect, because `fix_plan` reads them all for one check. It also refuses a required check that does not run on each distribution of this check, a pattern included, because the required check has no line on such a distribution and this check can never run there. When a required check is not `clean` on the target, this check is `not_checked` with `requirement_not_met` and the id, and counts as its requirement counts ("Exit codes"). A required check outside the target's profile is still read for the requirement, and writes its line with the profile marked `requirement`. The audit rule checks require `audit-active`.
-*   `fix` has `step`, which can be a staged step type, and its table key (`setting`, `path`, `glob`, `unit`, `module`, `ruleset`, `mount` and `option`). `sshd_set` takes `setting`, an entry of `sshd_settings` whose keyword is the argument of an `sshd_option` read of the check. `config_set` takes `setting` too, an entry of `config_settings` such as `"login_defs PASS_MAX_DAYS-365"`: the file id and the key are the argument of a `config_value` read of the check. `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`. `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`. `firewall_restrict_port` takes `allowed`, its allowed addresses in the helper's comma-separated form, and the other two step types of the base design take no key. The fix's step type must change a fact that the check reads. For a gated step, the argument is the account name or path of the finding's result. For `firewall_default_drop`, the ports come from `listening_ports` at plan time, and the fix card shows them. `Check::plan` derives the plan's expected closed ports and stopped units per step type: `service_disable`, the entry's units and the ports that `listening_ports` gives those units. `firewall_restrict_port`, the port. `firewall_default_drop`, every non-local listening TCP port missing from the list. Every other step type, none.
+*   `distributions` lists values of `os_release`, such as `debian 13`, or patterns: `debian *` matches every release of `debian`.
+    The loader refuses a pattern unless every read of the check is `os_release`, because an expected value of any other fact holds only for the releases it was tested on.
+    It also refuses `*` alone, a part of a version such as `debian 1*`, and a pattern beside an exact release of the same id.
+    `profiles` lists `baseline`, `strict` or both, and always holds `strict` ("Profiles").
+*   `read` lists 1 to 8 reads.
+    Each has `fact`, `argument` when the fact takes one (two words for `config_value`, written `"journald Storage"`), `finding_when` with one comparison, and `unset_is` (`finding` or `clean`), required when the fact can print one of its unset words.
+    These are `unset` for `config_value` and `limits`, `absent` and `none` for `pam_stack`, and `unset`, `absent`, `none` and `not-found` for every other fact.
+    So `none` is a plain value of `config_value`, such as `Storage=none` of `coredump`.
+    A read can also have `finding_when_by_distribution`, a table from distribution to comparison.
+    Its keys are exact releases, never patterns.
+*   `combine` is `any` (a finding when any read is a finding, the default) or `all`.
+    `all` serves checks such as "no time daemon runs", which reads `unit chrony.service` and `unit systemd-timesyncd.service`.
+*   `retest` is `findings` (the default: the re-test timer re-runs the check while it has a closed finding, as in the base design) or `always` (the re-test timer runs it on every target each time).
+    `always` serves checks whose state can change without a fix: `boot-os-supported`, `firewall-seawall-tables-loaded`, `kernel-reboot-pending`, `package-below-fixed` and the advisory data checks.
+*   `requires` lists check ids.
+    The loader refuses a cycle.
+    It refuses a check that has more than 12 reads together with all its requirements, direct and indirect, because `fix_plan` reads them all for one check.
+    It also refuses a required check that does not run on each distribution of this check, a pattern included, because the required check has no line on such a distribution and this check can never run there.
+    When a required check is not `clean` on the target, this check is `not_checked` with `requirement_not_met` and the id, and counts as its requirement counts ("Exit codes").
+    A required check outside the target's profile is still read for the requirement, and writes its line with the profile marked `requirement`.
+    The audit rule checks require `audit-active`.
+*   `fix` has `step`, which can be a staged step type, and its table key (`setting`, `path`, `glob`, `unit`, `module`, `ruleset`, `mount` and `option`).
+    `sshd_set` takes `setting`, an entry of `sshd_settings` whose keyword is the argument of an `sshd_option` read of the check.
+    `config_set` takes `setting` too, an entry of `config_settings` such as `"login_defs PASS_MAX_DAYS-365"`: the file id and the key are the argument of a `config_value` read of the check.
+    `account_lock_empty` and `account_nologin` take no key, and the check must read `accounts`.
+    `service_disable` takes `unit`, an entry of `units_disable`, and the check must read the fact `unit`.
+    `firewall_restrict_port` takes `allowed`, its allowed addresses in the helper's comma-separated form, and the other two step types of the base design take no key.
+    The fix's step type must change a fact that the check reads.
+    For a gated step, the argument is the account name or path of the finding's result.
+    For `firewall_default_drop`, the ports come from `listening_ports` at plan time, and the fix card shows them.
+    `Check::plan` derives the plan's expected closed ports and stopped units per step type: `service_disable`, the entry's units and the ports that `listening_ports` gives those units.
+    `firewall_restrict_port`, the port.
+    `firewall_default_drop`, every non-local listening TCP port missing from the list.
+    Every other step type, none.
 *   `advice` is 1 to 600 characters in Seawall's own words: what a person does about a human-only finding, or what can break for a reversible one.
 *   `evaluator` replaces `read` for the three advisory checks whose logic is code in `crates/checks`, from a closed list defined in [check_library_advisories.md](check_library_advisories.md).
 *   `refs` and `refs_reason`: defined in [check_library_profiles.md](check_library_profiles.md).
 
-The comparisons are a general closed list. Facts arrive normalised, so no comparison parses a file:
+The comparisons are a general closed list.
+Facts arrive normalised, so no comparison parses a file:
 
 | Comparison | A finding when |
 | --- | --- |
@@ -703,27 +1309,64 @@ That makes 20 comparisons.
 
 `support_ended` compares the day of the check with the table `supported_releases` of [check_library_catalogue.md](check_library_catalogue.md):
 
-*   The table gives the end date of the free support of each release, from the publisher's own page, and each extended support programme with its end. The state is `clean` before that date, and `finding` from that date on.
-*   For Debian, the free support ends with LTS. A separate group does that work, and it covers fewer architectures and packages. For Ubuntu, it ends with standard security maintenance. Ubuntu Pro is not free support here, because a server gets it only after a person attaches the server to a subscription, and the tool cannot see that.
-*   The item of a finding has the key `os_release`. Its fields are the release, `free security support ended <date>`, then `<programme> until <date>` or `<programme> ended <date>` for each programme, or `no extended support`.
+*   The table gives the end date of the free support of each release, from the publisher's own page, and each extended support programme with its end.
+    The state is `clean` before that date, and `finding` from that date on.
+*   For Debian, the free support ends with LTS.
+    A separate group does that work, and it covers fewer architectures and packages.
+    For Ubuntu, it ends with standard security maintenance.
+    Ubuntu Pro is not free support here, because a server gets it only after a person attaches the server to a subscription, and the tool cannot see that.
+*   The item of a finding has the key `os_release`.
+    Its fields are the release, `free security support ended <date>`, then `<programme> until <date>` or `<programme> ended <date>` for each programme, or `no extended support`.
 *   A Debian or Ubuntu release that is not in the table is `check_failed` with `release_unknown`.
-*   The day is the UTC day of the tool's machine. The gateway passes it to the evaluation as text, so a test sets any day. A day before the one on which the table was read is `check_failed` with `clock_too_early`. A clock that is wrong but later cannot be detected, and it gives a wrong state. The `time` of the record line comes from the same clock.
+*   The day is the UTC day of the tool's machine.
+    The gateway passes it to the evaluation as text, so a test sets any day.
+    A day before the one on which the table was read is `check_failed` with `clock_too_early`.
+    A clock that is wrong but later cannot be detected, and it gives a wrong state.
+    The `time` of the record line comes from the same clock.
 
-The comparison must fit the value form of its fact, which `crates/protocol` gives. The loader refuses, for example, `mode_exceeds` on `sshd_option`. It also refuses `not_empty` on `sshd_option`, because that comparison finds the value `unset`. `any_line` and `no_line` fit the facts whose lines have fields: today `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path` and `shell_settings`. `duplicate_field` fits `accounts` and `groups`, whose lines can share a value. Each field number must exist, and each field comparison must fit its field. `equals`, `not_equals`, `in` and `not_in` need values that the field can have. `int_below` and `int_above` need a field of whole numbers and a bound that has a value of the field on each side. `mode_exceeds` needs a mode, and `owner_not` and `group_not_in` the name of an owner or a group. For the restart count of `active_units`, from 0 to 4294967295, `int_below` takes 1 to 4294967295 and `int_above` 0 to 4294967294. So a misspelled state, such as `actve`, or a bound such as `int_below = 0` is refused at load and cannot make a check always clean. On `sshd_match_keywords`, whose lines have one field, they take only the field number 1 with `equals`, `not_equals`, `in` or `not_in`. The text of `has_line` and `lacks_line` is one line that the fact can print. They do not fit `shell_settings`, whose value is always three lines. A word of `list_has_any` is not empty and has no comma, no line feed and no blank at either end.
+The comparison must fit the value form of its fact, which `crates/protocol` gives.
+The loader refuses, for example, `mode_exceeds` on `sshd_option`.
+It also refuses `not_empty` on `sshd_option`, because that comparison finds the value `unset`.
+`any_line` and `no_line` fit the facts whose lines have fields: today `sshd_match_keywords`, `listening_ports`, `firewall_input`, `seawall_tables`, `unit`, `active_units`, `pam_stack`, `accounts`, `groups`, `shells`, `root_path` and `shell_settings`.
+`duplicate_field` fits `accounts` and `groups`, whose lines can share a value.
+Each field number must exist, and each field comparison must fit its field.
+`equals`, `not_equals`, `in` and `not_in` need values that the field can have.
+`int_below` and `int_above` need a field of whole numbers and a bound that has a value of the field on each side.
+`mode_exceeds` needs a mode, and `owner_not` and `group_not_in` the name of an owner or a group.
+For the restart count of `active_units`, from 0 to 4294967295, `int_below` takes 1 to 4294967295 and `int_above` 0 to 4294967294.
+So a misspelled state, such as `actve`, or a bound such as `int_below = 0` is refused at load and cannot make a check always clean.
+On `sshd_match_keywords`, whose lines have one field, they take only the field number 1 with `equals`, `not_equals`, `in` or `not_in`.
+The text of `has_line` and `lacks_line` is one line that the fact can print.
+They do not fit `shell_settings`, whose value is always three lines.
+A word of `list_has_any` is not empty and has no comma, no line feed and no blank at either end.
 
-A finding of `any_line` has one item per matching line, with the fields of the line. The item's key is field 1 of the line, such as the service of `active_units`. For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit. A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields. `fix_plan` takes the key as its argument ([seawall.md](seawall.md)).
+A finding of `any_line` has one item per matching line, with the fields of the line.
+The item's key is field 1 of the line, such as the service of `active_units`.
+For `unit`, whose field 1 is the unit file state, the key is the argument of the read, the unit.
+A finding of `duplicate_field` has one item per shared value, with that value as its key and field 1 of each of its lines as its fields.
+`fix_plan` takes the key as its argument ([seawall.md](seawall.md)).
 
 ### Profiles
 
-Two profiles are built in. `Library::profile` of `crates/checks` gives the checks of each. The scope key and `--profile` of "Choice" are built: a name that is not a profile of the library is refused with `profile_unknown` by `check`, and by `scope_check` for that target. Not built yet: custom profiles.
+Two profiles are built in.
+`Library::profile` of `crates/checks` gives the checks of each.
+The scope key and `--profile` of "Choice" are built: a name that is not a profile of the library is refused with `profile_unknown` by `check`, and by `scope_check` for that target.
+Not built yet: custom profiles.
 
-*   **Membership.** A check is in `strict` always. It is in `baseline` when its fix, or for a human-only check the change its advice asks, cannot stop a service that the server runs on purpose. A check whose advice names a server role that needs the opposite setting (a router, a container host, a server that mounts removable media or runs snaps) is `strict` only. Each check's `profiles` key states the result, and the review of each area file checks it against this rule.
-*   **Choice.** The scope file's `profile` key per target, default `baseline`. `seawall check --profile <name>` overrides it for one run. Each `check` line records the profile. The range's scope files set `strict`.
+*   **Membership.** A check is in `strict` always.
+    It is in `baseline` when its fix, or for a human-only check the change its advice asks, cannot stop a service that the server runs on purpose.
+    A check whose advice names a server role that needs the opposite setting (a router, a container host, a server that mounts removable media or runs snaps) is `strict` only.
+    Each check's `profiles` key states the result, and the review of each area file checks it against this rule.
+*   **Choice.** The scope file's `profile` key per target, default `baseline`.
+    `seawall check --profile <name>` overrides it for one run.
+    Each `check` line records the profile.
+    The range's scope files set `strict`.
 *   **Custom profiles** are in [check_library_profiles.md](check_library_profiles.md).
 
 ### The areas
 
-For each area: the number of checks, the facts, the reversible steps, the human-only checks and why. The paragraph after the table names the checks that are built.
+For each area: the number of checks, the facts, the reversible steps, the human-only checks and why.
+The paragraph after the table names the checks that are built.
 
 | Area | Checks | Facts | Reversible steps | Human-only, and why |
 | --- | --- | --- | --- | --- |
@@ -745,52 +1388,142 @@ For each area: the number of checks, the facts, the reversible steps, the human-
 | `boot` | 18 | `os_release`, `file_meta`, `grub_password`, `kernel_cmdline`, `banner`, `apparmor`, `limits`, `config_value`, `apt_setting` | `file_restrict` of `grub.cfg`, `config_set` of `coredump` and a `limits.d` drop-in, `sysctl_set` of `fs.suid_dumpable` | The upgrade of a release without security updates: a person's project. The bootloader password: a secret. AppArmor at boot and enforce mode: a reboot, and enforce mode can stop a program. Banner text: the site's legal text. Automatic security updates: they upgrade packages |
 | `packages` | 5 | [check_library_advisories.md](check_library_advisories.md) | None | Upgrades are a non-goal |
 
-The counts come from [check_library_catalogue.md](check_library_catalogue.md) and add up to 342: 226 with a reversible fix and 116 advice only. The catalogue holds the row of each check. Built: 28 checks of `ssh`, the 36 checks of `services`, the 32 checks of `accounts`, the eight checks of `firewall`, and one check each of `packages` and `boot`. The six other checks of `ssh` read `file_meta`, `glob_meta` or `config_value`, and they are not built yet.
+The counts come from [check_library_catalogue.md](check_library_catalogue.md) and add up to 342: 226 with a reversible fix and 116 advice only.
+The catalogue holds the row of each check.
+Built: 28 checks of `ssh`, the 36 checks of `services`, the 32 checks of `accounts`, the eight checks of `firewall`, and one check each of `packages` and `boot`.
+The six other checks of `ssh` read `file_meta`, `glob_meta` or `config_value`, and they are not built yet.
 
 ### Keeping checks true to the distribution
 
-1.  **Each check names its distributions.** A check runs only on the `os_release` values it lists, and writes no line elsewhere. Only a check that reads nothing but `os_release` can name every release of a distribution, with a pattern. Today that is `boot-os-supported`. An expected value that differs between distributions is written in `finding_when_by_distribution`.
-2.  **Default-machine expectations.** The range's `default` machine of each distribution is the pinned cloud image with only the helper and its accounts installed. The range test runs every check on it and compares the states with `checks-library/expected/<distribution>.toml`. A new image, a new snapshot or a changed check that changes a state fails the `integration` job until the file changes in the same pull request.
-3.  **Planted and clean machines.** Each check is planted on the `planted` machine and made clean on the `clean` machine of every distribution it lists. A check with a pattern has its plants on the releases of the range: `debian 13`, `debian 12`, `ubuntu 24.04` and `ubuntu 22.04`.
-4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`. It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`. A difference fails the run, and the job then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified. GitHub disables scheduled workflows after 60 days without repository activity, so `CONTRIBUTING.md` lists both scheduled jobs and how to re-enable them.
+1.  **Each check names its distributions.** A check runs only on the `os_release` values it lists, and writes no line elsewhere.
+    Only a check that reads nothing but `os_release` can name every release of a distribution, with a pattern.
+    Today that is `boot-os-supported`.
+    An expected value that differs between distributions is written in `finding_when_by_distribution`.
+2.  **Default-machine expectations.** The range's `default` machine of each distribution is the pinned cloud image with only the helper and its accounts installed.
+    The range test runs every check on it and compares the states with `checks-library/expected/<distribution>.toml`.
+    A new image, a new snapshot or a changed check that changes a state fails the `integration` job until the file changes in the same pull request.
+3.  **Planted and clean machines.** Each check is planted on the `planted` machine and made clean on the `clean` machine of every distribution it lists.
+    A check with a pattern has its plants on the releases of the range: `debian 13`, `debian 12`, `ubuntu 24.04` and `ubuntu 22.04`.
+4.  **A weekly drift job.** `.github/workflows/drift.yml` runs once a week and on demand, with `permissions: contents: read, issues: write`.
+    It runs `range/up.sh --drift`, which boots the newest release build of each cloud image with the current distribution archive as the `default` machines only, and `seawall-range-test --case default-expected`.
+    A difference fails the run, and the job then opens or updates one GitHub issue titled "Distribution drift" that names the checks, so a maintainer is notified.
+    GitHub disables scheduled workflows after 60 days without repository activity, so `CONTRIBUTING.md` lists both scheduled jobs and how to re-enable them.
 
-A new distribution release is a new value of `os_release`: three range machines, an expectations file, a `distributions` entry on each check that holds for it, advisory data and mapping files. It also needs a row in the table `supported_releases`. Debian 12 and Ubuntu 22.04 LTS came this way, except for the advisory data and the mapping files, which are not built yet. Debian 11, Ubuntu 20.04 LTS and Ubuntu 26.04 LTS come this way, not built yet. The range does not run the helper on Debian 11 and Ubuntu 20.04. There it ran in containers, never on the kernel of the release. On such a release the gate can fail, and the target then shows the state of the gate, never `clean`.
+A new distribution release is a new value of `os_release`: three range machines, an expectations file, a `distributions` entry on each check that holds for it, advisory data and mapping files.
+It also needs a row in the table `supported_releases`.
+Debian 12 and Ubuntu 22.04 LTS came this way, except for the advisory data and the mapping files, which are not built yet.
+Debian 11, Ubuntu 20.04 LTS and Ubuntu 26.04 LTS come this way, not built yet.
+The range does not run the helper on Debian 11 and Ubuntu 20.04.
+There it ran in containers, never on the kernel of the release.
+On such a release the gate can fail, and the target then shows the state of the gate, never `clean`.
 
 ### Changes to the gateway's check flow
 
-Built today: the evidence rule, `requires` and distributions. The gateway reads `os_release` first on each target and each read of its checks once. It evaluates a required check before the checks that require it, and a check whose required check is not `clean` is `not_checked` with `requirement_not_met`. A check of another distribution writes no line. A target gets the target line when no check of it has a line, or when a check of the request names exact releases and none of those checks lists the target's release. The target line is one `check` line with state `not_checked`, reason `no_checks_for_distribution` and `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":<value>}`. It comes before the check lines of the target, so a run that ends between them leaves `not_checked` and never `clean` alone. So every answer has a fingerprint, and a target on which only `boot-os-supported` ran does not count as clean. A target whose `os_release` is not known gets `check_failed` with `no_distribution` on every check. `fix_plan` then makes no further call to that target, and each read of its checks has the detail "not tried without a distribution". The batch of a run is sent whole before the distribution is known, so its reads are made. Built too: runs, targets one after the other, one read per fact and argument, the batch and the deadline per target, read lines, profiles in the scope file, following a run, and results in pages. `retest` is a run too. `fix_plan` still reads each fact with its own `inspect` call and writes no run. Built too: `retest` runs every check with `retest = "always"` on every target of the scope file, in the same pass as the checks of the pairs. A read is complete or failed, never partial, because no fact built today cuts its entry. The current state is built for `report` only, in `crates/gateway/src/report.rs`, and the range case `time` is built. Not built yet: the current state in `status` without `corr`, in `fix_plan` and in the re-test timer.
+Built today: the evidence rule, `requires` and distributions.
+The gateway reads `os_release` first on each target and each read of its checks once.
+It evaluates a required check before the checks that require it, and a check whose required check is not `clean` is `not_checked` with `requirement_not_met`.
+A check of another distribution writes no line.
+A target gets the target line when no check of it has a line, or when a check of the request names exact releases and none of those checks lists the target's release.
+The target line is one `check` line with state `not_checked`, reason `no_checks_for_distribution` and `{"check":null,"checks":0,"reason":"no_checks_for_distribution","os_release":<value>}`.
+It comes before the check lines of the target, so a run that ends between them leaves `not_checked` and never `clean` alone.
+So every answer has a fingerprint, and a target on which only `boot-os-supported` ran does not count as clean.
+A target whose `os_release` is not known gets `check_failed` with `no_distribution` on every check.
+`fix_plan` then makes no further call to that target, and each read of its checks has the detail "not tried without a distribution".
+The batch of a run is sent whole before the distribution is known, so its reads are made.
+Built too: runs, targets one after the other, one read per fact and argument, the batch and the deadline per target, read lines, profiles in the scope file, following a run, and results in pages.
+`retest` is a run too.
+`fix_plan` still reads each fact with its own `inspect` call and writes no run.
+Built too: `retest` runs every check with `retest = "always"` on every target of the scope file, in the same pass as the checks of the pairs.
+A read is complete or failed, never partial, because no fact built today cuts its entry.
+The current state is built for `report` only, in `crates/gateway/src/report.rs`, and the range case `time` is built.
+Not built yet: the current state in `status` without `corr`, in `fix_plan` and in the re-test timer.
 
-*   **Runs.** A `check` request writes a `run` line with state `started`, the targets, the profile, host, port and host key of each and a new `corr`, and answers at once with `{"ok":true,"corr":<id>,"targets":[…]}`. When the last target is done, the gateway writes a `run` line with state `complete`, or `stopped` after `seawall stop`.
-*   **Targets one after the other**, in scope-file order, as the base design defines. One SSH connection per target, one `inspect batch` call on it ("Batched reads").
+*   **Runs.** A `check` request writes a `run` line with state `started`, the targets, the profile, host, port and host key of each and a new `corr`, and answers at once with `{"ok":true,"corr":<id>,"targets":[…]}`.
+    When the last target is done, the gateway writes a `run` line with state `complete`, or `stopped` after `seawall stop`.
+*   **Targets one after the other**, in scope-file order, as the base design defines.
+    One SSH connection per target, one `inspect batch` call on it ("Batched reads").
 *   **One read per fact and argument**, shared by every check that needs it, written once as a read line.
-*   **A deadline per target.** `check_deadline_seconds` (default 900) bounds one target, connection included. When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`. The batch's own deadline (280 seconds) and the channel timeout (300 seconds with `scan`, 120 without) keep a normal batch well inside it.
-*   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for advisory checks, the data is fresh. Partial evidence can still prove `finding`: a scan class with a line, or one failing read of a multi-read check with `combine = "any"`. In `crates/checks`, a partial value proves a finding only through `has_line`, `any_line`, `duplicate_field` or `not_empty`, on its lines before the last, since the cut falls in the last line. Every other comparison on a partial value gives `check_failed`.
-*   **Following a run.** `{"op":"status","corr":<id>}` answers with the run's state, each target's progress and counts per state (`partial` is the progress of a target of an interrupted run with some of its lines missing), and `exit`, the exit code that "Exit codes" gives for the lines so far. `"results":true` and `"target":<name>` add the results of that target's check lines, in pages. `seawall check` prints the `corr`, asks `status` every 2 seconds, prints each target's counts as it finishes, and exits with the run's `exit` when the run is complete. Each request has the base design's per-request timeout, so no long read timeout is needed. An interrupted command line leaves the run going, and `seawall status --run <corr>` follows it again.
-*   **Results in pages.** A page holds the lines of one target from the index `from` on. Its entries take at most 4 MiB, and a longer line is a page of its own. The answer gives `next`, the index of the line after the page, or null when the target has no further line now. A check has at most 8 reads, and the output of each fact has a limit, so a line is at most 20 MiB. An answer to `status` or `fix_plan` is at most 25 MiB: the 12 reads of a check and its requirements, each of 256 KiB and at most 8 times that size in the JSON form, and 1 MiB. The size of a page and the size of a line do not depend on the number of checks or targets, and a run ends at the deadline of each target. So a new check raises no size limit and no time limit. `crates/gateway/src/limits.rs` holds the limits, and a test in `crates/gateway/src/check_flow.rs` holds a library of 400 of the largest checks to them.
-*   **Current state.** The current state of a target is the set of its lines in its latest complete run with its profile, the `profile` key of the scope file or `baseline`. A run of `check --profile` with another profile does not count, so a one-off `baseline` run never hides a finding of a `strict` target. A run counts only when the target's host, port and host key in it are those of the scope file, so a new machine under an old name has no complete run. `status` without `corr`, `report`, `fix_plan` and the re-test timer read the current state. So a profile change takes effect at once: the state is that of the latest complete run of the new profile, and there is none until such a run completes. The lines of checks that are not in the profile do not count. `report` gives the lines by area and by exposure, and the findings in the order of their exposure: `initial-access`, `privilege-escalation`, `detection`, `hardening`. A gate line, a target line or no complete run stands as `no_checks` with its state and reason.
-*   **Re-test.** The base design's re-test timer re-runs the checks behind closed findings. It also runs every check with `retest = "always"` on every target, in the same pass. A re-test is a run with the action `retest`: it has a `corr`, one batch per target, a deadline per target and results in pages. It can go beside a run of `check`.
+*   **A deadline per target.** `check_deadline_seconds` (default 900) bounds one target, connection included.
+    When it passes, the gateway closes the channel, and every check whose reads did not all arrive is `check_failed` with `deadline`.
+    The batch's own deadline (280 seconds) and the channel timeout (300 seconds with `scan`, 120 without) keep a normal batch well inside it.
+*   **Evidence rule.** A check is `clean` only when every read it needs arrived complete and, for advisory checks, the data is fresh.
+    Partial evidence can still prove `finding`: a scan class with a line, or one failing read of a multi-read check with `combine = "any"`.
+    In `crates/checks`, a partial value proves a finding only through `has_line`, `any_line`, `duplicate_field` or `not_empty`, on its lines before the last, since the cut falls in the last line.
+    Every other comparison on a partial value gives `check_failed`.
+*   **Following a run.** `{"op":"status","corr":<id>}` answers with the run's state, each target's progress and counts per state (`partial` is the progress of a target of an interrupted run with some of its lines missing), and `exit`, the exit code that "Exit codes" gives for the lines so far.
+    `"results":true` and `"target":<name>` add the results of that target's check lines, in pages.
+    `seawall check` prints the `corr`, asks `status` every 2 seconds, prints each target's counts as it finishes, and exits with the run's `exit` when the run is complete.
+    Each request has the base design's per-request timeout, so no long read timeout is needed.
+    An interrupted command line leaves the run going, and `seawall status --run <corr>` follows it again.
+*   **Results in pages.** A page holds the lines of one target from the index `from` on.
+    Its entries take at most 4 MiB, and a longer line is a page of its own.
+    The answer gives `next`, the index of the line after the page, or null when the target has no further line now.
+    A check has at most 8 reads, and the output of each fact has a limit, so a line is at most 20 MiB.
+    An answer to `status` or `fix_plan` is at most 25 MiB: the 12 reads of a check and its requirements, each of 256 KiB and at most 8 times that size in the JSON form, and 1 MiB.
+    The size of a page and the size of a line do not depend on the number of checks or targets, and a run ends at the deadline of each target.
+    So a new check raises no size limit and no time limit.
+    `crates/gateway/src/limits.rs` holds the limits, and a test in `crates/gateway/src/check_flow.rs` holds a library of 400 of the largest checks to them.
+*   **Current state.** The current state of a target is the set of its lines in its latest complete run with its profile, the `profile` key of the scope file or `baseline`.
+    A run of `check --profile` with another profile does not count, so a one-off `baseline` run never hides a finding of a `strict` target.
+    A run counts only when the target's host, port and host key in it are those of the scope file, so a new machine under an old name has no complete run.
+    `status` without `corr`, `report`, `fix_plan` and the re-test timer read the current state.
+    So a profile change takes effect at once: the state is that of the latest complete run of the new profile, and there is none until such a run completes.
+    The lines of checks that are not in the profile do not count.
+    `report` gives the lines by area and by exposure, and the findings in the order of their exposure: `initial-access`, `privilege-escalation`, `detection`, `hardening`.
+    A gate line, a target line or no complete run stands as `no_checks` with its state and reason.
+*   **Re-test.** The base design's re-test timer re-runs the checks behind closed findings.
+    It also runs every check with `retest = "always"` on every target, in the same pass.
+    A re-test is a run with the action `retest`: it has a `corr`, one batch per target, a deadline per target and results in pages.
+    It can go beside a run of `check`.
 *   **Time and load.** A full `strict` run of one range target without `scan` takes at most 120 seconds and adds one `sudo` entry to the target's authentication log, as the range case `time` checks.
 
 ### Exit codes
 
-`seawall check` (from the run), `status` and `report` (from the current state) exit 0 when every line counts as accepted, and 1 otherwise. A line counts as accepted when it is:
+`seawall check` (from the run), `status` and `report` (from the current state) exit 0 when every line counts as accepted, and 1 otherwise.
+A line counts as accepted when it is:
 
 *   `clean`;
 *   `finding` with an exception that covers every one of its items ([check_library_profiles.md](check_library_profiles.md));
 *   `not_checked` with `requirement_not_met`, when the required check itself counts as accepted.
 
-Every other line gives 1: `finding` without a full exception, `check_failed` (with any reason, `deadline` included), and `not_checked` with `scan_incomplete` or `helper_too_old`. A check of another distribution writes no line and does not count: this part is built. The rule is one function, `counts_as_accepted(line, target_state, covers)` in `crates/checks`, which the gateway calls at answer time for every answer, with the exceptions active at that moment. So an exception that expires or is removed makes its finding count again from the next answer, and an exception added after the last run counts at once. The command line exits with the `exit` value the gateway sends. The function is built, and the gateway calls it for the `exit` of `status` of a run, with no exception. A gate line or a target line of a run counts as not accepted, and a `stopped` or `interrupted` run gives 1. The exit of `report` from the current state is built by the same rule, and a target with no complete run gives 1. Not built yet: the exceptions, so only the tests pass covers, and the exit of `status` from the current state.
+Every other line gives 1: `finding` without a full exception, `check_failed` (with any reason, `deadline` included), and `not_checked` with `scan_incomplete` or `helper_too_old`.
+A check of another distribution writes no line and does not count: this part is built.
+The rule is one function, `counts_as_accepted(line, target_state, covers)` in `crates/checks`, which the gateway calls at answer time for every answer, with the exceptions active at that moment.
+So an exception that expires or is removed makes its finding count again from the next answer, and an exception added after the last run counts at once.
+The command line exits with the `exit` value the gateway sends.
+The function is built, and the gateway calls it for the `exit` of `status` of a run, with no exception.
+A gate line or a target line of a run counts as not accepted, and a `stopped` or `interrupted` run gives 1.
+The exit of `report` from the current state is built by the same rule, and a target with no complete run gives 1.
+Not built yet: the exceptions, so only the tests pass covers, and the exit of `status` from the current state.
 
 ### Approving several plans
 
-*   **Plan request** (not built yet, in the gateway and the command line together). `{"op":"fix_plan","target":<name>,"select":{"area":<area>}}`, or `{"check":<id>}`, or `{"all":true}`, next to the base design's form with one finding. It makes one plan for each item of each reversible `finding` of the target's current state that matches, leaves out items that an exception covers, and lists the human-only matches and the staged ones with their advice. Each plan has its own block. No match gives `{"ok":true,"plans":[],"advice":[]}`. The command line's form is `seawall fix plan --target <name> (--area <area> | --check <id> | --all)`.
+*   **Plan request** (not built yet, in the gateway and the command line together).
+    `{"op":"fix_plan","target":<name>,"select":{"area":<area>}}`, or `{"check":<id>}`, or `{"all":true}`, next to the base design's form with one finding.
+    It makes one plan for each item of each reversible `finding` of the target's current state that matches, leaves out items that an exception covers, and lists the human-only matches and the staged ones with their advice.
+    Each plan has its own block.
+    No match gives `{"ok":true,"plans":[],"advice":[]}`.
+    The command line's form is `seawall fix plan --target <name> (--area <area> | --check <id> | --all)`.
 *   **One plan running per target.** The base design's rule "one plan per target at a time" becomes "one plan running per target at a time": approved plans wait, in the order given, and `fix_plan` can make plans while others wait.
-*   **Approval.** `fix_approve` takes `plans`, a list of 1 to 64 signed entries of one target. A list with plans of two targets is `malformed_request`. The gateway checks every signature first and refuses the whole request on the first failure. It then writes one `approval` line per plan, answers with a `corr` for the group, and applies the plans one at a time through the base design's fix flow. The command line follows the group through `status` as it follows a run.
-*   **What stops the group.** A plan whose turn comes after its expiry gets an `outcome` line `not_started` with `plan_expired`, and the group goes on. A plan that the helper or the executor refuses without a change (exit 64, or exit 1 such as `busy`) gets the outcome that the base design gives it, and the group goes on. A plan that changed the target, or can have changed it, and did not end `applied`: a reversed plan after a failed health check, exit 2, `no_result`, or `plan_in_use` (exit 3, `unknown`: another run can have changed the target), stops the group. Each plan after it gets an `outcome` line `not_started` with `run_stopped`, and its approval is withdrawn: a later run needs new signatures. `seawall stop` stops the group between two plans in the same way, with reason `stopped`.
+*   **Approval.** `fix_approve` takes `plans`, a list of 1 to 64 signed entries of one target.
+    A list with plans of two targets is `malformed_request`.
+    The gateway checks every signature first and refuses the whole request on the first failure.
+    It then writes one `approval` line per plan, answers with a `corr` for the group, and applies the plans one at a time through the base design's fix flow.
+    The command line follows the group through `status` as it follows a run.
+*   **What stops the group.** A plan whose turn comes after its expiry gets an `outcome` line `not_started` with `plan_expired`, and the group goes on.
+    A plan that the helper or the executor refuses without a change (exit 64, or exit 1 such as `busy`) gets the outcome that the base design gives it, and the group goes on.
+    A plan that changed the target, or can have changed it, and did not end `applied`: a reversed plan after a failed health check, exit 2, `no_result`, or `plan_in_use` (exit 3, `unknown`: another run can have changed the target), stops the group.
+    Each plan after it gets an `outcome` line `not_started` with `run_stopped`, and its approval is withdrawn: a later run needs new signatures.
+    `seawall stop` stops the group between two plans in the same way, with reason `stopped`.
 
 ### Configuration file
 
-The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid). `check` and `retest` read only `check_deadline_seconds`, with the default when the file is missing, so a gateway that only checks needs no file. The loader is in `crates/gateway/src/config.rs`. It reads the keys whose status is built, and each key that is not built yet joins it when it is built. The record folder comes only from the `--record` argument. Tests pass the file's path as the fix flow tests do.
+The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its loader's rules (at most 64 KiB, unknown keys refused, `config_invalid` when missing or invalid).
+`check` and `retest` read only `check_deadline_seconds`, with the default when the file is missing, so a gateway that only checks needs no file.
+The loader is in `crates/gateway/src/config.rs`.
+It reads the keys whose status is built, and each key that is not built yet joins it when it is built.
+The record folder comes only from the `--record` argument.
+Tests pass the file's path as the fix flow tests do.
 
 | Key | Type and range | Default | Required | Status |
 | --- | --- | --- | --- | --- |
@@ -804,14 +1537,39 @@ The gateway keeps the base design's `/etc/seawall/config.toml`, its path and its
 
 ### Record
 
-The check library brings version 2, domain assessment version 3, and models and local operation version 4. The gateway writes new lines as version 4 today ([models_local_operation.md](models_local_operation.md#record)). Version 3 keeps every kind, state, field and reason of version 2, version 4 keeps all of version 3, and lines of the earlier versions stay valid. Version 2 is defined below in full, and the reader and `scripts/verify_chain.py` accept all of it, so the parts that are not built yet write lines that today's reader accepts.
+The check library brings version 2, domain assessment version 3, and models and local operation version 4.
+The gateway writes new lines as version 4 today ([models_local_operation.md](models_local_operation.md#record)).
+Version 3 keeps every kind, state, field and reason of version 2, version 4 keeps all of version 3, and lines of the earlier versions stay valid.
+Version 2 is defined below in full, and the reader and `scripts/verify_chain.py` accept all of it, so the parts that are not built yet write lines that today's reader accepts.
 
-*   **Version per line.** `crates/evidence` has `VERSION` (the version of new events, 4 today) and `MIN_VERSION = 1`. `Event` has a field `version`, set to `VERSION` by the caller for a new event and to the line's `v` by the reader. The writer writes each event's own `version` in `v`, so a record holds version 4 lines after older ones. The reader and `verify_chain` accept every `v` from `MIN_VERSION` to `VERSION` and check each line's kind, state and fields under the rules of its own version: `Kind::allows(version, state)` and `Kind::exists_in(version)`. `scripts/verify_chain.py` does the same with one table per version. The 13 keys and the chain do not change.
-*   **Kinds**, version 2: the 7 of version 1, and `run`, `read`, `exception` ([check_library_profiles.md](check_library_profiles.md)) and `data_import` ([check_library_advisories.md](check_library_advisories.md)). As in version 1, only `check` and `outcome` lines carry a state. Every field and reason of the four kinds below is defined, so the advisories and the exceptions only write lines that the reader and `scripts/verify_chain.py` already accept.
-*   **States**, version 2: the check states of version 1. The outcome states of version 1 and `not_started`, `watch_passed` and `watch_failed`.
-*   **New fields live in `outputs`.** `run`: `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, and on the `started` line `hosts` (`host`, `port` and the fingerprint `host_key` of each target). `read`: `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or `value_head` (its first 16 KiB), `bytes` and `sha256`. `check`: `profile`, `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items at write time) and `uncovered_items` (the item keys that no exception covered then). `exception`: `component` `gateway`, `target` the target's name, `corr` a new correlation id per request, `action` `add` or `remove`, `inputs` with `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove`, and `outputs` empty. Expiry writes no line: it is evaluated at answer time. `data_import`: `component` `gateway`, `target` the release (`debian-13`, `ubuntu-24.04`), `corr` per import request, `action` `import`, `inputs` with `generation` (the folder name), `outputs` with `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries` and `form_version`. `approval`: `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours`. Plan lines: `block`. Gate lines: `expected` (`{"current":{"x86_64":<hex>,"aarch64":<hex>},"previous":{...}}`), `helper_arch`, `helper_version`, and on the passing gate line of `scope_check` only, `approver_keys` (`{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`), the key findings of "Approver-signed plans" with key ids and fingerprints only. Version 1 gate lines keep `expected` as one hex string ("The checksum files in code"). `placed`: `files`, the paths a step wrote (not built yet).
-*   **Reasons**, version 2, in `outputs.reason`: `requirement_not_met`, `scan_incomplete`, `owner_lookup_failed`, `deadline`, `helper_too_old`, `read_failed`, `unexpected_value`, `fix_not_yet_available`, `profile_invalid`, `no_advisory_data`, `advisory_data_stale`, `run_stopped`, `stopped`, `plan_expired`, the signature reasons of "Approver-signed plans", `not_allowed_here`, `allow_file_invalid`, `busy`, `port_lost`, `unit_lost`, `value_differs`, and for the advisories and the exceptions `advisory_parse_failed`, `unknown_check`, `unknown_item`, `exception_invalid`, `profile_unknown` and `owner_lookup_failed`. `docs/evidence-schema.md` lists them with their kinds.
-*   **Size.** Estimate for one full `strict` run of one target: about 250 read lines of about 450 bytes, four or five capped at 16 KiB, and 342 check lines of about 500 bytes, about 390 KiB. About 8 MiB for 20 targets. The base design's rotation at 16 MiB holds. If `status` on a record of 1 GiB takes more than 30 seconds, the owner decides on an index, which the base design rejected.
+*   **Version per line.** `crates/evidence` has `VERSION` (the version of new events, 4 today) and `MIN_VERSION = 1`.
+    `Event` has a field `version`, set to `VERSION` by the caller for a new event and to the line's `v` by the reader.
+    The writer writes each event's own `version` in `v`, so a record holds version 4 lines after older ones.
+    The reader and `verify_chain` accept every `v` from `MIN_VERSION` to `VERSION` and check each line's kind, state and fields under the rules of its own version: `Kind::allows(version, state)` and `Kind::exists_in(version)`.
+    `scripts/verify_chain.py` does the same with one table per version.
+    The 13 keys and the chain do not change.
+*   **Kinds**, version 2: the 7 of version 1, and `run`, `read`, `exception` ([check_library_profiles.md](check_library_profiles.md)) and `data_import` ([check_library_advisories.md](check_library_advisories.md)).
+    As in version 1, only `check` and `outcome` lines carry a state.
+    Every field and reason of the four kinds below is defined, so the advisories and the exceptions only write lines that the reader and `scripts/verify_chain.py` already accept.
+*   **States**, version 2: the check states of version 1.
+    The outcome states of version 1 and `not_started`, `watch_passed` and `watch_failed`.
+*   **New fields live in `outputs`.** `run`: `phase` (`started`, `complete` or `stopped`), `targets`, `profiles`, and on the `started` line `hosts` (`host`, `port` and the fingerprint `host_key` of each target).
+    `read`: `fact`, `argument`, `status`, and `value` when it is at most 16 KiB, or `value_head` (its first 16 KiB), `bytes` and `sha256`.
+    `check`: `profile`, `reads` (the `seq` of each read line used), `results` (at most 200 items, or 500 for packages, then `result_count`), `reason`, `exceptions` (the `seq` of each exception line that covered items at write time) and `uncovered_items` (the item keys that no exception covered then).
+    `exception`: `component` `gateway`, `target` the target's name, `corr` a new correlation id per request, `action` `add` or `remove`, `inputs` with `check`, `items` (a list of item keys, or `["*"]` for every item), `reason` (1 to 600 characters), `expires` (a date, `YYYY-MM-DD`) and `by` (the approver's user name) for `add`, or `exception` (the `seq` of the line it removes), `reason` and `by` for `remove`, and `outputs` empty.
+    Expiry writes no line: it is evaluated at answer time.
+    `data_import`: `component` `gateway`, `target` the release (`debian-13`, `ubuntu-24.04`), `corr` per import request, `action` `import`, `inputs` with `generation` (the folder name), `outputs` with `url`, `sha256`, `fetch_time`, `feed_time` (or `null`), `data_time`, `entries` and `form_version`.
+    `approval`: `key_id`, `key_fingerprint`, `block_sha256`, `signature`, `watch_hours`.
+    Plan lines: `block`.
+    Gate lines: `expected` (`{"current":{"x86_64":<hex>,"aarch64":<hex>},"previous":{...}}`), `helper_arch`, `helper_version`, and on the passing gate line of `scope_check` only, `approver_keys` (`{"missing":[<key id>...],"revoked":[<fingerprint>...],"invalid":<reason or null>,"error":<reason or null>,"detail":<text or null>}`), the key findings of "Approver-signed plans" with key ids and fingerprints only.
+    Version 1 gate lines keep `expected` as one hex string ("The checksum files in code").
+    `placed`: `files`, the paths a step wrote (not built yet).
+*   **Reasons**, version 2, in `outputs.reason`: `requirement_not_met`, `scan_incomplete`, `owner_lookup_failed`, `deadline`, `helper_too_old`, `read_failed`, `unexpected_value`, `fix_not_yet_available`, `profile_invalid`, `no_advisory_data`, `advisory_data_stale`, `run_stopped`, `stopped`, `plan_expired`, the signature reasons of "Approver-signed plans", `not_allowed_here`, `allow_file_invalid`, `busy`, `port_lost`, `unit_lost`, `value_differs`, and for the advisories and the exceptions `advisory_parse_failed`, `unknown_check`, `unknown_item`, `exception_invalid`, `profile_unknown` and `owner_lookup_failed`.
+    `docs/evidence-schema.md` lists them with their kinds.
+*   **Size.** Estimate for one full `strict` run of one target: about 250 read lines of about 450 bytes, four or five capped at 16 KiB, and 342 check lines of about 500 bytes, about 390 KiB.
+    About 8 MiB for 20 targets.
+    The base design's rotation at 16 MiB holds.
+    If `status` on a record of 1 GiB takes more than 30 seconds, the owner decides on an index, which the base design rejected.
 
 ### Threat model
 
@@ -827,31 +1585,55 @@ The base design's table holds, with these changes:
 | The helper has a flaw | Possibly run code as root on that target | |
 | Advisory data | See [check_library_advisories.md](check_library_advisories.md) | Change a target |
 
-Every step type runs under the lock-out guard, with the boot-time reverse (not built yet). The doc comments of `crates/protocol/src/tables.rs` give, per table entry, the worst effect of a signed change, such as `net.ipv4.ip_forward` to 0 stopping routing on a router.
+Every step type runs under the lock-out guard, with the boot-time reverse (not built yet).
+The doc comments of `crates/protocol/src/tables.rs` give, per table entry, the worst effect of a signed change, such as `net.ipv4.ip_forward` to 0 stopping routing on a router.
 
-The Rust helper removes shell parsing from root code. It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root. `cargo deny` and AGENTS.md rule 20 apply to them, and O4's outside review covers them.
+The Rust helper removes shell parsing from root code.
+It adds a dependency surface: `rustix`, `sha2` and `ed25519-dalek` run as root.
+`cargo deny` and AGENTS.md rule 20 apply to them, and O4's outside review covers them.
 
 ### Testing
 
 **In `scripts/check.sh`, with no range:**
 
 *   `crates/protocol` unit tests: every argument form at its edges, every parser on its fixtures (drop-in order, `@include`, `@includedir`, globs in `sysctl.d`, line continuations), every secret in the fixtures left out, the plan block's form, `SSHSIG` parsing, and Ed25519 and hardware-key signatures checked against fixed vectors made with `ssh-keygen -Y sign`.
-*   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host. `crates/helper/tests/binary.rs`, Linux only: runs the built binary on each refused case and checks exit 64, no standard output and one stderr line, and on each accepted case, read-only or write, and checks that its exit is not 64. As root, it fails unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
+*   `crates/helper/tests/refused_input.rs`: every refused case of the base design and of every new fact, step and signature reason, run on the library's argument and plan checks, on every host.
+    `crates/helper/tests/binary.rs`, Linux only: runs the built binary on each refused case and checks exit 64, no standard output and one stderr line, and on each accepted case, read-only or write, and checks that its exit is not 64.
+    As root, it fails unless `SEAWALL_HELPER_TEST_AS_ROOT=1` is set, and then it skips the accepted write cases.
 *   `crates/helper/tests/dependencies.rs`: the direct dependencies.
 *   `cargo run --locked -p xtask -- helper-build --check`: the reproducible build, as "Why the bytes match on every host" of [crates/xtask/README.md](../../crates/xtask/README.md) explains.
 *   `cargo run --locked -p xtask -- release-check`, not built yet: builds the gateway as packaging builds it and fails when the binary contains any test-only name (`SEAWALL_TEST_NOW`, `SEAWALL_TEST_FAULT`, `SEAWALL_TEST_WATCH_INTERVAL_SECONDS`, and every later name with the `SEAWALL_TEST_` prefix), so the `test-faults` feature never reaches a release.
-*   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test. Some tests hold a fixed list of the checks, and a new check is added to them ([CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check"). Not built yet: the tests of the area files (table keys that exist, every table entry of an implemented step used by a check, the cap on untested checks).
+*   `crates/checks` tests: the format and its refusals, unique ids and no `requires` cycle among them, every comparison, the evaluation of a check, its plans, the built-in profiles and `counts_as_accepted`, and `plant_tests.rs`, which evaluates every check on the planted and clean values of its entry in `range/plants.toml` for each distribution it lists, so a new check needs no new test.
+    Some tests hold a fixed list of the checks, and a new check is added to them ([CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check").
+    Not built yet: the tests of the area files (table keys that exist, every table entry of an implemented step used by a check, the cap on untested checks).
 *   `crates/evidence` tests: `lines_are_checked_under_their_own_version` (a line with a kind or a state of a later version is refused, and a version 2 `read` line is accepted, also as versions 3 and 4), `event_version_round_trips` (`Event.version` round-trips through write and read, and a lower version after a higher one is refused), and the tests of the four fixed samples, three of which hold lines of more than one version.
 *   The tests of the companion documents.
-*   Built: the TLA+ model `specs/SignedPlans.tla`, with `specs/FixFlow.tla` and `specs/Record.tla`, checked by `everystate test specs/suite.json` in the step `specs` ([specs/README.md](../../specs/README.md)). `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply. `RevokedKeyStops`: the gateway sends no block of a revoked key from the next `fix_approve`. Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, and the revoked keys read once.
+*   Built: the TLA+ model `specs/SignedPlans.tla`, with `specs/FixFlow.tla` and `specs/Record.tla`, checked by `everystate test specs/suite.json` in the step `specs` ([specs/README.md](../../specs/README.md)).
+    `OnlyValidPlansApply`: an expired, altered, unsigned or replayed block never applies, also with two applies at once and a helper restart between the check and the apply.
+    `RevokedKeyStops`: the gateway sends no block of a revoked key from the next `fix_approve`.
+    Seeded configs show the violation of each: no signature check, no nonce file, no second clock read under the lock, and the revoked keys read once.
 
 **In the `integration` job, before the range:** `scripts/check-integration.sh` runs `cargo run --locked -p xtask -- helper-test --target aarch64-unknown-linux-musl`, with `qemu-aarch64` as the target runner and the binfmt entry of `qemu-user-binfmt` (`helper-test` in [crates/xtask/README.md](../../crates/xtask/README.md)), so the aarch64 helper runs its tests.
 
-**In the `integration` job, after the range:** built: the step `conform` of `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`. The `signed-plans` case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line. It writes one line per helper call to `<dir>/signed-plans-record/signed-plans.jsonl` instead, and the step converts those lines into one trace and checks it against `specs/SignedPlans.tla`. [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record of a CI run of the range with signed approvals and the reason that each refused plan of `signed-plans` returned.
+**In the `integration` job, after the range:** built: the step `conform` of `scripts/check-integration.sh` converts the record of the fix cases of the range test with `seawall-record-trace` (`crates/record-trace`) and checks it against `specs/Record.tla` and `specs/FixFlow.tla` with `everystate conform`.
+The `signed-plans` case sends its plans to the helper directly as `seawall-write`, not through the gateway, so it writes no record line.
+It writes one line per helper call to `<dir>/signed-plans-record/signed-plans.jsonl` instead, and the step converts those lines into one trace and checks it against `specs/SignedPlans.tla`.
+[docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record of a CI run of the range with signed approvals and the reason that each refused plan of `signed-plans` returned.
 
-**On the range.** The range has twelve machines, three for each distribution. `debian-planted`, `debian-clean`, `ubuntu-planted` and `ubuntu-clean` keep the base design's names, ports 2201 to 2204 and plants, and `debian-default` and `ubuntu-default` are on 2205 and 2206. The machines of Debian 12 and Ubuntu 22.04, such as `debian12-planted` and `ubuntu2204-clean`, are on 2207 to 2212. Each has 1 GiB [Assumption A4]. A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
+**On the range.** The range has twelve machines, three for each distribution.
+`debian-planted`, `debian-clean`, `ubuntu-planted` and `ubuntu-clean` keep the base design's names, ports 2201 to 2204 and plants, and `debian-default` and `ubuntu-default` are on 2205 and 2206.
+The machines of Debian 12 and Ubuntu 22.04, such as `debian12-planted` and `ubuntu2204-clean`, are on 2207 to 2212.
+Each has 1 GiB [Assumption A4].
+A plant that conflicts with another, such as "no time daemon runs" and "two time daemons run", goes into a named variant.
 
-The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program. Built: the cases of the former check and fix range tests under their names (`build`, `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails`, `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and `verify-chain`), `firewall-persist`, `detect` on the base planted machines, `default-expected`, `one-sudo`, `time`, `refused-forced`, `signed-plans`, `--distribution`, `--export` and `--bless-expected`. [crates/range-test/README.md](../../crates/range-test/README.md) gives each of them. It talks to the gateway and the command line that it builds from the tree. The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse` and `firewall-persist` apply their steps as `seawall-write` over SSH. Only `signed-plans`, `one-sudo`, `time` and `firewall-persist` use the admin channel of "Range formats", which exists only on range machines. The first three read machine state through it, and `firewall-persist` reboots its machines through it. After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
+The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]` (crate `crates/range-test`) holds the range cases, so the range has one test program.
+Built: the cases of the former check and fix range tests under their names (`build`, `full-check`, `clean-target`, `host-key`, `helper-checksum`, `helper-fails`, `check`, `fix-closes`, `reverse`, `health-fails`, `guard-reverse` and `verify-chain`), `firewall-persist`, `detect` on the base planted machines, `default-expected`, `one-sudo`, `time`, `refused-forced`, `signed-plans`, `--distribution`, `--export` and `--bless-expected`.
+[crates/range-test/README.md](../../crates/range-test/README.md) gives each of them.
+It talks to the gateway and the command line that it builds from the tree.
+The fix cases and `refused-forced` read each fact and `pending` through the helper's `inspect` as `seawall-read` over SSH, as the tool sees it, and `guard-reverse` and `firewall-persist` apply their steps as `seawall-write` over SSH.
+Only `signed-plans`, `one-sudo`, `time` and `firewall-persist` use the admin channel of "Range formats", which exists only on range machines.
+The first three read machine state through it, and `firewall-persist` reboots its machines through it.
+After a failed case, the program also reads the state of the apt jobs of the `default` machines through it.
 
 | Case | What passes | Status |
 | --- | --- | --- |
@@ -872,56 +1654,141 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 | `watch` | A fix with a 1-hour watch and a forced health failure at the second watch run is reversed, with `watch_failed` | not built yet |
 | `refused-forced` | Every refused case of `refused_input.rs`, sent through the forced commands of both accounts, gets exit 64 or `sudo`'s refusal | built |
 
-**Test-only switches.** `crates/gateway` has a Cargo feature `test-faults`, off by default and never passed by packaging, with the test clock `SEAWALL_TEST_NOW` ([check_library_profiles.md](check_library_profiles.md)). `SEAWALL_TEST_FAULT=<health type>[:<run>]` makes that health type fail once, at the given watch run. `SEAWALL_TEST_WATCH_INTERVAL_SECONDS` shortens the watch interval. `seawall-range-test` builds a second gateway with the feature. Not built yet.
+**Test-only switches.** `crates/gateway` has a Cargo feature `test-faults`, off by default and never passed by packaging, with the test clock `SEAWALL_TEST_NOW` ([check_library_profiles.md](check_library_profiles.md)).
+`SEAWALL_TEST_FAULT=<health type>[:<run>]` makes that health type fail once, at the given watch run.
+`SEAWALL_TEST_WATCH_INTERVAL_SECONDS` shortens the watch interval.
+`seawall-range-test` builds a second gateway with the feature.
+Not built yet.
 
-**CI size.** The `integration` workflow runs the machines in a matrix of two legs with six machines each: `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04. Each leg passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`. Twelve machines of 1 GiB in one job come near the 16 GB of the runner. One job with six machines, the domain range and the builds took 37 minutes in all, and the limit of the job is 50 minutes. The legs run at the same time, so the wall time stays that of the slower leg. A failed leg cancels the other. A final job named `integration` needs both legs, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8). Ubuntu 26.04 LTS adds three machines.
+**CI size.** The `integration` workflow runs the machines in a matrix of two legs with six machines each: `newest` with Debian 13 and Ubuntu 24.04, and `older` with Debian 12 and Ubuntu 22.04.
+Each leg passes its distributions as `--distribution` to `range/up.sh` and `seawall-range-test`.
+Twelve machines of 1 GiB in one job come near the 16 GB of the runner.
+One job with six machines, the domain range and the builds took 37 minutes in all, and the limit of the job is 50 minutes.
+The legs run at the same time, so the wall time stays that of the slower leg.
+A failed leg cancels the other.
+A final job named `integration` needs both legs, so `scripts/merge.sh` still waits for one name (AGENTS.md rule 8).
+Ubuntu 26.04 LTS adds three machines.
 
 ### Range formats
 
-*   **`range/machines.toml`.** The flat grammar that `range/up.sh` reads with `awk` stays: one `key = value` per line, scalar values only (a quoted string without quotes or backslashes, a whole number, `true` or `false`). Each `[[machine]]` has `name`, `image`, `distribution` (such as `debian 13` or `ubuntu 22.04`), `role` (`default`, `clean` or `planted`) and `ssh_port`, and optionally `address`, `second_disk` (`true` or `false`) and `boot_kernel` (a kernel release in the form of `uname -r`). `up.sh` refuses any other key, the old `planted` among them, and `seawall-library plants` refuses a machine without `role`. The variants are not a table of this file: each is the `variant` key of its plants in `range/plants.toml`, with the `distributions` it applies to, so `up.sh` reads them there. Not built yet: `[drift.<image>]`, with `url`, the folder of the distribution's newest daily build, and `sums_url`, its published checksum file. Built: the headers `[defaults]`, `[image.<name>]` and `[[machine]]`. An image can have the key `codename`, the release name of its apt suites, such as `trixie`.
-*   **`range/scope.toml`** lists every machine of `machines.toml`, the `default` machines included, so the check of `up.sh` that both files name the same machines and ports stays as it is. Each target has `profile = "strict"`. Built. The copy of a run lists only the machines that `up.sh` started.
-*   **Roles.** Built. `default`: `provision.sh` installs the Seawall accounts, the helper, its sudoers file, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md). It takes them from the snapshot through apt folders of its own, so `/etc/apt` stays as the image has it. Nothing else changes: no timer masking, no package source change, no SSH configuration, and the image's default account stays. The header of the expectations file lists these differences from the stock image. `clean` and `planted`: the base design's provisioning, then the plant script. The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
-*   **The admin channel.** The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule. The other cases read state over SSH. After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it. Its socket is `<run folder>/<machine>.qga` on the range host. `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15]. `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
-*   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only. The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd`, `install_package` (name, snapshot version), `remove_package` (name), `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds). Built: the file with the plants of the 106 checks, seven of them (`ssh-pubkey-auth`, `service-ssh-active`, `accounts-root-gid0`, `accounts-root-locked-or-set`, `firewall-ufw-rate-limit`, `firewall-one-manager` and `boot-os-supported`) with `not_on_range`, its loader `crates/checks/src/plants.rs`, and the actions `write_file`, `append_line`, `chmod`, `set_field`, `systemctl` with the verbs `enable-now`, `try-reload-or-restart`, `mask-now` and `unmask`, `useradd` with the password `empty`, `install_package`, and `remove_package`, which purges a package that the image has. The loader refuses the other actions and the password `locked` as not built yet. A plant without a variant or `not_on_range` needs one or more `planted` actions. The loader refuses `/` and any path that ends in `/` as the path of `write_file`, `append_line` and `chmod`. `set_field` changes one field of each entry of a name in `/etc/passwd`, `/etc/shadow` or `/etc/group`, such as the password of `root`, and the file keeps its owner and mode. The loader refuses another file, field 1, which is the name, a field that the file does not have, and a value with a colon, a backslash or a control character. The plant script fails when no entry has the name. A variant's plant has `planted` actions only, and a read of it without `planted_value` fails on the variant. The plants of a variant run before the first plant that writes an entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`, because an odd entry can stop the scripts of a package. The variant `dpkg-unreadable` of `package-below-fixed` installs the planted version, then appends a line without a colon to `/var/lib/dpkg/status` with `append_line`. That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`. Moving the file aside does not do it: `dpkg-query` then exits 1, the helper prints `not-installed`, and `version_below` is clean on it. The variant `ufw-allow-ssh` plants `firewall-ufw-rate-limit`: ufw is on, with the rules files that `ufw allow 22/tcp` writes. The variant `two-managers` plants `firewall-one-manager`: the same ufw beside the table of a clean machine. Both checks are `not_on_range` on the base planted machines, because ufw changes the state of the other firewall plants. The variant `os-release-old` plants `boot-os-supported`: it writes `/etc/os-release` with a release past its free support. That check is `not_on_range` on the base planted machines, because every other check stops on another release. The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
-*   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`. `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
-*   **Plant scripts and the seed.** Built. `seawall-library plants <machine> [<variant>]` ([crates/library-tool](../../crates/library-tool/README.md)) writes the script of a machine, a POSIX `sh` file of fixed commands. `range/up.sh` runs `cargo run --locked -p library-tool -- plants <machine> [<variant>]`, or takes the script from the folder that `SEAWALL_RANGE_PLANTS` names, for a range host without `cargo`, and copies it as `plants.sh` with the helper binary onto the machine's cloud-init disk with `mcopy`. The disk is 64 MiB. `range/provision.sh` runs the script before the helper install. `second_disk = true` makes `up.sh` attach an empty 1 GiB raw disk image from the run folder. `boot_kernel` makes `provision.sh` install that kernel from the snapshot, make it the boot default and reboot once, and run again from a systemd unit after the reboot. `up.sh` waits for the second boot. No machine sets `second_disk` or `boot_kernel` yet.
-*   **Package sources.** Built. The signed package lists of the image's `apt_snapshot` decide the version and the hash of every package. For each image with a `codename`, `range/package-lists.sh` gets the lists once for all machines and keeps them in the range folder, where a later start uses whole files without a download: `InRelease` from the snapshot archive, and each list by the SHA-256 that `InRelease` gives, from the distribution's normal archive first and the snapshot archive second. `range/up.sh` copies them to the seed as the folder `lists`. In the machine, `apt-get update` reads the seed first and the snapshot archive second, and the packages come from the normal archive first and the snapshot archive second. No update runs while a normal archive is a source, because it has newer lists. `apt` checks the signature and every hash, and after a failed call `provision.sh` uses the snapshot archive alone. A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads each package. On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two. `provision.sh` marks the start of each step on the serial console, and `up.sh` prints the seconds of each step.
-*   **Arguments of `up.sh`.** Built: `--distribution <names>`, such as `debian-13` or `debian-12,ubuntu-22.04`, starts only the machines of those distributions. `--variant <name> <run folder>` stops each running planted machine whose distribution has a plant of the variant in `range/plants.toml`, and starts it from a fresh overlay with the variant's plant script. `--variant-end <run folder>` restores the base plants the same way. Not built yet: `--drift <run folder>` starts only the `default` machines, from the `drift` image without the snapshot pin, after the image matches `sums_url`, fetched over HTTPS, and prints the image's build id for the drift job's issue.
+*   **`range/machines.toml`.** The flat grammar that `range/up.sh` reads with `awk` stays: one `key = value` per line, scalar values only (a quoted string without quotes or backslashes, a whole number, `true` or `false`).
+    Each `[[machine]]` has `name`, `image`, `distribution` (such as `debian 13` or `ubuntu 22.04`), `role` (`default`, `clean` or `planted`) and `ssh_port`, and optionally `address`, `second_disk` (`true` or `false`) and `boot_kernel` (a kernel release in the form of `uname -r`).
+    `up.sh` refuses any other key, the old `planted` among them, and `seawall-library plants` refuses a machine without `role`.
+    The variants are not a table of this file: each is the `variant` key of its plants in `range/plants.toml`, with the `distributions` it applies to, so `up.sh` reads them there.
+    Not built yet: `[drift.<image>]`, with `url`, the folder of the distribution's newest daily build, and `sums_url`, its published checksum file.
+    Built: the headers `[defaults]`, `[image.<name>]` and `[[machine]]`.
+    An image can have the key `codename`, the release name of its apt suites, such as `trixie`.
+*   **`range/scope.toml`** lists every machine of `machines.toml`, the `default` machines included, so the check of `up.sh` that both files name the same machines and ports stays as it is.
+    Each target has `profile = "strict"`.
+    Built.
+    The copy of a run lists only the machines that `up.sh` started.
+*   **Roles.** Built.
+    `default`: `provision.sh` installs the Seawall accounts, the helper, its sudoers file, the forced-command keys, the approvers file, the guest agent of the admin channel and helper/install.md step 1 (`openssh-server iproute2 nftables sudo`), the same list as [crates/checks/tests/fixtures/range/README.md](../../crates/checks/tests/fixtures/range/README.md).
+    It takes them from the snapshot through apt folders of its own, so `/etc/apt` stays as the image has it.
+    Nothing else changes: no timer masking, no package source change, no SSH configuration, and the image's default account stays.
+    The header of the expectations file lists these differences from the stock image.
+    `clean` and `planted`: the base design's provisioning, then the plant script.
+    The half-installed `seawall-range-broken` entry is on `debian-planted`, after its plant script, so a clean machine stays clean for the package checks.
+*   **The admin channel.** The cases `signed-plans`, `one-sudo` and `time` of `seawall-range-test` read machine state through the QEMU guest agent, so the SSH and sudo fixes cannot cut them off and the machines carry no extra account or sudo rule.
+    The other cases read state over SSH.
+    After a failed case, `seawall-range-test` also reads the state of `apt-daily-upgrade.service` and `unattended-upgrades.service` on the `default` machines through the agent, and prints it.
+    Its socket is `<run folder>/<machine>.qga` on the range host.
+    `range/up.sh` adds a `virtio-serial` port `org.qemu.guest_agent.0`, and cloud-init installs `qemu-guest-agent` from the apt snapshot [Assumption A15].
+    `crates/range-test/src/agent.rs` speaks the agent's JSON (`guest-exec`, `guest-exec-status`, `guest-file-open`, `guest-file-read`, `guest-file-write`, `guest-file-close`), after a `guest-sync` with a random id.
+*   **`range/plants.toml`.** One `[[plant]]` per check id, with optional `distributions` and `variant`, `planted` and `clean` (lists of actions) and `values` (per read, `planted_value` and `clean_value`, which `plant_tests.rs` evaluates), or `not_on_range` with its reason and `values` only.
+    The actions are a closed list: `write_file` (path, content, mode, owner, group), `append_line` (path, line), `chmod` (path, mode), `set_field` (path, name, field, value), `chown`, `remove`, `sysctl` (key, value), `systemctl` (verb, unit), `useradd` (name, uid, shell, password `empty` or `locked`), `groupadd`, `install_package` (name, snapshot version), `remove_package` (name), `modprobe`, `second_disk` (mount point, file system, options), `boot_kernel` (version), `create_files` (folder, count), `move_aside` (path), `crash_unit` (name, seconds).
+    Built: the file with the plants of the 106 checks, seven of them (`ssh-pubkey-auth`, `service-ssh-active`, `accounts-root-gid0`, `accounts-root-locked-or-set`, `firewall-ufw-rate-limit`, `firewall-one-manager` and `boot-os-supported`) with `not_on_range`, its loader `crates/checks/src/plants.rs`, and the actions `write_file`, `append_line`, `chmod`, `set_field`, `systemctl` with the verbs `enable-now`, `try-reload-or-restart`, `mask-now` and `unmask`, `useradd` with the password `empty`, `install_package`, and `remove_package`, which purges a package that the image has.
+    The loader refuses the other actions and the password `locked` as not built yet.
+    A plant without a variant or `not_on_range` needs one or more `planted` actions.
+    The loader refuses `/` and any path that ends in `/` as the path of `write_file`, `append_line` and `chmod`.
+    `set_field` changes one field of each entry of a name in `/etc/passwd`, `/etc/shadow` or `/etc/group`, such as the password of `root`, and the file keeps its owner and mode.
+    The loader refuses another file, field 1, which is the name, a field that the file does not have, and a value with a colon, a backslash or a control character.
+    The plant script fails when no entry has the name.
+    A variant's plant has `planted` actions only, and a read of it without `planted_value` fails on the variant.
+    The plants of a variant run before the first plant that writes an entry of `/etc/passwd`, `/etc/shadow` or `/etc/group`, because an odd entry can stop the scripts of a package.
+    The variant `dpkg-unreadable` of `package-below-fixed` installs the planted version, then appends a line without a colon to `/var/lib/dpkg/status` with `append_line`.
+    That line is not a dpkg field, so `dpkg-query` exits 2 and the check is `check_failed` with `read_failed`, as is every other check that reads `package_version`.
+    Moving the file aside does not do it: `dpkg-query` then exits 1, the helper prints `not-installed`, and `version_below` is clean on it.
+    The variant `ufw-allow-ssh` plants `firewall-ufw-rate-limit`: ufw is on, with the rules files that `ufw allow 22/tcp` writes.
+    The variant `two-managers` plants `firewall-one-manager`: the same ufw beside the table of a clean machine.
+    Both checks are `not_on_range` on the base planted machines, because ufw changes the state of the other firewall plants.
+    The variant `os-release-old` plants `boot-os-supported`: it writes `/etc/os-release` with a release past its free support.
+    That check is `not_on_range` on the base planted machines, because every other check stops on another release.
+    The plant of a check with a pattern lists its `distributions`, each an exact release, and the loader refuses it without them.
+*   **`checks-library/expected/<distribution>.toml`.** One `[expected]` table of `"<check id>" = "<state>"`.
+    `seawall-range-test --bless-expected` writes it from a range run, for review in the pull request.
+*   **Plant scripts and the seed.** Built.
+    `seawall-library plants <machine> [<variant>]` ([crates/library-tool](../../crates/library-tool/README.md)) writes the script of a machine, a POSIX `sh` file of fixed commands.
+    `range/up.sh` runs `cargo run --locked -p library-tool -- plants <machine> [<variant>]`, or takes the script from the folder that `SEAWALL_RANGE_PLANTS` names, for a range host without `cargo`, and copies it as `plants.sh` with the helper binary onto the machine's cloud-init disk with `mcopy`.
+    The disk is 64 MiB.
+    `range/provision.sh` runs the script before the helper install.
+    `second_disk = true` makes `up.sh` attach an empty 1 GiB raw disk image from the run folder.
+    `boot_kernel` makes `provision.sh` install that kernel from the snapshot, make it the boot default and reboot once, and run again from a systemd unit after the reboot.
+    `up.sh` waits for the second boot.
+    No machine sets `second_disk` or `boot_kernel` yet.
+*   **Package sources.** Built.
+    The signed package lists of the image's `apt_snapshot` decide the version and the hash of every package.
+    For each image with a `codename`, `range/package-lists.sh` gets the lists once for all machines and keeps them in the range folder, where a later start uses whole files without a download: `InRelease` from the snapshot archive, and each list by the SHA-256 that `InRelease` gives, from the distribution's normal archive first and the snapshot archive second.
+    `range/up.sh` copies them to the seed as the folder `lists`.
+    In the machine, `apt-get update` reads the seed first and the snapshot archive second, and the packages come from the normal archive first and the snapshot archive second.
+    No update runs while a normal archive is a source, because it has newer lists.
+    `apt` checks the signature and every hash, and after a failed call `provision.sh` uses the snapshot archive alone.
+    A failed download of the plant packages does not end the script, and neither does one that lasts longer than 300 seconds: the plant script then downloads each package.
+    On Ubuntu, all suites share one mirror list, because `apt` 2.4 of Ubuntu 22.04 sometimes mixes up the downloads of two.
+    `provision.sh` marks the start of each step on the serial console, and `up.sh` prints the seconds of each step.
+*   **Arguments of `up.sh`.** Built: `--distribution <names>`, such as `debian-13` or `debian-12,ubuntu-22.04`, starts only the machines of those distributions.
+    `--variant <name> <run folder>` stops each running planted machine whose distribution has a plant of the variant in `range/plants.toml`, and starts it from a fresh overlay with the variant's plant script.
+    `--variant-end <run folder>` restores the base plants the same way.
+    Not built yet: `--drift <run folder>` starts only the `default` machines, from the `drift` image without the snapshot pin, after the image matches `sums_url`, fetched over HTTPS, and prints the image's build id for the drift job's issue.
 *   **Scratch scope files.** `seawall-range-test` writes a scratch scope file per case, so a case's profile or `scan_exclude` never changes another case.
 
 ### Keeping the library's size manageable
 
-*   **Most checks are data.** 45 facts, 18 step types and 20 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md). A new check in an existing fact and table is a few lines of TOML.
-*   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`. AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review. Every target needs the new helper, and the previous-helper rule keeps reads working until it is installed.
+*   **Most checks are data.** 45 facts, 18 step types and 20 comparisons serve the 342 checks of [check_library_catalogue.md](check_library_catalogue.md).
+    A new check in an existing fact and table is a few lines of TOML.
+*   **Root code changes are reviewed as root code.** A new fact, step type or table entry changes `crates/protocol` or `crates/helper`.
+    AGENTS.md rule 3 gets a new condition: a change to either crate always needs the spec review.
+    Every target needs the new helper, and the previous-helper rule keeps reads working until it is installed.
 *   **Tests over every check, with no code per check**, as above.
 *   **Area files and defaults.** An area's shared distributions, profiles and exposure are written once.
 *   **Shared reads.** The cost on a target grows with distinct facts, not with checks.
-*   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range`. Today the catalogue marks 15 of them, 4.39%. A test of `plant_tests.rs` fails when more than 5% of the built checks have `not_on_range` and no variant that plants them.
+*   **A cap on untested checks.** At most 5% of the catalogue's 342 checks carry `not_on_range`.
+    Today the catalogue marks 15 of them, 4.39%.
+    A test of `plant_tests.rs` fails when more than 5% of the built checks have `not_on_range` and no variant that plants them.
 
 ## Alternatives Considered
 
 ### The shell helper, one script or two
 
-*   **Pros**: An operator can read a short shell script. No build, one file for every architecture.
+*   **Pros**: An operator can read a short shell script.
+    No build, one file for every architecture.
 *   **Cons**: About 5000 lines of root shell for the check library, an estimate from the shell helper's 1609 lines for 10 facts and steps against 60 here, with configuration parsing in `awk` and `sed`.
 *   **Reason for Rejection**: Rejected by owner on 2026-12-18 (Q1 in "Open Questions").
 
 ### Parse configuration on the tool's machine
 
 *   **Pros**: The helper only prints files, and stays smaller.
-*   **Cons**: Whole files leave the target, with every secret they hold. The record grows with file contents.
+*   **Cons**: Whole files leave the target, with every secret they hold.
+    The record grows with file contents.
 *   **Reason for Rejection**: Rejected by author: parsing in the helper sends only the value a check needs, and `crates/protocol` tests the same parsers on every host.
 
 ### Run OpenSCAP with ComplianceAsCode content on each target
 
-*   **Pros**: Hundreds of rules for Ubuntu 24.04 and Debian exist, with CIS and STIG references, under a BSD license. Remediation scripts exist. Results in SCAP formats.
-*   **Cons**: `oscap` runs OVAL content as root. Content from the tool's machine then decides what runs as root, which breaks CG3. Its remediations keep no saved state per change and have no automatic reverse.
-*   **Reason for Rejection**: Rejected by author for containment and reversibility. ComplianceAsCode stays a reference for mapping work.
+*   **Pros**: Hundreds of rules for Ubuntu 24.04 and Debian exist, with CIS and STIG references, under a BSD license.
+    Remediation scripts exist.
+    Results in SCAP formats.
+*   **Cons**: `oscap` runs OVAL content as root.
+    Content from the tool's machine then decides what runs as root, which breaks CG3.
+    Its remediations keep no saved state per change and have no automatic reverse.
+*   **Reason for Rejection**: Rejected by author for containment and reversibility.
+    ComplianceAsCode stays a reference for mapping work.
 
 ### Wrap Lynis, Wazuh's configuration assessment or CIS-CAT
 
 *   **Pros**: Broad checks without writing them.
-*   **Cons**: Each runs its own logic as root and reports in its own terms. CIS-CAT Pro needs a CIS membership. None returns the read values that the record needs.
+*   **Cons**: Each runs its own logic as root and reports in its own terms.
+    CIS-CAT Pro needs a CIS membership.
+    None returns the read values that the record needs.
 *   **Reason for Rejection**: Rejected by author for the same reason.
 
 ### A generic "run this audit command" fact
@@ -939,25 +1806,32 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 ### Tables in the tool, values sent to the helper
 
 *   **Pros**: A new setting needs no new helper.
-*   **Cons**: The helper can no longer refuse a value. A signed plan still bounds the value, but a stolen approver key then sets any value on any setting.
+*   **Cons**: The helper can no longer refuse a value.
+    A signed plan still bounds the value, but a stolen approver key then sets any value on any setting.
 *   **Reason for Rejection**: Rejected by author: the tables stay where neither the tool nor a key can change them.
 
 ### One file per check, or generated check files
 
-*   **Pros**: One file per check: the base design's form, one diff per check. Generated files: very regular checks.
-*   **Cons**: About 280 files, and a shared change touches all of them. Generated files make reviewers read output instead of source.
+*   **Pros**: One file per check: the base design's form, one diff per check.
+    Generated files: very regular checks.
+*   **Cons**: About 280 files, and a shared change touches all of them.
+    Generated files make reviewers read output instead of source.
 *   **Reason for Rejection**: Rejected by owner on 2026-12-18 (Q2).
 
 ### Several targets checked at once
 
 *   **Pros**: A shorter full check of 20 targets.
-*   **Cons**: It changes the base design's order of record lines. With one batch per target, a target takes at most a few minutes, and 20 targets fit in the re-test timer's interval.
-*   **Reason for Rejection**: Rejected by author. If a run of 20 targets exceeds an hour, parallel targets come, with lines grouped per target.
+*   **Cons**: It changes the base design's order of record lines.
+    With one batch per target, a target takes at most a few minutes, and 20 targets fit in the re-test timer's interval.
+*   **Reason for Rejection**: Rejected by author.
+    If a run of 20 targets exceeds an hour, parallel targets come, with lines grouped per target.
 
 ### One helper call per read
 
-*   **Pros**: The base design's form. No framing of several outputs.
-*   **Cons**: About 250 `sudo` sessions per target and run, each logged in the authentication log that the library tells defenders to keep. Each call pays a `sudo` start.
+*   **Pros**: The base design's form.
+    No framing of several outputs.
+*   **Cons**: About 250 `sudo` sessions per target and run, each logged in the authentication log that the library tells defenders to keep.
+    Each call pays a `sudo` start.
 *   **Reason for Rejection**: Rejected by owner on 2026-12-18 ("Batched reads" in "Open Questions").
 
 ### Signatures checked by the gateway only
@@ -975,8 +1849,10 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 ### Operator-defined health probes over HTTP or TLS
 
 *   **Pros**: A health check that tests the server's own service, such as a web page.
-*   **Cons**: Each target needs its own probe list, and a probe sent from the tool's machine needs network rules of its own. The fixed health types already test ports and units.
-*   **Reason for Rejection**: Rejected by author. The watch period covers the later failures that fixed health types can see.
+*   **Cons**: Each target needs its own probe list, and a probe sent from the tool's machine needs network rules of its own.
+    The fixed health types already test ports and units.
+*   **Reason for Rejection**: Rejected by author.
+    The watch period covers the later failures that fixed health types can see.
 
 ### An `/etc/fstab` line edit when mount drop-ins fail
 
@@ -1006,11 +1882,17 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 
 ## Non-Functional Requirements
 
-*   **Privacy.** The tool sends nothing about targets off its machine. No secret leaves a target.
+*   **Privacy.** The tool sends nothing about targets off its machine.
+    No secret leaves a target.
 *   **Load on targets.** One SSH connection and one `sudo` session per target and run, and one file-system walk at the lowest CPU priority and idle I/O class, bounded by 240 seconds.
 *   **Rollback.** Every reversible step has a saved state, a guard and a reverse that the range test checks object by object.
-*   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the two boot units and `/var/lib/seawall-target/signed/`. The approvers file belongs to the person who enrolled the keys, and the list names it for them. Built today: the target commands that `seawall uninstall` prints remove the table files, the firewall boot unit and its drop-in. A firewall step that is still applied then lasts only until the next reboot.
-*   **Upgrade.** The operator installs the new helper on each target. Until then, the previous helper serves reads, and the executor refuses the target. Check ids never change.
+*   **Uninstall.** `seawall uninstall` lists the files that the record shows as `placed` and not `removed`, now including the drop-ins, the firewall files, the two boot units and `/var/lib/seawall-target/signed/`.
+    The approvers file belongs to the person who enrolled the keys, and the list names it for them.
+    Built today: the target commands that `seawall uninstall` prints remove the table files, the firewall boot unit and its drop-in.
+    A firewall step that is still applied then lasts only until the next reboot.
+*   **Upgrade.** The operator installs the new helper on each target.
+    Until then, the previous helper serves reads, and the executor refuses the target.
+    Check ids never change.
 
 ## Risks and Mitigations
 
@@ -1054,12 +1936,22 @@ The Rust test `seawall-range-test --run <run folder> [--distribution <d>] [--cas
 
 ### Target Files
 
-Paths are relative to the repository root. The built parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs` and `src/library.rs`), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`. The configuration loader lives in `crates/gateway/src/config.rs`. Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`. The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`. The signed plans also live in `crates/gateway/src/approvers.rs`, `crates/gateway/src/fix_flow.rs`, `crates/executor/src/main.rs`, `crates/cli/src/commands/key.rs` and `approve.rs`, and `packaging/approvers` and `packaging/approvers-revoked`. The README of each crate lists its files. The parts that are not built yet name their files in the sections above.
+Paths are relative to the repository root.
+The built parts of the check library live in `crates/protocol`, `crates/helper`, `crates/xtask`, the range test `crates/range-test` (`src/main.rs`, `src/connect.rs`, `src/tools.rs`, `src/inspect.rs`, `src/expected.rs`, `src/fixes.rs` and `src/agent.rs`) with the expected files in `checks-library/expected/`, the area-file format and library API of `crates/checks` (`build.rs`, `src/areas.txt`, `src/format.rs`, `src/compare.rs` and `src/library.rs`), the plants of the range in `range/plants.toml`, their loader `crates/checks/src/plants.rs` and the tool `crates/library-tool`, `helper/SHA256SUMS`, `helper/SHA256SUMS.previous`, `.github/workflows/release.yml`, and the approvers files and the admin channel of `range/up.sh` and `range/provision.sh`.
+The configuration loader lives in `crates/gateway/src/config.rs`.
+Runs, profiles and `status` of a run live in `crates/gateway/src/main.rs`, `crates/gateway/src/check_flow.rs`, `crates/gateway/src/scope.rs`, `crates/cli/src/commands/check.rs` and `crates/cli/src/commands/status.rs`.
+The current state and `report` live in `crates/gateway/src/report.rs` and `crates/cli/src/commands/report.rs`.
+The signed plans also live in `crates/gateway/src/approvers.rs`, `crates/gateway/src/fix_flow.rs`, `crates/executor/src/main.rs`, `crates/cli/src/commands/key.rs` and `approve.rs`, and `packaging/approvers` and `packaging/approvers-revoked`.
+The README of each crate lists its files.
+The parts that are not built yet name their files in the sections above.
 
 ### Verification Plan
 
 *   **Build:** `cargo build --workspace --locked` and `cargo run --locked -p xtask -- helper-build --check`.
 *   **`scripts/check.sh`**, by step name: `fmt` (`cargo fmt --all --check`), `clippy` (`cargo clippy --workspace --all-targets --locked -- -D warnings`), `test` (`cargo test --workspace --locked`: the protocol parsers, tables and signatures, refused input, the helper's dependencies, the library, plants, evidence versions, gateway, executor, command line, and the companion documents' tests), `deny`, `gitleaks`, `shellcheck`, `docs` (`scripts/check_docs.py`), `runner`, `shell-tests`, `helper-build`, `test-ranges` and `feature-leak` ([domain_assessment.md](domain_assessment.md), "Test hooks"), and `release-check` (not built yet).
-*   **`integration` job:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`. [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run. Not built yet: the other range cases of "Testing": `detect` on the variants, `scan`, the cases of the companion documents, `fix-<step type>`, `guard-reboot`, `two-keys`, `group-run`, `allow-file`, `restart-queued`, `symlink-swap`, `delayed` and `watch`.
+*   **`integration` job:** the aarch64 helper tests under `qemu-aarch64`, `range/up.sh`, one call of `seawall-range-test --export <dir>/fixes-record --out <dir>/signed-plans-record`, the step `conform` on the record of the fix cases and the helper calls of `signed-plans`, and `range/down.sh`.
+    [docs/runs/signed-plans/](../runs/signed-plans/README.md) holds the record and the refusals of one such run.
+    Not built yet: the other range cases of "Testing": `detect` on the variants, `scan`, the cases of the companion documents, `fix-<step type>`, `guard-reboot`, `two-keys`, `group-run`, `allow-file`, `restart-queued`, `symlink-swap`, `delayed` and `watch`.
 *   **Owner decisions:** CIS's answer (O5), and any lowered coverage target with its reason.
-*   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure. Both are not built yet.
+*   **Weekly:** the drift job and the advisory feed job, each opening an issue on failure.
+    Both are not built yet.
