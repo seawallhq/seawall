@@ -411,6 +411,7 @@ fn machine_selection() {
     for (variant, check) in [
         ("ufw-allow-ssh", "firewall-ufw-rate-limit"),
         ("two-managers", "firewall-one-manager"),
+        ("os-release-old", "boot-os-supported"),
     ] {
         for distribution in ["debian 13", "ubuntu 24.04"] {
             let checks = checks_of(Role::Planted, distribution, Some(variant));
@@ -462,7 +463,7 @@ fn no_package_or_service_action_follows_an_odd_account_entry() {
     let library = built_in();
     let plants = range_plants(&library);
     let variants: BTreeSet<&str> = plants.plants().iter().filter_map(Plant::variant).collect();
-    assert_eq!(variants.len(), 3);
+    assert_eq!(variants.len(), 4);
     let machines = [(Role::Clean, None), (Role::Planted, None)]
         .into_iter()
         .chain(variants.iter().map(|v| (Role::Planted, Some(*v))));

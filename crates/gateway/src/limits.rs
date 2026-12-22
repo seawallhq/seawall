@@ -41,7 +41,7 @@ pub fn result_factor(fact: Fact) -> u64 {
     }
 }
 
-/// The longest answer to `status` with the results of one target, which take at most 68.9 MiB.
+/// The longest answer to `status` with the results of one target, which take at most 69.2 MiB.
 pub const RESULTS_MAX_RESPONSE: u64 = 96 * 1024 * 1024;
 
 /// The longest answer to `retest`: the results of each target.
