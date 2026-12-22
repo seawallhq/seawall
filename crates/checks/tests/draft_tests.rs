@@ -68,6 +68,7 @@ fn state(check: &Check, distribution: &str, version: &str) -> State {
             distribution: Some(distribution),
             reads: &reads,
             requirements: &BTreeMap::new(),
+            today: "2026-12-23",
         })
         .state
 }
