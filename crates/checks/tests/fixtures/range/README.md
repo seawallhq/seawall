@@ -1,8 +1,12 @@
 # Range captures
 
-These files are raw command outputs from the clean machines of the test range: `debian-clean` (Debian 13) and `ubuntu-clean` (Ubuntu 24.04 LTS). Both machines were freshly provisioned and had no plant. We read the outputs through the admin channel of [range/README.md](../../../../../range/README.md), the QEMU guest agent, with `guest-exec`. They are the commands that the facts and step types of [docs/designs/check_library.md](../../../../../docs/designs/check_library.md) run. Each parser copies its fixtures from these files.
+Most of these files are raw command outputs from the clean machines of the test range: `debian-clean` (Debian 13) and `ubuntu-clean` (Ubuntu 24.04 LTS). Both machines were freshly provisioned and had no plant. We read the outputs through the admin channel of [range/README.md](../../../../../range/README.md), the QEMU guest agent, with `guest-exec`. They are the commands that the facts and step types of [docs/designs/check_library.md](../../../../../docs/designs/check_library.md) run. Each parser copies its fixtures from these files.
 
 [crates/protocol/tests/tables_tests.rs](../../../../protocol/tests/tables_tests.rs) reads the `stat-paths` and `stat-globs` files. It compares their paths and patterns with the tables of `file_meta` and `glob_meta`. The captures do not name two patterns of the `glob_meta` table, `/run/log/journal/*` and `/run/log/journal/*/*`. The test lists them. [crates/checks/tests/library_tests.rs](../../library_tests.rs) gives the account checks the `clean` files of `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/login.defs`, `/etc/default/useradd`, `/etc/environment`, `/etc/shells` and the login shell. No test reads the other files.
+
+## The files of Debian 12 and Ubuntu 22.04
+
+The 24 files with `debian-12` or `ubuntu-22.04` in the name did not come from a range machine. They are account and login files of the pinned images of [range/machines.toml](../../../../../range/machines.toml). The builds are Debian 12 release build 20261217-2695 and Ubuntu 22.04 LTS release build 20261213. We read the files from the root file system of each image on 2026-12-23. Before that, `useradd --root` made the accounts `seawall-read` and `seawall-write`, with the options of `range/provision.sh`. It ran in a container of the same release. No image was started, so these files do not show what cloud-init or the installed packages change. No image has a password hash in `/etc/shadow`. The other sections of this document are about the files of Debian 13 and Ubuntu 24.04.
 
 ## Source
 
@@ -27,7 +31,7 @@ A file is named `<command>.<state>.<distribution>`:
 
 *   `<command>`: a short kebab-case name of the command.
 *   `<state>`: `clean` for a read of the freshly provisioned machine. Any other state names the change that came before the read, as the table says.
-*   `<distribution>`: `debian-13` or `ubuntu-24.04`.
+*   `<distribution>`: `debian-13`, `ubuntu-24.04`, `debian-12` or `ubuntu-22.04`.
 
 The file holds the command's standard output, byte for byte. When the command also wrote to standard error, that text is in a second file with the suffix `.stderr`. An empty file means that the command printed nothing.
 

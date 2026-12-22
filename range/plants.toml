@@ -1979,7 +1979,7 @@ values = [{ fact = "accounts", planted_value = "root 0 0 /bin/bash set 0 99999 7
 
 [[plant]]
 check = "accounts-encrypt-method"
-# A clean Ubuntu machine has the SHA512 of its image, which is clean too.
+# The images of Debian 12 and Ubuntu have SHA512, which is clean too.
 planted = [{ action = "append_line", path = "/etc/login.defs", line = "ENCRYPT_METHOD MD5" }]
 values = [{ fact = "config_value", argument = "login_defs ENCRYPT_METHOD", planted_value = "MD5", clean_value = "YESCRYPT" }]
 
