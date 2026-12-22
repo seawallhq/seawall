@@ -339,11 +339,7 @@ fn listening_ports(host: &dyn Host) -> Result<String, Cannot> {
                 s.port,
                 if s.local { "local" } else { "non-local" },
                 owner(&s.pids, &units).unwrap_or("-"),
-                if ruled.has(s.protocol, s.port) {
-                    "yes"
-                } else {
-                    "no"
-                },
+                if ruled.has(s) { "yes" } else { "no" },
             )
         })
         .collect();
@@ -1371,6 +1367,35 @@ mod tests {
                 read(users, cgroups),
                 format!("tcp 22 non-local {owner} yes"),
                 "{users} {cgroups:?}"
+            );
+        }
+    }
+
+    /// A rule for IPv4 only leaves the port of an IPv6 or a dual-family socket without a rule.
+    #[test]
+    fn listening_ports_ruled_for_each_family() {
+        let rules = "table ip filter {\n\tchain input {\n\t\ttype filter hook input priority 0; policy drop;\n\t\ttcp dport 8080 accept\n\t}\n}\n";
+        for (addresses, want) in [
+            (&["0.0.0.0"][..], "tcp 8080 non-local - yes"),
+            (&["[2001:db8::1]"], "tcp 8080 non-local - no"),
+            (&["[::]"], "tcp 8080 non-local - no"),
+            (&["*"], "tcp 8080 non-local - no"),
+            (
+                &["0.0.0.0", "[::]"],
+                "tcp 8080 non-local - no\ntcp 8080 non-local - yes",
+            ),
+        ] {
+            let sockets: String = addresses
+                .iter()
+                .map(|a| format!("tcp LISTEN 0 128 {a}:8080 *:*\n"))
+                .collect();
+            let fake = Fake::new()
+                .program("ss -Hlntup", 0, &sockets)
+                .program(RULESET, 0, rules);
+            assert_eq!(
+                fake.read(Fact::ListeningPorts, None).unwrap(),
+                want,
+                "{addresses:?}"
             );
         }
     }

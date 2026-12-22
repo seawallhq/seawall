@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::nft::{
     ChainKey, MAX_JUMP_DEPTH, Structure, drop_comments, hfield, quoted, structure, unq,
 };
+use super::ss::Socket;
 use super::{ParseError, all_digits, decimal, fields};
 
 /// The most rules that one walk visits. A longer walk ends as unsure.
@@ -62,6 +63,25 @@ fn meet(ranges: &[Range], other: Range) -> bool {
     ranges
         .iter()
         .any(|(lo, hi)| *lo <= other.1 && other.0 <= *hi)
+}
+
+/// The numbers that both lists of ranges hold.
+fn common(a: &[Range], b: &[Range]) -> Vec<Range> {
+    let (a, b) = (joined(a), joined(b));
+    let (mut i, mut j) = (0, 0);
+    let mut out = Vec::new();
+    while let (Some(x), Some(y)) = (a.get(i), b.get(j)) {
+        let both = (x.0.max(y.0), x.1.min(y.1));
+        if both.0 <= both.1 {
+            out.push(both);
+        }
+        if x.1 < y.1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
 }
 
 /// A port or a range of ports.
@@ -677,6 +697,65 @@ fn narrows(test: &Test) -> bool {
     }
 }
 
+/// What an accept that is not broad on its own lets in: the ranges of each source match that is not
+/// on every address, and the ports. `None` when another match narrows it too, or when its sources
+/// cannot be read: no other accept can then make up for the rest.
+fn part<'a>(tests: &[&'a Test]) -> Option<(Vec<&'a [Range]>, Vec<Range>)> {
+    let mut sources = Vec::new();
+    let mut ports = vec![(0, PORTS - 1)];
+    for test in tests {
+        match test {
+            Test::Source { ranges, .. } if is_source(test) => sources.push(ranges.as_deref()?),
+            Test::DestPort { neg: false, ranges } => ports = common(&ports, ranges),
+            _ if narrows(test) => return None,
+            _ => {}
+        }
+    }
+    Some((sources, ports))
+}
+
+/// Whether the accepts together let every source of the family reach more than half of the ports.
+/// The accepts are the parts that [`part`] gives, all of one protocol.
+fn open_together(accepts: Vec<(Vec<&[Range]>, Vec<Range>)>, family: Family) -> bool {
+    let all = match family {
+        Family::V4 => V4_ALL,
+        Family::V6 => V6_ALL,
+    };
+    // One entry for each list of source matches, so a long set is worked out once.
+    let mut by_source: BTreeMap<Vec<&[Range]>, Vec<Range>> = BTreeMap::new();
+    for (sources, ports) in accepts {
+        by_source.entry(sources).or_default().extend(ports);
+    }
+    let mut open = by_source.remove(&Vec::new()).unwrap_or_default();
+    let partial: Vec<(Vec<Range>, Vec<Range>)> = by_source
+        .into_iter()
+        .map(|(sources, ports)| {
+            let sources = sources.iter().fold(vec![all], |s, r| common(&s, r));
+            (sources, joined(&ports))
+        })
+        .collect();
+    let sources_at = |port: Option<u128>| -> Vec<Range> {
+        partial
+            .iter()
+            .filter(|(_, ports)| port.is_none_or(|p| meet(ports, (p, p))))
+            .flat_map(|(sources, _)| sources.iter().copied())
+            .collect()
+    };
+    if cover(&sources_at(None), all) {
+        // The same accepts take every port from one edge up to the next.
+        let edges: BTreeSet<u128> = partial
+            .iter()
+            .flat_map(|(_, ports)| ports.iter().flat_map(|(lo, hi)| [*lo, hi + 1]))
+            .collect();
+        for (lo, next) in edges.iter().zip(edges.iter().skip(1)) {
+            if cover(&sources_at(Some(*lo)), all) {
+                open.push((*lo, next - 1));
+            }
+        }
+    }
+    !few_ports(&open)
+}
+
 /// Whether the matches are those of a rule of `ufw limit 22/tcp` for every connection: TCP, a
 /// destination port match that holds 22, `ct state new` and `recent`, and no other.
 fn is_ssh_limit(tests: &[&Test]) -> bool {
@@ -944,14 +1023,33 @@ impl Ruleset {
         }
     }
 
-    /// Whether an input chain with `policy drop` drops what no narrow accept lets in.
+    /// Whether an input chain with `policy drop` drops what no narrow accept lets in. Accepts that
+    /// are each narrow can be broad together.
     fn drops_by_default(&self, family: Family) -> bool {
         self.bases(family).any(|base| {
-            base.1.drop
-                && !self
-                    .events(base, family, takes_new)
-                    .iter()
-                    .any(|e| e.accepts() && !e.tests.iter().any(|t| narrows(t)))
+            if !base.1.drop {
+                return false;
+            }
+            let (mut tcp, mut udp) = (Vec::new(), Vec::new());
+            for e in self.events(base, family, takes_new) {
+                if !e.accepts() {
+                    continue;
+                }
+                if !e.tests.iter().any(|t| narrows(t)) {
+                    return false;
+                }
+                let Some(part) = part(&e.tests) else {
+                    continue;
+                };
+                let (takes_tcp, takes_udp) = protocols(&e.tests);
+                if takes_tcp {
+                    tcp.push(part.clone());
+                }
+                if takes_udp {
+                    udp.push(part);
+                }
+            }
+            !open_together(tcp, family) && !open_together(udp, family)
         })
     }
 
@@ -1034,34 +1132,56 @@ pub fn firewall_input(ruleset: &str) -> Result<String, ParseError> {
     ))
 }
 
-/// The ports that the accept rules of a ruleset name.
+/// The ports that the accept rules of a ruleset name, for each address family.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuledPorts {
+    v4: NamedPorts,
+    v6: NamedPorts,
+}
+
+/// The ports that the accept rules name for one address family.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NamedPorts {
     tcp: Vec<bool>,
     udp: Vec<bool>,
 }
 
 impl RuledPorts {
-    /// Reads the output of `nft list ruleset`. A port is ruled for a protocol when an accept that
+    /// Reads the output of `nft list ruleset`. A port is ruled for a protocol and a family when an accept that
     /// an input base chain reaches names it, and can let in a new packet from another interface
     /// than `lo`. A match that covers more than half of the ports names none, and nor does a
     /// negated one.
     pub fn read(ruleset: &str) -> Result<Self, ParseError> {
         let rs = Ruleset::new(&structure(ruleset)?);
+        Ok(Self {
+            v4: NamedPorts::of(&rs, Family::V4),
+            v6: NamedPorts::of(&rs, Family::V6),
+        })
+    }
+
+    /// Whether accept rules name the port for each family that the socket serves.
+    pub fn has(&self, socket: &Socket) -> bool {
+        let named = |ports: &NamedPorts| ports.has(socket.protocol, socket.port);
+        (socket.v4 || socket.v6)
+            && (!socket.v4 || named(&self.v4))
+            && (!socket.v6 || named(&self.v6))
+    }
+}
+
+impl NamedPorts {
+    fn of(rs: &Ruleset, family: Family) -> Self {
         let mut out = Self {
             tcp: vec![false; 65_536],
             udp: vec![false; 65_536],
         };
-        for family in FAMILIES {
-            for base in rs.bases(family) {
-                for e in rs.events(base, family, takes_new) {
-                    if e.kind == Kind::Accept && takes_new(&e.tests) {
-                        out.add(&e.tests);
-                    }
+        for base in rs.bases(family) {
+            for e in rs.events(base, family, takes_new) {
+                if e.kind == Kind::Accept && takes_new(&e.tests) {
+                    out.add(&e.tests);
                 }
             }
         }
-        Ok(out)
+        out
     }
 
     /// Adds the ports that one accept names.
@@ -1088,7 +1208,7 @@ impl RuledPorts {
     }
 
     /// Whether an accept rule names the port. The protocol is `udp`, or else TCP.
-    pub fn has(&self, protocol: &str, port: u16) -> bool {
+    fn has(&self, protocol: &str, port: u16) -> bool {
         let ports = if protocol == "udp" {
             &self.udp
         } else {

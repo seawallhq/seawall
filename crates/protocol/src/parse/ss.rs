@@ -39,13 +39,21 @@ fn split_port(local: &str) -> Result<(&str, u64), ParseError> {
     }
 }
 
-/// The families, IPv4 and IPv6, that reach the address from beyond the loopback. Both are false
-/// for a loopback address. An interface suffix (`127.0.0.53%lo`, `[fe80::1]%eth0`,
-/// `[fe80::1%eth0]`) is cut. `*` serves both families. A dotted IPv4 address is local when it
+/// What a local address serves.
+struct Reach {
+    /// The address is a loopback address.
+    local: bool,
+    v4: bool,
+    v6: bool,
+}
+
+/// The address families of the address, and whether it is a loopback address. An interface suffix
+/// (`127.0.0.53%lo`, `[fe80::1]%eth0`, `[fe80::1%eth0]`) is cut. `*` serves both families. A dotted IPv4 address is local when it
 /// starts with `127.`. A bracketed IPv6 address of `[0-9a-f:.]` with a `:` is local when it is
 /// `::1` or `::ffff:127.x.y.z`, and `::` and an IPv4-mapped address serve both families. Any
 /// other address is refused.
-fn reach(address: &str) -> Result<(bool, bool), ParseError> {
+fn reach(address: &str) -> Result<Reach, ParseError> {
+    let serves = |local, v4, v6| Ok(Reach { local, v4, v6 });
     let mut a = address.to_string();
     if let Some(p) = a.find('%') {
         a = if a.starts_with('[') && a[p..].contains(']') {
@@ -55,13 +63,13 @@ fn reach(address: &str) -> Result<(bool, bool), ParseError> {
         };
     }
     if a == "*" {
-        return Ok((true, true));
+        return serves(false, true, true);
     }
     if !a.starts_with('[') {
         if !dotted(&a) {
             return Err(FORM);
         }
-        return Ok((!a.starts_with("127."), false));
+        return serves(a.starts_with("127."), true, false);
     }
     if a.len() < 2 || !a.ends_with(']') {
         return Err(FORM);
@@ -76,16 +84,15 @@ fn reach(address: &str) -> Result<(bool, bool), ParseError> {
         return Err(FORM);
     }
     if inner == "::1" {
-        return Ok((false, false));
+        return serves(true, false, true);
     }
     if let Some(v4) = inner.strip_prefix("::ffff:")
         && dotted(v4)
     {
         // An IPv4-mapped address serves both families, to be safe.
-        let beyond = !v4.starts_with("127.");
-        return Ok((beyond, beyond));
+        return serves(v4.starts_with("127."), true, true);
     }
-    Ok((inner == "::", true))
+    serves(false, inner == "::", true)
 }
 
 /// Reads the output of `ss -Hltn` for `port`. A line with fewer than 5 fields is refused. Field 4,
@@ -103,9 +110,9 @@ pub fn listening(ss_hltn: &str, port: u16) -> Result<Listening, ParseError> {
             continue;
         }
         found = true;
-        let (v4, v6) = reach(address)?;
-        n4 |= v4;
-        n6 |= v6;
+        let reach = reach(address)?;
+        n4 |= !reach.local && reach.v4;
+        n6 |= !reach.local && reach.v6;
     }
     Ok(if n4 || n6 {
         Listening::NonLocal { v4: n4, v6: n6 }
@@ -125,6 +132,10 @@ pub struct Socket {
     pub port: u16,
     /// The address is a loopback address.
     pub local: bool,
+    /// The socket can take IPv4 packets. An address that can serve both families counts for both.
+    pub v4: bool,
+    /// The socket can take IPv6 packets.
+    pub v6: bool,
     /// The processes that hold the socket, sorted and with no repeat. Empty when `ss` names none
     /// or names them in a form that cannot be read for certain.
     pub pids: Vec<u32>,
@@ -203,14 +214,16 @@ pub fn sockets(ss_hlntup: &str) -> Result<Vec<Socket>, ParseError> {
             return Err(SOCKETS);
         }
         let (address, port) = split_port(local)?;
-        let (v4, v6) = reach(address)?;
+        let Reach { local, v4, v6 } = reach(address)?;
         out.push(Socket {
             protocol,
             port: u16::try_from(port)
                 .ok()
                 .filter(|p| *p != 0)
                 .ok_or(SOCKETS)?,
-            local: !v4 && !v6,
+            local,
+            v4,
+            v6,
             pids: users(rest.trim_end_matches([' ', '\t'])).unwrap_or_default(),
         });
     }

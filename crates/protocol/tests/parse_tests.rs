@@ -354,7 +354,10 @@ fn fixtures_hold_no_secret_in_any_output() {
                 format!("{:?}", sockets(&text)),
                 format!("{:?}", unit(&text)),
                 format!("{:?}", firewall_input(&text)),
-                format!("{:?}", RuledPorts::read(&text).map(|r| r.has("tcp", 22))),
+                format!(
+                    "{:?}",
+                    RuledPorts::read(&text).map(|r| r.has(&socket("tcp", 22, false, V4, &[])))
+                ),
                 format!("{:?}", seawall_tables(&text, &tables(&["seawall-p1"]))),
             ];
             if let Err(e) = os_release::parse(&text) {
@@ -1050,11 +1053,25 @@ fn ss_refuses() {
 
 const SOCKET_FORM: ParseError = ParseError("ss printed a socket of an unexpected form");
 
-fn socket(protocol: &'static str, port: u16, local: bool, pids: &[u32]) -> Socket {
+/// The families that a socket serves, IPv4 and IPv6.
+type Serves = (bool, bool);
+const V4: Serves = (true, false);
+const V6: Serves = (false, true);
+const BOTH: Serves = (true, true);
+
+fn socket(
+    protocol: &'static str,
+    port: u16,
+    local: bool,
+    (v4, v6): Serves,
+    pids: &[u32],
+) -> Socket {
     Socket {
         protocol,
         port,
         local,
+        v4,
+        v6,
         pids: pids.to_vec(),
     }
 }
@@ -1063,28 +1080,32 @@ fn socket(protocol: &'static str, port: u16, local: bool, pids: &[u32]) -> Socke
 fn fixtures_sockets() {
     let read = |name| {
         let mut s = sockets(&fixture("ss", name)).unwrap();
-        s.sort_by_key(|s| (s.protocol, s.port, s.local));
+        s.sort_by_key(|s| (s.protocol, s.port, s.local, s.v6));
         s.dedup();
         s
     };
     assert_eq!(
         read("debian-clean.ss-Hlntup"),
         [
-            socket("tcp", 22, false, &[771]),
-            socket("tcp", 53, true, &[365]),
-            socket("tcp", 5355, false, &[365]),
-            socket("udp", 53, true, &[365]),
-            socket("udp", 68, false, &[649]),
-            socket("udp", 5355, false, &[365]),
+            socket("tcp", 22, false, V4, &[771]),
+            socket("tcp", 22, false, BOTH, &[771]),
+            socket("tcp", 53, true, V4, &[365]),
+            socket("tcp", 5355, false, V4, &[365]),
+            socket("tcp", 5355, false, BOTH, &[365]),
+            socket("udp", 53, true, V4, &[365]),
+            socket("udp", 68, false, V4, &[649]),
+            socket("udp", 5355, false, V4, &[365]),
+            socket("udp", 5355, false, BOTH, &[365]),
         ]
     );
     assert_eq!(
         read("ubuntu-clean.ss-Hlntup"),
         [
-            socket("tcp", 22, false, &[1, 995]),
-            socket("tcp", 53, true, &[494]),
-            socket("udp", 53, true, &[494]),
-            socket("udp", 68, false, &[666]),
+            socket("tcp", 22, false, V4, &[1, 995]),
+            socket("tcp", 22, false, BOTH, &[1, 995]),
+            socket("tcp", 53, true, V4, &[494]),
+            socket("udp", 53, true, V4, &[494]),
+            socket("udp", 68, false, V4, &[666]),
         ]
     );
 }
@@ -1097,7 +1118,7 @@ fn sockets_owners() {
         );
         let s = sockets(&text).unwrap_or_else(|e| panic!("{users:?}: {e}"));
         assert_eq!(s.len(), 2, "{users:?}");
-        assert_eq!(s[1], socket("udp", 53, true, &[]), "{users:?}");
+        assert_eq!(s[1], socket("udp", 53, true, V6, &[]), "{users:?}");
         assert!(!s[0].local);
         s[0].pids.clone()
     };
@@ -1133,22 +1154,24 @@ fn sockets_owners() {
 
 #[test]
 fn sockets_addresses() {
-    for (local, port, want) in [
-        ("0.0.0.0:22", 22, false),
-        ("10.0.2.15%eth0:68", 68, false),
-        ("127.0.0.53%lo:53", 53, true),
-        ("*:80", 80, false),
-        ("[::]:80", 80, false),
-        ("[::1]:80", 80, true),
-        ("[::ffff:127.0.0.1]:80", 80, true),
-        ("[fe80::1]%eth0:546", 546, false),
-        ("[fe80::1%eth0]:546", 546, false),
-        ("0.0.0.0:65535", 65_535, false),
+    for (local, port, want, serves) in [
+        ("0.0.0.0:22", 22, false, V4),
+        ("10.0.2.15%eth0:68", 68, false, V4),
+        ("127.0.0.53%lo:53", 53, true, V4),
+        ("*:80", 80, false, BOTH),
+        ("[::]:80", 80, false, BOTH),
+        ("[::1]:80", 80, true, V6),
+        ("[::ffff:127.0.0.1]:80", 80, true, BOTH),
+        ("[::ffff:10.0.0.1]:80", 80, false, BOTH),
+        ("[2001:db8::1]:80", 80, false, V6),
+        ("[fe80::1]%eth0:546", 546, false, V6),
+        ("[fe80::1%eth0]:546", 546, false, V6),
+        ("0.0.0.0:65535", 65_535, false, V4),
     ] {
         let text = format!("tcp LISTEN 0 128 {local} *:*\n");
         assert_eq!(
             sockets(&text),
-            Ok(vec![socket("tcp", port, want, &[])]),
+            Ok(vec![socket("tcp", port, want, serves, &[])]),
             "{local}"
         );
     }
@@ -1440,13 +1463,13 @@ fn field(ruleset: &str, number: usize) -> String {
     fi(ruleset).split(' ').nth(number - 1).unwrap().to_string()
 }
 
-/// The ports of the list that the ruleset names, for a protocol.
-fn ruled(ruleset: &str, protocol: &str, ports: &[u16]) -> Vec<u16> {
+/// The ports of the list that the ruleset names, for a protocol and one of the two families.
+fn ruled(ruleset: &str, protocol: &'static str, ports: &[u16]) -> Vec<u16> {
     let r = RuledPorts::read(ruleset).unwrap();
     ports
         .iter()
         .copied()
-        .filter(|p| r.has(protocol, *p))
+        .filter(|p| [V4, V6].map(|f| r.has(&socket(protocol, *p, false, f, &[]))) != [false; 2])
         .collect()
 }
 
@@ -1811,7 +1834,9 @@ fn firewall_input_loopback_guard() {
 
 #[test]
 fn ruled_ports() {
-    let r = |rule: &str, protocol: &str| ruled(&open_chain(rule), protocol, &[22, 80, 443, 9000]);
+    let r = |rule: &str, protocol: &'static str| {
+        ruled(&open_chain(rule), protocol, &[22, 80, 443, 9000])
+    };
     for (rule, tcp, udp) in [
         ("tcp dport 22 accept", &[22][..], &[][..]),
         ("udp dport 22 accept", &[], &[22]),
@@ -1851,6 +1876,109 @@ fn ruled_ports() {
         rule.replace("table inet", "table bridge"),
     ] {
         assert_eq!(ruled(&other, "tcp", &[22]), [0u16; 0], "{other}");
+    }
+}
+
+/// A rule of one family does not rule the port for a socket that serves the other family too.
+#[test]
+fn ruled_ports_of_each_family() {
+    let v4 = input("tcp dport 8080 accept").replace("table inet", "table ip");
+    let v6 = v4.replace("table ip", "table ip6");
+    let no_v6 = fixture("nft", "ufw-ipv6-no.nft");
+    // The value for an IPv4, an IPv6 and a dual-family socket.
+    for (ruleset, port, want) in [
+        (v4.clone(), 8080, [true, false, false]),
+        (v6.clone(), 8080, [false, true, false]),
+        (format!("{v4}{v6}"), 8080, [true, true, true]),
+        (input("tcp dport 8080 accept"), 8080, [true, true, true]),
+        (
+            input("ip saddr 10.0.0.0/8 tcp dport 8080 accept"),
+            8080,
+            [true, false, false],
+        ),
+        (
+            input("meta nfproto ipv6 tcp dport 8080 accept"),
+            8080,
+            [false, true, false],
+        ),
+        (no_v6, 22, [true, false, false]),
+        (String::new(), 8080, [false, false, false]),
+    ] {
+        let r = RuledPorts::read(&ruleset).unwrap();
+        for local in [false, true] {
+            let got = [V4, V6, BOTH].map(|f| r.has(&socket("tcp", port, local, f, &[])));
+            assert_eq!(got, want, "{ruleset}");
+        }
+        let none = socket("tcp", port, false, (false, false), &[]);
+        assert!(!r.has(&none));
+    }
+}
+
+/// Accepts that are each narrow, and what they let in together.
+#[test]
+fn firewall_input_accepts_together() {
+    let low = "tcp dport 0-32767";
+    let high = "tcp dport 32768-65535";
+    let (first, second) = ("ip saddr 0.0.0.0/1", "ip saddr 128.0.0.0/1");
+    for (rules, want) in [
+        (format!("{low} accept\n{high} accept"), "accept"),
+        // One port more than half.
+        (format!("{low} accept\ntcp dport 40000 accept"), "accept"),
+        (format!("{low} accept\ntcp dport 22 accept"), "drop"),
+        // Another match that does not narrow changes nothing.
+        (
+            format!("iifname \"eth0\" {low} accept\nct state new {high} jump open"),
+            "accept",
+        ),
+        // Each protocol on its own.
+        (
+            format!("{low} accept\nudp dport 32768-65535 accept"),
+            "drop",
+        ),
+        (
+            format!("{low} accept\nmeta l4proto {{ tcp, udp }} th dport 32768-65535 accept"),
+            "accept",
+        ),
+        (format!("{first} accept\n{second} accept"), "accept"),
+        (format!("{first} accept\n{first} accept"), "drop"),
+        (
+            "ip6 saddr ::/1 accept\nip6 saddr 8000::/1 accept".to_string(),
+            "accept",
+        ),
+        // One family each.
+        (format!("{first} accept\nip6 saddr 8000::/1 accept"), "drop"),
+        // Every source, for more than half of the ports and for fewer.
+        (
+            format!("{first} {low} accept\n{second} {low} accept\n{high} accept"),
+            "accept",
+        ),
+        (
+            format!("{first} accept\n{second} tcp dport 0-40000 accept"),
+            "accept",
+        ),
+        (
+            format!("{first} accept\n{second} tcp dport 0-1000 accept"),
+            "drop",
+        ),
+        (
+            format!("{first} {low} accept\n{second} {high} accept"),
+            "drop",
+        ),
+        // The matches of the jump count too.
+        (format!("{first} jump half\n{second} accept"), "drop"),
+        // A match that narrows in another way cannot be made up for.
+        (format!("iif \"lo\" {low} accept\n{high} accept"), "drop"),
+        (
+            format!("ct state established {first} accept\n{second} accept"),
+            "drop",
+        ),
+        (format!("ip saddr @absent accept\n{second} accept"), "drop"),
+    ] {
+        let text = open_chain(&rules).replace(
+            "\tchain open {\n",
+            "\tchain half {\n\t\tip saddr 0.0.0.0/2 accept\n\t}\n\tchain open {\n",
+        );
+        assert_eq!(field(&text, 2), want, "{rules}");
     }
 }
 
