@@ -1727,9 +1727,21 @@ fn firewall_input_of_a_recent_comment() {
             "# recent: UPDATE seconds: 30 hit_count: 6 name: DEFAULT side: source mask: 255.255.255.255 counter packets 0 bytes 0",
             "yes",
         ),
-        // With no counter after it, the end of the comment is not known.
+        // Parameters of another form are a match that is not known.
         (
-            "# recent: UPDATE seconds: 30 name: DEFAULT side: source",
+            "# recent: UPDATE seconds: 30 name: DEFAULT counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# recent: UPDATE burst: 3 name: DEFAULT side: source counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# recent: UPDATE name: DEFAULT side: both counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# ! recent: UPDATE name: DEFAULT side: source counter packets 0 bytes 0",
             "no",
         ),
         // Any other comment is a match that is not known.
@@ -1759,6 +1771,68 @@ fn firewall_input_of_a_recent_comment() {
         assert_eq!(field(&open_chain(&rule), 2), "accept", "{rule}");
         assert_eq!(fw(&input(&rule), 22), Ok(Firewall::Allowed), "{rule}");
     }
+}
+
+/// Other matches can follow the parameters of `recent`. Each form reads as `xt match "recent"`.
+#[test]
+fn firewall_input_of_matches_after_a_recent_comment() {
+    let xt = "xt match \"recent\"";
+    let forms = [
+        "# recent: SET name: DEFAULT side: source mask: 255.255.255.255",
+        "# recent: CHECK name: counter side: source mask: 255.255.255.255",
+        "# recent: REMOVE name: accept side: dest mask: 255.255.255.255",
+        "# recent: UPDATE seconds: 5 reap hit_count: 3 TTL-Match name: DEFAULT side: source mask: 255.255.255.0",
+        "# recent: CHECK name: side: side: source mask: 255.255.255.255",
+        "# recent: CHECK name: a drop side: source mask: ffff::",
+        "# recent: SET name: DEFAULT side: source",
+        "# recent: SET name: DEFAULT side: source # recent: UPDATE seconds: 3 name: DEFAULT side: source",
+    ];
+    for form in forms {
+        for (rule, want) in [
+            (
+                "meta l4proto tcp R tcp dport 8443 counter packets 0 bytes 0 accept",
+                "nftables drop no no",
+            ),
+            (
+                "R ct state established counter packets 0 bytes 0 accept",
+                "nftables drop yes no",
+            ),
+            (
+                "R ip saddr 10.0.0.1-10.0.0.9 counter packets 0 bytes 0 accept",
+                "nftables drop yes no",
+            ),
+            (
+                "R counter packets 0 bytes 0 accept",
+                "nftables accept no no",
+            ),
+        ] {
+            let [old, new] = [form, xt].map(|m| input(&rule.replace('R', m)));
+            assert_eq!(fi(&old), want, "{form}: {rule}");
+            assert_eq!(fi(&new), want, "{rule}");
+            assert_eq!(
+                ruled(&old, "tcp", &[22, 8443]),
+                ruled(&new, "tcp", &[22, 8443]),
+                "{form}: {rule}"
+            );
+        }
+        let ports = input(&format!("meta l4proto tcp {form} tcp dport 8443 accept"));
+        assert_eq!(ruled(&ports, "tcp", &[22, 8443]), [8443], "{form}");
+
+        // A limit rule for some sources only does not limit SSH.
+        let guard = fixture("nft", "ufw-guard.nft");
+        let limit = "xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+        for (extra, want) in [("", "yes"), ("ip saddr 10.0.0.1-10.0.0.9 ", "no")] {
+            let text = guard.replace(
+                limit,
+                &format!("{form} {extra}counter packets 0 bytes 0 jump ufw-user-limit\n"),
+            );
+            assert_ne!(text, guard);
+            assert_eq!(field(&text, 4), want, "{form} {extra}");
+        }
+    }
+    // The name of the list of a negated match is no verdict, so the accept still counts.
+    let negated = "# ! recent: CHECK name: reject side: source mask: 255.255.255.255 counter packets 0 bytes 0 accept";
+    assert_eq!(field(&input(negated), 2), "accept");
 }
 
 #[test]

@@ -30,7 +30,7 @@ apt-get update
 apt-get install openssh-server iproute2 nftables sudo
 ```
 
-The other packages are part of every install of these four releases.
+The other packages are part of every install of Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04.
 
 ## 2. Create the two accounts
 
