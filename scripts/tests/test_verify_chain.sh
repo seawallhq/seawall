@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# CUJ 6 as a scripted test: scripts/verify_chain.py on copies of the three fixed samples in
-# crates/evidence/tests/sample/, whole and with edits. The version 1 sample in v1/ and the mixed
-# sample in mixed/, the version 1 sample continued with version 2 lines, are frozen. The version 3
-# sample in v3/ is the mixed sample continued with version 3 lines. The Rust tests
-# v1_sample_written_by_the_crate, mixed_sample_written_by_the_crate and
-# v3_sample_written_by_the_crate show that the crate writes the same bytes, so together they show
-# that the crate and the verifier agree on the three samples.
+# CUJ 6 as a scripted test: scripts/verify_chain.py on copies of the four fixed samples in
+# crates/evidence/tests/sample/, whole and with edits. The first three are frozen: the version 1
+# sample in v1/, the mixed sample in mixed/, which continues it with version 2 lines, and the
+# version 3 sample in v3/, which continues the mixed sample with version 3 lines. The version 4
+# sample in v4/ continues the version 3 sample with version 4 lines. The Rust tests
+# v1_sample_written_by_the_crate, mixed_sample_written_by_the_crate,
+# v3_sample_written_by_the_crate and v4_sample_written_by_the_crate show that the crate writes the
+# same bytes, so together they show that the crate and the verifier agree on the four samples.
 set -uo pipefail
 
 # Inside the pre-push hook, the GIT_* variables point at the real repository.
@@ -24,6 +25,9 @@ mixed_fingerprint="$(tr -d '\n' <"$mixed_anchor")"
 v3="$root/crates/evidence/tests/sample/v3"
 v3_anchor="$v3/last-fingerprint"
 v3_fingerprint="$(tr -d '\n' <"$v3_anchor")"
+v4="$root/crates/evidence/tests/sample/v4"
+v4_anchor="$v4/last-fingerprint"
+v4_fingerprint="$(tr -d '\n' <"$v4_anchor")"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/verify-chain.XXXXXX")" || exit 1
 trap 'rm -rf "$work"' EXIT
@@ -79,6 +83,8 @@ f2=evidence-000002.jsonl
 f5=evidence-000005.jsonl
 f6=evidence-000006.jsonl
 f7=evidence-000007.jsonl
+f8=evidence-000008.jsonl
+f9=evidence-000009.jsonl
 
 # The whole sample with its anchor.
 dir="$(fresh)"
@@ -282,11 +288,57 @@ edit_line "$dir/$f7" 3 '/"kind":"outcome"/"kind":"run"/; 3s/"state":"stopped"/"s
 run "$dir"
 expect "version 2 kind in a version 3 line" 0 "verify_chain: OK"
 
-# A v of 4.
-dir="$(fresh)"
-edit_line "$dir/$f1" 1 '/^{"v":1,/{"v":4,/'
+# The whole version 4 sample with its anchor: lines of all four versions.
+dir="$(fresh "$v4")"
+run --anchor "$v4_anchor" "$dir"
+expect "whole version 4 sample" 0 "verify_chain: OK $v4_fingerprint anchor matches"
+
+# One character changed in a version 4 line that is not the last line of its file.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f7" 4 '/"time":"2026-12-20T09:00:00Z"/"time":"2026-12-20T09:00:09Z"/'
 run "$dir"
-expect "v 4" 1 "$f1:1:" "v is 4, not from 1 to 3"
+expect "edited version 4 line" 1 "$f7:5:" "prev"
+
+# A kind of version 4 in a version 3 line.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f6" 3 '/"kind":"discovery"/"kind":"draft"/'
+run "$dir"
+expect "version 4 kind in a version 3 line" 1 "$f6:3:" "kind draft does not exist in version 3"
+
+# A state of version 4 in a version 3 line.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f7" 3 '/"state":"stopped"/"state":"answered"/'
+run "$dir"
+expect "version 4 state in a version 3 line" 1 "$f7:3:" \
+  "kind outcome does not allow state answered in version 3"
+
+# A `model_call` line with no state.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f7" 5 '/"state":"answered"/"state":null/'
+run "$dir"
+expect "model_call with no state" 1 "$f7:5:" \
+  "kind model_call does not allow state null in version 4"
+
+# A `draft` line with a state.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f8" 1 '/"state":null/"state":"answered"/'
+run "$dir"
+expect "draft with a state" 1 "$f8:1:" "kind draft does not allow state answered in version 4"
+
+# A kind of version 2 in a version 4 line. The edit of the last line breaks no chain.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f9" 2 '/"kind":"evaluation"/"kind":"run"/'
+run "$dir"
+expect "version 2 kind in a version 4 line" 0 "verify_chain: OK"
+if [ "$out" = "verify_chain: OK $v4_fingerprint" ]; then
+  fail "version 2 kind in a version 4 line: the edit changed nothing"
+fi
+
+# A v of 5.
+dir="$(fresh)"
+edit_line "$dir/$f1" 1 '/^{"v":1,/{"v":5,/'
+run "$dir"
+expect "v 5" 1 "$f1:1:" "v is 5, not from 1 to 4"
 
 # A version 1 line after a version 2 line: the check line of version 2 in the mixed sample set to
 # v 1, which version 1 also allows for its kind and state.
@@ -301,6 +353,13 @@ dir="$(fresh "$v3")"
 edit_line "$dir/$f7" 1 '/^{"v":3,/{"v":2,/'
 run "$dir"
 expect "v 2 after v 3" 1 "$f7:1:" "v is 2, lower than v 3 of the previous line"
+
+# A version 3 line after a version 4 line: the approval line after the draft line set to v 3, which
+# version 3 also allows for its kind and state.
+dir="$(fresh "$v4")"
+edit_line "$dir/$f8" 2 '/^{"v":4,/{"v":3,/'
+run "$dir"
+expect "v 3 after v 4" 1 "$f8:2:" "v is 3, lower than v 4 of the previous line"
 
 # A kind of no version.
 dir="$(fresh)"

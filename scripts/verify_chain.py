@@ -5,7 +5,7 @@ Usage: scripts/verify_chain.py [--anchor FILE] RECORD_DIR
 
 RECORD_DIR holds the files evidence-000001.jsonl, evidence-000002.jsonl and so on. The script
 checks every line and the chain of fingerprints across the files. Each line is checked under its
-own version, v 1 to 3, and no line has a lower v than the line before it. With --anchor, it also
+own version, v 1 to 4, and no line has a lower v than the line before it. With --anchor, it also
 compares the last fingerprint with the one in FILE, which the operator stored off the machine.
 
 The format, the output and the exit codes are in docs/evidence-schema.md.
@@ -42,7 +42,7 @@ KEYS = (
     "prev",
 )
 MIN_VERSION = 1
-VERSION = 3
+VERSION = 4
 # Per version, the kinds and the states that each kind allows. None stands for a null state.
 _STATES_V1 = {
     "check": {"finding", "clean", "not_checked", "check_failed"},
@@ -68,7 +68,14 @@ _STATES_V3 = {
     "proof": {None, "proved", "not_proved"},
     "discovery": {None},
 }
-STATES = {1: _STATES_V1, 2: _STATES_V2, 3: _STATES_V3}
+_STATES_V4 = {
+    **_STATES_V3,
+    "model_call": {"answered", "failed", "refused"},
+    "draft": {None},
+    "withdrawal": {None},
+    "evaluation": {None},
+}
+STATES = {1: _STATES_V1, 2: _STATES_V2, 3: _STATES_V3, 4: _STATES_V4}
 # Every kind and every state of any version.
 ALL_KINDS = set().union(*STATES.values())
 ALL_STATES = set().union(*(s for table in STATES.values() for s in table.values())) - {None}

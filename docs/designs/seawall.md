@@ -526,7 +526,7 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ch
 *   `crates/evidence/src/event.rs` (Create): kinds, states and key order.
 *   `crates/evidence/src/writer.rs` (Create): `Writer::open` and `Writer::append`: serialise, append, flush, rotate by size.
 *   `crates/evidence/tests/chain_tests.rs` (Create): cases: edited line, removed line, swapped lines, continuation across two files. It also writes each fixed sample with the crate, compares it byte for byte, and verifies it with `verify_chain`. With `scripts/tests/test_verify_chain.sh`, which runs `scripts/verify_chain.py` on the same samples, it shows that the crate and the verifier agree byte for byte.
-*   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format. `v1/` holds seven version 1 lines in two files. `mixed/` continues it with version 2 lines, and `v3/` continues `mixed/` with version 3 lines.
+*   `crates/evidence/tests/sample/` (Create): the fixed samples, each a record and its last fingerprint in the anchor file format. `v1/` holds seven version 1 lines in two files. `mixed/` continues it with version 2 lines, `v3/` continues `mixed/` with version 3 lines, and `v4/` continues `v3/` with version 4 lines.
 *   `scripts/verify_chain.py` (Create): standalone verification, standard library only.
 *   `docs/evidence-schema.md` (Create): the format.
 *   `scripts/tests/test_verify_chain.sh` (Create): CUJ 6 as a scripted test. It runs `scripts/verify_chain.py` on the samples and on edited copies of them.

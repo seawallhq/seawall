@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs models and local operation for Seawall. Nothing in it is built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
+This document designs models and local operation for Seawall. One piece of it is built, record version 4: the `evidence` crate and `scripts/verify_chain.py` accept its kinds and states ("Record"). No part of the tool writes them, and the rest of this document is not built yet. It builds on the base design, [seawall.md](seawall.md), and reuses its gateway, record, scope file, roles and approval rules. Each section says what changes in them.
 
 The owner set the scope on 2026-12-18. This design does five things:
 
@@ -588,7 +588,7 @@ The base design's line format, chain and write order hold ([Record](seawall.md#r
 *   Every line that this design's gateway writes has `"v":4`. Lines with `v` 1 to 3 stay as they are, and a record holds all four.
 *   Each kind and state has the version that brought it. A line whose kind or state is newer than its `v` is malformed.
 *   A line's `v` is never lower than the `v` of the line before it, so every line after the upgrade carries the new version.
-*   An older reader refuses a line with `v` 4 by its version, with the reason "v is 4", not with a chain error. That is the signal to upgrade it.
+*   An older reader refuses a line with `v` 4 by its version, with the reason "v is 4, not from 1 to 3", not with a chain error. That is the signal to upgrade it.
 *   **Downgrade is not supported.** An older gateway refuses to start once the last line has `v` 4, because `Writer::open` parses the last line. To turn this design off, set `mode = "off"` and withdraw the approved files.
 
 #### New and changed kinds
@@ -610,7 +610,7 @@ Line contents, in `inputs` besides `caller` and `request`, and in `outputs`:
 *   `draft` (action `draft_add` or `draft_new`): inputs `id`, `origin`, `source` and, for a model draft, `model_call`, the fingerprint of the `model_call` line. Outputs `digest`, `valid`, `reason`, `packages` (the triples after the map) and `marks`.
 *   `approval` (action `check_approve`): inputs `digest`. Outputs `id`, `class`, `origin`.
 *   `withdrawal` (action `check_withdraw`): inputs `id`. Outputs `digest`.
-*   `evaluation` (action `model_evaluate`): inputs `runs`, `route`, `url`, `eval_set_sha256` (see `crates/model/src/eval.rs`), `config_sha256`, `model`, `model_sha256`, `model_file`. Outputs, for each fixture, `accepted`, `failed` and `wrong_in_input`, then `meets_default_bar` and `meets_option_bar`. A run is accepted when its triples after the map equal the fixture's answer. A run whose call fails or is refused counts as not accepted.
+*   `evaluation` (action `model_evaluate`): inputs `runs`, `route`, `url`, `eval_set_sha256` (see `crates/model/src/eval.rs`), `config_sha256`, `model`, `model_sha256`, `model_file`. Outputs `meets_default_bar`, `meets_option_bar` and `fixtures`, an object that maps each fixture name to its counts `accepted`, `failed` and `wrong_in_input`. A run is accepted when its triples after the map equal the fixture's answer. A run whose call fails or is refused counts as not accepted.
 
 A `model_call` line, for example:
 
@@ -885,10 +885,10 @@ Crate order, each depending only on those before it: `evidence`. `protocol`. `ch
 #### 2. `crates/evidence/`
 
 *   `src/event.rs` (Modify): `VERSION` becomes 4. `Kind` gains `ModelCall`, `Draft`, `Withdrawal` and `Evaluation`, for which `Kind::exists_in(version)` holds from version 4. `State` gains `Answered` and `Refused`. `Kind::allows(version, state)` gains, from version 4, the row `ModelCall` with `Answered`, `Failed` or `Refused`.
-*   `src/lib.rs` (Modify): the message of an unknown version reads "v is 5, this reader knows 1 to 4".
+*   `src/lib.rs`: no change for the version. The message of an unknown version comes from the constants and reads "v is 5, not from 1 to 4".
 *   `src/audit.rs` (Create): the manifest format, the content fields of each kind, and `verify_export(record, content, manifest, anchor)` with one error per check.
-*   `tests/chain_tests.rs` (Modify): new cases: a chain of `v` 1, 2, 3 and 4 lines, a `v` 3 line with kind `draft`, a `v` 4 line followed by a `v` 3 line, a `v` 5 line, `Writer::open` after a `v` 4 line. The existing sample and its `SAMPLE_MAX_BYTES` (1420) stay as they are.
-*   `tests/sample-v4/` (Create): written by the crate with `EVIDENCE_BLESS=1` in the existing way, with `SAMPLE_V4_MAX_BYTES = 4096`: the seven `v` 1 lines of `tests/sample/`, the `v` 2 and `v` 3 lines of the other parts' samples, then one line of each new kind and state, and its last fingerprint. Each line is under 2 KiB, so each file holds at least two lines.
+*   `tests/chain_tests.rs` (Modify): new cases: a chain of `v` 1, 2, 3 and 4 lines, a `v` 3 line with kind `draft`, a `v` 4 line followed by a `v` 3 line, a `v` 5 line, `Writer::open` after a `v` 4 line. The samples `v1/`, `mixed/` and `v3/` and their `SAMPLE_MAX_BYTES` (1420) stay as they are. `v3/` is frozen like the other two.
+*   `tests/sample/v4/` (Create): written by the crate with `EVIDENCE_BLESS=1` in the existing way, with `SAMPLE_V4_MAX_BYTES = 4096`. It holds the 23 lines of `tests/sample/v3/`, then eight `v` 4 lines, and its last fingerprint. The eight are one line of each new kind and state, the `intent` line of a call and the `approval` line of a draft. The `approval` line lets a test lower the `v` of a line whose kind `v` 3 also has. Each line is under 2 KiB, so version 4 lines share a file.
 *   `tests/audit_tests.rs` (Create): a good export, each tampered case, a manifest that says no content.
 *   `README.md` (Modify): version 4, the new sample and `audit.rs`.
 
