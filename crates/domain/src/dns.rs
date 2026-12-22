@@ -145,7 +145,8 @@ struct Budget {
     /// server does not cost its wait again for each type.
     silent: HashSet<SocketAddr>,
     /// The zones whose server names are being looked up, because no known address helped. A lookup
-    /// that leads back to one of them comes to the same servers again, so it ends there.
+    /// that leads back to one of them asks its known addresses, since a server that failed for one
+    /// question can still give the address of another server. It does not look the names up again.
     open: Vec<Name>,
 }
 
@@ -384,17 +385,14 @@ impl Resolver {
     }
 
     /// Asks the servers of a zone one after the other, until one gives a usable reply: the known
-    /// addresses first, IPv4 before IPv6, then the addresses that a lookup of the server names adds,
-    /// and last the servers that gave no reply earlier in the request.
+    /// addresses first, IPv4 before IPv6 and those that gave no reply earlier in the request last,
+    /// then in the same way the addresses that a lookup of the server names adds.
     async fn ask_zone(
         &mut self,
         question: Question<'_>,
         budget: &mut Budget,
     ) -> Result<Step, Failure> {
         let zone = question.zone;
-        if budget.open.contains(&zone.name) {
-            return Err(Failure::Lookup(Some(ResolveError::Limit)));
-        }
         let mut progress = Progress::default();
         let ipv4 = zone.servers.iter().filter(|server| server.is_ipv4());
         let ipv6 = zone.servers.iter().filter(|server| server.is_ipv6());
@@ -404,12 +402,34 @@ impl Resolver {
                 return Ok(step);
             }
         }
-        budget.open.push(zone.name.clone());
-        let step = self.try_names(question, budget, &mut progress).await;
-        budget.open.pop();
-        if let Some(step) = step? {
+        // Before the lookups, which can use up the queries and the referrals of the request.
+        if let Some(step) = self.try_last(question, budget, &mut progress).await? {
             return Ok(step);
         }
+        if budget.open.contains(&zone.name) {
+            progress.rest.limited = true;
+        } else {
+            budget.open.push(zone.name.clone());
+            let step = self.try_names(question, budget, &mut progress).await;
+            budget.open.pop();
+            if let Some(step) = step? {
+                return Ok(step);
+            }
+            if let Some(step) = self.try_last(question, budget, &mut progress).await? {
+                return Ok(step);
+            }
+        }
+        let trouble = progress.asked.unwrap_or(progress.rest);
+        Err(Failure::Lookup(trouble.error()))
+    }
+
+    /// Asks the servers that were left for last, because they gave no reply earlier in the request.
+    async fn try_last(
+        &self,
+        question: Question<'_>,
+        budget: &mut Budget,
+        progress: &mut Progress,
+    ) -> Result<Option<Step>, Failure> {
         for server in std::mem::take(&mut progress.last) {
             // The address of a server name is not worth a second wait.
             if question.depth > 0 {
@@ -418,13 +438,12 @@ impl Resolver {
                 continue;
             }
             budget.silent.remove(&server);
-            let step = self.try_server(server, question, budget, &mut progress);
+            let step = self.try_server(server, question, budget, progress);
             if let Some(step) = step.await? {
-                return Ok(step);
+                return Ok(Some(step));
             }
         }
-        let trouble = progress.asked.unwrap_or(progress.rest);
-        Err(Failure::Lookup(trouble.error()))
+        Ok(None)
     }
 
     /// Looks up the names of the zone's servers, one at a time, and asks the addresses that were
@@ -475,7 +494,7 @@ impl Resolver {
                 for &server in &servers {
                     let step = self.try_server(server, question, budget, progress);
                     if let Some(step) = step.await? {
-                        self.keep_servers(&zone.name, &servers, found.ttl);
+                        self.keep_servers(&zone.name, server, &servers, found.ttl);
                         return Ok(Some(step));
                     }
                 }
@@ -591,13 +610,15 @@ impl Resolver {
         }
     }
 
-    /// Adds addresses that a lookup of a server name found to a zone in the cache. One of them just
-    /// helped, so they come before the others.
-    fn keep_servers(&mut self, zone: &Name, found: &[SocketAddr], ttl: u32) {
+    /// Adds the addresses that a lookup of a server name found to a zone in the cache. The one that
+    /// just helped comes first, then the others of the lookup, then those known before.
+    fn keep_servers(&mut self, zone: &Name, helped: SocketAddr, found: &[SocketAddr], ttl: u32) {
         if let Some(zone) = self.zones.get_mut(zone) {
             zone.expires = zone.expires.min(expiry(ttl));
             zone.servers.retain(|known| !found.contains(known));
-            zone.servers.splice(0..0, found.iter().copied());
+            let others = found.iter().copied().filter(|server| *server != helped);
+            zone.servers
+                .splice(0..0, std::iter::once(helped).chain(others));
             zone.servers.truncate(MAX_SERVERS);
         }
     }

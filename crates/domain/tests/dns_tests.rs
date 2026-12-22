@@ -1106,6 +1106,134 @@ async fn the_other_addresses_of_a_cached_server_name_are_found() {
 }
 
 #[tokio::test]
+async fn a_server_that_fails_for_one_question_gives_the_address_of_another() {
+    // The first server has no answer for the question, and knows the other server of its zone.
+    let mut world = World::new();
+    let ns = ["z.test NS ns1.z.test", "z.test NS ns2.z.test"];
+    let glue = ["ns1.z.test A 198.51.100.2"];
+    world.server(ROOT, always(referral(&ns, &glue))).await;
+    world
+        .server(ZONE, |asked| match (asked.name.as_str(), asked.rr_type) {
+            ("ns2.z.test", RrType::A) => answer(&["ns2.z.test A 198.51.100.3"]).act(),
+            ("www.z.test", _) => answer(&[]).code(ResponseCode::ServFail).act(),
+            _ => answer(&[]).act(),
+        })
+        .await;
+    world
+        .server(OTHER, always(answer(&["www.z.test TXT text"])))
+        .await;
+    let answers = good(world.resolve("www.z.test", &[RecordType::Txt]).await);
+    assert_eq!(answers.txt, Some(vec!["text".to_owned()]));
+    assert_eq!(
+        world.questions(ZONE),
+        [
+            "www.z.test TXT",
+            "ns1.z.test A",
+            "ns1.z.test AAAA",
+            "ns2.z.test A"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_server_that_fails_for_one_question_gives_its_own_other_address() {
+    let mut world = one_zone(|asked| match (asked.name.as_str(), asked.rr_type) {
+        ("ns.z.test", RrType::A) => answer(&["ns.z.test A 198.51.100.2"]).act(),
+        ("ns.z.test", _) => answer(&["ns.z.test AAAA 2001:db8::2"]).act(),
+        _ => answer(&[]).code(ResponseCode::ServFail).act(),
+    })
+    .await;
+    world
+        .server("2001:db8::2", always(answer(&["www.z.test TXT text"])))
+        .await;
+    let answers = good(world.resolve("www.z.test", &[RecordType::Txt]).await);
+    assert_eq!(answers.txt, Some(vec!["text".to_owned()]));
+    assert_eq!(
+        world.questions(ZONE),
+        ["www.z.test TXT", "ns.z.test A", "ns.z.test AAAA"]
+    );
+}
+
+#[tokio::test]
+async fn a_silent_server_is_asked_before_the_lookups_of_the_names() {
+    // Each of the 17 server names lies in a zone of its own, so their lookups would take more than
+    // the 16 referrals of a request.
+    let mut world = World::new();
+    world.times(1000, 20_000);
+    world
+        .server(ROOT, |asked| {
+            if !is_under(&asked.name, "z.test") {
+                let zone = asked.name.trim_start_matches("ns.");
+                return referral(
+                    &[&format!("{zone} NS ns.{zone}")],
+                    &[&format!("ns.{zone} A {THIRD}")],
+                )
+                .act();
+            }
+            let ns: Vec<String> = (0..17).map(|n| format!("z.test NS ns.s{n}.test")).collect();
+            let ns: Vec<&str> = ns.iter().map(String::as_str).collect();
+            let glue = ["ns.s0.test A 198.51.100.2", "ns.s1.test A 198.51.100.3"];
+            referral(&ns, &glue).act()
+        })
+        .await;
+    world
+        .server(ZONE, |asked| match asked.rr_type {
+            RrType::A => Vec::new(),
+            _ => answer(&["www.z.test TXT text"]).act(),
+        })
+        .await;
+    world
+        .server(OTHER, |asked| match asked.rr_type {
+            RrType::A => answer(&["www.z.test A 192.0.2.1"]).act(),
+            _ => refused().act(),
+        })
+        .await;
+    world.server(THIRD, always(answer(&[]))).await;
+    let both = [RecordType::A, RecordType::Txt];
+    let answers = good(world.resolve("www.z.test", &both).await);
+    assert_eq!(answers.txt, Some(vec!["text".to_owned()]));
+    assert_eq!(world.asked(ROOT).len(), 1);
+    assert_eq!(world.asked(THIRD).len(), 0);
+}
+
+#[tokio::test]
+async fn a_silent_server_that_only_a_lookup_finds_is_asked_after_the_lookups() {
+    // The address of the server's name has a TTL of 0, so each type looks the name up again.
+    let mut world = World::with_zones(&[("z.test", "ns.other.test"), ("other.test", OTHER)]).await;
+    world.times(1000, 20_000);
+    world
+        .server(OTHER, |asked| match asked.rr_type {
+            RrType::A => {
+                let both = [
+                    "ns.other.test A 198.51.100.2",
+                    "ns.other.test A 198.51.100.4",
+                ];
+                answer(&both).ttl(0).act()
+            }
+            _ => answer(&[]).act(),
+        })
+        .await;
+    world
+        .server(ZONE, |asked| match asked.rr_type {
+            RrType::A => Vec::new(),
+            _ => answer(&["www.z.test TXT text"]).act(),
+        })
+        .await;
+    world
+        .server(THIRD, |asked| match asked.rr_type {
+            RrType::A => answer(&["www.z.test A 192.0.2.1"]).act(),
+            _ => refused().act(),
+        })
+        .await;
+    let both = [RecordType::A, RecordType::Txt];
+    let answers = good(world.resolve("www.z.test", &both).await);
+    assert_eq!(answers.txt, Some(vec!["text".to_owned()]));
+    let order = world.order();
+    // The refusal, the lookup of the AAAA records, then the silent server.
+    assert_eq!(order[order.len() - 3..], [THIRD, OTHER, ZONE]);
+}
+
+#[tokio::test]
 async fn the_name_of_a_server_inside_its_dead_zone_costs_no_more_queries() {
     let mut world = servers_of_zone(&[ZONE, OTHER]).await;
     world.times(500, 20_000);
@@ -1831,7 +1959,16 @@ async fn a_failed_type_ends_the_request() {
     .await;
     let types = [RecordType::A, RecordType::Aaaa, RecordType::Txt];
     assert_failed(&world.resolve("www.z.test", &types).await, None);
-    assert_eq!(world.questions(ZONE), ["www.z.test A", "www.z.test AAAA"]);
+    // No type after the failed one is asked. The server's name is, for another address.
+    assert_eq!(
+        world.questions(ZONE),
+        [
+            "www.z.test A",
+            "www.z.test AAAA",
+            "ns.z.test A",
+            "ns.z.test AAAA"
+        ]
+    );
 }
 
 #[tokio::test]
@@ -1895,6 +2032,40 @@ async fn the_address_of_a_looked_up_server_stays_with_its_zone() {
         good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
     }
     assert_eq!(world.order(), [ROOT, ROOT, OTHER, ZONE, ZONE]);
+}
+
+#[tokio::test]
+async fn the_address_that_helped_stays_first_and_the_others_stay_too() {
+    const OLD: &str = "198.51.100.66";
+    let mut world = World::with_zones(&[("z.test", "ns.other.test"), ("other.test", OTHER)]).await;
+    let both = [
+        "ns.other.test A 198.51.100.66",
+        "ns.other.test A 198.51.100.2",
+    ];
+    world.server(OTHER, always(answer(&both))).await;
+    // Each address answers for one type only.
+    world
+        .server(OLD, |asked| match asked.rr_type {
+            RrType::A => refused().act(),
+            _ => answer(&["www.z.test TXT text"]).act(),
+        })
+        .await;
+    world
+        .server(ZONE, |asked| match asked.rr_type {
+            RrType::A => answer(&["www.z.test A 192.0.2.1"]).act(),
+            _ => refused().act(),
+        })
+        .await;
+    let mut resolver = world.resolver();
+    for record_type in [RecordType::A, RecordType::A, RecordType::Txt] {
+        good(resolve(&mut resolver, "www.z.test", &[record_type]).await);
+    }
+    // The second request goes to the address that helped. The third finds the old one without a
+    // new lookup.
+    assert_eq!(
+        world.order(),
+        [ROOT, ROOT, OTHER, OLD, ZONE, ZONE, ZONE, OLD]
+    );
 }
 
 #[tokio::test]
