@@ -819,7 +819,8 @@ COMMIT
 ]
 values = [{ fact = "firewall_input", planted_value = "ufw drop no no" }]
 
-# The variant two-managers: ufw as in ufw-allow-ssh, beside the table of a clean machine.
+# The variant two-managers: ufw as in ufw-allow-ssh, beside the table of a clean machine. The value
+# is also a finding of firewall-ufw-rate-limit.
 [[plant]]
 check = "firewall-one-manager"
 variant = "two-managers"

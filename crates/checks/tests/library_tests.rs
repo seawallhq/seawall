@@ -242,13 +242,16 @@ fn firewall_input_checks() {
         "firewall-one-manager",
         "firewall-ufw-rate-limit",
     ];
-    let cases: [(&str, &[&str]); 7] = [
+    let cases: [(&str, &[&str]); 8] = [
         ("none accept no no", &ids[..2]),
         ("nftables drop yes no", &[]),
         ("ufw drop yes yes", &[]),
         ("ufw drop no no", &[ids[1], ids[3]]),
         ("firewalld accept no no", &ids[..2]),
-        ("mixed drop yes no", &[ids[2]]),
+        // A second manager beside ufw, such as a table of firewall_restrict_port, does not close
+        // the finding of the rate limit.
+        ("mixed drop no no", &ids[1..]),
+        ("mixed drop yes no", &ids[2..]),
         ("mixed accept no yes", &ids[..3]),
     ];
     for (value, finds) in cases {

@@ -377,7 +377,7 @@ fingerprint: <fp>
 
 The advice is the key and the fields of the finding item, then the advice of the check. For a package, that is the package and its installed version, then a text that names the fixed version of each distribution. An example is `advice: libde265-0 1.0.11-1: The installed version is below the version that fixes known vulnerabilities. Upgrade it to 1.1.3-0+deb13u1 or later on Debian 13, ...`. Two services on one port have the same key. The advice then names both items, with `; ` between them. It names at most 20 items, then `and <n> more`. A gateway that sends no `detail` gets no `advice:` line. With `--json`, the output is the response with `target` added.
 
-A finding whose fix the helper does not perform yet gets no plan either. Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml), and `firewall-default-drop` and `firewall-loopback-only-local` in [checks-library/firewall.toml](../checks-library/firewall.toml). The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
+A finding whose fix the helper does not perform yet gets no plan either. Today these are the 25 checks with the step type `sshd_set` in [checks-library/ssh.toml](../checks-library/ssh.toml). In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`. The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
 <target> <check> finding
@@ -719,7 +719,7 @@ The code has one more reason, `invalid_fact`, for a fact outside the closed list
 
 ### The check operation
 
-`{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order. `{"op":"check","target":"<name>"}` starts a run against one target. The checks are the `[[check]]` entries of the area files of [checks-library/](../checks-library/README.md), built into the gateway. There are 31: 28 checks of the SSH server, `default-account-unlocked`, `management-port-public` and `package-below-fixed`. "Check format" in [designs/check_library.md](designs/check_library.md) gives the format.
+`{"op":"check"}` starts a run of the checks against every target of the scope file, one after the other in file order. `{"op":"check","target":"<name>"}` starts a run against one target. The checks are the `[[check]]` entries of the area files of `checks-library/`, built into the gateway. [checks-library/README.md](../checks-library/README.md) describes each check. "Check format" in [designs/check_library.md](designs/check_library.md) gives the format.
 
 Each target runs the checks of its profile, in id order. The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target. The library has the profiles `baseline` and `strict`. `strict` has all 38 checks, and `baseline` has 28 of them. [checks-library/README.md](../checks-library/README.md) names the other ten.
 
@@ -875,7 +875,7 @@ A human-only check, such as `package-below-fixed`, has no fix, so its finding ne
 *   Two services on one port have the same key. The advice then starts with both items, with `; ` between them. It names at most 20 items, then `and <n> more`.
 *   The check line with state `finding` of a human-only check opens a human-only pair for `retest`, as a `check` line does.
 
-A reversible check whose step type the helper does not perform yet takes the same path. Today these are the 25 checks with the step type `sshd_set`, and `firewall-default-drop` and `firewall-loopback-only-local` with the step type `firewall_default_drop`. The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`. The gateway reserves no target and makes no plan id. `retest` does not select such a finding. After a person makes the change, run `check` to read the setting again.
+A reversible check whose step type the helper does not perform yet takes the same path. Today these are the 25 checks with the step type `sshd_set` and the two with `firewall_default_drop`: `firewall-default-drop` and `firewall-loopback-only-local`. The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`. The gateway reserves no target and makes no plan id. `retest` does not select such a finding. After a person makes the change, run `check` to read the setting again.
 
 For a check that can get a plan, the gateway can also refuse a finding after the check ran. It writes the check line with `corr` null, then a `refusal` line, and the target stays free. The response has the form above, with one of these reasons:
 

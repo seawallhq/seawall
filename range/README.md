@@ -310,7 +310,7 @@ The variant `dpkg-unreadable` replaces the plant of `package-below-fixed` on `de
 ufw changes the state that the other firewall plants need. So two variants plant the last two firewall checks, on `debian-planted` and `ubuntu-planted`:
 
 *   `ufw-allow-ssh` plants `firewall-ufw-rate-limit`. ufw is on, denies incoming traffic by default and allows port 22 with no limit. `firewall_input` is `ufw drop no no`.
-*   `two-managers` plants `firewall-one-manager`. ufw is on as in `ufw-allow-ssh`, beside the table of a clean machine. `firewall_input` is `mixed drop yes no`.
+*   `two-managers` plants `firewall-one-manager`. ufw is on as in `ufw-allow-ssh`, beside the table of a clean machine. `firewall_input` is `mixed drop yes no`, so `firewall-ufw-rate-limit` is a finding too.
 
 The Ubuntu image has ufw, and a variant installs it on Debian.
 
