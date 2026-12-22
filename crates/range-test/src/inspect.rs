@@ -580,15 +580,17 @@ pub mod linux {
         call.out.expect_exit(&[1])?;
         let text = String::from_utf8_lossy(&call.out.stdout);
         // A refusal of the gateway also exits 1, with its reason on the standard error only.
-        let corr = super::check_text(&text, &planted, &clean, &out.json).map_err(|e| {
+        let failed = |e: String| {
             format!(
-                "the text form: {e}. Its standard error: {:?}",
+                "the text form: {e}. Its standard output: {:?}. Its standard error: {:?}",
+                head(&call.out.stdout, 2000),
                 head(&call.out.stderr, 500)
             )
-        })?;
+        };
+        let corr = super::check_text(&text, &planted, &clean, &out.json).map_err(failed)?;
         let status = ctx.seawall(&["status", "--run", &corr])?;
         status.expect_exit(&[call.out.exit])?;
-        super::check_run(&status.json, &corr, call.out.exit)?;
+        super::check_run(&status.json, &corr, call.out.exit).map_err(failed)?;
         for line in text.lines() {
             println!("range-test: full-check: {line}");
         }

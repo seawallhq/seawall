@@ -100,7 +100,7 @@ Each check case runs `seawall --json check` and checks its JSON. Each response m
 
 `detect` takes its list of checks from `range/plants.toml`. So a check that writes no line fails the case. A check with `not_on_range` in that file must have one line on each machine, and the case ignores its state. A line for a check with no plant for the distribution fails the case. When a check is `not_checked` with `requirement_not_met`, the message names the required check. The case uses the machines with their base plants only. It does not check the plants of a variant.
 
-A failed call prints the first 2000 bytes of its standard output and the first 500 of its standard error.
+A call with an unexpected exit status fails the case. The message holds the first 2000 bytes of its standard output and the first 500 of its standard error. When the text form or the answer of `status --run` is wrong, the message holds the same parts of the text call.
 
 ### The text form
 
