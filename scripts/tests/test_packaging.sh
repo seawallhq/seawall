@@ -10,6 +10,7 @@ gw="$pkg/seawall-gatewayd.service"
 ex="$pkg/seawall-executord.service"
 rt="$pkg/seawall-retest.service"
 tm="$pkg/seawall-retest.timer"
+lk="$pkg/seawall-lookupd.service"
 
 fail() { echo "test_packaging: FAIL $*"; exit 1; }
 
@@ -88,7 +89,7 @@ grep -qxF 'const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";' "$root/cra
   fail "the gateway StateDirectory= is not the record_dir of config.toml"
 
 # Each unit's runtime folder is the folder of its socket.
-for pair in "$gw:seawall" "$ex:seawall-executor"; do
+for pair in "$gw:seawall" "$ex:seawall-executor" "$lk:seawall-lookup"; do
   unit="${pair%:*}"
   want="${pair##*:}"
   [ "$(unit_value "$unit" RuntimeDirectory)" = "$want" ] ||
@@ -102,10 +103,11 @@ done
 [ "$(unit_value "$gw" User)" = seawall-gw ] || fail "the gateway User= is not seawall-gw"
 [ "$(unit_value "$ex" User)" = seawall-exec ] || fail "the executor User= is not seawall-exec"
 
-# sysusers.conf makes the three users and the gateway's two role groups, and puts the re-test
-# user in the operators group.
+# sysusers.conf makes the four users and the gateway's two role groups, puts the re-test user in
+# the operators group, and the gateway's user in the group of the lookup socket.
 for line in '^u seawall-gw ' '^u seawall-exec ' '^u seawall-retest ' '^g seawall-operators ' \
-  '^g seawall-approvers ' '^m seawall-retest seawall-operators$'; do
+  '^g seawall-approvers ' '^m seawall-retest seawall-operators$' '^u seawall-lookup ' \
+  '^m seawall-gw seawall-lookup$'; do
   grep -q "$line" "$pkg/sysusers.conf" || fail "sysusers.conf has no line $line"
 done
 
@@ -133,5 +135,64 @@ esac
 [ "$(unit_value "$tm" Unit)" = seawall-retest.service ] ||
   fail "the retest timer does not name seawall-retest.service"
 [ -n "$(unit_value "$tm" OnCalendar)" ] || fail "the retest timer has no OnCalendar="
+
+# The lookup unit has each key of "The lookup service" of domain_assessment.md once, with the value
+# there. The test range runs the program without systemd, so nothing else checks them.
+while IFS= read -r line; do
+  key="${line%%=*}"
+  [ "$(grep -c "^$key=" "$lk")" = 1 ] || fail "the lookup unit does not have $key= exactly once"
+  grep -qxF -- "$line" "$lk" ||
+    fail "the lookup unit has $key=$(unit_value "$lk" "$key") and not $line"
+done <<'EOF'
+ExecStart=/usr/local/bin/seawall-lookupd --socket /run/seawall-lookup/lookup.sock
+Restart=on-failure
+RestartSec=5s
+User=seawall-lookup
+Group=seawall-lookup
+UMask=0007
+RuntimeDirectory=seawall-lookup
+RuntimeDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=/var/lib/seawall /etc/seawall
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+MemoryMax=256M
+EOF
+if grep -q '^[^#].*/keys/' "$lk"; then
+  fail "the lookup unit names a key path"
+fi
+if grep -q '^IPAddressAllow=' "$lk"; then
+  fail "the lookup unit has IPAddressAllow=, which goes before IPAddressDeny="
+fi
+[ ! -e "$pkg/seawall-lookupd.socket" ] ||
+  fail "packaging/ has a socket unit, and the lookup service binds its socket itself"
+
+# IPAddressDeny= is the set of "Reserved blocks" of the design. A key can have several lines.
+denied="$(sed -n 's/^IPAddressDeny=//p' "$lk" | tr ' ' '\n' | LC_ALL=C sort)"
+reserved="$(grep '^\*\*Reserved blocks\.\*\* ' "$root/docs/designs/domain_assessment.md" |
+  sed 's/ An address in .*//' | grep -oE '[0-9a-f:.]+/[0-9]+' | LC_ALL=C sort)"
+[ -n "$reserved" ] || fail "no reserved blocks in domain_assessment.md"
+[ "$denied" = "$reserved" ] ||
+  fail "IPAddressDeny= of the lookup unit is not the reserved blocks of domain_assessment.md:" \
+    "$(diff <(echo "$denied") <(echo "$reserved"))"
+
+# The build of the install guide leaves out the test hooks, which sit behind a Cargo feature.
+build="$(grep '^cargo build ' "$root/docs/install.md")"
+[ -n "$build" ] || fail "docs/install.md has no build command"
+case "$build" in
+  *--features* | *--all-features*) fail "the build of docs/install.md turns on a feature" ;;
+esac
 
 echo "test_packaging: PASS"

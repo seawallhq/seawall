@@ -9,13 +9,13 @@
 //!     `placed` lines with no `removed` line of the same `target` and `corr`, and the target
 //!     names. A record or a scope file that cannot be read is named in the output and does not
 //!     stop the run.
-//! 2.  `systemctl disable --now` each of the retest timer, the gateway and the executor whose unit
-//!     file exists, then `systemctl stop seawall-retest.service`, so a retest that is running
-//!     keeps no process of `seawall-retest` for `userdel`.
-//! 3.  It removes, when they exist: the four unit files (then `systemctl daemon-reload`),
-//!     `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the three users
+//! 2.  `systemctl disable --now` each of the retest timer, the gateway, the lookup service and the
+//!     executor whose unit file exists, then `systemctl stop seawall-retest.service`, so a retest
+//!     that is running keeps no process of `seawall-retest` for `userdel`.
+//! 3.  It removes, when they exist: the five unit files (then `systemctl daemon-reload`),
+//!     `/etc/seawall/`, `/var/lib/seawall/keys/`, `/etc/sysusers.d/seawall.conf`, the four users
 //!     (`userdel`), the groups of their names that `/etc/group` still lists and the two role
-//!     groups (`groupdel`), and the three programs, `seawall` last.
+//!     groups (`groupdel`), and the four programs, `seawall` last.
 //! 4.  It keeps the record folder, because the record must stay checkable without the tool (CUJ
 //!     6). Before `userdel` and `groupdel`, while one of the tool's users or groups still exists,
 //!     it gives the folder to root with `chown -R 0:0`, so a user or group that later gets a freed
@@ -47,25 +47,34 @@ use crate::output::Outcome;
 use crate::record::RETRY_DELAY;
 
 /// The unit files, in the order of their removal.
-const UNITS: [&str; 4] = [
+const UNITS: [&str; 5] = [
     "seawall-retest.timer",
     "seawall-retest.service",
     "seawall-gatewayd.service",
+    "seawall-lookupd.service",
     "seawall-executord.service",
 ];
 /// The units that `systemctl disable --now` stops, in order.
-const ENABLED_UNITS: [&str; 3] = [
+const ENABLED_UNITS: [&str; 4] = [
     "seawall-retest.timer",
     "seawall-gatewayd.service",
+    "seawall-lookupd.service",
     "seawall-executord.service",
 ];
-/// The service users, in the order of their removal. Each has a group of its name.
-const USERS: [&str; 3] = ["seawall-retest", "seawall-exec", "seawall-gw"];
+/// The service users, in the order of their removal. Each has a group of its name. `seawall-gw` is
+/// a member of the group `seawall-lookup`, so it goes first.
+const USERS: [&str; 4] = [
+    "seawall-retest",
+    "seawall-exec",
+    "seawall-gw",
+    "seawall-lookup",
+];
 /// The role groups.
 const ROLE_GROUPS: [&str; 2] = ["seawall-operators", "seawall-approvers"];
 /// The programs, in the order of their removal: `seawall` last.
-const PROGRAMS: [&str; 3] = [
+const PROGRAMS: [&str; 4] = [
     "/usr/local/bin/seawall-gatewayd",
+    "/usr/local/bin/seawall-lookupd",
     "/usr/local/bin/seawall-executord",
     "/usr/local/bin/seawall",
 ];

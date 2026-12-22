@@ -1,12 +1,13 @@
 # Install Seawall on the tool's machine
 
-These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service and the daily re-test timer. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/`".
+These steps install Seawall on the tool's machine: the `seawall` command line, the gateway service, the executor service, the daily re-test timer and the lookup service. They hold for Debian 13 and Ubuntu 24.04 LTS. Each target server also needs the helper, which [helper/install.md](../helper/install.md) installs. The design is in [docs/designs/seawall.md](designs/seawall.md), "Processes on the tool's machine" and "8. `packaging/`".
 
 Run the steps from the root of a copy of this repository. The steps that write under `/etc`, `/usr/local/bin` and `/var/lib` run with `sudo`. `seawall init` runs with `sudo` too, because it sets the owners of the keys.
 
 ## What you need
 
 *   A Debian 13 or Ubuntu 24.04 machine with systemd. It needs SSH access to each target.
+*   For the lookup service, outbound DNS to the internet: UDP and TCP port 53 to any public address. A local resolver is not enough, because the service asks the authoritative servers itself. Without this access every lookup fails, while the unit still shows as active.
 *   The Rust toolchain that `rust-toolchain.toml` pins, to build the programs. rustup installs it.
 
 The gateway and the command line are small. A test run measured these figures, with an `aarch64` Linux build of `cargo build --release --locked`. An `x86_64` build can differ, and the executor was not part of the run.
@@ -21,7 +22,7 @@ Build as your own user, then install as root:
 
 ```sh
 cargo build --release --locked
-sudo install -o root -g root -m 0755 target/release/seawall target/release/seawall-gatewayd target/release/seawall-executord /usr/local/bin/
+sudo install -o root -g root -m 0755 target/release/seawall target/release/seawall-gatewayd target/release/seawall-executord target/release/seawall-lookupd /usr/local/bin/
 ```
 
 ## 2. Create the users and groups
@@ -31,7 +32,7 @@ sudo install -D -o root -g root -m 0644 packaging/sysusers.conf /etc/sysusers.d/
 sudo systemd-sysusers
 ```
 
-This creates three service users with no password and no login shell. `seawall-gw` runs the gateway, `seawall-exec` runs the executor, and `seawall-retest` runs the daily re-test. Each user gets a group of its own name. It also creates the two role groups, `seawall-operators` and `seawall-approvers`, and adds `seawall-retest` to `seawall-operators`, so the gateway gives the re-test the operator role.
+This creates four service users with no password and no login shell. `seawall-gw` runs the gateway, and `seawall-exec` runs the executor. `seawall-retest` runs the daily re-test, and `seawall-lookup` runs the lookup service. Each user gets a group of its own name. It also creates the two role groups, `seawall-operators` and `seawall-approvers`, and adds `seawall-retest` to `seawall-operators`, so the gateway gives the re-test the operator role. It adds `seawall-gw` to the group `seawall-lookup`, whose members can connect to the lookup service.
 
 ## 3. Install the configuration file
 
@@ -48,7 +49,7 @@ The file holds four settings with these defaults:
 
 The gateway reads the guard delay and the plan expiry at each `fix_plan`. A missing or invalid file makes `fix_plan` refuse with `config_invalid`. The gateway takes its record folder from the unit and its record file size from a constant. Both match the file.
 
-Install the two approvers files too. They hold no key yet: step 9 adds the keys.
+Install the two approvers files too. They hold no key yet: step 10 adds the keys.
 
 ```sh
 sudo install -o root -g root -m 0644 packaging/approvers packaging/approvers-revoked /etc/seawall/
@@ -115,7 +116,35 @@ A failed run of `seawall-retest.service` shows in the system journal. The failur
 *   A finding is open, has returned or is human-only, or a check gave no result. Run `seawall status` to see which. A human-only finding fails the unit at every run until a person fixes it.
 *   A target failed its gate, for example because the gateway cannot reach it. `seawall status` does not count gate lines or refusals. Run `journalctl -u seawall-retest.service` to read the output of `seawall retest`, which names the target.
 
-## 9. Give people their roles
+## 9. Start the lookup service
+
+The lookup service asks DNS servers on the internet for domain assessment. It holds no key. The gateway does not ask it yet, so it sends nothing today.
+
+```sh
+sudo install -o root -g root -m 0644 packaging/seawall-lookupd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now seawall-lookupd.service
+systemctl status seawall-lookupd.service
+```
+
+The unit hides `/etc/seawall` and `/var/lib/seawall` from the service, so both folders must exist. Steps 3 and 4 create them. Without one of them, the start fails with `status=226/NAMESPACE`.
+
+To add the service to a machine that already runs Seawall, replace all four programs. Never mix programs of different versions. An older `seawall` cannot remove the lookup service.
+
+1.  Build and install the four programs as in step 1.
+2.  Do step 2 again. It creates the user `seawall-lookup`.
+3.  Restart the two services that are running:
+
+    ```sh
+    sudo systemctl restart seawall-gatewayd.service seawall-executord.service
+    ```
+
+4.  Run the commands at the start of this step.
+5.  Run `seawall scope check`. If it prints `helper_checksum_mismatch` for a target, install the new helper there as [helper/install.md](../helper/install.md) says.
+
+The restart starts the new gateway and the new executor. It also gives the gateway its new group, which nothing needs yet.
+
+## 10. Give people their roles
 
 The gateway decides the role of each caller from the caller's groups. A member of `seawall-operators` can view and plan. A member of `seawall-approvers` can also approve. Any other user has no role, and the gateway refuses that user.
 
@@ -138,15 +167,15 @@ The key id is 1 to 32 of `a-z`, `0-9` and `-`, and does not start with `-`. `sea
 seawall key show | sed -n 's/^approver: //p' | awk '{ print $1, $4, $2, $3 }' | sudo tee -a /etc/seawall/approvers
 ```
 
-Run the first command as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 10.
+Run the first command as the approver. The gateway accepts a signature only from a key of this file whose user is the caller. The same key goes on each target, in step 11.
 
 To revoke a key, add its fingerprint to `/etc/seawall/approvers-revoked`. `ssh-keygen -lf <key>.pub` prints it as the second field. The gateway refuses the key at the next `fix_approve` with `key_revoked`. Remove the key from each target too, as [helper/install.md](../helper/install.md) says. `seawall scope check` then prints `key_revoked` for each target that still holds the key.
 
-## 10. Prepare each target
+## 11. Prepare each target
 
-Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 9.
+Follow [helper/install.md](../helper/install.md) on each target. It installs the two accounts, the helper, its permission rule and the two public keys from step 4. It also installs the approvers file with the keys of your approvers, the lines that `seawall key show` printed in step 10.
 
-## 11. Check the targets
+## 12. Check the targets
 
 ```sh
 seawall scope check
@@ -178,11 +207,13 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/usr/local/bin/seawall` | root, 0755 | The command line |
 | `/usr/local/bin/seawall-gatewayd` | root, 0755 | The gateway |
 | `/usr/local/bin/seawall-executord` | root, 0755 | The executor |
+| `/usr/local/bin/seawall-lookupd` | root, 0755 | The lookup service |
 | `/etc/sysusers.d/seawall.conf` | root, 0644 | The service users and the role groups |
 | `/etc/systemd/system/seawall-gatewayd.service` | root, 0644 | The gateway unit |
 | `/etc/systemd/system/seawall-executord.service` | root, 0644 | The executor unit |
 | `/etc/systemd/system/seawall-retest.service` | root, 0644 | The re-test unit. It runs `seawall retest` as `seawall-retest` |
 | `/etc/systemd/system/seawall-retest.timer` | root, 0644 | The re-test timer, once a day |
+| `/etc/systemd/system/seawall-lookupd.service` | root, 0644 | The lookup unit |
 | `/etc/seawall/` | root, 0755 | The configuration and the scope file |
 | `/etc/seawall/config.toml` | root, 0644 | The configuration file |
 | `/etc/seawall/installation` | root, 0644 | The installation identifier, from `seawall init` |
@@ -190,7 +221,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/etc/seawall/approvers` | root, 0644 | The approvers' keys, each with its user |
 | `/etc/seawall/approvers-revoked` | root, 0644 | The fingerprints of the revoked approver keys |
 | `~/.config/seawall/approver_ed25519`, `.pub` | the approver, 0600 and 0644 | An approver's key pair, from `seawall key create`, in the approver's home folder |
-| `/var/lib/seawall/` | root, 0755 | The home folder of the three service users |
+| `/var/lib/seawall/` | root, 0755 | The home folder of the service users, except `seawall-lookup` |
 | `/var/lib/seawall/keys/` | root, 0755 | The keys, from `seawall init` |
 | `/var/lib/seawall/keys/gw/` | `seawall-gw`, 0700 | The read key `read`, mode 0600 |
 | `/var/lib/seawall/keys/exec/` | `seawall-exec`, 0700 | The write key `write`, mode 0600 |
@@ -198,6 +229,7 @@ It prints the run's `corr` at once, then one line for each target as the gateway
 | `/var/lib/seawall/record/` | `seawall-gw`, group `seawall-operators`, 0750 | The record. Its files are 0640. systemd creates the folder when the gateway starts |
 | `/run/seawall/` | `seawall-gw`, 0755 | The gateway socket `gateway.sock`, mode 0666. systemd creates the folder when the gateway starts |
 | `/run/seawall-executor/` | `seawall-exec`, 0755 | The executor socket `executor.sock` |
+| `/run/seawall-lookup/` | `seawall-lookup`, 0750 | The lookup socket `lookup.sock`, mode 0660. systemd creates the folder when the lookup service starts |
 
 ## Uninstall
 
@@ -216,14 +248,14 @@ Keep the anchor file and the copy off this machine. Then run:
 sudo seawall uninstall
 ```
 
-It stops and disables the re-test timer, the gateway and the executor, and stops a re-test that is running. Then it removes these items, when they exist, and prints `removed` and the item for each:
+It stops and disables the re-test timer, the gateway, the lookup service and the executor, and stops a re-test that is running. Then it removes these items, when they exist, and prints `removed` and the item for each:
 
-*   The four unit files in `/etc/systemd/system/`, then it runs `systemctl daemon-reload`.
+*   The five unit files in `/etc/systemd/system/`, then it runs `systemctl daemon-reload`.
 *   `/etc/seawall/`, with the configuration, the installation identifier, the scope file and the approvers files.
 *   `/var/lib/seawall/keys/`, with both key pairs.
 *   `/etc/sysusers.d/seawall.conf`.
-*   The users `seawall-retest`, `seawall-exec` and `seawall-gw`, their groups and the groups `seawall-operators` and `seawall-approvers`.
-*   The three programs in `/usr/local/bin/`, `seawall` last.
+*   The users `seawall-retest`, `seawall-exec`, `seawall-gw` and `seawall-lookup`, their groups and the groups `seawall-operators` and `seawall-approvers`.
+*   The four programs in `/usr/local/bin/`, `seawall` last.
 
 It keeps the record folder `/var/lib/seawall/record/`, because the record must stay checkable without the tool. Before it removes the users and groups, it gives the folder to root. So a user or a group that later gets a freed id cannot read it. It prints `kept /var/lib/seawall/record owner root`. Remove the folder by hand once you no longer need it:
 

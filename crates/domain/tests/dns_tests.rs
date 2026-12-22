@@ -287,12 +287,12 @@ impl World {
 
     /// One request to a new resolver.
     async fn resolve(&self, name: &str, types: &[RecordType]) -> Resolved {
-        resolve(&mut self.resolver(), name, types).await
+        resolve(&self.resolver(), name, types).await
     }
 }
 
 /// One request. Each result must also pass the second parse of the gateway.
-async fn resolve(resolver: &mut Resolver, name: &str, types: &[RecordType]) -> Resolved {
+async fn resolve(resolver: &Resolver, name: &str, types: &[RecordType]) -> Resolved {
     let resolved = resolver.resolve(name, types).await;
     let request = Request::Resolve {
         run: None,
@@ -1345,7 +1345,7 @@ async fn root_servers_can_have_a_port() {
     let handler = Box::new(delegate(&[("z.test", ZONE)]));
     tokio::spawn(serve(udp, tcp, elsewhere, handler, |_| {}));
     let config = world.config.clone().with_root_sockets([root]);
-    good(resolve(&mut Resolver::new(config), "www.z.test", &[RecordType::A]).await);
+    good(resolve(&Resolver::new(config), "www.z.test", &[RecordType::A]).await);
     assert_eq!(world.order(), [ZONE]);
 }
 
@@ -2009,12 +2009,12 @@ async fn no_name_without_a_chain() {
 #[tokio::test]
 async fn zone_cuts_stay_until_clear_and_answers_never() {
     let world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
-    let mut resolver = world.resolver();
-    good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
-    good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
+    let resolver = world.resolver();
+    good(resolve(&resolver, "www.z.test", &[RecordType::A]).await);
+    good(resolve(&resolver, "www.z.test", &[RecordType::A]).await);
     assert_eq!(world.order(), [ROOT, ZONE, ZONE]);
     resolver.clear();
-    good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
+    good(resolve(&resolver, "www.z.test", &[RecordType::A]).await);
     assert_eq!(world.order(), [ROOT, ZONE, ZONE, ROOT, ZONE]);
 }
 
@@ -2027,9 +2027,9 @@ async fn the_address_of_a_looked_up_server_stays_with_its_zone() {
     world
         .server(ZONE, always(answer(&["www.z.test A 192.0.2.1"])))
         .await;
-    let mut resolver = world.resolver();
+    let resolver = world.resolver();
     for _ in 0..2 {
-        good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
+        good(resolve(&resolver, "www.z.test", &[RecordType::A]).await);
     }
     assert_eq!(world.order(), [ROOT, ROOT, OTHER, ZONE, ZONE]);
 }
@@ -2056,9 +2056,9 @@ async fn the_address_that_helped_stays_first_and_the_others_stay_too() {
             _ => refused().act(),
         })
         .await;
-    let mut resolver = world.resolver();
+    let resolver = world.resolver();
     for record_type in [RecordType::A, RecordType::A, RecordType::Txt] {
-        good(resolve(&mut resolver, "www.z.test", &[record_type]).await);
+        good(resolve(&resolver, "www.z.test", &[record_type]).await);
     }
     // The second request goes to the address that helped. The third finds the old one without a
     // new lookup.
@@ -2077,9 +2077,9 @@ async fn a_zone_cut_ends_with_its_smallest_ttl() {
     world
         .server(ZONE, always(answer(&["www.z.test A 192.0.2.1"])))
         .await;
-    let mut resolver = world.resolver();
+    let resolver = world.resolver();
     for _ in 0..2 {
-        good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
+        good(resolve(&resolver, "www.z.test", &[RecordType::A]).await);
     }
     assert_eq!(world.order(), [ROOT, ZONE, ROOT, ZONE]);
 }
@@ -2095,17 +2095,53 @@ async fn a_dropped_request_leaves_the_resolver_usable() {
         }
     })
     .await;
-    let mut resolver = world.resolver();
+    let resolver = world.resolver();
     let dropped = resolver.resolve("www.z.test", &[RecordType::A]);
     let wait = Duration::from_millis(500);
     assert!(tokio::time::timeout(wait, dropped).await.is_err());
-    good(resolve(&mut resolver, "www.z.test", &[RecordType::A]).await);
+    good(resolve(&resolver, "www.z.test", &[RecordType::A]).await);
+}
+
+#[tokio::test]
+async fn resolvers_of_one_configuration_share_the_pace() {
+    const GAP: Duration = Duration::from_millis(100);
+    let mut world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
+    world.config = world.config.clone().with_pace(GAP);
+    let start = Instant::now();
+    let (one, two) = tokio::join!(
+        world.resolve("www.z.test", &[RecordType::A]),
+        world.resolve("www.z.test", &[RecordType::A])
+    );
+    good(one);
+    good(two);
+    assert_eq!(world.total(), 4);
+    assert!(start.elapsed() >= 3 * GAP);
+}
+
+#[tokio::test]
+async fn a_request_dropped_during_its_wait_takes_no_turn() {
+    const GAP: Duration = Duration::from_secs(1);
+    let mut world = one_zone(always(answer(&["www.z.test A 192.0.2.1"]))).await;
+    world.config = world.config.clone().with_pace(GAP);
+    let start = Instant::now();
+    // Each of these waits for a turn after the first query, and is dropped before it.
+    for _ in 0..5 {
+        let resolver = world.resolver();
+        let dropped = resolver.resolve("www.z.test", &[RecordType::A]);
+        let wait = Duration::from_millis(50);
+        assert!(tokio::time::timeout(wait, dropped).await.is_err());
+    }
+    assert_eq!(world.order(), [ROOT]);
+    good(world.resolve("www.z.test", &[RecordType::A]).await);
+    assert_eq!(world.order(), [ROOT, ROOT, ZONE]);
+    // The turns of the dropped requests would add 4 seconds.
+    assert!(start.elapsed() < 5 * GAP);
 }
 
 /// The lookup service can run a request on any thread.
 #[test]
 fn a_request_can_move_between_threads() {
     fn is_send<T: Send>(_: T) {}
-    let mut resolver = World::new().resolver();
+    let resolver = World::new().resolver();
     is_send(resolver.resolve("www.z.test", &[RecordType::A]));
 }

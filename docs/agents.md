@@ -1041,6 +1041,10 @@ A record that cannot be read, a broken chain or a malformed line included, stops
 
 The executor socket `/run/seawall-executor/executor.sock` is not for agents. The executor `seawall-executord` holds the write key and admits only the gateway's user. It answers any other user with `not_allowed` and closes the connection. An agent never connects to this socket and never runs `seawall-executord`. A fix goes through the gateway and a person's approval.
 
+## The lookup socket
+
+The lookup socket `/run/seawall-lookup/lookup.sock` is not for agents. The lookup service `seawall-lookupd` asks DNS servers on the internet, and only root and the group `seawall-lookup` can connect to it. The gateway's user is the one member of that group. An agent never connects to this socket, never runs `seawall-lookupd` and never joins the group.
+
 ## Check your own work
 
 Each response and each command gives the fingerprint of the record. Check the record after each step:
