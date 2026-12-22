@@ -209,6 +209,26 @@ fn package_plants_install_the_versions_of_the_images() {
     assert!(seen > 0);
 }
 
+/// The design's cap on untested checks: the range plants at least 95% of the checks.
+#[test]
+fn at_most_one_check_in_twenty_is_not_on_the_range() {
+    let library = built_in();
+    let plants = range_plants(&library);
+    let not_on_range: BTreeSet<&str> = plants
+        .plants()
+        .iter()
+        .filter(|p| p.not_on_range().is_some())
+        .map(Plant::check)
+        .collect();
+    assert_eq!(not_on_range, BTreeSet::from(["ssh-pubkey-auth"]));
+    let checks = every_check(&library).len();
+    assert!(
+        not_on_range.len() * 20 <= checks,
+        "{} of {checks} checks are not_on_range",
+        not_on_range.len()
+    );
+}
+
 #[test]
 fn machine_selection() {
     let library = built_in();
@@ -233,6 +253,32 @@ fn machine_selection() {
     }
     let base = [
         "ssh-password-login",
+        "ssh-access-limited",
+        "ssh-ciphers-fips",
+        "ssh-ciphers-no-weak",
+        "ssh-empty-passwords-off",
+        "ssh-gssapi-off",
+        "ssh-hostbased-off",
+        "ssh-ignore-rhosts",
+        "ssh-kex-fips",
+        "ssh-kex-no-weak",
+        "ssh-login-grace-time",
+        "ssh-macs-fips",
+        "ssh-macs-no-weak",
+        "ssh-match-overrides",
+        "ssh-max-auth-tries",
+        "ssh-max-startups",
+        "ssh-root-login-off",
+        "ssh-tcp-forwarding-off",
+        "ssh-use-pam",
+        "ssh-x11-forwarding-off",
+        "ssh-user-environment-off",
+        "ssh-log-level",
+        "ssh-banner",
+        "ssh-client-alive-count",
+        "ssh-client-alive-interval",
+        "ssh-max-sessions",
+        "ssh-x11-localhost",
         "default-account-unlocked",
         "management-port-public",
         "package-below-fixed",

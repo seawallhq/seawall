@@ -12,12 +12,52 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 4] = [
+pub const CHECKS: [&str; 31] = [
     "default-account-unlocked",
     "management-port-public",
     "package-below-fixed",
+    "ssh-access-limited",
+    "ssh-banner",
+    "ssh-ciphers-fips",
+    "ssh-ciphers-no-weak",
+    "ssh-client-alive-count",
+    "ssh-client-alive-interval",
+    "ssh-empty-passwords-off",
+    "ssh-gssapi-off",
+    "ssh-hostbased-off",
+    "ssh-ignore-rhosts",
+    "ssh-kex-fips",
+    "ssh-kex-no-weak",
+    "ssh-log-level",
+    "ssh-login-grace-time",
+    "ssh-macs-fips",
+    "ssh-macs-no-weak",
+    "ssh-match-overrides",
+    "ssh-max-auth-tries",
+    "ssh-max-sessions",
+    "ssh-max-startups",
     "ssh-password-login",
+    "ssh-pubkey-auth",
+    "ssh-root-login-off",
+    "ssh-tcp-forwarding-off",
+    "ssh-use-pam",
+    "ssh-user-environment-off",
+    "ssh-x11-forwarding-off",
+    "ssh-x11-localhost",
 ];
+
+/// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
+/// `clean` on a planted machine too.
+pub const NOT_PLANTED: [&str; 1] = ["ssh-pubkey-auth"];
+
+/// The state of a check on a planted machine.
+fn planted_state(check: &str) -> Want {
+    if NOT_PLANTED.contains(&check) {
+        ("clean", None)
+    } else {
+        ("finding", None)
+    }
+}
 
 /// Whether the text is a fingerprint: 64 lower-case hexadecimal digits.
 fn fingerprint(value: Option<&Value>) -> bool {
@@ -134,15 +174,16 @@ pub fn library_checks(out: &Value, clean: &str) -> Result<BTreeSet<String>, Stri
     Ok(ids)
 }
 
-/// `full-check`: every check is `finding` on each planted machine and `clean` on each clean one.
+/// `full-check`: every check is `finding` on each planted machine, but for those of
+/// [`NOT_PLANTED`], and `clean` on each clean one.
 pub fn full_check(out: &Value, planted: &[&str], clean: &[&str]) -> Result<(), String> {
     response_ok(out)?;
     let first = clean.first().ok_or("no clean machine")?;
     let checks = library_checks(out, first)?;
     let targets: Vec<&str> = planted.iter().chain(clean).copied().collect();
-    check_lines(out, &targets, &checks, &|t, _| {
+    check_lines(out, &targets, &checks, &|t, c| {
         if planted.contains(&t) {
-            ("finding", None)
+            planted_state(c)
         } else {
             ("clean", None)
         }
@@ -191,7 +232,7 @@ pub const BROKEN_PACKAGE: &str = "seawall-range-broken";
 
 /// `helper-fails`: on the machine, `package-below-fixed` is `check_failed` with `read_failed`, its one
 /// result for [`BROKEN_PACKAGE`] has `read_reason` `cannot_read`, and every other check is
-/// `finding`.
+/// `finding`, or `clean` when the range cannot plant it.
 pub fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
     response_ok(out)?;
     let checks: BTreeSet<String> = CHECKS.iter().map(|c| c.to_string()).collect();
@@ -199,7 +240,7 @@ pub fn helper_fails(out: &Value, machine: &str) -> Result<(), String> {
         if c == "package-below-fixed" {
             ("check_failed", Some("read_failed"))
         } else {
-            ("finding", None)
+            planted_state(c)
         }
     })?;
     let line = &lines[&(machine.to_string(), "package-below-fixed".to_string())];
@@ -562,7 +603,7 @@ mod tests {
         let mut out = Vec::new();
         for t in planted {
             for c in CHECKS {
-                out.push(line(t, c, "finding", None));
+                out.push(line(t, c, planted_state(c).0, None));
             }
         }
         for t in clean {
@@ -583,13 +624,22 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("15 lines, not 16")
+                .contains("123 lines, not 124")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
         assert!(full_check(&response(lines), &p, &c).is_err());
         let mut lines = full(&p, &c);
         lines[0]["reason"] = json!("x");
+        assert!(full_check(&response(lines), &p, &c).is_err());
+        // A check that the range cannot plant is clean on the planted machine too.
+        let mut lines = full(&p, &c);
+        let key = lines
+            .iter()
+            .position(|l| l["check"] == NOT_PLANTED[0])
+            .unwrap();
+        assert_eq!(lines[key]["state"], "clean");
+        lines[key]["state"] = json!("finding");
         assert!(full_check(&response(lines), &p, &c).is_err());
         let mut lines = full(&p, &c);
         lines[1] = lines[0].clone();
@@ -602,7 +652,7 @@ mod tests {
         lines[0]["fingerprint"] = json!("x");
         assert!(full_check(&response(lines), &p, &c).is_err());
         let mut lines = full(&p, &c);
-        lines[15]["check"] = json!("other-check");
+        lines.last_mut().unwrap()["check"] = json!("other-check");
         assert!(full_check(&response(lines), &p, &c).is_err());
         let mut out = response(full(&p, &c));
         out["ok"] = json!(false);
@@ -706,7 +756,7 @@ mod tests {
             if c == "package-below-fixed" {
                 lines.push(json!({"target": "debian-planted", "check": c, "state": "check_failed", "reason": "read_failed", "results": results, "fingerprint": FP}));
             } else {
-                lines.push(line("debian-planted", c, "finding", None));
+                lines.push(line("debian-planted", c, planted_state(c).0, None));
             }
         }
         response(lines)
@@ -746,9 +796,16 @@ mod tests {
     fn the_committed_plants_give_the_expectation() {
         for distribution in ["debian 13", "ubuntu 24.04"] {
             let expected = committed(distribution);
-            let ids: Vec<&str> = expected.planted.iter().map(String::as_str).collect();
-            assert_eq!(ids, CHECKS, "{distribution}");
-            assert!(expected.not_on_range.is_empty(), "{distribution}");
+            let not_on_range: Vec<&str> =
+                expected.not_on_range.iter().map(String::as_str).collect();
+            assert_eq!(not_on_range, NOT_PLANTED, "{distribution}");
+            let ids: BTreeSet<&str> = expected
+                .planted
+                .union(&expected.not_on_range)
+                .map(String::as_str)
+                .collect();
+            assert_eq!(ids, BTreeSet::from(CHECKS), "{distribution}");
+            assert_eq!(expected.planted.len() + not_on_range.len(), CHECKS.len());
         }
         let library = Library::built_in().unwrap();
         let plants = Plants::parse(include_str!("../../../range/plants.toml"), &library).unwrap();
@@ -773,14 +830,14 @@ mod tests {
         lines[0]["state"] = json!("clean");
         assert!(error(lines).contains("debian-planted default-account-unlocked is"));
         let mut lines = good();
-        lines[15]["state"] = json!("finding");
+        lines.last_mut().unwrap()["state"] = json!("finding");
         assert!(error(lines).contains("not clean"));
         let mut lines = good();
         lines[0]["reason"] = json!("read_failed");
         assert!(error(lines).contains("read_failed"));
         let mut lines = good();
         lines.pop();
-        assert_eq!(error(lines), "no line for ubuntu-clean ssh-password-login");
+        assert_eq!(error(lines), "no line for ubuntu-clean ssh-x11-localhost");
         let mut lines = good();
         lines.push(lines[0].clone());
         assert!(error(lines).contains("a second line"));
@@ -807,8 +864,12 @@ mod tests {
             vec!["package-below-fixed".into()],
         );
         let mut lines = full(&["p"], &["c"]);
-        lines[3]["state"] = json!("not_checked");
-        lines[3]["reason"] = json!("requirement_not_met");
+        let ssh = CHECKS
+            .iter()
+            .position(|c| *c == "ssh-password-login")
+            .unwrap();
+        lines[ssh]["state"] = json!("not_checked");
+        lines[ssh]["reason"] = json!("requirement_not_met");
         let error = detect(&response(lines), &pair("p", "c", &expected)).unwrap_err();
         assert!(
             error.contains("p ssh-password-login is Some(\"not_checked\")")

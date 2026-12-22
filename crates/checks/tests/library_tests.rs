@@ -52,31 +52,73 @@ fn state_of(
     )
 }
 
+/// The checks of `ssh` that read `sshd_option` or `sshd_match_keywords`: the id, the exposure,
+/// whether `baseline` has the check, the setting of its `sshd_set` step (`None` for a check that
+/// gives advice only) and the keywords that it reads. The one check with no keyword reads
+/// `sshd_match_keywords`.
+type SshRow = (
+    &'static str,
+    &'static str,
+    bool,
+    Option<&'static str>,
+    &'static [&'static str],
+);
+
+#[rustfmt::skip]
+const SSHD_CHECKS: [SshRow; 27] = [
+    ("ssh-access-limited", "initial-access", true, None, &["allowusers", "allowgroups", "denyusers", "denygroups"]),
+    ("ssh-banner", "hardening", true, Some("banner-issue-net"), &["banner"]),
+    ("ssh-ciphers-fips", "initial-access", false, Some("ciphers-fips"), &["ciphers"]),
+    ("ssh-ciphers-no-weak", "initial-access", true, Some("ciphers-no-weak"), &["ciphers"]),
+    ("ssh-client-alive-count", "hardening", false, Some("clientalivecountmax-1"), &["clientalivecountmax"]),
+    ("ssh-client-alive-interval", "hardening", true, Some("clientaliveinterval-300"), &["clientaliveinterval"]),
+    ("ssh-empty-passwords-off", "initial-access", true, Some("permitemptypasswords-no"), &["permitemptypasswords"]),
+    ("ssh-gssapi-off", "initial-access", false, Some("gssapiauthentication-no"), &["gssapiauthentication"]),
+    ("ssh-hostbased-off", "initial-access", true, Some("hostbasedauthentication-no"), &["hostbasedauthentication"]),
+    ("ssh-ignore-rhosts", "initial-access", true, Some("ignorerhosts-yes"), &["ignorerhosts"]),
+    ("ssh-kex-fips", "initial-access", false, Some("kexalgorithms-fips"), &["kexalgorithms"]),
+    ("ssh-kex-no-weak", "initial-access", true, Some("kexalgorithms-no-weak"), &["kexalgorithms"]),
+    ("ssh-log-level", "detection", true, Some("loglevel-verbose"), &["loglevel"]),
+    ("ssh-login-grace-time", "initial-access", true, Some("logingracetime-60"), &["logingracetime"]),
+    ("ssh-macs-fips", "initial-access", false, Some("macs-fips"), &["macs"]),
+    ("ssh-macs-no-weak", "initial-access", true, Some("macs-no-weak"), &["macs"]),
+    ("ssh-match-overrides", "initial-access", false, None, &[]),
+    ("ssh-max-auth-tries", "initial-access", true, Some("maxauthtries-4"), &["maxauthtries"]),
+    ("ssh-max-sessions", "hardening", true, Some("maxsessions-10"), &["maxsessions"]),
+    ("ssh-max-startups", "initial-access", true, Some("maxstartups-10-30-60"), &["maxstartups"]),
+    ("ssh-pubkey-auth", "initial-access", true, Some("pubkeyauthentication-yes"), &["pubkeyauthentication"]),
+    ("ssh-root-login-off", "initial-access", true, Some("permitrootlogin-no"), &["permitrootlogin"]),
+    ("ssh-tcp-forwarding-off", "initial-access", false, Some("allowtcpforwarding-no"), &["allowtcpforwarding"]),
+    ("ssh-use-pam", "initial-access", true, Some("usepam-yes"), &["usepam"]),
+    ("ssh-user-environment-off", "privilege-escalation", true, Some("permituserenvironment-no"), &["permituserenvironment"]),
+    ("ssh-x11-forwarding-off", "initial-access", true, Some("x11forwarding-no"), &["x11forwarding"]),
+    ("ssh-x11-localhost", "hardening", false, Some("x11uselocalhost-yes"), &["x11uselocalhost"]),
+];
+
 #[test]
-fn four_checks_in_four_areas() {
+fn the_checks_of_each_profile() {
     let library = built_in();
-    let ids: Vec<String> = library
-        .profile("strict")
-        .unwrap()
-        .iter()
-        .map(|c| c.id().to_string())
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            "default-account-unlocked",
-            "management-port-public",
-            "package-below-fixed",
-            "ssh-password-login",
-        ]
-    );
-    let baseline: Vec<String> = library
-        .profile("baseline")
-        .unwrap()
-        .iter()
-        .map(|c| c.id().to_string())
-        .collect();
-    assert_eq!(baseline, ids);
+    let ids = |profile: &str| -> Vec<String> {
+        library
+            .profile(profile)
+            .unwrap()
+            .iter()
+            .map(|c| c.id().to_string())
+            .collect()
+    };
+    let mut expected: Vec<&str> = vec![
+        "default-account-unlocked",
+        "management-port-public",
+        "package-below-fixed",
+        "ssh-password-login",
+    ];
+    expected.extend(SSHD_CHECKS.iter().map(|row| row.0));
+    expected.sort_unstable();
+    assert_eq!(ids("strict"), expected);
+    assert_eq!(expected.len(), 31);
+    expected.retain(|id| !SSHD_CHECKS.iter().any(|row| row.0 == *id && !row.2));
+    assert_eq!(ids("baseline"), expected);
+    assert_eq!(expected.len(), 23);
     for (id, area, class, retest) in [
         ("ssh-password-login", "ssh", Class::Reversible, "findings"),
         (
@@ -106,7 +148,272 @@ fn four_checks_in_four_areas() {
         assert_eq!(check.exposure(), "initial-access", "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), retest, "{id}");
+        assert_eq!(check.setting(), None, "{id}");
     }
+}
+
+#[test]
+fn the_sshd_checks_match_their_table() {
+    let library = built_in();
+    for (id, exposure, baseline, setting, keywords) in SSHD_CHECKS {
+        let check = get(&library, id);
+        assert_eq!(check.area(), "ssh", "{id}");
+        assert_eq!(check.exposure(), exposure, "{id}");
+        let profiles: &[&str] = if baseline {
+            &["baseline", "strict"]
+        } else {
+            &["strict"]
+        };
+        assert_eq!(check.profiles(), profiles, "{id}");
+        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert!(check.requires().is_empty(), "{id}");
+        assert_eq!(check.retest(), "findings", "{id}");
+        assert_eq!(check.setting(), setting, "{id}");
+        let reads: Vec<ReadKey> = if keywords.is_empty() {
+            vec![key(Fact::SshdMatchKeywords, &[])]
+        } else {
+            keywords
+                .iter()
+                .map(|k| key(Fact::SshdOption, &[k]))
+                .collect()
+        };
+        assert_eq!(check.needed_reads(), reads, "{id}");
+        // No sshd check becomes a plan: a person makes the change.
+        let (class, refusal) = match setting {
+            Some(_) => (Class::Reversible, NoPlan::NotYetAvailable),
+            None => (Class::HumanOnly, NoPlan::HumanOnly),
+        };
+        assert_eq!(check.class(), class, "{id}");
+        assert!(!check.step_is_performed(), "{id}");
+        assert_eq!(
+            check.plan(
+                &item(reads[0].words.first().map_or("x", |w| w), &["x"]),
+                &PlanInputs::default()
+            ),
+            Err(refusal),
+            "{id}"
+        );
+    }
+}
+
+/// The state of an `sshd_option` check whose one keyword has this value.
+fn sshd_state(library: &Library, id: &str, value: &str) -> State {
+    let check = get(library, id);
+    let reads = check.needed_reads();
+    assert_eq!(reads.len(), 1, "{id}");
+    state_of(&check, "debian 13", &[(reads[0].clone(), value)]).0
+}
+
+#[test]
+fn the_edge_values_of_the_sshd_checks() {
+    let library = built_in();
+    for (id, clean, finding) in [
+        (
+            "ssh-login-grace-time",
+            &["1", "60"][..],
+            &["0", "61", "120"][..],
+        ),
+        ("ssh-max-auth-tries", &["1", "4"], &["5", "6"]),
+        ("ssh-client-alive-interval", &["1", "600"], &["0", "601"]),
+        ("ssh-client-alive-count", &["1"], &["0", "2", "3"]),
+        ("ssh-max-sessions", &["0", "10"], &["11"]),
+        ("ssh-max-startups", &["10:30:60"], &["10:30:100", "5:30:60"]),
+        (
+            "ssh-root-login-off",
+            &["no"],
+            &["yes", "without-password", "forced-commands-only"],
+        ),
+        (
+            "ssh-log-level",
+            &["INFO", "VERBOSE"],
+            &["SILENT", "ERROR", "DEBUG1"],
+        ),
+        ("ssh-banner", &["/etc/issue.net", "/etc/issue"], &["none"]),
+        (
+            "ssh-tcp-forwarding-off",
+            &["no"],
+            &["yes", "local", "remote"],
+        ),
+        ("ssh-ignore-rhosts", &["yes"], &["no", "shosts-only"]),
+    ] {
+        for value in clean {
+            assert_eq!(
+                sshd_state(&library, id, value),
+                State::Clean,
+                "{id} {value}"
+            );
+        }
+        for value in finding {
+            assert_eq!(
+                sshd_state(&library, id, value),
+                State::Finding,
+                "{id} {value}"
+            );
+        }
+    }
+    // A keyword that the server does not have is a finding, but for GSSAPI, which a server built
+    // without it cannot offer.
+    for (id, _, _, _, keywords) in SSHD_CHECKS {
+        let expected = if keywords.is_empty() || id == "ssh-gssapi-off" {
+            State::Clean
+        } else {
+            State::Finding
+        };
+        let check = get(&library, id);
+        let unset = if keywords.is_empty() { "none" } else { "unset" };
+        let values: Vec<(ReadKey, &str)> = check
+            .needed_reads()
+            .into_iter()
+            .map(|k| (k, unset))
+            .collect();
+        assert_eq!(state_of(&check, "debian 13", &values).0, expected, "{id}");
+    }
+}
+
+#[test]
+fn each_weak_algorithm_alone_is_a_finding() {
+    let library = built_in();
+    let weak: [(&str, &str, &[&str]); 3] = [
+        (
+            "ssh-ciphers-no-weak",
+            "aes256-ctr",
+            &[
+                "3des-cbc",
+                "aes128-cbc",
+                "aes192-cbc",
+                "aes256-cbc",
+                "rijndael-cbc@lysator.liu.se",
+            ],
+        ),
+        (
+            "ssh-kex-no-weak",
+            "ecdh-sha2-nistp256",
+            &[
+                "diffie-hellman-group1-sha1",
+                "diffie-hellman-group14-sha1",
+                "diffie-hellman-group-exchange-sha1",
+            ],
+        ),
+        (
+            "ssh-macs-no-weak",
+            "hmac-sha2-256",
+            &[
+                "hmac-md5",
+                "hmac-md5-96",
+                "hmac-ripemd160",
+                "hmac-sha1",
+                "hmac-sha1-96",
+                "umac-64@openssh.com",
+                "hmac-md5-etm@openssh.com",
+                "hmac-md5-96-etm@openssh.com",
+                "hmac-ripemd160-etm@openssh.com",
+                "hmac-sha1-etm@openssh.com",
+                "hmac-sha1-96-etm@openssh.com",
+                "umac-64-etm@openssh.com",
+            ],
+        ),
+    ];
+    for (id, good, names) in weak {
+        assert_eq!(sshd_state(&library, id, good), State::Clean, "{id}");
+        for name in names {
+            for value in [name.to_string(), format!("{good},{name}")] {
+                assert_eq!(sshd_state(&library, id, &value), State::Finding, "{value}");
+            }
+        }
+    }
+    // The approved list in another order is a finding: the check compares the whole value.
+    for (id, list) in [
+        (
+            "ssh-ciphers-fips",
+            "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com",
+        ),
+        (
+            "ssh-kex-fips",
+            "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256",
+        ),
+        (
+            "ssh-macs-fips",
+            "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com",
+        ),
+    ] {
+        assert_eq!(sshd_state(&library, id, list), State::Clean, "{id}");
+        let mut names: Vec<&str> = list.split(',').collect();
+        names.reverse();
+        assert_eq!(
+            sshd_state(&library, id, &names.join(",")),
+            State::Finding,
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn one_list_of_users_or_groups_limits_the_access() {
+    let library = built_in();
+    let check = get(&library, "ssh-access-limited");
+    for set in check.needed_reads() {
+        let values: Vec<(ReadKey, &str)> = check
+            .needed_reads()
+            .into_iter()
+            .map(|k| {
+                if k == set {
+                    (k, "admins")
+                } else {
+                    (k, "unset")
+                }
+            })
+            .collect();
+        assert_eq!(
+            state_of(&check, "debian 13", &values).0,
+            State::Clean,
+            "{set:?}"
+        );
+    }
+}
+
+/// `ssh-match-overrides` names each keyword that another check of the area reads, and the two
+/// keywords of `ssh_password_login`, so a later check cannot be forgotten.
+#[test]
+fn a_match_block_that_sets_a_checked_keyword_is_a_finding() {
+    let library = built_in();
+    let mut keywords: BTreeSet<String> = library
+        .profile("strict")
+        .unwrap()
+        .iter()
+        .filter(|c| c.area() == "ssh")
+        .flat_map(|c| c.needed_reads())
+        .filter(|k| k.fact == Fact::SshdOption)
+        .flat_map(|k| k.words)
+        .collect();
+    keywords.extend(["passwordauthentication", "kbdinteractiveauthentication"].map(String::from));
+    let text = fs::read_to_string(repo().join("checks-library/ssh.toml")).unwrap();
+    let area: toml::Table = toml::from_str(&text).unwrap();
+    let check = area["check"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"].as_str() == Some("ssh-match-overrides"))
+        .unwrap();
+    let listed: Vec<String> = check["read"][0]["finding_when"]["any_line"]["1"]["in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| k.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(listed, keywords.into_iter().collect::<Vec<_>>());
+
+    let check = get(&library, "ssh-match-overrides");
+    let read = key(Fact::SshdMatchKeywords, &[]);
+    let state = |value: &str| state_of(&check, "debian 13", &[(read.clone(), value)]);
+    assert_eq!(
+        state("forcecommand\npermitrootlogin\nx11forwarding"),
+        (
+            State::Finding,
+            None,
+            vec!["permitrootlogin".to_string(), "x11forwarding".to_string()]
+        )
+    );
+    assert_eq!(state("chrootdirectory\nforcecommand").0, State::Clean);
 }
 
 #[test]

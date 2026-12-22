@@ -995,7 +995,9 @@ fn scope_check_when_the_approver_keys_read_fails() {
 
 // --- check -------------------------------------------------------------------------------
 
-/// The built-in checks in id order, with the facts they read.
+/// The built-in checks that read no `sshd` fact, in id order, with the facts they read. A test
+/// gives each of them its own state. [`check_server`] answers the reads of the other checks with
+/// their clean values.
 const CHECKS: [(&str, &str); 4] = [
     ("default-account-unlocked", "account_state"),
     ("management-port-public", "listening"),
@@ -1003,9 +1005,59 @@ const CHECKS: [(&str, &str); 4] = [
     ("ssh-password-login", "ssh_password_login"),
 ];
 
-/// A server whose helper matches and that answers each read of the four built-in checks. The
-/// account `guest` answers the value `guest`, and every other account `absent`. Any other command
-/// exits 1.
+/// The ids of the built-in checks of a profile, in id order, and the reads of each.
+fn profile_checks(profile: &str) -> Vec<(String, Vec<ReadKey>)> {
+    checks::Library::built_in()
+        .unwrap()
+        .profile(profile)
+        .unwrap()
+        .iter()
+        .map(|c| (c.id().to_string(), c.needed_reads()))
+        .collect()
+}
+
+/// The place of a check in the lines of a run with this profile on one target.
+fn position(profile: &str, id: &str) -> usize {
+    profile_checks(profile)
+        .iter()
+        .position(|(check, _)| check == id)
+        .unwrap_or_else(|| panic!("no check {id} in {profile}"))
+}
+
+/// The words of a read: its fact, then its argument.
+fn read_words(read: &ReadKey) -> String {
+    let mut words = read.fact.name().to_string();
+    for word in &read.words {
+        words.push(' ');
+        words.push_str(word);
+    }
+    words
+}
+
+/// The facts of the `sshd` configuration.
+fn is_sshd_fact(fact: Fact) -> bool {
+    matches!(fact, Fact::SshdOption | Fact::SshdMatchKeywords)
+}
+
+/// The reads of the `sshd` facts of the library with their clean values on Debian 13, from
+/// `range/plants.toml`.
+fn clean_sshd_reads() -> Vec<(String, String)> {
+    let library = checks::Library::built_in().unwrap();
+    let text = include_str!("../../../range/plants.toml");
+    let plants = checks::plants::Plants::parse(text, &library).unwrap();
+    plants
+        .plants()
+        .iter()
+        .filter(|p| p.variant().is_none() && p.distributions().iter().any(|d| d == "debian 13"))
+        .flat_map(|p| p.values())
+        .filter(|v| is_sshd_fact(v.key.fact))
+        .map(|v| (read_words(&v.key), v.clean.clone().unwrap()))
+        .collect()
+}
+
+/// A server whose helper matches and that answers each read of the built-in checks. The account
+/// `guest` answers the value `guest`, and every other account `absent`. The reads of the `sshd`
+/// facts answer their clean values. Any other command exits 1.
 fn check_server(
     key: &PrivateKey,
     ssh_password_login: Reply,
@@ -1033,6 +1085,9 @@ fn check_server(
             Reply::value(state),
         );
     }
+    for (words, value) in clean_sshd_reads() {
+        by_command.insert(format!("inspect {words}"), Reply::value(&value));
+    }
     let default = Reply {
         exit: 1,
         stdout: String::new(),
@@ -1047,17 +1102,16 @@ fn check_server(
     )
 }
 
-/// The batch input of one target, with the reads of the four built-in checks.
+/// The batch input of one target, with the reads of the checks of `baseline` in id order.
 fn check_batch() -> String {
     let mut lines = vec!["helper_checksum".to_string(), "os_release".into()];
-    lines.extend(ACCOUNTS.map(|a| format!("account_state {a}")));
-    lines.push("listening 8080".into());
-    lines.push("package_version libde265-0".into());
-    lines.push("ssh_password_login".into());
+    for (_, reads) in profile_checks("baseline") {
+        lines.extend(reads.iter().map(read_words));
+    }
     lines.iter().map(|l| format!("{l}\n")).collect()
 }
 
-/// Asserts that the server ran one `inspect batch` with the batch of the four checks on each of
+/// Asserts that the server ran one `inspect batch` with the batch of `baseline` on each of
 /// `targets` connections, and nothing else.
 fn assert_batches(server: &SshServer, targets: usize) {
     assert_eq!(server.connections(), targets);
@@ -1224,17 +1278,25 @@ fn check_lines(gw: &Gateway, response: &Value) -> Vec<Value> {
     kept.iter().map(|&i| records[i].clone()).collect()
 }
 
-/// Asserts one `check` line of each built-in check on `web-1`, in id order, with these
-/// states.
-fn assert_check_lines(lines: &[Value], states: [&str; 4]) {
-    assert_eq!(lines.len(), 4);
-    for ((line, (id, fact)), state) in lines.iter().zip(CHECKS).zip(states) {
+/// Asserts one `check` line of each check of the profile on `web-1`, in id order. The checks of
+/// [`CHECKS`] have these states, and every other check is `clean`.
+fn assert_check_lines(lines: &[Value], profile: &str, states: [&str; 4]) {
+    let checks = profile_checks(profile);
+    assert_eq!(lines.len(), checks.len());
+    for (line, (id, _)) in lines.iter().zip(&checks) {
         assert_eq!(line["kind"], "check");
         assert_eq!(line["target"], "web-1");
-        assert_eq!(line["state"], state, "{line}");
-        assert_eq!(line["outputs"]["check"], id);
+        assert_eq!(line["outputs"]["check"], id.as_str());
+        let own = CHECKS.iter().zip(states).find(|((c, _), _)| c == id);
+        assert_eq!(line["state"], own.map_or("clean", |(_, s)| s), "{line}");
         for result in line["outputs"]["results"].as_array().unwrap() {
-            assert_eq!(result["fact"], fact, "{line}");
+            match own {
+                Some(((_, fact), _)) => assert_eq!(result["fact"], *fact, "{line}"),
+                None => {
+                    let fact = Fact::from_name(result["fact"].as_str().unwrap()).unwrap();
+                    assert!(is_sshd_fact(fact), "{line}");
+                }
+            }
         }
         assert_eq!(line["outputs"]["os_release"], "debian 13");
     }
@@ -1253,7 +1315,7 @@ fn check_of_a_target_with_findings() {
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
-    assert_check_lines(&lines, ["finding"; 4]);
+    assert_check_lines(&lines, "baseline", ["finding"; 4]);
     assert_eq!(
         response["targets"],
         json!([{"target": "web-1", "profile": "baseline"}])
@@ -1285,12 +1347,13 @@ fn check_of_a_target_with_findings() {
         package["items"],
         json!([{"key": "libde265-0", "fields": ["1.0.15-1+deb13u2"]}])
     );
-    let login = &lines[3]["outputs"]["results"][0];
+    let ssh = &lines[position("baseline", "ssh-password-login")];
+    let login = &ssh["outputs"]["results"][0];
     assert_eq!(login["argument"], Value::Null);
     assert_eq!(login["value"], "enabled");
-    assert_eq!(lines[3]["outputs"]["class"], "reversible");
+    assert_eq!(ssh["outputs"]["class"], "reversible");
     assert_eq!(
-        lines[3]["outputs"]["items"],
+        ssh["outputs"]["items"],
         json!([{"key": "ssh_password_login", "fields": ["enabled"]}])
     );
     for line in &lines {
@@ -1327,11 +1390,12 @@ fn check_of_a_target_with_findings() {
         json!({"fact": "os_release", "argument": null, "status": "complete", "value": "debian 13"})
     );
     // The line of ssh-password-login used os_release and ssh_password_login.
-    let login = lines[3]["outputs"]["reads"].as_array().unwrap();
-    let seqs = [
-        reads[0]["seq"].clone(),
-        reads.last().unwrap()["seq"].clone(),
-    ];
+    let login = ssh["outputs"]["reads"].as_array().unwrap();
+    let password = reads
+        .iter()
+        .find(|r| r["outputs"]["fact"] == "ssh_password_login")
+        .unwrap();
+    let seqs = [reads[0]["seq"].clone(), password["seq"].clone()];
     assert_eq!(login, &seqs);
     assert_eq!(
         lines[0]["outputs"]["reads"].as_array().unwrap().len(),
@@ -1354,7 +1418,7 @@ fn check_of_a_clean_target() {
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_check_lines(&lines, ["clean"; 4]);
+    assert_check_lines(&lines, "baseline", ["clean"; 4]);
     assert_eq!(response["status"]["exit"], 0);
     for line in &lines {
         assert_eq!(line["outputs"]["items"], json!([]), "{line}");
@@ -1383,15 +1447,20 @@ fn check_when_the_helper_cannot_read_a_fact() {
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
-    assert_check_lines(&lines, ["clean", "clean", "clean", "check_failed"]);
-    let outputs = &lines[3]["outputs"];
+    assert_check_lines(
+        &lines,
+        "baseline",
+        ["clean", "clean", "clean", "check_failed"],
+    );
+    let ssh = position("baseline", "ssh-password-login");
+    let outputs = &lines[ssh]["outputs"];
     assert_eq!(outputs["reason"], "read_failed");
     let result = &outputs["results"][0];
     assert!(result.get("state").is_none(), "{result}");
     assert_eq!(result["value"], Value::Null);
     assert_eq!(result["read_reason"], "cannot_read");
     assert_eq!(result["detail"], "sshd -T failed");
-    assert_eq!(response["lines"][3]["reason"], "read_failed");
+    assert_eq!(response["lines"][ssh]["reason"], "read_failed");
     assert_batches(&server, 1);
     // The read line keeps the reason of the read and its text.
     let read = gw
@@ -1403,6 +1472,39 @@ fn check_when_the_helper_cannot_read_a_fact() {
         read["outputs"],
         json!({"fact": "ssh_password_login", "argument": null, "status": "cannot_read", "value": null, "detail": "sshd -T failed"})
     );
+}
+
+/// A helper from before the `sshd` facts gives status 64 for them in a batch. Their checks are
+/// `not_checked` and never read as clean, and the other checks keep their states.
+#[test]
+fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
+    let key = random_key();
+    let server = one_finding_server(&key);
+    for (words, _) in clean_sshd_reads() {
+        server.set_reply(&format!("inspect {words}"), unknown_fact());
+    }
+    let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
+    let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
+    let lines = check_lines(&gw, &response);
+    assert_eq!(lines.len(), 31);
+    for line in &lines {
+        let id = line["outputs"]["check"].as_str().unwrap();
+        if CHECKS.iter().any(|(c, _)| *c == id) {
+            let state = if id == "ssh-password-login" {
+                "finding"
+            } else {
+                "clean"
+            };
+            assert_eq!(line["state"], state, "{line}");
+            continue;
+        }
+        assert_eq!(line["state"], "not_checked", "{line}");
+        assert_eq!(line["outputs"]["reason"], "helper_too_old");
+        for result in line["outputs"]["results"].as_array().unwrap() {
+            assert_eq!(result["read_reason"], "helper_too_old", "{line}");
+        }
+    }
+    assert_eq!(response["status"]["exit"], 1);
 }
 
 /// Asserts a fingerprint of 64 lowercase hex characters.
@@ -1520,9 +1622,10 @@ fn a_failed_os_release_read_gives_no_distribution() {
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check","target":"web-1"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 4);
-    for (line, (id, _)) in lines.iter().zip(CHECKS) {
-        assert_eq!(line["outputs"]["check"], id);
+    let checks = profile_checks("baseline");
+    assert_eq!(lines.len(), checks.len());
+    for (line, (id, _)) in lines.iter().zip(&checks) {
+        assert_eq!(line["outputs"]["check"], id.as_str());
         assert_eq!(line["state"], "check_failed", "{line}");
         assert_eq!(line["outputs"]["reason"], "no_distribution");
         assert_eq!(line["outputs"]["items"], json!([]));
@@ -1690,7 +1793,7 @@ fn check_of_a_target_not_in_scope_and_of_no_target() {
 
 // --- runs of check and their status ---------------------------------------------------------
 
-/// A server of the four checks whose only finding is `ssh-password-login`.
+/// A server of the built-in checks whose only finding is `ssh-password-login`.
 fn one_finding_server(key: &PrivateKey) -> SshServer {
     check_server(
         key,
@@ -1731,7 +1834,7 @@ fn the_scope_file_and_the_request_choose_the_profile() {
         json!([{"target": "web-1", "profile": "strict"}])
     );
     let lines = check_lines(&gw, &response);
-    assert_check_lines(&lines, ["clean", "clean", "clean", "finding"]);
+    assert_check_lines(&lines, "strict", ["clean", "clean", "clean", "finding"]);
     for line in &lines {
         assert_eq!(line["outputs"]["profile"], "strict");
     }
@@ -1852,19 +1955,21 @@ fn check_reads_the_configuration_at_each_request() {
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_check_lines(
         &check_lines(&gw, &response),
+        "baseline",
         ["clean", "clean", "clean", "finding"],
     );
 
+    let checks = profile_checks("baseline").len();
     // check reads only check_deadline_seconds: the keys of fix_plan are not required.
     fs::write(&file, "check_deadline_seconds = 60\n").unwrap();
     let response = run_check(&mut client, r#"{"op":"check"}"#);
-    assert_eq!(check_lines(&gw, &response).len(), 4);
+    assert_eq!(check_lines(&gw, &response).len(), checks);
     assert_eq!(server.connections(), 2);
 
     // With no configuration file, the deadline is 900 seconds and the run goes.
     fs::remove_file(&file).unwrap();
     let response = run_check(&mut client, r#"{"op":"check"}"#);
-    assert_eq!(check_lines(&gw, &response).len(), 4);
+    assert_eq!(check_lines(&gw, &response).len(), checks);
     assert_eq!(server.connections(), 3);
 }
 
@@ -1889,7 +1994,7 @@ fn status_of_a_run_writes_no_line() {
                 "target": "web-1",
                 "profile": "baseline",
                 "progress": "done",
-                "counts": {"clean": 3, "finding": 1, "check_failed": 0, "not_checked": 0, "refused": 0},
+                "counts": {"clean": 22, "finding": 1, "check_failed": 0, "not_checked": 0, "refused": 0},
                 "gate": null,
             }],
             "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
@@ -1899,8 +2004,9 @@ fn status_of_a_run_writes_no_line() {
     let results = client.send(&results_of(corr, "web-1"));
     assert_eq!(results["target"], "web-1");
     assert_eq!(results["lines"], response["lines"]);
-    assert_eq!(results["lines"][3]["check"], "ssh-password-login");
-    assert_eq!(results["lines"][3]["state"], "finding");
+    let ssh = &results["lines"][position("baseline", "ssh-password-login")];
+    assert_eq!(ssh["check"], "ssh-password-login");
+    assert_eq!(ssh["state"], "finding");
 
     // A run that the record does not have, and a target outside the run.
     assert_eq!(
@@ -1982,9 +2088,14 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "accounts": counts(1, 0),
                 "firewall": counts(1, 0),
                 "packages": counts(1, 0),
-                "ssh": counts(0, 1),
+                "ssh": counts(27, 1),
             },
-            "by_exposure": {"initial-access": counts(3, 1)},
+            "by_exposure": {
+                "initial-access": counts(23, 1),
+                "privilege-escalation": counts(1, 0),
+                "detection": counts(1, 0),
+                "hardening": counts(5, 0),
+            },
             "findings": [{"check": "ssh-password-login", "rank": 1, "items": 1}],
         }],
         "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
@@ -2003,14 +2114,24 @@ fn report_gives_the_current_state_by_area_and_exposure() {
 fn a_run_of_another_profile_leaves_the_report() {
     let key = random_key();
     let server = one_finding_server(&key);
+    // The only finding is of a check that baseline does not have.
+    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    server.set_reply(
+        "inspect sshd_option allowtcpforwarding",
+        Reply::value("yes"),
+    );
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let mut client = gw.connect();
     let strict = run_check(&mut client, r#"{"op":"check"}"#);
     let before = client.send(r#"{"op":"report"}"#);
     assert_eq!(before["exit"], 1, "{before}");
-    server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
+    assert_eq!(
+        before["targets"][0]["findings"],
+        json!([{"check": "ssh-tcp-forwarding-off", "rank": 1, "items": 1}])
+    );
     let baseline = run_check(&mut client, r#"{"op":"check","profile":"baseline"}"#);
     assert_ne!(baseline["corr"], strict["corr"]);
+    assert_eq!(baseline["status"]["exit"], 0);
     let after = client.send(r#"{"op":"report"}"#);
     assert_eq!(after["targets"], before["targets"]);
     assert_eq!(after["targets"][0]["corr"], strict["corr"]);
@@ -2035,7 +2156,12 @@ fn report_of_a_clean_target_exits_0() {
     assert_eq!(report["targets"][0]["profile"], "baseline");
     assert_eq!(
         report["targets"][0]["by_exposure"],
-        json!({"initial-access": counts(4, 0)})
+        json!({
+            "initial-access": counts(18, 0),
+            "privilege-escalation": counts(1, 0),
+            "detection": counts(1, 0),
+            "hardening": counts(3, 0),
+        })
     );
     assert_eq!(report["targets"][0]["findings"], json!([]));
 }
@@ -2212,7 +2338,10 @@ fn a_second_check_during_a_run_is_refused_with_the_running_corr() {
     );
     // The refusal line is not a line of the run's target.
     let results = client.send(&results_of(&corr, "web-1"));
-    assert_eq!(results["lines"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        results["lines"].as_array().unwrap().len(),
+        profile_checks("baseline").len()
+    );
     assert_eq!(server.commands(), ["inspect batch"]);
 }
 
@@ -2288,7 +2417,10 @@ fn a_stop_during_a_run_stops_it_between_two_targets() {
     // A check while the gateway is stopped runs: the stop ended the run that was going.
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     assert_eq!(response["status"]["state"], "complete");
-    assert_eq!(response["lines"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        response["lines"].as_array().unwrap().len(),
+        2 * profile_checks("baseline").len()
+    );
     assert_batches(&server, 3);
 }
 
@@ -2365,22 +2497,18 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
         (Kind::Check, target, outputs, Some(State::Clean))
     };
     // The lines of the checks of a profile, on a target with this `os_release`.
-    let checked = |target, os_release: Option<&str>| {
-        let lines = [
-            "default-account-unlocked",
-            "management-port-public",
-            "package-below-fixed",
-            "ssh-password-login",
-        ]
-        .map(|id| {
+    let checked = |target, profile, os_release: Option<&str>| {
+        let mut lines = vec![read(target)];
+        for (id, _) in profile_checks(profile) {
             let mut line = clean(target);
             line.2["check"] = json!(id);
             line.2["os_release"] = json!(os_release);
-            line
-        });
-        [vec![read(target)], lines.to_vec()].concat()
+            lines.push(line);
+        }
+        lines
     };
-    let every = checked("web-2", Some("debian 13"));
+    let every = checked("web-2", "strict", Some("debian 13"));
+    let checks = every.len() - 1;
     let target_line = |target| {
         let outputs = json!({"check": null, "checks": 0, "reason": "no_checks_for_distribution"});
         (Kind::Check, target, outputs, Some(State::NotChecked))
@@ -2395,14 +2523,18 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
     };
     let cases = [
         // A line of web-2 is missing, from the last one to all of its check lines.
-        (every[..4].to_vec(), "partial", 3),
+        (every[..checks].to_vec(), "partial", checks - 1),
         (vec![read("web-2")], "partial", 0),
         // A check that the library does not have: nothing shows that every line is there.
         (vec![read("web-2"), clean("web-2")], "partial", 1),
-        ([every.clone(), vec![clean("web-2")]].concat(), "partial", 5),
+        (
+            [every.clone(), vec![clean("web-2")]].concat(),
+            "partial",
+            checks + 1,
+        ),
         // Every line is there, also on a target whose distribution is not known.
-        (every, "done", 4),
-        (checked("web-2", None), "done", 4),
+        (every, "done", checks),
+        (checked("web-2", "strict", None), "done", checks),
         // A gate line and a target line are all that a target gets.
         (vec![failed_gate("web-2")], "done", 1),
         (vec![refused_gate("web-2")], "done", 1),
@@ -2443,7 +2575,7 @@ fn an_interrupted_run_shows_a_target_with_missing_lines_as_partial() {
 
     // A run cut off during the batch of web-2, which has no line then: web-1 is complete.
     let dir = prepare(None, None);
-    cut_run_record(&dir, &checked("web-1", Some("debian 13")));
+    cut_run_record(&dir, &checked("web-1", "baseline", Some("debian 13")));
     let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
     let status = gw.connect().send(&status_of("r1"));
     assert_eq!(status["state"], "interrupted", "{status}");
@@ -2474,7 +2606,11 @@ fn a_fact_that_the_helper_does_not_know_is_helper_too_old() {
         let mut client = gw.connect();
         let response = run_check(&mut client, r#"{"op":"check"}"#);
         let lines = check_lines(&gw, &response);
-        assert_check_lines(&lines, ["clean", "clean", "clean", "not_checked"]);
+        assert_check_lines(
+            &lines,
+            "baseline",
+            ["clean", "clean", "clean", "not_checked"],
+        );
         assert_eq!(response["status"]["exit"], 1, "{response}");
         let from = gw.records().len();
         let retested = client.send(RETEST);
@@ -2486,7 +2622,8 @@ fn a_fact_that_the_helper_does_not_know_is_helper_too_old() {
                 ("web-1", "ssh-password-login", "not_checked"),
             ],
         );
-        for line in [&lines[3], &retest[1]] {
+        let login = position("baseline", "ssh-password-login");
+        for line in [&lines[login], &retest[1]] {
             assert_eq!(line["outputs"]["reason"], "helper_too_old", "{line}");
             let result = &line["outputs"]["results"][0];
             assert_eq!(result["value"], Value::Null);
@@ -3055,6 +3192,134 @@ fn fix_plan_of_a_human_only_finding() {
     refused(&response, "not_a_finding");
     assert!(response.get("detail").is_none(), "{response}");
     assert_eq!(response["lines"][0]["check"], "package-below-fixed");
+    assert_eq!(response["lines"][0]["state"], "clean");
+}
+
+/// The `fix_plan` request of a check of `web-1` with this argument.
+fn plan_of(check: &str, argument: Option<&str>) -> String {
+    let mut request = json!({ "op": "fix_plan", "target": "web-1", "check": check });
+    if let Some(argument) = argument {
+        request["argument"] = json!(argument);
+    }
+    request.to_string()
+}
+
+/// A finding whose step type the helper does not perform yet gives the advice and no plan.
+#[test]
+fn fix_plan_of_a_fix_that_is_not_available_yet() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    server.set_reply("inspect sshd_option permitrootlogin", Reply::value("yes"));
+    let mut client = gw.connect();
+    let request = plan_of("ssh-root-login-off", Some("permitrootlogin"));
+    let library = checks::Library::built_in().unwrap();
+    let advice = library.check("ssh-root-login-off").unwrap().advice();
+    let detail = format!("permitrootlogin yes: {advice}");
+    // No reservation is left: the second request is not target_busy.
+    for _ in 0..2 {
+        let from = gw.records().len();
+        let response = client.send(&request);
+        refused(&response, "fix_not_yet_available");
+        assert_eq!(response["detail"], detail.as_str(), "{response}");
+        assert!(response.get("plan").is_none(), "{response}");
+        assert_eq!(response["lines"][0]["check"], "ssh-root-login-off");
+        assert_eq!(response["lines"][0]["state"], "finding");
+        let lines = gw.records()[from..].to_vec();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["kind"], "check");
+        assert_eq!(lines[0]["corr"], Value::Null);
+        assert!(lines[0]["outputs"].get("plan").is_none());
+        assert_eq!(lines[1]["kind"], "refusal");
+        assert_eq!(lines[1]["corr"], Value::Null);
+        assert_eq!(
+            lines[1]["outputs"],
+            json!({ "reason": "fix_not_yet_available", "detail": detail })
+        );
+    }
+    assert_eq!(
+        server.commands()[..3],
+        [
+            "inspect helper_checksum",
+            "inspect os_release",
+            "inspect sshd_option permitrootlogin",
+        ]
+    );
+
+    // An argument that is not a read of the check is refused before any connection.
+    let connections = server.connections();
+    for argument in [None, Some("usepam")] {
+        refused(
+            &client.send(&plan_of("ssh-root-login-off", argument)),
+            "argument_not_in_file",
+        );
+    }
+    assert_eq!(server.connections(), connections);
+
+    // A failed read and a fixed setting are not a finding.
+    let cannot = Reply {
+        exit: 1,
+        stdout: String::new(),
+        stderr: "sshd -T failed\n".into(),
+    };
+    for (reply, state) in [(cannot, "check_failed"), (Reply::value("no"), "clean")] {
+        server.set_reply("inspect sshd_option permitrootlogin", reply);
+        let response = client.send(&request);
+        refused(&response, "not_a_finding");
+        assert!(response.get("detail").is_none(), "{response}");
+        assert_eq!(response["lines"][0]["state"], state);
+    }
+
+    // A plan of another check of the target is not target_busy.
+    plan_id(&mut client);
+}
+
+/// Each keyword that a `Match` block sets is an item of its own, and the keyword is the argument.
+#[test]
+fn fix_plan_of_a_match_override_takes_the_keyword() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "disabled");
+    server.set_reply(
+        "inspect sshd_match_keywords",
+        Reply::value("permitrootlogin\nx11forwarding"),
+    );
+    let mut client = gw.connect();
+    // No keyword, and a word that is no keyword: refused before any connection.
+    for argument in [
+        None,
+        Some("sshd_match_keywords"),
+        Some("permitrootlogin\nx11forwarding"),
+    ] {
+        refused(
+            &client.send(&plan_of("ssh-match-overrides", argument)),
+            "argument_not_in_file",
+        );
+    }
+    assert_eq!(server.connections(), 0);
+
+    let library = checks::Library::built_in().unwrap();
+    let advice = library.check("ssh-match-overrides").unwrap().advice();
+    for keyword in ["permitrootlogin", "x11forwarding"] {
+        let response = client.send(&plan_of("ssh-match-overrides", Some(keyword)));
+        refused(&response, "not_reversible");
+        assert_eq!(
+            response["detail"],
+            format!("{keyword} {keyword}: {advice}").as_str(),
+            "{response}"
+        );
+        assert_eq!(
+            response["lines"][0]["items"],
+            json!([
+                {"key": "permitrootlogin", "fields": ["permitrootlogin"]},
+                {"key": "x11forwarding", "fields": ["x11forwarding"]},
+            ])
+        );
+    }
+
+    // A keyword that no Match block sets, and one that a person took out of the block.
+    let response = client.send(&plan_of("ssh-match-overrides", Some("usepam")));
+    refused(&response, "not_a_finding");
+    assert_eq!(response["lines"][0]["state"], "finding");
+    server.set_reply("inspect sshd_match_keywords", Reply::value("none"));
+    let response = client.send(&plan_of("ssh-match-overrides", Some("permitrootlogin")));
+    refused(&response, "not_a_finding");
     assert_eq!(response["lines"][0]["state"], "clean");
 }
 
@@ -3649,7 +3914,8 @@ fn retest_runs_an_always_check_on_every_target() {
     // The weakness of web-1 is gone, and a run of check closes its pair.
     one.set_reply("inspect ssh_password_login", Reply::value("disabled"));
     let response = run_check(&mut client, r#"{"op":"check","target":"web-1"}"#);
-    assert_eq!(response["lines"][3]["state"], "clean", "{response}");
+    let ssh = position("baseline", "ssh-password-login");
+    assert_eq!(response["lines"][ssh]["state"], "clean", "{response}");
 
     // Both later re-tests run the always check again, also after its clean lines.
     for _ in 0..2 {
@@ -3678,12 +3944,13 @@ fn retest_reports_a_weakness_that_returns() {
     let mut client = gw.connect();
     let response = run_check(&mut client, r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_check_lines(&lines, ["clean", "clean", "clean", "finding"]);
+    assert_check_lines(&lines, "baseline", ["clean", "clean", "clean", "finding"]);
 
     // The weakness is gone: the pair is closed.
     server.set_reply("inspect ssh_password_login", Reply::value("disabled"));
     let response = run_check(&mut client, r#"{"op":"check"}"#);
-    assert_eq!(response["lines"][3]["state"], "clean", "{response}");
+    let ssh = position("baseline", "ssh-password-login");
+    assert_eq!(response["lines"][ssh]["state"], "clean", "{response}");
 
     // The weakness is back: retest runs its check and reports the finding.
     server.set_reply("inspect ssh_password_login", Reply::value("enabled"));
@@ -3749,7 +4016,7 @@ fn retest_reports_a_package_finding_until_it_is_fixed() {
     let gw = scope_gateway(Some(&server.target("web-1", &server.host_key)), Some(&key));
     let mut client = gw.connect();
     let lines = check_lines(&gw, &run_check(&mut client, r#"{"op":"check"}"#));
-    assert_check_lines(&lines, ["clean", "clean", "finding", "clean"]);
+    assert_check_lines(&lines, "baseline", ["clean", "clean", "finding", "clean"]);
     let package = [
         "inspect helper_checksum",
         "inspect os_release",

@@ -1,11 +1,165 @@
-# The ssh area. The format is in "Check format" of docs/designs/check_library.md. The range
-# plants PasswordAuthentication yes on the planted machines.
+# The ssh area. The format is in "Check format" of docs/designs/check_library.md, and the rows
+# are in "ssh" of docs/designs/check_library_catalogue.md. The step sshd_set is not performed
+# yet, so the advice of its checks says what a person writes. The file name 00-local.conf in
+# the advice sorts first, because sshd keeps the first value that it reads. The values that the
+# range plants are in range/plants.toml.
 
 [defaults]
 area = "ssh"
+class = "reversible"
 distributions = ["debian 13", "ubuntu 24.04"]
 profiles = ["baseline", "strict"]
 exposure = "initial-access"
+
+[[check]]
+id = "ssh-access-limited"
+title = "SSH names who can log in"
+class = "human-only"
+read = [
+  { fact = "sshd_option", argument = "allowusers", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "allowgroups", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "denyusers", finding_when = { equals = "unset" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "denygroups", finding_when = { equals = "unset" }, unset_is = "finding" },
+]
+combine = "all"
+advice = "SSH lets every account of this server sign in, because no user or group list limits it. Write an AllowGroups line with the groups of your administrators in /etc/ssh/sshd_config.d/00-local.conf. Add the groups seawall-read and seawall-write, or Seawall loses its own access. Test it with sshd -t and reload ssh. An account outside the list can no longer sign in, so keep a session open and test a new login before you close it."
+
+[[check]]
+id = "ssh-ciphers-fips"
+title = "SSH offers only FIPS-approved ciphers"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "ciphers", finding_when = { not_equals = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "ciphers-fips" }
+advice = "SSH offers other ciphers than the FIPS-approved ones, or lists them in another order. To fix it, write Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A client that has none of these ciphers, such as one that offers only ChaCha20, can no longer connect."
+
+[[check]]
+id = "ssh-ciphers-no-weak"
+title = "SSH offers no weak cipher"
+read = [{ fact = "sshd_option", argument = "ciphers", finding_when = { list_has_any = ["3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "rijndael-cbc@lysator.liu.se"] }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "ciphers-no-weak" }
+advice = "SSH offers a CBC cipher. An attacker on the network can recover parts of a session that uses one. To fix it, remove these ciphers from the Ciphers line of the SSH server configuration, or write Ciphers -*-cbc,rijndael-cbc@lysator.liu.se in /etc/ssh/sshd_config.d/00-local.conf. Test it with sshd -t and reload ssh. An old client that has only CBC ciphers can no longer connect."
+
+[[check]]
+id = "ssh-empty-passwords-off"
+title = "SSH refuses accounts with an empty password"
+read = [{ fact = "sshd_option", argument = "permitemptypasswords", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "permitemptypasswords-no" }
+advice = "SSH accepts an empty password, so anyone can sign in to an account that has none. To fix it, write PermitEmptyPasswords no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. An account with an empty password can then sign in only with a key."
+
+[[check]]
+id = "ssh-gssapi-off"
+title = "SSH does not offer Kerberos (GSSAPI) logins"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "gssapiauthentication", finding_when = { not_equals = "no" }, unset_is = "clean" }]
+fix = { step = "sshd_set", setting = "gssapiauthentication-no" }
+advice = "SSH offers Kerberos (GSSAPI) logins, which add code that runs before a login. To fix it, write GSSAPIAuthentication no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A person or program that signs in with a Kerberos ticket and has no key can no longer sign in, so keep it on a server that needs Kerberos."
+
+[[check]]
+id = "ssh-hostbased-off"
+title = "SSH does not trust other hosts for logins"
+read = [{ fact = "sshd_option", argument = "hostbasedauthentication", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "hostbasedauthentication-no" }
+advice = "SSH trusts other hosts for logins, so whoever controls one of them can sign in here without a key or a password of their own. To fix it, write HostbasedAuthentication no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A program that signs in because the server trusts its machine can no longer sign in: give it a key first."
+
+[[check]]
+id = "ssh-ignore-rhosts"
+title = "SSH ignores rhosts files"
+read = [{ fact = "sshd_option", argument = "ignorerhosts", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "ignorerhosts-yes" }
+advice = "SSH reads the .rhosts or .shosts files of users, so a user can let other machines sign in to the account without a key. To fix it, write IgnoreRhosts yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A host-based login that depends on such a file stops working."
+
+[[check]]
+id = "ssh-kex-fips"
+title = "SSH offers only FIPS-approved key exchanges"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "kexalgorithms", finding_when = { not_equals = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "kexalgorithms-fips" }
+advice = "SSH offers other key exchanges than the FIPS-approved ones, or lists them in another order. To fix it, write KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A client that offers only Curve25519 can no longer connect. Seawall connects with the ecdh-sha2 names, so keep at least one of them."
+
+[[check]]
+id = "ssh-kex-no-weak"
+title = "SSH offers no weak key exchange"
+read = [{ fact = "sshd_option", argument = "kexalgorithms", finding_when = { list_has_any = ["diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1"] }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "kexalgorithms-no-weak" }
+advice = "SSH offers a key exchange that uses SHA-1, which is broken. To fix it, remove these key exchanges from the KexAlgorithms line of the SSH server configuration, or write KexAlgorithms -*-sha1 in /etc/ssh/sshd_config.d/00-local.conf. Test it with sshd -t and reload ssh. An old client that has only SHA-1 key exchanges can no longer connect."
+
+[[check]]
+id = "ssh-login-grace-time"
+title = "SSH closes a login that does not finish within 60 seconds"
+read = [
+  { fact = "sshd_option", argument = "logingracetime", finding_when = { equals = "0" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "logingracetime", finding_when = { int_above = 60 }, unset_is = "finding" },
+]
+fix = { step = "sshd_set", setting = "logingracetime-60" }
+advice = "SSH keeps a connection that has not signed in open for more than 60 seconds, or without a limit. An attacker can hold many of them and block real logins. To fix it, write LoginGraceTime 60 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A login that takes longer, such as one with a slow second factor, is cut off."
+
+[[check]]
+id = "ssh-macs-fips"
+title = "SSH offers only FIPS-approved message authentication codes"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "macs", finding_when = { not_equals = "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "macs-fips" }
+advice = "SSH offers other message authentication codes than the FIPS-approved ones, or lists them in another order. To fix it, write MACs hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A client that has none of these codes can no longer connect."
+
+[[check]]
+id = "ssh-macs-no-weak"
+title = "SSH offers no weak message authentication code"
+read = [{ fact = "sshd_option", argument = "macs", finding_when = { list_has_any = ["hmac-md5", "hmac-md5-96", "hmac-ripemd160", "hmac-sha1", "hmac-sha1-96", "umac-64@openssh.com", "hmac-md5-etm@openssh.com", "hmac-md5-96-etm@openssh.com", "hmac-ripemd160-etm@openssh.com", "hmac-sha1-etm@openssh.com", "hmac-sha1-96-etm@openssh.com", "umac-64-etm@openssh.com"] }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "macs-no-weak" }
+advice = "SSH offers a message authentication code that uses MD5, RIPEMD-160, SHA-1 or a 64-bit tag, which protect a session less than SHA-2. To fix it, write MACs -hmac-md5*,hmac-ripemd160*,hmac-sha1*,umac-64* in /etc/ssh/sshd_config.d/00-local.conf, or remove them from the MACs line that is there. Test it with sshd -t and reload ssh. An old client that has only these codes can no longer connect."
+
+# The keywords that the other checks of this area read, and the two behind ssh_password_login.
+# crates/checks/tests/library_tests.rs holds the list equal to the area.
+[[check]]
+id = "ssh-match-overrides"
+title = "No Match block overrides a setting that Seawall checks"
+class = "human-only"
+profiles = ["strict"]
+read = [{ fact = "sshd_match_keywords", unset_is = "clean", finding_when = { any_line = { 1 = { in = [
+    "allowgroups",
+    "allowtcpforwarding",
+    "allowusers",
+    "banner",
+    "ciphers",
+    "clientalivecountmax",
+    "clientaliveinterval",
+    "denygroups",
+    "denyusers",
+    "gssapiauthentication",
+    "hostbasedauthentication",
+    "ignorerhosts",
+    "kbdinteractiveauthentication",
+    "kexalgorithms",
+    "logingracetime",
+    "loglevel",
+    "macs",
+    "maxauthtries",
+    "maxsessions",
+    "maxstartups",
+    "passwordauthentication",
+    "permitemptypasswords",
+    "permitrootlogin",
+    "permituserenvironment",
+    "pubkeyauthentication",
+    "usepam",
+    "x11forwarding",
+    "x11uselocalhost",
+  ] } } } }]
+advice = "A Match block of the SSH server configuration sets this keyword again, so some users or addresses get another value than the one that the other SSH checks read. Find the block in /etc/ssh/sshd_config or its Include files, and compare its value with the global one. Remove the line, or keep it when the exception is meant. Test a change with sshd -t and reload ssh. Without the line, the users or addresses of the block get the global setting and can lose a login that they use."
+
+[[check]]
+id = "ssh-max-auth-tries"
+title = "SSH allows at most 4 attempts per connection"
+read = [{ fact = "sshd_option", argument = "maxauthtries", finding_when = { int_above = 4 }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "maxauthtries-4" }
+advice = "SSH allows more than 4 login attempts per connection, which makes password guessing faster. To fix it, write MaxAuthTries 4 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A client that offers several keys before the right one is refused before it gets to it: name the key in the client's configuration."
+
+[[check]]
+id = "ssh-max-startups"
+title = "SSH limits unauthenticated connections to 10:30:60"
+read = [{ fact = "sshd_option", argument = "maxstartups", finding_when = { not_equals = "10:30:60" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "maxstartups-10-30-60" }
+advice = "SSH does not limit connections that have not signed in to 10:30:60. With a higher limit, an attacker can use more memory and block real logins. To fix it, write MaxStartups 10:30:60 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. SSH then refuses some new connections from 10 waiting logins on, and all of them from 60 on."
 
 [[check]]
 id = "ssh-password-login"
@@ -14,3 +168,100 @@ class = "reversible"
 read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
 fix = { step = "ssh_disable_password_login" }
 advice = "SSH accepts password logins, so anyone who can reach the port can guess passwords. The fix turns password login off. Accounts that sign in with a password only can no longer sign in over SSH: give them a key first."
+
+[[check]]
+id = "ssh-pubkey-auth"
+title = "SSH accepts key logins"
+read = [{ fact = "sshd_option", argument = "pubkeyauthentication", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "pubkeyauthentication-yes" }
+advice = "SSH does not accept key logins for every account, so people depend on passwords or on another login method. Seawall signs in with a key too. To fix it, write PubkeyAuthentication yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. The keys in the authorized_keys files of all accounts work again, so read those files first."
+
+[[check]]
+id = "ssh-root-login-off"
+title = "SSH refuses logins as root"
+read = [{ fact = "sshd_option", argument = "permitrootlogin", finding_when = { not_in = ["no"] }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "permitrootlogin-no" }
+advice = "Root can sign in over SSH, with a key or also with a password. Every attacker knows the name of this account, and the log does not show which person used it. To fix it, write PermitRootLogin no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A person or program that signs in as root can no longer sign in: give each an account of their own with sudo first."
+
+[[check]]
+id = "ssh-tcp-forwarding-off"
+title = "SSH does not forward TCP connections"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "allowtcpforwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "allowtcpforwarding-no" }
+advice = "SSH forwards TCP connections, so an account of this server can reach other services of its network through it. To fix it, write AllowTcpForwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Tunnels through this server stop, so a person or program that reaches another service through SSH loses it."
+
+[[check]]
+id = "ssh-use-pam"
+title = "SSH uses PAM for account and session checks"
+read = [{ fact = "sshd_option", argument = "usepam", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "usepam-yes" }
+advice = "SSH does not use PAM, so the account and session rules of this server, such as access lists and resource limits, do not apply to SSH logins. To fix it, write UsePAM yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. PAM can then refuse an account that signs in today. If /etc/security/access.conf or another PAM rule limits logins, allow the accounts seawall-read and seawall-write, or Seawall loses its own access."
+
+[[check]]
+id = "ssh-x11-forwarding-off"
+title = "SSH does not forward X11"
+read = [{ fact = "sshd_option", argument = "x11forwarding", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "x11forwarding-no" }
+advice = "SSH forwards X11, so a program on this server can read the keyboard and the screen of a person who signs in with X11 forwarding. To fix it, write X11Forwarding no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. Graphical programs of this server no longer show on the client's screen."
+
+[[check]]
+id = "ssh-user-environment-off"
+title = "SSH does not let users set its environment"
+exposure = "privilege-escalation"
+read = [{ fact = "sshd_option", argument = "permituserenvironment", finding_when = { not_equals = "no" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "permituserenvironment-no" }
+advice = "SSH lets users set environment variables for their sessions, and a variable such as LD_PRELOAD can get around a forced command. To fix it, write PermitUserEnvironment no in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A program that needs variables from .ssh/environment or from an authorized_keys line no longer gets them."
+
+[[check]]
+id = "ssh-log-level"
+title = "SSH logs at level INFO or VERBOSE"
+exposure = "detection"
+read = [{ fact = "sshd_option", argument = "loglevel", finding_when = { not_in = ["INFO", "VERBOSE"] }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "loglevel-verbose" }
+advice = "SSH logs less than the level INFO, or more than the level VERBOSE. With less, an attack leaves no trace in the log. The DEBUG levels write private data of users to it. To fix it, write LogLevel VERBOSE in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. The server then writes more lines for each login, so the log of a busy server grows faster."
+
+[[check]]
+id = "ssh-banner"
+title = "SSH shows the site's warning banner before login"
+exposure = "hardening"
+read = [{ fact = "sshd_option", argument = "banner", finding_when = { equals = "none" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "banner-issue-net" }
+advice = "SSH shows no warning before a login. Some laws and policies need one that says who may use the server. Put your text in /etc/issue.net, without the name or version of the system. To fix it, write Banner /etc/issue.net in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A program that reads the output of an SSH login gets the text too, and can fail on it."
+
+[[check]]
+id = "ssh-client-alive-count"
+title = "SSH ends an idle session after one unanswered check"
+exposure = "hardening"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "clientalivecountmax", finding_when = { not_equals = "1" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "clientalivecountmax-1" }
+advice = "SSH does not close a session after one check that the client leaves unanswered, so a dead session can stay open. To fix it, write ClientAliveCountMax 1 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A session on a bad network closes when it misses one check, and the command that runs in it can end. The check works only when ClientAliveInterval is above 0."
+
+[[check]]
+id = "ssh-client-alive-interval"
+title = "SSH checks idle sessions at most every 600 seconds"
+exposure = "hardening"
+read = [
+  { fact = "sshd_option", argument = "clientaliveinterval", finding_when = { equals = "0" }, unset_is = "finding" },
+  { fact = "sshd_option", argument = "clientaliveinterval", finding_when = { int_above = 600 }, unset_is = "finding" },
+]
+fix = { step = "sshd_set", setting = "clientaliveinterval-300" }
+advice = "SSH checks idle sessions less than once in 600 seconds, or never, so a session whose client is gone stays open. To fix it, write ClientAliveInterval 300 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A session whose client stops answering then closes instead of waiting for the network to return, and the command that runs in it can end."
+
+[[check]]
+id = "ssh-max-sessions"
+title = "SSH allows at most 10 sessions per connection"
+exposure = "hardening"
+read = [{ fact = "sshd_option", argument = "maxsessions", finding_when = { int_above = 10 }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "maxsessions-10" }
+advice = "SSH allows more than 10 sessions over one connection, so one login can use more of the server. To fix it, write MaxSessions 10 in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. A program that opens more than 10 sessions over one connection gets an error for each further one."
+
+[[check]]
+id = "ssh-x11-localhost"
+title = "Forwarded X11 binds to the loopback address only"
+exposure = "hardening"
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "x11uselocalhost", finding_when = { not_equals = "yes" }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "x11uselocalhost-yes" }
+advice = "SSH opens the forwarded X11 display on every network address, so other machines can try to reach the screen of a person who signs in. To fix it, write X11UseLocalhost yes in /etc/ssh/sshd_config.d/00-local.conf, test it with sshd -t and reload ssh. An old X11 program that cannot use a display on the loopback address stops working."

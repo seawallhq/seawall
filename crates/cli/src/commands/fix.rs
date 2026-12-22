@@ -35,8 +35,8 @@ const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome 
                          id in the record gives its end: see seawall evidence verify and the \
                          record files";
 
-/// `fix plan`: the gate and one check on one target take at most the 360 seconds of a
-/// target in `check`, plus a minute.
+/// `fix plan`: the gate, `os_release` and the reads of one check, at 30 seconds a call, take
+/// less than 360 seconds, plus a minute. A test in `check.rs` holds the bound.
 const FIX_PLAN_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(420),
     max_response: MAX_RESPONSE,
