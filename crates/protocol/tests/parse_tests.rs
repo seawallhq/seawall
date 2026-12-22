@@ -681,8 +681,10 @@ fn sshd_option_values() {
             (format!("{keyword} {TOKEN}-1\n{keyword} {TOKEN}-2\n"), "set"),
             (format!("{keyword} none\n{keyword} {TOKEN}-1\n"), "set"),
             (format!("{keyword} none {TOKEN}-1\n"), "set"),
-            // The word unset is a command here, and `set` does not read as not set.
+            // The words are commands here, and `set` does not read as not set.
             (format!("{keyword} unset\n"), "set"),
+            (format!("{keyword} absent\n"), "set"),
+            (format!("{keyword} not-found\n"), "set"),
             (format!("{keyword} none\n"), "none"),
             (String::new(), "unset"),
         ] {
@@ -714,13 +716,33 @@ fn sshd_option_refuses() {
         assert_eq!(option(text, "banner"), err(no_value), "{text:?}");
     }
     assert_eq!(option("port 22\nsetenv\n", "setenv"), err(no_value));
-    let unset = "the value of the keyword is the word unset";
-    for text in [
-        "port 22\nallowgroups unset\n",
-        "port 22\nallowgroups admins\nallowgroups unset\n",
-    ] {
-        assert_eq!(option(text, "allowgroups"), err(unset), "{text:?}");
+    // A value that would read as not set although it is set.
+    let not_set = "the value of the keyword is a word that reads as not set";
+    for keyword in ["allowusers", "allowgroups", "denyusers", "denygroups"] {
+        for word in ["unset", "absent", "not-found", "none"] {
+            for text in [
+                format!("port 22\n{keyword} {word}\n"),
+                format!("port 22\n{keyword} admins\n{keyword} {word}\n"),
+                format!("port 22\n{keyword} {word}\n{keyword} admins\n"),
+            ] {
+                assert_eq!(option(&text, keyword), err(not_set), "{text:?}");
+            }
+        }
+        // A name that only holds one of the words, or has it in another case, is a value.
+        for name in ["nonestaff", "None", "none@192.0.2.1", "unset-users"] {
+            let text = format!("port 22\n{keyword} {name}\n");
+            assert_eq!(option(&text, keyword), Ok(name.to_string()), "{text:?}");
+        }
     }
+    for word in ["unset", "absent", "not-found"] {
+        let text = format!("port 22\nbanner {word}\n");
+        assert_eq!(option(&text, "banner"), err(not_set), "{text:?}");
+    }
+    // Elsewhere `sshd -T` prints `none` for no value.
+    assert_eq!(
+        option("port 22\nbanner none\n", "banner"),
+        Ok("none".to_string())
+    );
 }
 
 fn keywords(main: &str) -> Result<String, ParseError> {

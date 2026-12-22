@@ -786,7 +786,7 @@ mod tests {
             ),
             (
                 "port 22\nbanner unset\n",
-                "the value of the keyword is the word unset",
+                "the value of the keyword is a word that reads as not set",
             ),
             // The value form refuses a control character.
             (
@@ -1390,8 +1390,7 @@ mod tests {
             ],
             clock(usize::MAX, Duration::ZERO),
         );
-        let cannot =
-            "seawall-helper: cannot read sshd_option: the value of the keyword is the word unset";
+        let cannot = "seawall-helper: cannot read sshd_option: the value of the keyword is a word that reads as not set";
         assert_eq!(
             out,
             format!(

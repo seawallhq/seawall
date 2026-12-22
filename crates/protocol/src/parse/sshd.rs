@@ -41,7 +41,8 @@ const SSHD_T_FORM: ParseError = ParseError(
 );
 const NO_DUMP: ParseError = ParseError("sshd -T printed no port line");
 const OPTION_FORM: ParseError = ParseError("sshd -T printed a line of the keyword with no value");
-const OPTION_UNSET: ParseError = ParseError("the value of the keyword is the word unset");
+const OPTION_UNSET: ParseError =
+    ParseError("the value of the keyword is a word that reads as not set");
 const LINE_FORM: ParseError = ParseError("an sshd configuration line has an unexpected form");
 const INCLUDE_IN_MATCH: ParseError = ParseError("an Include line inside a Match block");
 const TOO_DEEP: ParseError = ParseError("Include lines nest too deep");
@@ -97,12 +98,22 @@ const SECRET_KEYWORDS: [&str; 5] = [
     "subsystem",
 ];
 
+/// The words that a check reads as not set, so no value can be one of them. The word `none` reads
+/// as not set too, and is handled apart, because `sshd -T` prints it for a string with no value,
+/// such as `banner none`.
+const NOT_SET_WORDS: [&str; 3] = ["unset", "absent", "not-found"];
+
+/// The keywords that list users and groups. `sshd -T` prints no line for an empty list, so the word
+/// `none` is the name of a user or a group there.
+const NAME_LISTS: [&str; 4] = ["allowusers", "allowgroups", "denyusers", "denygroups"];
+
 /// The value of `sshd_option`: the text after the keyword on each line of `sshd -T` whose first
 /// field is `keyword`, one value per line in the order of the output, or `unset` when no line has
 /// it. A keyword of [`SECRET_KEYWORDS`] gives `set` in place of its value, and keeps `none`.
 ///
 /// Refused: an output with no `port` line, which is no output of `sshd -T`, a line of the keyword
-/// with no value, and a value that is the word `unset`, which would read as not set.
+/// with no value, and a value that would read as not set although it is set: one of
+/// [`NOT_SET_WORDS`], or `none` for a keyword of [`NAME_LISTS`].
 pub fn option(sshd_t: &str, keyword: &str) -> Result<String, ParseError> {
     let mut dump = false;
     let mut values = Vec::new();
@@ -127,7 +138,11 @@ pub fn option(sshd_t: &str, keyword: &str) -> Result<String, ParseError> {
         let none = values.iter().all(|v| *v == "none");
         return Ok(if none { "none" } else { "set" }.to_string());
     }
-    if values.contains(&"unset") {
+    let names = NAME_LISTS.contains(&keyword);
+    if values
+        .iter()
+        .any(|v| NOT_SET_WORDS.contains(v) || (names && *v == "none"))
+    {
         return Err(OPTION_UNSET);
     }
     Ok(values.join("\n"))

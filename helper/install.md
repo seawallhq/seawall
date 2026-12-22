@@ -222,7 +222,9 @@ An empty field 8 means never, and the helper reads `0` as never too. `pam_unix` 
 
 `ssh_password_login` is `enabled` when SSH takes the account password: `PasswordAuthentication yes`, or `KbdInteractiveAuthentication yes` with `UsePAM yes`, where PAM asks for the password. Each counts globally or in a `Match` block.
 
-The value of an environment variable or a command can hold a credential, so `sshd_option` prints `set` in place of the value of the five keywords that its table row names. It exits 1 when `sshd -T` prints no `port` line, or a line of the keyword with no value. It also exits 1 for a value that is the word `unset`, such as `AllowGroups unset`, because that value reads as not set. `sshd -T` does not apply a `Match` block, except `Match all`.
+The value of an environment variable or a command can hold a credential, so `sshd_option` prints `set` in place of the value of the five keywords that its table row names. It exits 1 when `sshd -T` prints no `port` line, or a line of the keyword with no value. `sshd -T` does not apply a `Match` block, except `Match all`.
+
+A check reads the words `unset`, `absent` and `not-found` as not set. When a value is one of these words, such as in `AllowGroups absent`, `sshd_option` exits 1. The five keywords give `set` for these words. For `allowusers`, `allowgroups`, `denyusers` and `denygroups`, it exits 1 for the word `none` too. There, `none` is the name of a user or a group.
 
 `sshd_match_keywords` prints no value and no condition of a `Match` line. For an old name, it prints the name that `sshd -T` uses. `ChallengeResponseAuthentication` and `SKeyAuthentication` give `kbdinteractiveauthentication`, `PubkeyAcceptedKeyTypes` gives `pubkeyacceptedalgorithms`, and `HostbasedAcceptedKeyTypes` gives `hostbasedacceptedalgorithms`. When an `Include` line stands inside a `Match` block, the fact exits 1, although `sshd` accepts the line.
 

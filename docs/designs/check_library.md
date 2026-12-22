@@ -372,7 +372,7 @@ The base design's 7 facts are built and keep their forms. `approver_keys`, `sshd
 
 | Fact | Argument | Prints |
 | --- | --- | --- |
-| `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, one value per line in its order when it prints several lines, or `unset` when it prints none. For the five keywords of rule 3 of "Rules of the helper": `set`, `unset` or `none`. An output of `sshd -T` with no `port` line, a line of the keyword with no value, and a value that is the word `unset` cannot be read |
+| `sshd_option` | Free: `^[a-z][a-z0-9]{1,40}$` | The keyword's value in `sshd -T`, one value per line in its order when it prints several lines, or `unset` when it prints none. For the five keywords of rule 3 of "Rules of the helper": `set`, `unset` or `none`. An output of `sshd -T` with no `port` line, a line of the keyword with no value, and, for every keyword but these five, a value that is the word `unset`, `absent` or `not-found` cannot be read. The word `none` cannot be read for `allowusers`, `allowgroups`, `denyusers` and `denygroups`, where it is a name |
 | `sshd_match_keywords` | None | The keywords that a `Match` block of `sshd_config` or its `Include` files sets, in lower case, one per line, sorted, each once, or `none`. An old name gives the name that `sshd -T` prints: `challengeresponseauthentication` and `skeyauthentication` give `kbdinteractiveauthentication`, `pubkeyacceptedkeytypes` gives `pubkeyacceptedalgorithms`, and `hostbasedacceptedkeytypes` gives `hostbasedacceptedalgorithms`. An `Include` inside a `Match` block cannot be read |
 | `sysctl` | Free: `^[a-z0-9_]+(\.[a-z0-9_-]+){1,6}$` | The running value, blanks collapsed, or `absent` |
 | `sysctl_persisted` | Same | The value that `systemd-sysctl` sets at boot, from `/etc/sysctl.conf` and the `sysctl.d` folders in its order with globs, where an exact key wins over a glob in either file order, or `unset` |
@@ -601,7 +601,7 @@ The comparisons are a general closed list. Facts arrive normalised, so no compar
 | `mode_exceeds` | The mode field has a bit outside the given mode |
 | `owner_not`, `group_not_in` | The owner or group field differs |
 | `word_missing`, `word_present` | The word is missing from, or present in, the value split on blanks and commas |
-| `list_has_any` | The value split on commas holds any given word |
+| `list_has_any` | The value split on commas and line feeds holds any given word |
 | `has_line`, `lacks_line` | A line equals, or no line equals, the given text |
 | `any_line`, `no_line` | Any line, or no line, matches every field comparison of the table, by field number. A field comparison is one of the comparisons above |
 | `not_empty` | The fact printed a line other than `none` |
@@ -610,7 +610,7 @@ The comparisons are a general closed list. Facts arrive normalised, so no compar
 
 That makes 19 comparisons.
 
-The comparison must fit the value form of its fact, which `crates/protocol` gives. The loader refuses, for example, `mode_exceeds` on `sshd_option`. It also refuses `not_empty` on `sshd_option`, because that comparison finds the value `unset`. On `sshd_match_keywords`, whose lines have one field, `any_line` and `no_line` take only the field number 1 with `equals`, `not_equals`, `in` or `not_in`. The text of `has_line` and `lacks_line` is one line.
+The comparison must fit the value form of its fact, which `crates/protocol` gives. The loader refuses, for example, `mode_exceeds` on `sshd_option`. It also refuses `not_empty` on `sshd_option`, because that comparison finds the value `unset`. On `sshd_match_keywords`, whose lines have one field, `any_line` and `no_line` take only the field number 1 with `equals`, `not_equals`, `in` or `not_in`. The text of `has_line` and `lacks_line` is one line. A word of `list_has_any` is not empty and has no comma, no line feed and no blank at either end.
 
 ### Profiles
 

@@ -402,8 +402,18 @@ fn value_comparisons() {
     );
     compares(
         "{ list_has_any = [\"3des-cbc\", \"arcfour\"] }",
-        &["aes128-ctr,aes256-ctr"],
-        &["aes128-ctr,3des-cbc", "arcfour"],
+        &[
+            "aes128-ctr,aes256-ctr",
+            "aes128-ctr\n3des-cbc-x",
+            "3des\n-cbc",
+        ],
+        &[
+            "aes128-ctr,3des-cbc",
+            "arcfour",
+            "arcfour\naes128-ctr",
+            "aes128-ctr\n3des-cbc\naes256-ctr",
+            "aes128-ctr\naes256-ctr, arcfour",
+        ],
         &[],
     );
     compares(
@@ -525,7 +535,7 @@ fn comparisons_fit_the_value_forms() {
     // The facts that each comparison fits, of today's 10. A single word such as `enabled` is
     // also a plan id, a value of an SSH option and a keyword, values that `pending`,
     // `sshd_option` and `sshd_match_keywords` can print.
-    let cases: [(&str, &[Fact]); 35] = [
+    let cases: [(&str, &[Fact]); 43] = [
         (
             "{ equals = \"enabled\" }",
             &[
@@ -566,6 +576,18 @@ fn comparisons_fit_the_value_forms() {
         ("{ word_missing = \"a\" }", &[]),
         ("{ word_present = \"a\" }", &[]),
         ("{ list_has_any = [\"a\"] }", &[Fact::SshdOption]),
+        (
+            "{ list_has_any = [\"a b\", \"LC_*\"] }",
+            &[Fact::SshdOption],
+        ),
+        // A word that can never be an element of the value split on commas and line feeds.
+        ("{ list_has_any = [\"\"] }", &[]),
+        ("{ list_has_any = [\"a\", \"\"] }", &[]),
+        ("{ list_has_any = [\"a,b\"] }", &[]),
+        ("{ list_has_any = [\"a\\nb\"] }", &[]),
+        ("{ list_has_any = [\" a\"] }", &[]),
+        ("{ list_has_any = [\"a\\t\"] }", &[]),
+        ("{ list_has_any = [\"a\u{00a0}\"] }", &[]),
         // The text of a line comparison must be a line that the form can print.
         (
             "{ has_line = \"p1\" }",
@@ -756,6 +778,19 @@ fn evaluate_sshd_reads() {
     );
     assert_eq!(
         run(&check, &[(read("ciphers"), "aes128-ctr,aes256-ctr")]).0,
+        State::Clean
+    );
+
+    // A keyword with one value per line: each line is an element of the list.
+    let locale = option("acceptenv", "list_has_any = [\"LC_*\"]", "clean");
+    let check = one_check(&ssh_check("c", "", &[&locale]), "c");
+    let value = "LANG\nLC_*\nCOLORTERM\nNO_COLOR";
+    assert_eq!(
+        run(&check, &[(read("acceptenv"), value)]),
+        (State::Finding, vec![item("acceptenv", &[value])])
+    );
+    assert_eq!(
+        run(&check, &[(read("acceptenv"), "LANG\nCOLORTERM")]).0,
         State::Clean
     );
 
