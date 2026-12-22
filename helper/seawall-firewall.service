@@ -22,8 +22,8 @@ RemainAfterExit=yes
 UMask=0077
 ExecStart=/usr/local/sbin/seawall-helper load-tables
 ExecReload=/usr/local/sbin/seawall-helper load-tables
-# The longest wait for the helper's lock is 60 seconds.
-TimeoutStartSec=120
+# load-tables waits at most 5 minutes for the helper's lock.
+TimeoutStartSec=420
 NoNewPrivileges=yes
 ProtectSystem=strict
 # The helper opens its lock file for writing. The folder can be missing.

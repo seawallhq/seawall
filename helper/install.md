@@ -461,6 +461,10 @@ journalctl -u seawall-firewall.service -u nftables.service
 
 After you repair the cause, run `systemctl restart seawall-firewall.service`.
 
+`load-tables` waits up to 5 minutes for another run of the helper to end. A start or reload of `nftables.service` waits with it, and the confirmed tables are not loaded during that time. The unit and the drop-in stop a load that takes longer than 7 minutes, and that service then fails.
+
+If the other run takes longer than 5 minutes, `load-tables` loads nothing, and nothing tries again. The journal then has a line that starts with `seawall-helper: another run of the helper held`. When the other run has ended, restart the unit with the command above.
+
 The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of either one leaves the tables alone. These actions remove the tables until the next restart of the unit or the next reboot:
 
 *   A stop of `nftables.service`, which flushes every table.
@@ -471,7 +475,7 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 
 *   `apply` saves the prior state in `/var/lib/seawall-target/<plan id>/` before it changes anything. The directory is mode 0700 and owned by root. `reverse` removes it after a restore, and `confirm` keeps it. After a signed plan, it also holds the file `signature`, with the lines `nonce <nonce>`, `key <key id>` and `block-sha256 <SHA-256 of the block>`.
 *   The folder `/var/lib/seawall-target/signed/` holds one file for each nonce of a signed plan that `apply` used, with the line `not-after <time>`. `apply` removes the files whose `not-after` passed more than a day ago. The plan id `signed` is reserved for this folder: `apply`, `confirm` and `reverse` refuse it with exit 1, and `pending` does not list it.
-*   `apply`, `confirm`, `reverse` and `load-tables` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. Every other run waits at most 60 seconds. Then `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm`, `reverse` and `load-tables` exit 1.
+*   `apply`, `confirm`, `reverse` and `load-tables` take a lock on `/var/lib/seawall-target/.lock`. A reverse that the timer starts waits for the lock with no time limit. `load-tables` waits at most 5 minutes, and every other run at most 60 seconds. After that wait, `apply` claims the nonce of its plan without the lock and exits 1. It exits 3 when another run claimed the nonce first. `confirm` and `reverse` exit 1. `load-tables` loads nothing and exits 1.
 *   With a guard delay, `apply` starts a transient timer `seawall-reverse-<plan id>.timer` with `systemd-run` before it does the step:
 
     ```text
@@ -480,9 +484,10 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 
     When the delay ends, the timer runs `seawall-helper reverse <plan id>`, and the journal of `seawall-reverse-<plan id>.service` keeps its output. `confirm` stops the timer and the service. Both units unload once they ran or stopped.
 *   `confirm` takes the lock first. A `confirm` that gets the lock after a waiting reverse of the timer exits 1, because the reverse ran. A manual `reverse` also stops the timer and the service of its plan id. That ends a waiting reverse of the timer.
-*   For `firewall_restrict_port`, `confirm` writes the table file before it stops the timer. When it cannot write the file, or `seawall-firewall.service` is not enabled, it exits 2 and leaves the timer running. The target then reverses the step by itself. When it wrote the file but cannot stop the timer or the service, it removes the file and exits 2. If that removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
+*   For `firewall_restrict_port`, `confirm` writes the table file before it stops the timer. When it cannot write the file, or `seawall-firewall.service` is not enabled, it exits 2 and leaves the timer running. The target then reverses the step by itself. When it wrote the file but cannot stop the timer, it removes the file and exits 2. If that removal fails too, the reason names the file that is left. The reverse of the timer or a manual `reverse` then removes it. You can send `confirm` again after each of these failures.
+*   When `confirm` of a firewall step stopped the timer but cannot stop the service, it exits 2 and keeps the file. No timer is left to reverse the step, so the step lasts, also after a reboot. If a reverse of the timer already waits for the lock, it still removes the file and the table. To finish the `confirm`, send it again. To undo the step, run `reverse`.
 *   `confirm` removes only a table file that it wrote itself. If the right file was there before `confirm` started, the file stays. So a failed second `confirm` cannot undo a fix that already lasts.
-*   `reverse` of a `firewall_restrict_port` step removes the table file first, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove the file, the table stays too, and it exits 2.
+*   `reverse` of a `firewall_restrict_port` step removes the table file first, then the table. A file or a table that is already gone counts as removed. When `reverse` cannot remove the file, it still deletes the table, so the port is open again. It then exits 2, and the reason names the file. The next load of the table files, such as at a reboot, brings the table back. Repair the cause, then run `reverse` again.
 *   A transient timer does not survive a reboot. After a reboot inside the guard delay, the saved state stays and `pending` lists the plan id. The step stays too, except the table of `firewall_restrict_port`, which is gone. `confirm` then exits 1 for that plan, and `reverse` clears its saved state.
 *   When a reverse exits 2, or `apply` exits 2, the helper leaves the file `reverse-failed` in the saved state. `confirm` then exits 2 and leaves the timer and the service as they are. A later `reverse` that succeeds removes the saved state with the file.
 

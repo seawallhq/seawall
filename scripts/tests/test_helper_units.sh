@@ -40,7 +40,7 @@ RemainAfterExit=yes
 UMask=0077
 ExecStart=$loader
 ExecReload=$loader
-TimeoutStartSec=120
+TimeoutStartSec=420
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=-/var/lib/seawall-target
@@ -65,11 +65,21 @@ got="$(lines "$unit" | LC_ALL=C sort)"
 
 # The drop-in runs the loader after each start and reload of nftables.service. The leading - keeps
 # a failure of the helper away from that service.
-want="$(printf '%s\n' "ExecStartPost=-$loader" "ExecReload=-$loader")"
+want="$(printf '%s\n' TimeoutStartSec=420 "ExecStartPost=-$loader" "ExecReload=-$loader")"
 got="$(lines "$drop_in")"
 [ "$got" = "$want" ] ||
   fail "the directives of the drop-in differ: $(diff <(echo "$want") <(echo "$got"))"
 [ "$(grep '^\[' "$drop_in")" = "[Service]" ] || fail "the drop-in has another section than [Service]"
+
+# The start timeout of both covers the longest wait of the loader for the lock, and a minute more.
+wait="$(sed -n 's/^pub const LOAD_LOCK_WAIT: Duration = Duration::from_secs(\([0-9]*\));$/\1/p' \
+  "$root/crates/helper/src/write.rs")"
+[ -n "$wait" ] || fail "the helper has no LOAD_LOCK_WAIT in seconds"
+for f in "$unit" "$drop_in"; do
+  timeout="$(sed -n 's/^TimeoutStartSec=//p' "$f")"
+  [ "$timeout" -ge "$((wait + 60))" ] ||
+    fail "TimeoutStartSec= of $f does not cover the lock wait of $wait seconds"
+done
 
 # The helper has the mode, and names the same unit and folder.
 grep -qF '"load-tables"' "$root/crates/helper/src/lib.rs" || fail "the helper has no mode load-tables"
