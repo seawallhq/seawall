@@ -39,6 +39,10 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
+# A libseccomp that does not know openat2, such as the first one of Ubuntu 20.04, filters it. The
+# helper then opens files in another way when the answer is ENOSYS. A filtered call without this
+# line kills it.
+SystemCallErrorNumber=ENOSYS
 CapabilityBoundingSet=CAP_NET_ADMIN
 
 [Install]

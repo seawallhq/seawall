@@ -333,7 +333,7 @@ Every direct dependency that a change adds or updates uses its newest stable rel
 
 *   A stable release is a final release. Alphas, betas, release candidates, previews, and nightly or development builds do not count. When a project names long-term support (LTS) lines, its newest LTS line is its newest stable release.
 *   For a Rust crate that a `Cargo.toml` names, its own version in `Cargo.lock` is the newest release. An image or a CI action that is pinned by digest or by commit sha keeps that form, with the digest or sha of the newest release.
-*   The target distributions of the design, Debian 13 and Ubuntu 24.04 LTS, are a design decision and not a pin under this rule.
+*   The target distributions of the design are a design decision and not a pin under this rule. [docs/designs/check_library.md](docs/designs/check_library.md), "Decisions", names them.
 *   A version held back below the newest release needs a reason in the design document, next to the pin, that names the release it waits for.
 
 The builder checks the newest release on the day of the change, at the package registry or on the project's release page. A pin is judged against the newest stable release on the day of the first review round that sees it, spec or diff. A diff-review round is dated by the commit date of its `Reviewed head:`, and a spec-review round, which has none, by the `Round date:` line of its comment. A release that comes out after that round is a `[P2]` follow-up, never a `[P1]`. A reviewer raises a direct dependency that the change adds or updates as a `[P1]` when it is below its newest stable release with no recorded reason. A pin that the change leaves alone is not raised.

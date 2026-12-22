@@ -55,6 +55,7 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallFilter=@system-service
+SystemCallErrorNumber=ENOSYS
 CapabilityBoundingSet=CAP_NET_ADMIN
 WantedBy=multi-user.target
 EOF

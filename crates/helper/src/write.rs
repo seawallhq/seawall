@@ -40,8 +40,12 @@ use crate::{Refusal, check_step};
 pub const DROP_IN_DIR: &str = "/etc/ssh/sshd_config.d";
 /// The name of the drop-in of `ssh_disable_password_login` in [`DROP_IN_DIR`].
 pub const DROP_IN_NAME: &str = "00-seawall.conf";
-/// The text of the drop-in.
-const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n";
+/// The text of the drop-in. On OpenSSH 8.2 and 8.4, `ChallengeResponseAuthentication` is a keyword
+/// of its own that is on by default, and it turns keyboard-interactive login on whatever
+/// `KbdInteractiveAuthentication` says. Newer releases read it as another name of
+/// `KbdInteractiveAuthentication`.
+const DROP_IN_TEXT: &str = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+    ChallengeResponseAuthentication no\n";
 /// The unit that loads the table files after a restart, `helper/seawall-firewall.service`.
 pub const BOOT_UNIT: &str = "seawall-firewall.service";
 /// The most bytes that [`load_tables`] reads of a table file. A file of this helper has under
@@ -1298,6 +1302,7 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
     use std::io;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     use sha2::{Digest, Sha256};
 
@@ -1339,11 +1344,14 @@ mod tests {
 
     impl Fake {
         fn new(name: &str) -> Self {
-            // A link on the path of the temporary folder would make openat2 refuse every file
-            // under it, so the folder is resolved first.
+            // A link on the path of the temporary folder would make the helper refuse every file
+            // under it, so the folder is resolved first. The number lets a test run a second time
+            // beside itself.
+            static NEXT: AtomicU32 = AtomicU32::new(0);
             let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-                "seawall-helper-write-{name}-{}",
-                std::process::id()
+                "seawall-helper-write-{name}-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             let _ = std::fs::remove_dir_all(&root);
             std::fs::create_dir_all(root.join("sshd_config.d")).unwrap();
@@ -1682,7 +1690,8 @@ mod tests {
         assert!(!fake.saved().join("sshd_conf").exists());
         assert_eq!(
             text(&fake.drop_in()),
-            "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+            "PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
+             ChallengeResponseAuthentication no\n"
         );
         let meta = std::fs::metadata(fake.drop_in()).unwrap();
         assert_eq!(meta.permissions().mode() & 0o7777, 0o644);
@@ -2278,6 +2287,43 @@ mod tests {
         );
         assert_eq!(reverse(&fake, P), fail(2, &reason));
         assert!(fake.saved().join("reverse-failed").exists());
+    }
+
+    /// A drop-in with the two lines that an earlier helper wrote.
+    #[test]
+    fn a_drop_in_of_two_lines_is_put_back() {
+        let old = "PasswordAuthentication no\nKbdInteractiveAuthentication no\n";
+        let fake = Fake::new("two-lines").fact("ssh_password_login", &["disabled"]);
+        std::fs::write(fake.drop_in(), old).unwrap();
+        assert_eq!(apply_ssh(&fake, None), Ok(()));
+        assert_eq!(text(&fake.drop_in()), DROP_IN_TEXT);
+        assert_eq!(reverse(&fake, P), Ok(()));
+        assert_eq!(text(&fake.drop_in()), old);
+        assert!(!fake.saved().exists());
+    }
+
+    /// The write modes on a kernel with no `openat2`: the same calls, files and modes.
+    #[test]
+    fn the_write_modes_work_with_the_second_way() {
+        let _fails = fsops::first_way::fails_with(rustix::io::Errno::NOSYS);
+        apply_ssh_saves_then_schedules_then_steps();
+        apply_ssh_copies_a_prior_drop_in_with_its_mode_and_times();
+        apply_ssh_refuses_a_drop_in_that_is_a_link();
+        a_failed_ssh_step_is_restored();
+        a_drop_in_of_two_lines_is_put_back();
+        apply_firewall_saves_the_table_and_writes_the_rules();
+        apply_firewall_refuses_what_would_not_last();
+        an_apply_with_no_guard_writes_the_file();
+        confirm_stops_the_timer_and_the_service();
+        confirm_writes_the_file_before_it_stops_the_timer();
+        reverse_restores_and_removes_the_saved_state();
+        reverse_puts_back_a_saved_drop_in();
+        reverse_firewall_removes_the_table();
+        reverse_removes_the_file_before_the_table();
+        load_tables_loads_each_file_in_order();
+        load_tables_loads_no_file_that_another_can_change();
+        a_signed_apply_runs_and_records_its_signature();
+        a_lock_wait_that_ends_claims_the_nonce();
     }
 
     #[test]

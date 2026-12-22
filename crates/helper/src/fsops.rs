@@ -4,16 +4,20 @@
 //! descriptor go through `std::fs::File`, and the read side lists folders with
 //! `std::fs::read_dir`.
 //!
-//! The write side opens every file and folder that it changes with `openat2` and
-//! `RESOLVE_NO_SYMLINKS`, so a link anywhere on the path is refused, and changes a name only
-//! relative to its folder's descriptor (`mkdirat`, `renameat`, `unlinkat`). One read follows a
-//! link: `/proc/self/cgroup`, because `/proc/self` is one.
+//! The write side opens every file and folder that it changes with [`open_no_links`], so a link
+//! anywhere on the path is refused, and changes a name only relative to its folder's descriptor
+//! (`mkdirat`, `renameat`, `unlinkat`). One read follows a link: `/proc/self/cgroup`, because
+//! `/proc/self` is one.
+//!
+//! [`open_no_links`] uses `openat2` with `RESOLVE_NO_SYMLINKS`. A kernel before Linux 5.6 has no
+//! `openat2` and answers `ENOSYS`. Then, and after no other error, the path is opened one part at
+//! a time and a link at any part is refused ([`open_by_steps`]).
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -73,6 +77,160 @@ fn read_flags() -> OFlags {
     OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK
 }
 
+/// Opens `path`, relative to `dir` unless it is absolute, and refuses a link anywhere on it. Every
+/// open of the helper that must not follow a link goes through here. The kernel is asked first, at
+/// each open. Only `ENOSYS`, the answer of a kernel with no `openat2`, leads to
+/// [`open_by_steps`]: any other error is the result.
+fn open_no_links(
+    dir: BorrowedFd<'_>,
+    path: &Path,
+    flags: OFlags,
+    mode: Mode,
+    resolve: ResolveFlags,
+) -> rustix::io::Result<OwnedFd> {
+    match open_by_kernel(dir, path, flags, mode, resolve) {
+        Err(rustix::io::Errno::NOSYS) => open_by_steps(dir, path, flags, mode, resolve),
+        result => result,
+    }
+}
+
+/// The first way of [`open_no_links`]: the kernel resolves the whole path.
+fn open_by_kernel(
+    dir: BorrowedFd<'_>,
+    path: &Path,
+    flags: OFlags,
+    mode: Mode,
+    resolve: ResolveFlags,
+) -> rustix::io::Result<OwnedFd> {
+    #[cfg(test)]
+    if let Some(e) = first_way::answer() {
+        return Err(e);
+    }
+    rustix::fs::openat2(dir, path, flags, mode, resolve)
+}
+
+/// The flags that [`open_by_steps`] takes: those that the callers of [`open_no_links`] use.
+/// `O_PATH` is not one, because with `O_NOFOLLOW` it opens a link and does not refuse it.
+const STEP_FLAGS: OFlags = OFlags::WRONLY
+    .union(OFlags::RDWR)
+    .union(OFlags::CLOEXEC)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::TRUNC)
+    .union(OFlags::APPEND);
+
+/// The flags for a folder on the way to the last part. With `O_DIRECTORY`, a link is refused also
+/// under `O_PATH`.
+const FOLDER_FLAGS: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+
+/// The second way of [`open_no_links`], for a kernel with no `openat2`: each part of the path is
+/// opened from the descriptor of the part before it, with `O_NOFOLLOW`. An absolute path starts at
+/// `/`, a relative one at `dir`. Nothing is resolved by a path of more than one part, so a link
+/// that appears during the walk is refused too. The error numbers are those of `openat2`.
+///
+/// What it cannot give is `EINVAL` before anything is opened: a flag outside [`STEP_FLAGS`],
+/// `O_CREAT` with `O_DIRECTORY`, a resolve flag other than `NO_SYMLINKS` and `BENEATH`, a call
+/// without `NO_SYMLINKS`, and a `..` part, which no caller passes.
+fn open_by_steps(
+    dir: BorrowedFd<'_>,
+    path: &Path,
+    flags: OFlags,
+    mode: Mode,
+    resolve: ResolveFlags,
+) -> rustix::io::Result<OwnedFd> {
+    let bytes = path.as_os_str().as_bytes();
+    let mut parts: Vec<&OsStr> = bytes
+        .split(|b| *b == b'/')
+        .filter(|part| !part.is_empty())
+        .map(OsStr::from_bytes)
+        .collect();
+    if !resolve.contains(ResolveFlags::NO_SYMLINKS)
+        || !(ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH).contains(resolve)
+        || !STEP_FLAGS.contains(flags)
+        || flags.contains(OFlags::CREATE | OFlags::DIRECTORY)
+        || parts.iter().any(|part| *part == "..")
+    {
+        return Err(rustix::io::Errno::INVAL);
+    }
+    let absolute = bytes.starts_with(b"/");
+    if absolute && resolve.contains(ResolveFlags::BENEATH) {
+        return Err(rustix::io::Errno::XDEV);
+    }
+    // A path that ends in `/` names a folder, as `.` in it does.
+    if bytes.ends_with(b"/") {
+        parts.push(OsStr::new("."));
+    }
+    let Some((last, folders)) = parts.split_last() else {
+        return Err(rustix::io::Errno::NOENT);
+    };
+    let mut folder = if absolute {
+        Some(rustix::fs::open("/", FOLDER_FLAGS, Mode::empty())?)
+    } else {
+        None
+    };
+    for part in folders {
+        let at = folder.as_ref().map_or(dir, |fd| fd.as_fd());
+        folder = Some(open_part(at, part, FOLDER_FLAGS, Mode::empty())?);
+    }
+    let at = folder.as_ref().map_or(dir, |fd| fd.as_fd());
+    open_part(at, last, flags, mode)
+}
+
+/// Opens the one part `name` in the open folder `at`, and refuses a link. With `O_DIRECTORY`, the
+/// kernel answers `ENOTDIR` for a link, where `openat2` answers `ELOOP`. The callers tell the two
+/// apart, so the name is looked up to choose the number. The open has failed by then.
+fn open_part(
+    at: BorrowedFd<'_>,
+    name: &OsStr,
+    flags: OFlags,
+    mode: Mode,
+) -> rustix::io::Result<OwnedFd> {
+    let result = rustix::fs::openat(at, name, flags | OFlags::NOFOLLOW, mode);
+    if matches!(result, Err(rustix::io::Errno::NOTDIR))
+        && flags.contains(OFlags::DIRECTORY)
+        && rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Symlink)
+    {
+        return Err(rustix::io::Errno::LOOP);
+    }
+    result
+}
+
+/// Makes the first way of [`open_no_links`] fail in the tests of this crate.
+#[cfg(test)]
+pub(crate) mod first_way {
+    use std::cell::Cell;
+
+    use rustix::io::Errno;
+
+    thread_local! {
+        static ANSWER: Cell<Option<Errno>> = const { Cell::new(None) };
+    }
+
+    /// The first way works again when this is dropped.
+    pub(crate) struct Fails(());
+
+    /// Until the result is dropped, the first way answers `errno` on this thread.
+    #[must_use]
+    pub(crate) fn fails_with(errno: Errno) -> Fails {
+        ANSWER.set(Some(errno));
+        Fails(())
+    }
+
+    pub(super) fn answer() -> Option<Errno> {
+        ANSWER.get()
+    }
+
+    impl Drop for Fails {
+        fn drop(&mut self) {
+            ANSWER.set(None);
+        }
+    }
+}
+
 /// Fails unless the open file is a regular file.
 fn regular(fd: &OwnedFd) -> Result<(), FsError> {
     let stat = rustix::fs::fstat(fd)?;
@@ -95,10 +253,10 @@ pub fn read_config(path: &Path) -> Result<String, FsError> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Opens a regular file for reading without following any link on its path: `openat2` with
-/// `RESOLVE_NO_SYMLINKS`, then `fstat`. `helper_checksum` hashes the file that this opens.
+/// Opens a regular file for reading without following any link on its path: [`open_no_links`],
+/// then `fstat`. `helper_checksum` hashes the file that this opens.
 pub fn open_no_follow(path: &Path) -> Result<OwnedFd, FsError> {
-    let fd = rustix::fs::openat2(
+    let fd = open_no_links(
         CWD,
         path,
         read_flags(),
@@ -265,7 +423,7 @@ pub enum OwnedFileError {
 /// regular file, owned by `owner`, not writable by its group or by others. It reads at most `max`
 /// bytes and one more, so that the caller can tell a longer file.
 pub fn read_owned_file(path: &Path, owner: u32, max: usize) -> Result<Vec<u8>, OwnedFileError> {
-    let fd = match rustix::fs::openat2(
+    let fd = match open_no_links(
         CWD,
         path,
         read_flags(),
@@ -347,10 +505,10 @@ fn open_dir(path: &Path) -> Result<OwnedFd, FsError> {
     Ok(open_dir_raw(path)?)
 }
 
-/// [`open_dir`] with the error number of the system call: `ELOOP` for a link on the path,
+/// [`open_dir`] with the error number of [`open_no_links`]: `ELOOP` for a link on the path,
 /// `ENOTDIR` for a path that is not a folder.
 fn open_dir_raw(path: &Path) -> rustix::io::Result<OwnedFd> {
-    rustix::fs::openat2(
+    open_no_links(
         CWD,
         path,
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -468,9 +626,9 @@ pub fn sync_dir(path: &Path) -> Result<(), FsError> {
 
 /// Opens `name` in the open folder `dir` with `flags`, refusing a link.
 fn open_in(dir: &OwnedFd, name: &OsStr, flags: OFlags, mode: u32) -> Result<OwnedFd, FsError> {
-    Ok(rustix::fs::openat2(
-        dir,
-        name,
+    Ok(open_no_links(
+        dir.as_fd(),
+        Path::new(name),
         flags | OFlags::CLOEXEC | OFlags::NOCTTY,
         Mode::from_raw_mode(mode),
         ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
@@ -1001,17 +1159,22 @@ fn bracket(p: &[u8]) -> Option<(Set, &[u8])> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicU32, Ordering};
 
-    /// A fresh folder under the system's temporary folder, removed on drop.
+    /// A fresh folder under the system's temporary folder, removed on drop. Its number lets a test
+    /// run a second time beside itself, with the second way of [`open_no_links`].
     struct Scratch(PathBuf);
+
+    static SCRATCH: AtomicU32 = AtomicU32::new(0);
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            // A link on the path of the temporary folder would make `openat2` refuse every
+            // A link on the path of the temporary folder would make the helper refuse every
             // file under it, so the folder is resolved first.
             let dir = std::env::temp_dir().canonicalize().unwrap().join(format!(
-                "seawall-helper-fsops-{name}-{}",
-                std::process::id()
+                "seawall-helper-fsops-{name}-{}-{}",
+                std::process::id(),
+                SCRATCH.fetch_add(1, Ordering::Relaxed)
             ));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -1553,5 +1716,334 @@ mod tests {
         assert_eq!(names, ["A_1", "linked", "p1"]);
         symlink(&state, s.0.join("state-link")).unwrap();
         assert_eq!(plan_dirs(&s.0.join("state-link")).unwrap().len(), 3);
+    }
+
+    // --- The two ways of open_no_links ----------------------------------------------------------
+
+    const NO_LINKS: ResolveFlags = ResolveFlags::NO_SYMLINKS;
+
+    /// The device and inode of an open, or its error number.
+    fn opened(result: rustix::io::Result<OwnedFd>) -> Result<(u64, u64), rustix::io::Errno> {
+        result.map(|fd| {
+            let stat = rustix::fs::fstat(&fd).unwrap();
+            (stat.st_dev, stat.st_ino)
+        })
+    }
+
+    /// Whether the kernel of this test has no `openat2`, so that there is nothing to compare.
+    fn no_openat2() -> bool {
+        let result = rustix::fs::openat2(CWD, "/", read_flags(), Mode::empty(), NO_LINKS);
+        let missing = matches!(result, Err(rustix::io::Errno::NOSYS));
+        if missing {
+            eprintln!("skipped: this kernel has no openat2 to compare with");
+        }
+        missing
+    }
+
+    /// Files, folders and links of every kind that a path can meet.
+    fn tree(name: &str) -> Scratch {
+        let s = Scratch::new(name);
+        std::fs::create_dir_all(s.0.join("d/e")).unwrap();
+        s.file("f", "text");
+        s.file("d/g", "text");
+        s.file("d/e/h", "text");
+        symlink("f", s.0.join("link")).unwrap();
+        symlink("d", s.0.join("dirlink")).unwrap();
+        symlink(s.0.join("d"), s.0.join("d/back")).unwrap();
+        symlink("nothing", s.0.join("dangling")).unwrap();
+        symlink("loop", s.0.join("loop")).unwrap();
+        let fifo = s.0.join("fifo");
+        rustix::fs::mknodat(CWD, &fifo, FileType::Fifo, Mode::from_raw_mode(0o600), 0).unwrap();
+        s
+    }
+
+    #[test]
+    fn both_ways_agree() {
+        use rustix::io::Errno;
+        if no_openat2() {
+            return;
+        }
+        let s = tree("agree");
+        let root = rustix::fs::open(&s.0, FOLDER_FLAGS, Mode::empty()).unwrap();
+        let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        let compare = |dir: BorrowedFd<'_>, path: &Path, flags: OFlags| {
+            let kernel = rustix::fs::openat2(dir, path, flags, Mode::empty(), NO_LINKS);
+            let steps = open_by_steps(dir, path, flags, Mode::empty(), NO_LINKS);
+            let kernel = opened(kernel);
+            assert_eq!(opened(steps), kernel, "{} {flags:?}", path.display());
+            kernel
+        };
+        // The path, and the error of a read of it and of an open of it as a folder.
+        let (link, missing, not_folder) =
+            (Some(Errno::LOOP), Some(Errno::NOENT), Some(Errno::NOTDIR));
+        let cases = [
+            ("f", None, not_folder),
+            ("d/g", None, not_folder),
+            ("d/e/h", None, not_folder),
+            ("d", None, None),
+            ("d/e", None, None),
+            ("fifo", None, not_folder),
+            // A link as the last part, in the middle, to nothing and to itself.
+            ("link", link, link),
+            ("dirlink", link, link),
+            ("dirlink/", link, link),
+            ("dirlink/g", link, link),
+            ("d/back/g", link, link),
+            ("d/back/e/h", link, link),
+            ("dangling", link, link),
+            ("dangling/x", link, link),
+            ("loop", link, link),
+            ("loop/x", link, link),
+            ("absent", missing, missing),
+            ("absent/x", missing, missing),
+            ("d/absent/x", missing, missing),
+            ("", missing, missing),
+            // A file where a folder should be.
+            ("f/x", not_folder, not_folder),
+            ("f/", not_folder, not_folder),
+            ("f/.", not_folder, not_folder),
+            // Parts that name the same folder.
+            (".", None, None),
+            ("./d/./g", None, not_folder),
+            ("d/", None, None),
+            ("d/.", None, None),
+            ("d//e///h", None, not_folder),
+        ];
+        for (path, read, dir) in cases {
+            for (flags, want) in [(read_flags(), read), (folder, dir)] {
+                let got = compare(root.as_fd(), Path::new(path), flags);
+                assert_eq!(got.err(), want, "{path} {flags:?}");
+                if path.is_empty() {
+                    continue;
+                }
+                let absolute = format!("{}/{path}", s.0.display());
+                let got = compare(CWD, Path::new(&absolute), flags);
+                assert_eq!(got.err(), want, "{absolute} {flags:?}");
+            }
+        }
+        for path in ["/", "//", "/.", "/etc", "/etc/passwd", "/proc/self/cgroup"] {
+            for flags in [read_flags(), folder] {
+                let _ = compare(CWD, Path::new(path), flags);
+            }
+        }
+        let cgroup = compare(CWD, Path::new("/proc/self/cgroup"), read_flags());
+        assert_eq!(cgroup, Err(Errno::LOOP));
+    }
+
+    /// The flags with which files are created, emptied and appended to, on a tree for each way.
+    #[test]
+    fn both_ways_agree_on_a_create() {
+        use rustix::io::Errno;
+        if no_openat2() {
+            return;
+        }
+        let beneath = NO_LINKS | ResolveFlags::BENEATH;
+        let create = OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOCTTY;
+        let new = [
+            OFlags::WRONLY | OFlags::EXCL,
+            OFlags::RDWR | OFlags::EXCL,
+            OFlags::WRONLY | OFlags::TRUNC,
+            OFlags::WRONLY | OFlags::APPEND,
+        ];
+        let state = |s: &Scratch| {
+            let mut files: Vec<_> = list_names(&s.0)
+                .unwrap()
+                .into_iter()
+                .map(|name| {
+                    let meta = std::fs::symlink_metadata(s.0.join(&name)).unwrap();
+                    let size = if meta.is_file() { meta.len() } else { 0 };
+                    (name, meta.file_type(), size)
+                })
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0));
+            files
+        };
+        for flags in new.map(|flags| flags | create) {
+            let trees = [tree("create"), tree("create")];
+            let roots = trees
+                .each_ref()
+                .map(|s| rustix::fs::open(&s.0, FOLDER_FLAGS, Mode::empty()).unwrap());
+            let private = Mode::from_raw_mode(0o600);
+            for name in ["f", "new", "link", "dangling", "d", "/abs"] {
+                let path = Path::new(name);
+                let kernel = rustix::fs::openat2(&roots[0], path, flags, private, beneath);
+                let steps = open_by_steps(roots[1].as_fd(), path, flags, private, beneath);
+                let error = kernel.err();
+                assert_eq!(steps.err(), error, "{name} {flags:?}");
+                let exclusive = flags.contains(OFlags::EXCL);
+                let want = match name {
+                    "/abs" => Some(Errno::XDEV),
+                    "new" => None,
+                    _ if exclusive => Some(Errno::EXIST),
+                    "f" => None,
+                    "d" => Some(Errno::ISDIR),
+                    _ => Some(Errno::LOOP),
+                };
+                assert_eq!(error, want, "{name} {flags:?}");
+            }
+            assert_eq!(state(&trees[1]), state(&trees[0]), "{flags:?}");
+            for s in &trees {
+                assert_eq!(mode(&s.0.join("new")), 0o600);
+            }
+            assert!(!trees[1].0.join("nothing").exists());
+        }
+    }
+
+    #[test]
+    fn only_enosys_uses_the_second_way() {
+        use rustix::io::Errno;
+        let s = tree("enosys");
+        let open =
+            |name: &str| open_no_links(CWD, &s.0.join(name), read_flags(), Mode::empty(), NO_LINKS);
+        for errno in [
+            Errno::PERM,
+            Errno::ACCESS,
+            Errno::INVAL,
+            Errno::LOOP,
+            Errno::NOENT,
+            Errno::AGAIN,
+        ] {
+            let _fails = first_way::fails_with(errno);
+            assert_eq!(open("f").err(), Some(errno));
+        }
+        let _fails = first_way::fails_with(Errno::NOSYS);
+        assert!(open("f").is_ok());
+        for name in ["link", "dirlink/g", "d/back/g"] {
+            assert_eq!(open(name).err(), Some(Errno::LOOP), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_second_way_refuses_what_it_cannot_give() {
+        let s = tree("refuse");
+        let root = rustix::fs::open(&s.0, FOLDER_FLAGS, Mode::empty()).unwrap();
+        let read = read_flags();
+        let new = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL;
+        let cases = [
+            ("link", OFlags::PATH, NO_LINKS),
+            ("f", OFlags::PATH | OFlags::CLOEXEC, NO_LINKS),
+            ("d", OFlags::WRONLY | OFlags::TMPFILE, NO_LINKS),
+            ("f", read | OFlags::SYNC, NO_LINKS),
+            ("new", new | OFlags::DIRECTORY, NO_LINKS),
+            ("f", read, NO_LINKS | ResolveFlags::NO_XDEV),
+            ("f", read, NO_LINKS | ResolveFlags::IN_ROOT),
+            ("f", read, ResolveFlags::empty()),
+            ("f", read, ResolveFlags::BENEATH),
+            ("new", new, ResolveFlags::BENEATH),
+            ("..", read, NO_LINKS),
+            ("d/../f", read, NO_LINKS),
+            ("d/..", read, NO_LINKS | ResolveFlags::BENEATH),
+            ("d/../new", new, NO_LINKS),
+        ];
+        for (path, flags, resolve) in cases {
+            let mode = Mode::from_raw_mode(0o600);
+            let result = open_by_steps(root.as_fd(), Path::new(path), flags, mode, resolve);
+            assert_eq!(
+                result.err(),
+                Some(rustix::io::Errno::INVAL),
+                "{path} {flags:?} {resolve:?}"
+            );
+        }
+        assert!(!s.0.join("new").exists());
+    }
+
+    #[test]
+    fn files_are_created_copied_and_removed() {
+        use std::os::unix::fs::MetadataExt;
+        let s = tree("files");
+        let [f, new, link] = ["f", "new", "link"].map(|name| s.0.join(name));
+        write_new(&new, b"new").unwrap();
+        assert_eq!(read_text(&new).unwrap(), "new");
+        for taken in [&new, &link] {
+            assert!(write_new(taken, b"x").is_err());
+        }
+        touch(&new).unwrap();
+        assert_eq!(std::fs::read(&new).unwrap(), b"");
+        touch(&s.0.join("touched")).unwrap();
+        assert!(s.0.join("touched").exists());
+        assert!(touch(&link).is_err());
+        assert!(touch(&s.0.join("dirlink/touched")).is_err());
+
+        chmod(&f, 0o640);
+        let before = std::fs::metadata(&f).unwrap();
+        copy_new(&f, &s.0.join("copy")).unwrap();
+        assert!(copy_new(&f, &s.0.join("copy")).is_err());
+        assert!(copy_new(&link, &s.0.join("copy2")).is_err());
+        assert!(!s.0.join("copy2").exists());
+        std::fs::write(s.0.join("d/g"), "changed").unwrap();
+        // Left over by a killed run.
+        std::fs::write(s.0.join("d/.g.new"), "part").unwrap();
+        restore_copy(&s.0.join("copy"), &s.0.join("d"), "g").unwrap();
+        for copy in ["copy", "d/g"].map(|name| s.0.join(name)) {
+            assert_eq!(std::fs::read(&copy).unwrap(), b"text");
+            let meta = std::fs::metadata(&copy).unwrap();
+            assert_eq!((mode(&copy), meta.mtime()), (0o640, before.mtime()));
+            assert_eq!(meta.mtime_nsec(), before.mtime_nsec());
+        }
+        assert!(!s.0.join("d/.g.new").exists());
+        assert!(restore_copy(&s.0.join("copy"), &s.0.join("dirlink"), "g").is_err());
+
+        // The lock file is created once, and a second open of it meets the lock.
+        let lock_file = s.0.join(".lock");
+        let held = open_lock(&lock_file).unwrap();
+        assert!(lock_within(&held, Duration::ZERO).unwrap());
+        let other = open_lock(&lock_file).unwrap();
+        assert!(!lock_within(&other, Duration::ZERO).unwrap());
+        drop(held);
+        assert!(lock_within(&other, Duration::ZERO).unwrap());
+        assert!(open_lock(&link).is_err());
+
+        // A link in the tree is removed, and what it names stays.
+        let tree = s.0.join("tree");
+        make_private_dir(&tree).unwrap();
+        make_private_dir(&tree.join("in")).unwrap();
+        std::fs::write(tree.join("in/file"), "").unwrap();
+        symlink(s.0.join("d"), tree.join("in/link")).unwrap();
+        remove_tree(&tree).unwrap();
+        assert!(!exists_or_link(&tree));
+        assert!(s.0.join("d/g").exists());
+        remove_tree(&tree).unwrap();
+        assert!(remove_tree(&s.0.join("dirlink/e")).is_err());
+        assert!(s.0.join("d/e/h").exists());
+    }
+
+    /// The tests of the functions that open with no link, on a kernel with no `openat2`.
+    #[test]
+    fn the_functions_work_with_the_second_way() {
+        let _fails = first_way::fails_with(rustix::io::Errno::NOSYS);
+        open_no_follow_refuses_a_link_and_a_folder();
+        read_owned_file_checks_the_file();
+        write_replace_uses_a_temporary_name_of_its_own();
+        ensure_owned_dir_creates_or_checks();
+        remove_synced_fails_only_when_the_file_can_be_there();
+        list_names_and_read_no_follow_max();
+        files_are_created_copied_and_removed();
+    }
+
+    #[test]
+    fn the_second_way_leaves_no_descriptor_open() {
+        let s = tree("descriptors");
+        // Other tests run at the same time, so only the paths of this one count.
+        let count = || {
+            std::fs::read_dir("/proc/self/fd")
+                .unwrap()
+                .flatten()
+                .filter_map(|entry| std::fs::read_link(entry.path()).ok())
+                .filter(|path| path.starts_with(&s.0))
+                .count()
+        };
+        let open = |name: &str| {
+            let path = s.0.join(name);
+            open_by_steps(CWD, &path, read_flags(), Mode::empty(), NO_LINKS)
+        };
+        assert_eq!(count(), 0);
+        for name in ["d/absent/x", "d/e/absent", "d/back/g", "d/e/h/x"] {
+            assert!(open(name).is_err(), "{name}");
+            assert_eq!(count(), 0, "{name}");
+        }
+        let file = open("d/e/h").unwrap();
+        assert_eq!(count(), 1);
+        drop(file);
+        assert_eq!(count(), 0);
     }
 }
