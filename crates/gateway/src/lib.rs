@@ -8,9 +8,11 @@
 //! line's `seawall uninstall` uses `scope` to list the target names. `approvers` reads the
 //! tool-side approver files and checks an approver's signature over a plan block for the
 //! gateway's `fix_approve`. `config` reads the configuration file. It lives in the library so
-//! that the integration tests reach it, as `scope` and `approvers` do.
+//! that the integration tests reach it, as `scope` and `approvers` do. `lookup_client` asks the
+//! lookup service `seawall-lookupd` over its socket. No operation of the gateway uses it yet.
 
 pub mod approvers;
 pub mod config;
+pub mod lookup_client;
 pub mod read;
 pub mod scope;

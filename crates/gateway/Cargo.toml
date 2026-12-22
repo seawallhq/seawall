@@ -13,18 +13,25 @@ path = "src/lib.rs"
 name = "seawall-gatewayd"
 path = "src/main.rs"
 
+[features]
+# The test hooks of domain assessment. Only a `[features]` table names it (scripts/check.sh, step
+# `feature-leak`).
+test-ranges = ["domain/test-ranges"]
+
 [dependencies]
 evidence = { path = "../evidence" }
 checks = { path = "../checks" }
+domain = { path = "../domain" }
 protocol = { path = "../protocol" }
 nix = { version = "0.32.0", features = ["fs", "socket", "user"] }
 russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"] }
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
-tokio = { version = "1.54.2", features = ["rt", "net", "time"] }
+tokio = { version = "1.55.0", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 
 [dev-dependencies]
 ed25519-dalek = { version = "3.0.0", default-features = false }
 rand = "0.10.5"
+tokio = { version = "1.55.0", features = ["test-util"] }

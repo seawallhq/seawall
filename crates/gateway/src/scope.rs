@@ -1,6 +1,7 @@
 //! The scope file, the host-key pin and the checksum of the helper that ships with the tool.
 //!
-//! The scope file is TOML with a list of `[[target]]` tables and no other key:
+//! The scope file is TOML with a list of `[[target]]` tables, a list of `[[domain]]` tables and no
+//! other key. Each list can be missing:
 //!
 //! ```toml
 //! [[target]]
@@ -9,11 +10,21 @@
 //! port = 22
 //! host_key = "ssh-ed25519 AAAA... web-1"
 //! profile = "strict"
+//!
+//! [[domain]]
+//! name = "example.org"
+//! ranges = ["192.0.2.0/28"]
+//! dkim_selectors = ["s1"]
 //! ```
 //!
 //! `port` defaults to 22 and `profile` to `baseline`. The file checks only the form of a
 //! profile name, the form of a target name. The gateway checks that the name is a profile of its
 //! library when it runs `check` or `scope_check`.
+//!
+//! A `[[domain]]` table declares a domain, the operator's own public address ranges and extra DKIM
+//! selectors. docs/designs/domain_assessment.md, "Scope file", gives its rules. The range of the
+//! example lies in a reserved block, so only a build with the feature `test-ranges` accepts it. No
+//! operation reads the domains yet.
 //!
 //! An unknown key, a duplicate name, a bad value or a file over 1 MiB makes the whole file
 //! invalid.
@@ -24,9 +35,13 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::OnceLock;
 
+use domain::lookup;
+use domain::net::Policy;
+use domain::net::ipnet::IpNet;
 use protocol::facts::ValueForm;
 use protocol::parse::approvers::REASONS;
 use protocol::sums::{Arch, HelperSums};
@@ -38,6 +53,16 @@ use crate::approvers::Approvers;
 
 /// The largest scope file.
 pub const MAX_SCOPE_BYTES: u64 = 1024 * 1024;
+/// The most `[[domain]]` tables of a scope file.
+pub const MAX_DOMAINS: usize = 5;
+/// The most ranges of one domain.
+pub const MAX_RANGES: usize = 64;
+/// The most DKIM selectors of one domain.
+pub const MAX_SELECTORS: usize = 32;
+/// The shortest prefix of an IPv4 range, so a range holds at most 65,536 addresses.
+const MIN_PREFIX_V4: u8 = 16;
+/// The shortest prefix of an IPv6 range.
+const MIN_PREFIX_V6: u8 = 48;
 
 /// The checksums of the helper that ships with the tool, from the same commit as the gateway:
 /// `helper/SHA256SUMS`, one line per architecture.
@@ -55,6 +80,8 @@ const HOST_KEY_TYPE: &str = "ssh-ed25519";
 struct RawFile {
     #[serde(default)]
     target: Vec<RawTarget>,
+    #[serde(default)]
+    domain: Vec<RawDomain>,
 }
 
 #[derive(Deserialize)]
@@ -65,6 +92,16 @@ struct RawTarget {
     port: Option<i64>,
     host_key: String,
     profile: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDomain {
+    name: String,
+    #[serde(default)]
+    ranges: Vec<String>,
+    #[serde(default)]
+    dkim_selectors: Vec<String>,
 }
 
 /// The profile of a target whose scope-file table has no `profile` key.
@@ -99,10 +136,22 @@ impl Target {
     }
 }
 
-/// The targets of a valid scope file, in file order.
+/// One domain of the scope file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Domain {
+    /// The DNS name, lower case, with no trailing dot.
+    pub name: String,
+    /// The operator's own address ranges, each in its network form and outside the reserved blocks.
+    pub ranges: Vec<IpNet>,
+    /// The DKIM selectors to try besides the built-in ones.
+    pub dkim_selectors: Vec<String>,
+}
+
+/// The targets and the domains of a valid scope file, each in file order.
 #[derive(Debug, Clone)]
 pub struct Scope {
     pub targets: Vec<Target>,
+    pub domains: Vec<Domain>,
 }
 
 impl Scope {
@@ -169,7 +218,100 @@ pub fn parse(text: &str) -> Result<Scope, String> {
             profile,
         });
     }
-    Ok(Scope { targets })
+    let domains = check_domains(raw.domain)?;
+    Ok(Scope { targets, domains })
+}
+
+fn check_domains(raw: Vec<RawDomain>) -> Result<Vec<Domain>, String> {
+    if raw.len() > MAX_DOMAINS {
+        return Err(format!(
+            "the file has {} domains, over {MAX_DOMAINS}",
+            raw.len()
+        ));
+    }
+    let mut names = HashSet::new();
+    let mut domains = Vec::with_capacity(raw.len());
+    for (i, d) in raw.into_iter().enumerate() {
+        let n = i + 1;
+        if !valid_domain(&d.name) {
+            return Err(format!("domain {n}: the name {:?} is not valid", d.name));
+        }
+        if !names.insert(d.name.clone()) {
+            return Err(format!("domain {n}: the name {} is given twice", d.name));
+        }
+        let fail = |problem: String| format!("domain {}: {problem}", d.name);
+        if d.ranges.len() > MAX_RANGES {
+            return Err(fail(format!(
+                "{} ranges, over {MAX_RANGES}",
+                d.ranges.len()
+            )));
+        }
+        let ranges = d
+            .ranges
+            .iter()
+            .map(|text| parse_range(text))
+            .collect::<Result<_, _>>()
+            .map_err(fail)?;
+        if d.dkim_selectors.len() > MAX_SELECTORS {
+            return Err(fail(format!(
+                "{} DKIM selectors, over {MAX_SELECTORS}",
+                d.dkim_selectors.len()
+            )));
+        }
+        if let Some(bad) = d.dkim_selectors.iter().find(|s| !valid_selector(s)) {
+            return Err(fail(format!("the DKIM selector {bad:?} is not valid")));
+        }
+        domains.push(Domain {
+            name: d.name,
+            ranges,
+            dkim_selectors: d.dkim_selectors,
+        });
+    }
+    Ok(domains)
+}
+
+/// A domain name: a name of the lookup messages with two or more labels and no `_`. An IPv4
+/// address passes those rules too, and is no domain.
+fn valid_domain(name: &str) -> bool {
+    lookup::valid_name(name)
+        && name.contains('.')
+        && !name.contains('_')
+        && name.parse::<IpAddr>().is_err()
+}
+
+/// A DKIM selector: `^[a-z0-9][a-z0-9._-]{0,62}$`.
+fn valid_selector(selector: &str) -> bool {
+    let bytes = selector.as_bytes();
+    (1..=63).contains(&bytes.len())
+        && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
+/// One declared range. A range with host bits is refused and not cut, because the cut range would
+/// declare more addresses than the operator wrote.
+fn parse_range(text: &str) -> Result<IpNet, String> {
+    let range: IpNet = text
+        .parse()
+        .map_err(|_| format!("the range {text:?} is not <address>/<prefix length>"))?;
+    let shortest = match range {
+        IpNet::V4(_) => MIN_PREFIX_V4,
+        IpNet::V6(_) => MIN_PREFIX_V6,
+    };
+    if range.prefix_len() < shortest {
+        return Err(format!("the range {range} is wider than /{shortest}"));
+    }
+    let network = range.trunc();
+    if range != network {
+        return Err(format!(
+            "the range {range} is not in its network form, {network}"
+        ));
+    }
+    if Policy::standard().overlaps_reserved(&range) {
+        return Err(format!("the range {range} overlaps a reserved block"));
+    }
+    Ok(range)
 }
 
 /// A target name: `^[a-z0-9][a-z0-9.-]{0,62}$`.

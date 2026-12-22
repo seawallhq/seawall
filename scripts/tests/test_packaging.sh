@@ -99,6 +99,21 @@ for pair in "$gw:seawall" "$ex:seawall-executor" "$lk:seawall-lookup"; do
     fail "$(basename "$unit") socket $socket is not in /run/$want"
 done
 
+# The gateway unit starts the lookup service and goes on without it. A unit can have several lines of
+# both keys. The unit passes no --lookup-socket, so the gateway's default is the lookup unit's socket.
+for line in Wants=seawall-lookupd.service After=seawall-lookupd.service; do
+  grep -qxF "$line" "$gw" || fail "the gateway unit has no line $line"
+done
+if grep -qE '^(Requires|Requisite|BindsTo|PartOf)=.*seawall-lookupd' "$gw"; then
+  fail "the gateway unit does not run without the lookup service"
+fi
+case "$gw_exec" in
+  *--lookup-socket*) fail "the gateway ExecStart= has --lookup-socket, and this test reads the default" ;;
+esac
+lookup_socket="$(unit_value "$lk" ExecStart | sed -n 's/.*--socket \([^ ]*\).*/\1/p')"
+grep -qxF "            .unwrap_or_else(|| \"$lookup_socket\".into())" "$root/crates/gateway/src/main.rs" ||
+  fail "the gateway's default --lookup-socket is not $lookup_socket, the socket of the lookup unit"
+
 # The service users are the init defaults.
 [ "$(unit_value "$gw" User)" = seawall-gw ] || fail "the gateway User= is not seawall-gw"
 [ "$(unit_value "$ex" User)" = seawall-exec ] || fail "the executor User= is not seawall-exec"
@@ -158,6 +173,8 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 InaccessiblePaths=/var/lib/seawall /etc/seawall
+TemporaryFileSystem=/run:ro
+BindPaths=/run/seawall-lookup
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

@@ -2,7 +2,13 @@
 # It asks the DNS servers of the internet for the gateway and parses their answers. It holds no
 # key and cannot read /etc/seawall or /var/lib/seawall. Both folders must exist, or the start fails
 # with status=226/NAMESPACE. IPAddressDeny= holds every reserved block of
-# docs/designs/domain_assessment.md, "Scope file", so the service reaches no private address.
+# docs/designs/domain_assessment.md, "Scope file", so the service sends nothing to a private address
+# itself.
+# TemporaryFileSystem=/run:ro gives it an empty /run, and BindPaths= puts back only the folder of its
+# own socket. AF_UNIX must stay allowed for that socket, so without the empty /run a taken-over
+# service could ask a daemon on this machine, such as systemd-resolved, to reach a private address
+# for it. A socket in the abstract namespace, and one outside /run and /tmp that the user
+# seawall-lookup can open, stay reachable.
 [Unit]
 Description=Seawall lookup service
 Documentation=https://github.com/seawallhq/seawall/blob/main/docs/install.md
@@ -25,6 +31,8 @@ ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
 InaccessiblePaths=/var/lib/seawall /etc/seawall
+TemporaryFileSystem=/run:ro
+BindPaths=/run/seawall-lookup
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

@@ -1,6 +1,6 @@
 # Dependencies
 
-This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper).
+This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain`. The crates `gateway`, `lookup` and `cli` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper).
 
 ## Libraries
 
@@ -9,7 +9,7 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
 | SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.66.2 |
-| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `range-test` `io-util` for the socket of the range's admin channel. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests | `gateway`, `executor`, `range-test`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
+| Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service. The tests of `gateway` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests | `gateway`, `executor`, `range-test`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
 | DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain` | MIT OR Apache-2.0 | 0.26.4 |
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Plan signature check | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway` and `cli`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |

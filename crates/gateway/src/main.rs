@@ -94,7 +94,8 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      --scope <file> --approvers <file> --approvers-revoked <file> \
                      --read-key <file> \
                      [--operators-group <name>] [--approvers-group <name>] \
-                     [--config <file>] [--executor-socket <path>]";
+                     [--config <file>] [--executor-socket <path>] \
+                     [--lookup-socket <path>]";
 
 /// The gateway operations of the design, in its order.
 const OPERATIONS: [&str; 12] = [
@@ -137,6 +138,8 @@ struct Config {
     config_file: PathBuf,
     /// The socket of the executor.
     executor_socket: PathBuf,
+    /// The socket of the lookup service. No operation asks the service yet.
+    lookup_socket: PathBuf,
 }
 
 /// Parses the arguments after the program name. An unknown, repeated or missing argument is an
@@ -153,6 +156,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut approvers_group = None;
     let mut config_file = None;
     let mut executor_socket = None;
+    let mut lookup_socket = None;
     let mut args = args.into_iter();
     while let Some(name) = args.next() {
         let slot = match name.as_str() {
@@ -167,6 +171,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--approvers-group" => &mut approvers_group,
             "--config" => &mut config_file,
             "--executor-socket" => &mut executor_socket,
+            "--lookup-socket" => &mut lookup_socket,
             _ => return Err(format!("unknown argument {name}")),
         };
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -191,6 +196,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             .into(),
         executor_socket: executor_socket
             .unwrap_or_else(|| "/run/seawall-executor/executor.sock".into())
+            .into(),
+        lookup_socket: lookup_socket
+            .unwrap_or_else(|| "/run/seawall-lookup/lookup.sock".into())
             .into(),
     })
 }
@@ -2785,12 +2793,25 @@ fn create_dirs(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Connects to the socket and closes the connection. It never waits: tokio connects without
+/// blocking, so a full backlog of a process that accepts nothing is `WouldBlock` at once. A connect
+/// of the standard library waits there with no limit.
+fn probe(socket: &Path) -> io::Result<()> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()?
+        .block_on(tokio::net::UnixStream::connect(socket))
+        .map(drop)
+}
+
 /// Binds the socket. A socket at the path that another process listens on stops the start, and
 /// one that refuses connections is stale and removed. Any other file at the path stops the start.
 fn bind(socket: &Path) -> UnixListener {
     match fs::symlink_metadata(socket) {
-        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(socket) {
-            Ok(_) => fail("socket in use"),
+        Ok(meta) if meta.file_type().is_socket() => match probe(socket) {
+            Ok(()) => fail("socket in use"),
+            // The backlog of the other process is full.
+            Err(e) if e.kind() == ErrorKind::WouldBlock => fail("socket in use"),
             Err(e) if e.kind() == ErrorKind::ConnectionRefused => {
                 if let Err(e) = fs::remove_file(socket) {
                     fail(format_args!(
@@ -3728,12 +3749,18 @@ mod tests {
             config.executor_socket,
             PathBuf::from("/run/seawall-executor/executor.sock")
         );
+        assert_eq!(
+            config.lookup_socket,
+            PathBuf::from("/run/seawall-lookup/lookup.sock")
+        );
         let config = parse_args(args(&format!(
-            "{base} --config f.toml --executor-socket x.sock"
+            "{base} --config f.toml --executor-socket x.sock --lookup-socket l.sock"
         )))
         .unwrap();
         assert_eq!(config.config_file, PathBuf::from("f.toml"));
         assert_eq!(config.executor_socket, PathBuf::from("x.sock"));
+        assert_eq!(config.lookup_socket, PathBuf::from("l.sock"));
+        assert!(parse_args(args(&format!("{base} --lookup-socket a --lookup-socket b"))).is_err());
         assert!(parse_args(args(&format!("{base} --config a --config b"))).is_err());
         assert!(parse_args(args(&format!("{base} --executor-socket"))).is_err());
         assert!(parse_args(args("--socket s --record r")).is_err());
@@ -3843,6 +3870,7 @@ mod tests {
                 approvers_group: "seawall-approvers".into(),
                 config_file: dir.join("config.toml"),
                 executor_socket: dir.join("x.sock"),
+                lookup_socket: dir.join("l.sock"),
             },
             library: Library::built_in().unwrap(),
             record: Mutex::new(Some(writer)),

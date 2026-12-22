@@ -53,7 +53,7 @@ One program, the range test [crates/range-test](crates/range-test/README.md), ru
 
 The specs in `docs/designs/` also describe parts that are not built yet. They cover more checks in the check library ([docs/designs/check_library.md](docs/designs/check_library.md), with [docs/designs/check_library_catalogue.md](docs/designs/check_library_catalogue.md), [docs/designs/check_library_advisories.md](docs/designs/check_library_advisories.md) and [docs/designs/check_library_profiles.md](docs/designs/check_library_profiles.md)), domain assessment ([docs/designs/domain_assessment.md](docs/designs/domain_assessment.md)), and models and local operation ([docs/designs/models_local_operation.md](docs/designs/models_local_operation.md)). Each spec marks what is not built yet.
 
-[docs/install.md](docs/install.md) installs the command line and the gateway on the tool's machine. [helper/install.md](helper/install.md) installs the helper on each target.
+[docs/install.md](docs/install.md) installs the command line and the services on the tool's machine. [helper/install.md](helper/install.md) installs the helper on each target.
 
 ## Links
 

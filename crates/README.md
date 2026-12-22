@@ -9,7 +9,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [domain/](domain/README.md) | Library | The shared library of domain assessment: the address policy, the DNS resolver, the messages of the lookup socket and the built-in root hints | "The lookup service" and "4. `crates/domain/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [evidence/](evidence/README.md) | Library | The record: write, read and verify | "Record" and "3. `crates/evidence/`" |
 | [executor/](executor/README.md) | Program `seawall-executord` | The executor service and its socket | "Processes on the tool's machine" and "6. `crates/executor/`" |
-| [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service and its socket, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`" |
+| [gateway/](gateway/README.md) | Program `seawall-gatewayd` and library | The gateway service, its socket and its client of the lookup service, and the scope and SSH modules that the executor uses | "Processes on the tool's machine" and "5. `crates/gateway/`" |
 | [helper/](helper/README.md) | Program `seawall-helper` and library | The helper that runs on a target, read and write sides, built as a static binary for each architecture | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [library-tool/](library-tool/README.md) | Program `seawall-library` | A build-time tool of the check library: writes the plant script of a range machine from `range/plants.toml` | "Range formats" of [check_library.md](../docs/designs/check_library.md) |
 | [lookup/](lookup/README.md) | Program `seawall-lookupd` and library | The lookup service, which asks the DNS servers of the internet, and its socket | "The lookup service" and "5. `crates/lookup/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
@@ -28,4 +28,4 @@ Run every test of the thirteen crates from the repository root:
 cargo test --workspace --locked
 ```
 
-`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then runs clippy and the tests of `domain`, `lookup` and `cli` again, with the feature `test-ranges`.
+`scripts/check.sh` runs this command, with `cargo fmt` and `cargo clippy` before it. Its step `test-ranges` then runs clippy and the tests of `domain`, `lookup`, `gateway` and `cli` again, with the feature `test-ranges`.

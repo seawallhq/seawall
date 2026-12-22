@@ -49,7 +49,7 @@ fn run(args: &Args) -> Result<(), Box<dyn Error>> {
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let listener = lookup::bind(&args.socket)?;
+        let listener = lookup::bind(&args.socket).await?;
         lookup::serve(listener, service).await;
         Ok(())
     })

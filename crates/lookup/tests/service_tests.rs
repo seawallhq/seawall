@@ -213,6 +213,43 @@ fn a_start_after_a_kill_replaces_the_stale_socket() {
     assert_eq!(end_run(&folder.socket()), "{\"ok\":true}\n");
 }
 
+/// A socket whose process accepts nothing and whose backlog is full is in use. The start neither
+/// waits nor removes it. macOS refuses the connect, as for a stale socket.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_backlog_stops_the_start_at_once() {
+    use tokio::net::{UnixSocket, UnixStream};
+
+    let folder = Folder::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .expect("a runtime");
+    let _full = runtime.block_on(async {
+        let socket = UnixSocket::new_stream().expect("a socket");
+        socket.bind(folder.socket()).expect("bind");
+        let listener = socket.listen(1).expect("listen");
+        let mut waiting = Vec::new();
+        loop {
+            match UnixStream::connect(folder.socket()).await {
+                Ok(stream) => waiting.push(stream),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    return (listener, waiting);
+                }
+                Err(error) => panic!("filling the backlog: {error}"),
+            }
+            assert!(waiting.len() < 100, "the backlog does not fill");
+        }
+    });
+    let (code, stderr) = run_to_end(&folder.socket(), &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.ends_with(" is in use by another process\n"),
+        "{stderr}"
+    );
+    assert!(folder.socket().exists());
+}
+
 /// The argument is there only with the feature.
 #[cfg(feature = "test-ranges")]
 #[test]
