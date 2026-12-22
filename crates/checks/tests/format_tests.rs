@@ -843,7 +843,7 @@ fn area_fix() {
     let text = with(
         SSH_AREA,
         "step = \"ssh_disable_password_login\"",
-        "step = \"sshd_set\"",
+        "step = \"sysctl_set\"",
     );
     let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.step"]);
     assert!(matches!(error, FormatError::UnknownStep(_)));
@@ -881,6 +881,77 @@ fn area_fix() {
         area_refused("ssh", &text, &["delay"]),
         FormatError::Toml(_)
     ));
+}
+
+/// An area file with one check whose fix is `sshd_set`.
+const SSHD_SET_AREA: &str = r#"
+[[check]]
+id = "ssh-max-sessions"
+title = "At most 10 sessions"
+area = "ssh"
+class = "reversible"
+exposure = "hardening"
+distributions = ["debian 13"]
+profiles = ["strict"]
+read = [{ fact = "sshd_option", argument = "maxsessions", finding_when = { int_above = 10 }, unset_is = "finding" }]
+fix = { step = "sshd_set", setting = "maxsessions-10" }
+advice = "Set MaxSessions 10."
+"#;
+
+#[test]
+fn area_fix_with_a_setting() {
+    let library = Library::parse_area("ssh", SSHD_SET_AREA).unwrap();
+    let check = library.check("ssh-max-sessions").unwrap();
+    assert_eq!(check.class(), Class::Reversible);
+    assert_eq!(check.setting(), Some("maxsessions-10"));
+    assert!(!check.step_is_performed());
+    let fix = "fix = { step = \"sshd_set\", setting = \"maxsessions-10\" }";
+    let refused = |from: &str, to: &str, key: &str| {
+        let text = with(SSHD_SET_AREA, from, to);
+        area_refused("ssh", &text, &["ssh", "ssh-max-sessions", key])
+    };
+    for (to, key) in [
+        ("fix = { step = \"sshd_set\" }", "fix.setting"),
+        // Not in the table, in its case or its value.
+        (
+            "fix = { step = \"sshd_set\", setting = \"maxsessions-11\" }",
+            "fix.setting",
+        ),
+        (
+            "fix = { step = \"sshd_set\", setting = \"MaxSessions-10\" }",
+            "fix.setting",
+        ),
+        (
+            "fix = { step = \"sshd_set\", setting = \"\" }",
+            "fix.setting",
+        ),
+        // A setting of a keyword that the check does not read.
+        (
+            "fix = { step = \"sshd_set\", setting = \"maxauthtries-4\" }",
+            "fix.setting",
+        ),
+        (
+            "fix = { step = \"sshd_set\", setting = \"maxsessions-10\", allowed = \"10.0.0.0/8\" }",
+            "fix.allowed",
+        ),
+    ] {
+        let error = refused(fix, to, key);
+        assert!(matches!(error, FormatError::BadParameter(_)), "{to}");
+    }
+    let error = refused(
+        "{ fact = \"sshd_option\", argument = \"maxsessions\", finding_when = { int_above = 10 }, unset_is = \"finding\" }",
+        "{ fact = \"ssh_password_login\", finding_when = { equals = \"enabled\" } }",
+        "fix.step",
+    );
+    assert!(matches!(error, FormatError::StepMismatch(_)));
+    // A step type of today takes no setting.
+    let text = with(
+        SSH_AREA,
+        "step = \"ssh_disable_password_login\"",
+        "step = \"ssh_disable_password_login\", setting = \"maxsessions-10\"",
+    );
+    let error = area_refused("ssh", &text, &["ssh", "ssh-password-login", "fix.setting"]);
+    assert!(matches!(error, FormatError::BadParameter(_)));
 }
 
 #[test]

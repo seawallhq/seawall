@@ -24,6 +24,390 @@ clean = [
 ]
 values = [{ fact = "ssh_password_login", planted_value = "enabled", clean_value = "disabled" }]
 
+# The checks of the SSH server's options. Each option has one drop-in file, which sorts after
+# 10-seawall-range.conf. Two checks of one keyword write the same file with the same content, so
+# one planted value is a finding of both and one clean value is clean for both.
+
+[[plant]]
+check = "ssh-access-limited"
+# No list is set by default, so the planted file holds only a comment. The clean list has the two
+# Seawall accounts only: the range has no other account that signs in over SSH.
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-allowgroups.conf", content = "# Seawall range: no list of users or groups.\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-allowgroups.conf", content = "AllowGroups seawall-read seawall-write\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [
+  { fact = "sshd_option", argument = "allowusers", planted_value = "unset", clean_value = "unset" },
+  { fact = "sshd_option", argument = "allowgroups", planted_value = "unset", clean_value = "seawall-read\nseawall-write" },
+  { fact = "sshd_option", argument = "denyusers", planted_value = "unset", clean_value = "unset" },
+  { fact = "sshd_option", argument = "denygroups", planted_value = "unset", clean_value = "unset" },
+]
+
+[[plant]]
+check = "ssh-ciphers-fips"
+# sshd -T prints the default list of its OpenSSH version, then the planted entry.
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers +aes256-cbc\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "ciphers", planted_value = "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes256-cbc", clean_value = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }]
+
+[[plant]]
+check = "ssh-ciphers-fips"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers +aes256-cbc\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "ciphers", planted_value = "chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes256-cbc", clean_value = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }]
+
+[[plant]]
+check = "ssh-ciphers-no-weak"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers +aes256-cbc\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "ciphers", planted_value = "chacha20-poly1305@openssh.com,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes256-cbc", clean_value = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }]
+
+[[plant]]
+check = "ssh-ciphers-no-weak"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers +aes256-cbc\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf", content = "Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "ciphers", planted_value = "chacha20-poly1305@openssh.com,aes128-ctr,aes192-ctr,aes256-ctr,aes128-gcm@openssh.com,aes256-gcm@openssh.com,aes256-cbc", clean_value = "aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com" }]
+
+[[plant]]
+check = "ssh-empty-passwords-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-permitemptypasswords.conf", content = "PermitEmptyPasswords yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-permitemptypasswords.conf", content = "PermitEmptyPasswords no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "permitemptypasswords", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-gssapi-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-gssapiauthentication.conf", content = "GSSAPIAuthentication yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-gssapiauthentication.conf", content = "GSSAPIAuthentication no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "gssapiauthentication", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-hostbased-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-hostbasedauthentication.conf", content = "HostbasedAuthentication yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-hostbasedauthentication.conf", content = "HostbasedAuthentication no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "hostbasedauthentication", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-ignore-rhosts"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ignorerhosts.conf", content = "IgnoreRhosts no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-ignorerhosts.conf", content = "IgnoreRhosts yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "ignorerhosts", planted_value = "no", clean_value = "yes" }]
+
+[[plant]]
+check = "ssh-kex-fips"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-kex-fips"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-kex-no-weak"
+distributions = ["debian 13"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-kex-no-weak"
+distributions = ["ubuntu 24.04"]
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms +diffie-hellman-group14-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf", content = "KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "kexalgorithms", planted_value = "sntrup761x25519-sha512@openssh.com,curve25519-sha256,curve25519-sha256@libssh.org,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group14-sha256,diffie-hellman-group14-sha1", clean_value = "ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256" }]
+
+[[plant]]
+check = "ssh-login-grace-time"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-logingracetime.conf", content = "LoginGraceTime 120\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-logingracetime.conf", content = "LoginGraceTime 60\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "logingracetime", planted_value = "120", clean_value = "60" }]
+
+[[plant]]
+check = "ssh-macs-fips"
+# hmac-sha1 is in the default list already, and sshd does not add an entry twice.
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-macs.conf", content = "MACs +hmac-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-macs.conf", content = "MACs hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "macs", planted_value = "umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1", clean_value = "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com" }]
+
+[[plant]]
+check = "ssh-macs-no-weak"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-macs.conf", content = "MACs +hmac-sha1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-macs.conf", content = "MACs hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "macs", planted_value = "umac-64-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512-etm@openssh.com,hmac-sha1-etm@openssh.com,umac-64@openssh.com,umac-128@openssh.com,hmac-sha2-256,hmac-sha2-512,hmac-sha1", clean_value = "hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com" }]
+
+[[plant]]
+check = "ssh-match-overrides"
+# The Match block ends with its file.
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-match.conf", content = "Match User nobody\n  PermitRootLogin yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_match_keywords", planted_value = "permitrootlogin", clean_value = "none" }]
+
+[[plant]]
+check = "ssh-max-auth-tries"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-maxauthtries.conf", content = "MaxAuthTries 10\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-maxauthtries.conf", content = "MaxAuthTries 4\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "maxauthtries", planted_value = "10", clean_value = "4" }]
+
+[[plant]]
+check = "ssh-max-startups"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-maxstartups.conf", content = "MaxStartups 10:30:100\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-maxstartups.conf", content = "MaxStartups 10:30:60\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "maxstartups", planted_value = "10:30:100", clean_value = "10:30:60" }]
+
+[[plant]]
+check = "ssh-pubkey-auth"
+not_on_range = "the tool signs in to the machine with a key, so a planted machine would refuse every read"
+values = [{ fact = "sshd_option", argument = "pubkeyauthentication", planted_value = "no", clean_value = "yes" }]
+
+[[plant]]
+check = "ssh-root-login-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-permitrootlogin.conf", content = "PermitRootLogin yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-permitrootlogin.conf", content = "PermitRootLogin no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "permitrootlogin", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-tcp-forwarding-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-allowtcpforwarding.conf", content = "AllowTcpForwarding yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-allowtcpforwarding.conf", content = "AllowTcpForwarding no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "allowtcpforwarding", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-use-pam"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-usepam.conf", content = "UsePAM no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-usepam.conf", content = "UsePAM yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "usepam", planted_value = "no", clean_value = "yes" }]
+
+[[plant]]
+check = "ssh-x11-forwarding-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-x11forwarding.conf", content = "X11Forwarding yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-x11forwarding.conf", content = "X11Forwarding no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "x11forwarding", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-user-environment-off"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-permituserenvironment.conf", content = "PermitUserEnvironment yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-permituserenvironment.conf", content = "PermitUserEnvironment no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "permituserenvironment", planted_value = "yes", clean_value = "no" }]
+
+[[plant]]
+check = "ssh-log-level"
+# sshd -T prints SILENT for QUIET.
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-loglevel.conf", content = "LogLevel QUIET\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-loglevel.conf", content = "LogLevel VERBOSE\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "loglevel", planted_value = "SILENT", clean_value = "VERBOSE" }]
+
+[[plant]]
+check = "ssh-banner"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-banner.conf", content = "Banner none\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-banner.conf", content = "Banner /etc/issue.net\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "banner", planted_value = "none", clean_value = "/etc/issue.net" }]
+
+[[plant]]
+check = "ssh-client-alive-count"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-clientalivecountmax.conf", content = "ClientAliveCountMax 3\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-clientalivecountmax.conf", content = "ClientAliveCountMax 1\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "clientalivecountmax", planted_value = "3", clean_value = "1" }]
+
+[[plant]]
+check = "ssh-client-alive-interval"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-clientaliveinterval.conf", content = "ClientAliveInterval 0\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-clientaliveinterval.conf", content = "ClientAliveInterval 300\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "clientaliveinterval", planted_value = "0", clean_value = "300" }]
+
+[[plant]]
+check = "ssh-max-sessions"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-maxsessions.conf", content = "MaxSessions 20\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-maxsessions.conf", content = "MaxSessions 10\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "maxsessions", planted_value = "20", clean_value = "10" }]
+
+[[plant]]
+check = "ssh-x11-localhost"
+planted = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-x11uselocalhost.conf", content = "X11UseLocalhost no\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+clean = [
+  { action = "write_file", path = "/etc/ssh/sshd_config.d/11-seawall-range-x11uselocalhost.conf", content = "X11UseLocalhost yes\n", mode = "0644", owner = "root", group = "root" },
+  { action = "systemctl", verb = "try-reload-or-restart", unit = "ssh.service" },
+]
+values = [{ fact = "sshd_option", argument = "x11uselocalhost", planted_value = "no", clean_value = "yes" }]
+
 [[plant]]
 check = "default-account-unlocked"
 # An empty password reads unlocked: passwd -S prints NP.

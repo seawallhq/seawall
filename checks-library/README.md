@@ -4,12 +4,16 @@ This folder holds the area files of the check library that ship with Seawall, an
 
 ## Area files
 
-*   [ssh.toml](ssh.toml): `ssh-password-login` finds password login over SSH. Reversible: the fix turns password login off. The range plants `PasswordAuthentication yes`.
+*   [ssh.toml](ssh.toml): 28 checks of the SSH server.
+    *   `ssh-password-login` finds password login over SSH. Reversible: the fix turns password login off. The range plants `PasswordAuthentication yes`.
+    *   25 checks each read one option of the server, such as `permitrootlogin` or `ciphers`. They are reversible with the step `sshd_set`, which the helper does not perform yet. Until then, `fix plan` gives their advice and no plan.
+    *   `ssh-access-limited` finds a server that names no users or groups who can sign in. `ssh-match-overrides` finds a `Match` block that sets a checked keyword again. Both are human-only.
+    *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): `default-account-unlocked` finds an unlocked account from the helper's account list. Reversible: the fix locks the account. The range plants the account `guest`.
 *   [firewall.toml](firewall.toml): `management-port-public` finds port 8080 listening on a non-local address while the firewall allows it. Reversible: the fix lets only the private address ranges reach the port. The range plants a web server on port 8080.
 *   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for Debian 13 and one for Ubuntu 24.04. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
 
-Each check runs on Debian 13 and Ubuntu 24.04 and is in the profiles `baseline` and `strict`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13 and Ubuntu 24.04. All 31 checks are in the profile `strict`, and 23 are also in `baseline`. These eight are in `strict` only: `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
 
 ## Expected files
 

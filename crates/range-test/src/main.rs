@@ -44,6 +44,7 @@ use protocol::plan_block::PlanBlock;
 use protocol::sshsig::NAMESPACE;
 use protocol::steps::StepType;
 use rand::Rng;
+use russh::kex;
 use russh::keys::ssh_key::LineEnding;
 use russh::keys::ssh_key::private::Ed25519Keypair;
 use russh::keys::{HashAlg, PrivateKey, PublicKey};
@@ -921,6 +922,21 @@ fn main() {
     println!("range-test: PASS");
 }
 
+/// The key exchanges that the SSH client offers, best first: those that russh offers by default,
+/// with the three NIST ECDH exchanges after Curve25519, as `preferred` of
+/// `crates/gateway/src/read.rs`. The clean machines offer FIPS-approved key exchanges only.
+const KEX_ORDER: &[kex::Name] = &[
+    kex::CURVE25519,
+    kex::CURVE25519_PRE_RFC_8731,
+    kex::ECDH_SHA2_NISTP256,
+    kex::ECDH_SHA2_NISTP384,
+    kex::ECDH_SHA2_NISTP521,
+    kex::EXTENSION_SUPPORT_AS_CLIENT,
+    kex::EXTENSION_SUPPORT_AS_SERVER,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+];
+
 /// The SSH client and the cases that use it. It follows `connect` and `run_command` of
 /// `crates/gateway/src/read.rs` without linking the gateway, which later cases test.
 #[cfg(target_os = "linux")]
@@ -931,7 +947,7 @@ mod linux {
 
     use russh::client::{self, Handle};
     use russh::keys::{HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-    use russh::{ChannelMsg, Disconnect};
+    use russh::{ChannelMsg, Disconnect, Preferred};
 
     use std::os::unix::fs::FileTypeExt;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -939,10 +955,10 @@ mod linux {
     use super::agent::Agent;
     use super::tools::{Ctx, Outcome, Role};
     use super::{
-        APT_UNITS, Account, Args, CallRecord, LOCKED, OBJECT, ObjectState, Refuser, Snapshot,
-        Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line, check_done,
-        check_refusal, compare, expected, host_key_fingerprint, load_scope, new_plan_id,
-        refused_plans, sent_cases, signed_input,
+        APT_UNITS, Account, Args, CallRecord, KEX_ORDER, LOCKED, OBJECT, ObjectState, Refuser,
+        Snapshot, Target, VALID_FOR, account_lock_block, apply_command, apt_jobs_line, call_line,
+        check_done, check_refusal, compare, expected, host_key_fingerprint, load_scope,
+        new_plan_id, refused_plans, sent_cases, signed_input,
     };
 
     /// How long the TCP connect, the SSH handshake and the sign-in may take.
@@ -1008,6 +1024,10 @@ mod linux {
                 offered: Arc::clone(&offered),
             };
             let config = Arc::new(client::Config {
+                preferred: Preferred {
+                    kex: KEX_ORDER.into(),
+                    ..Preferred::DEFAULT
+                },
                 inactivity_timeout: Some(CALL_TIMEOUT),
                 ..Default::default()
             });
@@ -1671,6 +1691,25 @@ mod tests {
 
     fn strings(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    /// A russh update that changes its default list fails here, so that the change is seen.
+    #[test]
+    fn the_key_exchanges_are_the_default_and_the_nist_curves() {
+        let mut expected = russh::Preferred::DEFAULT.kex.to_vec();
+        let after = expected
+            .iter()
+            .position(|k| *k == kex::CURVE25519_PRE_RFC_8731)
+            .unwrap();
+        expected.splice(
+            after + 1..after + 1,
+            [
+                kex::ECDH_SHA2_NISTP256,
+                kex::ECDH_SHA2_NISTP384,
+                kex::ECDH_SHA2_NISTP521,
+            ],
+        );
+        assert_eq!(KEX_ORDER, expected);
     }
 
     #[test]

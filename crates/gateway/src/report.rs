@@ -1,7 +1,9 @@
 //! The gateway operation `report`: the current state of each target, by area and exposure.
 //!
 //! The current state of a target is the set of its lines in the latest complete run of `check`
-//! that lists it. A run that stopped, was interrupted or still goes does not count, and neither
+//! that lists it with the profile that the scope file gives the target. A run of another profile
+//! does not count, so `check --profile baseline` cannot hide a finding of a check that only the
+//! profile `strict` has. A run that stopped, was interrupted or still goes does not count, and neither
 //! do the lines of `retest` and `fix_plan`, which belong to no run. So a finding that was fixed
 //! since the last run still shows until the next one, and a weakness that `retest` found again
 //! does not show until then: `seawall status` shows it.
@@ -11,7 +13,7 @@
 //! whose run has none, has no complete run.
 //!
 //! `Scanner` takes the record lines one at a time, as `evidence::read_chain` gives them, and
-//! keeps the lines of the open run and the latest state of each target. `finish` gives the
+//! keeps the lines of the open run and the latest state of each target in each profile. `finish` gives the
 //! answer. Area and exposure come from the built-in library, because a record line holds
 //! neither. The module reads no file and runs no command.
 //!
@@ -54,7 +56,7 @@ struct Lines {
     no_checks: Option<Value>,
 }
 
-/// The state of one target after a complete run.
+/// The state of one target after its latest complete run with one profile.
 #[derive(Debug)]
 struct Current {
     corr: String,
@@ -62,14 +64,15 @@ struct Current {
     identity: Value,
     /// The `time` of the run's `complete` line.
     time: Value,
-    profile: Value,
     lines: Lines,
 }
 
 /// One target of the open run.
 #[derive(Debug)]
 struct OpenTarget {
-    profile: Value,
+    /// The profile of the target in the run. `None` for a `started` line without one, which
+    /// matches no profile of a scope file.
+    profile: Option<String>,
     identity: Value,
     lines: Lines,
 }
@@ -86,7 +89,8 @@ struct OpenRun {
 #[derive(Debug, Default)]
 pub struct Scanner {
     open: Option<OpenRun>,
-    current: BTreeMap<String, Current>,
+    /// By target name and profile. A run replaces the state of its own profile only.
+    current: BTreeMap<(String, String), Current>,
 }
 
 impl Scanner {
@@ -127,7 +131,7 @@ impl Scanner {
                     .filter_map(Value::as_str)
                     .map(|name| {
                         let target = OpenTarget {
-                            profile: outputs["profiles"][name].clone(),
+                            profile: outputs["profiles"][name].as_str().map(str::to_string),
                             identity: outputs["hosts"][name].clone(),
                             lines: Lines::default(),
                         };
@@ -147,14 +151,16 @@ impl Scanner {
                     return;
                 }
                 for (name, target) in open.targets {
+                    let Some(profile) = target.profile else {
+                        continue;
+                    };
                     let current = Current {
                         corr: open.corr.clone(),
                         identity: target.identity,
                         time: line["time"].clone(),
-                        profile: target.profile,
                         lines: target.lines,
                     };
-                    self.current.insert(name, current);
+                    self.current.insert((name, profile), current);
                 }
             }
         }
@@ -162,19 +168,23 @@ impl Scanner {
 
     /// The `targets` of the answer, in the order of `targets`, and whether every line of every
     /// target counts as accepted. A target with a gate line, with the target line or with no
-    /// complete run does not. Each target comes with its name and its identity in the scope
-    /// file: a run of another identity is a run of another machine, so it does not count.
+    /// complete run does not. Each target comes with its name, its profile and its identity in
+    /// the scope file. Only the latest complete run of that profile counts, and when that run has
+    /// another identity, it is a run of another machine and does not count either.
     pub fn finish<'a>(
         &self,
-        targets: impl IntoIterator<Item = (&'a str, Value)>,
+        targets: impl IntoIterator<Item = (&'a str, &'a str, Value)>,
         library: &Library,
     ) -> (Vec<Value>, bool) {
         let mut accepted = true;
         let targets = targets
             .into_iter()
-            .map(|(name, identity)| {
-                let current = self.current.get(name).filter(|c| c.identity == identity);
-                let (entry, ok) = entry(name, current, library);
+            .map(|(name, profile, identity)| {
+                let current = self
+                    .current
+                    .get(&(name.to_string(), profile.to_string()))
+                    .filter(|c| c.identity == identity);
+                let (entry, ok) = entry(name, profile, current, library);
                 accepted &= ok;
                 entry
             })
@@ -215,7 +225,7 @@ fn count<'a>(counts: &mut Counts<'a>, name: &'a str, state: State) {
 }
 
 /// The entry of one target in the answer, and whether all of its lines count as accepted.
-fn entry(name: &str, current: Option<&Current>, library: &Library) -> (Value, bool) {
+fn entry(name: &str, profile: &str, current: Option<&Current>, library: &Library) -> (Value, bool) {
     let none = Lines::default();
     let lines = current.map_or(&none, |c| &c.lines);
     // A target with no line at all must never look clean.
@@ -250,7 +260,7 @@ fn entry(name: &str, current: Option<&Current>, library: &Library) -> (Value, bo
         .collect();
     let entry = json!({
         "target": name,
-        "profile": current.map(|c| &c.profile),
+        "profile": current.map(|_| profile),
         "corr": current.map(|c| &c.corr),
         "time": current.map(|c| &c.time),
         "no_checks": no_checks,
@@ -289,7 +299,12 @@ mod tests {
 
     /// A `run` line of the run on these targets, each with the profile `strict`.
     fn run(corr: &str, phase: &str, targets: &[&str]) -> Value {
-        let profiles: BTreeMap<&str, &str> = targets.iter().map(|t| (*t, "strict")).collect();
+        run_of("strict", corr, phase, targets)
+    }
+
+    /// A `run` line of the run on these targets, each with this profile.
+    fn run_of(profile: &str, corr: &str, phase: &str, targets: &[&str]) -> Value {
+        let profiles: BTreeMap<&str, &str> = targets.iter().map(|t| (*t, profile)).collect();
         let mut outputs = json!({ "phase": phase, "targets": targets, "profiles": profiles });
         if phase == "started" {
             let hosts: BTreeMap<&str, Value> = targets.iter().map(|t| (*t, identity(t))).collect();
@@ -315,23 +330,39 @@ mod tests {
 
     /// A complete run of one target with these check lines.
     fn complete(corr: &str, target: &str, checks: &[(&str, &str)]) -> Vec<Value> {
-        let mut lines = vec![run(corr, "started", &[target])];
+        complete_of("strict", corr, target, checks)
+    }
+
+    fn complete_of(profile: &str, corr: &str, target: &str, checks: &[(&str, &str)]) -> Vec<Value> {
+        let mut lines = vec![run_of(profile, corr, "started", &[target])];
         lines.extend(checks.iter().map(|(c, s)| checked(corr, target, c, s)));
-        lines.push(run(corr, "complete", &[target]));
+        lines.push(run_of(profile, corr, "complete", &[target]));
         lines
     }
 
-    /// The answer's `targets` and `exit` for these names.
+    /// The answer's `targets` and `exit` for these names, each with the profile `strict` in the
+    /// scope file.
     fn report(lines: &[Value], names: &[&str]) -> (Vec<Value>, u8) {
         report_with(lines, names, &Library::built_in().unwrap())
     }
 
     fn report_with(lines: &[Value], names: &[&str], library: &Library) -> (Vec<Value>, u8) {
+        report_as("strict", lines, names, library)
+    }
+
+    /// The answer for these names, each with this profile in the scope file.
+    fn report_as(
+        profile: &str,
+        lines: &[Value],
+        names: &[&str],
+        library: &Library,
+    ) -> (Vec<Value>, u8) {
         let mut scanner = Scanner::default();
         for l in lines {
             scanner.line(l);
         }
-        let (targets, accepted) = scanner.finish(names.iter().map(|n| (*n, identity(n))), library);
+        let wanted = names.iter().map(|n| (*n, profile, identity(n)));
+        let (targets, accepted) = scanner.finish(wanted, library);
         (targets, u8::from(!accepted))
     }
 
@@ -394,6 +425,66 @@ mod tests {
         // A `started` line with no `hosts` says nothing about the machine.
         let mut lines = lines;
         lines[0]["outputs"].as_object_mut().unwrap().remove("hosts");
+        assert_eq!(report(&lines, &["web-1"]), (vec![never("web-1")], 1));
+    }
+
+    #[test]
+    fn a_run_of_another_profile_does_not_count() {
+        let library = Library::built_in().unwrap();
+        for (own, other) in [("strict", "baseline"), ("baseline", "strict")] {
+            let plain = complete_of(own, "r1", "web-1", &[(LOGIN, "finding")]);
+            let mut lines = plain.clone();
+            lines.extend(complete_of(other, "r2", "web-1", &[(LOGIN, "clean")]));
+            let answer = report_as(own, &lines, &["web-1"], &library);
+            assert_eq!(answer, report_as(own, &plain, &["web-1"], &library));
+            assert_eq!(answer.1, 1, "{own}");
+            assert_eq!(answer.0[0]["corr"], "r1", "{own}");
+            assert_eq!(answer.0[0]["profile"], own);
+            assert_eq!(answer.0[0]["findings"][0]["check"], LOGIN, "{own}");
+            // A target that only the other profile checked has no state.
+            assert_eq!(
+                report_as(own, &lines[plain.len()..], &["web-1"], &library),
+                (vec![never("web-1")], 1),
+                "{own}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_changed_profile_takes_effect_at_once() {
+        let library = Library::built_in().unwrap();
+        let mut lines = complete_of("baseline", "r1", "web-1", &[(LOGIN, "clean")]);
+        assert_eq!(report_as("baseline", &lines, &["web-1"], &library).1, 0);
+        // The scope file now says strict, and no strict run has completed.
+        assert_eq!(report(&lines, &["web-1"]), (vec![never("web-1")], 1));
+        // An earlier strict run counts, also when a baseline run came after it.
+        lines.splice(0..0, complete("r0", "web-1", &[(LOGIN, "finding")]));
+        let (targets, exit) = report(&lines, &["web-1"]);
+        assert_eq!((&targets[0]["corr"], exit), (&json!("r0"), 1));
+    }
+
+    #[test]
+    fn a_run_with_no_profile_does_not_count() {
+        for profiles in [None, Some(json!({})), Some(json!({ "web-1": 1 }))] {
+            let mut lines = complete("r1", "web-1", &[(LOGIN, "clean")]);
+            let outputs = lines[0]["outputs"].as_object_mut().unwrap();
+            outputs.remove("profiles");
+            if let Some(profiles) = &profiles {
+                outputs.insert("profiles".into(), profiles.clone());
+            }
+            let answer = report(&lines, &["web-1"]);
+            assert_eq!(answer, (vec![never("web-1")], 1), "{profiles:?}");
+        }
+    }
+
+    #[test]
+    fn the_newest_run_of_the_profile_decides_the_machine() {
+        // The newest strict run checked another machine: the older run of the right machine does
+        // not come back.
+        let mut lines = complete("r1", "web-1", &[(LOGIN, "clean")]);
+        let mut other = complete("r2", "web-1", &[(LOGIN, "clean")]);
+        other[0]["outputs"]["hosts"]["web-1"]["host"] = json!("web-1b");
+        lines.extend(other);
         assert_eq!(report(&lines, &["web-1"]), (vec![never("web-1")], 1));
     }
 

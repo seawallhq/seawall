@@ -122,8 +122,9 @@ enum Command {
         #[arg(long, requires = "run")]
         socket: Option<PathBuf>,
     },
-    /// Print the state of each target, or the one named, from its latest complete run of check:
-    /// its findings by rank, and its counts by exposure and area.
+    /// Print the state of each target, or the one named, from its latest complete run of check
+    /// with the profile of the scope file: its findings by rank, and its counts by exposure and
+    /// area.
     Report {
         /// The name of one target. Without it, every target of the scope file.
         #[arg(long)]
@@ -174,8 +175,9 @@ enum FixCommand {
         target: String,
         /// The check id of the finding.
         check: String,
-        /// The argument of the finding, as in `seawall check --json`. Leave it out for a check
-        /// file with no argument.
+        /// The key of the finding's item in `seawall check --json`, such as an account name, a
+        /// port or a keyword of the SSH server. Leave it out when the key is the name of the
+        /// fact.
         argument: Option<String>,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]

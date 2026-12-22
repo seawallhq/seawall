@@ -87,11 +87,11 @@ Each check case runs `seawall --json check` and checks its JSON. Each response m
 
 | Case | Gateway and target | What passes |
 | --- | --- | --- |
-| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, and `clean` on each clean one. The checks are those of the first clean machine's lines, which must be `default-account-unlocked`, `management-port-public`, `package-below-fixed` and `ssh-password-login` |
+| `full-check` | `gateway-main` on the planted and clean machines | Exit 1. One line for each check on each target, no more. Each check is `finding` with no reason on each planted machine, except those of `NOT_PLANTED`, which are `clean`. Each check is `clean` on each clean machine. The checks are those of the first clean machine's lines, which must be the 31 of `CHECKS` |
 | `clean-target` | `gateway-main`, `--target` the clean machine | Exit 0, and each check is `clean` |
 | `host-key` | `gateway-main`. The scope file pins the clean machine's host key for the planted machine, `--target` the planted machine | Exit 1, and the one line is `refused` with no check and `host_key_mismatch` |
 | `helper-checksum` | `gateway-helper`, `--target` the clean machine | Exit 1, and the one line is `refused` with `helper_checksum_mismatch` |
-| `helper-fails` | `gateway-broken`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. The other three checks are `finding` |
+| `helper-fails` | `gateway-broken`, `--target debian-planted` | Exit 1. `package-below-fixed` is `check_failed` with `read_failed`, and its one result for `seawall-range-broken` has `read_reason` `cannot_read`. The other checks are `finding`, except those of `NOT_PLANTED`, which are `clean` |
 | `detect` | `gateway-main` on the planted and the clean machine of each chosen distribution, `--profile strict` | Exit 1. One line for each check that `range/plants.toml` plants for the distribution, no more: `finding` on the planted machine and `clean` on the clean one, with no reason |
 
 `range/provision.sh` leaves `seawall-range-broken` half-installed on `debian-planted` only.
@@ -122,7 +122,7 @@ The case runs `seawall check --profile strict --target debian-planted` with `gat
 
 ## The fix cases
 
-The fix cases plan, approve and reverse the fixes of the three reversible checks on the planted machines. They go through `gateway-main` and the executor, and through `gateway-ssh-health` for `health-fails`. Each `fix approve` signs with `--key approver_ed25519`, the range's test approver key. The gateway reads the run's `approvers`, which names the user that ran `range/up.sh`.
+The fix cases plan, approve and reverse the fixes of three reversible checks on the planted machines. These are the checks whose step the helper performs. They go through `gateway-main` and the executor, and through `gateway-ssh-health` for `health-fails`. Each `fix approve` signs with `--key approver_ed25519`, the range's test approver key. The gateway reads the run's `approvers`, which names the user that ran `range/up.sh`.
 
 The case reads each fact as `seawall-read` over SSH, as the tool sees it: `inspect ssh_password_login`, `inspect account_state guest` and `inspect listening 8080`. It reads `inspect pending` the same way. Each response of the command line must have a fingerprint.
 
@@ -142,10 +142,11 @@ A run that fails in `fix-closes` can leave a fix applied on a planted machine. E
 
 [CONTRIBUTING.md](../../CONTRIBUTING.md), "Add a check", gives every step. In this crate, a new check changes these lists:
 
-*   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check, sorted by id. `full-check` and `clean-target` fail when it differs from the checks of a clean machine's lines. A unit test holds the ids of both expected files to it. The unit test `a_full_check` has the line count and the last index of four checks, so change both numbers.
-*   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check that the range plants. The cases `check`, `fix-closes`, `reverse` and `health-fails` run every check of this list on every planted machine. Keep a check with `not_on_range` out of the list. A reversible check for one distribution only needs a change to these four cases.
+*   `CHECKS` in [src/inspect.rs](src/inspect.rs), for every check, sorted by id. `full-check` and `clean-target` fail when it differs from the checks of a clean machine's lines. A unit test holds the ids of both expected files to it. The unit test `a_full_check` has the line count in its message, so change that number.
+*   `NOT_PLANTED` in the same file, for a check with `not_on_range` in `range/plants.toml`. `full-check` and `helper-fails` expect it to be `clean` on a planted machine. A unit test holds the list to `plants.toml`.
+*   `REVERSIBLE` in [src/fixes.rs](src/fixes.rs), for a reversible check that the range plants and whose step the helper performs. A unit test holds the list to `plants.toml` and the built-in library. The cases `check`, `fix-closes`, `reverse` and `health-fails` run every check of this list on every planted machine. Keep a check out of the list when it has `not_on_range`, or when the helper does not perform its step yet. A reversible check for one distribution only needs a change to these four cases.
 
-`full-check` expects a finding of every check on each planted machine. `helper-fails` expects a finding of every check but `package-below-fixed` on `debian-planted`. A check that the range does not plant also needs a change to `full-check` and `helper-fails`. A check for one distribution only needs a change to both, to `clean-target` and to the unit test of the expected files.
+`full-check` expects a finding of every planted check on each planted machine. `helper-fails` expects a finding of every planted check but `package-below-fixed` on `debian-planted`. A check for one distribution only needs a change to both, to `clean-target` and to the unit test of the expected files.
 
 ## The case refused-forced
 

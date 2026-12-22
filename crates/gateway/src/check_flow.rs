@@ -501,7 +501,7 @@ pub fn finding_item<'a>(
     })
 }
 
-/// The advice of a human-only finding item: `<item key> <item fields>: <advice of the check>`.
+/// The advice of an item of a finding that gets no plan: `<item key> <item fields>: <advice of the check>`.
 pub fn advice(check: &Check, item: &FindingItem) -> String {
     let mut head = item.key.clone();
     for field in &item.fields {
@@ -558,6 +558,7 @@ mod tests {
         run(library, &checks, |f: &str, a: Option<&str>| fake.read(f, a))
     }
 
+    /// The checks that read no `sshd` fact.
     const ALL: [&str; 4] = [
         "default-account-unlocked",
         "management-port-public",
@@ -987,7 +988,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         }
     }
 
-    /// The batch input of the four built-in checks, without `helper_checksum`.
+    /// The batch input of the checks of `baseline`, without `helper_checksum`.
     fn all_reads() -> Vec<String> {
         let mut expected = vec!["os_release".to_string()];
         for account in checks::ACCOUNTS {
@@ -995,7 +996,34 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         }
         expected.push("listening 8080".into());
         expected.push("package_version libde265-0".into());
-        expected.push("ssh_password_login".into());
+        expected.extend(
+            [
+                "sshd_option allowusers",
+                "sshd_option allowgroups",
+                "sshd_option denyusers",
+                "sshd_option denygroups",
+                "sshd_option banner",
+                "sshd_option ciphers",
+                "sshd_option clientaliveinterval",
+                "sshd_option permitemptypasswords",
+                "sshd_option hostbasedauthentication",
+                "sshd_option ignorerhosts",
+                "sshd_option kexalgorithms",
+                "sshd_option loglevel",
+                "sshd_option logingracetime",
+                "sshd_option macs",
+                "sshd_option maxauthtries",
+                "sshd_option maxsessions",
+                "sshd_option maxstartups",
+                "ssh_password_login",
+                "sshd_option pubkeyauthentication",
+                "sshd_option permitrootlogin",
+                "sshd_option usepam",
+                "sshd_option permituserenvironment",
+                "sshd_option x11forwarding",
+            ]
+            .map(String::from),
+        );
         expected
     }
 
@@ -1053,7 +1081,7 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
     #[test]
     fn a_batch_run_gives_the_lines_of_its_results() {
         let library = library();
-        let checks = library.profile("baseline").unwrap();
+        let checks = ALL.map(|id| library.check(id).unwrap());
         let reads = batch_reads(&library, &checks);
         let results = batch_results(
             &reads,
@@ -1228,6 +1256,46 @@ read = [{ fact = "ssh_password_login", finding_when = { equals = "enabled" } }]
         assert!(!fits(check("management-port-public"), Some("22")));
         assert!(fits(check("ssh-password-login"), None));
         assert!(!fits(check("ssh-password-login"), Some("guest")));
+        assert!(!fits(
+            check("ssh-password-login"),
+            Some("ssh_password_login")
+        ));
+        assert!(fits(check("ssh-root-login-off"), Some("permitrootlogin")));
+        assert!(!fits(check("ssh-root-login-off"), Some("usepam")));
+        assert!(!fits(check("ssh-root-login-off"), None));
+        // A read that names its own items takes the key of one item: one keyword.
+        let overrides = check("ssh-match-overrides");
+        assert!(fits(overrides, Some("permitrootlogin")));
+        for refused in [
+            None,
+            Some("permitrootlogin\nx11forwarding"),
+            Some("sshd_match_keywords"),
+            Some("PermitRootLogin"),
+            Some(""),
+        ] {
+            assert!(!fits(overrides, refused), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_finding_item_of_each_overridden_keyword() {
+        let library = library();
+        let mut fake = Fake::new(&[
+            ("os_release", Ok("debian 13")),
+            ("sshd_match_keywords", Ok("permitrootlogin\nx11forwarding")),
+        ]);
+        let lines = run_ids(&library, &["ssh-match-overrides"], &mut fake);
+        let check = library.check("ssh-match-overrides").unwrap();
+        for keyword in ["permitrootlogin", "x11forwarding"] {
+            let item = finding_item(check, &lines[0], Some(keyword)).unwrap();
+            assert_eq!(item.key, keyword);
+            assert_eq!(
+                advice(check, item),
+                format!("{keyword} {keyword}: {}", check.advice())
+            );
+        }
+        assert_eq!(finding_item(check, &lines[0], Some("usepam")), None);
+        assert_eq!(finding_item(check, &lines[0], None), None);
     }
 
     #[test]

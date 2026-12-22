@@ -20,12 +20,13 @@ use crate::commands::status::{RunStatus, run_status, target_text};
 use crate::gateway::{Limits, ask_map, refusal, str_of, string_or_null, with_reason};
 use crate::output::Outcome;
 
-/// `check` and `retest`: 20 targets at the gateway's bound of 360 seconds each, plus a minute.
-/// The size is 20 targets × 12 reads × 64 KiB of `detail`, 15 MiB, plus room for the JSON.
-/// `retest` still answers when its checks are done.
+/// `retest`, which makes one call for each read: 20 targets × 39 calls at 30 seconds each, plus a
+/// minute. The calls of a target are the gate, `os_release` and each read of the library once. The
+/// size is 20 targets × 39 calls × 64 KiB of `detail`, 48.75 MiB, plus room for the JSON. The
+/// test `the_retest_limits_hold_every_read_of_the_library` fails when the library outgrows them.
 pub(crate) const CHECK_LIMITS: Limits = Limits {
-    read_timeout: Duration::from_secs(7260),
-    max_response: 16 * 1024 * 1024,
+    read_timeout: Duration::from_secs(23460),
+    max_response: 64 * 1024 * 1024,
     timeout_hint: "The gateway can still be checking: seawall status shows the states that the \
                    gateway has written so far",
 };
@@ -245,6 +246,9 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
 
+    use checks::Library;
+    use gateway::read::CALL_TIMEOUT;
+
     use crate::commands::status::{STATUS_LIMITS, parse_run_status};
 
     const FP: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -376,6 +380,27 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// The most targets that the limits are for.
+    const TARGETS: usize = 20;
+
+    #[test]
+    fn the_retest_limits_hold_every_read_of_the_library() {
+        let library = Library::built_in().unwrap();
+        let checks = library.profile("strict").unwrap();
+        let reads: BTreeSet<_> = checks.iter().flat_map(|c| c.needed_reads()).collect();
+        // The gate and os_release come before the reads of the checks.
+        let calls = 2 + reads.len();
+        assert_eq!(calls, 39);
+        let time = CALL_TIMEOUT * u32::try_from(TARGETS * calls).unwrap();
+        assert!(time < CHECK_LIMITS.read_timeout, "{time:?}");
+        let size = TARGETS * calls * 64 * 1024;
+        assert!(size < usize::try_from(CHECK_LIMITS.max_response).unwrap());
+        // `fix plan` runs one check on one target.
+        let largest = checks.iter().map(|c| c.needed_reads().len()).max().unwrap();
+        let time = CALL_TIMEOUT * u32::try_from(2 + largest).unwrap();
+        assert!(time < Duration::from_secs(360), "{time:?}");
     }
 
     #[test]

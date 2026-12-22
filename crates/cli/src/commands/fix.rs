@@ -35,8 +35,8 @@ const PLAN_HINT: &str = "The gateway can still be running the plan. The outcome 
                          id in the record gives its end: see seawall evidence verify and the \
                          record files";
 
-/// `fix plan`: the gate and one check on one target take at most the 360 seconds of a
-/// target in `check`, plus a minute.
+/// `fix plan`: the gate, `os_release` and the reads of one check, at 30 seconds a call, take
+/// less than 360 seconds, plus a minute. A test in `check.rs` holds the bound.
 const FIX_PLAN_LIMITS: Limits = Limits {
     read_timeout: Duration::from_secs(420),
     max_response: MAX_RESPONSE,
@@ -76,9 +76,9 @@ pub(crate) fn plan(socket: &Path, target: &str, check: &str, argument: Option<&s
 /// The line after the advice of a human-only finding.
 const HUMAN_ONLY: &str = "a person must fix this: seawall applies no fix for a human-only check";
 
-/// The line after the advice of a finding whose fix this version cannot apply.
-const NOT_YET: &str =
-    "a person must fix this: this version of seawall cannot apply the step of the fix yet";
+/// The line after the advice of a finding whose step type the helper does not perform yet.
+/// `retest` does not read such a finding again, so only a `check` shows the change.
+const NOT_YET: &str = "a person must fix this: seawall does not apply this fix yet. Run seawall check after the change";
 
 /// The outcome of a `fix_plan` response line. `target` is the target of the command line, which
 /// the plan does not hold.

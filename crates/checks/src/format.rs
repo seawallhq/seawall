@@ -44,8 +44,9 @@ pub enum FormatError {
     UnknownFact(String),
     /// The `argument` of a read is missing, extra or breaks the helper's form.
     BadArgument(String),
-    /// `fix.step` is not a step type that the helper performs
-    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)).
+    /// `fix.step` is not a step type that an area file can name: one that the helper performs
+    /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, which the
+    /// helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -193,6 +194,7 @@ struct RawRead {
 struct RawFix {
     step: String,
     allowed: Option<String>,
+    setting: Option<String>,
 }
 
 /// Where a refusal is: the area, the check id and the key.
@@ -484,13 +486,15 @@ fn parse_read(
     })
 }
 
-/// The fact that a step type changes, which its check must read. `None` for a step type that no
-/// fact of today shows, which an area file cannot name.
+/// The fact that a step type changes, which its check must read. `None` for a step type that an
+/// area file cannot name, because no check reads its fact yet. The helper does not perform
+/// `sshd_set` yet, so a finding of its check gets the advice and no plan.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
         StepType::AccountLock => Some(Fact::AccountState),
         StepType::FirewallRestrictPort => Some(Fact::Listening),
+        StepType::SshdSet => Some(Fact::SshdOption),
         _ => None,
     }
 }
@@ -515,7 +519,7 @@ fn parse_fix(
         }
         (Class::Reversible, Some(raw)) => raw,
     };
-    let (step, fact) = StepType::implemented(&raw.step)
+    let (step, fact) = StepType::from_name(&raw.step)
         .and_then(|step| Some((step, fact_of(step)?)))
         .ok_or_else(|| {
             FormatError::UnknownStep(
@@ -546,7 +550,10 @@ fn parse_fix(
                 format_args!("{allowed:?} is not a valid list of allowed addresses"),
             )));
         }
-        (StepType::SshDisablePasswordLogin | StepType::AccountLock, Some(_)) => {
+        (
+            StepType::SshDisablePasswordLogin | StepType::AccountLock | StepType::SshdSet,
+            Some(_),
+        ) => {
             return Err(FormatError::BadParameter(at.key(
                 "fix.allowed",
                 format_args!("{} takes no allowed addresses", step.name()),
@@ -554,6 +561,7 @@ fn parse_fix(
         }
         _ => {}
     }
+    check_setting(at, step, raw.setting.as_deref(), &arguments)?;
     for key in arguments {
         let argument = key.words.join(" ");
         let refused = match step {
@@ -581,7 +589,34 @@ fn parse_fix(
     Ok(Some(Fix {
         step,
         allowed: raw.allowed,
+        setting: raw.setting,
     }))
+}
+
+/// Checks `fix.setting`: `sshd_set` needs it, and no other step type takes it. It is an entry of
+/// the step's table, and its keyword, the part before the first `-`, is the argument of one of the
+/// reads of `sshd_option`.
+fn check_setting(
+    at: &At<'_>,
+    step: StepType,
+    setting: Option<&str>,
+    reads: &[&ReadKey],
+) -> Result<(), FormatError> {
+    let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.setting", detail)));
+    let setting = match (step, setting) {
+        (StepType::SshdSet, Some(setting)) => setting,
+        (StepType::SshdSet, None) => return refused("sshd_set needs a setting".into()),
+        (_, Some(_)) => return refused(format!("{} takes no setting", step.name())),
+        (_, None) => return Ok(()),
+    };
+    if step.check_words(&[setting]).is_err() {
+        return refused(format!("{setting:?} is not a setting of sshd_set"));
+    }
+    let keyword = setting.split('-').next().unwrap_or_default();
+    if !reads.iter().any(|k| k.words == [keyword]) {
+        return refused(format!("the check does not read sshd_option {keyword}"));
+    }
+    Ok(())
 }
 
 /// Checks `requires` over the whole library: every id exists, is not the check itself and lists

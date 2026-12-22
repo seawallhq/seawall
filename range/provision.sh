@@ -160,7 +160,7 @@ fi
 
 # Step 2: the two accounts.
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh "$account"
+  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
 done
 
 # Step 4: the permission rule.

@@ -1,5 +1,5 @@
 //! The fix cases: `check`, `fix-closes`, `reverse`, `health-fails` and `guard-reverse`. They plan,
-//! approve and reverse the fixes of the three reversible checks on the planted machines, through
+//! approve and reverse the fixes of the three checks of [`REVERSIBLE`] on the planted machines, through
 //! the gateway and the executor of the tree, and read each fact as `seawall-read` over SSH, as the
 //! tool sees it. The assertions on the JSON and the guard plan blocks are portable, with unit
 //! tests. The cases are Linux only, as the range is.
@@ -16,7 +16,8 @@ pub struct Reversible {
     pub argument: Option<&'static str>,
 }
 
-/// The three reversible checks, in the order that the cases fix them.
+/// The three reversible checks whose step the helper performs, in the order that the cases fix
+/// them. A reversible check whose step is not performed yet gets no plan, so no case fixes it.
 pub const REVERSIBLE: [Reversible; 3] = [
     Reversible {
         check: "ssh-password-login",
@@ -527,7 +528,10 @@ pub mod linux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use checks::Library;
+    use checks::plants::Plants;
     use serde_json::json;
+    use std::collections::BTreeSet;
 
     const FP: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -640,6 +644,22 @@ mod tests {
         );
         let text = String::from_utf8(blocks[0].to_bytes().unwrap()).unwrap();
         assert!(text.contains("\nargs -\n"));
+    }
+
+    /// A check whose step the helper starts to perform must join the fix cases.
+    #[test]
+    fn the_fix_cases_cover_every_planted_check_whose_step_is_performed() {
+        let library = Library::built_in().unwrap();
+        let text = include_str!("../../../range/plants.toml");
+        let plants = Plants::parse(text, &library).unwrap();
+        let expected: BTreeSet<&str> = plants
+            .plants()
+            .iter()
+            .filter(|p| p.not_on_range().is_none())
+            .map(|p| p.check())
+            .filter(|id| library.check(id).unwrap().step_is_performed())
+            .collect();
+        assert_eq!(BTreeSet::from(REVERSIBLE.map(|r| r.check)), expected);
     }
 
     #[test]

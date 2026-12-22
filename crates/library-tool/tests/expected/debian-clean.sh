@@ -13,5 +13,205 @@ KbdInteractiveAuthentication no
 systemctl daemon-reload
 systemctl try-reload-or-restart -- 'ssh.service'
 
+# ssh-access-limited
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-allowgroups.conf'
+printf '%s' 'AllowGroups seawall-read seawall-write
+' >'/etc/ssh/sshd_config.d/11-seawall-range-allowgroups.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-ciphers-fips
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+printf '%s' 'Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com
+' >'/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-ciphers-no-weak
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+printf '%s' 'Ciphers aes256-ctr,aes256-gcm@openssh.com,aes192-ctr,aes128-ctr,aes128-gcm@openssh.com
+' >'/etc/ssh/sshd_config.d/11-seawall-range-ciphers.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-empty-passwords-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-permitemptypasswords.conf'
+printf '%s' 'PermitEmptyPasswords no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-permitemptypasswords.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-gssapi-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-gssapiauthentication.conf'
+printf '%s' 'GSSAPIAuthentication no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-gssapiauthentication.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-hostbased-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-hostbasedauthentication.conf'
+printf '%s' 'HostbasedAuthentication no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-hostbasedauthentication.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-ignore-rhosts
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-ignorerhosts.conf'
+printf '%s' 'IgnoreRhosts yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-ignorerhosts.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-kex-fips
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+printf '%s' 'KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256
+' >'/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-kex-no-weak
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+printf '%s' 'KexAlgorithms ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,diffie-hellman-group-exchange-sha256
+' >'/etc/ssh/sshd_config.d/11-seawall-range-kexalgorithms.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-login-grace-time
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-logingracetime.conf'
+printf '%s' 'LoginGraceTime 60
+' >'/etc/ssh/sshd_config.d/11-seawall-range-logingracetime.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-macs-fips
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+printf '%s' 'MACs hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com
+' >'/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-macs-no-weak
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+printf '%s' 'MACs hmac-sha2-512,hmac-sha2-512-etm@openssh.com,hmac-sha2-256,hmac-sha2-256-etm@openssh.com
+' >'/etc/ssh/sshd_config.d/11-seawall-range-macs.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-max-auth-tries
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-maxauthtries.conf'
+printf '%s' 'MaxAuthTries 4
+' >'/etc/ssh/sshd_config.d/11-seawall-range-maxauthtries.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-max-startups
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-maxstartups.conf'
+printf '%s' 'MaxStartups 10:30:60
+' >'/etc/ssh/sshd_config.d/11-seawall-range-maxstartups.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-root-login-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-permitrootlogin.conf'
+printf '%s' 'PermitRootLogin no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-permitrootlogin.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-tcp-forwarding-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-allowtcpforwarding.conf'
+printf '%s' 'AllowTcpForwarding no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-allowtcpforwarding.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-use-pam
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-usepam.conf'
+printf '%s' 'UsePAM yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-usepam.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-x11-forwarding-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-x11forwarding.conf'
+printf '%s' 'X11Forwarding no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-x11forwarding.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-user-environment-off
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-permituserenvironment.conf'
+printf '%s' 'PermitUserEnvironment no
+' >'/etc/ssh/sshd_config.d/11-seawall-range-permituserenvironment.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-log-level
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-loglevel.conf'
+printf '%s' 'LogLevel VERBOSE
+' >'/etc/ssh/sshd_config.d/11-seawall-range-loglevel.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-banner
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-banner.conf'
+printf '%s' 'Banner /etc/issue.net
+' >'/etc/ssh/sshd_config.d/11-seawall-range-banner.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-client-alive-count
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-clientalivecountmax.conf'
+printf '%s' 'ClientAliveCountMax 1
+' >'/etc/ssh/sshd_config.d/11-seawall-range-clientalivecountmax.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-client-alive-interval
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-clientaliveinterval.conf'
+printf '%s' 'ClientAliveInterval 300
+' >'/etc/ssh/sshd_config.d/11-seawall-range-clientaliveinterval.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-max-sessions
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-maxsessions.conf'
+printf '%s' 'MaxSessions 10
+' >'/etc/ssh/sshd_config.d/11-seawall-range-maxsessions.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
+# ssh-x11-localhost
+mkdir -p '/etc/ssh/sshd_config.d'
+install -o 'root' -g 'root' -m '0644' /dev/null '/etc/ssh/sshd_config.d/11-seawall-range-x11uselocalhost.conf'
+printf '%s' 'X11UseLocalhost yes
+' >'/etc/ssh/sshd_config.d/11-seawall-range-x11uselocalhost.conf'
+systemctl daemon-reload
+systemctl try-reload-or-restart -- 'ssh.service'
+
 # package-below-fixed
 DEBIAN_FRONTEND=noninteractive apt-get -y -q -o DPkg::Lock::Timeout=300 -o Acquire::Check-Valid-Until=false install 'libde265-0=1.1.3-0+deb13u1'
