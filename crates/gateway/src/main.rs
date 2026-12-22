@@ -2231,8 +2231,8 @@ impl<'a> Fix<'a> {
 
     /// Runs `fix_plan`: the refusals before any connection, the reservation of the target, then
     /// the gate and the one check on the target, as `check` runs them. A finding item for the
-    /// argument becomes a pending plan. A human-only check takes the path of `advise` after the
-    /// refusals before any connection.
+    /// argument becomes a pending plan. A check with no fix that the helper performs takes the
+    /// path of `advise` after the refusals before any connection.
     fn plan(&self, name: &str, check: &str, argument: Option<&str>) -> Value {
         let gateway = self.gateway;
         if gateway.plans.stopped() {
@@ -2255,7 +2255,7 @@ impl<'a> Fix<'a> {
         if !check_flow::fits(found, argument) {
             return self.refuse(Some(name), None, "argument_not_in_file", None);
         }
-        if found.class() == checks::Class::HumanOnly {
+        if !found.step_is_performed() {
             return self.advise(name, target, found, argument);
         }
         let reservation = match gateway.plans.reserve(name, unix_secs()) {
@@ -2386,10 +2386,11 @@ impl<'a> Fix<'a> {
         response
     }
 
-    /// The `fix_plan` of a human-only check: the gate and the one check on the target, as `check`
-    /// runs them, with no reservation and no plan id, because a human-only finding never becomes
-    /// a plan. A finding item for the argument is refused as `not_reversible`, with the advice of
-    /// the item as `detail` and the check line in `lines`.
+    /// The `fix_plan` of a check with no fix that the helper performs: the gate and the one check on
+    /// the target, as `check` runs them, with no reservation and no plan id, because its finding
+    /// never becomes a plan. A finding item for the argument is refused as `not_reversible` for a
+    /// human-only check, or as `fix_not_yet_available` for a step type that the helper does not
+    /// perform yet (`no_plan`).
     fn advise(
         &self,
         name: &str,
@@ -2403,7 +2404,11 @@ impl<'a> Fix<'a> {
                 Err(response) => return response,
             };
             if let Some(item) = finding_item(check, &lines, argument).cloned() {
-                return self.no_plan(name, check, lines, &item, NoPlan::HumanOnly);
+                let why = match check.class() {
+                    checks::Class::HumanOnly => NoPlan::HumanOnly,
+                    checks::Class::Reversible => NoPlan::NotYetAvailable,
+                };
+                return self.no_plan(name, check, lines, &item, why);
             }
             match self.write_lines(name, check.id(), lines, None) {
                 Some((entries, _)) => not_a_finding(entries),
@@ -3998,8 +4003,8 @@ mod tests {
         (lines, item)
     }
 
-    /// The loader refuses a step that the helper does not perform, so no request reaches
-    /// `NotYetAvailable`, and the test gives each `NoPlan` itself.
+    /// `plan` sends a check with no fix that the helper performs to `advise`, so no request brings
+    /// `NotYetAvailable` or `HumanOnly` here, and the test gives each `NoPlan` itself.
     #[test]
     fn a_finding_without_a_plan_writes_its_check_line_and_then_the_refusal() {
         let caller = Caller {

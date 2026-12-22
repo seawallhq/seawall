@@ -76,9 +76,9 @@ pub(crate) fn plan(socket: &Path, target: &str, check: &str, argument: Option<&s
 /// The line after the advice of a human-only finding.
 const HUMAN_ONLY: &str = "a person must fix this: seawall applies no fix for a human-only check";
 
-/// The line after the advice of a finding whose fix this version cannot apply.
-const NOT_YET: &str =
-    "a person must fix this: this version of seawall cannot apply the step of the fix yet";
+/// The line after the advice of a finding whose step type the helper does not perform yet.
+/// `retest` does not read such a finding again, so only a `check` shows the change.
+const NOT_YET: &str = "a person must fix this: seawall does not apply this fix yet. Run seawall check after the change";
 
 /// The outcome of a `fix_plan` response line. `target` is the target of the command line, which
 /// the plan does not hold.

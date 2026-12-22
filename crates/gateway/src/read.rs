@@ -19,6 +19,7 @@
 //! `sudo -n /usr/local/sbin/seawall-helper $SSH_ORIGINAL_COMMAND`, so the command that this
 //! module sends holds only the helper's words, such as `inspect helper_checksum`.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -28,7 +29,7 @@ use protocol::batch::{self, EntryStatus};
 use protocol::facts::Fact;
 use russh::client::{self, Handle};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect};
+use russh::{ChannelMsg, Disconnect, Preferred, kex};
 use tokio::time::Instant;
 
 use crate::scope::{self, Target};
@@ -202,9 +203,35 @@ pub fn load_key(path: &Path) -> Result<Arc<PrivateKey>, ReadError> {
         .map_err(|e| ReadError::ReadKeyInvalid(format!("{}: {e}", path.display())))
 }
 
+/// The key exchanges that the client offers, best first. They are those that russh offers by
+/// default, with the three NIST ECDH exchanges after Curve25519: a server whose list holds only
+/// FIPS-approved key exchanges, which the check `ssh-kex-fips` asks for, has no Curve25519. The
+/// default of russh leaves the three out, also with its feature `kex-ecdh`. The last four names
+/// stand for protocol extensions, the strict key exchange among them, and must stay.
+const KEX_ORDER: &[kex::Name] = &[
+    kex::CURVE25519,
+    kex::CURVE25519_PRE_RFC_8731,
+    kex::ECDH_SHA2_NISTP256,
+    kex::ECDH_SHA2_NISTP384,
+    kex::ECDH_SHA2_NISTP521,
+    kex::EXTENSION_SUPPORT_AS_CLIENT,
+    kex::EXTENSION_SUPPORT_AS_SERVER,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_CLIENT,
+    kex::EXTENSION_OPENSSH_STRICT_KEX_AS_SERVER,
+];
+
+/// The algorithms that the gateway and the executor offer a target.
+pub fn preferred() -> Preferred {
+    Preferred {
+        kex: Cow::Borrowed(KEX_ORDER),
+        ..Preferred::DEFAULT
+    }
+}
+
 /// The session config of a call: the inactivity timeout of the whole call.
 pub fn call_config() -> Arc<client::Config> {
     Arc::new(client::Config {
+        preferred: preferred(),
         inactivity_timeout: Some(CALL_TIMEOUT),
         ..Default::default()
     })
@@ -855,6 +882,7 @@ pub async fn inspect_batch_within(
     let input = batch_input(reads)?;
     let deadline = Instant::from_std(deadline);
     let config = Arc::new(client::Config {
+        preferred: preferred(),
         inactivity_timeout: Some(channel_timeout + BATCH_SESSION_MARGIN),
         ..Default::default()
     });
@@ -1152,6 +1180,26 @@ mod tests {
                 .reason(),
             "helper_failed"
         );
+    }
+
+    /// A russh update that changes its default list fails here, so that the change is seen.
+    #[test]
+    fn the_key_exchanges_are_the_default_and_the_nist_curves() {
+        let mut expected = Preferred::DEFAULT.kex.to_vec();
+        let after = expected
+            .iter()
+            .position(|k| *k == kex::CURVE25519_PRE_RFC_8731)
+            .unwrap();
+        expected.splice(
+            after + 1..after + 1,
+            [
+                kex::ECDH_SHA2_NISTP256,
+                kex::ECDH_SHA2_NISTP384,
+                kex::ECDH_SHA2_NISTP521,
+            ],
+        );
+        assert_eq!(preferred().kex.to_vec(), expected);
+        assert_eq!(expected[0], kex::CURVE25519);
     }
 
     /// A test SSH server on `127.0.0.1` that accepts only `seawall-write` with `key`. It

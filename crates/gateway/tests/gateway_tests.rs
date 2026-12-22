@@ -34,6 +34,7 @@ use protocol::sums::Arch;
 use protocol::tables::ACCOUNTS;
 use russh::keys::PrivateKey;
 use russh::keys::ssh_key::LineEnding;
+use russh::{Preferred, kex};
 use serde_json::{Value, json};
 use ssh_server::{
     Replies, Reply, SshServer, helper_checksum, helper_checksum_of, random_key, target_table,
@@ -3997,6 +3998,11 @@ const TWO_PLANS: &str = "plan-1\nplan-2";
 
 /// A server with a reply for each read of `batch_reads`.
 fn batch_server(key: &PrivateKey) -> SshServer {
+    batch_server_with(key, Preferred::DEFAULT.kex.to_vec())
+}
+
+/// The server of `batch_server` that offers only these key exchanges.
+fn batch_server_with(key: &PrivateKey, kex: Vec<kex::Name>) -> SshServer {
     let by_command = HashMap::from([
         (
             "inspect helper_checksum".to_string(),
@@ -4020,12 +4026,13 @@ fn batch_server(key: &PrivateKey) -> SshServer {
             },
         ),
     ]);
-    SshServer::start_with(
+    SshServer::start_with_kex(
         key,
         Replies {
             by_command,
             default: Reply::value("unexpected"),
         },
+        kex,
     )
 }
 
@@ -4066,6 +4073,66 @@ fn a_batch_reads_every_fact_with_one_call() {
     );
     assert_eq!(results[4].as_ref().unwrap_err().reason(), "cannot_read");
     assert_eq!(results, single_reads(&server, &key, &reads));
+}
+
+const NIST_KEX: [kex::Name; 3] = [
+    kex::ECDH_SHA2_NISTP256,
+    kex::ECDH_SHA2_NISTP384,
+    kex::ECDH_SHA2_NISTP521,
+];
+
+#[test]
+fn a_server_with_one_nist_key_exchange_is_read() {
+    let key = random_key();
+    let reads = batch_reads();
+    for name in NIST_KEX {
+        let server = batch_server_with(&key, vec![name]);
+        let results = batch(&server, &key, &reads, later(30)).unwrap();
+        assert_eq!(results[1], Ok("disabled".to_string()), "{name:?}");
+        assert_eq!(results, single_reads(&server, &key, &reads), "{name:?}");
+    }
+}
+
+/// A client with the gateway's configuration that keeps the key exchange of its session.
+struct KexSeen(Arc<Mutex<Option<kex::Name>>>);
+
+impl russh::client::Handler for KexSeen {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        _key: &russh::keys::PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        Ok(true)
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &russh::Names,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        *self.0.lock().unwrap() = Some(names.kex);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_server_with_curve25519_and_the_nist_curves_gets_curve25519() {
+    let key = random_key();
+    // The order of the server does not matter: the client's first choice wins.
+    let mut offered = NIST_KEX.to_vec();
+    offered.extend(Preferred::DEFAULT.kex.iter().copied());
+    let server = batch_server_with(&key, offered);
+    let seen = Arc::new(Mutex::new(None));
+    let handler = KexSeen(Arc::clone(&seen));
+    block_on(async {
+        let address = ("127.0.0.1", server.port);
+        russh::client::connect(read::call_config(), address, handler)
+            .await
+            .unwrap();
+    });
+    assert_eq!(*seen.lock().unwrap(), Some(kex::CURVE25519));
 }
 
 /// The reply of a helper from before the fact, or from before `inspect batch`.

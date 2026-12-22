@@ -458,7 +458,7 @@ The versions were checked on 2026-12-18. [docs/dependencies.md](../dependencies.
 
 | Need | Library | Checked that it exists | Version |
 | --- | --- | --- | --- |
-| SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the features `ring` and `cipher-aes-gcm`. It keeps curve25519 key exchange, chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
+| SSH client | `russh` | Yes | 0.66.2 with `default-features = false` and the features `ring`, `cipher-aes-gcm` and `kex-ecdh`. It keeps curve25519 key exchange as the first choice. `kex-ecdh` adds the ECDH key exchanges on the NIST curves P-256, P-384 and P-521, because a server that passes the check `ssh-kex-fips` offers no curve25519. russh leaves them out of its default list, so the clients set their own list (`preferred` in `crates/gateway/src/read.rs`). The feature `kex-dh` stays off: its arithmetic is not constant-time, and its 8192-bit group takes half a second for each connection. So a server that offers only finite-field Diffie-Hellman groups is `unreachable`. The client also keeps chacha20-poly1305, AES-GCM and `ssh-ed25519` keys, with no C build of `aws-lc-rs` |
 | Async runtime | `tokio` | Yes, required by `russh` | 1.55.0, checked on 2026-12-22, with the features `rt`, `net` and `time`, and in the gateway also `sync`, `macros` and `io-util` for the client of the lookup service |
 | Fingerprint, helper checksum | `sha2` | Yes | 0.11.3 |
 | JSON | `serde`, `serde_json` | Yes | `serde_json` 1.0.157 with its `float_roundtrip` feature, and `serde` 1.0.230 with its `derive` feature for the scope file and the area files. The `float_roundtrip` feature makes a float print the same after a parse, which the chain check needs |

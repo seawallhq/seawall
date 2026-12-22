@@ -501,7 +501,7 @@ pub fn finding_item<'a>(
     })
 }
 
-/// The advice of a human-only finding item: `<item key> <item fields>: <advice of the check>`.
+/// The advice of an item of a finding that gets no plan: `<item key> <item fields>: <advice of the check>`.
 pub fn advice(check: &Check, item: &FindingItem) -> String {
     let mut head = item.key.clone();
     for field in &item.fields {

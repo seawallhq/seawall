@@ -1440,7 +1440,7 @@ Checked on crates.io on 2026-12-18: each version is the newest stable release on
 | Certificate dates and names for `tls-certificate` | `x509-cert` | 0.3.2 | `std` | `probe` | Apache-2.0 OR MIT |
 | DKIM key in base64 | `base64ct` | unchanged: 1.8.3 | `alloc` | adds `domain` | Apache-2.0 OR MIT |
 | DKIM key size | `spki` | unchanged: 0.8.1 | `std` | adds `domain` | Apache-2.0 OR MIT |
-| Probe link, SSH methods check | `russh` | unchanged: 0.66.2, `default-features = false`, `ring`, `cipher-aes-gcm` | | `gateway`, `probe`  | Apache-2.0 |
+| Probe link, SSH methods check | `russh` | unchanged: 0.66.2, `default-features = false`, `ring`, `cipher-aes-gcm`, `kex-ecdh` | | `gateway`, `probe`  | Apache-2.0 |
 | Async runtime | `tokio` | 1.55.0, checked on 2026-12-22 | per crate, below | `domain`, `gateway`, `lookup`, `probe`, `range-stubs`, `https`, `data-tool` | MIT |
 | SHA-256 | `sha2` | unchanged: 0.11.3 | Default | adds `domain`, `cli`, `probe`, `data-tool`  | MIT OR Apache-2.0 |
 | JSON, TOML | `serde`, `serde_json`, `toml` | unchanged | as the base design | adds `domain`, `probe`, `range-stubs`, `data-tool` | MIT OR Apache-2.0 |

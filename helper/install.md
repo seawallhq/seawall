@@ -29,11 +29,18 @@ Each account is a system account with a home folder and `/bin/sh` as its login s
 
 ```sh
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh "$account"
+  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
 done
 ```
 
-The accounts get no password. Debian and Ubuntu set `UsePAM yes` in `/etc/ssh/sshd_config`. With it, `sshd` lets a key log in to an account that has no password.
+The accounts get no password. `--password '*'` puts `*` in the password field, and no password matches `*`. A key still logs in to such an account, also on a server with `UsePAM no` in its SSH configuration. Without the option, `useradd` writes `!`, and a server with `UsePAM no` then refuses the key login too.
+
+An account from an earlier version of these steps has `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
+
+```sh
+usermod -p '*' seawall-read
+usermod -p '*' seawall-write
+```
 
 ## 3. Install the helper
 

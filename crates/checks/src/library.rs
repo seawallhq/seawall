@@ -129,6 +129,8 @@ pub(crate) struct Fix {
     pub(crate) step: StepType,
     /// The allowed addresses of `firewall_restrict_port`.
     pub(crate) allowed: Option<String>,
+    /// The setting of `sshd_set`, an entry of its table `sshd_settings`.
+    pub(crate) setting: Option<String>,
 }
 
 /// A check of an area file, with the keys it inherits from `[defaults]`.
@@ -366,6 +368,20 @@ impl Check {
             }
         }
         keys
+    }
+
+    /// The setting of the fix, for a check whose step type is `sshd_set`.
+    pub fn setting(&self) -> Option<&str> {
+        self.fix.as_ref()?.setting.as_deref()
+    }
+
+    /// Whether the check has a fix whose step type the helper performs. A finding of any other
+    /// check never becomes a plan: [`Check::plan`] gives [`NoPlan::HumanOnly`] or
+    /// [`NoPlan::NotYetAvailable`].
+    pub fn step_is_performed(&self) -> bool {
+        self.fix
+            .as_ref()
+            .is_some_and(|fix| IMPLEMENTED_STEPS.contains(&fix.step))
     }
 
     /// Whether a finding of the check can have the item that `key` names, on any distribution.
@@ -691,8 +707,8 @@ pub fn counts_as_accepted(
 mod tests {
     use super::*;
 
-    /// The loader refuses a step type that the helper does not perform, so the check is built by
-    /// hand here.
+    /// Of the step types that the helper does not perform, the loader takes `sshd_set` only, so the
+    /// check is built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();
@@ -703,6 +719,7 @@ mod tests {
         };
         let inputs = PlanInputs::default();
         assert!(check.plan(&item, &inputs).is_ok());
+        assert!(check.step_is_performed());
         for step in StepType::ALL {
             if IMPLEMENTED_STEPS.contains(&step) {
                 continue;
@@ -710,7 +727,9 @@ mod tests {
             check.fix = Some(Fix {
                 step,
                 allowed: None,
+                setting: None,
             });
+            assert!(!check.step_is_performed(), "{step:?}");
             assert_eq!(
                 check.plan(&item, &inputs),
                 Err(NoPlan::NotYetAvailable),

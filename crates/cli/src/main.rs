@@ -175,8 +175,9 @@ enum FixCommand {
         target: String,
         /// The check id of the finding.
         check: String,
-        /// The argument of the finding, as in `seawall check --json`. Leave it out for a check
-        /// file with no argument.
+        /// The key of the finding's item in `seawall check --json`, such as an account name, a
+        /// port or a keyword of the SSH server. Leave it out when the key is the name of the
+        /// fact.
         argument: Option<String>,
         /// The gateway's socket.
         #[arg(long, default_value = DEFAULT_SOCKET)]

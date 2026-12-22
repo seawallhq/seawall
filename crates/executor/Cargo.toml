@@ -14,7 +14,7 @@ path = "src/main.rs"
 gateway = { path = "../gateway" }
 protocol = { path = "../protocol" }
 nix = { version = "0.32.0", features = ["socket", "user"] }
-russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+russh = { version = "0.66.2", default-features = false, features = ["ring", "cipher-aes-gcm", "kex-ecdh"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.54.2", features = ["rt", "net", "time"] }
 

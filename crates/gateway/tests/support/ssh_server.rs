@@ -15,7 +15,7 @@ use protocol::batch::{self, EntryStatus};
 use protocol::sums::{Arch, HelperSums};
 use russh::keys::{Algorithm, PrivateKey, PublicKey};
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
-use russh::{Channel, ChannelId};
+use russh::{Channel, ChannelId, Preferred, kex};
 
 /// What the test SSH server answers to a command.
 #[derive(Clone)]
@@ -375,10 +375,23 @@ impl SshServer {
     }
 
     pub fn start_with(read_key: &PrivateKey, replies: Replies) -> SshServer {
+        SshServer::start_with_kex(read_key, replies, Preferred::DEFAULT.kex.to_vec())
+    }
+
+    /// A server that offers only these key exchanges.
+    pub fn start_with_kex(
+        read_key: &PrivateKey,
+        replies: Replies,
+        kex: Vec<kex::Name>,
+    ) -> SshServer {
         let host = random_key();
         let host_key = host.public_key().clone();
         let config = Arc::new(server::Config {
             keys: vec![host],
+            preferred: Preferred {
+                kex: kex.into(),
+                ..Preferred::DEFAULT
+            },
             auth_rejection_time: Duration::from_millis(10),
             auth_rejection_time_initial: Some(Duration::ZERO),
             inactivity_timeout: Some(Duration::from_secs(30)),

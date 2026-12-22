@@ -376,6 +376,7 @@ fn mode_outcome(result: Result<Output, RunError>) -> Result<(), (&'static str, S
 /// because the helper prints nothing while it waits for its lock.
 fn session_config() -> Arc<client::Config> {
     Arc::new(client::Config {
+        preferred: read::preferred(),
         inactivity_timeout: Some(MODE_TIMEOUT),
         ..Default::default()
     })

@@ -39,7 +39,7 @@ pub const HEALTH_TYPES: [&str; 2] = ["ssh_reconnect", "tcp_connect"];
 
 /// The step types that the helper performs. A step type can be declared before the helper performs
 /// it, and the change that makes the helper perform it adds it to this list. Until then,
-/// [`StepType::implemented`] does not give it, so no part of the tool accepts its name.
+/// [`StepType::implemented`] does not give it, so no part of the tool plans or performs it.
 pub const IMPLEMENTED_STEPS: &[StepType] = &[
     StepType::SshDisablePasswordLogin,
     StepType::AccountLock,
