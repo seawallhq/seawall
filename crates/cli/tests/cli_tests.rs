@@ -3880,6 +3880,82 @@ fn uninstall_removes_each_item_and_a_second_run_removes_nothing() {
     assert_eq!(json["fingerprint"], fp);
 }
 
+/// The lines and the commands of an uninstall that finds a content folder are those of one that
+/// does not, with the lines and the command of the folder added.
+#[test]
+fn uninstall_keeps_the_content_folder_and_gives_it_to_root() {
+    let digest = "a".repeat(64);
+    let file = format!("var/lib/seawall/content/{digest}");
+    let install = |content: bool| {
+        let t = Installed::new();
+        t.record();
+        if content {
+            t.write(&file, "a draft\n");
+        }
+        t
+    };
+    let env = [("USERGROUPS", "yes")];
+    let (without, with) = (install(false), install(true));
+    let mut lines = without.lines(&without.run(&[], &env));
+    let mut commands = without.commands();
+    let out = with.run(&[], &env);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = |items: &[String], start: &str| {
+        items.iter().position(|i| i.starts_with(start)).unwrap() + 1
+    };
+    let hint = "the content folder stays because the record names its files: copy it with the \
+                record, then remove it by hand with rm -rf <root>/var/lib/seawall/content";
+    let at = after(&lines, "the record stays");
+    lines.insert(at, "kept <root>/var/lib/seawall/content owner root".into());
+    lines.insert(at + 1, hint.into());
+    assert_eq!(with.lines(&out), lines);
+    // Both folders are root's before the first user goes.
+    let at = after(&commands, "chown");
+    assert!(commands[at].starts_with("userdel"), "{commands:?}");
+    commands.insert(at, "chown -R 0:0 <root>/var/lib/seawall/content".into());
+    assert_eq!(with.commands(), commands);
+    assert_eq!(fs::read_to_string(with.path(&file)).unwrap(), "a draft\n");
+
+    // The second run changes nothing and still names the folder.
+    let out = with.run(&[], &[]);
+    let lines = with.lines(&out);
+    assert_eq!(lines[0], "nothing to remove");
+    assert_eq!(lines[3], "kept <root>/var/lib/seawall/content");
+    let json = json_of(&with.run(&["--json"], &[]));
+    let path = with.path("var/lib/seawall/content").display().to_string();
+    assert_eq!(
+        json["kept_content"],
+        json!({ "path": path, "owner_root": false })
+    );
+    assert!(with.commands().is_empty());
+}
+
+#[test]
+fn uninstall_stops_before_the_users_when_a_folder_cannot_be_given_to_root() {
+    let t = Installed::new();
+    t.record();
+    t.write("var/lib/seawall/content/x", "x\n");
+    let out = t.run(&["--json"], &[("STUB_FAIL", "chown")]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(json_of(&out)["error"], "uninstall_failed");
+    assert!(!t.commands().iter().any(|c| c.starts_with("userdel")));
+    assert_eq!(fs::read_to_string(t.path("etc/passwd")).unwrap(), PASSWD);
+    // The next run gives both folders again.
+    let out = t.run(&["--json"], &[("USERGROUPS", "yes")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let json = json_of(&out);
+    assert_eq!(json["kept"]["owner_root"], true);
+    assert_eq!(json["kept_content"]["owner_root"], true);
+    assert_eq!(
+        t.commands()[..3],
+        [
+            "chown -R 0:0 <root>/var/lib/seawall/record",
+            "chown -R 0:0 <root>/var/lib/seawall/content",
+            "userdel --root <root> seawall-retest",
+        ]
+    );
+}
+
 #[test]
 fn uninstall_json_lists_the_removed_items() {
     let t = Installed::new();
@@ -3887,6 +3963,7 @@ fn uninstall_json_lists_the_removed_items() {
     let out = t.run(&["--json"], &[("USERGROUPS", "yes")]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let json = json_of(&out);
+    assert_eq!(json["kept_content"], Value::Null);
     let removed = json["removed"].as_array().unwrap();
     assert_eq!(removed.len(), 18);
     assert_eq!(removed[0], t.path(UNITS[0]).display().to_string());

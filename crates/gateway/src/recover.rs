@@ -1,7 +1,7 @@
 //! Recovery at start: the fix actions that the record shows unfinished, and the stop state.
 //!
-//! At start, before the socket binds, the gateway reads the whole record and gives each line to
-//! `Scanner`. It groups the fix lines (kinds `intent` and `outcome`, actions `apply` and
+//! At start, before the socket binds, the gateway reads the whole record (`startup.rs`) and gives
+//! each line to `Scanner`. It groups the fix lines (kinds `intent` and `outcome`, actions `apply` and
 //! `reverse`) by `corr`, the plan id, and keeps the last `control` line for the stop state. A
 //! plan is unsettled when its last fix line is an `intent`, an `outcome` with state `unknown`,
 //! or an `outcome` apply `failed` after an `ok` apply (a failed health check whose reverse did

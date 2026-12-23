@@ -14,8 +14,9 @@ lk="$pkg/seawall-lookupd.service"
 
 fail() { echo "test_packaging: FAIL $*"; exit 1; }
 
-# The value of the first "Key=" line of a unit file.
-unit_value() { sed -n "s/^$2=//p" "$1" | head -n 1; }
+# The values of the "Key=" lines of a unit file, and the first of them.
+unit_values() { sed -n "s/^$2=//p" "$1"; }
+unit_value() { unit_values "$1" "$2" | head -n 1; }
 
 # config.toml: exactly the four keys, with the defaults of the design.
 # tomllib needs Python 3.11 or later, as AGENTS.md "Before you begin" says.
@@ -86,7 +87,25 @@ grep -qxF 'const DEFAULT_SOCKET: &str = "/run/seawall/gateway.sock";' "$root/cra
   fail "the CLI's DEFAULT_SOCKET is not /run/seawall/gateway.sock"
 
 [ "/var/lib/$(unit_value "$gw" StateDirectory)" = "$record_dir" ] ||
-  fail "the gateway StateDirectory= is not the record_dir of config.toml"
+  fail "the first StateDirectory= of the gateway is not the record_dir of config.toml"
+
+# systemd makes the record folder and then the content folder, which only the gateway writes and the
+# operators read. The unit, the gateway's default and the uninstall name one content folder.
+[ "$(unit_values "$gw" StateDirectory)" = $'seawall/record\nseawall/content' ] ||
+  fail "the gateway StateDirectory= lines are not seawall/record and seawall/content"
+[ "$(unit_values "$gw" StateDirectoryMode)" = 0750 ] ||
+  fail "the gateway StateDirectoryMode= is not 0750"
+[ "$(unit_value "$gw" Group)" = seawall-operators ] ||
+  fail "the gateway Group= is not seawall-operators"
+content_dir="/var/lib/$(unit_values "$gw" StateDirectory | sed -n 2p)"
+case "$gw_exec" in
+  *"--content $content_dir "*) ;;
+  *) fail "the gateway ExecStart= lacks '--content $content_dir '" ;;
+esac
+grep -qxF "            .unwrap_or_else(|| \"$content_dir\".into())" "$root/crates/gateway/src/main.rs" ||
+  fail "the gateway's default --content is not $content_dir"
+grep -qxF "const CONTENT: &str = \"$content_dir\";" "$root/crates/cli/src/commands/uninstall.rs" ||
+  fail "the CONTENT of the uninstall is not $content_dir"
 
 # Each unit's runtime folder is the folder of its socket.
 for pair in "$gw:seawall" "$ex:seawall-executor" "$lk:seawall-lookup"; do

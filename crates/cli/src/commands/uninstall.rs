@@ -17,9 +17,10 @@
 //!     (`userdel`), the groups of their names that `/etc/group` still lists and the two role
 //!     groups (`groupdel`), and the four programs, `seawall` last.
 //! 4.  It keeps the record folder, because the record must stay checkable without the tool (CUJ
-//!     6). Before `userdel` and `groupdel`, while one of the tool's users or groups still exists,
-//!     it gives the folder to root with `chown -R 0:0`, so a user or group that later gets a freed
-//!     id cannot read it. A second run finds no user or group, so it runs no `chown`.
+//!     6), and the content folder, when it exists, because the record names its files. Before
+//!     `userdel` and `groupdel`, while one of the tool's users or groups still exists, it gives
+//!     each folder to root with `chown -R 0:0`, so a user or group that later gets a freed id
+//!     cannot read it. A second run finds no user or group, so it runs no `chown`.
 //! 5.  It prints the commands that remove the items on each target. It reverses nothing: a step
 //!     that stays applied stays.
 //!
@@ -41,7 +42,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 
 use nix::unistd::Uid;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::output::Outcome;
 use crate::record::RETRY_DELAY;
@@ -79,6 +80,8 @@ const PROGRAMS: [&str; 4] = [
     "/usr/local/bin/seawall",
 ];
 const RECORD: &str = "/var/lib/seawall/record";
+/// The files that the record names by digest, such as draft check files.
+const CONTENT: &str = "/var/lib/seawall/content";
 const SCOPE: &str = "/etc/seawall/scope.toml";
 
 /// The commands that remove the items of "What the tool places on a target", the same on every
@@ -213,6 +216,12 @@ fn command(program: &str, args: &[&OsStr]) -> Result<(), String> {
     Err(format!("{shown}: {}: {}", out.status, stderr.trim()))
 }
 
+/// Whether a run gave each kept folder to root.
+struct Given {
+    record: bool,
+    content: bool,
+}
+
 /// One run of the removal steps 2 to 4.
 struct Removal<'a> {
     root: &'a Path,
@@ -255,8 +264,20 @@ impl Removal<'_> {
         names(&path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
-    /// Steps 2 to 4. Returns whether the run gave the record folder to root.
-    fn run(&mut self, record: &Path) -> Result<bool, String> {
+    /// Gives a kept folder to root when it exists. Returns whether it did.
+    fn give_to_root(&self, folder: &Path) -> Result<bool, String> {
+        if fs::symlink_metadata(folder).is_err() {
+            return Ok(false);
+        }
+        command(
+            "chown",
+            &["-R".as_ref(), "0:0".as_ref(), folder.as_os_str()],
+        )?;
+        Ok(true)
+    }
+
+    /// Steps 2 to 4. Returns whether the run gave the record folder and the content folder to root.
+    fn run(&mut self, record: &Path, content: &Path) -> Result<Given, String> {
         let units = self.path("/etc/systemd/system");
         for unit in ENABLED_UNITS {
             if fs::symlink_metadata(units.join(unit)).is_ok() {
@@ -290,13 +311,10 @@ impl Removal<'_> {
                 .iter()
                 .chain(&ROLE_GROUPS)
                 .any(|g| groups.contains(*g));
-        let owner_root = ids_to_free && fs::symlink_metadata(record).is_ok();
-        if owner_root {
-            command(
-                "chown",
-                &["-R".as_ref(), "0:0".as_ref(), record.as_os_str()],
-            )?;
-        }
+        let given = Given {
+            record: ids_to_free && self.give_to_root(record)?,
+            content: ids_to_free && self.give_to_root(content)?,
+        };
         let root = self.root.as_os_str();
         for user in USERS.into_iter().filter(|u| users.contains(*u)) {
             command("userdel", &["--root".as_ref(), root, user.as_ref()])?;
@@ -313,8 +331,19 @@ impl Removal<'_> {
         for program in PROGRAMS {
             self.remove_file(&self.path(program))?;
         }
-        Ok(owner_root)
+        Ok(given)
     }
+}
+
+/// The text line of a kept folder.
+fn kept_text(folder: &Path, owner_root: bool) -> String {
+    let owner = if owner_root { " owner root" } else { "" };
+    format!("kept {}{owner}", folder.display())
+}
+
+/// The JSON field of a kept folder.
+fn kept_json(folder: &Path, owner_root: bool) -> Value {
+    json!({ "path": folder.display().to_string(), "owner_root": owner_root })
 }
 
 /// The text line of a `placed` line: `placed <target> <corr> <outputs>`, with `-` for a
@@ -374,15 +403,16 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
         root,
         removed: Vec::new(),
     };
-    let result = removal.run(&record_dir);
+    let content_dir = under(root, CONTENT);
+    let result = removal.run(&record_dir, &content_dir);
     let removed_lines: Vec<String> = removal
         .removed
         .iter()
         .map(|item| format!("removed {item}"))
         .collect();
     let removed = Value::from(removal.removed.clone());
-    let owner_root = match result {
-        Ok(owner_root) => owner_root,
+    let given = match result {
+        Ok(given) => given,
         Err(detail) => {
             let (target_lines, target_json) =
                 target_part(record.placed, &record.error, targets, scope_error);
@@ -401,24 +431,31 @@ pub(crate) fn uninstall(root: &Path) -> Outcome {
     if lines.is_empty() {
         lines.push("nothing to remove".into());
     }
-    let kept = record_dir.display().to_string();
-    lines.push(if owner_root {
-        format!("kept {kept} owner root")
-    } else {
-        format!("kept {kept}")
-    });
+    lines.push(kept_text(&record_dir, given.record));
     lines.push(format!(
         "the record stays so that it can be checked without the tool: copy it off this \
-         machine first, then remove it by hand with rm -rf {kept}"
+         machine first, then remove it by hand with rm -rf {}",
+        record_dir.display()
     ));
+    let kept_content = fs::symlink_metadata(&content_dir).is_ok();
+    if kept_content {
+        lines.push(kept_text(&content_dir, given.content));
+        lines.push(format!(
+            "the content folder stays because the record names its files: copy it with the \
+             record, then remove it by hand with rm -rf {}",
+            content_dir.display()
+        ));
+    }
     let (target_lines, target_json) =
         target_part(record.placed, &record.error, targets, scope_error);
     lines.extend(target_lines);
 
-    let mut kept_json = Map::new();
-    kept_json.insert("path".into(), Value::from(kept));
-    kept_json.insert("owner_root".into(), Value::Bool(owner_root));
-    let mut fields = vec![("removed", removed), ("kept", Value::Object(kept_json))];
+    let content_json = kept_content.then(|| kept_json(&content_dir, given.content));
+    let mut fields = vec![
+        ("removed", removed),
+        ("kept", kept_json(&record_dir, given.record)),
+        ("kept_content", json!(content_json)),
+    ];
     fields.extend(target_json);
     Outcome::success(fields, lines, record.fingerprint)
 }

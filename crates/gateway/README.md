@@ -37,7 +37,12 @@ It keeps a copy of its own.
 A run uses one set of data to its end.
 `advisories_status` answers which data is in use and how old it is.
 No check uses the data yet.
-At start, before it binds the socket, the gateway reads the record and takes the stop state from it.
+`draft_add` stores a draft check file and says whether it is valid.
+`check_approve`, by an approver, approves the exact bytes of a draft, and `check_withdraw` withdraws them (`src/drafts.rs`).
+No command sends these three operations, and an approved file does not run yet.
+At start, before it binds the socket, the gateway reads the record once (`src/startup.rs`).
+It takes the stop state, the approved check files, the taken ids and the imports of security data from it.
+It removes the unfinished files that a stopped gateway left in the content folder (`src/content.rs`).
 Then it settles each fix action that the record leaves unfinished (`src/recover.rs`), and imports the security data.
 It implements "Processes on the tool's machine" and "5. `crates/gateway/`" of [docs/designs/seawall.md](../../docs/designs/seawall.md), and "Import" of [docs/designs/check_library_advisories.md](../../docs/designs/check_library_advisories.md).
 The socket protocol is in [docs/agents.md](../../docs/agents.md).
@@ -45,7 +50,7 @@ The socket protocol is in [docs/agents.md](../../docs/agents.md).
 ## Run
 
 ```text
-seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <file> --approvers <file> --approvers-revoked <file> --read-key <file> [--operators-group <name>] [--approvers-group <name>] [--config <file>] [--executor-socket <path>] [--lookup-socket <path>] [--advisories-dir <dir>]
+seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <file> --approvers <file> --approvers-revoked <file> --read-key <file> [--operators-group <name>] [--approvers-group <name>] [--config <file>] [--executor-socket <path>] [--lookup-socket <path>] [--advisories-dir <dir>] [--content <dir>]
 ```
 
 | Argument | Default | Meaning |
@@ -63,6 +68,7 @@ seawall-gatewayd --socket <path> --record <dir> --installation <id> --scope <fil
 | `--executor-socket` | `/run/seawall-executor/executor.sock` | The socket of the executor `seawall-executord` |
 | `--lookup-socket` | `/run/seawall-lookup/lookup.sock` | The socket of the lookup service `seawall-lookupd`. No operation asks it yet. |
 | `--advisories-dir` | `/var/lib/seawall/advisories` | The folder of the gateway's own copy of the security data. The gateway uses the copy at start when the folder of `seawall-fetch` is missing or bad. The gateway creates it. When it cannot, it says so on standard error and works without the copy. The packaged unit does not let it create the folder yet (not built yet). |
+| `--content` | `/var/lib/seawall/content` | The folder of the draft check files, each named by the SHA-256 of its bytes. The gateway also starts without the folder. It creates the folder at the first draft, when the parent folder exists. |
 
 It exits 2 for a usage error, and 1 when it cannot start.
 For example, another gateway holds the record lock, the record cannot be read, or a line of the recovery or of the import cannot be written.
@@ -91,6 +97,12 @@ The gateway never waits for it.
     The command line takes its limits from them.
     They follow from the limits of one check, so a new check does not change them.
 *   [src/fix_flow.rs](src/fix_flow.rs): the plan table, the stop flag, the plan block with its nonce, the executor client, and the run of `fix_approve` and `fix_reverse`.
+*   [src/startup.rs](src/startup.rs): the one read of the record at start, for the recovery, for the check files and for the imports of security data.
+*   [src/drafts.rs](src/drafts.rs): the drafts, the approved check files and the taken ids, built from the record lines.
+    It holds the validation of a draft and the rules of `check_approve` and `check_withdraw`.
+    It reads and writes no file.
+*   [src/content.rs](src/content.rs): the files of the content folder, written and read by digest.
+    It also has the sweep of unfinished files at start.
 *   [src/recover.rs](src/recover.rs): the recovery at start.
     It scans the record for the fix actions with no settled outcome and for the stop state.
     It maps the helper's fact `pending` on each target to an outcome state, and gives the plans to keep in the plan table.

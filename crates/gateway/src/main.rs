@@ -6,7 +6,7 @@
 //! `advisories_status` writes one or more record lines through the `evidence` crate. An
 //! `advisories_import` that finds no new data and refuses none writes none either.
 //!
-//! Thirteen operations are built so far, of the fourteen that the gateway knows. `scope_check`
+//! Sixteen operations are built so far, of the seventeen that the gateway knows. `scope_check`
 //! reads the scope file, connects to each target over SSH as `seawall-read` with the read key, accepts
 //! only the pinned host key and compares the checksum of the installed helper with the helper that
 //! ships with the tool. On each target that passes, it then reads `approver_keys` and compares it
@@ -34,23 +34,32 @@
 //! `advisories_import` reads the security data that `seawall-fetch` wrote, and
 //! `advisories_status` tells which data is in use and how old it is (`advisories.rs`). A run
 //! imports the data too, before its first target, and keeps that one set to its end.
+//! `draft_add` stores a draft check file under the digest of its bytes (`content.rs`) and says
+//! whether it is valid. `check_approve`, by an approver, approves the exact bytes of a draft, and
+//! `check_withdraw`, by an approver, withdraws them (`drafts.rs`). Each writes one `draft`,
+//! `approval` or `withdrawal` line. An approved file does not run yet. The start removes the
+//! unfinished files that a stopped gateway left in the content folder.
 //! The gateway refuses every other operation with a reason, records the refusal and answers with
 //! the fingerprint of the new record line.
 //!
 //! At start, after it locks and opens the record and before it binds the socket, the gateway
-//! reads the whole record, takes the stop state from the last `control` line and settles the
-//! unfinished fix actions (`recover.rs`). Then it takes its kept copy of the security data into use
-//! and imports the current data. A record that cannot be read, or a line of the recovery or of the
-//! import that cannot be written, ends the start with code 1.
+//! reads the whole record once (`startup.rs`). It takes from it the drafts, the approved files,
+//! the taken ids, the imports of security data and the stop state of the last `control` line, and
+//! settles the unfinished fix actions (`recover.rs`). Then it takes its kept copy of the security
+//! data into use and imports the current data. A record that cannot be read, or a line of the
+//! recovery or of the import that cannot be written, ends the start with code 1.
 
 mod advisories;
 mod check_flow;
 mod clock;
+mod content;
+mod drafts;
 mod fix_flow;
 mod health;
 mod recover;
 mod report;
 mod retest;
+mod startup;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File, OpenOptions};
@@ -59,7 +68,7 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -84,6 +93,8 @@ use tokio::runtime::Runtime;
 
 use crate::advisories::NotWritten;
 use crate::clock::unix_secs;
+use crate::content::Stored;
+use crate::drafts::{Approvals, Draft, DraftFile, Refused};
 
 /// The longest request line, without its line feed.
 const MAX_LINE: usize = 64 * 1024;
@@ -109,10 +120,10 @@ const USAGE: &str = "usage: seawall-gatewayd --socket <path> --record <dir> --in
                      --read-key <file> \
                      [--operators-group <name>] [--approvers-group <name>] \
                      [--config <file>] [--executor-socket <path>] \
-                     [--lookup-socket <path>] [--advisories-dir <dir>]";
+                     [--lookup-socket <path>] [--advisories-dir <dir>] [--content <dir>]";
 
 /// The gateway operations of the design, in its order.
-const OPERATIONS: [&str; 14] = [
+const OPERATIONS: [&str; 17] = [
     "scope_check",
     "check",
     "status",
@@ -127,10 +138,19 @@ const OPERATIONS: [&str; 14] = [
     "evidence_export",
     "advisories_import",
     "advisories_status",
+    "draft_add",
+    "check_approve",
+    "check_withdraw",
 ];
 
 /// The operations that only an approver can run.
-const APPROVER_ONLY: [&str; 3] = ["fix_approve", "fix_reverse", "resume"];
+const APPROVER_ONLY: [&str; 5] = [
+    "fix_approve",
+    "fix_reverse",
+    "resume",
+    "check_approve",
+    "check_withdraw",
+];
 
 /// The arguments of the service.
 #[derive(Debug, PartialEq)]
@@ -159,6 +179,8 @@ struct Config {
     lookup_socket: PathBuf,
     /// The folder of the kept copy of the security data.
     advisories_dir: PathBuf,
+    /// The folder of the stored content, written at `draft_add` and read at `check_approve`.
+    content: PathBuf,
 }
 
 /// Parses the arguments after the program name. An unknown, repeated or missing argument is an
@@ -177,6 +199,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
     let mut executor_socket = None;
     let mut lookup_socket = None;
     let mut advisories_dir = None;
+    let mut content = None;
     let mut args = args.into_iter();
     while let Some(name) = args.next() {
         let slot = match name.as_str() {
@@ -193,6 +216,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             "--executor-socket" => &mut executor_socket,
             "--lookup-socket" => &mut lookup_socket,
             "--advisories-dir" => &mut advisories_dir,
+            "--content" => &mut content,
             _ => return Err(format!("unknown argument {name}")),
         };
         let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
@@ -223,6 +247,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> 
             .into(),
         advisories_dir: advisories_dir
             .unwrap_or_else(|| "/var/lib/seawall/advisories".into())
+            .into(),
+        content: content
+            .unwrap_or_else(|| "/var/lib/seawall/content".into())
             .into(),
     })
 }
@@ -409,6 +436,12 @@ enum Verdict {
     AdvisoriesImport,
     /// Answer `advisories_status`.
     AdvisoriesStatus,
+    /// Run `draft_add` for this text, with the `source` of an import as the caller states it.
+    DraftAdd { text: String, source: Option<Value> },
+    /// Run `check_approve` for the draft with this digest.
+    CheckApprove(String),
+    /// Run `check_withdraw` for this check id.
+    CheckWithdraw(String),
 }
 
 /// What the gateway decided about one request.
@@ -417,56 +450,87 @@ struct Decision {
     verdict: Verdict,
     /// The `op` string of the request, when it has one.
     action: Option<String>,
-    /// The request as the record keeps it.
+    /// The request as the record keeps it: the object without its field `text`, or `null` for a
+    /// line that is not an object.
     request: Value,
+    /// What the record keeps of a line that is not an object: the number of bytes that were read
+    /// and their SHA-256. Such a line can be a broken `draft_add` with a secret, so nothing of its
+    /// text is kept.
+    unread: Option<Value>,
 }
 
-/// The line as a lossy UTF-8 string, cut to `MAX_LINE` bytes at a character boundary.
-fn lossy(bytes: &[u8]) -> Value {
-    let mut s = String::from_utf8_lossy(bytes).into_owned();
-    if s.len() > MAX_LINE {
-        let mut end = MAX_LINE;
-        while !s.is_char_boundary(end) {
-            end -= 1;
+impl Decision {
+    /// The refusal of a line that is not a JSON object.
+    fn unread(reason: &'static str, bytes: &[u8]) -> Decision {
+        Decision {
+            verdict: Verdict::Refuse(reason),
+            action: None,
+            request: Value::Null,
+            unread: Some(json!({ "bytes": bytes.len(), "sha256": content::digest(bytes) })),
         }
-        s.truncate(end);
     }
-    Value::from(s)
+}
+
+/// Whether the `source` of a `draft_add` has the form of an import: exactly the keys `kind`, which
+/// is `osv`, `sha256`, the digest of the imported record, `osv_id`, its id, and `map`, the binary
+/// packages of each source package. Nothing checks the values further: an operator can also add any
+/// file as a person.
+fn valid_source(source: &Value) -> bool {
+    let Some(fields) = source.as_object() else {
+        return false;
+    };
+    let text = |key: &str| fields.get(key).and_then(Value::as_str);
+    let strings = |v: &Value| {
+        v.as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string))
+    };
+    fields.len() == 4
+        && text("kind") == Some("osv")
+        && text("sha256").is_some_and(drafts::valid_digest)
+        && text("osv_id").is_some_and(|id| !id.is_empty())
+        && fields
+            .get("map")
+            .and_then(Value::as_object)
+            .is_some_and(|map| map.values().all(strings))
 }
 
 /// Checks one request. The reasons come in this order: `line_too_long`, `no_role`,
 /// `malformed_request`, `unknown_operation`, `not_allowed` and `not_available`. A
 /// `scope_check`, `check` or `report` whose `target` is there but not a string is
-/// `malformed_request`, and so is a `check` whose `profile` is there but not a string, a `status` whose `corr` or
-/// `target` is not a string or whose `results` is not a bool, a `status` with `results` true and
-/// no `target`, a `status` whose `from` is not a non-negative integer or comes without `results`,
-/// and a `fix_plan` without a `target` and a `check` string or with an `argument` that is not a
-/// string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse` without a `plan_id`
-/// string. A `fix_approve` without a `signature` string that is not empty is refused later, with
-/// `signature_missing`. `stop`, `resume`, `retest`, `advisories_import` and
-/// `advisories_status` take no field, and other fields are ignored. A `status` without `corr`
-/// asks for the current state of a target, which is not built yet. It and every other operation that is not built yet are refused as `not_available`.
+/// `malformed_request`, and so is a `check` whose `profile` is there but not a string, a `status`
+/// whose `corr` or `target` is not a string or whose `results` is not a bool, a `status` with
+/// `results` true and no `target`, a `status` whose `from` is not a non-negative integer or comes
+/// without `results`, and a `fix_plan` without a `target` and a `check` string or with an
+/// `argument` that is not a string or `null`, and a `plan_show`, `fix_approve` or `fix_reverse`
+/// without a `plan_id` string. A `fix_approve` without a `signature` string that is not empty is
+/// refused later, with `signature_missing`. `stop`, `resume`, `retest`, `advisories_import` and
+/// `advisories_status` take no field, and other fields are ignored. A `draft_add` without a `text`
+/// string or with a `source` that is neither `null` nor of the form of [`valid_source`], a
+/// `check_approve` without a `digest` string and a `check_withdraw` without an `id` string are
+/// `malformed_request` too. A `status` without `corr` asks for the current state of a target, which
+/// is not built yet. It and every other operation that is not built yet are refused as
+/// `not_available`.
+///
+/// The text of a draft can hold a secret, so the record never keeps it, whatever the verdict. The
+/// field `text` is left out for every `op`, because a misspelled one can be a `draft_add`, and a
+/// line that is not an object leaves only its length and its digest.
 fn decide(line: &Line, role: Option<Role>) -> Decision {
     let bytes = match line {
-        Line::TooLong(bytes) => {
-            return Decision {
-                verdict: Verdict::Refuse("line_too_long"),
-                action: None,
-                request: lossy(bytes),
-            };
-        }
+        Line::TooLong(bytes) => return Decision::unread("line_too_long", bytes),
         Line::Complete(bytes) => bytes,
     };
-    // Not UTF-8 or not JSON: the record keeps the line as a string.
     let parsed = std::str::from_utf8(bytes)
         .ok()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let action = parsed
-        .as_ref()
-        .and_then(Value::as_object)
-        .and_then(|o| o.get("op"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(Value::is_object);
+    let Some(mut request) = parsed else {
+        let reason = match role {
+            None => "no_role",
+            Some(_) => "malformed_request",
+        };
+        return Decision::unread(reason, bytes);
+    };
+    let action = request.get("op").and_then(Value::as_str).map(str::to_owned);
     let verdict = match (role, &action) {
         (None, _) => Verdict::Refuse("no_role"),
         (_, None) => Verdict::Refuse("malformed_request"),
@@ -475,7 +539,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         }
         (Some(role), Some(op)) if !role.allows(op) => Verdict::Refuse("not_allowed"),
         (Some(_), Some(op)) if matches!(op.as_str(), "scope_check" | "check" | "report") => {
-            let string = |name: &str| match parsed.as_ref().and_then(|v| v.get(name)) {
+            let string = |name: &str| match request.get(name) {
                 None => Ok(None),
                 Some(Value::String(s)) => Ok(Some(s.clone())),
                 Some(_) => Err(()),
@@ -491,7 +555,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
             }
         }
         (Some(_), Some(op)) if op == "status" => {
-            let field = |name: &str| parsed.as_ref().and_then(|v| v.get(name));
+            let field = |name: &str| request.get(name);
             let results = match field("results") {
                 None => Ok(false),
                 Some(Value::Bool(b)) => Ok(*b),
@@ -533,7 +597,7 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
                 "fix_plan" | "plan_show" | "fix_approve" | "fix_reverse"
             ) =>
         {
-            let field = |name: &str| parsed.as_ref().and_then(|v| v.get(name));
+            let field = |name: &str| request.get(name);
             let string = |name: &str| field(name).and_then(Value::as_str).map(str::to_owned);
             let argument = match field("argument") {
                 None | Some(Value::Null) => Ok(None),
@@ -563,12 +627,36 @@ fn decide(line: &Line, role: Option<Role>) -> Decision {
         (Some(_), Some(op)) if op == "retest" => Verdict::Retest,
         (Some(_), Some(op)) if op == "advisories_import" => Verdict::AdvisoriesImport,
         (Some(_), Some(op)) if op == "advisories_status" => Verdict::AdvisoriesStatus,
+        (Some(_), Some(op))
+            if matches!(
+                op.as_str(),
+                "draft_add" | "check_approve" | "check_withdraw"
+            ) =>
+        {
+            let field = |name: &str| request.get(name);
+            let string = |name: &str| field(name).and_then(Value::as_str).map(str::to_owned);
+            let source = field("source").filter(|source| !source.is_null());
+            let verdict = match op.as_str() {
+                "draft_add" if !source.is_none_or(valid_source) => None,
+                "draft_add" => string("text").map(|text| Verdict::DraftAdd {
+                    text,
+                    source: source.cloned(),
+                }),
+                "check_approve" => string("digest").map(Verdict::CheckApprove),
+                _ => string("id").map(Verdict::CheckWithdraw),
+            };
+            verdict.unwrap_or(Verdict::Refuse("malformed_request"))
+        }
         _ => Verdict::Refuse("not_available"),
     };
+    if let Some(fields) = request.as_object_mut() {
+        fields.remove("text");
+    }
     Decision {
         verdict,
         action,
-        request: parsed.unwrap_or_else(|| lossy(bytes)),
+        request,
+        unread: None,
     }
 }
 
@@ -719,6 +807,15 @@ fn request_inputs(caller: &Caller, request: &Value) -> Value {
         },
         "request": request,
     })
+}
+
+/// The response of a refusal: the reason and the fingerprint of its line, or `record_failed` when the
+/// line could not be written.
+fn refused(reason: &str, fingerprint: Option<String>) -> Value {
+    match fingerprint {
+        Some(fingerprint) => json!({ "ok": false, "error": reason, "fingerprint": fingerprint }),
+        None => record_failed(),
+    }
 }
 
 /// The response when a record line could not be written.
@@ -961,6 +1058,21 @@ struct Gateway {
     runs: Mutex<Vec<ActiveRun>>,
     /// The security data in use and its kept copy.
     advisories: advisories::Store,
+    /// The drafts and the approved check files. An operation on them holds the lock from its first
+    /// look at the state to the change of it, so the order of the lines is the order of the
+    /// decisions. It takes the writer lock inside this one, and nothing takes them the other way
+    /// round.
+    approvals: Mutex<HeldApprovals>,
+}
+
+/// The state of the check files, and whether it can be trusted.
+#[derive(Default)]
+struct HeldApprovals {
+    approvals: Approvals,
+    /// Set after a failed append of a line of the state, which can have left its line in the
+    /// record, and after a panic with the lock held. The next operation then reads the state from
+    /// the record again before it decides.
+    stale: bool,
 }
 
 /// A run that is going.
@@ -1286,16 +1398,23 @@ impl Gateway {
             verdict,
             action,
             request,
+            unread,
         } = decision;
         match verdict {
-            Verdict::Refuse(reason) => self.refuse(
-                caller,
-                action.as_deref(),
-                &request,
-                None,
-                reason,
-                json!({ "reason": reason }),
-            ),
+            Verdict::Refuse(reason) => {
+                let mut inputs = request_inputs(caller, &request);
+                if let Some(unread) = unread {
+                    inputs["unread"] = unread;
+                }
+                let entry = Entry {
+                    kind: Kind::Refusal,
+                    target: None,
+                    outputs: json!({ "reason": reason }),
+                    state: None,
+                };
+                let line = self.write_inputs(action.as_deref(), inputs, None, entry);
+                refused(reason, line.map(|(fingerprint, _)| fingerprint))
+            }
             Verdict::ScopeCheck(name) => self.scope_check(caller, &request, name),
             Verdict::Check { target, profile } => self.check(caller, &request, target, profile),
             Verdict::Status {
@@ -1332,7 +1451,245 @@ impl Gateway {
                     Err(response) => response,
                 }
             }
+            Verdict::DraftAdd { text, source } => self.draft_add(caller, &request, &text, source),
+            Verdict::CheckApprove(digest) => self.check_approve(caller, &request, &digest),
+            Verdict::CheckWithdraw(id) => self.check_withdraw(caller, &request, &id),
         }
+    }
+
+    /// Runs `draft_add`: it stores the text under its digest, valid or not, and writes one `draft`
+    /// line that says which. The line comes after the file is on disk, so a line never names a
+    /// file that was not written.
+    ///
+    /// The bytes of a file that is approved now are not refused as `id_taken`: they can replace a
+    /// lost or damaged file, and the approval stays as it is.
+    fn draft_add(
+        &self,
+        caller: &Caller,
+        request: &Value,
+        text: &str,
+        source: Option<Value>,
+    ) -> Value {
+        let action = "draft_add";
+        if text.len() > drafts::MAX_TEXT {
+            return self.refuse_file(caller, action, request, "input_too_large", None);
+        }
+        if !drafts::is_text(text) {
+            return self.refuse_file(caller, action, request, "input_not_text", None);
+        }
+        let DraftFile { id, check } = drafts::read_draft(text);
+        let Some(mut held) = self.current_approvals() else {
+            return record_failed();
+        };
+        let approved = held
+            .approvals
+            .is_approved(&content::digest(text.as_bytes()));
+        if let Some(id) = &id
+            && !approved
+            && held.approvals.is_taken(id, &self.library)
+        {
+            return self.refuse_file(caller, action, request, "id_taken", Some(id));
+        }
+        let Stored { digest, written } = match content::write(&self.config.content, text.as_bytes())
+        {
+            Ok(stored) => stored,
+            Err(e) => {
+                eprintln!("seawall-gatewayd: storing a draft: {e}");
+                return self.refuse_file(caller, action, request, "content_failed", id.as_deref());
+            }
+        };
+        let origin = if source.is_some() { "osv" } else { "person" };
+        let (valid, invalid) = (check.is_ok(), check.as_ref().err());
+        let packages: Vec<Value> = check
+            .iter()
+            .flat_map(checks::draft::triples)
+            .map(|triple| {
+                json!({
+                    "package": triple.package,
+                    "distribution": triple.distribution,
+                    "fixed_version": triple.fixed_version,
+                })
+            })
+            .collect();
+        let inputs = json!({ "id": id, "origin": origin, "source": source });
+        let outputs = json!({
+            "digest": digest,
+            "valid": valid,
+            "reason": invalid.map(|invalid| &invalid.recorded),
+            "packages": packages,
+            // Only a draft of a model has marks.
+            "marks": null,
+        });
+        let line = self.write_file_line(caller, action, request, Kind::Draft, inputs, outputs);
+        let Some(fingerprint) = line else {
+            held.stale = true;
+            return record_failed();
+        };
+        let origin = origin.to_owned();
+        let draft = held
+            .approvals
+            .drafted(digest.clone(), Draft { id, origin, valid });
+        json!({
+            "ok": true,
+            "digest": digest,
+            "id": draft.id,
+            "valid": valid,
+            "reason": invalid.map(|invalid| &invalid.message),
+            // The one that counts, which an earlier draft of the same bytes can have set.
+            "origin": draft.origin,
+            "approved": approved,
+            "repaired": approved && written,
+            "fingerprint": fingerprint,
+        })
+    }
+
+    /// Runs `check_approve`: one `approval` line, which approves the exact bytes that the digest
+    /// names. It needs the approver role and no signature, because an approved file can only report
+    /// and never changes a target.
+    fn check_approve(&self, caller: &Caller, request: &Value, digest: &str) -> Value {
+        let action = "check_approve";
+        let Some(mut held) = self.current_approvals() else {
+            return record_failed();
+        };
+        let content = |digest: &str| content::read(&self.config.content, digest);
+        let approval = match held.approvals.approve(digest, &self.library, content) {
+            Ok(approval) => approval,
+            Err(Refused { reason, id }) => {
+                return self.refuse_file(caller, action, request, reason, id.as_deref());
+            }
+        };
+        let id = approval.id;
+        let inputs = json!({ "digest": digest });
+        let outputs = json!({
+            "id": id,
+            "class": drafts::APPROVED_CLASS,
+            "origin": approval.origin,
+        });
+        let line = self.write_file_line(caller, action, request, Kind::Approval, inputs, outputs);
+        let Some(fingerprint) = line else {
+            held.stale = true;
+            return record_failed();
+        };
+        let response =
+            json!({ "ok": true, "id": id, "digest": digest, "fingerprint": fingerprint });
+        held.approvals.approved(id, Some(digest.to_owned()));
+        response
+    }
+
+    /// Runs `check_withdraw`: one `withdrawal` line. The id stays taken, so it never names other
+    /// bytes.
+    fn check_withdraw(&self, caller: &Caller, request: &Value, id: &str) -> Value {
+        let action = "check_withdraw";
+        let Some(mut held) = self.current_approvals() else {
+            return record_failed();
+        };
+        let digest = match held.approvals.withdraw(id) {
+            Ok(digest) => digest,
+            Err(Refused { reason, id }) => {
+                return self.refuse_file(caller, action, request, reason, id.as_deref());
+            }
+        };
+        let inputs = json!({ "id": id });
+        let outputs = json!({ "digest": digest });
+        let line = self.write_file_line(caller, action, request, Kind::Withdrawal, inputs, outputs);
+        let Some(fingerprint) = line else {
+            held.stale = true;
+            return record_failed();
+        };
+        held.approvals.withdrawn(id);
+        json!({ "ok": true, "id": id, "digest": digest, "fingerprint": fingerprint })
+    }
+
+    /// Writes the line of a check file, with these `fields` beside the caller and the request in its
+    /// `inputs`. It returns the fingerprint of the line, or `None` when the write failed.
+    fn write_file_line(
+        &self,
+        caller: &Caller,
+        action: &str,
+        request: &Value,
+        kind: Kind,
+        fields: Value,
+        outputs: Value,
+    ) -> Option<String> {
+        let mut inputs = request_inputs(caller, request);
+        if let (Value::Object(inputs), Value::Object(fields)) = (&mut inputs, fields) {
+            inputs.extend(fields);
+        }
+        let entry = Entry {
+            kind,
+            target: None,
+            outputs,
+            state: None,
+        };
+        self.write_inputs(Some(action), inputs, None, entry)
+            .map(|(fingerprint, _)| fingerprint)
+    }
+
+    /// Refuses an operation on a check file. The line names the id of the file when it is known.
+    fn refuse_file(
+        &self,
+        caller: &Caller,
+        action: &str,
+        request: &Value,
+        reason: &str,
+        id: Option<&str>,
+    ) -> Value {
+        let mut outputs = json!({ "reason": reason });
+        if let Some(id) = id {
+            outputs["id"] = Value::from(id);
+        }
+        self.refuse(caller, Some(action), request, None, reason, outputs)
+    }
+
+    /// The lock on the state of the check files, with the state as the record has it. `None` when
+    /// the state had to be read again and that failed: the operation then decides nothing, and the
+    /// next one tries again.
+    fn current_approvals(&self) -> Option<MutexGuard<'_, HeldApprovals>> {
+        let mut held = self.lock_approvals();
+        if held.stale {
+            match self.read_approvals(&held.approvals) {
+                Ok(approvals) => {
+                    *held = HeldApprovals {
+                        approvals,
+                        stale: false,
+                    };
+                }
+                Err(e) => {
+                    eprintln!("seawall-gatewayd: reading the check files of the record: {e}");
+                    // The writer can belong to a folder that is not the record. The next append
+                    // opens the record again.
+                    *self.lock_record() = None;
+                    return None;
+                }
+            }
+        }
+        Some(held)
+    }
+
+    /// The lock on the state of the check files. A panic with the lock held can have left the state
+    /// behind the record, so the state is then stale. The poison is cleared, so one panic causes one
+    /// new read and not one for each later operation.
+    fn lock_approvals(&self) -> MutexGuard<'_, HeldApprovals> {
+        self.approvals.lock().unwrap_or_else(|poisoned| {
+            self.approvals.clear_poison();
+            let mut held = poisoned.into_inner();
+            held.stale = true;
+            held
+        })
+    }
+
+    /// Reads the state of the check files from the record. It refuses a record that is not the one
+    /// that the state `old` came from.
+    fn read_approvals(&self, old: &Approvals) -> Result<Approvals, String> {
+        // A failed append can have left a torn tail, which an open removes and a read refuses.
+        self.open_writer(&mut self.lock_record())?;
+        let mut approvals = Approvals::default();
+        self.read_record(|line| approvals.line(&line))
+            .map_err(|e| e.to_string())?;
+        if !approvals.follows(old) {
+            return Err("the record lacks a line that it had before".into());
+        }
+        Ok(approvals)
     }
 
     /// Runs `stop` or `resume`: one `control` line, then the flag. A `stop` also stops each run
@@ -1487,12 +1844,7 @@ impl Gateway {
             outputs,
             state: None,
         };
-        match self.write(caller, action, request, entry) {
-            Some(fingerprint) => {
-                json!({ "ok": false, "error": reason, "fingerprint": fingerprint })
-            }
-            None => record_failed(),
-        }
+        refused(reason, self.write(caller, action, request, entry))
     }
 
     /// The targets of a request: the named target, or every target of the scope file in file
@@ -2300,7 +2652,7 @@ impl Gateway {
 
     /// The run table. A poisoned lock keeps its value: the table holds no state that a panic
     /// can leave half changed.
-    fn lock_runs(&self) -> std::sync::MutexGuard<'_, Vec<ActiveRun>> {
+    fn lock_runs(&self) -> MutexGuard<'_, Vec<ActiveRun>> {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -2383,7 +2735,7 @@ impl Gateway {
 
     /// The writer lock. A poisoned lock drops the writer, so the next append opens the record
     /// again: a panic with the lock held may have left the writer in an unknown state.
-    fn lock_record(&self) -> std::sync::MutexGuard<'_, Option<Writer>> {
+    fn lock_record(&self) -> MutexGuard<'_, Option<Writer>> {
         self.record.lock().unwrap_or_else(|poisoned| {
             self.record.clear_poison();
             let mut record = poisoned.into_inner();
@@ -2393,15 +2745,29 @@ impl Gateway {
     }
 
     /// Appends the event with the writer lock held and gives the fingerprint and the `seq` of its
-    /// line. It opens the record again when there is no writer, and drops the writer after a
-    /// failed append, so a writer that could not roll back never blocks later requests. It does
-    /// not create a record folder that has gone, so a removed record never restarts its chain
-    /// unseen.
+    /// line. It drops the writer after a failed append, so a writer that could not roll back never
+    /// blocks later requests.
     fn append(
         &self,
         record: &mut Option<Writer>,
         event: &mut Event,
     ) -> Result<(String, u64), String> {
+        let writer = self.open_writer(record)?;
+        // The time is read with the lock held, so it never goes back as `seq` goes up.
+        event.time = now();
+        match writer.append(event) {
+            Ok(fingerprint) => Ok((fingerprint, writer.seq())),
+            Err(e) => {
+                *record = None;
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// The writer, with the writer lock held. It opens the record again when there is no writer,
+    /// which removes a torn tail. It does not create a record folder that has gone, so a removed
+    /// record never restarts its chain unseen.
+    fn open_writer<'r>(&self, record: &'r mut Option<Writer>) -> Result<&'r mut Writer, String> {
         let writer = match record.take() {
             Some(writer) => writer,
             None => {
@@ -2412,16 +2778,7 @@ impl Gateway {
                     .map_err(|e| format!("opening the record again: {e}"))?
             }
         };
-        let writer = record.insert(writer);
-        // The time is read with the lock held, so it never goes back as `seq` goes up.
-        event.time = now();
-        match writer.append(event) {
-            Ok(fingerprint) => Ok((fingerprint, writer.seq())),
-            Err(e) => {
-                *record = None;
-                Err(e.to_string())
-            }
-        }
+        Ok(record.insert(writer))
     }
 
     /// Serves one connection of the user `uid` until its end, a read error, a request line that
@@ -3184,27 +3541,16 @@ impl recover::ReadPending for LivePending<'_> {
     }
 }
 
-/// Reads the whole record, sets the stop state from the last `control` line, settles the
-/// unfinished fix actions, writes one `outcome` line for each, and keeps the plans that stay
-/// open in the plan table. A record that cannot be read or a line that cannot be written ends
-/// the start: a gateway that started anyway would forget the unfinished actions. It returns what
-/// the record says about the imports of security data, from the same read.
-fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) -> advisories::Recorded {
-    let mut scanner = recover::Scanner::default();
-    let mut recorded = advisories::Recorded::default();
-    let read = evidence::read_chain(&config.record, |line| {
-        scanner.line(&line);
-        recorded.line(&line);
-    });
-    if let Err(e) = read {
-        fail(format_args!("cannot read the record: {e}"));
-    }
-    let scan = scanner.finish();
+/// Sets the stop state that the scan of the record found, settles the unfinished fix actions,
+/// writes one `outcome` line for each, and keeps the plans that stay open in the plan table. A
+/// line that cannot be written ends the start: a gateway that started anyway would forget the
+/// unfinished actions.
+fn recover(config: &Config, scan: recover::Scan, writer: &mut Writer, plans: &fix_flow::Table) {
     if scan.stopped {
         plans.stop();
     }
     if scan.open.is_empty() {
-        return recorded;
+        return;
     }
     let resolution = with_ssh(&config.read_key, |ssh| {
         let mut read = LivePending {
@@ -3240,7 +3586,6 @@ fn recover(config: &Config, writer: &mut Writer, plans: &fix_flow::Table) -> adv
     for (plan, state) in resolution.restore {
         plans.restore(plan, state);
     }
-    recorded
 }
 
 /// Checks that the library has checks in the profile `strict`, which holds every check. Without
@@ -3270,9 +3615,12 @@ fn main() {
     if let Err(e) = strict_profile(&library) {
         fail(format_args!("the built-in check library: {e}"));
     }
+    let found = startup::read(&config.record)
+        .unwrap_or_else(|e| fail(format_args!("cannot read the record: {e}")));
+    content::sweep(&config.content);
     // Recovery ends before the socket binds, so no request runs before it.
     let plans = fix_flow::Table::default();
-    let recorded = recover(&config, &mut writer, &plans);
+    recover(&config, found.scan, &mut writer, &plans);
     let gateway = Arc::new(Gateway {
         advisories: advisories::Store::new(config.advisories_dir.clone()),
         config,
@@ -3281,9 +3629,13 @@ fn main() {
         plans,
         control: Mutex::new(()),
         runs: Mutex::new(Vec::new()),
+        approvals: Mutex::new(HeldApprovals {
+            approvals: found.approvals,
+            stale: false,
+        }),
     });
     // The import ends before the socket binds too, so the first request finds the data.
-    if let Err(e) = gateway.import_at_start(recorded) {
+    if let Err(e) = gateway.import_at_start(found.recorded) {
         fail(e);
     }
     let listener = bind(&gateway.config.socket);
@@ -3549,7 +3901,10 @@ mod tests {
     fn roles_allow_their_operations() {
         for op in OPERATIONS {
             assert!(Role::Approver.allows(op), "{op}");
-            let approver_only = matches!(op, "fix_approve" | "fix_reverse" | "resume");
+            let approver_only = matches!(
+                op,
+                "fix_approve" | "fix_reverse" | "resume" | "check_approve" | "check_withdraw"
+            );
             assert_eq!(Role::Operator.allows(op), !approver_only, "{op}");
         }
     }
@@ -3697,6 +4052,35 @@ mod tests {
                 "malformed_request",
             ),
             (&complete(r#"{"op":"check"}"#), None, "no_role"),
+            (&complete(r#"{"op":"draft_add"}"#), None, "no_role"),
+            (&complete(r#"{"op":"draft_add"}"#), op, "malformed_request"),
+            (
+                &complete(r#"{"op":"draft_add","text":5}"#),
+                ap,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"check_approve"}"#), op, "not_allowed"),
+            (
+                &complete(r#"{"op":"check_approve"}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"check_approve","digest":5}"#),
+                ap,
+                "malformed_request",
+            ),
+            (&complete(r#"{"op":"check_withdraw"}"#), op, "not_allowed"),
+            (
+                &complete(r#"{"op":"check_withdraw"}"#),
+                ap,
+                "malformed_request",
+            ),
+            (
+                &complete(r#"{"op":"check_withdraw","id":null}"#),
+                ap,
+                "malformed_request",
+            ),
             (
                 &complete(r#"{"op":"check","target":5}"#),
                 op,
@@ -3715,6 +4099,143 @@ mod tests {
                 "{line:?} {role:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_draft_add_carries_its_text_and_source() {
+        let source = json!({
+            "kind": "osv",
+            "sha256": "a".repeat(64),
+            "osv_id": "DSA-1-1",
+            "map": { "src": ["bin-1", "bin-2"], "other": [] },
+        });
+        for role in [Role::Operator, Role::Approver] {
+            for (sent, kept) in [
+                (None, None),
+                (Some(Value::Null), None),
+                (Some(source.clone()), Some(source.clone())),
+            ] {
+                let mut request = json!({ "op": "draft_add", "text": "a secret", "x": 1 });
+                if let Some(sent) = sent {
+                    request["source"] = sent;
+                }
+                let decision = decide(&complete(&request.to_string()), Some(role));
+                assert_eq!(
+                    decision.verdict,
+                    Verdict::DraftAdd {
+                        text: "a secret".into(),
+                        source: kept,
+                    }
+                );
+                request.as_object_mut().unwrap().remove("text");
+                assert_eq!(decision.request, request);
+            }
+        }
+        // Each other form of the source is refused.
+        let mut bad = vec![json!("osv"), json!([]), json!({}), json!(false)];
+        for (key, value) in [
+            ("kind", json!("cve")),
+            ("sha256", json!("A".repeat(64))),
+            ("sha256", json!("a".repeat(63))),
+            ("osv_id", json!("")),
+            ("osv_id", json!(5)),
+            ("map", json!([])),
+            ("map", json!({ "src": "bin" })),
+            ("map", json!({ "src": [5] })),
+            ("extra", json!(null)),
+        ] {
+            let mut source = source.clone();
+            source[key] = value;
+            bad.push(source);
+        }
+        for key in ["kind", "sha256", "osv_id", "map"] {
+            let mut source = source.clone();
+            source.as_object_mut().unwrap().remove(key);
+            bad.push(source);
+        }
+        for source in bad {
+            let request = json!({ "op": "draft_add", "text": "a", "source": source });
+            assert_eq!(
+                decide(&complete(&request.to_string()), Some(Role::Operator)).verdict,
+                Verdict::Refuse("malformed_request"),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_decision_keeps_the_text_of_an_object() {
+        for (request, role) in [
+            (r#"{"op":"draft_add","text":"a secret"}"#, None),
+            // A misspelled operation, one of another type and one that takes no text.
+            (
+                r#"{"op":"draft_ad","text":"a secret"}"#,
+                Some(Role::Operator),
+            ),
+            (
+                r#"{"op":["draft_add"],"text":"a secret"}"#,
+                Some(Role::Operator),
+            ),
+            (r#"{"text":"a secret"}"#, Some(Role::Operator)),
+            (r#"{"op":"resume","text":"a secret"}"#, Some(Role::Operator)),
+            (
+                r#"{"op":"draft_add","text":["a secret"]}"#,
+                Some(Role::Operator),
+            ),
+            (
+                r#"{"op":"draft_add","text":"a secret","source":5}"#,
+                Some(Role::Operator),
+            ),
+        ] {
+            let decision = decide(&complete(request), role);
+            assert!(matches!(decision.verdict, Verdict::Refuse(_)));
+            let mut kept: Value = serde_json::from_str(request).unwrap();
+            kept.as_object_mut().unwrap().remove("text");
+            assert_eq!(decision.request, kept);
+            assert_eq!(decision.unread, None);
+        }
+    }
+
+    #[test]
+    fn a_line_that_is_not_an_object_keeps_its_length_and_digest() {
+        let mut lines: Vec<Line> = [
+            r#"{"op":"draft_add","text":"a secret""#,
+            r#"{"op":"draft_add","text":"a secret \q"}"#,
+            r#"["draft_add","a secret"]"#,
+            r#""a secret""#,
+            "null",
+            "",
+        ]
+        .map(complete)
+        .into();
+        lines.push(Line::Complete(
+            b"{\"op\":\"draft_add\",\"text\":\"a secret \xff\"}".to_vec(),
+        ));
+        lines.push(Line::TooLong(vec![b'a'; MAX_LINE + 1]));
+        for line in lines {
+            let (Line::Complete(bytes) | Line::TooLong(bytes)) = &line;
+            let unread = json!({ "bytes": bytes.len(), "sha256": content::digest(bytes) });
+            for role in [None, Some(Role::Operator)] {
+                let decision = decide(&line, role);
+                assert!(matches!(decision.verdict, Verdict::Refuse(_)));
+                assert_eq!(decision.action, None);
+                assert_eq!(decision.request, Value::Null);
+                assert_eq!(decision.unread.as_ref(), Some(&unread), "{line:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn check_approve_and_check_withdraw_carry_their_field() {
+        let verdict = |request: &str| decide(&complete(request), Some(Role::Approver)).verdict;
+        assert_eq!(
+            verdict(r#"{"op":"check_approve","digest":"any text"}"#),
+            Verdict::CheckApprove("any text".into())
+        );
+        assert_eq!(
+            verdict(r#"{"op":"check_withdraw","id":"a"}"#),
+            Verdict::CheckWithdraw("a".into())
+        );
     }
 
     #[test]
@@ -4107,11 +4628,6 @@ mod tests {
         let d = decide(&complete(r#"{"op":"status","x":1.5}"#), None);
         assert_eq!(d.action.as_deref(), Some("status"));
         assert_eq!(d.request, json!({"op": "status", "x": 1.5}));
-        let d = decide(&complete("not json"), None);
-        assert_eq!(d.action, None);
-        assert_eq!(d.request, json!("not json"));
-        let d = decide(&Line::TooLong(vec![b'a'; MAX_LINE + 1]), None);
-        assert_eq!(d.request.as_str().map(str::len), Some(MAX_LINE));
     }
 
     #[test]
@@ -4170,21 +4686,24 @@ mod tests {
             config.advisories_dir,
             PathBuf::from("/var/lib/seawall/advisories")
         );
+        assert_eq!(config.content, PathBuf::from("/var/lib/seawall/content"));
         let config = parse_args(args(&format!(
             "{base} --config f.toml --executor-socket x.sock --lookup-socket l.sock \
-             --advisories-dir d"
+             --advisories-dir a --content d"
         )))
         .unwrap();
         assert_eq!(config.config_file, PathBuf::from("f.toml"));
         assert_eq!(config.executor_socket, PathBuf::from("x.sock"));
         assert_eq!(config.lookup_socket, PathBuf::from("l.sock"));
-        assert_eq!(config.advisories_dir, PathBuf::from("d"));
+        assert_eq!(config.advisories_dir, PathBuf::from("a"));
         assert!(
             parse_args(args(&format!(
                 "{base} --advisories-dir a --advisories-dir b"
             )))
             .is_err()
         );
+        assert_eq!(config.content, PathBuf::from("d"));
+        assert!(parse_args(args(&format!("{base} --content a --content b"))).is_err());
         assert!(parse_args(args(&format!("{base} --lookup-socket a --lookup-socket b"))).is_err());
         assert!(parse_args(args(&format!("{base} --config a --config b"))).is_err());
         assert!(parse_args(args(&format!("{base} --executor-socket"))).is_err());
@@ -4299,6 +4818,7 @@ mod tests {
                 executor_socket: dir.join("x.sock"),
                 lookup_socket: dir.join("l.sock"),
                 advisories_dir: dir.join("kept"),
+                content: dir.join("content"),
             },
             advisories: advisories::Store::new(dir.join("kept")),
             library: Library::built_in().unwrap(),
@@ -4306,6 +4826,7 @@ mod tests {
             plans: fix_flow::Table::default(),
             control: Mutex::new(()),
             runs: Mutex::new(Vec::new()),
+            approvals: Mutex::default(),
         };
         (Arc::new(gateway), dir)
     }
@@ -4702,6 +5223,205 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["seq"], 2);
         assert_eq!(evidence::verify_chain(&record).unwrap(), fingerprint);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Sends a request as an approver.
+    fn send(gateway: &Arc<Gateway>, request: Value) -> Value {
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        gateway.answer(
+            &caller,
+            decide(&complete(&request.to_string()), caller.role),
+        )
+    }
+
+    /// Adds a valid draft with this id.
+    fn add_draft(gateway: &Arc<Gateway>, id: &str) -> Value {
+        let text = format!(
+            r#"[[check]]
+id = "{id}"
+title = "A title"
+area = "packages"
+class = "human-only"
+exposure = "initial-access"
+distributions = ["debian 13"]
+profiles = ["baseline", "strict"]
+retest = "always"
+read = [{{ fact = "package_version", argument = "curl", finding_when = {{ version_below = "1.0" }} }}]
+advice = "Upgrade it."
+"#
+        );
+        send(gateway, json!({ "op": "draft_add", "text": text }))
+    }
+
+    /// Adds a draft with this id, approves it and gives its digest.
+    fn approve_draft(gateway: &Arc<Gateway>, id: &str) -> Value {
+        let digest = add_draft(gateway, id)["digest"].clone();
+        let approved = send(gateway, json!({ "op": "check_approve", "digest": digest }));
+        assert_eq!(approved["ok"], true, "{approved}");
+        digest
+    }
+
+    fn copy_record(from: &Path, to: &Path) {
+        fs::create_dir(to).unwrap();
+        for file in evidence::record_files(from).unwrap() {
+            fs::copy(&file, to.join(file.file_name().unwrap())).unwrap();
+        }
+    }
+
+    #[test]
+    fn check_files_wait_for_the_record_after_a_failed_write() {
+        let (gateway, dir) = test_gateway("files-stale");
+        let record = gateway.config.record.clone();
+        let saved = dir.join("saved");
+        approve_draft(&gateway, "a");
+        let b = add_draft(&gateway, "b")["digest"].clone();
+        fs::rename(&record, &saved).unwrap();
+        *gateway.lock_record() = None;
+        // The append fails, and then the read of the record.
+        let approve_b = json!({ "op": "check_approve", "digest": b });
+        let withdraw_a = json!({ "op": "check_withdraw", "id": "a" });
+        assert_eq!(send(&gateway, approve_b.clone()), record_failed());
+        assert_eq!(send(&gateway, withdraw_a.clone()), record_failed());
+        assert_eq!(add_draft(&gateway, "c"), record_failed());
+        assert!(!record.exists());
+        assert!(gateway.lock_approvals().stale);
+
+        // An empty folder in its place is not the record, and the gateway keeps its state.
+        fs::create_dir(&record).unwrap();
+        assert_eq!(send(&gateway, approve_b.clone()), record_failed());
+        assert!(gateway.lock_approvals().stale);
+        assert!(evidence::record_files(&record).unwrap().is_empty());
+        fs::remove_dir(&record).unwrap();
+
+        // The record is back, and the next operation decides from it.
+        fs::rename(&saved, &record).unwrap();
+        assert_eq!(add_draft(&gateway, "a")["approved"], true);
+        assert!(!gateway.lock_approvals().stale);
+        assert_eq!(send(&gateway, approve_b)["ok"], true);
+        assert_eq!(send(&gateway, withdraw_a)["ok"], true);
+        evidence::verify_chain(&record).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_older_copy_of_the_record_does_not_bring_a_withdrawn_file_back() {
+        let (gateway, dir) = test_gateway("files-older");
+        let record = gateway.config.record.clone();
+        approve_draft(&gateway, "a");
+        let older = dir.join("older");
+        copy_record(&record, &older);
+        let withdraw = json!({ "op": "check_withdraw", "id": "a" });
+        assert_eq!(send(&gateway, withdraw.clone())["ok"], true);
+        let whole = dir.join("whole");
+        fs::rename(&record, &whole).unwrap();
+        fs::rename(&older, &record).unwrap();
+        gateway.lock_approvals().stale = true;
+        *gateway.lock_record() = None;
+        assert_eq!(send(&gateway, withdraw.clone()), record_failed());
+        // The older copy got no line, and the writer of it is gone.
+        assert_eq!(evidence::read_all(&record).unwrap().len(), 2);
+        assert!(gateway.lock_record().is_none());
+        fs::remove_dir_all(&record).unwrap();
+        fs::rename(&whole, &record).unwrap();
+        assert_eq!(send(&gateway, withdraw)["error"], "not_approved");
+        assert_eq!(add_draft(&gateway, "a")["error"], "id_taken");
+        evidence::verify_chain(&record).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_the_state_missed_counts_after_a_failed_write() {
+        let (gateway, dir) = test_gateway("files-missed");
+        let record = gateway.config.record.clone();
+        let digest = add_draft(&gateway, "a")["digest"].clone();
+        // The line of an approval whose append reported an error, then a torn tail.
+        let caller = Caller {
+            uid: 0,
+            user: None,
+            role: Some(Role::Approver),
+        };
+        let line = gateway.write_file_line(
+            &caller,
+            "check_approve",
+            &json!({}),
+            Kind::Approval,
+            json!({ "digest": digest }),
+            json!({ "id": "a", "class": "human-only", "origin": "person" }),
+        );
+        assert!(line.is_some());
+        let last = evidence::record_files(&record).unwrap().pop().unwrap();
+        let mut file = OpenOptions::new().append(true).open(last).unwrap();
+        file.write_all(br#"{"v":4,"insta"#).unwrap();
+        *gateway.lock_record() = None;
+        gateway.lock_approvals().stale = true;
+        let again = send(&gateway, json!({ "op": "check_approve", "digest": digest }));
+        assert_eq!(again["error"], "id_taken", "{again}");
+        let withdrawn = send(&gateway, json!({ "op": "check_withdraw", "id": "a" }));
+        assert_eq!(withdrawn["digest"], digest, "{withdrawn}");
+        evidence::verify_chain(&record).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_panic_with_the_check_files_held_causes_one_read_of_the_record() {
+        let (gateway, dir) = test_gateway("files-panic");
+        // A draft that only the state has shows whether the state was read again.
+        let mark = "f".repeat(64);
+        let approve = json!({ "op": "check_approve", "digest": mark });
+        let plant = || {
+            let draft = Draft {
+                id: None,
+                origin: "person".into(),
+                valid: false,
+            };
+            gateway
+                .lock_approvals()
+                .approvals
+                .drafted(mark.clone(), draft);
+        };
+        // No content is stored under the digest, so both operations refuse it.
+        let known = |gateway: &Gateway| {
+            let held = gateway.lock_approvals();
+            held.approvals != Approvals::default()
+        };
+        plant();
+        thread::scope(|s| {
+            let poisoner = s.spawn(|| {
+                let _held = gateway.approvals.lock().unwrap();
+                panic!("poison the lock of the check files for the test");
+            });
+            assert!(poisoner.join().is_err());
+        });
+        assert!(gateway.approvals.is_poisoned());
+        assert_eq!(send(&gateway, approve.clone())["error"], "draft_unknown");
+        assert!(!gateway.approvals.is_poisoned());
+        assert!(!known(&gateway));
+        plant();
+        assert_eq!(send(&gateway, approve)["error"], "draft_unknown");
+        assert!(known(&gateway));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_draft_that_cannot_be_stored_writes_one_refusal() {
+        let (gateway, dir) = test_gateway("files-content");
+        fs::write(&gateway.config.content, b"a file").unwrap();
+        assert_eq!(add_draft(&gateway, "a")["error"], "content_failed");
+        let lines = evidence::read_all(&gateway.config.record).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["kind"], "refusal");
+        assert_eq!(
+            lines[0]["outputs"],
+            json!({ "reason": "content_failed", "id": "a" })
+        );
+        // The id is free, and the draft can be added once the folder can be used.
+        fs::remove_file(&gateway.config.content).unwrap();
+        assert_eq!(add_draft(&gateway, "a")["valid"], true);
         fs::remove_dir_all(dir).unwrap();
     }
 }

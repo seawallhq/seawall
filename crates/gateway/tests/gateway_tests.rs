@@ -112,6 +112,8 @@ fn command(socket: &Path, record: &Path, operators: &str, approvers: &str) -> Co
         .arg(dir.join("x.sock"))
         .arg("--advisories-dir")
         .arg(dir.join("kept"))
+        .arg("--content")
+        .arg(dir.join("content"))
         .args(["--operators-group", operators])
         .args(["--approvers-group", approvers])
         .stdin(Stdio::null());
@@ -361,6 +363,13 @@ fn no_role_is_refused_and_recorded() {
     assert_eq!(lines[0]["outputs"]["reason"], "no_role");
 }
 
+/// What the record keeps of a line that is not a JSON object.
+fn unread(bytes: &[u8]) -> Value {
+    use sha2::{Digest, Sha256};
+    let sum: [u8; 32] = Sha256::digest(bytes).into();
+    json!({ "bytes": bytes.len(), "sha256": gateway::scope::sum_hex(&sum) })
+}
+
 #[test]
 fn malformed_and_unknown_requests() {
     let gw = Gateway::start(NO_GROUP, &primary_group());
@@ -371,7 +380,11 @@ fn malformed_and_unknown_requests() {
     refused(&client.send(r#"{"op":"fly"}"#), "unknown_operation");
     let lines = gw.records();
     assert_eq!(lines.len(), 4);
-    assert_eq!(lines[0]["inputs"]["request"], "not json");
+    for (line, sent) in lines.iter().zip(["not json", "[1,2]"]) {
+        assert_eq!(line["inputs"]["request"], Value::Null);
+        assert_eq!(line["inputs"]["unread"], unread(sent.as_bytes()));
+    }
+    assert_eq!(lines[2]["inputs"].get("unread"), None);
     assert_eq!(lines[0]["action"], Value::Null);
     assert_eq!(lines[3]["action"], "fly");
     evidence::verify_chain(&gw.record).unwrap();
@@ -400,6 +413,10 @@ fn line_too_long_closes_the_connection() {
     let lines = gw.records();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["outputs"]["reason"], "line_too_long");
+    // One byte over the limit was read.
+    let read = unread(&vec![b'a'; 64 * 1024 + 1]);
+    assert_eq!(lines[0]["inputs"]["unread"], read);
+    assert_eq!(lines[0]["inputs"]["request"], Value::Null);
 }
 
 #[test]
@@ -6855,4 +6872,965 @@ fn a_batch_refused_before_any_connection_or_command() {
     .unwrap_err();
     assert_eq!(error.reason(), "host_key_mismatch");
     assert!(server.commands().is_empty());
+}
+
+// --- check files -------------------------------------------------------------------------------
+
+/// The text of a `human-only` file with this id, which reads the version of each package.
+fn check_file(id: &str, packages: &[&str]) -> String {
+    let reads: String = packages
+        .iter()
+        .map(|p| {
+            format!(
+                r#"{{ fact = "package_version", argument = "{p}", finding_when = {{ version_below = "1.0" }} }}, "#
+            )
+        })
+        .collect();
+    format!(
+        r#"[[check]]
+id = "{id}"
+title = "A title"
+area = "packages"
+class = "human-only"
+exposure = "initial-access"
+distributions = ["debian 13"]
+profiles = ["baseline", "strict"]
+retest = "always"
+read = [{reads}]
+advice = "Upgrade it."
+"#
+    )
+}
+
+/// The text of a file of class `reversible` that the parser takes.
+fn reversible_file(id: &str) -> String {
+    format!(
+        r#"[[check]]
+id = "{id}"
+title = "SSH offers no weak cipher"
+area = "ssh"
+class = "reversible"
+exposure = "initial-access"
+distributions = ["debian 13"]
+profiles = ["baseline", "strict"]
+read = [{{ fact = "sshd_option", argument = "ciphers", finding_when = {{ list_has_any = ["3des-cbc"] }}, unset_is = "finding" }}]
+fix = {{ step = "sshd_set", setting = "ciphers-no-weak" }}
+advice = "Remove the cipher."
+"#
+    )
+}
+
+/// A package that a built-in check reads.
+const BUILT_IN_PACKAGE: &str = "sudo";
+/// The id of a built-in check.
+const BUILT_IN_ID: &str = "ssh-password-login";
+
+fn draft_add(text: &str) -> String {
+    json!({ "op": "draft_add", "text": text }).to_string()
+}
+
+fn check_approve(digest: &str) -> String {
+    json!({ "op": "check_approve", "digest": digest }).to_string()
+}
+
+fn check_withdraw(id: &str) -> String {
+    json!({ "op": "check_withdraw", "id": id }).to_string()
+}
+
+/// Adds a draft and gives its digest.
+fn add(client: &mut Client, text: &str) -> String {
+    let response = client.send(&draft_add(text));
+    assert_eq!(response["ok"], true, "{response}");
+    response["digest"].as_str().unwrap().to_string()
+}
+
+/// Adds a draft, approves it and gives its digest.
+fn add_and_approve(client: &mut Client, text: &str) -> String {
+    let digest = add(client, text);
+    accepted(&client.send(&check_approve(&digest)));
+    digest
+}
+
+/// Asserts an accepted request of a check file.
+fn accepted(response: &Value) {
+    assert_eq!(response["ok"], true, "{response}");
+    assert_fingerprint(&response["fingerprint"]);
+}
+
+/// Sends the request, and asserts that it is refused with this reason and writes one `refusal` line
+/// with the action, the reason and the id, and no other line. So the approved files, which the
+/// record alone gives, stay as they are. No line holds the text of a draft.
+fn refused_file(gw: &Gateway, client: &mut Client, request: &str, reason: &str, id: Option<&str>) {
+    let before = gw.records().len();
+    let fingerprint = refused(&client.send(request), reason);
+    let lines = gw.records();
+    assert_eq!(lines.len(), before + 1, "{reason}");
+    let line = &lines[before];
+    let request: Value = serde_json::from_str(request).unwrap();
+    assert_eq!(line["kind"], "refusal");
+    assert_eq!(line["action"], request["op"]);
+    let mut outputs = json!({ "reason": reason });
+    if let Some(id) = id {
+        outputs["id"] = json!(id);
+    }
+    assert_eq!(line["outputs"], outputs);
+    for key in ["corr", "target", "state"] {
+        assert_eq!(line[key], Value::Null, "{key}");
+    }
+    assert_eq!(line["inputs"]["request"].get("text"), None);
+    assert_eq!(evidence::verify_chain(&gw.record).unwrap(), fingerprint);
+}
+
+fn approver_gateway() -> Gateway {
+    Gateway::start(NO_GROUP, &primary_group())
+}
+
+/// The names of the stored files. A folder that is not there has none.
+fn stored(gw: &Gateway) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(gw.dir.path("content")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[test]
+fn a_person_s_draft_is_stored_and_recorded() {
+    use std::os::unix::fs::PermissionsExt;
+    // An operator can add a draft.
+    let gw = Gateway::start(&primary_group(), NO_GROUP);
+    let text = check_file("curl-old", &["curl", "libcurl4"]);
+    let response = gw.connect().send(&draft_add(&text));
+    let digest = evidence::fingerprint(&text);
+    let lines = gw.records();
+    assert_eq!(
+        response,
+        json!({
+            "ok": true,
+            "digest": digest,
+            "id": "curl-old",
+            "valid": true,
+            "reason": null,
+            "origin": "person",
+            "approved": false,
+            "repaired": false,
+            "fingerprint": evidence::verify_chain(&gw.record).unwrap(),
+        })
+    );
+    assert_eq!(stored(&gw), [digest.as_str()]);
+    let path = gw.dir.path("content").join(&digest);
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&path), 0o640);
+    assert_eq!(mode(&gw.dir.path("content")), 0o750);
+
+    assert_eq!(lines.len(), 1);
+    let line = &lines[0];
+    assert_eq!(line["v"], 4);
+    assert_eq!(line["kind"], "draft");
+    assert_eq!(line["action"], "draft_add");
+    for key in ["corr", "target", "state"] {
+        assert_eq!(line[key], Value::Null, "{key}");
+    }
+    let caller = json!({ "uid": uid(), "user": user_name(), "role": "operator" });
+    assert_eq!(
+        line["inputs"],
+        json!({
+            "caller": caller,
+            "request": { "op": "draft_add" },
+            "id": "curl-old",
+            "origin": "person",
+            "source": null,
+        })
+    );
+    let triple = |package: &str| json!({ "package": package, "distribution": "debian 13", "fixed_version": "1.0" });
+    assert_eq!(
+        line["outputs"],
+        json!({
+            "digest": digest,
+            "valid": true,
+            "reason": null,
+            "packages": [triple("curl"), triple("libcurl4")],
+            "marks": null,
+        })
+    );
+}
+
+/// The secret that a test puts into a draft, to look for it in the record.
+const MARK: &str = "SECRET-token";
+
+/// The record files as one text.
+fn record_text(gw: &Gateway) -> String {
+    evidence::record_files(&gw.record)
+        .unwrap()
+        .iter()
+        .map(|file| fs::read_to_string(file).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_broken_draft_add_leaves_no_text_in_the_record() {
+    let gw = approver_gateway();
+    let text = format!("{}# {MARK}\n", check_file("a", &["curl"]));
+    let good = draft_add(&text);
+    let mut not_utf8 = good.clone().into_bytes();
+    let at = good.find(MARK).unwrap();
+    not_utf8.insert(at, 0xff);
+    let long = draft_add(&format!("{text}{}", "a".repeat(64 * 1024)));
+    let cases: [(Vec<u8>, &str); 6] = [
+        // A missing brace, a bad escape and bytes that are not UTF-8.
+        (good.trim_end_matches('}').into(), "malformed_request"),
+        (
+            good.replace(MARK, &format!("{MARK}\\q")).into(),
+            "malformed_request",
+        ),
+        (not_utf8, "malformed_request"),
+        // A misspelled operation, and one of another type.
+        (
+            good.replace("draft_add", "draft_ad").into(),
+            "unknown_operation",
+        ),
+        (
+            good.replace("\"draft_add\"", "[\"draft_add\"]").into(),
+            "malformed_request",
+        ),
+        // The mark comes before the limit.
+        (long.into(), "line_too_long"),
+    ];
+    for (n, (request, reason)) in cases.iter().enumerate() {
+        let mut client = gw.connect();
+        let mut line = request.clone();
+        line.push(b'\n');
+        // The gateway stops reading a line that is too long, so that write can fail.
+        let _ = client.stream.write_all(&line);
+        refused(&client.read_response(), reason);
+        let line = gw.records().pop().unwrap();
+        assert_eq!(line["seq"], n + 1);
+        let object = serde_json::from_slice::<Value>(request).is_ok() && *reason != "line_too_long";
+        let kept = if object {
+            None
+        } else {
+            Some(unread(&request[..request.len().min(64 * 1024 + 1)]))
+        };
+        assert_eq!(line["inputs"].get("unread"), kept.as_ref(), "{reason}");
+    }
+    let record = record_text(&gw);
+    assert!(!record.contains(MARK), "{record}");
+    assert!(stored(&gw).is_empty());
+    evidence::verify_chain(&gw.record).unwrap();
+}
+
+#[test]
+fn the_reason_of_an_invalid_draft_quotes_it_only_in_the_answer() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let good = check_file("a", &["curl"]);
+    let cases = [
+        // In a key, in a value and in a comment, which the parser does not quote.
+        (format!("{good}{MARK} = true\n"), true),
+        (good.replace("\"always\"", &format!("\"{MARK}\"")), true),
+        (format!("{good}x = # {MARK}\n"), false),
+    ];
+    for (text, quoted) in cases {
+        let response = client.send(&draft_add(&text));
+        accepted(&response);
+        assert_eq!(response["valid"], false);
+        let reason = response["reason"].as_str().unwrap();
+        assert_eq!(reason.contains(MARK), quoted, "{response}");
+        assert!(gw.records().pop().unwrap()["outputs"]["reason"].is_string());
+    }
+    let record = record_text(&gw);
+    assert!(!record.contains(MARK), "{record}");
+}
+
+#[test]
+fn an_import_keeps_its_source_as_stated() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let source = json!({
+        "kind": "osv",
+        "sha256": "0123456789abcdef".repeat(4),
+        "osv_id": "DSA-6000-1",
+        "map": { "curl": ["curl", "libcurl4"], "other": [] },
+    });
+    let text = check_file("curl-old", &["curl"]);
+    let response =
+        client.send(&json!({ "op": "draft_add", "text": text, "source": source }).to_string());
+    accepted(&response);
+    let digest = response["digest"].as_str().unwrap();
+    accepted(&client.send(&check_approve(digest)));
+    let lines = gw.records();
+    assert_eq!(lines[0]["inputs"]["origin"], "osv");
+    assert_eq!(lines[0]["inputs"]["source"], source);
+    assert_eq!(lines[1]["outputs"]["origin"], "osv");
+}
+
+#[test]
+fn an_approval_and_a_withdrawal_write_their_lines() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let digest = add(&mut client, &check_file("a", &["curl"]));
+    let response = client.send(&check_approve(&digest));
+    let fingerprint = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(
+        response,
+        json!({ "ok": true, "id": "a", "digest": digest, "fingerprint": fingerprint })
+    );
+    let response = client.send(&check_withdraw("a"));
+    let fingerprint = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(
+        response,
+        json!({ "ok": true, "id": "a", "digest": digest, "fingerprint": fingerprint })
+    );
+    let lines = gw.records();
+    assert_eq!(lines.len(), 3);
+    let caller = json!({ "uid": uid(), "user": user_name(), "role": "approver" });
+    for (line, kind, action, inputs, outputs) in [
+        (
+            &lines[1],
+            "approval",
+            "check_approve",
+            json!({
+                "caller": caller,
+                "request": { "op": "check_approve", "digest": digest },
+                "digest": digest,
+            }),
+            json!({ "id": "a", "class": "human-only", "origin": "person" }),
+        ),
+        (
+            &lines[2],
+            "withdrawal",
+            "check_withdraw",
+            json!({
+                "caller": caller,
+                "request": { "op": "check_withdraw", "id": "a" },
+                "id": "a",
+            }),
+            json!({ "digest": digest }),
+        ),
+    ] {
+        assert_eq!(line["kind"], kind);
+        assert_eq!(line["action"], action);
+        assert_eq!(line["inputs"], inputs);
+        assert_eq!(line["outputs"], outputs);
+        for key in ["corr", "target", "state"] {
+            assert_eq!(line[key], Value::Null, "{key}");
+        }
+    }
+}
+
+#[test]
+fn only_an_approver_approves_and_withdraws() {
+    let mut gw = Gateway::start(&primary_group(), NO_GROUP);
+    let mut client = gw.connect();
+    let digest = add(&mut client, &check_file("a", &["curl"]));
+    // Whatever the fields are.
+    for request in [
+        check_approve(&digest),
+        r#"{"op":"check_approve"}"#.to_string(),
+        r#"{"op":"check_approve","digest":5}"#.to_string(),
+        check_withdraw("a"),
+        r#"{"op":"check_withdraw"}"#.to_string(),
+        r#"{"op":"check_withdraw","id":5}"#.to_string(),
+    ] {
+        refused_file(&gw, &mut client, &request, "not_allowed", None);
+    }
+    drop(client);
+    gw.restart(NO_GROUP, NO_GROUP);
+    let mut client = gw.connect();
+    for request in [
+        draft_add(&check_file("b", &["curl"])),
+        check_approve(&digest),
+        check_withdraw("a"),
+    ] {
+        refused_file(&gw, &mut client, &request, "no_role", None);
+    }
+    assert_eq!(stored(&gw), [digest]);
+}
+
+#[test]
+fn the_refusals_of_draft_add_come_in_order_and_store_nothing() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let over = format!("\0{}", "a".repeat(24 * 1024));
+    // Each request breaks two rules that follow each other, and gets the reason of the first.
+    let malformed = json!({ "op": "draft_add", "text": over, "source": 5 }).to_string();
+    refused_file(&gw, &mut client, &malformed, "malformed_request", None);
+    for request in [r#"{"op":"draft_add"}"#, r#"{"op":"draft_add","text":5}"#] {
+        refused_file(&gw, &mut client, request, "malformed_request", None);
+    }
+    refused_file(&gw, &mut client, &draft_add(&over), "input_too_large", None);
+    let taken = check_file(BUILT_IN_ID, &["curl"]);
+    for c in ['\0', '\u{1b}', '\u{7f}', '\u{85}'] {
+        let text = format!("{taken}# {c}\n");
+        refused_file(&gw, &mut client, &draft_add(&text), "input_not_text", None);
+    }
+    assert!(!gw.dir.path("content").exists());
+    // A folder that cannot be used.
+    fs::write(gw.dir.path("content"), "a file").unwrap();
+    let id = Some(BUILT_IN_ID);
+    refused_file(&gw, &mut client, &draft_add(&taken), "id_taken", id);
+    let free = draft_add(&check_file("a", &["curl"]));
+    refused_file(&gw, &mut client, &free, "content_failed", Some("a"));
+    assert_eq!(fs::read(gw.dir.path("content")).unwrap(), b"a file");
+}
+
+#[test]
+fn a_draft_has_at_most_24_kib_and_can_hold_tabs_and_line_ends() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let mut text = format!("{}#\t\r\n# ", check_file("a", &["curl"]));
+    text.push_str(&"é".repeat((24 * 1024 - text.len()) / 2));
+    text.push_str(&"a".repeat(24 * 1024 - text.len()));
+    assert_eq!(text.len(), 24 * 1024);
+    let digest = add_and_approve(&mut client, &text);
+    assert_eq!(stored(&gw), [digest.as_str()]);
+    text.push('a');
+    refused_file(&gw, &mut client, &draft_add(&text), "input_too_large", None);
+    assert_eq!(stored(&gw), [digest]);
+}
+
+#[test]
+fn an_invalid_draft_is_stored_with_its_reason_and_never_approved() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let good = check_file("a", &["curl"]);
+    let two = format!("{good}{}", check_file("b", &["curl"]));
+    let long = format!("{good}{} = true\n", "k".repeat(23_000));
+    let cases = [
+        ("not toml [[".to_string(), None, "TOML parse error"),
+        (
+            "# nothing\n".to_string(),
+            None,
+            "check: a draft holds exactly one check, not 0",
+        ),
+        (two, None, "check: a draft holds exactly one check, not 2"),
+        (
+            reversible_file("r"),
+            Some("r"),
+            "class: only human-only files can be approved in this design",
+        ),
+        (long, Some("a"), "packages: TOML parse error"),
+    ];
+    for (n, (text, id, reason)) in cases.iter().enumerate() {
+        let response = client.send(&draft_add(text));
+        accepted(&response);
+        assert_eq!(response["valid"], false, "{response}");
+        assert_eq!(response["id"], json!(id), "{response}");
+        let given = response["reason"].as_str().unwrap();
+        assert!(given.starts_with(reason), "{given}");
+        assert!(given.len() <= 512, "{given}");
+        let line = gw.records().pop().unwrap();
+        assert_eq!(line["kind"], "draft");
+        assert_eq!(line["inputs"]["id"], json!(id));
+        assert_eq!(line["outputs"]["valid"], false);
+        let recorded = line["outputs"]["reason"].as_str().unwrap();
+        match given.split_once("TOML parse error") {
+            // The message of the TOML parser quotes the draft.
+            Some(_) => assert!(recorded.contains(": line "), "{recorded}"),
+            None => assert_eq!(recorded, given),
+        }
+        assert_eq!(line["outputs"]["packages"], json!([]));
+        assert_eq!(stored(&gw).len(), n + 1);
+        let digest = response["digest"].as_str().unwrap();
+        refused_file(
+            &gw,
+            &mut client,
+            &check_approve(digest),
+            "draft_invalid",
+            *id,
+        );
+    }
+}
+
+#[test]
+fn a_digest_with_no_draft_or_no_matching_file_is_unknown() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let text = check_file("a", &["curl"]);
+    // A file that no line names does not make its digest known.
+    let digest = evidence::fingerprint(&text);
+    fs::create_dir(gw.dir.path("content")).unwrap();
+    let path = gw.dir.path("content").join(&digest);
+    fs::write(&path, &text).unwrap();
+    for unknown in [digest.as_str(), "", "../record/evidence-000001.jsonl"] {
+        refused_file(
+            &gw,
+            &mut client,
+            &check_approve(unknown),
+            "draft_unknown",
+            None,
+        );
+    }
+    let approve = check_approve(&add(&mut client, &text));
+    fs::write(&path, format!("{text}# changed\n")).unwrap();
+    refused_file(&gw, &mut client, &approve, "draft_unknown", Some("a"));
+    fs::remove_file(&path).unwrap();
+    refused_file(&gw, &mut client, &approve, "draft_unknown", Some("a"));
+    // A link to the right bytes.
+    let other = gw.dir.path("other");
+    fs::write(&other, &text).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    refused_file(&gw, &mut client, &approve, "draft_unknown", Some("a"));
+    fs::remove_file(&path).unwrap();
+    fs::write(&path, "damaged").unwrap();
+    refused_file(&gw, &mut client, &approve, "draft_unknown", Some("a"));
+    // Adding the draft again repairs the file.
+    assert_eq!(add(&mut client, &text), digest);
+    accepted(&client.send(&approve));
+}
+
+#[test]
+fn the_bytes_of_an_approved_file_repair_it() {
+    let mut gw = approver_gateway();
+    let mut client = gw.connect();
+    let text = check_file("a", &["curl"]);
+    let digest = add_and_approve(&mut client, &text);
+    let path = gw.dir.path("content").join(&digest);
+    let add_again = |client: &mut Client, repaired: bool| {
+        let response = client.send(&draft_add(&text));
+        accepted(&response);
+        assert_eq!(response["digest"], digest);
+        assert_eq!(response["approved"], true, "{response}");
+        assert_eq!(response["repaired"], repaired, "{response}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    };
+    add_again(&mut client, false);
+    fs::write(&path, "damaged").unwrap();
+    add_again(&mut client, true);
+    fs::remove_file(&path).unwrap();
+    add_again(&mut client, true);
+    // Other bytes of the id are still refused, also while the file is lost.
+    fs::remove_file(&path).unwrap();
+    let other = draft_add(&check_file("a", &["wget"]));
+    refused_file(&gw, &mut client, &other, "id_taken", Some("a"));
+    drop(client);
+    // The repair also works after a start, and the next start finds the approved file whole.
+    gw.restart(NO_GROUP, &primary_group());
+    let mut client = gw.connect();
+    add_again(&mut client, true);
+    drop(client);
+    gw.restart(NO_GROUP, &primary_group());
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    let mut client = gw.connect();
+    // The file is read before the id, so its content is good and it is still approved.
+    refused_file(
+        &gw,
+        &mut client,
+        &check_approve(&digest),
+        "id_taken",
+        Some("a"),
+    );
+    add_again(&mut client, false);
+    let approvals = |gw: &Gateway| {
+        let lines = gw.records();
+        lines.iter().filter(|l| l["kind"] == "approval").count()
+    };
+    assert_eq!(approvals(&gw), 1);
+    let withdrawn = client.send(&check_withdraw("a"));
+    accepted(&withdrawn);
+    assert_eq!(withdrawn["digest"], digest);
+    // The same bytes are refused once the file is withdrawn.
+    refused_file(&gw, &mut client, &draft_add(&text), "id_taken", Some("a"));
+}
+
+#[test]
+fn the_first_origin_of_a_draft_stays() {
+    let mut gw = approver_gateway();
+    let mut client = gw.connect();
+    let source = json!({
+        "kind": "osv",
+        "sha256": "0123456789abcdef".repeat(4),
+        "osv_id": "DSA-6000-1",
+        "map": {},
+    });
+    let import =
+        |text: &str| json!({ "op": "draft_add", "text": text, "source": source }).to_string();
+    let (a, b) = (check_file("a", &["curl"]), check_file("b", &["curl"]));
+    let sent = [
+        (import(&a), "osv", "osv"),
+        (draft_add(&a), "person", "osv"),
+        (draft_add(&b), "person", "person"),
+        (import(&b), "osv", "person"),
+    ];
+    for (request, stated, counts) in &sent {
+        let response = client.send(request);
+        accepted(&response);
+        assert_eq!(response["origin"], *counts, "{response}");
+        // The line has the origin as this request states it.
+        let line = gw.records().pop().unwrap();
+        assert_eq!(line["inputs"]["origin"], *stated);
+    }
+    accepted(&client.send(&check_approve(&evidence::fingerprint(&a))));
+    drop(client);
+    // The state that a start reads from the record says the same.
+    gw.restart(NO_GROUP, &primary_group());
+    let mut client = gw.connect();
+    accepted(&client.send(&check_approve(&evidence::fingerprint(&b))));
+    let lines = gw.records();
+    let origins: Vec<&Value> = lines
+        .iter()
+        .filter(|l| l["kind"] == "approval")
+        .map(|l| &l["outputs"]["origin"])
+        .collect();
+    assert_eq!(origins, ["osv", "person"]);
+}
+
+#[test]
+fn a_start_removes_the_unfinished_files() {
+    let mut gw = approver_gateway();
+    let digest = add(&mut gw.connect(), &check_file("a", &["curl"]));
+    let unfinished = format!("{}.new", "0".repeat(64));
+    fs::write(gw.dir.path("content").join(unfinished), "half").unwrap();
+    assert_eq!(stored(&gw).len(), 2);
+    gw.restart(NO_GROUP, &primary_group());
+    assert_eq!(stored(&gw), [digest]);
+}
+
+#[test]
+fn an_id_never_names_two_files() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let first = add(&mut client, &check_file("a", &["curl"]));
+    let second = add(&mut client, &check_file("a", &["wget"]));
+    accepted(&client.send(&check_approve(&first)));
+    // The other draft of the id, the approved one, and a new one.
+    for digest in [&second, &first] {
+        refused_file(
+            &gw,
+            &mut client,
+            &check_approve(digest),
+            "id_taken",
+            Some("a"),
+        );
+    }
+    let third = draft_add(&check_file("a", &["git"]));
+    refused_file(&gw, &mut client, &third, "id_taken", Some("a"));
+    accepted(&client.send(&check_withdraw("a")));
+    // The id stays taken.
+    refused_file(&gw, &mut client, &third, "id_taken", Some("a"));
+    refused_file(
+        &gw,
+        &mut client,
+        &check_approve(&first),
+        "id_taken",
+        Some("a"),
+    );
+    refused_file(
+        &gw,
+        &mut client,
+        &check_withdraw("a"),
+        "not_approved",
+        Some("a"),
+    );
+}
+
+/// A record from a tool whose library lacked a check can hold a draft with the id of a check that
+/// is built in now.
+#[test]
+fn a_draft_with_the_id_of_a_built_in_check_is_not_approved() {
+    let dir = prepare(Some(""), None);
+    let text = check_file(BUILT_IN_ID, &["curl"]);
+    let digest = evidence::fingerprint(&text);
+    fs::create_dir(dir.path("content")).unwrap();
+    fs::write(dir.path("content").join(&digest), &text).unwrap();
+    let mut writer = evidence::Writer::open(dir.path("record"), 16 * 1024 * 1024).unwrap();
+    writer
+        .append(&evidence::Event {
+            version: evidence::VERSION,
+            installation: "test-install".into(),
+            time: "2026-12-18T09:00:00Z".into(),
+            corr: None,
+            kind: evidence::Kind::Draft,
+            component: Some("gateway".into()),
+            target: None,
+            action: Some("draft_add".into()),
+            inputs: json!({ "id": BUILT_IN_ID, "origin": "person", "source": null }),
+            outputs: json!({ "digest": digest, "valid": true, "reason": null }),
+            state: None,
+        })
+        .unwrap();
+    drop(writer);
+    let gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+    let mut client = gw.connect();
+    let id = Some(BUILT_IN_ID);
+    refused_file(&gw, &mut client, &check_approve(&digest), "id_taken", id);
+    refused_file(&gw, &mut client, &draft_add(&text), "id_taken", id);
+}
+
+#[test]
+fn at_most_16_files_are_approved() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    // These files add no read, because a built-in check makes it.
+    let file = |n: usize| check_file(&format!("a{n}"), &[BUILT_IN_PACKAGE]);
+    let digests: Vec<String> = (0..17).map(|n| add(&mut client, &file(n))).collect();
+    let second = add(&mut client, &check_file("a0", &["curl"]));
+    for digest in &digests[..16] {
+        accepted(&client.send(&check_approve(digest)));
+    }
+    let last = check_approve(&digests[16]);
+    refused_file(&gw, &mut client, &last, "too_many_checks", Some("a16"));
+    // An id that is taken comes before the limit.
+    refused_file(
+        &gw,
+        &mut client,
+        &check_approve(&second),
+        "id_taken",
+        Some("a0"),
+    );
+    // A withdrawal makes room.
+    accepted(&client.send(&check_withdraw("a3")));
+    accepted(&client.send(&last));
+}
+
+#[test]
+fn approved_files_add_at_most_20_reads() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let names = |from: usize, to: usize| -> Vec<String> {
+        (from..to).map(|n| format!("pkg-{n}")).collect()
+    };
+    let file = |id: &str, packages: &[String]| {
+        check_file(id, &packages.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    add_and_approve(&mut client, &file("a", &names(0, 8)));
+    add_and_approve(&mut client, &file("b", &names(8, 16)));
+    add_and_approve(&mut client, &file("c", &names(16, 19)));
+    // Two reads more are one too many, and one is the 20th.
+    let over = add(&mut client, &file("over", &names(19, 21)));
+    refused_file(
+        &gw,
+        &mut client,
+        &check_approve(&over),
+        "too_many_reads",
+        Some("over"),
+    );
+    add_and_approve(&mut client, &file("d", &names(19, 20)));
+    let next = check_approve(&add(&mut client, &file("next", &names(20, 21))));
+    refused_file(&gw, &mut client, &next, "too_many_reads", Some("next"));
+    // A read of a built-in check adds none, and nor does a read of another approved file.
+    add_and_approve(&mut client, &check_file("shared-1", &[BUILT_IN_PACKAGE]));
+    add_and_approve(&mut client, &check_file("shared-2", &["pkg-0", "pkg-19"]));
+    // A withdrawal makes room.
+    accepted(&client.send(&check_withdraw("c")));
+    accepted(&client.send(&next));
+}
+
+#[test]
+fn the_refusals_of_check_approve_and_check_withdraw_come_in_order() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    for request in [
+        r#"{"op":"check_approve"}"#,
+        r#"{"op":"check_approve","digest":5}"#,
+        r#"{"op":"check_withdraw"}"#,
+        r#"{"op":"check_withdraw","id":5}"#,
+    ] {
+        refused_file(&gw, &mut client, request, "malformed_request", None);
+    }
+    refused_file(
+        &gw,
+        &mut client,
+        &check_withdraw("a"),
+        "not_approved",
+        Some("a"),
+    );
+    // An invalid draft whose file is gone.
+    let gone = add(&mut client, "# nothing\n");
+    fs::remove_file(gw.dir.path("content").join(&gone)).unwrap();
+    refused_file(
+        &gw,
+        &mut client,
+        &check_approve(&gone),
+        "draft_unknown",
+        None,
+    );
+    // An invalid draft whose id is approved from another one.
+    let reversible = add(&mut client, &reversible_file("a0"));
+    let taken = add(&mut client, &check_file("a0", &["other"]));
+    // 16 approved files that add 20 reads: four add two, and twelve add one.
+    for n in 0..16 {
+        let (one, two) = (format!("pkg-{n}"), format!("pkg-two-{n}"));
+        let packages = [one.as_str(), two.as_str()];
+        let packages = if n < 4 { &packages[..] } else { &packages[..1] };
+        add_and_approve(&mut client, &check_file(&format!("a{n}"), packages));
+    }
+    let refuse = |client: &mut Client, digest: &str, reason: &str, id: &str| {
+        refused_file(&gw, client, &check_approve(digest), reason, Some(id));
+    };
+    refuse(&mut client, &reversible, "draft_invalid", "a0");
+    refuse(&mut client, &taken, "id_taken", "a0");
+    let more = add(&mut client, &check_file("more", &["new-package"]));
+    refuse(&mut client, &more, "too_many_checks", "more");
+    // With room for one file more, the reads decide.
+    accepted(&client.send(&check_withdraw("a15")));
+    let two = add(&mut client, &check_file("two", &["new-1", "new-2"]));
+    refuse(&mut client, &two, "too_many_reads", "two");
+}
+
+#[test]
+fn a_restart_keeps_the_approved_files_and_the_taken_ids() {
+    let mut gw = approver_gateway();
+    let mut client = gw.connect();
+    add_and_approve(&mut client, &check_file("a", &["curl"]));
+    let b = add_and_approve(&mut client, &check_file("b", &["curl"]));
+    let c = add(&mut client, &check_file("c", &["curl"]));
+    let invalid = add(&mut client, &reversible_file("r"));
+    accepted(&client.send(&check_withdraw("a")));
+    drop(client);
+    gw.restart(NO_GROUP, &primary_group());
+    let mut client = gw.connect();
+    for id in ["a", "b"] {
+        let request = draft_add(&check_file(id, &["wget"]));
+        refused_file(&gw, &mut client, &request, "id_taken", Some(id));
+    }
+    refused_file(&gw, &mut client, &check_approve(&b), "id_taken", Some("b"));
+    refused_file(
+        &gw,
+        &mut client,
+        &check_approve(&invalid),
+        "draft_invalid",
+        Some("r"),
+    );
+    refused_file(
+        &gw,
+        &mut client,
+        &check_withdraw("a"),
+        "not_approved",
+        Some("a"),
+    );
+    accepted(&client.send(&check_approve(&c)));
+    let withdrawn = client.send(&check_withdraw("b"));
+    accepted(&withdrawn);
+    assert_eq!(withdrawn["digest"], b);
+}
+
+#[test]
+fn lines_of_check_files_do_not_change_the_recovery() {
+    let id = "p00112233aabbccdd";
+    let key = random_key();
+    let scope = target_table("web-1", closed_port(), key.public_key());
+    let recovered = |files: bool| {
+        let dir = prepare(Some(&scope), Some(&key));
+        let mut gw = Gateway::start_in(dir, NO_GROUP, &primary_group());
+        if files {
+            let mut client = gw.connect();
+            add_and_approve(&mut client, &check_file("a", &["curl"]));
+            add_and_approve(&mut client, &check_file("b", &["curl"]));
+            accepted(&client.send(&check_withdraw("a")));
+        }
+        // An approval of a check file alone leaves nothing to recover.
+        let before = gw.records().len();
+        gw.restart(NO_GROUP, &primary_group());
+        assert_eq!(gw.records().len(), before);
+        let _ = gw.child.kill();
+        let _ = gw.child.wait();
+        interrupted_record(&gw.dir, id);
+        gw.restart(NO_GROUP, &primary_group());
+        let lines = gw.records();
+        assert_eq!(lines.len(), before + 3);
+        let mut client = gw.connect();
+        refused(&client.send(PLAN), "target_busy");
+        if files {
+            accepted(&client.send(&check_withdraw("b")));
+        }
+        let outcome = &lines[before + 2];
+        ["kind", "action", "corr", "target", "state", "outputs"].map(|key| outcome[key].clone())
+    };
+    let without = recovered(false);
+    assert_eq!(without[0], "outcome");
+    assert_eq!(without[2], id);
+    assert_eq!(recovered(true), without);
+}
+
+#[test]
+fn a_broken_record_of_check_files_ends_the_start() {
+    let mut gw = approver_gateway();
+    let mut client = gw.connect();
+    add_and_approve(&mut client, &check_file("a", &["curl"]));
+    let _ = gw.child.kill();
+    let _ = gw.child.wait();
+    let file = gw.record.join("evidence-000001.jsonl");
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replacen("person", "nobody", 1)).unwrap();
+    gw.child = spawn(&gw.socket, &gw.record, NO_GROUP, &primary_group());
+    assert_eq!(wait_exit(&mut gw.child).code(), Some(1));
+}
+
+/// Sends the two requests at once on two connections, and gives the reason of the one that was
+/// refused. The other one was accepted.
+fn one_of_two(gw: &Gateway, requests: [String; 2]) -> String {
+    let start = std::sync::Barrier::new(2);
+    let responses = thread::scope(|s| {
+        let sent = requests.map(|request| {
+            let start = &start;
+            s.spawn(move || {
+                let mut client = gw.connect();
+                start.wait();
+                client.send(&request)
+            })
+        });
+        sent.map(|t| t.join().unwrap())
+    });
+    let (ok, no): (Vec<&Value>, Vec<&Value>) = responses.iter().partition(|r| r["ok"] == true);
+    assert_eq!((ok.len(), no.len()), (1, 1), "{responses:?}");
+    no[0]["error"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn two_approvals_at_once_keep_the_rules() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    let mut approve =
+        |id: &str, package: &str| check_approve(&add(&mut client, &check_file(id, &[package])));
+    let same_id = [approve("a", "curl"), approve("a", "wget")];
+    let others: Vec<String> = (0..14)
+        .map(|n| approve(&format!("b{n}"), BUILT_IN_PACKAGE))
+        .collect();
+    let last = [approve("c", "curl"), approve("d", "curl")];
+    assert_eq!(one_of_two(&gw, same_id), "id_taken");
+    for request in &others {
+        accepted(&client.send(request));
+    }
+    assert_eq!(one_of_two(&gw, last), "too_many_checks");
+    let approvals = gw
+        .records()
+        .iter()
+        .filter(|l| l["kind"] == "approval")
+        .count();
+    assert_eq!(approvals, 16);
+}
+
+#[test]
+fn the_record_of_check_files_passes_the_verifier() {
+    let gw = approver_gateway();
+    let mut client = gw.connect();
+    add_and_approve(&mut client, &check_file("a", &["curl"]));
+    let invalid = add(&mut client, &reversible_file("r"));
+    accepted(&client.send(&check_withdraw("a")));
+    for (request, reason) in [
+        (draft_add("\0"), "input_not_text"),
+        (draft_add(&check_file("a", &["wget"])), "id_taken"),
+        (check_approve(&invalid), "draft_invalid"),
+        (check_approve("x"), "draft_unknown"),
+        (check_withdraw("a"), "not_approved"),
+    ] {
+        refused(&client.send(&request), reason);
+    }
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/verify_chain.py");
+    let out = Command::new("python3")
+        .arg(script)
+        .arg(&gw.record)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let last = evidence::verify_chain(&gw.record).unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        format!("verify_chain: OK {last}")
+    );
 }
