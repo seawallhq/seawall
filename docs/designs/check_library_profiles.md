@@ -8,7 +8,7 @@
 
 ## Overview
 
-This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). The day and the clock of the gateway are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
+This document designs how a defender builds a custom profile, how an approver accepts a finding on one target, how each check maps to DISA STIG and CIS Benchmark identifiers, and how Seawall publishes its coverage of each benchmark. It is one of the four documents of the check library of Seawall. The shared decisions are in [check_library.md](check_library.md) ("the core document" below): the check format, the built-in profiles `baseline` and `strict`, the exit codes, the record version and the range. `crates/checks` reads and resolves a custom profile ("Custom profiles"). It also has the form of a mapping file with its tests, and the marks `refs` and `refs_reason` of a check ("Mapping files"). The library has no mapping file yet. The day and the clock of the gateway are built as "The test clock and the test-only switches" says. The rest of this document is not built yet.
 
 ## Vocabulary
 
@@ -159,7 +159,9 @@ The gateway rebuilds the exceptions from the record at start and applies each ne
 
 ### Mapping files
 
-`checks-library/mapping/<file>.toml`, one per benchmark version, named `stig-<distribution>-<version and release>.toml`, such as `stig-ubuntu-24.04-v1r6.toml`, or `cis-<distribution>-<benchmark version>.toml`. The mapping task uses DISA's newest STIG release for Ubuntu 24.04 when it starts and names it in the file name. `crates/checks/src/mapping.rs` reads them with `deny_unknown_fields`:
+A mapping is `checks-library/mapping/<short>.toml`, one per benchmark version. `short` is `stig-<distribution>-<version>` or `cis-<distribution>-<version>` in lower case, with `-` for the blank of the distribution, such as `stig-ubuntu-24.04-v1r6` and `cis-ubuntu-24.04-1.0.0`. Its prefix gives the kind of the file. The library has no mapping file yet, so the folder does not exist. The STIG mapping of Ubuntu 24.04 uses DISA's newest release on the day that the file is made.
+
+`build.rs` of `crates/checks` embeds the `.toml` files of the folder, and a missing folder gives an empty list. `crates/checks/src/mapping.rs` reads them with `deny_unknown_fields`. It refuses a file whose name or `short` is not the one that the kind, `distribution` and `version` give. The gateway does not read the mappings yet. An example of a STIG:
 
 ```toml
 benchmark = "Canonical Ubuntu 24.04 LTS STIG"
@@ -180,19 +182,33 @@ checks = ["<check id>"]
 note = "<Seawall's own words>"
 ```
 
-*   `id`: the STIG id or the CIS recommendation number. For a STIG also `vuln_id`, `rule_id`, `severity` (`CAT I`, `CAT II` or `CAT III`) and `cci` (a list).
-*   `level` and `assessment`: for CIS only, `"L1 server"` or `"L2 server"`, and `automated` or `manual`.
+*   `benchmark`: the name, 1 to 100 characters on one line.
+*   `version`: `V<n>R<n>` for a STIG and `<n>.<n>.<n>` for CIS.
+*   `distribution`: one exact release, never a pattern.
+*   `source_url` and `source_sha256`: required for a STIG and refused for CIS, because a CIS file holds only what the table "What a mapping file can hold" allows. The address starts with `https://` and has at most 300 characters and no blank. The checksum is 64 lower-case hexadecimal digits.
+*   `id`: the STIG id, 2 to 8 capital letters, 2 digits and 6 digits with `-` between them, or the CIS recommendation number, two or more numbers with dots between them. An `id`, a `vuln_id` and a `rule_id` each occur once in a file.
+*   `vuln_id`, `rule_id`, `severity` (`CAT I`, `CAT II` or `CAT III`) and `cci` (one or more distinct values): required for a STIG and refused for CIS.
+*   `level` (`L1 server` or `L2 server`) and `assessment` (`automated` or `manual`): required for CIS and refused for a STIG.
 *   `status`: `detected-and-fixable` (every listed check is reversible with a step type in `IMPLEMENTED_STEPS`), `detected` (at least one is human-only or staged), `manual` (the benchmark marks it manual, or it needs a judgment no fact gives), `not-covered`, `not-applicable` (no desktop, GUI or smart card on a server), or `unreviewed`, which only the skeleton writes.
-*   `checks`: the check ids, empty for `manual`, `not-covered`, `not-applicable` and `unreviewed`.
-*   `note`: 1 to 400 characters in Seawall's own words, required for `manual`, `not-covered` and `not-applicable`, and for a `detected` item whose checks test only part of the rule. The notes appear in `docs/coverage.md`, so `scripts/check_docs.py` checks their wording.
+*   `checks`: one or more distinct check ids for `detected-and-fixable` and `detected`. Every other status takes none, and the key can be left out.
+*   `note`: 1 to 400 characters on one line, in Seawall's own words. It is required for `manual`, `not-covered` and `not-applicable`, optional for `detected-and-fixable` and `detected`, and refused for `unreviewed`. An item whose checks test only part of the rule needs a note too. No test can see that, so the review of the mapping checks it. The notes appear in `docs/coverage.md`, so `scripts/check_docs.py` checks their wording.
 
-**From XCCDF.** `seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex>` reads DISA's XCCDF with `quick-xml` (MIT) and writes a skeleton with every item `unreviewed`: `Group/@id` gives `vuln_id`, `Rule/@id` gives `rule_id`, `Rule/version` gives `id`, `Rule/@severity` `high`, `medium` and `low` give `CAT I`, `CAT II` and `CAT III`, and `Rule/ident` with `system="http://cyber.mil/cci"` gives `cci`. It copies no title, description, check or fix text.
+**No place for benchmark text.** Every key has a closed set of values or a strict form, except `benchmark`, `note` and the `refs_reason` of a check, which have a length limit. No test can tell whose words a note holds. "Map a check to a benchmark" of [CONTRIBUTING.md](../../CONTRIBUTING.md) gives the rule, and the review checks it.
 
-**Status test.** `crates/checks/tests/mapping_tests.rs` computes each item's status from its checks' classes and `IMPLEMENTED_STEPS`, and requires it to equal the file's `detected-and-fixable` or `detected`, so a change of a check or a step type that changes a status updates the file in the same task (rule MC1 of the core document).
+**From XCCDF.** Not built yet. `seawall-library import-stig <xccdf file> --version <V1R6> --source-url <url> --source-sha256 <hex>` reads DISA's XCCDF with `quick-xml` (MIT) and writes a skeleton with every item `unreviewed`: `Group/@id` gives `vuln_id`, `Rule/@id` gives `rule_id`, `Rule/version` gives `id`, `Rule/@severity` `high`, `medium` and `low` give `CAT I`, `CAT II` and `CAT III`, and `Rule/ident` with `system="http://cyber.mil/cci"` gives `cci`. It copies no title, description, check or fix text.
 
-**Every check is traced.** A check appears in at least one mapping item, or carries `refs = "none"` and `refs_reason` (1 to 200 characters) when no benchmark has it, or `refs = "cis-pending"` while `checks-library/mapping/` holds no CIS file. `refs` and mapping items exclude each other: the test refuses `refs` on a check that a mapping item lists. The trace rule and the refusal of `unreviewed` apply once every area is mapped.
+**Status test.** `crates/checks/tests/mapping_tests.rs` computes the status of each item with checks: `detected-and-fixable` when `Check::step_is_performed` holds for every listed check, and `detected` otherwise. It requires the file to have that status. So a change of a check or a step type that changes a status updates the file in the same change, as "Map a check to a benchmark" of [CONTRIBUTING.md](../../CONTRIBUTING.md) says. The same test refuses a listed check that is not in the library or does not run on the benchmark's distribution.
 
-**The checks that wait for CIS.** `checks-library/cis-pending.txt` lists the checks whose CIS mapping waits for CIS's answer: one check id per line, sorted, with no CIS number and no count. An id is that of a row of [check_library_catalogue.md](check_library_catalogue.md), also when no area file has the check yet. The file is not built yet, and the change that builds the mark `cis-pending` adds it. The list also names a check that has a STIG item. Such a check gets no mark, because `refs` and mapping items exclude each other, so only the list records that its CIS mapping waits. `mapping_tests.rs` compares the list with the area files, both ways: a check of an area file has the mark exactly when the list names it and no mapping item lists it. So a mark on a check outside the list fails, and so does a listed check of an area file with neither a mark nor a mapping item. The change that adds a listed check to its area file gives it the mark, unless a mapping item lists it. The test also refuses an id that no row of the catalogue has, an id that is in the list twice, and a line that holds anything but an id. Once a CIS file exists, it refuses both the mark and the list.
+**Every check is traced.** A check appears in at least one mapping item, or its area file gives it a mark:
+
+*   `refs = "none"` with `refs_reason`, 1 to 200 characters on one line, when no benchmark has the check.
+*   `refs = "cis-pending"` when a CIS benchmark has the check, no mapping item lists it and `checks-library/mapping/` holds no CIS file. It takes no `refs_reason`.
+
+`refs` and mapping items exclude each other: the tests refuse `refs` on a check that a mapping item lists. They also refuse `cis-pending` on any check once a CIS file exists. `[defaults]` cannot give a mark, so each check carries its own.
+
+The trace rule says that each check is in a mapping item or has a mark, and that no item is `unreviewed`. It is written and tested on fixtures. It applies to the checks of the library once every area is mapped, so it is not on yet.
+
+**The checks that wait for CIS.** `checks-library/cis-pending.txt` lists the checks whose CIS mapping waits for CIS's answer: one check id per line, sorted, with no CIS number and no count. An id is that of a row of [check_library_catalogue.md](check_library_catalogue.md), also when no area file has the check yet. The list, its test and the marks on the checks of the library are not built yet, and the next change adds them. The list also names a check that has a STIG item. Such a check gets no mark, because `refs` and mapping items exclude each other, so only the list records that its CIS mapping waits. `mapping_tests.rs` compares the list with the area files, both ways: a check of an area file has the mark exactly when the list names it and no mapping item lists it. So a mark on a check outside the list fails, and so does a listed check of an area file with neither a mark nor a mapping item. The change that adds a listed check to its area file gives it the mark, unless a mapping item lists it. The test also refuses an id that no row of the catalogue has, an id that is in the list twice, and a line that holds anything but an id. Once a CIS file exists, it refuses both the mark and the list.
 
 **What a mapping file can hold:**
 
@@ -219,7 +235,7 @@ A new benchmark version is a new mapping file. The old one stays while a support
 *   **Range plant share**: the covered recommendations whose checks all have a plant entry other than `not_on_range`. Such a check has been planted and checked on each of its distributions on every merge, because the `integration` job runs it on every heavy pull request and AGENTS.md rule 8 requires a passing run before a merge. The page says that this is what the column measures.
 *   Every identifier with its status, checks and, for `not-covered` and `not-applicable`, the reason. Each check id links to its area file.
 
-**Page template.** `# Benchmark coverage`, a sentence that the numbers are Seawall's reading and use the words "checks mapped to", then per benchmark a `##` section with the benchmark's name, version, distribution and source checksum, a table of status counts by severity (STIG) or by level (CIS), the three shares, and a table of every item: id, severity or level, status, checks (each a link to its area file) and note. `crates/library-tool/src/coverage.rs` writes it, and `crates/library-tool/tests/coverage_tests.rs` compares it.
+**Page template.** `# Benchmark coverage`, a sentence that the numbers are Seawall's reading and use the words "checks mapped to", then per benchmark a `##` section with the benchmark's name, version and distribution, for a STIG also the source checksum, a table of status counts by severity (STIG) or by level (CIS), the three shares, and a table of every item: id, severity or level, status, checks (each a link to its area file) and note. `crates/library-tool/src/coverage.rs` writes it, and `crates/library-tool/tests/coverage_tests.rs` compares it.
 
 The page says that the numbers are Seawall's reading of each recommendation. Until CIS's answer is recorded, there is no CIS mapping file, so the page has no CIS column.
 
@@ -227,7 +243,7 @@ The page says that the numbers are Seawall's reading of each recommendation. Unt
 
 Not built yet. CIS coverage is not published yet: until CIS has answered, no file of the repository holds a CIS recommendation number or a count of CIS coverage. `crates/protocol/tests/tables_tests.rs` refuses a CIS column in the area tables of [check_library_catalogue.md](check_library_catalogue.md). The CIS mapping exists only once the owner has recorded CIS's written answer (O5). Then the CIS mapping files of the benchmarks that CIS's answer allows hold every recommendation, none `unreviewed`, every `not-covered` and `not-applicable` item with a note, and neither the mark `cis-pending` nor its list is left in `checks-library/`. `docs/coverage.md` has the CIS sections. The CIS coverage targets of "Coverage targets" count from then on.
 
-**Files:** `checks-library/mapping/cis-ubuntu-24.04-1.0.0.toml` and `checks-library/mapping/cis-debian-<version>.toml` (Create, the Debian benchmark that Assumption A13 of the core document names), the area files of `checks-library/` (Modify: `cis-pending` removed), `checks-library/cis-pending.txt` (Delete), `crates/checks/tests/mapping_tests.rs` (Modify: `level` and `assessment` required in CIS files), `crates/library-tool/src/coverage.rs` (Modify: the CIS shares per level), `docs/coverage.md` (Modify), `README.md` (Modify: the CIS coverage link). If CIS's answer refuses, the owner records it, `cis-pending` becomes `refs = "none"` with the reason "CIS declined", its list is deleted, and the CIS targets are withdrawn by the owner.
+**Files:** `checks-library/mapping/cis-ubuntu-24.04-1.0.0.toml` and `checks-library/mapping/cis-debian-<version>.toml` (Create, the Debian benchmark that Assumption A13 of the core document names), the area files of `checks-library/` (Modify: `cis-pending` removed), `checks-library/cis-pending.txt` (Delete), `crates/library-tool/src/coverage.rs` (Modify: the CIS shares per level), `docs/coverage.md` (Modify), `README.md` (Modify: the CIS coverage link). If CIS's answer refuses, the owner records it, `cis-pending` becomes `refs = "none"` with the reason "CIS declined", its list is deleted, and the CIS targets are withdrawn by the owner.
 
 ### Threat model
 
@@ -235,7 +251,8 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Testing
 
-*   `crates/checks/tests/mapping_tests.rs`: every listed check exists, lists the benchmark's distribution and is in a profile. The status equality. Every check is traced, `refs` and mapping items exclude each other, `cis-pending` exactly on the checks of `checks-library/cis-pending.txt` that no mapping item lists, and neither the mark nor the list once a CIS file exists, no `unreviewed` item once every area is mapped. No mapping file holds a key outside the format, a guard against pasted text. Fixtures in `crates/checks/tests/fixtures/mapping/`.
+*   `crates/checks/tests/mapping_tests.rs`: the form of a mapping file and each refusal, a key outside the format among them, which guards against pasted text. Every listed check exists, runs on the benchmark's distribution and has no `refs`. The status equality. No `cis-pending` once a CIS file exists. These rules run on the embedded mapping files with the built-in library and on the fixtures in `crates/checks/tests/fixtures/mapping/`. The trace rule runs on the fixtures only, until every area is mapped. Not built yet: `cis-pending` exactly on the checks of `checks-library/cis-pending.txt` that no mapping item lists, and no list once a CIS file exists. No test asks whether a listed check is in a profile, because the area format refuses a check outside `strict`.
+*   `crates/checks/tests/format_tests.rs`: `refs` and `refs_reason`, with each refusal.
 *   `crates/checks/tests/profile_tests.rs`: custom profiles with `add` and `remove`, the size limit and the content rows of the profile refusal table. The gateway's tests, not built yet, cover the file rows: a missing file, its kind, its owner and its mode.
 *   `crates/gateway/tests/exceptions_tests.rs`: rebuild, replace, remove, expiry at the end of the date, `check_removed`, items, `covers` for full cover, partial cover, expired, removed, added after the run, and `requirement_not_met` through an excepted requirement.
 *   `crates/gateway/tests/gateway_tests.rs`: the roles of the three operations, every row of the exception refusal table, the `exceptions` and `uncovered_items` keys on check lines, dependents, `profile_invalid` and `profile_unknown`, `report` with a benchmark and `unknown_benchmark`, `SEAWALL_TEST_NOW` only under `test-faults`.
@@ -304,14 +321,15 @@ An approver can already approve any fix, so the exception operations add no powe
 
 ### Target Files
 
-Not built yet, except `now`, `today_utc` and `Date` of `clock.rs`, and `crates/checks/src/profile.rs`. Paths are relative to the repository root.
+Not built yet, except `now`, `today_utc` and `Date` of `clock.rs`, `crates/checks/src/profile.rs` and `crates/checks/src/mapping.rs`. Paths are relative to the repository root.
 
 *   `crates/gateway/src/clock.rs`: `now`, `today_utc`, `Date` and `SEAWALL_TEST_NOW` under the Cargo feature `test-faults` of `crates/gateway/Cargo.toml`.
 *   `crates/xtask/src/main.rs`: `release-check`.
 *   `crates/checks/src/profile.rs`: the form of a custom profile and its reasons.
 *   `crates/gateway/src/profiles.rs`: the reading of the profile folder.
 *   `crates/gateway/src/exceptions.rs`, and `exception add|remove|list` in `crates/cli/`: exceptions.
-*   `crates/checks/src/mapping.rs`, `checks-library/mapping/`: the mapping files and their format.
+*   `crates/checks/src/mapping.rs`: the form of the mapping files. Built.
+*   `checks-library/mapping/`: the mapping files.
 *   `checks-library/cis-pending.txt`: the checks that wait for CIS.
 *   `crates/library-tool/src/import_stig.rs` and `crates/library-tool/src/coverage.rs`: `import-stig` and `coverage`, which writes `docs/coverage.md`.
 *   `crates/gateway/src/check_flow.rs` and `crates/cli/`: `report --benchmark`.

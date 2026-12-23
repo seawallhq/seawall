@@ -7313,6 +7313,11 @@ fn an_invalid_draft_is_stored_with_its_reason_and_never_approved() {
             Some("r"),
             "class: only human-only files can be approved in this design",
         ),
+        (
+            format!("{good}refs = \"cis-pending\"\n"),
+            Some("a"),
+            "refs: a draft cannot have refs or refs_reason",
+        ),
         (long, Some("a"), "packages: TOML parse error"),
     ];
     for (n, (text, id, reason)) in cases.iter().enumerate() {

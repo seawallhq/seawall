@@ -16,7 +16,7 @@ use serde::Deserialize;
 use crate::Class;
 use crate::compare::Comparison;
 use crate::library::{
-    Check, Combine, Fix, ModuleLine, PAM_FAILLOCK, Read, ReadKey, covers, pattern_id,
+    Check, Combine, Fix, ModuleLine, PAM_FAILLOCK, Read, ReadKey, Refs, covers, pattern_id,
 };
 
 /// The 17 areas, one per line: the names of the area files.
@@ -105,6 +105,9 @@ pub enum FormatError {
     BadRequires(String),
     /// A `reversible` check has no `fix`.
     NoFix(String),
+    /// `refs` is not `none` or `cis-pending`, or `refs_reason` does not fit it: `none` needs one
+    /// line of 1 to 200 characters with no blank at either end, and nothing else takes a reason.
+    BadRefs(String),
 }
 
 impl fmt::Display for FormatError {
@@ -133,7 +136,8 @@ impl fmt::Display for FormatError {
             | Self::BadCombine(m)
             | Self::BadRetest(m)
             | Self::BadRequires(m)
-            | Self::NoFix(m) => f.write_str(m),
+            | Self::NoFix(m)
+            | Self::BadRefs(m) => f.write_str(m),
         }
     }
 }
@@ -148,6 +152,14 @@ pub fn valid_id(s: &str) -> bool {
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
         && b.iter()
             .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+
+/// Whether the text is one line of 1 to `max` characters: no control character, and no blank at
+/// either end.
+pub(crate) fn one_line(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.chars().count())
+        && !text.contains(char::is_control)
+        && text.trim() == text
 }
 
 fn is_area(name: &str) -> bool {
@@ -191,6 +203,8 @@ struct RawCheck {
     requires: Option<Vec<String>>,
     fix: Option<RawFix>,
     advice: String,
+    refs: Option<String>,
+    refs_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +429,7 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         )));
     }
     let fix = parse_fix(&at, class, raw.fix, &reads)?;
+    let refs = parse_refs(&at, raw.refs.as_deref(), raw.refs_reason)?;
     Ok(Check {
         id: raw.id.clone(),
         title: raw.title,
@@ -429,7 +444,37 @@ fn parse_check(area: &str, defaults: &RawDefaults, raw: RawCheck) -> Result<Chec
         requires: raw.requires.unwrap_or_default(),
         fix,
         advice: raw.advice,
+        refs,
     })
+}
+
+/// The mark of a check that no benchmark mapping lists. Each check carries its own, so `[defaults]`
+/// refuses both keys.
+fn parse_refs(
+    at: &At<'_>,
+    refs: Option<&str>,
+    reason: Option<String>,
+) -> Result<Option<Refs>, FormatError> {
+    /// The most characters of `refs_reason`.
+    const MAX_REASON: usize = 200;
+    let refused = |key: &str, detail: String| Err(FormatError::BadRefs(at.key(key, detail)));
+    match (refs, reason) {
+        (None, None) => Ok(None),
+        (Some("none"), Some(reason)) if one_line(&reason, MAX_REASON) => {
+            Ok(Some(Refs::NoBenchmark { reason }))
+        }
+        (Some("none"), Some(_)) => refused(
+            "refs_reason",
+            format!("needs one line of 1 to {MAX_REASON} characters with no blank at either end"),
+        ),
+        (Some("none"), None) => refused("refs_reason", "missing".to_string()),
+        (Some("cis-pending"), None) => Ok(Some(Refs::CisPending)),
+        (Some("cis-pending"), Some(_)) => {
+            refused("refs_reason", "cis-pending takes no reason".to_string())
+        }
+        (None, Some(_)) => refused("refs_reason", "needs refs = \"none\"".to_string()),
+        (Some(other), _) => refused("refs", format!("{other:?} is not none or cis-pending")),
+    }
 }
 
 fn parse_read(

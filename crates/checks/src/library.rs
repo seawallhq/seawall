@@ -236,6 +236,19 @@ pub(crate) enum Combine {
     FirstAndAny,
 }
 
+/// Why no benchmark mapping lists a check: the keys `refs` and `refs_reason`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refs {
+    /// `none`: no benchmark has the check.
+    NoBenchmark {
+        /// The reason, in Seawall's own words.
+        reason: String,
+    },
+    /// `cis-pending`: a CIS benchmark has the check, no mapping item lists it and the library holds
+    /// no CIS mapping file.
+    CisPending,
+}
+
 /// A check of an area file, with the keys it inherits from `[defaults]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -252,6 +265,7 @@ pub struct Check {
     pub(crate) requires: Vec<String>,
     pub(crate) fix: Option<Fix>,
     pub(crate) advice: String,
+    pub(crate) refs: Option<Refs>,
 }
 
 /// What the gateway knows of a target when it evaluates a check.
@@ -474,6 +488,11 @@ impl Check {
     /// The advice.
     pub fn advice(&self) -> &str {
         &self.advice
+    }
+
+    /// Why no benchmark mapping lists the check. `None` for a check without the key `refs`.
+    pub fn refs(&self) -> Option<&Refs> {
+        self.refs.as_ref()
     }
 
     /// The reads of the check, in read order, with no read twice. The stack of `module_line` comes

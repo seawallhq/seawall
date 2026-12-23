@@ -1956,6 +1956,7 @@ It stores an invalid draft too, and answers `ok` with `valid` false:
 A valid draft has exactly one `[[check]]`, with an `area` of its own or in `[defaults]`.
 The parser of the area files accepts it, so its `requires` can name no check outside the file.
 Its class is `human-only`.
+It has neither `refs` nor `refs_reason`, because no test compares these keys of a draft with the benchmark mappings.
 `reason` says in one line why a draft is invalid.
 It can quote the draft, and the record keeps only the key and the position of the error.
 `id` is null when the text does not hold exactly one check with a valid id.
