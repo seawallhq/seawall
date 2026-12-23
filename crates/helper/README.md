@@ -54,7 +54,8 @@ The line `hardware-keys-only` comes before the keys when the file has it.
 With that line, an `ssh-ed25519` key makes the file invalid with `file_key`, here and for `apply`.
 
 `sshd_option` runs `sshd -T` once for each read and prints the value of one keyword.
-`sshd_host_keys` runs `sshd -T` too, and prints the metadata of each host key file that it names, as `glob_meta` does.
+`sshd_host_keys` runs `sshd -T` too.
+It prints the metadata of each listed host key file that exists, as `glob_meta` does.
 `sshd_match_keywords` runs no program and reads `/etc/ssh/sshd_config` and its `Include` files with the scan that `ssh_password_login` uses.
 In a `Match` block, `ssh_password_login` also reads the old name `SKeyAuthentication`, which the shell helper did not read.
 

@@ -262,7 +262,7 @@ read = [
   { fact = "sshd_host_keys", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "finding" },
 ]
 fix = { step = "glob_restrict", glob = "ssh_host_private_keys" }
-advice = "Other accounts can read or change a host private key, or root does not own it. Who has the key can pose as this server. Run chown root:root and chmod 0600 on each named file. The step glob_restrict reaches only /etc/ssh/ssh_host_*_key: fix another path by hand. A link always has mode 0777: check its target. A public key behind HostKeyAgent is no risk. If no file is named, no key is at the standard paths or on the HostKey lines. If others could read a key, make one with ssh-keygen and reload ssh. Clients must accept it, and Seawall refuses the server until host_key in the scope file has it."
+advice = "Other accounts can read or change a host private key, or root does not own it. Who has the key can pose as this server. Run chown root:root and chmod 0600 on each named file. glob_restrict reaches only /etc/ssh/ssh_host_*_key: fix other paths by hand. A link always has mode 0777: check its target. A public key behind HostKeyAgent is no risk. If no file is named, the standard paths or the HostKey lines have no key file: check both. If others could read a key, make one with ssh-keygen and reload ssh. Clients must accept it, and Seawall refuses the server until host_key in the scope file has it."
 refs = "cis-pending"
 
 [[check]]
