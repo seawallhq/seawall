@@ -118,7 +118,7 @@ For a fact that is not in the list, first add its line to the list in [src/facts
     Write a line `common <comparison>` for each line of `common.txt` that fits the fact, in the same order.
     For a comparison that only this fact is tried with, write a line `own fits <comparison>` or `own refuses <comparison>`.
 6.  Set the Status of the fact to `built` in "Sources and parsers", and add the fact to "Closed lists" of [docs/designs/seawall.md](../../docs/designs/seawall.md).
-7.  When the helper reads a new file or runs a new program, add it to [helper/install.md](../../helper/install.md).
+7.  Add the fact to the two tables of facts in [helper/install.md](../../helper/install.md): what it prints, and what the helper reads for it.
 8.  Write `helper/SHA256SUMS` again with `cargo run --locked -p xtask -- helper-build`, and commit it with the change.
 
 ## Test
