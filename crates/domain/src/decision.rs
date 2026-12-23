@@ -703,7 +703,7 @@ fn words<const N: usize>(value: &str) -> Option<[&str; N]> {
 
 /// A domain of the scope file: a name with two or more labels and no `_` that is no IPv4 address,
 /// short enough for the name of its proof record.
-fn valid_domain(domain: &str) -> bool {
+pub(crate) fn valid_domain(domain: &str) -> bool {
     valid_name(&record_name(domain))
         && domain.contains('.')
         && !domain.contains('_')

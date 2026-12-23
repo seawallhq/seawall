@@ -1,8 +1,12 @@
-//! The proof that the operator controls a domain, by a DNS TXT record.
+//! The proof that the operator controls a domain, by a DNS TXT record, or one web host, by a file.
 //!
 //! The record `_seawall-proof.<domain>` holds a token. [`prove`] asks every authoritative name server
 //! of the domain for it, and [`proved`] judges the answers: every name server must give the token.
 //! An answer that is missing, cut or not trustworthy is never a proof.
+//!
+//! [`file_url`] is the address of the proof file, and [`file_proves`] judges its content. The fetch,
+//! with its rules for the status, the redirect and the certificate, is the caller's.
+//!
 //! docs/designs/domain_assessment.md, "Ownership proof", gives the rules.
 
 use std::collections::HashMap;
@@ -18,6 +22,9 @@ use crate::dns::{Addresses, Budget, Resolver, Spent, TxtReply, wire_name};
 use crate::lookup::{
     Answer, CnameProof, DnsProof, MAX_PROOF_SERVERS, ProofError, ServerAnswer, valid_name,
 };
+
+/// The most bytes of a proof file that a caller reads.
+pub const MAX_PROOF_FILE: usize = 64 * 1024;
 
 /// How long after the earliest failed proof another failed one makes the domain lapse.
 pub const LAPSE: Duration = Duration::from_secs(3600);
@@ -44,6 +51,26 @@ pub fn record_name(domain: &str) -> String {
 /// The whole text of the proof record.
 pub fn record_value(token: &str) -> String {
     format!("seawall-proof={token}")
+}
+
+/// The path of the proof file on its host. The caller has checked the token.
+pub fn file_path(token: &str) -> String {
+    format!("/.well-known/seawall-proof/{token}")
+}
+
+/// The address of the proof file. The caller has checked the host and the token.
+pub fn file_url(host: &str, token: &str) -> String {
+    format!("https://{host}{}", file_path(token))
+}
+
+/// Whether the content of the proof file proves the control of its host: the token, alone or with
+/// one line end after it, LF or CR LF, because an editor ends a file with one.
+pub fn file_proves(body: &[u8], token: &str) -> bool {
+    let content = match body.strip_suffix(b"\n") {
+        Some(line) => line.strip_suffix(b"\r").unwrap_or(line),
+        None => body,
+    };
+    valid_token(token) && content == token.as_bytes()
 }
 
 /// Whether the answers prove the control of the domain: the search was complete, there is a name
@@ -302,4 +329,52 @@ async fn join<F: Future>(futures: impl Iterator<Item = F>) -> Vec<F::Output> {
     })
     .await;
     results.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_content_of_the_proof_file() {
+        let token = "ab".repeat(32);
+        assert_eq!(
+            file_path(&token),
+            format!("/.well-known/seawall-proof/{token}")
+        );
+        assert_eq!(
+            file_url("www.example.org", &token),
+            format!("https://www.example.org/.well-known/seawall-proof/{token}")
+        );
+        for body in [token.clone(), format!("{token}\n"), format!("{token}\r\n")] {
+            assert!(file_proves(body.as_bytes(), &token), "{body:?}");
+        }
+        for body in [
+            String::new(),
+            "\n".to_owned(),
+            format!("{token}\r"),
+            format!("{token}\n\n"),
+            format!("{token}\r\n\r\n"),
+            format!("{token}\n\r\n"),
+            format!("{token} "),
+            format!(" {token}"),
+            format!("\n{token}"),
+            format!("{token}\n{token}"),
+            format!("{token}\nmore\n"),
+            format!("<p>{token}</p>"),
+            format!("seawall-proof={token}"),
+            token.to_uppercase(),
+            token[1..].to_owned(),
+            "ac".repeat(32),
+        ] {
+            assert!(!file_proves(body.as_bytes(), &token), "{body:?}");
+        }
+        let mut not_utf8 = token.clone().into_bytes();
+        not_utf8.push(0xff);
+        assert!(!file_proves(&not_utf8, &token));
+        // A token out of its form proves nothing, also when the file holds the same text.
+        for token in ["", "abc", &token.to_uppercase()] {
+            assert!(!file_proves(token.as_bytes(), token), "{token:?}");
+        }
+    }
 }
