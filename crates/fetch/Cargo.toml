@@ -1,0 +1,27 @@
+[package]
+name = "fetch"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "seawall-fetch"
+path = "src/main.rs"
+
+[dependencies]
+advisories = { path = "../advisories" }
+protocol = { path = "../protocol" }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+# Not the feature `rustls`: it pulls aws-lc-rs, which builds C code, and a list of authorities.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "encoder"] }
+rcgen = { version = "0.14.12", default-features = false, features = ["ring"] }
+tar = { version = "0.4.47", default-features = false }

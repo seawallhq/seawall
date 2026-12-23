@@ -1,27 +1,30 @@
 # Dependencies
 
-This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain` and `range-stubs`. The crates `gateway`, `lookup`, `cli`, `range-stubs` and `range-test` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper). The section [The index and the evaluators](designs/check_library_advisories.md#the-index-and-the-evaluators) of the advisories design gives the reason for `tar` and `lzma-rust2`.
+This page lists every library that the Rust workspace uses directly, and the older versions that those libraries pull. It also lists the tools outside Cargo that the tool uses on a target and on the range host. Last, it lists the build-time tools that check the repository. The design's section [Dependencies](designs/seawall.md#dependencies) gives the reason for each library of the tool. The section [Dependencies](designs/domain_assessment.md#dependencies) of the domain assessment design gives the reason for the libraries of `domain` and `range-stubs`. The crates `gateway`, `lookup`, `cli`, `range-stubs` and `range-test` use `domain`. Two sections of [check_library.md](designs/check_library.md) give the reason for the libraries of the Rust helper. They are "Helper dependencies" in [Decisions](designs/check_library.md#decisions) and "Code rules" in [The Rust helper](designs/check_library.md#the-rust-helper). The section [The index and the evaluators](designs/check_library_advisories.md#the-index-and-the-evaluators) of the advisories design gives the reason for `tar` and `lzma-rust2`. The section [Fetch and conversion](designs/check_library_advisories.md#fetch-and-conversion) of the same design gives the reason for `ureq`, `rustls-native-certs` and `rcgen`.
 
 ## Libraries
 
-Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
+Checked on 2026-12-23. The version is the one in `Cargo.lock`. The newest release is the newest stable release on crates.io on that day. The license is the one in the crate's metadata, which `cargo deny check licenses` accepts under [deny.toml](../deny.toml).
 
 | Need | Crate | Version in `Cargo.lock` | Features | Used by | License | Newest release |
 | --- | --- | --- | --- | --- | --- | --- |
-| SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm`, `kex-ecdh` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.66.2 |
+| SSH client | `russh` | 0.66.2 | `default-features = false`, `ring`, `cipher-aes-gcm`, `kex-ecdh` | `gateway`, `executor`, `range-test` | Apache-2.0 | 0.67.1 |
 | Async runtime | `tokio` | 1.55.0 | `rt`, `net`, `time`, and in `gateway` also `sync`, `macros` and `io-util` for the client of the lookup service. The tests of `gateway`, `range-test` and `range-stubs` add `test-util`. In `range-test` also `io-util` for the socket of the range's admin channel, and `macros`, `process`, `signal` and `sync` for the domain suite. In `domain` `net`, `time`, `sync` and `io-util`, and `rt` and `macros` for its tests. In `lookup` those six, and `test-util` for its tests. In `range-stubs` those six | `gateway`, `executor`, `range-test`, `range-stubs`, `domain`, `lookup`, `russh` | MIT | 1.55.0 |
 | DNS message format | `hickory-proto` | 0.26.4 | `default-features = false`, `std` | `domain` | MIT OR Apache-2.0 | 0.26.4 |
-| TLS of the stub servers of the domain range | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `range-stubs` | Apache-2.0 OR ISC OR MIT | 0.23.49 |
-| TLS over a socket, for the same servers | `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12` | `range-stubs` | MIT OR Apache-2.0 | 0.26.6 |
-| Certificate and key files, for the same servers | `rustls-pki-types` | 1.16.0 | `std` | `range-stubs` | MIT OR Apache-2.0 | 1.16.0 |
+| TLS of the stub servers of the domain range and of the feed downloads | `rustls` | 0.23.49 | `default-features = false`, `ring`, `std`, `tls12` | `range-stubs`, `fetch` | Apache-2.0 OR ISC OR MIT | 0.23.49 |
+| TLS over a socket, for the stub servers | `tokio-rustls` | 0.26.6 | `default-features = false`, `ring`, `tls12` | `range-stubs` | MIT OR Apache-2.0 | 0.26.6 |
+| Certificate and key files, for the stub servers | `rustls-pki-types` | 1.16.0 | `std` | `range-stubs` | MIT OR Apache-2.0 | 1.16.0 |
+| HTTPS client of the feed downloads | `ureq` | 3.6.0 | `default-features = false`, `rustls-no-provider` | `fetch` | MIT OR Apache-2.0 | 3.6.0 |
+| Certificate store of the system, for the same client | `rustls-native-certs` | 0.8.5 | Default | `fetch` | Apache-2.0 OR ISC OR MIT | 0.8.5 |
+| Certificates of the test server of the downloads | `rcgen` | 0.14.12 | `default-features = false`, `ring` | `fetch` for its tests | MIT OR Apache-2.0 | 0.14.12 |
 | Address ranges | `ipnet` | 2.12.3 | Default | `domain` | MIT OR Apache-2.0 | 2.12.3 |
 | Check of plan and domain state signatures | `ed25519-dalek` | 3.0.0 | `default-features = false` | `protocol`, and through it `helper`, `gateway`, `cli` and `domain`, and `gateway` for its tests | BSD-3-Clause | 3.0.0 |
-| Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
+| Fingerprint, helper checksum, plan block hash, hash of data files | `sha2` | 0.11.3 | Default | `evidence`, `domain`, `gateway`, `helper`, `protocol`, `xtask`, `cli`, `fetch`, and `executor` for its tests | MIT OR Apache-2.0 | 0.11.3 |
 | JSON | `serde` | 1.0.230 | `derive` | `advisories`, `checks`, `domain`, `gateway`, `range-test` | MIT OR Apache-2.0 | 1.0.230 |
-| JSON | `serde_json` | 1.0.157 | `float_roundtrip`, `raw_value` in `advisories`, and Default in `checks`, `domain` and `range-stubs` | `advisories`, `checks`, `evidence`, `domain`, `gateway`, `executor`, `cli`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
-| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
-| Archive of the Ubuntu security data | `tar` | 0.4.47 | `default-features = false` | `advisories` | MIT OR Apache-2.0 | 0.4.47 |
-| xz decoder for the same archive | `lzma-rust2` | 0.27.0 | `default-features = false`, `std`, `xz`, and `encoder` for the tests | `advisories` | Apache-2.0 | 0.27.0 |
+| JSON | `serde_json` | 1.0.157 | `float_roundtrip`, `raw_value` in `advisories`, and Default in `checks`, `domain`, `fetch` and `range-stubs` | `advisories`, `checks`, `evidence`, `domain`, `fetch`, `gateway`, `executor`, `cli`, `record-trace`, `range-stubs`, and `range-test` for the range's admin channel | MIT OR Apache-2.0 | 1.0.157 |
+| TOML | `toml` | 1.2.3+spec-1.1.0 | `default-features = false`, `std`, `parse`, `serde` | `advisories`, `checks`, `fetch`, `gateway`, `library-tool`, `range-test` | MIT OR Apache-2.0 | 1.2.3+spec-1.1.0 |
+| Archive of the Ubuntu security data | `tar` | 0.4.47 | `default-features = false` | `advisories`, and `fetch` for its tests | MIT OR Apache-2.0 | 0.4.47 |
+| xz decoder for the same archive | `lzma-rust2` | 0.27.0 | `default-features = false`, `std`, `xz`, and `encoder` for the tests | `advisories`, and `fetch` for its tests | Apache-2.0 | 0.27.0 |
 | Command line | `clap` | 4.6.10 | `derive` | `cli`, `lookup`, `range-stubs` | MIT OR Apache-2.0 | 4.6.10 |
 | SSH keys of `init`, the approver's key, plan signatures | `ssh-key` | 0.7.0 | `default-features = false`, `std`, `ed25519`, and in `cli` `encryption` for the passphrase of `key create` and `fix approve` (`bcrypt-pbkdf` and AES). The CLI passes `rand::rng()`, whose `rand_core` 0.10 is the one of `ssh-key` 0.7.0 | `cli`, `russh`, and `range-test` through `russh::keys` for the signatures of its signed plans | Apache-2.0 OR MIT | 0.7.1 |
 | Passphrase prompt without echo | `rpassword` | 7.5.5 | Default | `cli` | Apache-2.0 | 7.5.5 |
@@ -31,7 +34,7 @@ Checked on 2026-12-22. The version is the one in `Cargo.lock`. The newest releas
 
 Cargo joins the features of a library over all crates of one build. So `raw_value` is on for every crate of a build that includes `advisories`. That holds for the whole workspace, and for `gateway` alone (`-p gateway`), which uses `advisories` through `checks`. With the feature, `serde_json::Value` reads an object whose first key is `$serde_json::private::RawValue` as the JSON text in that key's value.
 
-Two updates are open: `ssh-key` 0.7.1 and `rustix` 1.1.7. Every other locked version is the newest stable release on the check date.
+Three updates are open: `russh` 0.67.1, `ssh-key` 0.7.1 and `rustix` 1.1.7. Every other locked version is the newest stable release on the check date.
 
 ## Older versions that a library pulls
 
