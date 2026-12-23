@@ -1050,6 +1050,238 @@ fn aide_includes() {
     }
 }
 
+const SELECTION: &str = "/usr/sbin/auditctl$ p+i";
+
+/// Checks the value for the selection line with each text, before it and after it.
+fn check_exclusions(cases: &[&str], want: &str) {
+    for lines in cases {
+        for main in [
+            format!("{lines}\n{SELECTION}"),
+            format!("{SELECTION}\n{lines}"),
+        ] {
+            let got = read("aide", "/usr/sbin/auditctl", &main);
+            assert_eq!(got.as_deref(), Ok(want), "{main:?}");
+        }
+    }
+}
+
+/// aide drops a path when an exclusion matches it or a folder above it, wherever the line stands.
+#[test]
+fn an_aide_exclusion_that_can_match_the_path() {
+    check_exclusions(
+        &[
+            "!/usr/sbin/auditctl$",
+            "-/usr/sbin/auditctl$",
+            " \t !/usr/sbin/auditctl$",
+            "!/usr/sbin/auditctl$\r",
+            // A folder above it, and an expression with no end.
+            "!/usr$",
+            "-/usr/sbin$",
+            "!/usr/sb",
+            "!/",
+            "!/$",
+            // The restriction does not count.
+            "!/usr/sbin/auditctl$ d",
+            // The lines of a condition.
+            "@@if defined X\n!/usr/sbin\n@@endif",
+            "@@ifdef X\n@@else\n!/usr/sbin\n@@endif",
+            // The forms of an expression.
+            "!/usr/s.*/audit[a-d]tl$",
+            "!/usr/s?x*b+in/",
+            "!/usr/sbin/audit[^d]tl$",
+            "!/usr/sbin/audit[[:alpha:]]tl$",
+            "!/usr/sbin/audit[\\w]tl$",
+            "!/usr/sbin/audit[+-\\]a-z]tl$",
+            "!/usr/sbin/audit[+-[a-c]tl$",
+            "!/(usr/)?sbin/auditctl$",
+            "!/(opt|usr(/local)?)/sbin/auditctl$",
+            "!/([)]|usr)/sbin/auditctl$",
+            "!/usr/sbin/audit.{3}$",
+            "!/usr/sbin/audit.{1,}+$",
+            "!/usr/sbin/audit.{2,3}?$",
+            "!/usr^/sbin$/auditctl",
+            "!/usr/sbin/auditctl\\.{0}$",
+            // Forms that can match everything.
+            "!/srv|/usr",
+            "!/srv/(?i)x",
+            "!/srv/(a(?#()b)",
+            "!/srv/(*ACCEPT)x",
+            "!/srv/\\d",
+            "!/srv/(\\Q)\\E)",
+            "!/srv/(\\c))",
+            "!/srv/[\\c]]",
+            "!/srv/[@@{X}]",
+            "!/srv/[\\Q]\\E]",
+            "!/srv/(a",
+            "!/srv/a)",
+            "!/srv/[a",
+            "!/srv/[[:alpha]",
+            "!/srv/x**",
+            "!/srv/x{a}",
+            "!/srv/x{1",
+            "!/srv/x\\",
+        ],
+        "unset",
+    );
+    for rule in ["!/usr/sbin", "@@if defined X\n-/usr/sbin\n@@endif"] {
+        for main in [
+            "@@include /one\n/usr/sbin/auditctl p+i",
+            "/usr/sbin/auditctl p+i\n@@x_include /one",
+        ] {
+            let files = Files::from([("/one", vec![rule.to_string()])]);
+            let got = read_with(
+                "aide",
+                "/usr/sbin/auditctl",
+                &with_drop_ins(main, &[]),
+                &files,
+            );
+            assert_eq!(got.as_deref(), Ok("unset"), "{main:?}: {rule:?}");
+        }
+    }
+}
+
+#[test]
+fn an_aide_exclusion_of_another_path() {
+    check_exclusions(
+        &[
+            "!/srv",
+            "!/usr/sbin/auditd",
+            "!/usr/sbin/auditctl2",
+            // A `$` that ends in front of the rest of the path.
+            "!/usr/sbin/audit$",
+            "!/us$",
+            "!/usr/sbin/audit[a-d]$",
+            "!/usr/sbin/audit[^c]tl$",
+            "!/usr/sbin/audit\\.tl$",
+            "#!/usr/sbin",
+            // Lines of the packaged files.
+            "@@if not defined RUN\n@@define RUN run\n@@endif\n!/@@{RUN}/udev$ d",
+            "!/(var/)?tmp/systemd-private-[[:xdigit:]]{32}-[-[:alnum:]]+\\.service-[[:alnum:]]{6}$ d",
+            "!/var/log/aide/aide\\.log(\\.[0-6](\\.gz)?)$f",
+            "!/srv/certs/@@{DOMAINS}/(cert|chain)-(143\\\\d{7}|1[5-9]\\\\d{8})\\\\.pem$ f",
+        ],
+        "present",
+    );
+}
+
+/// An exclusion with a variable, for the value that the variable has at the line.
+#[test]
+fn the_variables_of_an_aide_exclusion() {
+    let rule = "!/@@{D}/sbin/auditctl$";
+    let cases = |lines: &[&str]| -> Vec<String> {
+        let with_rule = |line: &&str| format!("{line}\n{rule}");
+        lines.iter().map(with_rule).collect()
+    };
+    let check_lines = |lines: &[&str], want: &str| {
+        let texts = cases(lines);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        check_exclusions(&texts, want);
+    };
+    check_lines(
+        &[
+            "@@define D usr",
+            "@@define D  usr # note",
+            "@@define D (usr|srv)",
+            "@@define D srv\n@@define D usr",
+            // One with no known value can be any text.
+            "",
+            "@@define D srv\n@@undef D",
+            "@@define D srv\n@@undef D # note",
+            "@@define D @@{E}",
+            "@@ifdef X\n@@define D srv\n@@endif",
+            "@@define D srv\n@@ifdef X\n@@define D usr\n@@endif",
+            "@@define D srv\n@@ifdef X\n@@undef D\n@@endif",
+            "@@ifdef X\n@@define D srv\n@@else\n@@define D usr\n@@endif",
+            // The default of a variable that has no value.
+            "@@ifndef D\n@@define D usr\n@@endif",
+            "@@if not defined D\n@@define D usr\n@@endif",
+            "@@ifndef D\n@@define D srv\n@@else\n@@define D usr\n@@endif",
+            "@@define D usr\n@@ifndef D\n@@define D srv\n@@endif",
+            "@@ifdef X\n@@define D usr\n@@endif\n@@ifndef D\n@@define D srv\n@@endif",
+            "@@ifndef E\n@@define D srv\n@@endif",
+            // The value of a variable in a value is the one at the `@@define`.
+            "@@define E usr\n@@define D @@{E}\n@@define E srv",
+        ],
+        "unset",
+    );
+    check_lines(
+        &[
+            "@@define D srv",
+            "@@define D srv # usr",
+            "@@define D \"usr\"",
+            "@@define D usr#note",
+            "@@define D",
+            "@@define D usr\n@@define D srv",
+            "@@define D srv\n@@ifdef X\n@@define D srv\n@@endif",
+            "@@ifdef X\n@@define D srv\n@@else\n@@define D srv\n@@endif",
+            "@@ifndef D\n@@define D srv\n@@endif",
+            "@@if not defined D\n@@define D srv\n@@endif",
+            "@@define D srv\n@@ifndef D\n@@define D usr\n@@endif",
+            "@@define E srv\n@@define D @@{E}\n@@define E usr",
+        ],
+        "present",
+    );
+    check_exclusions(
+        &["@@define D\n!/usr@@{D}/sbin/auditctl$", "!/usr/@@{X"],
+        "unset",
+    );
+    check_exclusions(&["!/srv/@@{X}/a$", "!/@@{X}/bin$"], "present");
+    // An escaped blank is a part of the value.
+    let read_blank = |main: &str| read("aide", "/usr/sbin/auditctl", main);
+    let blank = format!("{SELECTION}\n@@define D usr\\ x\n!/@@{{D}}");
+    assert_eq!(read_blank(&blank).as_deref(), Ok("present"));
+    // The definitions of an included file hold after it.
+    let files = Files::from([("/one", vec!["@@define D usr".to_string()])]);
+    let main = with_drop_ins(
+        &format!("{SELECTION}\n@@define D srv\n@@include /one\n{rule}"),
+        &[],
+    );
+    let got = read_with("aide", "/usr/sbin/auditctl", &main, &files);
+    assert_eq!(got.as_deref(), Ok("unset"));
+}
+
+/// The parser does not read these files as aide does, so an exclusion in them is not known.
+#[test]
+fn an_aide_include_that_can_hold_an_exclusion() {
+    check_exclusions(
+        &[
+            "@@ifdef X\n@@include /none\n@@endif",
+            "@@ifdef X\n@@else\n@@x_include /none .*\n@@endif",
+            "@@include /none .* /usr",
+        ],
+        "unset",
+    );
+    check_exclusions(&["@@include /none", "@@x_include /none .*"], "present");
+}
+
+/// Values that double and conditions in conditions end at a limit.
+#[test]
+fn the_limits_of_aide_variables() {
+    let mut double = "@@define D0 srv/\n".to_string();
+    for n in 1..64 {
+        double += &format!("@@define D{n} @@{{D{0}}}@@{{D{0}}}\n", n - 1);
+    }
+    check_exclusions(&[&format!("{double}!/@@{{D3}}$")], "present");
+    check_exclusions(&[&format!("{double}!/@@{{D63}}$")], "unset");
+    let long = |length: usize| format!("!/{}", "x".repeat(length - 1));
+    check_exclusions(&[&long(16 * 1024)], "present");
+    check_exclusions(&[&long(16 * 1024 + 1)], "unset");
+    // All values and expressions together.
+    let many = |count: usize| format!("{}\n", long(16 * 1024)).repeat(count);
+    check_exclusions(&[&many(64)], "present");
+    check_exclusions(&[&many(65)], "unset");
+    let nested = |depth: usize| {
+        let open = "@@ifdef X\n".repeat(depth);
+        read(
+            "aide",
+            "/usr/sbin/auditctl",
+            &format!("{SELECTION}\n{open}{}", "@@endif\n".repeat(depth)),
+        )
+    };
+    assert_eq!(nested(64).as_deref(), Ok("present"));
+    assert!(nested(65).is_err());
+}
+
 #[test]
 fn expressions_of_aide_includes() {
     for (expression, name, want) in [

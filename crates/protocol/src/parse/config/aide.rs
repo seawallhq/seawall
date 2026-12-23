@@ -1,56 +1,191 @@
-//! `aide.conf`: whether a selection line names a path. A line that depends on a condition, a
-//! variable or a prefix does not count, which errs toward `unset`. A `!` or `-` line that excludes
-//! the path is not seen, so the value can be `present` for a file that aide does not watch.
+//! `aide.conf`: whether a selection line names a path that no exclusion takes away. An exclusion is
+//! a line that starts with `!/` or `-/`. aide drops a path when the expression of such a line matches
+//! it or a folder above it, wherever the line stands. What the parser cannot tell errs toward
+//! `unset`: a selection line that depends on a condition or a variable does not count, and an
+//! exclusion that can match counts, also inside a condition.
+//!
+//! Three things are not seen. The output of a program that aide runs is not read. A variable that
+//! gets its default in `@@ifndef` or `@@if not defined` counts as that default, although a program or
+//! the command line of aide can set it first. A variable whose value is not known stands for any
+//! text, but not for a `|` that ends the expression before it.
+
+use std::collections::HashMap;
+use std::rc::Rc;
 
 use super::{Include, Includes, PRESENT, REFUSED_LINE};
 use crate::parse::ParseError;
 
-/// `present` when a selection line, plain or with `=`, names exactly the path `key`.
+/// The most bytes of one value or expression after its variables are replaced. The longest one of
+/// the packaged files has 1795 characters.
+const MAX_TEXT: usize = 16 * 1024;
+
+/// The most bytes of all values and expressions together. The packaged files have less than 70,000.
+const MAX_ALL_TEXTS: usize = 1024 * 1024;
+
+/// The most conditions that are open at the same time in one file.
+const MAX_CONDITIONS: usize = 64;
+
+/// The character that stands for any text in a value or an expression.
+const ANY: char = '\0';
+const ANY_TEXT: &str = "\0";
+
+/// `present` when a selection line, plain or with `=`, names exactly the path `key` and no exclusion
+/// can match it.
 pub(super) fn value(
     key: &str,
     main: &str,
     includes: &mut Includes<'_>,
 ) -> Result<Option<String>, ParseError> {
-    Ok(selects(key, main, 0, includes)?.then(|| PRESENT.to_string()))
+    let mut reading = Reading {
+        key,
+        variables: Variables::new(),
+        left: MAX_ALL_TEXTS,
+        selected: false,
+        excluded: false,
+    };
+    reading.file(main, 0, includes)?;
+    Ok((reading.selected && !reading.excluded).then(|| PRESENT.to_string()))
 }
 
-fn selects(
-    key: &str,
-    text: &str,
-    depth: usize,
-    includes: &mut Includes<'_>,
-) -> Result<bool, ParseError> {
-    let mut found = false;
-    let mut conditions = 0_usize;
-    for line in text.split('\n') {
-        let line = line.trim_matches([' ', '\t', '\r']);
-        if line.starts_with("@@if") {
-            conditions += 1;
-            continue;
+/// The value of each variable that a line defined. [`ANY`] stands for what is not known. A variable
+/// that no line defined has no entry.
+type Variables = HashMap<String, Rc<str>>;
+
+/// An open condition.
+struct Block {
+    /// The variables in front of it.
+    before: Variables,
+    /// The variables at the end of the part before `@@else`.
+    first: Option<Variables>,
+    /// The variable of `@@ifndef` or `@@if not defined`.
+    default: Option<String>,
+}
+
+impl Block {
+    fn new(line: &str, before: Variables) -> Self {
+        let words: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
+        let default = match words.as_slice() {
+            ["@@ifndef", name] | ["@@if", "not", "defined", name] => Some(name.to_string()),
+            _ => None,
+        };
+        Self {
+            before,
+            first: None,
+            default,
         }
-        if line.starts_with("@@endif") {
-            conditions = conditions.checked_sub(1).ok_or(REFUSED_LINE)?;
-            continue;
+    }
+
+    /// Takes `@@else`, with the variables at the end of the part before it.
+    fn other_way(&mut self, after: Variables) -> Variables {
+        self.first = Some(match self.first.take() {
+            Some(first) => join(&first, &after),
+            None => after,
+        });
+        self.before.clone()
+    }
+
+    /// The variables after the condition, from those at the end of its last part.
+    fn end(self, after: Variables) -> Variables {
+        if let Some(first) = &self.first {
+            return join(first, &after);
         }
-        if conditions > 0 {
-            continue;
+        let mut joined = join(&self.before, &after);
+        // The part runs when the variable has no value, and otherwise it keeps the one it had.
+        if let Some(name) = self.default
+            && let Some(value) = self.before.get(&name).or_else(|| after.get(&name))
+        {
+            joined.insert(name, value.clone());
         }
-        if line.starts_with('/') || line.starts_with("=/") {
-            let words = words(line.strip_prefix('=').unwrap_or(line));
-            // A selection line has its attributes after the path.
-            if let [Some(path), _, ..] = words.as_slice() {
-                found |= path == key || path.strip_suffix('$') == Some(key);
+        joined
+    }
+}
+
+/// The variables after a condition whose two ways end with these. One that differs can be any text.
+fn join(one: &Variables, other: &Variables) -> Variables {
+    one.keys()
+        .chain(other.keys())
+        .map(|name| {
+            let value = match (one.get(name), other.get(name)) {
+                (Some(a), Some(b)) if a == b => a.clone(),
+                _ => ANY_TEXT.into(),
+            };
+            (name.clone(), value)
+        })
+        .collect()
+}
+
+/// What the lines so far say about the path.
+struct Reading<'a> {
+    key: &'a str,
+    variables: Variables,
+    /// How many bytes of [`MAX_ALL_TEXTS`] are left.
+    left: usize,
+    selected: bool,
+    excluded: bool,
+}
+
+impl Reading<'_> {
+    fn file(
+        &mut self,
+        text: &str,
+        depth: usize,
+        includes: &mut Includes<'_>,
+    ) -> Result<(), ParseError> {
+        let mut blocks: Vec<Block> = Vec::new();
+        for line in text.split('\n') {
+            let line = line.trim_matches([' ', '\t', '\r']);
+            if line.starts_with("@@if") {
+                if blocks.len() == MAX_CONDITIONS {
+                    return Err(ParseError("the conditions are nested too deeply"));
+                }
+                blocks.push(Block::new(line, self.variables.clone()));
+            } else if line.starts_with("@@else") {
+                if let Some(block) = blocks.last_mut() {
+                    self.variables = block.other_way(std::mem::take(&mut self.variables));
+                }
+            } else if line.starts_with("@@endif") {
+                let block = blocks.pop().ok_or(REFUSED_LINE)?;
+                self.variables = block.end(std::mem::take(&mut self.variables));
+            } else if line.starts_with('/') || line.starts_with("=/") {
+                let words = words(line.strip_prefix('=').unwrap_or(line));
+                // A selection line has its attributes after the path.
+                if let [Some(path), _, ..] = words.as_slice()
+                    && blocks.is_empty()
+                {
+                    self.selected |= path == self.key || path.strip_suffix('$') == Some(self.key);
+                }
+            } else if line.starts_with("!/") || line.starts_with("-/") {
+                // The restriction after the expression is ignored, so the line can only match more.
+                let expression = self.first_word(&line[1..]);
+                self.excluded |= excludes(&expression, self.key);
+            } else if let Some((directive, rest)) = line.split_once([' ', '\t']) {
+                match directive {
+                    "@@define" => self.define(rest),
+                    "@@undef" => {
+                        let name = rest.split([' ', '\t']).find(|word| !word.is_empty());
+                        self.variables.remove(name.unwrap_or_default());
+                    }
+                    // The files can hold an exclusion.
+                    "@@include" | "@@x_include" if !blocks.is_empty() => self.excluded = true,
+                    "@@include" => self.include(rest, false, depth, includes)?,
+                    "@@x_include" => self.include(rest, true, depth, includes)?,
+                    _ => {}
+                }
             }
-            continue;
         }
-        let Some((directive, rest)) = line.split_once([' ', '\t']) else {
-            continue;
-        };
-        let runs = match directive {
-            "@@include" => false,
-            "@@x_include" => true,
-            _ => continue,
-        };
+        while let Some(block) = blocks.pop() {
+            self.variables = block.end(std::mem::take(&mut self.variables));
+        }
+        Ok(())
+    }
+
+    fn include(
+        &mut self,
+        rest: &str,
+        runs: bool,
+        depth: usize,
+        includes: &mut Includes<'_>,
+    ) -> Result<(), ParseError> {
         const VARIABLE: ParseError = ParseError("an aide include has a variable in its path");
         let include = match words(rest).as_slice() {
             [Some(path)] => Include::Aide {
@@ -63,16 +198,60 @@ fn selects(
                 expression: Some(expression.clone()),
                 runs,
             },
-            // With a prefix, the paths of the files are not the paths that aide reads.
-            [_, _, _] => continue,
+            // With a prefix, the paths of the files are not the paths that aide reads. The files can
+            // hold an exclusion.
+            [_, _, _] => {
+                self.excluded = true;
+                return Ok(());
+            }
             [] => return Err(REFUSED_LINE),
             _ => return Err(VARIABLE),
         };
         for text in includes.texts(&include, depth)? {
-            found |= selects(key, &text, depth + 1, includes)?;
+            self.file(&text, depth + 1, includes)?;
         }
+        Ok(())
     }
-    Ok(found)
+
+    /// Takes the name and the value of a `@@define`. The variables in the value are replaced here, so
+    /// a later change of one of them does not count.
+    fn define(&mut self, rest: &str) {
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let (name, value) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
+        let value = self.first_word(value);
+        self.variables.insert(name.to_string(), value.into());
+    }
+
+    /// The first word of a text, with the escapes of [`words`] and with the variables replaced. One
+    /// with no known value gives [`ANY`], and so does a word that is too long.
+    fn first_word(&mut self, text: &str) -> String {
+        let mut rest = text.trim_start_matches([' ', '\t']);
+        let mut word = String::new();
+        while let Some(c) = rest.chars().next().filter(|c| !matches!(c, ' ' | '\t')) {
+            let variable = rest
+                .strip_prefix("@@{")
+                .and_then(|rest| rest.split_once('}'));
+            if let Some((name, after)) = variable {
+                word.push_str(self.variables.get(name).map_or(ANY_TEXT, |value| value));
+                rest = after;
+            } else {
+                rest = &rest[c.len_utf8()..];
+                let escaped = rest.chars().next().filter(|_| c == '\\');
+                if let Some(next @ ('\\' | '@' | ' ')) = escaped {
+                    word.push(next);
+                    rest = &rest[1..];
+                } else {
+                    word.push(c);
+                }
+            }
+            if word.len() > MAX_TEXT.min(self.left) {
+                word = ANY_TEXT.to_string();
+                break;
+            }
+        }
+        self.left = self.left.saturating_sub(word.len());
+        word
+    }
 }
 
 /// The words of a line. A `\` keeps the `\`, the `@` or the blank after it. A word with a variable,
@@ -102,6 +281,8 @@ fn words(line: &str) -> Vec<Option<String>> {
         words.push((!variable).then_some(word));
     }
 }
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 /// One character of an expression.
 enum Atom {
@@ -143,19 +324,29 @@ pub fn name_matches(expression: &str, name: &str) -> Option<bool> {
     let parts = parts(expression)?;
     let name: Vec<char> = name.chars().collect();
     let starts = if from_start { 0..=0 } else { 0..=name.len() };
-    Some(starts.into_iter().any(|start| {
-        // The places in the name that the parts so far can end at.
-        let mut ends = vec![false; name.len() + 1];
-        ends[start] = true;
-        for part in &parts {
-            ends = step(part, &name, &ends);
+    Some(
+        starts
+            .into_iter()
+            .any(|start| matches_from(&parts, &name, start, to_end)),
+    )
+}
+
+/// Whether the parts match the name from one place on, up to its end with `to_end`.
+fn matches_from(parts: &[Part], name: &[char], start: usize, to_end: bool) -> bool {
+    // The places in the name that the parts so far can end at.
+    let mut ends = vec![false; name.len() + 1];
+    ends[start] = true;
+    for part in parts {
+        ends = step(part, name, &ends);
+        if !ends.contains(&true) {
+            return false;
         }
-        if to_end {
-            ends[name.len()]
-        } else {
-            ends.contains(&true)
-        }
-    }))
+    }
+    if to_end {
+        ends[name.len()]
+    } else {
+        ends.contains(&true)
+    }
 }
 
 /// The places that one part can end at, from the places that it can start at.
@@ -200,7 +391,7 @@ fn parts(expression: &str) -> Option<Vec<Part>> {
 }
 
 /// A bracket class after its `[`.
-fn class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<Atom> {
+fn class(chars: &mut Chars<'_>) -> Option<Atom> {
     let negated = chars.next_if_eq(&'^').is_some();
     let mut ranges = Vec::new();
     loop {
@@ -224,4 +415,140 @@ fn class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<Atom> {
             ranges.push((low, low));
         }
     }
+}
+
+/// Whether the expression of an exclusion can match the path or a folder above it. aide matches it
+/// from the start and with no end. The answer is `true` for an expression that [`loose_parts`] cannot
+/// read.
+fn excludes(expression: &str, path: &str) -> bool {
+    let Some((parts, to_end)) = loose_parts(expression) else {
+        return true;
+    };
+    let path: Vec<char> = path.chars().collect();
+    let folders = (1..path.len()).filter(|at| path[*at] == '/');
+    [1, path.len()]
+        .into_iter()
+        .chain(folders)
+        .any(|end| matches_from(&parts, &path[..end], 0, to_end))
+}
+
+/// The parts of an expression that matches at least what aide matches, and whether a final `$` binds
+/// the end. A group is any text, and a `^` or a `$` in the middle is left out. `None` for an
+/// expression that can match everything: one with a `|` outside a group, with a form such as `(?i)`,
+/// with an escaped letter or digit outside a class, or that is not balanced.
+fn loose_parts(expression: &str) -> Option<(Vec<Part>, bool)> {
+    let mut parts = Vec::new();
+    let mut to_end = false;
+    let mut chars = expression.chars().peekable();
+    while let Some(c) = chars.next() {
+        let atom = match c {
+            '^' => continue,
+            '$' => {
+                to_end = chars.peek().is_none();
+                continue;
+            }
+            '.' | ANY => Atom::Any,
+            '(' => {
+                skip_group(&mut chars)?;
+                Atom::Any
+            }
+            '[' => loose_class(&mut chars)?,
+            '\\' => Atom::One(chars.next().filter(char::is_ascii_punctuation)?),
+            ')' | '|' | '{' | '*' | '+' | '?' => return None,
+            _ => Atom::One(c),
+        };
+        let (min, max) = loose_times(&mut chars)?;
+        parts.push(match c {
+            '(' | ANY => (atom, 0, None),
+            _ => (atom, min, max),
+        });
+    }
+    Some((parts, to_end))
+}
+
+/// How often an atom can stand, from the quantifier after it. Any count in braces is any number of
+/// times. Braces with something else are plain text, which gives `None`.
+fn loose_times(chars: &mut Chars<'_>) -> Option<(usize, Option<usize>)> {
+    let times = match chars.peek() {
+        Some('*' | '{') => (0, None),
+        Some('+') => (1, None),
+        Some('?') => (0, Some(1)),
+        _ => return Some((1, Some(1))),
+    };
+    if chars.next() == Some('{') {
+        chars.next().filter(char::is_ascii_digit)?;
+        while chars.next_if(char::is_ascii_digit).is_some() {}
+        if chars.next_if_eq(&',').is_some() {
+            while chars.next_if(char::is_ascii_digit).is_some() {}
+        }
+        chars.next().filter(|c| *c == '}')?;
+    }
+    // A lazy or a possessive quantifier matches no more than the plain one.
+    chars.next_if(|c| matches!(c, '?' | '+'));
+    Some(times)
+}
+
+/// Goes to the end of a group, after its `(`.
+fn skip_group(chars: &mut Chars<'_>) -> Option<()> {
+    let special = |chars: &mut Chars<'_>| matches!(chars.peek(), Some('?' | '*'));
+    let mut depth = 1_usize;
+    if special(chars) {
+        return None;
+    }
+    while depth > 0 {
+        match chars.next()? {
+            '(' if special(chars) => return None,
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            '[' => {
+                loose_class(chars)?;
+            }
+            '\\' => skip_escape(chars)?,
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+/// Goes past the character after a `\`. `None` for `\Q`, `\E` and `\c`, which change how the
+/// characters after them are read, and for a variable with no known value.
+fn skip_escape(chars: &mut Chars<'_>) -> Option<()> {
+    chars
+        .next()
+        .filter(|c| !matches!(c, 'Q' | 'E' | 'c' | &ANY))
+        .map(|_| ())
+}
+
+/// The atom of a class, after its `[`. One that [`class`] does not read as aide does is any character.
+fn loose_class(chars: &mut Chars<'_>) -> Option<Atom> {
+    let exact = class(&mut chars.clone());
+    chars.next_if_eq(&'^');
+    // A `]` that comes first is a character of the class.
+    let mut last = chars.next_if_eq(&']');
+    let mut plain = true;
+    loop {
+        let c = chars.next()?;
+        match c {
+            ']' if last.is_some() => break,
+            ANY => return None,
+            // `class` reads no range that ends in an escape or in a `[`.
+            '\\' => {
+                skip_escape(chars)?;
+                plain &= last != Some('-');
+            }
+            '[' if chars.next_if_eq(&':').is_some() => {
+                while chars
+                    .next_if(|c| c.is_ascii_alphabetic() || *c == '^')
+                    .is_some()
+                {}
+                if (chars.next()?, chars.next()?) != (':', ']') {
+                    return None;
+                }
+            }
+            '[' => plain &= last != Some('-'),
+            _ => {}
+        }
+        last = Some(c);
+    }
+    Some(exact.filter(|_| plain).unwrap_or(Atom::Any))
 }

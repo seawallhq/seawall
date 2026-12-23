@@ -890,11 +890,22 @@ How `config_value` reads a file:
     A `+`, `^` or `-` before a list changes the default list of `ssh`, for which the word `default` stands: `+a,b` prints `default,a,b`, `^a,b` prints `a,b,default` and `-a,b` prints `default,-a,-b`.
     So `list_has_any` finds what a line adds and not what it removes.
 *   **`aide`.** A path is `present` when a selection line names exactly it, with or without a final `$`.
-    A line inside an `@@if` block, and an include with a path prefix, do not count.
+    A selection line inside an `@@if` block does not count.
     `@@x_include` runs a file that its owner can execute.
     The helper does not run it and skips it.
     Any other included file is read, also one that starts with `#!`.
-    A `!` or `-` line that excludes the path is not seen, so the fact can say `present` for a file that `aide` does not watch.
+    A line that starts with `!/` or `-/` is an exclusion.
+    `aide` drops a path when the expression of an exclusion matches it or a folder above it, from the start and with no end, wherever the line stands.
+    So the value is `unset` when an exclusion can match, also inside a condition and whatever file type the line is limited to.
+    The parser reads an expression as one that matches at least what `aide` matches: a group is any text, a count in braces is any number of times, and a class with `[:name:]` or an escaped letter is any character.
+    An expression with a `|` outside a group, a form such as `(?i)`, an escaped letter or digit outside a group and a class, or a bracket that does not close can match everything.
+    So can one of more than 16 KiB after its variables are replaced, and every one after 1 MiB of such text in all files together.
+    The parser follows `@@define` and `@@undef` through the includes, and a value is fixed at its `@@define`.
+    A variable with no value, or with a value that depends on a condition, is any text, but not a `|` that ends the expression before it.
+    One that `@@ifndef` or `@@if not defined` gives a default has that default, as the packaged files write `RUN`, although a program or the command line of `aide` can set it first.
+    An include inside a condition or with a path prefix can hold an exclusion, so it makes the value `unset`.
+    The output of a program that `aide` runs is not seen, so an exclusion or a variable in it does not count.
+    More than 64 conditions inside each other exit 1.
 *   **`rsyslog`.** The input keys `input_imtcp`, `input_imudp`, `input_imptcp`, `input_imrelp`, `input_imgssapi`, `input_imdtls` and `input_imczmq` and the key `action_forward` are `present` or `unset`, never the arguments.
     The input keys name each module in the packages of the four releases that listens on the network.
     Modules that fetch from a broker, such as `imkafka`, and modules that no package of the four releases holds, such as `imhttp`, have no key.
@@ -929,6 +940,7 @@ How `config_value` reads a file:
     The fact does not read `$Umask`, the `fileCreateMode` of an `omprog` action or the mode of existing files, and an action that writes to a device counts as a file action.
 *   **Includes.** Includes nest at most 16 deep, over at most 1024 files.
     A pattern that matches nothing adds no file.
+    A folder on the way of a pattern that cannot be read exits 1, also one below the first wildcard, so it never looks like a pattern that matches nothing.
     A missing file or folder is what the program makes of it: no file for `ssh_client`, for a `confdir` or `sourcedir` of `chrony`, for the folder of an `rsyslog` pattern and for an `rsyslog` include with `mode="optional"`, and exit 1 for every other include.
     An include with a relative path exits 1, except for `ssh_client`, which starts it at `/etc/ssh`.
     So does a pattern with a `\` or a character class such as `[[:alpha:]]`.
@@ -1865,6 +1877,7 @@ So an exception that expires or is removed makes its finding count again from th
 The command line exits with the `exit` value the gateway sends.
 A gate line or a target line of a run counts as not accepted, and a `stopped` or `interrupted` run gives 1.
 The exit of `report` follows the same rule, and a target with no complete run gives 1.
+In `status`, a target with no complete run of `check` gives 1 too, when a run of `check` or `retest` named it.
 
 ### Approving several plans
 

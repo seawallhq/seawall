@@ -247,7 +247,8 @@ fn absolute(path: &str) -> Read<()> {
 }
 
 /// The files that a path or a pattern names. The folder in front of a pattern is opened first,
-/// because [`Host::glob`] does not tell a folder that it cannot open from an empty one.
+/// because [`Host::glob_existing`] does not tell a folder that does not exist from an empty one.
+/// Any folder on the way that cannot be read is an error.
 fn find(host: &dyn Host, path: &str) -> Read<Found> {
     absolute(path)?;
     let Some(meta) = path.find(['*', '?', '[']) else {
@@ -256,7 +257,7 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
             None => Found::NoFile,
         });
     };
-    // `Host::glob` reads these forms in another way than the C library does.
+    // `Host::glob_existing` reads these forms in another way than the C library does.
     if path.contains('\\') || path.contains("[:") {
         return Err(PATTERN);
     }
@@ -264,21 +265,21 @@ fn find(host: &dyn Host, path: &str) -> Read<Found> {
     if names(host, folder)?.is_none() {
         return Ok(Found::NoFolder);
     }
-    let paths = host.glob(path);
-    // A pattern that matches nothing gives itself.
-    if paths == [Path::new(path)] && !host.exists_or_link(Path::new(path)) {
-        return Ok(Found::Files(Vec::new()));
-    }
+    let paths = host.glob_existing(path).map_err(|_| FOLDER)?;
     Ok(Found::Files(paths))
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
     use protocol::facts::Fact;
     use protocol::tables::{CONFIG_KEYS, PAM_SERVICES, config_file};
 
+    use super::{FOLDER, Found, find};
+    use crate::inspect::RealHost;
     use crate::inspect::testing::*;
 
     const CONFIG_FILE: &str = "a configuration file cannot be read";
@@ -591,7 +592,7 @@ mod tests {
             let host = Fake::new()
                 .file(main, &format!("{line}\n"))
                 .folder("/d", &["a.conf"])
-                .glob_to("/d/*.conf", &["/d/a.conf"]);
+                .matching("/d/*.conf", &["/d/a.conf"]);
             assert_eq!(
                 host.read(Fact::ConfigValue, Some(key)),
                 cannot(CONFIG_FILE),
@@ -602,11 +603,54 @@ mod tests {
         let host = Fake::new()
             .file("/etc/ssh/ssh_config", "Include /d/*.conf\n")
             .folder("/d", &["*.conf"])
+            .matching("/d/*.conf", &["/d/*.conf"])
             .file("/d/*.conf", "Ciphers a\n");
         assert_eq!(
             host.read(Fact::ConfigValue, Some("ssh_client Ciphers")),
             value("a")
         );
+    }
+
+    /// A folder below the first one of the pattern that cannot be read is no pattern without a match.
+    #[test]
+    fn a_closed_folder_of_a_pattern() {
+        let pattern = "/d/*/x.conf";
+        for (main, key, line) in [
+            ("/etc/rsyslog.conf", "rsyslog input_imtcp", "$IncludeConfig"),
+            ("/etc/ssh/ssh_config", "ssh_client Ciphers", "Include"),
+            ("/etc/chrony/chrony.conf", "chrony user", "include"),
+        ] {
+            let mut host = Fake::new()
+                .file(main, &format!("{line} {pattern}\n"))
+                .folder("/d", &["sub"]);
+            let read = |host: &Fake| host.read(Fact::ConfigValue, Some(key));
+            assert_eq!(read(&host), unset(), "{line}");
+            host.closed.insert(pattern.to_string());
+            assert_eq!(read(&host), cannot(CONFIG_FOLDER), "{line}");
+        }
+    }
+
+    /// The same on real folders.
+    #[test]
+    fn find_reports_a_closed_folder() {
+        // Root reads every folder.
+        if rustix::process::getuid().is_root() {
+            return;
+        }
+        let base =
+            std::env::temp_dir().join(format!("seawall-helper-files-{}", std::process::id()));
+        let closed = base.join("closed");
+        std::fs::create_dir_all(&closed).unwrap();
+        std::fs::write(closed.join("x.conf"), "").unwrap();
+        let mode = |mode| std::fs::set_permissions(&closed, Permissions::from_mode(mode)).unwrap();
+        let pattern = format!("{}/*/x.conf", base.display());
+        mode(0o000);
+        let denied = find(&RealHost, &pattern);
+        mode(0o700);
+        let open = find(&RealHost, &pattern);
+        std::fs::remove_dir_all(&base).unwrap();
+        assert!(matches!(denied, Err(FOLDER)));
+        assert!(matches!(open, Ok(Found::Files(paths)) if paths == [closed.join("x.conf")]));
     }
 
     #[test]
@@ -620,11 +664,11 @@ mod tests {
                 .folder("/d/sub", &["b.conf"])
                 .folder("/", &["d", "d.old"])
                 .folder("/d.old", &["c.conf"])
-                .glob_to("/d/*.conf", &["/d/a.conf"])
-                .glob_to("/d*", &["/d", "/d.old"])
-                .glob_to("/d/*", &["/d/a.conf", "/d/sub"])
-                .glob_to("/d/sub/*", &["/d/sub/b.conf"])
-                .glob_to("/d.old/*", &["/d.old/c.conf"])
+                .matching("/d/*.conf", &["/d/a.conf"])
+                .matching("/d*", &["/d", "/d.old"])
+                .matching("/d/*", &["/d/a.conf", "/d/sub"])
+                .matching("/d/sub/*", &["/d/sub/b.conf"])
+                .matching("/d.old/*", &["/d.old/c.conf"])
                 .file("/d/a.conf", "# nothing\n")
                 .file("/d/sub/b.conf", "# nothing\n")
                 .file("/d.old/c.conf", "# nothing\n")
@@ -656,7 +700,7 @@ mod tests {
         let circle = Fake::new()
             .file("/etc/rsyslog.conf", "$IncludeConfig /d/\n")
             .folder("/d", &["d"])
-            .glob_to("/d/*", &["/d"]);
+            .matching("/d/*", &["/d"]);
         assert_eq!(
             imtcp(circle),
             cannot("the included folders are nested too deeply")
