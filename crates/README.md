@@ -15,6 +15,7 @@ This folder holds the Rust workspace of Seawall: one crate for each part of the 
 | [helper/](helper/README.md) | Program `seawall-helper` and library | The helper that runs on a target, read and write sides, built as a static binary for each architecture | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [library-tool/](library-tool/README.md) | Program `seawall-library` | A build-time tool of the check library: writes the plant script of a range machine from `range/plants.toml`, and a fixed set of advisory data for the range | "Range formats" of [check_library.md](../docs/designs/check_library.md), and "Testing" of [check_library_advisories.md](../docs/designs/check_library_advisories.md) |
 | [lookup/](lookup/README.md) | Program `seawall-lookupd` and library | The lookup service, which asks the DNS servers of the internet, and its socket | "The lookup service" and "5. `crates/lookup/`" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
+| [model/](model/README.md) | Library | What the gateway and the model service share: the settings file, the messages, the check of a request body and the list of open-weight models. No program uses it yet | "The model service" and "4. `crates/model/`" of [models_local_operation.md](../docs/designs/models_local_operation.md) |
 | [protocol/](protocol/README.md) | Library | The lists, forms, exit codes and fact parsers that the helper and the tool share | "The Rust helper" of [check_library.md](../docs/designs/check_library.md) |
 | [range-stubs/](range-stubs/README.md) | Program `seawall-stub-ct` and library | The stub servers of the domain range, which answer as crt.sh and Cert Spotter do | "Test range for domain assessment" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
 | [range-test/](range-test/README.md) | Program `seawall-range-test` | The range test, run on the machines of a range run or on the containers of the domain range | "Testing" of [check_library.md](../docs/designs/check_library.md), and "Test range for domain assessment" of [domain_assessment.md](../docs/designs/domain_assessment.md) |
@@ -25,7 +26,7 @@ The design sections are in [docs/designs/seawall.md](../docs/designs/seawall.md)
 
 ## Test
 
-Run every test of the sixteen crates from the repository root:
+Run every test of the seventeen crates from the repository root:
 
 ```sh
 cargo test --workspace --locked
