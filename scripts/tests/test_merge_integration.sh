@@ -72,9 +72,32 @@ case "$1 $2" in
     esac
     printf '%s\n' "$CHECKS"
     ;;
+  "api repos/$PR_REPO/actions/workflows/integration.yml/runs?head_sha=$HEAD_SHA&per_page=100")
+    # RUNS: one line "<id> <event> <status> <conclusion> <started>" for each run on the head, or ERROR.
+    if [ "$RUNS" = ERROR ]; then
+      echo "HTTP 500: Server Error" >&2
+      exit 1
+    fi
+    jq -nR --arg sha "$HEAD_SHA" '[inputs | select(. != "") | split(" ")
+      | {id: (.[0] | tonumber), path: ".github/workflows/integration.yml", head_sha: $sha, event: .[1],
+         status: .[2], conclusion: (if .[3] == "null" then null else .[3] end), run_started_at: .[4]}]
+      | {total_count: length, workflow_runs: .}' <<<"$RUNS"
+    ;;
+  "api repos/$PR_REPO/actions/runs/"*"/jobs?filter=latest&per_page=100")
+    # JOBS: one line "<run id> <status> <conclusion> <job name>" for each job, or ERROR, or SHORT for a list
+    # that lacks a job.
+    if [ "$JOBS" = ERROR ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+    fi
+    id="${2%/jobs*}"
+    jq -nR --arg id "${id##*/}" --arg jobs "$JOBS" '[inputs | select(. != "" and . != "SHORT") | split(" ") | select(.[0] == $id)
+      | {status: .[1], conclusion: (if .[2] == "null" then null else .[2] end), name: (.[3:] | join(" "))}]
+      | {total_count: (length + if $jobs == "SHORT" then 1 else 0 end), jobs: .}' <<<"$JOBS"
+    ;;
   "api repos/$PR_REPO/actions/runs/"*)
-    # Run ids 1 to 99 are runs of the integration workflow on the head commit, 800 runs it on another
-    # commit, 900 is a run of another workflow file, and 700 fails. Only the pull request's repository
+    # Run ids 1 to 99 are runs of the integration workflow on the head commit, with the conclusion of
+    # RUNS or else success, 800 runs it on another commit, 900 is a run of another workflow file, and 700 fails. Only the pull request's repository
     # answers, so a call to gh's default repository fails like a 404.
     echo "api $2" >>"$GH_LOG"
     if [ "$3 $4" != "--hostname github.com" ]; then
@@ -83,9 +106,12 @@ case "$1 $2" in
     fi
     id="${2##*/}"
     case "$id" in
-      [1-9] | [1-9][0-9]) echo ".github/workflows/integration.yml $HEAD_SHA" ;;
-      800) echo ".github/workflows/integration.yml 0000000000000000000000000000000000000000" ;;
-      900) echo ".github/workflows/other.yml $HEAD_SHA" ;;
+      [1-9] | [1-9][0-9])
+        conclusion="$(awk -v id="$id" '$1 == id { print ($4 == "null" ? "none" : $4) }' <<<"$RUNS")"
+        echo ".github/workflows/integration.yml $HEAD_SHA ${conclusion:-success}"
+        ;;
+      800) echo ".github/workflows/integration.yml 0000000000000000000000000000000000000000 success" ;;
+      900) echo ".github/workflows/other.yml $HEAD_SHA success" ;;
       *)
         echo "HTTP 404: Not Found" >&2
         exit 1
@@ -122,6 +148,9 @@ late="2026-12-01T10:00:00Z"
 not_started="0001-01-01T00:00:00Z"
 
 failures=0
+# The runs on the head and their jobs, as the stand-in gh reads them.
+runs=""
+jobs=""
 # The pull request's repository. One case sets another one, as in a clone whose default repository differs.
 pr_repo=o/real
 # expect <name> <checks> <want>: want is PASS, or the state that the refusal must name.
@@ -129,6 +158,7 @@ expect() {
   local name="$1" checks="$2" want="$3" output status
   : >"$tmp/gh.log"
   output="$(cd "$work" && PATH="$bin:$PATH" HEAD_SHA="$head" CHECKS="$checks" GH_LOG="$tmp/gh.log" PR_REPO="$pr_repo" \
+    RUNS="$runs" JOBS="$jobs" \
     bash scripts/merge.sh --dry-run 1 2>&1)"
   status=$?
   if [ "$want" = PASS ]; then
@@ -186,6 +216,68 @@ if [ -s "$tmp/gh.log" ]; then
   echo "FAIL merge integration (a run id that is not digits): gh api was called: $(cat "$tmp/gh.log")"
   failures=$((failures + 1))
 fi
+
+# The legs. A run has the jobs range (newest) and range (older), and integration follows them.
+legs() {
+  printf '%s %s range (newest)\n%s %s range (older)\n' "$1" "$2" "$1" "$3"
+  [ -z "${4:-}" ] || printf '%s %s integration\n' "$1" "$4"
+}
+ok="completed success"
+bad="completed failure"
+gone="completed cancelled"
+busy="in_progress null"
+run_1="1 pull_request completed success $early"
+success="[$(entry SUCCESS "$early")]"
+failure="[$(entry FAILURE "$early")]"
+
+runs="$run_1"
+jobs="$(legs 1 "$ok" "$ok" "$ok")"
+expect "both legs passed" "$success" PASS
+runs="1 pull_request completed failure $early"
+jobs="$(legs 1 "$gone" "$bad" "$bad")"
+expect "a failed leg" "$failure" FAILURE
+runs="1 pull_request completed cancelled $early"
+expect "a cancelled run with a failed leg" "$failure" FAILURE
+jobs="$(legs 1 "$gone" "completed timed_out" "$bad")"
+expect "a cancelled run with a leg that timed out" "$failure" FAILURE
+jobs="$(legs 1 "$ok" "$gone" "$bad")"
+expect "a cancelled run with no failed leg" "$failure" CANCELLED
+jobs="$(legs 1 "$ok" "$gone")"
+expect "a failed check of an older attempt of a cancelled run" "$failure" FAILURE
+runs="1 pull_request completed failure $early"
+jobs="$(legs 1 "$ok" "$gone" "$bad")"
+expect "a cancelled leg in a run that was not cancelled" "$failure" FAILURE
+runs="1 pull_request completed cancelled $early"
+jobs="1 $bad integration"
+expect "a failed check of a cancelled run with no range job" "$failure" FAILURE
+jobs=ERROR
+expect "the jobs of a cancelled run cannot be read" "$failure" "unreadable (gh api: HTTP 502: Bad Gateway)"
+jobs=SHORT
+expect "a list that lacks a job" "$failure" unreadable
+
+# A newer run on the head has no check integration until its legs have ended.
+runs="$run_1
+2 pull_request in_progress null $late"
+jobs="$(legs 2 "$bad" "$busy")"
+expect "a success, then a run with a failed leg" "$success" "SUCCESS, but a range job of the newest run failed"
+jobs="$(legs 2 "$ok" "$busy")"
+expect "a success, then a run whose legs run" "$success" UNFINISHED
+jobs=ERROR
+expect "the jobs of a newer run cannot be read" "$success" "unreadable (gh api: HTTP 502: Bad Gateway)"
+jobs="2 $busy integration"
+expect "a newer run from before the split" "$success" PASS
+runs="1 pull_request in_progress null $early"
+jobs="$(legs 1 "$bad" "$busy")"
+expect "a rerun of the same run with a failed leg" "$success" "SUCCESS, but a range job of the newest run failed"
+runs="$run_1
+2 push in_progress null $early"
+jobs="$(legs 2 "$bad" "$busy")"
+expect "a run of another event with a failed leg" "$success" "SUCCESS, but a range job of the newest run failed"
+runs="$run_1
+2 pull_request in_progress null 2026-12-01T08:00:00Z"
+expect "an older run with a failed leg" "$success" PASS
+runs=ERROR
+expect "the runs on the head cannot be read" "$success" "unreadable (gh api: HTTP 500: Server Error)"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "test_merge_integration: ok"

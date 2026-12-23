@@ -11,7 +11,7 @@ The operator installs the Seawall helper on each target server with their own ad
 
 The design is in [docs/designs/seawall.md](../docs/designs/seawall.md), "What the tool places on a target" and "The helper".
 
-The steps hold for Debian 13 and Ubuntu 24.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder. "Older releases" gives the limits on Debian 11 and 12 and on Ubuntu 20.04 and 22.04 LTS.
+The steps hold for Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS, on `x86_64` and `aarch64`. Run them as root, from a copy of this repository's `helper/` folder. "Older releases" gives the limits on Debian 11 and Ubuntu 20.04 LTS.
 
 ## What you need
 
@@ -30,7 +30,7 @@ apt-get update
 apt-get install openssh-server iproute2 nftables sudo
 ```
 
-The other packages are part of every Debian 13 and Ubuntu 24.04 install.
+The other packages are part of every install of Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04.
 
 ## 2. Create the two accounts
 
@@ -38,13 +38,19 @@ Each account is a system account with a home folder and `/bin/sh` as its login s
 
 ```sh
 for account in seawall-read seawall-write; do
-  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' "$account"
+  useradd --system --user-group --create-home --home-dir "/var/lib/$account" --shell /bin/sh --password '*' --key HOME_MODE=0700 "$account"
 done
 ```
 
 The accounts get no password. `--password '*'` puts `*` in the password field, and no password matches `*`. A key still logs in to such an account, also on a server with `UsePAM no` in its SSH configuration. Without the option, `useradd` writes `!`, and a server with `UsePAM no` then refuses the key login too.
 
-An account from an earlier version of these steps has `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
+`--key HOME_MODE=0700` closes the home folder to other accounts. Without the option, `useradd` on some releases, such as Debian 12, makes the folder with mode 0755. The check `accounts-home-owner-mode` then reports a finding. If the accounts come from an earlier version of these steps, close the folders once:
+
+```sh
+chmod 0700 /var/lib/seawall-read /var/lib/seawall-write
+```
+
+An account from an earlier version of these steps can also have `!`. It works as before on a server with `UsePAM yes`, which Debian and Ubuntu set in `/etc/ssh/sshd_config`. Only on a server with `UsePAM no`, change it once for each account:
 
 ```sh
 usermod -p '*' seawall-read
@@ -333,7 +339,7 @@ The exit code tells the result:
 *   1: the helper cannot read the fact, for example because a command failed or printed an unexpected form. It prints one line with the reason on stderr and never guesses a value.
 *   64: the helper refused the input: no mode, an unknown mode, an unknown fact, a wrong number of arguments or an argument that breaks its rule. It prints one line with the reason on stderr and runs no command.
 
-The helper reads each fact with these commands, the same on Debian 13 and Ubuntu 24.04:
+The helper reads each fact with these commands, the same on each release:
 
 | Fact | Command |
 | --- | --- |
@@ -365,7 +371,7 @@ The helper reads each fact with these commands, the same on Debian 13 and Ubuntu
 | `sudo_defaults` | `cvtsudoers -c '' -f sudoers /etc/sudoers` |
 | `sudo_rules` | The same command, the same with `-e`, which expands the aliases, and the first one again for each file of `/etc/sudoers.d/` that sudo reads |
 
-Both distributions use nftables as the firewall tool. On Ubuntu 24.04, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
+Debian and Ubuntu use nftables as the firewall tool. On Ubuntu 22.04 and 24.04, and on Debian with `ufw` installed, an enabled `ufw` writes its rules through `iptables-nft`. `nft list ruleset` shows them as the tables `ip filter` and `ip6 filter`, and the helper reads them there.
 
 `ssh_password_login` and `sshd_option` run `sshd -T`, which needs the folder `/run/sshd` that the `ssh` service creates. When `ssh` is not running, both facts exit 1. `sshd_match_keywords` does not need the folder. A read over SSH always finds `ssh` running, also on Ubuntu 24.04, where the first connection starts it.
 
@@ -625,11 +631,11 @@ The unit works beside `ufw` and `firewalld`. A reload, a restart or a stop of ei
 
 ## Older releases
 
-The helper also runs on Debian 12, Debian 11, Ubuntu 22.04 LTS and Ubuntu 20.04 LTS. Only the check `boot-os-supported` runs on them today. So `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target, and then the line of that check.
+The helper also runs on Debian 11 and Ubuntu 20.04 LTS. Only the check `boot-os-supported` runs on them today. So `seawall check` gives `not_checked` with `no_checks_for_distribution` for such a target, and then the line of that check.
 
-The facts and the firewall boot unit ran in containers of the four releases. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
+The test range has virtual machines of Debian 12 and Ubuntu 22.04. On Debian 11 and Ubuntu 20.04, the facts and the firewall boot unit ran only in containers. A container uses the kernel of its host, so these runs do not show how the helper behaves on the kernel of the release.
 
-The limits on these releases are:
+The limits on Debian 11 and Ubuntu 20.04 are:
 
 *   Ubuntu 20.04 has Linux 5.4, which has no `openat2` system call. The helper then opens a path one part at a time, and still refuses a link on it. The runs of this second way used a newer kernel with `openat2` turned off. No run on Linux 5.4 is done yet.
 *   On Ubuntu 20.04, `ufw` loads its rules through `iptables-legacy` by default, and the helper does not see them. `listening` can then give `firewall=allowed` for a port that `ufw` blocks, and `firewall_input` gives `none accept no no`. With these values, two checks can be `clean` by mistake. `firewall-ufw-rate-limit` can miss a `ufw` that does not limit SSH. `firewall-one-manager` can miss a `ufw` beside another firewall manager.

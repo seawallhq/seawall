@@ -28,8 +28,10 @@ export RECORDS_LIB="$root/scripts/tests/lib/pr_records.sh"
 . "$RECORDS_LIB"
 
 # The stand-in gh, for both scripts. GH_STATE holds the pull request head ("head"), the integration entries of gh pr checks ("checks", none when empty) and the runs of the integration workflow
-# on each commit ("runs/<sha>": one line "<event> <status> <conclusion> <started>" for each run, or the word
-# ERROR for a failing gh api call).
+# on each commit ("runs/<sha>": one line "<event> <status> <conclusion> <started> [<leg> <leg> <integration>]"
+# for each run, or the word ERROR for a failing gh api call). The last three words are the conclusions of the jobs
+# range (newest), range (older) and integration, with null for a job that runs and - for one that does not exist. A
+# run without them has no range job.
 cat >"$tmp/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 repo=o/real
@@ -38,6 +40,10 @@ repo=o/real
 records_gh "$@"
 status=$?
 [ "$status" = 10 ] || exit "$status"
+# run_id <sha> <line>: the id of the run on a line of runs/<sha>.
+run_id() {
+  echo "$(($(cksum <<<"$1" | cut -d ' ' -f 1) % 1000000 * 100 + $2))"
+}
 case "$1 $2" in
   "pr view")
     case "$5" in
@@ -56,9 +62,34 @@ case "$1 $2" in
     fi
     cat "$GH_STATE/checks"
     ;;
+  "api repos/$repo/actions/runs/"*"/jobs?filter=latest&per_page=100")
+    id="${2%/jobs*}"
+    id="${id##*/}"
+    if [ -f "$GH_STATE/jobs_fail" ]; then
+      echo "HTTP 502: Bad Gateway" >&2
+      exit 1
+    fi
+    for file in "$GH_STATE/runs/"*; do
+      n=0
+      while read -r _ _ _ _ newest older last; do
+        n=$((n + 1))
+        [ "$(run_id "${file##*/}" "$n")" = "$id" ] || continue
+        jq -n --arg newest "$newest" --arg older "$older" --arg last "$last" '
+          [["range (newest)", $newest], ["range (older)", $older], ["integration", $last]]
+          | map(select(.[1] != "" and .[1] != "-") | {name: .[0],
+              status: (if .[1] == "null" then "in_progress" else "completed" end),
+              conclusion: (if .[1] == "null" then null else .[1] end)})
+          | {total_count: length, jobs: .}'
+        exit 0
+      done <"$file"
+    done
+    echo "HTTP 404: Not Found" >&2
+    exit 1
+    ;;
   "api repos/$repo/actions/runs/"*)
-    # Every run id is a run of the integration workflow on the pull request head.
-    echo ".github/workflows/integration.yml $(cat "$GH_STATE/head")"
+    # Every run id is a run of the integration workflow on the pull request head. No case has an entry of a
+    # cancelled run: scripts/tests/test_merge_integration.sh covers them.
+    echo ".github/workflows/integration.yml $(cat "$GH_STATE/head") none"
     ;;
   "api repos/$repo/actions/workflows/integration.yml/runs?head_sha="*)
     if [ "$3 $4" != "--hostname github.com" ]; then
@@ -72,8 +103,8 @@ case "$1 $2" in
       echo "HTTP 500: Server Error" >&2
       exit 1
     fi
-    { [ -f "$file" ] && cat "$file"; } | jq -R --arg sha "$sha" 'split(" ")
-      | {path: ".github/workflows/integration.yml", head_sha: $sha, event: .[0], status: .[1],
+    { [ -f "$file" ] && cat "$file"; } | jq -R --arg sha "$sha" --argjson first "$(run_id "$sha" 1)" 'split(" ")
+      | {id: ($first + input_line_number - 1), path: ".github/workflows/integration.yml", head_sha: $sha, event: .[0], status: .[1],
          conclusion: (if .[2] == "null" then null else .[2] end), run_started_at: .[3]}' |
       jq -s '{total_count: length, workflow_runs: .}'
     ;;
@@ -325,6 +356,36 @@ run_merge
 expect_refuse CANCELLED "the integration runs on the head ${heads[1]} are unreadable (gh api: HTTP 500: Server Error)"
 set_run "${heads[1]}" ""
 
+name="a failed leg of a run on the head that has not finished"
+set_checks ""
+for legs in "failure null -" "null failure -" "cancelled timed_out null" "success failure -"; do
+  set_run "${heads[1]}" "pull_request in_progress null 2026-12-02T10:00:00Z $legs"
+  run_merge
+  expect_refuse MISSING "the integration run on the head ${heads[1]} failed"
+done
+
+name="a failed leg of a cancelled run on the head, with a newer run"
+set_run "${heads[1]}" "pull_request completed cancelled 2026-12-02T09:00:00Z cancelled failure failure
+pull_request in_progress null 2026-12-02T10:00:00Z null null -"
+run_merge
+expect_refuse MISSING "the integration run on the head ${heads[1]} failed"
+
+name="the legs on the head run, or were cancelled with their run"
+for run in "in_progress null 2026-12-02T10:00:00Z success null -" \
+  "completed cancelled 2026-12-02T10:00:00Z success cancelled failure"; do
+  set_run "${heads[1]}" "pull_request $run"
+  run_merge
+  expect_pass
+  expect_line "$carried_one"
+done
+
+name="the jobs of the run on the head are unreadable"
+: >"$GH_STATE/jobs_fail"
+run_merge
+expect_refuse MISSING "the integration runs on the head ${heads[1]} are unreadable (gh api: HTTP 502: Bad Gateway)"
+rm -f "$GH_STATE/jobs_fail"
+set_run "${heads[1]}" ""
+
 set_checks ""
 name="the old head's run failed"
 set_run "${heads[0]}" "pull_request completed failure 2026-12-01T10:00:00Z"
@@ -423,6 +484,16 @@ expect_pass
 
 name="the intermediate head's run is in progress"
 set_run "${heads[1]}" "pull_request in_progress null 2026-12-01T11:00:00Z"
+run_merge
+expect_pass
+
+name="a leg of the intermediate head's run failed"
+set_run "${heads[1]}" "pull_request in_progress null 2026-12-01T11:00:00Z cancelled failure -"
+run_merge
+expect_refuse MISSING "the integration run on the old head ${heads[1]} failed"
+
+name="the intermediate head's run was cancelled with its legs"
+set_run "${heads[1]}" "pull_request completed cancelled 2026-12-01T11:00:00Z cancelled success failure"
 run_merge
 expect_pass
 

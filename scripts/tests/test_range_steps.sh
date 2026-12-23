@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the functions of range/up.sh that say where the start of a range machine spends its time:
 # step_report and slowest_step, which read the step marks that range/provision.sh writes to the console,
+# provision_output, which picks the output of the script out of the console,
 # and memory_mib and disk_mib of the summary. It takes the functions out of the script and runs them with
 # sh on written consoles and with a stub ps and du, so it starts no virtual machine.
 set -uo pipefail
@@ -21,7 +22,7 @@ fail() {
 }
 
 echo 'set -eu' >"$work/functions.sh"
-for name in step_report slowest_step memory_mib disk_mib; do
+for name in step_report slowest_step provision_output memory_mib disk_mib; do
   sed -n "/^$name() {\$/,/^}\$/p" "$root/range/up.sh" >"$work/one.sh"
   if [ "$(tail -n 1 "$work/one.sh")" != '}' ]; then
     echo "test_range_steps: FAIL range/up.sh has no function $name"
@@ -94,6 +95,20 @@ is "the slowest without a mark" "boot (40 seconds, still running)" slowest_step 
 marks package-lists 1000 21 packages 990 26 accounts 995 31 >"$console"
 is "a mark before the one ahead of it" "boot 21 s, package-lists 0 s, packages 5 s, accounts 0 s still running" \
   step_report "$console" 20
+
+# The output of provision.sh between the lines of systemd: the last 20 lines, in their order.
+{
+  printf '[  1.0] Linux version 6\r\n'
+  for i in $(seq 1 25); do
+    printf '[   %s.5] cloud-init[1277]: Get:%s http://archive.example/ubuntu a [1 kB]\r\n' "$i" "$i"
+    printf '[  OK  ] Started Session %s of User seawall-read.\r\n' "$i"
+  done
+} >"$console"
+want="$(for i in $(seq 6 25); do echo "  Get:$i http://archive.example/ubuntu a [1 kB]"; done)"
+is "the output of provision.sh" "$want" provision_output "$console"
+printf 'cloud-init[7]: one\ncloud-init[7]: two\n' >"$console"
+is "a short output of provision.sh" $'  one\n  two' provision_output "$console"
+[ "$(call provision_output "$work/none")" = "exit 0" ] || fail "no console: the output of provision.sh"
 
 # The second boot after the step kernel. The uptime starts again, and the steps go on.
 marks package-lists 1000 21 packages 1005 26 kernel 1010 31 accounts 1100 15 plants 1101 16 helper 1102 17 "done" 1103 18 >"$console"

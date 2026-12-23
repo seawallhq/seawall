@@ -129,6 +129,11 @@ case "$1 $2" in
          details_url: ("https://github.com/o/real/actions/runs/" + .[3] + "/job/9")}' |
       jq -s '{total_count: length, check_runs: .}')"
     ;;
+  "api repos/o/real/actions/workflows/integration.yml/runs?"*)
+    out "$(jq -n --arg head "$head" '{total_count: 1, workflow_runs: [{id: 1, event: "pull_request",
+      path: ".github/workflows/integration.yml", head_sha: $head, status: "completed", conclusion: "success",
+      run_started_at: "2026-12-01T10:00:00Z"}]}')"
+    ;;
   "api repos/o/real/actions/runs/"*)
     id="${2##*/}"
     if [ "$id" = 1 ]; then
@@ -139,7 +144,7 @@ case "$1 $2" in
       echo "HTTP 404: Not Found" >&2
       exit 1
     fi
-    out "$(jq -R 'split(" ") | {event: .[0], path: .[1], head_sha: .[2]}' <<<"$run")"
+    out "$(jq -R 'split(" ") | {event: .[0], path: .[1], head_sha: .[2], conclusion: "success"}' <<<"$run")"
     ;;
   *)
     echo "stand-in gh: unexpected call: $*" >&2

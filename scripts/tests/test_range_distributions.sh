@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Tests distributions_of of range/up.sh, which reads the list of --distribution. It takes the function
+# out of the script and runs it with sh, so it starts no virtual machine. Then it runs the whole script
+# with a bad list, which must end with the usage before the checks of the host.
+set -uo pipefail
+
+# Inside the pre-push hook, the GIT_* variables point at the real repository.
+while IFS= read -r var; do
+  unset "$var"
+done < <(env | sed -n 's/^\(GIT_[A-Za-z0-9_]*\)=.*/\1/p')
+
+root="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
+work="$(mktemp -d "${TMPDIR:-/tmp}/range-distributions.XXXXXX")" || exit 1
+trap 'rm -rf "$work"' EXIT
+
+failures=0
+fail() {
+  echo "test_range_distributions: FAIL $1"
+  sed 's/^/  /' "$work/err"
+  failures=$((failures + 1))
+}
+
+sed -n '/^distributions_of() {$/,/^}$/p' "$root/range/up.sh" >"$work/distributions_of.sh"
+if [ "$(tail -n 1 "$work/distributions_of.sh")" != '}' ]; then
+  echo "test_range_distributions: FAIL range/up.sh has no function distributions_of"
+  exit 1
+fi
+known='debian 13
+debian 13
+ubuntu 24.04
+debian 12
+ubuntu 22.04'
+
+# read_list <list>: the distributions of the list, with the message in the file err.
+read_list() {
+  # shellcheck disable=SC2016
+  sh -euc '. "$1"; distributions_of "$2" "$3"' sh "$work/distributions_of.sh" "$1" "$known" 2>"$work/err"
+}
+
+# takes <list> <want>: the function prints the lines of <want> and nothing on standard error.
+takes() {
+  local got
+  got="$(read_list "$1")" || fail "'$1' was refused"
+  [ "$got" = "$2" ] || fail "'$1' gave '$got', not '$2'"
+  [ ! -s "$work/err" ] || fail "'$1' gave a message"
+}
+
+# refuses <list> <message>: the function fails with this one line.
+refuses() {
+  if read_list "$1" >/dev/null; then
+    fail "'$1' was taken"
+  fi
+  [ "$(cat "$work/err")" = "up.sh: $2" ] || fail "'$1': the message is not: $2"
+}
+
+takes debian-13 'debian 13'
+takes debian-12,ubuntu-22.04 'debian 12
+ubuntu 22.04'
+refuses '' "not a distribution: ''"
+refuses , "not a distribution: ''"
+refuses debian-12, "not a distribution: ''"
+refuses ,debian-12 "not a distribution: ''"
+refuses debian-12,,ubuntu-22.04 "not a distribution: ''"
+refuses 'debian 12' "not a distribution: 'debian 12'"
+refuses 'debian-12, ubuntu-22.04' "not a distribution: ' ubuntu-22.04'"
+refuses 'debian-1*' "not a distribution: 'debian-1*'"
+refuses debian "no machine has the distribution debian"
+refuses debian-12,ubuntu-26.04 "no machine has the distribution ubuntu-26.04"
+refuses debian-1 "no machine has the distribution debian-1"
+refuses debian-12,ubuntu-22.04,debian-12 "the distribution debian-12 is given twice"
+
+# The whole script: exit 2 with the usage, and nothing is made in the range folder.
+for list in '' debian-14 debian-12,debian-12; do
+  rc=0
+  SEAWALL_RANGE_DIR="$work" SEAWALL_RANGE_MACHINES="$root/range/machines.toml" \
+    sh "$root/range/up.sh" --distribution "$list" >"$work/out" 2>"$work/err" || rc=$?
+  [ "$rc" -eq 2 ] || fail "up.sh --distribution '$list': exit $rc, not 2"
+  grep -q '^usage: up.sh ' "$work/err" || fail "up.sh --distribution '$list': no usage"
+  [ ! -e "$work/run" ] || fail "up.sh --distribution '$list' made run/"
+done
+
+[ "$failures" -eq 0 ] || exit 1
+echo "test_range_distributions: PASS"

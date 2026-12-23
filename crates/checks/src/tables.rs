@@ -198,20 +198,99 @@ mod tests {
         }
     }
 
+    /// The releases that every check with exact releases lists.
+    const RELEASES: [&str; 4] = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"];
+
+    /// The releases that a check leaves out, as pairs of a check id and a release. Each pair has its
+    /// reason in checks-library/README.md.
+    const LEFT_OUT: [(&str, &str); 0] = [];
+
+    /// Whether each check has the releases given, once each and in any order, without those that
+    /// `left_out` gives for it, and at least one.
+    fn covered(
+        checks: &[(&str, Vec<&str>)],
+        releases: &[&str],
+        left_out: &[(&str, &str)],
+    ) -> Result<(), String> {
+        for (id, release) in left_out {
+            if !checks.iter().any(|(check, _)| check == id) {
+                return Err(format!("{id}: no such check"));
+            }
+            if !releases.contains(release) {
+                return Err(format!("{id}: {release} is not a release of the library"));
+            }
+        }
+        for (id, listed) in checks {
+            let wanted: Vec<&str> = releases
+                .iter()
+                .copied()
+                .filter(|release| !left_out.contains(&(*id, *release)))
+                .collect();
+            if wanted.is_empty() {
+                return Err(format!("{id}: no release is left"));
+            }
+            let (mut left, mut right) = (listed.clone(), wanted.clone());
+            left.sort_unstable();
+            right.sort_unstable();
+            if left != right {
+                return Err(format!("{id}: lists {listed:?}, not {wanted:?}"));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
-    fn the_supported_releases_hold_every_release_of_the_checks() {
+    fn the_checks_cover_every_release_of_the_library() {
         let library = Library::built_in().unwrap();
-        for check in library.profile("strict").unwrap() {
-            if !check.names_exact_releases() {
-                continue;
-            }
-            for release in check.distributions() {
-                assert!(
-                    SUPPORTED_RELEASES.iter().any(|row| row.release == release),
-                    "{}: {release}",
-                    check.id()
-                );
-            }
+        let supported = |release: &str| SUPPORTED_RELEASES.iter().any(|row| row.release == release);
+        for release in RELEASES {
+            assert!(supported(release), "{release}");
+        }
+        // A pattern, such as "debian *", needs no list.
+        let checks: Vec<(&str, Vec<&str>)> = library
+            .profile("strict")
+            .unwrap()
+            .into_iter()
+            .filter(|check| check.names_exact_releases())
+            .map(|check| {
+                let listed = check.distributions().iter().map(String::as_str).collect();
+                (check.id(), listed)
+            })
+            .collect();
+        assert_eq!(covered(&checks, &RELEASES, &LEFT_OUT), Ok(()));
+    }
+
+    #[test]
+    fn a_release_is_left_out_only_with_an_entry() {
+        let releases = ["debian 13", "debian 12"];
+        let all = ("a", vec!["debian 13", "debian 12"]);
+        let one = ("b", vec!["debian 13"]);
+        let checks = [all.clone(), one.clone()];
+        assert_eq!(covered(&checks, &releases, &[("b", "debian 12")]), Ok(()));
+        let other_order = [("a", vec!["debian 12", "debian 13"])];
+        assert_eq!(covered(&other_order, &releases, &[]), Ok(()));
+        for (checks, left_out, error) in [
+            (&checks[..], &[][..], "b: lists"),
+            (&checks[..1], &[("a", "debian 12")][..], "a: lists"),
+            (
+                &[("a", vec!["debian 13", "debian 12", "debian 12"])][..],
+                &[],
+                "a: lists",
+            ),
+            (&checks[..1], &[("c", "debian 12")], "c: no such check"),
+            (
+                &checks[..1],
+                &[("a", "debian 1")],
+                "a: debian 1 is not a release of the library",
+            ),
+            (
+                &[("a", vec![])][..],
+                &[("a", "debian 13"), ("a", "debian 12")],
+                "a: no release is left",
+            ),
+        ] {
+            let got = covered(checks, &releases, left_out).unwrap_err();
+            assert!(got.starts_with(error), "{got:?}, not {error:?}");
         }
     }
 

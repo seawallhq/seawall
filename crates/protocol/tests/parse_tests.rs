@@ -1585,7 +1585,7 @@ fn fixtures_firewall_input() {
     let ports = [
         21, 22, 25, 26, 53, 68, 80, 443, 5353, 5432, 8005, 8011, 9005,
     ];
-    let cases: [(&str, &str, &[u16], &[u16]); 18] = [
+    let cases: [(&str, &str, &[u16], &[u16]); 20] = [
         ("debian-clean", "none accept no no", &[], &[]),
         ("debian-planted", "none accept no no", &[], &[]),
         ("ubuntu-clean", "none accept no no", &[], &[]),
@@ -1601,6 +1601,19 @@ fn fixtures_firewall_input() {
             "ufw-limit",
             "ufw drop no yes",
             &[22, 80, 443, 5432],
+            &[68, 5353],
+        ),
+        // nftables 1.0.2 prints the match `recent` as a comment.
+        (
+            "ufw-allow-ubuntu-22.04",
+            "ufw drop no no",
+            &[22],
+            &[68, 5353],
+        ),
+        (
+            "ufw-limit-ubuntu-22.04",
+            "ufw drop no yes",
+            &[22],
             &[68, 5353],
         ),
         ("ufw-guard", "ufw drop yes yes", &[22, 80, 443], &[68, 5353]),
@@ -1700,6 +1713,243 @@ fn firewall_input_of_ufw() {
         "{guard}table inet f2b {{\n\tchain input {{\n\t\ttype filter hook input priority filter - 1; policy accept;\n\t\ttcp dport 22 ip saddr @banned reject with icmp port-unreachable\n\t\tip saddr 10.9.9.9 drop\n\t}}\n}}\n"
     );
     assert_eq!(fi(&with_drop), "ufw drop yes yes");
+}
+
+/// The comment that nftables 1.0.2 prints for the match `recent`.
+#[test]
+fn firewall_input_of_a_recent_comment() {
+    let guard = fixture("nft", "ufw-guard.nft");
+    let printed = "xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+    assert!(guard.contains(printed));
+    let with = |text: &str| guard.replace(printed, &format!("{text} jump ufw-user-limit\n"));
+    for (text, want) in [
+        (
+            "# recent: UPDATE seconds: 30 hit_count: 6 name: DEFAULT side: source mask: 255.255.255.255 counter packets 0 bytes 0",
+            "yes",
+        ),
+        // Parameters of another form are a match that is not known.
+        (
+            "# recent: UPDATE seconds: 30 name: DEFAULT counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# recent: UPDATE burst: 3 name: DEFAULT side: source counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# recent: UPDATE name: DEFAULT side: both counter packets 0 bytes 0",
+            "no",
+        ),
+        (
+            "# ! recent: UPDATE name: DEFAULT side: source counter packets 0 bytes 0",
+            "no",
+        ),
+        // Any other comment is a match that is not known.
+        ("# #conn src/32 > 3 counter packets 0 bytes 0", "no"),
+        ("# recent counter packets 0 bytes 0", "no"),
+    ] {
+        assert_eq!(field(&with(text), 4), want, "{text}");
+    }
+    // The name of the list is no verdict.
+    let named = "# recent: SET name: accept side: source counter packets 0 bytes 0";
+    let tcp = "tcp dport 22 ct state new";
+    assert_eq!(
+        fi(&input(&format!("{tcp} {named}"))),
+        "nftables drop yes no"
+    );
+    assert_eq!(ruled(&input(&format!("{tcp} {named}")), "tcp", &[22]), []);
+    assert_eq!(
+        ruled(&input(&format!("{tcp} {named} accept")), "tcp", &[22]),
+        [22]
+    );
+    // The match does not make an accept narrow. A rule with no match before the comment starts
+    // with it, and still counts.
+    for rule in [
+        format!("{named} accept"),
+        "# #conn src/32 <= 5 counter packets 0 bytes 0 accept".to_string(),
+    ] {
+        assert_eq!(field(&open_chain(&rule), 2), "accept", "{rule}");
+        assert_eq!(fw(&input(&rule), 22), Ok(Firewall::Allowed), "{rule}");
+    }
+}
+
+/// Other matches can follow the parameters of `recent`. Each form reads as `xt match "recent"`.
+#[test]
+fn firewall_input_of_matches_after_a_recent_comment() {
+    let xt = "xt match \"recent\"";
+    let forms = [
+        "# recent: SET name: DEFAULT side: source mask: 255.255.255.255",
+        "# recent: CHECK name: counter side: source mask: 255.255.255.255",
+        "# recent: REMOVE name: accept side: dest mask: 255.255.255.255",
+        "# recent: UPDATE seconds: 5 reap hit_count: 3 TTL-Match name: DEFAULT side: source mask: 255.255.255.0",
+        "# recent: CHECK name: side: side: source mask: 255.255.255.255",
+        "# recent: CHECK name: a drop side: source mask: ffff::",
+        "# recent: SET name: DEFAULT side: source",
+        "# recent: SET name: DEFAULT side: source # recent: UPDATE seconds: 3 name: DEFAULT side: source",
+    ];
+    for form in forms {
+        for (rule, want) in [
+            (
+                "meta l4proto tcp R tcp dport 8443 counter packets 0 bytes 0 accept",
+                "nftables drop no no",
+            ),
+            (
+                "R ct state established counter packets 0 bytes 0 accept",
+                "nftables drop yes no",
+            ),
+            (
+                "R ip saddr 10.0.0.1-10.0.0.9 counter packets 0 bytes 0 accept",
+                "nftables drop yes no",
+            ),
+            (
+                "R counter packets 0 bytes 0 accept",
+                "nftables accept no no",
+            ),
+        ] {
+            let [old, new] = [form, xt].map(|m| input(&rule.replace('R', m)));
+            assert_eq!(fi(&old), want, "{form}: {rule}");
+            assert_eq!(fi(&new), want, "{rule}");
+            assert_eq!(
+                ruled(&old, "tcp", &[22, 8443]),
+                ruled(&new, "tcp", &[22, 8443]),
+                "{form}: {rule}"
+            );
+        }
+        let ports = input(&format!("meta l4proto tcp {form} tcp dport 8443 accept"));
+        assert_eq!(ruled(&ports, "tcp", &[22, 8443]), [8443], "{form}");
+
+        // A limit rule for some sources only does not limit SSH.
+        let guard = fixture("nft", "ufw-guard.nft");
+        let limit = "xt match \"recent\" counter packets 0 bytes 0 jump ufw-user-limit\n";
+        for (extra, want) in [("", "yes"), ("ip saddr 10.0.0.1-10.0.0.9 ", "no")] {
+            let text = guard.replace(
+                limit,
+                &format!("{form} {extra}counter packets 0 bytes 0 jump ufw-user-limit\n"),
+            );
+            assert_ne!(text, guard);
+            assert_eq!(field(&text, 4), want, "{form} {extra}");
+        }
+    }
+    // The name of the list of a negated match is no verdict, so the accept still counts.
+    let negated = "# ! recent: CHECK name: reject side: source mask: 255.255.255.255 counter packets 0 bytes 0 accept";
+    assert_eq!(field(&input(negated), 2), "accept");
+}
+
+/// The words of a comment match are no part of the rule. nftables 1.0.2 printed each of these lines
+/// for a rule of iptables 1.8.7, whose verdict is the word at the end.
+#[test]
+fn the_words_of_a_comment_match_are_not_read() {
+    let counter = "counter packets 0 bytes 0";
+    let mask = "side: source mask: 255.255.255.255";
+    let mut comments = vec![
+        "# STRING match  \"x reject y\" ALGO name bm TO 65535".to_string(),
+        "# PHYSDEV match --physdev-in reject".to_string(),
+        "# OS fingerprint match reject".to_string(),
+        "# u32 \"0x0=0x1\"".to_string(),
+        "# socket --transparent".to_string(),
+        "# tos match0x10/0xff".to_string(),
+        "# #conn src/32 <= 5".to_string(),
+        "# match-set ports src,dst".to_string(),
+        "# match-set reject src return-nomatch packets-gt 5".to_string(),
+        format!("# match-set reject src # recent: SET name: accept {mask}"),
+        // Names with a blank, a brace, a counter or the text of a comment.
+        "# match-set a { src".to_string(),
+        "# match-set } src".to_string(),
+        "# match-set counter packets 0 bytes 0 x src".to_string(),
+        "# match-set x src # reject src".to_string(),
+        format!("# recent: CHECK name: {{ {mask}"),
+    ];
+    for name in [
+        "accept",
+        "jump",
+        "goto",
+        "reject",
+        "drop",
+        "counter",
+        "queue",
+        "a reject",
+        "x src reject",
+    ] {
+        for not in ["", "! "] {
+            comments.push(format!("# {not}match-set {name} src"));
+            comments.push(format!("# {not}recent: CHECK name: {name} {mask}"));
+        }
+    }
+    for comment in &comments {
+        // The verdict after the comment counts.
+        for (verdict, state, policy, ports) in [
+            ("accept", Firewall::Allowed, "accept", vec![]),
+            ("jump missing", Firewall::Allowed, "accept", vec![]),
+            ("drop", Firewall::Blocked, "drop", vec![]),
+            ("reject", Firewall::Blocked, "drop", vec![]),
+            ("", Firewall::Blocked, "drop", vec![]),
+        ] {
+            let text = input(&format!("{comment} {counter} {verdict}"));
+            assert_eq!(fw(&text, 22), Ok(state), "{comment} {verdict}");
+            assert_eq!(field(&text, 2), policy, "{comment} {verdict}");
+            assert_eq!(ruled(&text, "tcp", &[22]), ports, "{comment} {verdict}");
+        }
+        // The matches before it count, and so do the rules after it.
+        let text = input(&format!(
+            "meta l4proto tcp tcp dport 22 {comment} {counter} accept\ntcp dport 80 accept"
+        ));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(fw(&text, 81), Ok(Firewall::Blocked), "{comment}");
+        assert_eq!(field(&text, 2), "drop", "{comment}");
+        assert_eq!(ruled(&text, "tcp", &[22, 80, 81]), [22, 80], "{comment}");
+        // The output without the values of the counters.
+        let text = input(&format!("{comment} counter accept"));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(field(&text, 2), "accept", "{comment}");
+    }
+    // A target that is printed as a comment has no verdict.
+    for target in [
+        "# add-set accept src",
+        "# add-set jump src",
+        "# timeout:5 label:accept",
+        "# name accept interval 250.0ms ewmalog 500.0ms",
+    ] {
+        let text = input(&format!("tcp dport 22 {counter} {target}"));
+        assert_eq!(fw(&text, 22), Ok(Firewall::Blocked), "{target}");
+        assert_eq!(field(&text, 2), "drop", "{target}");
+        assert_eq!(ruled(&text, "tcp", &[22]), [], "{target}");
+    }
+}
+
+/// The matches after a comment match count only when its end is clear.
+#[test]
+fn matches_after_a_comment_match() {
+    let after = "tcp dport 22 counter packets 0 bytes 0 accept";
+    let mask = "side: source mask: 255.255.255.255";
+    for comment in [
+        "# match-set jump src".to_string(),
+        "# ! match-set reject src,dst".to_string(),
+        "# #conn src/32 > 5".to_string(),
+        "# match-set accept src # match-set reject dst".to_string(),
+        format!("# match-set accept src # recent: SET name: drop {mask}"),
+        format!("# recent: SET name: a reject {mask}"),
+    ] {
+        let text = input(&format!("meta l4proto tcp {comment} {after}"));
+        assert_eq!(field(&text, 2), "drop", "{comment}");
+        assert_eq!(ruled(&text, "tcp", &[22, 80]), [22], "{comment}");
+        assert_eq!(fw(&text, 22), Ok(Firewall::Allowed), "{comment}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Blocked), "{comment}");
+    }
+    // The port can be a part of the name, so the accept is for every port.
+    for comment in [
+        "# match-set a tcp dport 22 src".to_string(),
+        "# match-set a src tcp dport 22 dst".to_string(),
+        "# match-set a src th dport 22 # b src".to_string(),
+        "# PHYSDEV match --physdev-in x tcp dport 22".to_string(),
+        format!("# recent: SET name: a side: source tcp dport 22 {mask}"),
+        format!("# recent: SET name: a side: source tcp dport 22 # b {mask}"),
+    ] {
+        let text = input(&format!("{comment} counter packets 0 bytes 0 accept"));
+        assert_eq!(field(&text, 2), "accept", "{comment}");
+        assert_eq!(ruled(&text, "tcp", &[22]), [], "{comment}");
+        assert_eq!(fw(&text, 80), Ok(Firewall::Allowed), "{comment}");
+    }
 }
 
 #[test]

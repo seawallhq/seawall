@@ -13,7 +13,7 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `ssh-pubkey-auth`, because the tool signs in with a key.
 *   [accounts.toml](accounts.toml): the 32 checks of "The accounts checks" below.
 *   [firewall.toml](firewall.toml): the eight checks of "The firewall checks" below.
-*   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for Debian 13 and one for Ubuntu 24.04. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
+*   [packages.toml](packages.toml): `package-below-fixed` finds `libde265-0` below its fixed version, with one fixed version for each distribution. Human-only: the tool gives advice and changes nothing. It has `retest = "always"`, so each re-test runs it on every target. The range plants the release version of `libde265-0`.
 *   [services.toml](services.toml): 36 checks of services that run on the target and of packages that a server rarely needs.
     *   25 checks each read the state of one service, such as Avahi or CUPS, from its one to four units. A service is a finding when it is active or its unit file state is `enabled`. A unit in the state `generated` or `indirect` can also start at boot. It is a finding only while it is active. `service-ctrl-alt-del-off` is a finding until its unit is masked. The 25 checks are reversible with the step `service_disable`, which the helper does not perform yet. Until then, `fix plan` gives their advice, with the command to run, and no plan.
     *   Seven checks find a package: an FTP, NIS, rsh, telnet, talk or LDAP client, or `prelink`. They are human-only, because Seawall does not remove packages.
@@ -21,7 +21,9 @@ A check file that a person approves is separate from the files of this folder. I
     *   The range plants each of them except `service-ssh-active`, because the tool signs in through that service.
 *   [boot.toml](boot.toml): the check of "The release check" below.
 
-Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every Debian and Ubuntu release. All 106 checks are in the profile `strict`, and 78 are also in `baseline`. The other 28 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 15 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+Each check runs on Debian 13, Debian 12, Ubuntu 24.04 and Ubuntu 22.04, and `boot-os-supported` on every Debian and Ubuntu release. All 106 checks are in the profile `strict`, and 78 are also in `baseline`. The other 28 are in `strict` only. Thirteen of them are checks of accounts, which "The accounts checks" marks. The other 15 are `firewall-open-ports-ruled`, `firewall-ufw-rate-limit`, `package-ldap-client-absent`, `service-autofs-off`, `service-kdump-off`, `service-restart-loop`, `service-web-server-off`, `ssh-ciphers-fips`, `ssh-client-alive-count`, `ssh-gssapi-off`, `ssh-kex-fips`, `ssh-macs-fips`, `ssh-match-overrides`, `ssh-tcp-forwarding-off` and `ssh-x11-localhost`. On a target of another distribution, a check writes no line.
+
+The `[defaults]` table of each area file but `boot.toml` lists the four releases. A check that cannot hold on one of them leaves it out with a `distributions` list of its own. No check does so today. The reason for such a gap goes into this section, and the check and the release go into the list `LEFT_OUT` of [crates/checks/src/tables.rs](../crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
 
 ### The accounts checks
 
@@ -70,7 +72,7 @@ Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every 
 *   `accounts-shadow-group-empty` finds a primary group by the group id 42, which Debian and Ubuntu reserve for `shadow`. When `shadow` has another id on your server, the check sees its members only.
 *   In a finding of `accounts-root-path`, a folder of type `absent` does not exist. Its mode and owner are those of the nearest folder above it.
 *   In a finding of `accounts-root-path`, `.` is the current folder. An `ENV_SUPATH` with no value in `/etc/login.defs` gives that line. A `PATH` in `/etc/environment` replaces the empty `PATH` for a login through `su`. The line is then about `/etc/login.defs` alone.
-*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`.
+*   A stock cloud image has these findings: `accounts-inactive`, `accounts-pass-max-days`, `accounts-pass-min-days`, `accounts-root-umask`, `accounts-shell-timeout` and `accounts-umask-login-defs`. The Debian 12 image also has `accounts-home-owner-mode`, because the home folder of its default account has mode 0755.
 *   The range plants each check except `accounts-root-gid0` and `accounts-root-locked-or-set`. [range/README.md](../range/README.md), "What is planted where", gives the reasons.
 
 ### The firewall checks
@@ -91,7 +93,7 @@ Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every 
 *   `firewall-seawall-tables-loaded` covers each table with a file in `/etc/seawall-target/nftables/`. The fix of `management-port-public` gets its file when it is confirmed, after its health checks pass. An unconfirmed fix has no file, so the check does not see its table. A reboot removes that table, and the check stays clean.
 *   `firewall-ufw-rate-limit` is also a finding for the manager `mixed`, which means two or more managers. The value does not name them. When ufw is not one of them, the finding does not apply.
 *   `firewall-default-drop` stays a finding on a target with firewalld. The base chain of firewalld accepts, and a rule at its end rejects.
-*   A stock cloud image of either distribution has no firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on it.
+*   No stock cloud image of the four releases has firewall rules. So `firewall-default-drop`, `firewall-loopback-only-local` and `firewall-open-ports-ruled` are findings on each of them.
 *   The range plants `firewall-ufw-rate-limit` and `firewall-one-manager` with variants, and the others on each planted machine.
 
 ### The release check
@@ -106,7 +108,7 @@ Each check runs on Debian 13 and Ubuntu 24.04, and `boot-os-supported` on every 
 
 ## Expected files
 
-[expected/](expected/) holds one file for each distribution, `debian-13.toml` and `ubuntu-24.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. [range/README.md](../range/README.md), "The default role", lists what such a machine has besides its stock cloud image. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
+[expected/](expected/) holds one file for each distribution: `debian-13.toml`, `debian-12.toml`, `ubuntu-24.04.toml` and `ubuntu-22.04.toml`. Each file gives the expected state of each check on the `default` machine of the range. [range/README.md](../range/README.md), "The default role", lists what such a machine has besides its stock cloud image. The case `default-expected` of the range test, [crates/range-test](../crates/range-test/README.md), compares every check of a range run with it. `seawall-range-test --bless-expected` writes the files from a range run. A pull request can change a state through an image pin, a snapshot or a check. That pull request changes the file too, so its diff shows the changed default.
 
 ## Provider files
 

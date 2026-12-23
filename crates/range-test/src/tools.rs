@@ -19,11 +19,18 @@ use serde::Deserialize;
 pub enum Distribution {
     Debian13,
     Ubuntu2404,
+    Debian12,
+    Ubuntu2204,
 }
 
 impl Distribution {
-    /// Every distribution, Debian first: the order in which a case picks the first one.
-    pub const ALL: [Distribution; 2] = [Distribution::Debian13, Distribution::Ubuntu2404];
+    /// Every distribution, Debian 13 first: the order in which a case picks the first one.
+    pub const ALL: [Distribution; 4] = [
+        Distribution::Debian13,
+        Distribution::Ubuntu2404,
+        Distribution::Debian12,
+        Distribution::Ubuntu2204,
+    ];
 
     /// The name of `--distribution` and of the expected file: the value of `distribution` in
     /// the machines file with a `-` for its blank.
@@ -31,6 +38,8 @@ impl Distribution {
         match self {
             Distribution::Debian13 => "debian-13",
             Distribution::Ubuntu2404 => "ubuntu-24.04",
+            Distribution::Debian12 => "debian-12",
+            Distribution::Ubuntu2204 => "ubuntu-22.04",
         }
     }
 
@@ -39,6 +48,8 @@ impl Distribution {
         match self {
             Distribution::Debian13 => "debian 13",
             Distribution::Ubuntu2404 => "ubuntu 24.04",
+            Distribution::Debian12 => "debian 12",
+            Distribution::Ubuntu2204 => "ubuntu 22.04",
         }
     }
 
@@ -46,14 +57,40 @@ impl Distribution {
         Self::ALL.into_iter().find(|d| d.flag() == flag)
     }
 
+    /// The distributions of a `--distribution` value, a comma-separated list, in the order of
+    /// [`Distribution::ALL`]. An empty, unknown or repeated entry is an error.
+    pub fn from_list(list: &str) -> Result<Vec<Distribution>, String> {
+        let mut named = Vec::new();
+        for entry in list.split(',') {
+            let distribution = Self::from_flag(entry).ok_or_else(|| {
+                let known = Self::ALL.map(Self::flag).join(", ");
+                format!("unknown distribution {entry:?}: one or more of {known}")
+            })?;
+            if named.contains(&distribution) {
+                return Err(format!("the distribution {entry} is given twice"));
+            }
+            named.push(distribution);
+        }
+        Ok(Self::ALL
+            .into_iter()
+            .filter(|d| named.contains(d))
+            .collect())
+    }
+
     fn from_machines_value(value: &str) -> Option<Distribution> {
         Self::ALL.into_iter().find(|d| d.machines_value() == value)
     }
 }
 
-/// The distributions of a run: the one of `--distribution`, or all of them.
-pub fn chosen(flag: Option<Distribution>) -> Vec<Distribution> {
-    flag.map_or_else(|| Distribution::ALL.to_vec(), |d| vec![d])
+/// The distributions of a run: those of `--distribution`, or all of them.
+pub fn chosen(list: Option<&[Distribution]>) -> Vec<Distribution> {
+    list.unwrap_or(&Distribution::ALL).to_vec()
+}
+
+/// The message of a case that needs the machine, which is outside the chosen distributions.
+fn skip_message(machine: &str, chosen: &[Distribution]) -> String {
+    let flags: Vec<&str> = chosen.iter().map(|d| d.flag()).collect();
+    format!("{machine} is not in --distribution {}", flags.join(","))
 }
 
 /// The role of a range machine.
@@ -1007,8 +1044,6 @@ pub struct Ctx {
     pub places: BuildPlaces,
     pub machines: Vec<Machine>,
     pub chosen: Vec<Distribution>,
-    /// The flag of `--distribution`, for the message of a skipped case.
-    pub flag: Option<Distribution>,
     /// The text of the run's scope file.
     pub scope_text: String,
     /// The host of each target in the scope files of the check cases.
@@ -1023,7 +1058,7 @@ pub struct Ctx {
 impl Ctx {
     /// The run's files, the machines file, the scratch folder with the keys copied in, and the
     /// two approvers files of the check cases.
-    pub fn new(run: &Path, flag: Option<Distribution>) -> Result<Ctx, String> {
+    pub fn new(run: &Path, list: Option<&[Distribution]>) -> Result<Ctx, String> {
         let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let tree = tree
             .canonicalize()
@@ -1087,8 +1122,7 @@ impl Ctx {
                 cargo,
             },
             machines,
-            chosen: chosen(flag),
-            flag,
+            chosen: chosen(list),
             scope_text,
             target_host,
             group,
@@ -1117,8 +1151,7 @@ impl Ctx {
 
     /// The skip of a case that needs the machine, which is outside `--distribution`.
     pub fn skip(&self, machine: &str) -> Outcome {
-        let flag = self.flag.map_or("", Distribution::flag);
-        Outcome::Skip(format!("{machine} is not in --distribution {flag}"))
+        Outcome::Skip(skip_message(machine, &self.chosen))
     }
 
     /// The machines of the roles in the chosen distributions.
@@ -1288,9 +1321,40 @@ mod tests {
                     Distribution::Ubuntu2404,
                     None
                 ),
+                (
+                    "debian12-planted",
+                    Role::Planted,
+                    Distribution::Debian12,
+                    Some("127.0.0.4")
+                ),
+                ("debian12-clean", Role::Clean, Distribution::Debian12, None),
+                (
+                    "debian12-default",
+                    Role::Default,
+                    Distribution::Debian12,
+                    None
+                ),
+                (
+                    "ubuntu2204-planted",
+                    Role::Planted,
+                    Distribution::Ubuntu2204,
+                    Some("127.0.0.5")
+                ),
+                (
+                    "ubuntu2204-clean",
+                    Role::Clean,
+                    Distribution::Ubuntu2204,
+                    None
+                ),
+                (
+                    "ubuntu2204-default",
+                    Role::Default,
+                    Distribution::Ubuntu2204,
+                    None
+                ),
             ]
         );
-        let ubuntu = chosen(Some(Distribution::Ubuntu2404));
+        let ubuntu = chosen(Some(&[Distribution::Ubuntu2404]));
         let names: Vec<&str> = machines_of(&machines, &[Role::Planted, Role::Clean], &ubuntu)
             .iter()
             .map(|m| m.name.as_str())
@@ -1301,6 +1365,45 @@ mod tests {
             Some("debian-default")
         );
         assert_eq!(chosen(None), Distribution::ALL.to_vec());
+        let older = [Distribution::Debian12, Distribution::Ubuntu2204];
+        let names: Vec<&str> = machines_of(&machines, &[Role::Planted], &chosen(Some(&older)))
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(names, ["debian12-planted", "ubuntu2204-planted"]);
+    }
+
+    #[test]
+    fn a_list_of_distributions() {
+        let list = Distribution::from_list;
+        assert_eq!(list("debian-12"), Ok(vec![Distribution::Debian12]));
+        let both = Ok(vec![Distribution::Debian13, Distribution::Ubuntu2204]);
+        assert_eq!(list("debian-13,ubuntu-22.04"), both);
+        // The order of the list does not choose the first machine.
+        assert_eq!(list("ubuntu-22.04,debian-13"), both);
+        for bad in [
+            "",
+            ",",
+            "debian-13,",
+            ",debian-13",
+            "debian-13,,debian-12",
+            "debian-13, debian-12",
+            "debian-13,ubuntu-26.04",
+        ] {
+            assert!(list(bad).unwrap_err().contains("unknown"), "{bad:?}");
+        }
+        assert!(
+            list("debian-13,debian-12,debian-13")
+                .unwrap_err()
+                .contains("twice")
+        );
+        assert_eq!(
+            skip_message(
+                "debian-planted",
+                &[Distribution::Debian12, Distribution::Ubuntu2204]
+            ),
+            "debian-planted is not in --distribution debian-12,ubuntu-22.04"
+        );
     }
 
     #[test]
@@ -1326,7 +1429,7 @@ mod tests {
         assert!(load_machines("[defaults]\ncpus = 1\n").is_err());
         assert!(
             load_machines(
-                "[[machine]]\nname = \"m\"\nrole = \"clean\"\ndistribution = \"debian 12\"\n"
+                "[[machine]]\nname = \"m\"\nrole = \"clean\"\ndistribution = \"debian 10\"\n"
             )
             .is_err()
         );

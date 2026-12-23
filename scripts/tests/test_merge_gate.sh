@@ -61,7 +61,12 @@ case "$1 $2" in
   "pr checks")
     echo '[{"name":"integration","state":"SUCCESS","bucket":"pass","startedAt":"2026-12-01T10:00:00Z","workflow":"integration","event":"pull_request","link":"https://github.com/o/real/actions/runs/1/job/5"}]'
     ;;
-  "api repos/o/real/actions/runs/1") echo ".github/workflows/integration.yml $HEAD_SHA" ;;
+  "api repos/o/real/actions/runs/1") echo ".github/workflows/integration.yml $HEAD_SHA success" ;;
+  "api repos/o/real/actions/workflows/integration.yml/runs?"*)
+    jq -n --arg head "$HEAD_SHA" '{total_count: 1, workflow_runs: [{id: 1, event: "pull_request",
+      path: ".github/workflows/integration.yml", head_sha: $head, status: "completed", conclusion: "success",
+      run_started_at: "2026-12-01T10:00:00Z"}]}'
+    ;;
   "api graphql")
     # main has no merge queue (scripts/tests/test_merge_queue.sh covers the queue).
     echo '{"data":{"repository":{"mergeQueue":null}}}'

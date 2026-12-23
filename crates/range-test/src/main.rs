@@ -132,7 +132,7 @@ fn follows(case: &str) -> &'static [&'static str] {
 }
 
 /// The usage line of a usage error.
-const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04>] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]";
+const USAGE: &str = "usage: seawall-range-test --run <run folder> [--distribution <debian-13|ubuntu-24.04|debian-12|ubuntu-22.04>[,...]] [--case <name>] [--out <folder>] [--export <folder>] [--bless-expected]";
 
 /// The file of the case `signed-plans` in the `--out` folder: one line per helper call.
 const CALLS_FILE: &str = "signed-plans.jsonl";
@@ -157,8 +157,8 @@ struct Args {
     out: Option<PathBuf>,
     /// The folder that `verify-chain` copies the checked export of the fix record to, when given.
     export: Option<PathBuf>,
-    /// The distribution of `--distribution`, when given.
-    distribution: Option<Distribution>,
+    /// The distributions of `--distribution`, when given.
+    distributions: Option<Vec<Distribution>>,
     /// `--bless-expected`: write the expected files instead of running the cases.
     bless: bool,
 }
@@ -199,13 +199,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
     let Some(run) = run else {
         return Err("--run is missing".to_string());
     };
-    let distribution = match distribution {
-        None => None,
-        Some(d) => Some(
-            Distribution::from_flag(&d)
-                .ok_or_else(|| format!("unknown distribution {d:?}: debian-13 or ubuntu-24.04"))?,
-        ),
-    };
+    let distributions = distribution
+        .map(|list| Distribution::from_list(&list))
+        .transpose()?;
     if bless && (case.is_some() || export.is_some() || out.is_some()) {
         return Err("--bless-expected takes no --case, --export or --out".to_string());
     }
@@ -241,7 +237,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         cases,
         out: out.map(PathBuf::from),
         export: export.map(PathBuf::from),
-        distribution,
+        distributions,
         bless,
     })
 }
@@ -937,7 +933,7 @@ fn machines(args: &[String]) {
             std::process::exit(1);
         }
     };
-    let mut ctx = match tools::Ctx::new(&args.run, args.distribution) {
+    let mut ctx = match tools::Ctx::new(&args.run, args.distributions.as_deref()) {
         Ok(ctx) => ctx,
         Err(e) => {
             println!("FAIL setup: {e}");
@@ -1749,7 +1745,7 @@ mod tests {
         assert_eq!(ok.run, PathBuf::from("/r"));
         assert_eq!(ok.cases, CASES.to_vec());
         assert_eq!(
-            (ok.out, ok.export, ok.distribution, ok.bless),
+            (ok.out, ok.export, ok.distributions, ok.bless),
             (None, None, None, false)
         );
         let ok = parse_args(&strings(&["--case", "refused-forced", "--run", "/r"])).unwrap();
@@ -1762,9 +1758,15 @@ mod tests {
         let ok = parse_args(&strings(&["--run", "/r", "--export", "/e"])).unwrap();
         assert_eq!(ok.export, Some(PathBuf::from("/e")));
         let ok = parse_args(&strings(&["--distribution", "ubuntu-24.04", "--run", "/r"])).unwrap();
-        assert_eq!(ok.distribution, Some(Distribution::Ubuntu2404));
+        assert_eq!(ok.distributions, Some(vec![Distribution::Ubuntu2404]));
+        let list = "debian-12,ubuntu-22.04";
+        let ok = parse_args(&strings(&["--run", "/r", "--distribution", list])).unwrap();
+        assert_eq!(
+            ok.distributions,
+            Some(vec![Distribution::Debian12, Distribution::Ubuntu2204])
+        );
         let ok = parse_args(&strings(&["--run", "/r", "--distribution", "debian-13"])).unwrap();
-        assert_eq!(ok.distribution, Some(Distribution::Debian13));
+        assert_eq!(ok.distributions, Some(vec![Distribution::Debian13]));
         let ok = parse_args(&strings(&["--run", "/r", "--bless-expected"])).unwrap();
         assert!(ok.bless);
         assert_eq!(ok.cases, vec!["build"]);
@@ -1777,7 +1779,7 @@ mod tests {
         ]))
         .unwrap();
         assert!(ok.bless);
-        assert_eq!(ok.distribution, Some(Distribution::Debian13));
+        assert_eq!(ok.distributions, Some(vec![Distribution::Debian13]));
         for bad in [
             &[][..],
             &["--case", "refused-forced"][..],
@@ -1801,6 +1803,9 @@ mod tests {
             &["--run", "/r", "--distribution"][..],
             &["--run", "/r", "--distribution", "ubuntu-26.04"][..],
             &["--run", "/r", "--distribution", "debian 13"][..],
+            &["--run", "/r", "--distribution", ""][..],
+            &["--run", "/r", "--distribution", "debian-13,"][..],
+            &["--run", "/r", "--distribution", "debian-13,debian-13"][..],
             &[
                 "--run",
                 "/r",

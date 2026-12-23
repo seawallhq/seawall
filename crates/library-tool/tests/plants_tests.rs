@@ -245,7 +245,7 @@ fn machines_without_a_valid_role_are_refused() {
          [[machine]]\nname = \"c\"\ndistribution = \"debian 13\"\nplanted = true\n\n\
          [[machine]]\nname = \"d\"\ndistribution = \"debian 13\"\nrole = \"other\"\n\n\
          [[machine]]\nname = \"e\"\nrole = \"planted\"\n\n\
-         [[machine]]\nname = \"f\"\ndistribution = \"debian 12\"\nrole = \"planted\"\n",
+         [[machine]]\nname = \"f\"\ndistribution = \"debian 10\"\nrole = \"planted\"\n",
     );
     let output = run(&["plants", "a"], Some(&file.path()));
     assert_eq!(output.status.code(), Some(0));
@@ -264,8 +264,12 @@ fn only_a_planted_machine_holds_its_package() {
     for (machine, held) in [
         ("debian-planted", true),
         ("ubuntu-planted", true),
+        ("debian12-planted", true),
+        ("ubuntu2204-planted", true),
         ("debian-clean", false),
         ("ubuntu-clean", false),
+        ("debian12-clean", false),
+        ("ubuntu2204-clean", false),
     ] {
         let output = run(&["plants", machine], None);
         assert_eq!(output.status.code(), Some(0), "{machine}");

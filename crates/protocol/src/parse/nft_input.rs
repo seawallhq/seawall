@@ -10,7 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::nft::{
-    ChainKey, MAX_JUMP_DEPTH, Structure, drop_comments, hfield, quoted, structure, unq,
+    ChainKey, MAX_JUMP_DEPTH, Structure, comment_matches, drop_comments, hfield, quoted, structure,
+    unq,
 };
 use super::ss::Socket;
 use super::{ParseError, all_digits, decimal, fields};
@@ -152,7 +153,8 @@ enum Test {
     DestPort { neg: bool, ranges: Vec<Range> },
     /// `ct state`.
     State { neg: bool, names: Vec<String> },
-    /// `xt match "recent"`, whose parameters `nft` does not print.
+    /// The iptables match `recent`: `xt match "recent"`, without its parameters.
+    /// [`comment_matches`] gives the older form of nftables 1.0.2 the same words.
     Recent,
     /// Any other match, and any statement that is not known.
     Other,
@@ -530,7 +532,7 @@ fn rules(text: &str, chain: &ChainKey, sets: &HashMap<ChainKey, Vec<String>>) ->
         .replace('}', " } ")
         .replace(',', " , ");
     let mut reader = Reader {
-        tokens: fields(&text),
+        tokens: comment_matches(fields(&text)),
         sets,
         chain,
         tests: Vec::new(),

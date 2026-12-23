@@ -16,6 +16,9 @@ use checks::{
 /// The day of an evaluation that does not read the day.
 const TODAY: &str = "2026-12-22";
 
+/// The releases that every check lists.
+const RELEASES: [&str; 4] = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"];
+
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -208,7 +211,6 @@ fn the_checks_of_each_profile() {
     let (reversible, human_only) = (Class::Reversible, Class::HumanOnly);
     let (access, hardening) = ("initial-access", "hardening");
     let (findings, always) = ("findings", "always");
-    let releases: &[&str] = &["debian 13", "ubuntu 24.04"];
     // The id, the area, the class, the profiles, the exposure and the retest key, in id order.
     let rows = [
         (
@@ -334,11 +336,13 @@ fn the_checks_of_each_profile() {
         assert_eq!(check.class(), class, "{id}");
         assert_eq!(check.profiles(), profiles, "{id}");
         let distributions = match id {
-            "boot-os-supported" => &["debian *", "ubuntu *"],
-            _ => releases,
+            "boot-os-supported" => &["debian *", "ubuntu *"][..],
+            // The order that draft::render writes.
+            "package-below-fixed" => &["debian 12", "debian 13", "ubuntu 22.04", "ubuntu 24.04"],
+            _ => &RELEASES,
         };
         assert_eq!(check.distributions(), distributions, "{id}");
-        assert_eq!(check.names_exact_releases(), distributions == releases);
+        assert_eq!(check.names_exact_releases(), id != "boot-os-supported");
         assert_eq!(check.exposure(), exposure, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), retest, "{id}");
@@ -496,7 +500,7 @@ fn the_sshd_checks_match_their_table() {
             &["strict"]
         };
         assert_eq!(check.profiles(), profiles, "{id}");
-        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert_eq!(check.distributions(), RELEASES, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), "findings", "{id}");
         assert_eq!(check.setting(), setting, "{id}");
@@ -550,7 +554,7 @@ fn the_service_checks_match_their_table() {
             &["strict"]
         };
         assert_eq!(check.profiles(), profiles, "{id}");
-        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert_eq!(check.distributions(), RELEASES, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), "findings", "{id}");
         assert_eq!(check.unit(), unit, "{id}");
@@ -790,7 +794,7 @@ fn the_account_checks_match_their_table() {
             &["strict"]
         };
         assert_eq!(check.profiles(), profiles, "{id}");
-        assert_eq!(check.distributions(), ["debian 13", "ubuntu 24.04"], "{id}");
+        assert_eq!(check.distributions(), RELEASES, "{id}");
         assert!(check.requires().is_empty(), "{id}");
         assert_eq!(check.retest(), "findings", "{id}");
         let reads: Vec<String> = check
@@ -822,31 +826,48 @@ fn the_account_checks_match_their_table() {
 }
 
 /// The states of the account checks on the files of the pinned image of each distribution, with the
-/// two accounts of helper/install.md, are those of checks-library/expected.
+/// two accounts of helper/install.md and the default account of cloud-init, are those of
+/// checks-library/expected.
 #[test]
 fn the_account_checks_on_the_files_of_each_image() {
     let library = built_in();
-    for (distribution, name) in [("debian-13", "debian 13"), ("ubuntu-24.04", "ubuntu 24.04")] {
+    for name in RELEASES {
+        let distribution = name.replace(' ', "-");
         let raw = |file: &str| {
             let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/range");
             fs::read_to_string(folder.join(format!("cat-{file}.clean.{distribution}"))).unwrap()
         };
-        let passwd = raw("passwd");
+        // cloud-init makes the default account of the image with useradd and locks its password.
+        let user = name.split(' ').next().unwrap();
+        let passwd = format!(
+            "{}{user}:x:1000:1000::/home/{user}:/bin/bash\n",
+            raw("passwd")
+        );
+        let shadow = format!("{}{user}:!:20809:0:99999:7:::\n", raw("shadow"));
         let accounts = passwd_shadow::passwd(&passwd).unwrap();
-        let groups = passwd_shadow::group(&raw("group")).unwrap();
+        let groups = passwd_shadow::group(&format!("{}{user}:x:1000:\n", raw("group"))).unwrap();
         let login_defs = raw("login-defs");
+        // The mode that useradd gives a home folder: HOME_MODE, or without it 0777 less UMASK.
+        let octal = |key: &str| {
+            login_defs
+                .lines()
+                .filter_map(|line| line.strip_prefix(key))
+                .find_map(|value| u32::from_str_radix(value.trim(), 8).ok())
+        };
+        let user_mode = octal("HOME_MODE").unwrap_or_else(|| 0o777 & !octal("UMASK").unwrap());
         let folder = |mode, uid, gid| FileMeta {
             kind: "directory",
             mode,
             uid,
             gid,
         };
-        // The homes of root and of the two accounts that useradd makes are private. Every other home
-        // is a folder of root, and /nonexistent is absent.
+        // The homes of root and of the two accounts of helper/install.md are private. Every other
+        // home but that of the default account is a folder of root, and /nonexistent is absent.
         let home = |path: &str| -> Result<Option<FileMeta>, ()> {
             Ok(match path {
                 "/nonexistent" => None,
                 "/root" => Some(folder(0o700, 0, 0)),
+                _ if path == format!("/home/{user}") => Some(folder(user_mode, 1000, 1000)),
                 _ => Some(match path.strip_prefix("/var/lib/seawall-") {
                     Some(_) => {
                         let line = passwd.lines().find(|l| l.contains(path)).unwrap();
@@ -860,7 +881,7 @@ fn the_account_checks_on_the_files_of_each_image() {
         let accounts_value = passwd_shadow::accounts_value(
             &accounts,
             &passwd_shadow::AccountContext {
-                shadow: &passwd_shadow::shadow(&raw("shadow")).unwrap(),
+                shadow: &passwd_shadow::shadow(&shadow).unwrap(),
                 groups: &groups,
                 uid_min: shell_settings::uid_min(&login_defs).unwrap(),
                 today: 20_900,
@@ -868,7 +889,7 @@ fn the_account_checks_on_the_files_of_each_image() {
             home,
         )
         .unwrap();
-        for account in ["seawall-read", "seawall-write"] {
+        for account in ["seawall-read", "seawall-write", user] {
             assert!(
                 accounts_value.contains(&format!("\n{account} ")),
                 "{name}: {account}"
@@ -876,8 +897,11 @@ fn the_account_checks_on_the_files_of_each_image() {
         }
         let root_path = shell_settings::root_path_value(
             &shell_settings::root_folders(&login_defs, &raw("etc-environment")).unwrap(),
-            // The images have no /snap/bin, and / belongs to root.
-            |path| Ok((path != "/snap/bin").then(|| folder(0o755, 0, 0))),
+            // Only the image of Ubuntu 22.04 has /snap/bin, and / belongs to root.
+            |path| {
+                let present = path != "/snap/bin" || name == "ubuntu 22.04";
+                Ok(present.then(|| folder(0o755, 0, 0)))
+            },
             |_| Ok::<_, ()>(folder(0o755, 0, 0)),
             |uid| passwd_shadow::owner_name(&accounts, uid),
             |gid| passwd_shadow::group_name(&groups, gid),
@@ -1460,9 +1484,13 @@ fn package_matches_each_image() {
     let package = get(&library, "package-below-fixed");
     let text = fs::read_to_string(repo().join("range/machines.toml")).unwrap();
     let machines: toml::Table = toml::from_str(&text).unwrap();
-    // The value of os_release on the machines of each image of range/machines.toml: the
-    // Debian image is Debian 13 (trixie) and the Ubuntu image Ubuntu 24.04 (noble).
-    let distribution = BTreeMap::from([("debian", "debian 13"), ("ubuntu", "ubuntu 24.04")]);
+    // The value of os_release on the machines of each image of range/machines.toml.
+    let distribution = BTreeMap::from([
+        ("debian", "debian 13"),
+        ("ubuntu", "ubuntu 24.04"),
+        ("debian12", "debian 12"),
+        ("ubuntu2204", "ubuntu 22.04"),
+    ]);
     let images = machines["image"].as_table().unwrap();
     assert_eq!(images.len(), distribution.len());
     for (image, values) in images {
@@ -1497,7 +1525,7 @@ fn package_matches_each_image() {
         words: vec!["libde265-0".to_string()],
     };
     assert_eq!(
-        state_of(&package, "debian 12", &[(key, "1.0.0")]).0,
+        state_of(&package, "ubuntu 26.04", &[(key, "1.0.0")]).0,
         State::Skipped
     );
 }
@@ -1552,7 +1580,7 @@ fn planted_and_clean_values() {
                 })
                 .collect()
         };
-        for distribution in ["debian 13", "ubuntu 24.04"] {
+        for distribution in RELEASES {
             let planted_values = values(planted);
             let planted_refs: Vec<(ReadKey, &str)> = planted_values
                 .iter()
@@ -1575,7 +1603,11 @@ fn planted_and_clean_values() {
                 "{id} {distribution}"
             );
         }
-        assert_eq!(state_of(&check, "debian 12", &[]).0, State::Skipped, "{id}");
+        assert_eq!(
+            state_of(&check, "ubuntu 26.04", &[]).0,
+            State::Skipped,
+            "{id}"
+        );
     }
 }
 

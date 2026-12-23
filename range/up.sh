@@ -1,13 +1,14 @@
 #!/bin/sh
 # range/up.sh: starts the range machines on the range host and waits until each has the helper
 # and both accounts installed and its plant script run. range/README.md describes the range, and
-# range/machines.toml lists the images and the six machines with their roles.
+# range/machines.toml lists the images and the machines with their roles.
 #
 # Usage:
 #   up.sh                                  start every machine of the machines file
-#   up.sh --distribution <d>               start the machines of one distribution: debian-13 or
-#                                          ubuntu-24.04, the distribution with its first - read
-#                                          as a blank
+#   up.sh --distribution <d>[,<d>...]      start the machines of these distributions of the
+#                                          machines file, such as debian-13 or
+#                                          debian-12,ubuntu-22.04. The first - of each is read as
+#                                          a blank.
 #   up.sh --variant <name> <run folder>    restart each planted machine of the running range
 #                                          whose distribution has the variant in range/plants.toml,
 #                                          with the variant's plant script
@@ -94,7 +95,7 @@ die() {
 }
 
 usage() {
-  echo "usage: up.sh [--distribution <d> | --variant <name> <run folder> | --variant-end <run folder>]" >&2
+  echo "usage: up.sh [--distribution <d>[,<d>...] | --variant <name> <run folder> | --variant-end <run folder>]" >&2
   exit 2
 }
 
@@ -102,15 +103,17 @@ usage() {
 # 1. Checks before anything starts: the arguments and the files first, then this host.
 
 mode=all
-want_dist=""
+some=""
+want_list=""
+want_dists=""
 variant=""
 run_arg=""
 case "${1:-}" in
   '') [ "$#" -eq 0 ] || usage ;;
   --distribution)
     [ "$#" -eq 2 ] || usage
-    printf '%s\n' "$2" | grep -Eqx '[a-z]+-[0-9.]+' || usage
-    want_dist=$(printf '%s\n' "$2" | sed 's/-/ /')
+    some=yes
+    want_list=$2
     ;;
   --variant)
     [ "$#" -eq 3 ] || usage
@@ -246,6 +249,41 @@ for m in $all_machines; do
   ports="$ports $port"
 done
 
+# distributions_of <list> <known>: one line per entry of the comma-separated list, with its first -
+# as a blank. The status is 1 when an entry is empty, is given twice or is no line of <known>.
+distributions_of() {
+  taken=""
+  rest=$1,
+  while [ -n "$rest" ]; do
+    entry=${rest%%,*}
+    rest=${rest#*,}
+    case "$entry" in
+      '' | *[!a-z0-9.-]*)
+        echo "up.sh: not a distribution: '$entry'" >&2
+        return 1
+        ;;
+    esac
+    case ",$taken," in
+      *",$entry,"*)
+        echo "up.sh: the distribution $entry is given twice" >&2
+        return 1
+        ;;
+    esac
+    taken=$taken,$entry
+    name=$(printf '%s\n' "$entry" | sed 's/-/ /')
+    if ! printf '%s\n' "$2" | grep -qxF -e "$name"; then
+      echo "up.sh: no machine has the distribution $entry" >&2
+      return 1
+    fi
+    printf '%s\n' "$name"
+  done
+}
+
+if [ -n "$some" ]; then
+  known=$(for m in $all_machines; do get "$m" distribution; done)
+  want_dists=$(distributions_of "$want_list" "$known") || usage
+fi
+
 # The scope file must list the same targets, by name and port, as the machines file, because
 # step 6 fills in its host keys from the machines of a run.
 want_targets=$(for m in $all_machines; do printf '%s %s\n' "$(get "$m" name)" "$(get "$m" ssh_port)"; done | sort)
@@ -285,17 +323,16 @@ variant_distributions() {
   ' "$plants_file"
 }
 
-# The machines of this start: every machine, the machines of one distribution, or the machines
-# of the running range that a variant restarts.
+# The machines of this start: every machine, the machines of the chosen distributions, or the
+# machines of the running range that a variant restarts.
 machines=""
 case "$mode" in
   all)
     for m in $all_machines; do
-      if [ -z "$want_dist" ] || [ "$(get "$m" distribution)" = "$want_dist" ]; then
+      if [ -z "$some" ] || printf '%s\n' "$want_dists" | grep -qxF -e "$(get "$m" distribution)"; then
         machines="$machines $m"
       fi
     done
-    [ -n "$machines" ] || die "$machines_file has no machine of the distribution $want_dist"
     ;;
   variant)
     for f in "$run"/*.variant; do
@@ -786,6 +823,15 @@ slowest_step() {
     END { print name " (" most " seconds" more ")" }'
 }
 
+# provision_output <console>: the last 20 lines that cloud-init, and so provision.sh with its apt calls, wrote to
+# the console, without the lines of systemd around them. After a reboot into a boot_kernel, a systemd unit runs
+# the script, and its output is in the journal only.
+provision_output() {
+  { cat "$1" 2>/dev/null || true; } | tr -d '\r' | LC_ALL=C awk '
+    /cloud-init\[[0-9]+\]: / { sub(/^.*cloud-init\[[0-9]+\]: /, ""); line[n++ % 20] = $0 }
+    END { for (i = (n > 20 ? n - 20 : 0); i < n; i++) print "  " line[i % 20] }'
+}
+
 # elapsed <name>: the seconds since the machine started.
 elapsed() {
   echo "$(($(date +%s) - $(cat "$run/$1.started")))"
@@ -818,6 +864,8 @@ wait_ready() {
       if grep -q 'seawall-range: provision failed' "$console" 2>/dev/null; then
         steps=$(step_report "$console" "$(elapsed "$name")")
         steps=${steps##*, }
+        echo "up.sh: the last output of provision.sh on $name:" >&2
+        provision_output "$console" >&2
         die "$name: the provision script failed in the step ${steps%% *}, see ${console##*/} in $dir/logs/"
       fi
       pid=$(cat "$run/$name.pid" 2>/dev/null || true)
@@ -844,6 +892,8 @@ wait_ready() {
         name=$(get "$m" name)
         steps=$(step_report "$(cat "$run/$name.console-file")" "$(elapsed "$name")")
         echo "up.sh: $name not ready, the slowest step is $(slowest_step "$steps"): $steps" >&2
+        echo "up.sh: the last output of provision.sh on $name:" >&2
+        provision_output "$(cat "$run/$name.console-file")" >&2
       done
       die "not every machine was ready within $wait_s seconds"
     fi

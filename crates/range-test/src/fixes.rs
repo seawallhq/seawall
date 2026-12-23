@@ -36,9 +36,6 @@ pub const REVERSIBLE: [Reversible; 3] = [
     },
 ];
 
-/// The checks whose steps can cut the tool off, which `guard-reverse` applies with a guard delay.
-pub const GUARDED: [&str; 2] = ["ssh-password-login", "management-port-public"];
-
 /// The fact command of a reversible check.
 pub fn fact_of(check: &str) -> &'static str {
     REVERSIBLE
@@ -146,16 +143,21 @@ pub const GUARD_DELAY: u64 = 30;
 /// The address list of the guarded firewall step.
 pub const GUARD_ADDRESSES: &str = "10.0.0.0/8";
 
-/// The two blocks of `guard-reverse` for the machine: `ssh_disable_password_login` and
-/// `firewall_restrict_port 8080 10.0.0.0/8`, each with the guard delay [`GUARD_DELAY`], the
-/// fingerprint of the machine's host key, a plan id and a nonce of its own.
+/// The plan ids of `guard-reverse`, one for each check of [`REVERSIBLE`], in its order.
+pub fn guard_ids() -> [String; 3] {
+    ["guard-ssh", "guard-account", "guard-fw"].map(crate::plan_id)
+}
+
+/// The three blocks of `guard-reverse` for the machine, in the order of [`REVERSIBLE`]:
+/// `ssh_disable_password_login`, `account_lock guest` and `firewall_restrict_port 8080
+/// 10.0.0.0/8`, each with the guard delay [`GUARD_DELAY`], the fingerprint of the machine's host
+/// key, a plan id and a nonce of its own.
 pub fn guard_blocks(
     machine: &str,
     host_key: &str,
-    ssh_id: &str,
-    fw_id: &str,
+    [ssh_id, account_id, fw_id]: &[String; 3],
     not_after: u64,
-) -> [PlanBlock; 2] {
+) -> [PlanBlock; 3] {
     let block = |plan_id: &str, step: StepType, args: &[&str]| PlanBlock {
         target: machine.to_string(),
         host_key: host_key.to_string(),
@@ -168,6 +170,7 @@ pub fn guard_blocks(
     };
     [
         block(ssh_id, StepType::SshDisablePasswordLogin, &[]),
+        block(account_id, StepType::AccountLock, &["guest"]),
         block(
             fw_id,
             StepType::FirewallRestrictPort,
@@ -241,7 +244,7 @@ pub mod linux {
     use russh::keys::PrivateKey;
 
     use super::{
-        GUARDED, REVERSIBLE, apply_words, boot_id, ended, fact_of, guard_blocks, health_timeout,
+        REVERSIBLE, apply_words, boot_id, ended, fact_of, guard_blocks, guard_ids, health_timeout,
         line_state, lists, persist_block, plan_id_of, restricted, shown,
     };
     use crate::agent::{Agent, Exec};
@@ -471,29 +474,28 @@ pub mod linux {
             .map_err(|e| format!("the clock is before 1970: {e}"))
     }
 
-    /// `guard-reverse`: on each planted machine, `ssh_disable_password_login` and
-    /// `firewall_restrict_port 8080 10.0.0.0/8`, signed with the range's approver key and applied
-    /// as `seawall-write` with a guard delay of 30 seconds and no confirm, each change their fact,
-    /// and within 120 seconds the machine reverses both by itself. The record holds no line of
-    /// this case.
+    /// `guard-reverse`: on each planted machine, `ssh_disable_password_login`,
+    /// `account_lock guest` and `firewall_restrict_port 8080 10.0.0.0/8`, signed with the range's
+    /// approver key and applied as `seawall-write` with a guard delay of 30 seconds and no confirm,
+    /// each change their fact, and within 120 seconds the machine reverses all three by itself. The
+    /// record holds no line of this case.
     pub async fn guard_reverse(ctx: &mut Ctx) -> Result<Outcome, String> {
         let reader = Reader::new(ctx)?;
         let write_key = load_key(&ctx.run, Account::Write)?;
         let path = ctx.path("approver_ed25519");
         let approver = russh::keys::load_secret_key(&path, None)
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let ssh_id = plan_id("guard-ssh");
-        let fw_id = plan_id("guard-fw");
+        let ids = guard_ids();
         let machines = planted(ctx);
         let mut prior = Vec::new();
         for (machine, _) in &machines {
             let mut facts = Vec::new();
-            for check in GUARDED {
-                facts.push(reader.fact(machine, check).await?);
+            for r in &REVERSIBLE {
+                facts.push(reader.fact(machine, r.check).await?);
             }
             let target = reader.target(machine)?;
             let fingerprint = host_key_fingerprint(&target.host_key);
-            let blocks = guard_blocks(machine, &fingerprint, &ssh_id, &fw_id, now()? + VALID_FOR);
+            let blocks = guard_blocks(machine, &fingerprint, &ids, now()? + VALID_FOR);
             let mut session =
                 Session::connect(target, Account::Write, Arc::clone(&write_key)).await?;
             let mut result = Ok(());
@@ -515,12 +517,12 @@ pub mod linux {
             }
             session.disconnect().await;
             result?;
-            for (check, before) in GUARDED.iter().zip(&facts) {
-                let now = reader.fact(machine, check).await?;
+            for (r, before) in REVERSIBLE.iter().zip(&facts) {
+                let now = reader.fact(machine, r.check).await?;
                 if &now == before {
                     return Err(format!(
                         "{machine} {} is still {:?} after the apply",
-                        fact_of(check),
+                        r.fact,
                         shown(&now)
                     ));
                 }
@@ -532,7 +534,7 @@ pub mod linux {
             loop {
                 let pending = reader.pending(machine).await;
                 let listed = match &pending {
-                    Ok(p) => lists(p, &ssh_id) || lists(p, &fw_id),
+                    Ok(p) => ids.iter().any(|id| lists(p, id)),
                     Err(_) => true,
                 };
                 if !listed {
@@ -550,12 +552,12 @@ pub mod linux {
                 }
                 tokio::time::sleep(GUARD_POLL).await;
             }
-            for (check, before) in GUARDED.iter().zip(facts) {
-                let now = reader.fact(machine, check).await?;
+            for (r, before) in REVERSIBLE.iter().zip(facts) {
+                let now = reader.fact(machine, r.check).await?;
                 if &now != before {
                     return Err(format!(
                         "{machine} {} is {:?} after the guard reverse, not {:?}",
-                        fact_of(check),
+                        r.fact,
                         shown(&now),
                         shown(before)
                     ));
@@ -1061,10 +1063,11 @@ mod tests {
     #[test]
     fn the_guard_blocks() {
         let host_key = format!("SHA256:{}", "A".repeat(43));
-        let ssh_id = crate::plan_id("guard-ssh");
-        let fw_id = crate::plan_id("guard-fw");
+        let ids = guard_ids();
+        let [ssh_id, account_id, fw_id] = &ids;
         assert!(ssh_id.starts_with("guard-ssh-") && fw_id.starts_with("guard-fw-"));
-        let blocks = guard_blocks("debian-planted", &host_key, &ssh_id, &fw_id, 1_766_136_600);
+        assert!(account_id.starts_with("guard-account-"));
+        let blocks = guard_blocks("debian-planted", &host_key, &ids, 1_766_136_600);
         for block in &blocks {
             let bytes = block.to_bytes().unwrap();
             assert_eq!(PlanBlock::parse(&bytes).unwrap(), *block);
@@ -1074,13 +1077,18 @@ mod tests {
             assert_eq!(block.not_after, 1_766_136_600);
             assert!(String::from_utf8(bytes).unwrap().contains("\nguard 30\n"));
         }
-        assert_ne!(blocks[0].nonce, blocks[1].nonce);
+        let nonces: BTreeSet<&str> = blocks.iter().map(|b| b.nonce.as_str()).collect();
+        assert_eq!(nonces.len(), blocks.len());
         assert_eq!(
             apply_words(&blocks[0]),
             format!("apply ssh_disable_password_login {ssh_id} 30")
         );
         assert_eq!(
             apply_words(&blocks[1]),
+            format!("apply account_lock guest {account_id} 30")
+        );
+        assert_eq!(
+            apply_words(&blocks[2]),
             format!("apply firewall_restrict_port 8080 10.0.0.0/8 {fw_id} 30")
         );
         let text = String::from_utf8(blocks[0].to_bytes().unwrap()).unwrap();
@@ -1140,9 +1148,6 @@ mod tests {
             fact_of("default-account-unlocked"),
             "inspect account_state guest"
         );
-        for check in GUARDED {
-            assert!(REVERSIBLE.iter().any(|r| r.check == check));
-        }
         assert_eq!(shown(b"enabled\n"), "enabled");
     }
 }

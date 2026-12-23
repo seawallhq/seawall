@@ -11,8 +11,13 @@
 # It needs Docker with Compose v2, which the runner image has. The step below installs both when the image
 # has them no more. The containers are on a network with no way out of the runner.
 #
-# The range test, seawall-range-test (crates/range-test), runs on the six range machines of range/, which
-# range/up.sh starts with qemu-kvm, so the job needs /dev/kvm. It runs
+# The range test, seawall-range-test (crates/range-test), runs on the range machines of range/, which
+# range/up.sh starts with qemu-kvm, so the job needs /dev/kvm. The machines are split over the two legs of the
+# matrix job range, six machines each: newest has Debian 13 and Ubuntu 24.04, and older has Debian 12 and Ubuntu
+# 22.04. Twelve machines in one job would near the memory of the runner and the time limit of the job. The leg
+# newest also runs the domain range, which does not depend on the machines. When one leg fails, the other is
+# cancelled. The last job, integration, passes only when both legs passed: scripts/merge.sh reads the check of
+# that name. The legs run
 # on a GitHub-hosted Linux runner, whose user can open /dev/kvm once the udev rule below is in place. CI
 # never reaches the owner's homelab: the job starts its own range on the runner, and the repository never
 # uses self-hosted runners, because there fork code would run on the owner's network. The job has a
@@ -25,10 +30,11 @@
 # calls of its signed-plans case with seawall-record-trace, and checks them against the TLA+ specs of specs/
 # with everystate conform (step label conform), so the job installs the pinned everystate.
 #
-# After a passing range run, the job uploads the checked export of the fix cases' record as the artifact
+# After a passing range run, the leg newest uploads the checked export of the fix cases' record as the artifact
 # fixes-record (range/README.md, "The range test"). After any range run, passing or failing, it uploads the
 # helper calls of the signed-plans case as the artifact signed-plans-record (crates/range-test/README.md), so
-# that a failed run's lines up to the failure can be read. A light run has neither, and uploads nothing.
+# that a failed run's lines up to the failure can be read. The leg older uploads the same two as
+# fixes-record-older and signed-plans-record-older. A light run has neither, and uploads nothing.
 name: integration
 
 on:
@@ -50,11 +56,25 @@ defaults:
     shell: bash
 
 jobs:
-  integration:
+  range:
+    name: range (${{ matrix.leg }})
     runs-on: ubuntu-26.04
+    strategy:
+      # A leg that failed ends the run soon, so that the last job reports it.
+      fail-fast: true
+      matrix:
+        include:
+          - leg: newest
+            part: all
+            distributions: debian-13,ubuntu-24.04
+            suffix: ""
+          - leg: older
+            part: machines
+            distributions: debian-12,ubuntu-22.04
+            suffix: -older
     # The aarch64 test build of the helper and its tests under qemu-aarch64, two image downloads of about 1 GB,
     # the release build of seawall-range-test with the four gateways that it builds, the image build and the
-    # cases of the domain range, and the range run on six machines. The value is at least the time before the
+    # cases of the domain range (in the leg newest), and the range run on six machines. The value is at least the time before the
     # domain range plus 45 minutes, so that a Docker that hangs still ends with a FAIL line and the logs: 30
     # minutes for up.sh, 5 for its cleanup and 4.5 for a last down.sh.
     timeout-minutes: 50
@@ -158,6 +178,8 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           PUSH_BEFORE: ${{ github.event.before }}
+          SEAWALL_INTEGRATION_PART: ${{ matrix.part }}
+          SEAWALL_INTEGRATION_DISTRIBUTIONS: ${{ matrix.distributions }}
         run: |
           case "$EVENT_NAME" in
             pull_request) base="$PR_BASE" ;;
@@ -184,7 +206,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fixes-record
+          name: fixes-record${{ matrix.suffix }}
           path: ${{ runner.temp }}/seawall-range/fixes-record
           if-no-files-found: ignore
           retention-days: 30
@@ -195,7 +217,25 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: signed-plans-record
+          name: signed-plans-record${{ matrix.suffix }}
           path: ${{ runner.temp }}/seawall-range/signed-plans-record
           if-no-files-found: ignore
           retention-days: 30
+
+  # The check that scripts/merge.sh reads. It runs whatever the legs ended with, because a job that is skipped
+  # would not say that a leg failed. A leg that failed, was cancelled or was skipped is not a success.
+  integration:
+    if: always()
+    needs: range
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Require that both legs passed
+        env:
+          RESULT: ${{ needs.range.result }}
+        run: |
+          echo "range: $RESULT"
+          if [ "$RESULT" != success ]; then
+            echo "::error::the legs of the job range did not both pass: $RESULT"
+            exit 1
+          fi

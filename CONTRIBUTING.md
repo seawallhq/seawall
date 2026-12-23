@@ -33,6 +33,8 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   A fix with the step `sshd_set` also has the key `setting`, such as `fix = { step = "sshd_set", setting = "maxauthtries-4" }`. The check must read the `sshd_option` of that keyword. Add the keyword to the list of `ssh-match-overrides` too. The advice names the line to write, because a person makes the change today.
     *   A fix with the step `service_disable` also has the key `unit`, such as `fix = { step = "service_disable", unit = "avahi" }`. The check must read the fact `unit`. Give each unit two reads, one for the active state and one for the unit file state. A service is then a finding when it is active or its unit file state is `enabled`. A unit in the state `generated` or `indirect` can also start at boot. It is a finding only while it is active. The advice gives the `systemctl` command to run, says what stops without the service, and names the package to remove.
     *   A fix with the step `config_set` has a `setting` of two words, such as `setting = "login_defs PASS_MAX_DAYS-365"`. The check must read the `config_value` of that file and key.
+    *   A new check covers every release that `[defaults]` lists, from the start. When a value differs between releases, put it in `finding_when_by_distribution`. Take it from the package or the document of that release.
+    *   When the check cannot hold on a release, give it a `distributions` list without that release. Write the reason in [checks-library/README.md](checks-library/README.md), and add the check and the release to `LEFT_OUT` in [crates/checks/src/tables.rs](crates/checks/src/tables.rs). A test there fails on a gap that the list does not have.
     *   A new area file takes one of the 17 names of [crates/checks/src/areas.txt](crates/checks/src/areas.txt).
 3.  Add a `[[plant]]` entry to [range/plants.toml](range/plants.toml) for each distribution that the check lists. One entry without `distributions` covers them all. The plants of a check with a pattern must list `distributions`, each an exact release. "Range formats" in `docs/designs/check_library.md` gives the format and the built actions.
     *   `planted` holds the actions that cause the finding. `clean` holds the actions that a clean machine needs, if any.
@@ -61,7 +63,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     *   The unit tests of `crates/gateway/src/check_flow.rs`. A test there holds the limits of `crates/gateway/src/limits.rs`
     *   In `crates/gateway/tests/gateway_tests.rs`: for a check that a test gives a state of its own, `check_server`, `check_batch`, `assert_check_lines` with its callers, and one of two lists. `CHECKS`, sorted by id, holds a check of `baseline`, and `STRICT_ONLY` one of `strict` only. The clean values of every other check come from `range/plants.toml`. Checks that share a read must have the same clean value there. The totals of `status` and `report` count all of them
     *   `CHECKS`, sorted by id, in `crates/range-test/src/inspect.rs`, and the line count in its unit test `a_full_check`. A check with `not_on_range` also goes into `NOT_PLANTED` of the same file, or into `VARIANT_ONLY` when a variant plants it
-    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check of one distribution only, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
+    *   `REVERSIBLE` in `crates/range-test/src/fixes.rs`, for a reversible check that the range plants and whose step the helper performs. The fix cases then run its fix. A check with `not_on_range` or with a step that the helper does not perform yet stays out of the list. For a check that leaves out a distribution, also change the cases `check`, `fix-closes`, `reverse` and `health-fails`
 7.  Update the documents that name or count the checks:
     *   [checks-library/README.md](checks-library/README.md)
     *   The table "What is planted where" of [range/README.md](range/README.md)
@@ -74,7 +76,7 @@ A new fact, step type or entry in a closed list of the helper needs a task of it
     cargo test --workspace --locked
     ```
 
-The range test expects every check to run on both distributions and to be a finding on every planted machine, except the checks of `NOT_PLANTED` and `VARIANT_ONLY`. A check for one distribution only also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
+The range test expects every check to run on every distribution and to be a finding on every planted machine, except the checks of `NOT_PLANTED` and `VARIANT_ONLY`. A check that leaves out a distribution also needs a change to the range test. [crates/range-test/README.md](crates/range-test/README.md), "A new check", names the cases.
 
 The workspace tests name a check without a plant. They do not find a check that is missing from both the expected files and `CHECKS` of the range test. The `integration` job finds it: `full-check` compares `CHECKS` with the library, and `default-expected` compares the expected files with a run.
 
