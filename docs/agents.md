@@ -558,6 +558,7 @@ Today these are the 25 checks with the step type `sshd_set` in [checks-library/s
 In [checks-library/firewall.toml](../checks-library/firewall.toml), they are `firewall-default-drop` and `firewall-loopback-only-local`.
 In [checks-library/accounts.toml](../checks-library/accounts.toml), they are the eight reversible checks other than `default-account-unlocked`, such as `accounts-empty-password`.
 In [checks-library/files.toml](../checks-library/files.toml), they are all checks except `files-hosts-equiv`, which is human-only.
+In [checks-library/sudo.toml](../checks-library/sudo.toml), they are `sudo-logfile`, `sudo-timestamp-timeout`, `sudo-use-pty`, `sudoers-dropin-perms` and `sudoers-perms`.
 The gateway answers `fix_not_yet_available` with the advice in `detail`, and the command prints:
 
 ```text example
@@ -1057,8 +1058,8 @@ The checks are the `[[check]]` entries of the area files of `checks-library/`, b
 Each target runs the checks of its profile, in id order.
 The profile is the target's `profile` key in the scope file, by default `baseline`, or the request's `profile` string for every target.
 The library has the profiles `baseline` and `strict`.
-`strict` has all 131 checks, and `baseline` has 103 of them.
-[checks-library/README.md](../checks-library/README.md) names the other 28.
+`strict` has all 141 checks, and `baseline` has 111 of them.
+[checks-library/README.md](../checks-library/README.md) names the other 30.
 
 These refusals come before the run starts, in this order, each with the refusal form and a `fingerprint`:
 
@@ -1153,10 +1154,12 @@ With `any_line`, the key is the first field of the matching line, such as a keyw
 For `unit`, the key is the unit, the argument of the read.
 For `file_meta`, it is the path id, also the argument of the read, such as `passwd`.
 For `glob_meta`, it is the path of the file.
+For `sudo_rules`, it is the whole line.
 For `listening_ports`, the key is the protocol and the port, such as `tcp/8081`.
 Two services on one port give two items with the same key.
 The `fields` are all fields of the line.
 For `pam_stack`, one item has the service as its key and each matching rule as a field.
+With `no_line`, no line matched, so the key is that of the read.
 With `has_line`, the key is the whole line, and `fields` is `[]`.
 Any other state has `"items":[]`.
 
@@ -1369,6 +1372,8 @@ Today these are the 25 checks with the step type `sshd_set`, the 25 with `servic
 The accounts area has eight more.
 Six have `config_set`, `accounts-empty-password` has `account_lock_empty`, and `accounts-system-no-shell` has `account_nologin`.
 The files area adds each check with `file_restrict` or `glob_restrict`.
+The sudo area has five.
+They have the step types `sudo_default_set`, `file_restrict` and `glob_restrict`.
 The `refusal` line and the answer have the reason `fix_not_yet_available` in place of `not_reversible`.
 The gateway reserves no target and makes no plan id.
 `retest` does not select such a finding.

@@ -264,7 +264,7 @@ The cases, in order:
 | Case | What passes |
 | --- | --- |
 | `build` | Each build works, and the four gateways are four different binaries |
-| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the four checks that the range cannot plant and the three that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
+| `full-check` | `seawall check` on the planted and clean machines exits 1. Each check is `finding` on each planted machine, except the checks that the range cannot plant and those that only a variant plants, which are `clean` there. Each check is `clean` on each clean machine. The text form prints the `corr` first and exits with the exit code of the run |
 | `clean-target` | `seawall check --target debian-clean` exits 0, and each check is `clean` |
 | `host-key` | With the host key of `debian-clean` pinned for `debian-planted`, the check of `debian-planted` is `refused` with `host_key_mismatch` |
 | `helper-checksum` | A gateway whose `helper/SHA256SUMS` has 64 zeros as its `x86_64` line refuses `debian-clean` with `helper_checksum_mismatch` |
@@ -327,11 +327,12 @@ Each machine is one `qemu-kvm` process of the account that runs the range, with 
 
 ## What is planted where
 
-Each planted machine has one weakness for each check of `checks-library/`, except seven checks, which are `clean` there. Only a variant plants three of them. The range cannot plant the other four:
+Each planted machine has one weakness for each check of `checks-library/`, except eight checks, which are `clean` there. Only a variant plants three of them. The range cannot plant the other five:
 
 *   `ssh-pubkey-auth` and `service-ssh-active`: the tool signs in with a key through `ssh.service`, so a machine without either refuses every read.
 *   `accounts-root-locked-or-set`: an empty root password opens the machine to the whole range network.
 *   `accounts-root-gid0`: the files that `root` makes get the wrong group, which breaks services of the image.
+*   `sudo-installed`: the tool runs the helper with sudo, so a machine without sudo refuses every read.
 
 A clean machine has none of the weaknesses. `plants.toml` holds these actions, and `seawall-library plants` writes them into the plant script of each machine.
 
@@ -448,6 +449,23 @@ The checks of `files` read `file_meta` or `glob_meta`:
 | `files-shells` | Mode `0646` on `/etc/shells` | `file_meta shells`: `file 0646 root root` | `file 0644 root root` |
 
 The images have no `/etc/hosts.equiv`. The Debian images have no rsyslog, so they have no `auth.log` and no `syslog`. The Ubuntu images have no `/etc/motd`. A plant writes such a file, and `chmod` changes the mode of a file that the image has. The plants of the account files come after the plants of `accounts`, because `useradd` writes those files again. The path of a journal file holds the machine id, so `files-journal-files` plants a file in a folder of its own.
+
+The checks of `sudo` have these plants. Each file `10-seawall-range-<name>` is in `/etc/sudoers.d`, with mode 0440 and owner root unless the table says otherwise. The rules name the account `guest`.
+
+| Check | Planted machine | Fact and value on a planted machine | Value on a clean machine |
+| --- | --- | --- | --- |
+| `su-restricted` | A comment line at the end of `/etc/pam.d/su`, because the images have no active `pam_wheel.so` rule | `pam_stack su`: no `pam_wheel.so` rule | The rule `auth required pam_wheel.so use_uid group=sugroup`. `groups` has `sugroup` with no member |
+| `sudo-all-rules-listed` | `guest ALL=(ALL) ALL` in `10-seawall-range-all` | A line of `sudo_rules`: `/etc/sudoers.d/10-seawall-range-all guest ALL - ALL` | Only the rules of the distribution, for root and the administrator groups |
+| `sudo-installed` | Not planted: the tool runs the helper with sudo | `package_version sudo`: the installed version | The installed version |
+| `sudo-logfile` | A comment only in `10-seawall-range-logfile`, so no log file is set | `sudo_defaults`: no `logfile` line | `logfile /var/log/sudo.log all`, from `Defaults logfile=/var/log/sudo.log` in the same file |
+| `sudo-no-authenticate` | `Defaults:guest !authenticate` in `10-seawall-range-authenticate` | A line of `sudo_defaults`: `!authenticate - user` | No such line |
+| `sudo-nopasswd-rules` | `guest ALL=(ALL) NOPASSWD: ALL` in `10-seawall-range-nopasswd` | A line of `sudo_rules`: `/etc/sudoers.d/10-seawall-range-nopasswd guest ALL NOPASSWD ALL` | No such line |
+| `sudo-timestamp-timeout` | `Defaults timestamp_timeout=-1` in `10-seawall-range-timeout` | A line of `sudo_defaults`: `timestamp_timeout -1 all` | No such line |
+| `sudo-use-pty` | `Defaults !use_pty` in `10-seawall-range-pty` | A line of `sudo_defaults`: `!use_pty - all` | `use_pty - all`, from the stock `/etc/sudoers` |
+| `sudoers-dropin-perms` | A comment only in `10-seawall-range-perms`, with mode 0644 | A line of `glob_meta sudoers_d`: `/etc/sudoers.d/10-seawall-range-perms file 0644 root root` | Every file has mode 0440 |
+| `sudoers-perms` | `/etc/sudoers` with mode 0644 | `file_meta sudoers`: `file 0644 root root` | `file 0440 root root` |
+
+sudo accepts a sudoers file of mode 0644, so the two plants with that mode do not stop the tool.
 
 The checks of `services` read `unit`, `package_version`, `active_units` or `listening_ports`. Where the second column names a package, the planted machine has it from the snapshot, held, at the version of `plants.toml`. Most packages turn their service on when they are installed. A clean machine has none of these packages, except for `rsync` and `apport`, which the Ubuntu image has. A unit of a check that the table does not name is `not-found` on both machines, and a package that it does not name is `not-installed`.
 

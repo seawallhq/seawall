@@ -52,7 +52,7 @@ pub enum FormatError {
     /// `fix.step` is not a step type that an area file can name: one that the helper performs
     /// ([`IMPLEMENTED_STEPS`](protocol::steps::IMPLEMENTED_STEPS)), or `sshd_set`, `config_set`,
     /// `account_lock_empty`, `account_nologin`, `firewall_default_drop`, `service_disable`,
-    /// `file_restrict` or `glob_restrict`, which the helper does not perform yet.
+    /// `file_restrict`, `glob_restrict` or `sudo_default_set`, which the helper does not perform yet.
     UnknownStep(String),
     /// `fix.step` needs a read of a fact that the check does not read.
     StepMismatch(String),
@@ -522,8 +522,8 @@ fn parse_read(
 /// The fact that a step type changes, which its check must read. `None` for a step type that an
 /// area file cannot name, because no check reads its fact yet. The helper does not perform
 /// `sshd_set`, `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
-/// `service_disable`, `file_restrict` and `glob_restrict` yet, so a finding of their checks gets
-/// the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
+/// `service_disable`, `file_restrict`, `glob_restrict` and `sudo_default_set` yet, so a finding of
+/// their checks gets the advice and no plan: [`Check::no_plan`] gives `NotYetAvailable`.
 fn fact_of(step: StepType) -> Option<Fact> {
     match step {
         StepType::SshDisablePasswordLogin => Some(Fact::SshPasswordLogin),
@@ -536,6 +536,7 @@ fn fact_of(step: StepType) -> Option<Fact> {
         StepType::ServiceDisable => Some(Fact::Unit),
         StepType::FileRestrict => Some(Fact::FileMeta),
         StepType::GlobRestrict => Some(Fact::GlobMeta),
+        StepType::SudoDefaultSet => Some(Fact::SudoDefaults),
         _ => None,
     }
 }
@@ -601,7 +602,8 @@ fn parse_fix(
             | StepType::FirewallDefaultDrop
             | StepType::ServiceDisable
             | StepType::FileRestrict
-            | StepType::GlobRestrict,
+            | StepType::GlobRestrict
+            | StepType::SudoDefaultSet,
             Some(_),
         ) => {
             return Err(FormatError::BadParameter(at.key(
@@ -646,9 +648,11 @@ fn parse_fix(
     }))
 }
 
-/// Checks `fix.setting`: `sshd_set` and `config_set` need it, and no other step type takes it. It
-/// is an entry of the step's table. The part before the first `-` is the argument of one of the
-/// `reads`: the keyword of `sshd_option`, or the file id and the key of `config_value`.
+/// Checks `fix.setting`: `sshd_set`, `config_set` and `sudo_default_set` need it, and no other step
+/// type takes it. It is an entry of the step's table. For `sshd_set` and `config_set`, the part
+/// before the first `-` is the argument of one of the `reads`: the keyword of `sshd_option`, or the
+/// file id and the key of `config_value`. The fact `sudo_defaults` takes no argument, so any read of
+/// it serves `sudo_default_set`.
 fn check_setting(
     at: &At<'_>,
     step: StepType,
@@ -657,8 +661,10 @@ fn check_setting(
 ) -> Result<(), FormatError> {
     let refused = |detail: String| Err(FormatError::BadParameter(at.key("fix.setting", detail)));
     let setting = match (step, setting) {
-        (StepType::SshdSet | StepType::ConfigSet, Some(setting)) => setting,
-        (StepType::SshdSet | StepType::ConfigSet, None) => {
+        (StepType::SshdSet | StepType::ConfigSet | StepType::SudoDefaultSet, Some(setting)) => {
+            setting
+        }
+        (StepType::SshdSet | StepType::ConfigSet | StepType::SudoDefaultSet, None) => {
             return refused(format!("{} needs a setting", step.name()));
         }
         (_, Some(_)) => return refused(format!("{} takes no setting", step.name())),
@@ -667,6 +673,9 @@ fn check_setting(
     let words: Vec<&str> = setting.split(' ').collect();
     if step.check_words(&words).is_err() {
         return refused(format!("{setting:?} is not a setting of {}", step.name()));
+    }
+    if step == StepType::SudoDefaultSet {
+        return Ok(());
     }
     let argument = setting.split('-').next().unwrap_or_default();
     if !reads.iter().any(|k| k.words.join(" ") == argument) {

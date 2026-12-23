@@ -20,11 +20,10 @@ use crate::library::{Check, Library, ReadKey};
 
 /// The actions of the closed list of "Range formats" that the loader does not build yet. Each
 /// is refused with "not built yet".
-const NOT_BUILT: [&str; 10] = [
+const NOT_BUILT: [&str; 9] = [
     "chown",
     "remove",
     "sysctl",
-    "groupadd",
     "modprobe",
     "second_disk",
     "boot_kernel",
@@ -195,6 +194,11 @@ pub enum Action {
         /// The password.
         password: Password,
     },
+    /// Adds a group with no members.
+    Groupadd {
+        /// The group name.
+        name: String,
+    },
     /// Installs one version of a package from the machine's apt sources and holds it.
     InstallPackage {
         /// The package name.
@@ -339,6 +343,12 @@ struct RawSetField {
     name: String,
     field: usize,
     value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGroupadd {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -792,6 +802,13 @@ fn parse_action(at: &At<'_>, key: &str, mut table: toml::Table) -> Result<Action
                 field: f.field,
                 value: f.value,
             })
+        }
+        "groupadd" => {
+            let f: RawGroupadd = fields(at, key, table)?;
+            if !valid_account_name(&f.name) {
+                return refused("name", "does not match ^[a-z_][a-z0-9_-]{0,31}$");
+            }
+            Ok(Action::Groupadd { name: f.name })
         }
         "systemctl" => {
             let f: RawSystemctl = fields(at, key, table)?;

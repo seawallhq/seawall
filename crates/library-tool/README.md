@@ -40,6 +40,7 @@ The script starts with `#!/bin/sh`, a comment that names the machine, its role, 
 | `append_line` | When the last line of the file has no line feed, `printf '\n'` appended to the file. Then `printf '%s\n'` of the line, appended to the file |
 | `chmod` | `chmod` of the mode on the path. A path that does not exist fails |
 | `set_field` | `awk` writes the entries to a temporary file with the new field in each entry of the name. Then `cat` writes that file over the first one, which keeps its owner and mode. A name with no entry fails before the file changes |
+| `groupadd` | `groupadd -- <name>` |
 | `systemctl` | `systemctl daemon-reload`, then `systemctl enable --now -- <unit>`, `systemctl try-reload-or-restart -- <unit>`, `systemctl mask --now -- <unit>` or `systemctl unmask -- <unit>`, by the verb. With `--`, `systemctl` never reads a unit name that starts with `-` as an option |
 | `useradd` | `useradd --create-home` with the uid and the shell, then `passwd -d` for the password `empty` |
 | `install_package` | `apt-get install <name>=<version>` with the options of `range/provision.sh` and `--no-install-recommends`, then `apt-mark hold` on a `planted` machine only. With the recommended packages, a planted machine installs up to 3.6 times as many, and one of them changes how the machine looks up names |

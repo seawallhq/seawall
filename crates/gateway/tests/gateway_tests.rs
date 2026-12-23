@@ -1599,7 +1599,7 @@ fn a_helper_that_does_not_know_a_fact_leaves_the_checks_of_the_fact_open() {
     let gw = scope_gateway(Some(&strict_target(&server, "web-1")), Some(&key));
     let response = run_check(&mut gw.connect(), r#"{"op":"check"}"#);
     let lines = check_lines(&gw, &response);
-    assert_eq!(lines.len(), 131);
+    assert_eq!(lines.len(), 141);
     for line in &lines {
         let id = line["outputs"]["check"].as_str().unwrap();
         if has_own_state(id) {
@@ -2203,7 +2203,7 @@ fn status_of_a_run_writes_no_line() {
                 "profile": "baseline",
                 "progress": "done",
                 "counts": {
-                    "clean": 102 - clean_exit(),
+                    "clean": 110 - clean_exit(),
                     "finding": 1 + clean_exit(),
                     "check_failed": 0,
                     "not_checked": 0,
@@ -2320,11 +2320,12 @@ fn report_gives_the_current_state_by_area_and_exposure() {
                 "packages": counts(1, 0),
                 "services": counts(36, 0),
                 "ssh": counts(27, 1),
+                "sudo": counts(10, 0),
             },
             "by_exposure": {
                 "initial-access": counts_and_release(61, 1),
-                "privilege-escalation": counts(25, 0),
-                "detection": counts(11, 0),
+                "privilege-escalation": counts(34, 0),
+                "detection": counts(12, 0),
                 "hardening": counts(32, 0),
             },
             "findings": findings_and_release("ssh-password-login"),
@@ -2389,8 +2390,8 @@ fn report_of_a_clean_target_exits_0() {
         report["targets"][0]["by_exposure"],
         json!({
             "initial-access": counts_and_release(52, 0),
-            "privilege-escalation": counts(23, 0),
-            "detection": counts(10, 0),
+            "privilege-escalation": counts(30, 0),
+            "detection": counts(11, 0),
             "hardening": counts(17, 0),
         })
     );
@@ -3627,6 +3628,45 @@ fn plan_of(check: &str, argument: Option<&str>) -> String {
         request["argument"] = json!(argument);
     }
     request.to_string()
+}
+
+/// A finding of each fix step of `sudo` gives the advice and no plan: the helper performs none yet.
+#[test]
+fn fix_plan_of_the_sudo_checks_is_not_available_yet() {
+    let (gw, server) = fix_gateway(NO_GROUP, &primary_group(), "enabled");
+    let mut client = gw.connect();
+    let library = checks::Library::built_in().unwrap();
+    for (check, argument, read, value, item) in [
+        (
+            "sudo-timestamp-timeout",
+            Some("timestamp_timeout"),
+            "sudo_defaults",
+            "timestamp_timeout -1 all",
+            "timestamp_timeout timestamp_timeout -1 all",
+        ),
+        (
+            "sudoers-perms",
+            Some("sudoers"),
+            "file_meta sudoers",
+            "file 0644 root root",
+            "sudoers file 0644 root root",
+        ),
+        (
+            "sudoers-dropin-perms",
+            Some("/etc/sudoers.d/a"),
+            "glob_meta sudoers_d",
+            "/etc/sudoers.d/a file 0644 root root",
+            "/etc/sudoers.d/a /etc/sudoers.d/a file 0644 root root",
+        ),
+    ] {
+        server.set_reply(&format!("inspect {read}"), Reply::value(value));
+        let response = client.send(&plan_of(check, argument));
+        refused(&response, "fix_not_yet_available");
+        let advice = library.check(check).unwrap().advice();
+        assert_eq!(response["detail"], format!("{item}: {advice}"), "{check}");
+        assert!(response.get("plan").is_none(), "{response}");
+        assert_eq!(response["lines"][0]["state"], "finding", "{response}");
+    }
 }
 
 /// A finding whose step type the helper does not perform yet gives the advice and no plan.

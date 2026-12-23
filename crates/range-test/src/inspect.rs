@@ -14,7 +14,7 @@ use serde_json::Value;
 use crate::tools::{Distribution, Machine};
 
 /// The checks of the library. A full check must give a line for each of them, no more.
-pub const CHECKS: [&str; 131] = [
+pub const CHECKS: [&str; 141] = [
     "accounts-duplicate-name",
     "accounts-duplicate-uid",
     "accounts-empty-password",
@@ -146,15 +146,26 @@ pub const CHECKS: [&str; 131] = [
     "ssh-user-environment-off",
     "ssh-x11-forwarding-off",
     "ssh-x11-localhost",
+    "su-restricted",
+    "sudo-all-rules-listed",
+    "sudo-installed",
+    "sudo-logfile",
+    "sudo-no-authenticate",
+    "sudo-nopasswd-rules",
+    "sudo-timestamp-timeout",
+    "sudo-use-pty",
+    "sudoers-dropin-perms",
+    "sudoers-perms",
 ];
 
 /// The checks that the range cannot plant (`not_on_range` in `range/plants.toml`). They are
 /// `clean` on a planted machine too.
-pub const NOT_PLANTED: [&str; 4] = [
+pub const NOT_PLANTED: [&str; 5] = [
     "accounts-root-gid0",
     "accounts-root-locked-or-set",
     "service-ssh-active",
     "ssh-pubkey-auth",
+    "sudo-installed",
 ];
 
 /// The checks that only a variant of `range/plants.toml` plants. They are `clean` on a planted
@@ -869,7 +880,7 @@ mod tests {
         assert!(
             full_check(&response(lines), &p, &c)
                 .unwrap_err()
-                .contains("523 lines, not 524")
+                .contains("563 lines, not 564")
         );
         let mut lines = full(&p, &c);
         lines[0]["state"] = json!("clean");
@@ -1237,7 +1248,7 @@ mod tests {
         assert!(error(lines).contains("read_failed"));
         let mut lines = good();
         lines.pop();
-        assert_eq!(error(lines), "no line for ubuntu-clean ssh-x11-localhost");
+        assert_eq!(error(lines), "no line for ubuntu-clean sudoers-perms");
         let mut lines = good();
         lines.push(lines[0].clone());
         assert!(error(lines).contains("a second line"));

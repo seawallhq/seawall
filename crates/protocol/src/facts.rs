@@ -1919,6 +1919,32 @@ mod tests {
         ] {
             assert_eq!(units.check_field(number, value), want, "{number} {value:?}");
         }
+        // The fields of `glob_meta` are the path and then those of `file_meta`.
+        for (number, value, want) in [
+            (0, "file", false),
+            (1, "file", true),
+            (1, "absent", false),
+            (1, "/etc/sudoers", false),
+            (2, "0440", true),
+            (2, "440", false),
+            (2, "0480", false),
+            (2, "-", false),
+            (3, "root", true),
+            (3, "a b", false),
+            (4, "root", true),
+            (4, "", false),
+            (5, "root", false),
+        ] {
+            let (file, glob) = (ValueForm::FileMeta, ValueForm::GlobMeta);
+            assert_eq!(file.check_field(number, value), want, "{number} {value:?}");
+            if number > 0 {
+                let number = number + 1;
+                assert_eq!(glob.check_field(number, value), want, "{number} {value:?}");
+            }
+        }
+        for (value, want) in [("/etc/sudoers.d/a", true), ("sudoers", false), ("", false)] {
+            assert_eq!(ValueForm::GlobMeta.check_field(1, value), want, "{value:?}");
+        }
         for fact in Fact::ALL {
             let form = fact.value_form();
             assert!(!form.check_field(0, "none"), "{fact:?}");

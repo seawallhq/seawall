@@ -1,0 +1,107 @@
+# The sudo area: who can become root, and what sudo records. The format is in "Check format" of
+# docs/designs/check_library.md, and the fields of sudo_defaults, sudo_rules, pam_stack, groups,
+# file_meta and glob_meta are in "Facts" there. A table of a line comparison joins its fields with
+# "and", so two conditions that are each a finding are two reads of one fact.
+#
+# sudo_rules leaves out the rules that helper/sudoers.d/seawall installs, so Seawall's own NOPASSWD
+# rules are no finding. The helper does not perform the fix steps of this area yet, so a finding
+# gives its advice and no plan.
+
+[defaults]
+area = "sudo"
+class = "human-only"
+distributions = ["debian 13", "ubuntu 24.04", "debian 12", "ubuntu 22.04"]
+profiles = ["baseline", "strict"]
+exposure = "privilege-escalation"
+
+[[check]]
+id = "su-restricted"
+title = "Only members of one empty group can use su"
+profiles = ["strict"]
+# The group is always sugroup, because a read cannot take the name from another read. The third
+# read finds a deny rule: on an empty group it blocks nobody. The fourth finds a rule such as
+# "sufficient pam_wheel.so trust", which lets a member of another group in without a password.
+read = [
+  { fact = "pam_stack", argument = "su", unset_is = "finding", finding_when = { no_line = { 1 = { equals = "auth" }, 2 = { in = ["required", "requisite"] }, 3 = { equals = "pam_wheel.so" }, 4 = { word_present = "use_uid" } } } },
+  { fact = "pam_stack", argument = "su", unset_is = "finding", finding_when = { no_line = { 1 = { equals = "auth" }, 2 = { in = ["required", "requisite"] }, 3 = { equals = "pam_wheel.so" }, 4 = { word_present = "group=sugroup" } } } },
+  { fact = "pam_stack", argument = "su", unset_is = "clean", finding_when = { any_line = { 1 = { equals = "auth" }, 3 = { equals = "pam_wheel.so" }, 4 = { word_present = "deny" } } } },
+  { fact = "pam_stack", argument = "su", unset_is = "clean", finding_when = { any_line = { 1 = { equals = "auth" }, 2 = { not_in = ["required", "requisite"] }, 3 = { equals = "pam_wheel.so" } } } },
+  { fact = "groups", finding_when = { any_line = { 1 = { equals = "sugroup" }, 3 = { not_equals = "-" } } } },
+]
+advice = "Any user who knows another account's password can use su to become that account, root included. To close su to everyone but root, run groupadd sugroup, keep the group empty, and write auth required pam_wheel.so use_uid group=sugroup in /etc/pam.d/su, below the pam_rootok.so line. Remove every other pam_wheel.so rule from the file, and every member from sugroup. People then use sudo, which records who ran what, so check first that an administrator can use sudo. The check knows only the group name sugroup. Who can use su is your choice, so Seawall changes nothing."
+
+[[check]]
+id = "sudo-all-rules-listed"
+title = "Every rule that grants all commands is reviewed"
+profiles = ["strict"]
+read = [{ fact = "sudo_rules", finding_when = { any_line = { 2 = { not_in = ["%sudo", "%admin", "root"] }, 5 = { equals = "ALL" } } }, unset_is = "clean" }]
+advice = "A sudo rule lets a user or group other than root and the groups sudo and admin run every command. Decide whether they need it. If not, remove the rule with visudo -f <file>, or list only the commands they need. If the rule is right, leave it: the check then stays a finding. Who can run everything is your choice, so Seawall changes nothing."
+
+[[check]]
+id = "sudo-installed"
+title = "sudo is installed"
+read = [{ fact = "package_version", argument = "sudo", finding_when = { equals = "not-installed" } }]
+advice = "The package sudo is not installed, so administrators sign in as root or use su, and no log says who ran a command. Install it with apt install sudo and give each administrator an account in the group sudo. Seawall does not install packages."
+
+[[check]]
+id = "sudo-no-authenticate"
+title = "No sudo default turns authentication off"
+read = [{ fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "!authenticate" } } }, unset_is = "clean" }]
+advice = "A Defaults line with !authenticate lets sudo run commands without a password, so whoever takes over such an account becomes root at once. Find it with grep -r authenticate /etc/sudoers /etc/sudoers.d. Keep a root shell open (sudo -i). In it, give each user of the line a password with passwd <user>, then remove the line with visudo -f <file>. In a second session as the user, run sudo -k, then sudo true. Close the root shell only when sudo took the password. A job that uses sudo without a password stops: give it a rule for its own commands first. That can break a job, so Seawall changes nothing."
+
+[[check]]
+id = "sudo-nopasswd-rules"
+title = "No sudo rule lets a user skip the password"
+read = [{ fact = "sudo_rules", finding_when = { any_line = { 4 = { word_present = "NOPASSWD" } } }, unset_is = "clean" }]
+advice = "A rule with NOPASSWD lets its user run commands as another account, often root, without a password. On a cloud image, look in /etc/sudoers.d/90-cloud-init-users. Keep a root shell open (sudo -i). In it, give the user a password with passwd <user>, then remove NOPASSWD with visudo -f <file>. In a second session as the user, run sudo -k, then sudo true. Close the root shell only when sudo took the password. Automation can no longer use the rule: limit it to the commands it needs, and the check stays a finding while it has NOPASSWD. This can break automation, so Seawall changes nothing."
+
+[[check]]
+id = "sudo-timestamp-timeout"
+title = "sudo asks for the password again after 15 minutes at most"
+class = "reversible"
+# A negative timeout never ends.
+read = [
+  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_above = 15 } } }, unset_is = "clean" },
+  { fact = "sudo_defaults", finding_when = { any_line = { 1 = { equals = "timestamp_timeout" }, 2 = { int_below = 0 } } }, unset_is = "clean" },
+]
+fix = { step = "sudo_default_set", setting = "timestamp_timeout-15" }
+advice = "sudo remembers a password for more than 15 minutes, or without a limit when the value is negative. Whoever reaches an open session in that time becomes root without the password. To fix it, find the timestamp_timeout line in /etc/sudoers or /etc/sudoers.d and set it to 15 with visudo -f <file>. A long script that runs sudo again after 15 minutes then waits for a password."
+
+[[check]]
+id = "sudo-use-pty"
+title = "sudo runs commands in their own terminal"
+class = "reversible"
+read = [{ fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "use_pty" }, 3 = { equals = "all" } } }, unset_is = "finding" }]
+fix = { step = "sudo_default_set", setting = "use_pty" }
+advice = "sudo runs commands in the terminal of the user, so a hostile program that it starts can stay behind and type into that terminal later. To fix it, write Defaults use_pty in /etc/sudoers with visudo, and remove each Defaults line with !use_pty. A program that a script starts through sudo in the background can end when sudo ends."
+
+[[check]]
+id = "sudoers-dropin-perms"
+title = "sudoers drop-in files are readable by root only"
+class = "reversible"
+read = [
+  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 3 = { mode_exceeds = "0440" } } }, unset_is = "clean" },
+  { fact = "glob_meta", argument = "sudoers_d", finding_when = { any_line = { 4 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "glob_restrict", glob = "sudoers_d" }
+advice = "A file in /etc/sudoers.d has a mode above 0440 or an owner other than root. Other users can then read which accounts can become root, and an owner who can write the file can grant root. To fix it, run chown root:root <file> and chmod 0440 <file> for each file of the finding. A program that reads the file as another user can no longer read it."
+
+[[check]]
+id = "sudoers-perms"
+title = "The sudoers file is readable by root only"
+class = "reversible"
+read = [
+  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 2 = { mode_exceeds = "0440" } } }, unset_is = "clean" },
+  { fact = "file_meta", argument = "sudoers", finding_when = { any_line = { 3 = { owner_not = "root" } } }, unset_is = "clean" },
+]
+fix = { step = "file_restrict", path = "sudoers" }
+advice = "The file /etc/sudoers has a mode above 0440 or an owner other than root. Other users can then read which accounts can become root, and an owner who can write the file can grant root. To fix it, run chown root:root /etc/sudoers and chmod 0440 /etc/sudoers. A program that reads the file as another user can no longer read it."
+
+[[check]]
+id = "sudo-logfile"
+title = "sudo writes its own log file"
+class = "reversible"
+exposure = "detection"
+read = [{ fact = "sudo_defaults", finding_when = { no_line = { 1 = { equals = "logfile" }, 3 = { equals = "all" } } }, unset_is = "finding" }]
+fix = { step = "sudo_default_set", setting = "logfile" }
+advice = "sudo writes no log file of its own, so its commands are only in the system journal, where other messages surround them. To fix it, write Defaults logfile=/var/log/sudo.log in a file of /etc/sudoers.d with visudo -f <file>. The log grows with each command, so also add a logrotate rule for it."

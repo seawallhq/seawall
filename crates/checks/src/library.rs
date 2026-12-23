@@ -140,7 +140,8 @@ pub(crate) struct Fix {
     pub(crate) step: StepType,
     /// The allowed addresses of `firewall_restrict_port`.
     pub(crate) allowed: Option<String>,
-    /// The setting of `sshd_set` or `config_set`, an entry of the table of the step type.
+    /// The setting of `sshd_set`, `config_set` or `sudo_default_set`, an entry of the table of the
+    /// step type.
     pub(crate) setting: Option<String>,
     /// The service of `service_disable`, an entry of its table `units_disable`.
     pub(crate) unit: Option<String>,
@@ -399,7 +400,8 @@ impl Check {
         keys
     }
 
-    /// The setting of the fix, for a check whose step type is `sshd_set` or `config_set`.
+    /// The setting of the fix, for a check whose step type is `sshd_set`, `config_set` or
+    /// `sudo_default_set`.
     pub fn setting(&self) -> Option<&str> {
         self.fix.as_ref()?.setting.as_deref()
     }
@@ -827,7 +829,8 @@ mod tests {
 
     /// Of the step types that the helper does not perform, the loader takes only `sshd_set`,
     /// `config_set`, `account_lock_empty`, `account_nologin`, `firewall_default_drop`,
-    /// `service_disable`, `file_restrict` and `glob_restrict`, so the check is built by hand here.
+    /// `service_disable`, `file_restrict`, `glob_restrict` and `sudo_default_set`, so the check is
+    /// built by hand here.
     #[test]
     fn a_step_that_is_not_performed_gives_no_plan() {
         let library = Library::built_in().unwrap();
