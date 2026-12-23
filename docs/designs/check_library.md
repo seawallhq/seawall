@@ -519,6 +519,7 @@ nonce <32 lowercase hex digits from the gateway's random source>
     `--signer ssh-keygen` runs `/usr/bin/ssh-keygen -Y sign -n seawall-plan -f <key>` on each block instead, for a hardware key.
     Both need a person: standard input is a terminal (`terminal_required`, before any request), and an `ssh-ed25519` key file has a passphrase (`key_not_locked`).
     The passphrase is read from the terminal, never from a pipe.
+    With `--signer ssh-keygen`, a key path that is a symbolic link is resolved first, and the check and `ssh-keygen` both get the resolved path.
     `ssh-keygen` runs with no `SSH_AUTH_SOCK` and no `SSH_ASKPASS`, and with `SSH_ASKPASS_REQUIRE=never`, because an ssh-agent or an askpass program can sign with no person.
     A hardware key file needs no passphrase, because the touch is its lock.
 *   **Off the tool's machine.** `seawall fix export <plan>... --out <folder>` writes each block as `<plan id>.plan`.

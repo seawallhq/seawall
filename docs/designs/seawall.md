@@ -1595,7 +1595,7 @@ Crate order, each depending only on those before it: `evidence`.
     `status` on a record from the evidence crate where a later run changes a state, with lines that do not count, all clean, empty, broken and missing, each in text and `--json`.
     Fixes: against the fake gateway, with the request line that it got, `fix plan` with a guard delay, with an argument and no guard delay, `not_a_finding`, `not_reversible` with and without `detail` and with `--json`, the refusals `stopped` and `target_busy`, no gateway and a bad response.
     `fix approve` `applied`, `reversed` after a failed health check, `unknown`, the refusals `not_allowed`, `stopped` and `plan_expired`, and `record_failed` with `plan_id` and `state`.
-    `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with an ssh-agent and an askpass program that must not sign.
+    `fix approve` on a pseudo-terminal, with `tests/support/terminal.py`: a locked key, a wrong passphrase, Ctrl-C, an open key, a `.pub` file, and `--signer ssh-keygen` with a key path that is a symbolic link, and with an ssh-agent and an askpass program that must not sign.
     A passphrase on a pipe is `terminal_required` with no request.
     `fix reverse` `reversed`, `reverse_failed` and the refusals `not_allowed` and `plan_not_applied`.
     `stop` and its `record_failed`, `resume` and its `not_allowed`.

@@ -386,6 +386,11 @@ fn signatures(source: &Source, shown: &[Shown]) -> Result<Vec<String>, Outcome> 
                 .collect()
         }
         Source::SshKeygen(path) => {
+            // `ssh-keygen` follows a link and `read_key` refuses one, so both get the resolved path.
+            let path = &fs::canonicalize(path).map_err(|e| {
+                let detail = format!("cannot read {}: {e}", path.display());
+                Outcome::failure("key_invalid", detail, None)
+            })?;
             read_key(path, true)?;
             shown
                 .iter()

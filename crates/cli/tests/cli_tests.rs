@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -3284,8 +3284,14 @@ fn fix_approve_refuses_a_key_without_a_passphrase() {
         assert_nothing_sent(&out, &requests, "key_not_locked");
         assert_eq!(terminal, "", "a prompt");
         let text = stderr(&out);
+        // With `--signer ssh-keygen`, the text names the resolved path.
+        let key = if signer.is_empty() {
+            t.dir.path("key")
+        } else {
+            fs::canonicalize(t.dir.path("key")).unwrap()
+        };
         assert!(
-            text.contains(&format!("ssh-keygen -p -f {}", t.arg("key"))),
+            text.contains(&format!("ssh-keygen -p -f {}", key.display())),
             "{text}"
         );
         assert!(text.contains("hardware key"), "{text}");
@@ -3438,6 +3444,49 @@ fn fix_approve_with_ssh_keygen() {
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_approval_requests(&requests);
+}
+
+/// A key path that is a symbolic link: the key behind it signs, and is judged like any other.
+#[test]
+fn fix_approve_with_ssh_keygen_follows_a_linked_key() {
+    if signers().len() == 1 {
+        return;
+    }
+    let t = Approve::new();
+    for (target, link) in [
+        ("locked", "locked-link"),
+        ("key", "open-link"),
+        ("missing", "dangling-link"),
+    ] {
+        symlink(t.dir.path(target), t.dir.path(link)).unwrap();
+    }
+    let signer = &["--signer", "ssh-keygen"];
+    let (out, _, requests) = t.sign(
+        &[PLAN_ID],
+        "locked-link",
+        signer,
+        vec![
+            show_response(&ssh_block(PLAN_ID)),
+            run_response("applied", json!([])),
+        ],
+        (&Stdin::Terminal, &[(SSH_KEYGEN_PROMPT, "test pass\n")], &[]),
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_approval_requests(&requests);
+    for (link, error) in [
+        ("open-link", "key_not_locked"),
+        ("dangling-link", "key_invalid"),
+    ] {
+        let (out, terminal, requests) = t.sign(
+            &[PLAN_ID],
+            link,
+            signer,
+            shown_only(),
+            (&Stdin::Terminal, &[], &[]),
+        );
+        assert_nothing_sent(&out, &requests, error);
+        assert_eq!(terminal, "", "a prompt");
+    }
 }
 
 /// An ssh-agent of the test with one key, stopped on drop. It runs in the foreground, and drops
