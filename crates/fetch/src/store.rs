@@ -181,12 +181,26 @@ impl Store {
         named(NEW, sync(&new))?;
         let name = format!("{GENERATIONS}/{generation}");
         named(&name, fs::rename(&new, self.dir.join(&name)))?;
-        named(GENERATIONS, sync(&generations))?;
 
         // A link that cannot be read names no generation to keep.
         let previous = fs::read_link(self.dir.join(CURRENT)).ok();
-        named(NEW_CURRENT, symlink(&name, &new_current))?;
-        named(CURRENT, fs::rename(&new_current, self.dir.join(CURRENT)))?;
+        let switch = || {
+            named(GENERATIONS, sync(&generations))?;
+            named(NEW_CURRENT, symlink(&name, &new_current))?;
+            named(CURRENT, fs::rename(&new_current, self.dir.join(CURRENT)))
+        };
+        if let Err(mut error) = switch() {
+            // Without this, a switch that fails on every run fills the disk. The folder loses
+            // its name first, so the next run removes what stays.
+            let removed = fs::rename(self.dir.join(&name), &new)
+                .and_then(|()| fs::remove_dir_all(&new))
+                .and(gone(fs::remove_file(&new_current)));
+            if let Err(why) = removed {
+                let line = format_args!("the new generation stays: {generation}: {why}");
+                error.failures.push(bounded(line));
+            }
+            return Err(error);
+        }
 
         // The new generation is current from here on, so an error no longer stops the run.
         let mut failures = Vec::new();

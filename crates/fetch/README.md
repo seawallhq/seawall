@@ -16,7 +16,7 @@ The program reads the table `[advisories]` of the configuration, by default `/et
 
 The gateway still refuses a configuration with an `[advisories]` table. To set a key of the table, write it to a file of its own and pass the file with `--config`.
 
-The folder `feed_dir` must exist, and the user who runs the program must be able to write to it. The program needs no root.
+The folder `feed_dir` must exist. Always run the program as the owner of `feed_dir`. A run as another user, such as root, leaves files that the owner cannot write. The program needs no root.
 
 **Without internet access.** Download the feeds on another machine and copy them with their modification times. Then pass one `--from-file` for each release, such as `--from-file debian-13=<file>`. The modification time of a file becomes the fetch time of its data. The program then opens no connection, and every release that you do not name keeps its data.
 
@@ -40,6 +40,8 @@ These errors stop the run, and the current generation stays:
 *   Another run holds the lock.
 *   `feed_dir` cannot be written.
 *   The program needs the old data of a release and cannot read it.
+
+The program first prints the failures from before the stop, then the error. When it cannot move the link `current`, it removes the generation that it wrote.
 
 Old data with a wrong checksum or another form is not kept, because no reader accepts it. The program prints a line for it.
 

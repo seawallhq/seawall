@@ -703,22 +703,40 @@ fn a_current_that_cannot_be_used() {
     }
 }
 
+/// Checks that the error of a stopped run carries the failed download from before the stop.
+#[track_caller]
+fn stopped_after_404(error: &FetchError, id: &str) {
+    assert_eq!(error.failures.len(), 1, "{:?}", error.failures);
+    let line = &error.failures[0];
+    assert!(line.starts_with(&format!("{id}: ")), "{line}");
+    assert!(line.contains("404"), "{line}");
+}
+
 #[test]
 fn a_folder_in_place_of_the_link_stops_the_run() {
     let setup = Setup::new();
     let ids = ["debian-12", "ubuntu-24.04"];
     fs::create_dir(setup.dir.join("current")).unwrap();
-    // The switch fails, and the complete generation stays beside it.
-    let error = setup.try_run(&ids, NOW).unwrap_err().to_string();
-    assert!(error.starts_with("current: "), "{error}");
-    assert_eq!(generations(&setup.dir), ["20231114T221320Z"]);
+    // The switch fails, and no run leaves its generation behind.
+    for now in [NOW, NOW + 60] {
+        let error = setup.try_run(&ids, now).unwrap_err();
+        assert!(error.to_string().starts_with("current: "), "{error}");
+        assert_eq!(error.failures, [""; 0]);
+        assert_eq!(generations(&setup.dir), [""; 0]);
+        assert!(fs::symlink_metadata(setup.dir.join("current.new")).is_err());
+    }
 
     // With a failed feed, the run needs the old data and stops before it writes.
     setup.server.set("/debian", status("404 Not Found"));
-    let error = setup.try_run(&ids, NOW + 60).unwrap_err().to_string();
-    assert!(error.starts_with("current: "), "{error}");
-    assert_eq!(generations(&setup.dir), ["20231114T221320Z"]);
+    let error = setup.try_run(&ids, NOW + 120).unwrap_err();
+    assert!(error.to_string().starts_with("current: "), "{error}");
+    stopped_after_404(&error, "debian-12");
+    assert_eq!(generations(&setup.dir), [""; 0]);
     assert!(setup.dir.join("current").is_dir());
+
+    fs::remove_dir(setup.dir.join("current")).unwrap();
+    setup.server.set("/debian", ok(DEBIAN.as_bytes()));
+    setup.good(&ids, NOW + 180);
 }
 
 #[test]
@@ -737,8 +755,9 @@ fn an_unreadable_current_file() {
 
     mode(&unreadable, 0o000);
     setup.server.set("/debian", status("404 Not Found"));
-    let error = setup.try_run(&ids, NOW + 60).unwrap_err().to_string();
-    assert!(error.starts_with("debian-12.json: "), "{error}");
+    let error = setup.try_run(&ids, NOW + 60).unwrap_err();
+    assert!(error.to_string().starts_with("debian-12.json: "), "{error}");
+    stopped_after_404(&error, "debian-12");
     mode(&unreadable, 0o600);
     assert_eq!(tree(&setup.dir.0), before);
 
@@ -835,11 +854,11 @@ fn a_folder_that_cannot_be_written_stops_the_run() {
 
     setup.good(&ids, NOW);
     let link = current(&setup.dir);
-    let good = tree(&setup.dir.join(&link));
     let copies = Temp::new();
     let feed = copies.join("feed");
     copy(&feed, DEBIAN.as_bytes(), NOW - 60);
     let generations = setup.dir.join("generations");
+    let good = tree(&generations);
     type Run<'a> = &'a dyn Fn() -> Result<Outcome, FetchError>;
     let download: Run = &|| setup.try_run(&ids, NOW + 60);
     let from_file: Run = &|| setup.try_copied(&ids, &[("debian-12", &feed)], NOW + 60);
@@ -853,7 +872,7 @@ fn a_folder_that_cannot_be_written_stops_the_run() {
         mode(folder, 0o700);
         assert!(error.starts_with(says), "{error}");
         assert_eq!(current(&setup.dir), link);
-        assert_eq!(tree(&setup.dir.join(&link)), good);
+        assert_eq!(tree(&generations), good);
     }
     setup.good(&ids, NOW + 60);
 }
@@ -1006,6 +1025,42 @@ fn exit_codes() {
         command.arg(std::ffi::OsStr::from_bytes(b"\xff"));
         check(&command.output().unwrap(), 64, "not UTF-8");
     }
+}
+
+#[test]
+fn a_run_that_stops_prints_its_failures_first() {
+    let dir = Temp::new();
+    fs::create_dir(dir.join("current")).unwrap();
+    let source = |id| {
+        format!("{{ release = {id:?}, format = \"debian-tracker\", url = \"https://127.0.0.1/\" }}")
+    };
+    let text = format!(
+        "[advisories]\nfeed_dir = {:?}\nsources = [{}, {}]\n",
+        dir.0,
+        source("debian-12"),
+        source("debian-13")
+    );
+    let config = dir.join("config.toml");
+    fs::write(&config, text).unwrap();
+    let feed = dir.join("feed");
+    copy(&feed, DEBIAN.as_bytes(), NOW);
+    let missing = format!("debian-12={}", dir.join("missing").display());
+    let good = format!("debian-13={}", feed.display());
+    let config = config.to_str().unwrap();
+    let args = ["--config", config, "--from-file", &missing];
+    let output = program(&args)
+        .args(["--from-file", &good])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let err = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<&str> = err.lines().collect();
+    assert_eq!(lines.len(), 2, "{err}");
+    let failure = "seawall-fetch: debian-12: No such file";
+    assert!(lines[0].starts_with(failure), "{err}");
+    assert!(lines[1].starts_with("seawall-fetch: current: "), "{err}");
 }
 
 #[test]

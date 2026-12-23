@@ -80,11 +80,16 @@ fn fetch(args: impl Iterator<Item = OsString>) -> Result<bool, Stop> {
         Vec::new()
     };
 
-    let outcome = run(&config, &args.files, &roots, SystemTime::now())
-        .map_err(|error| (FAILED, error.to_string()))?;
-    for failure in &outcome.failures {
-        say(io::stderr(), failure);
-    }
+    let say_failures = |failures: &[String]| {
+        for failure in failures {
+            say(io::stderr(), failure);
+        }
+    };
+    let outcome = run(&config, &args.files, &roots, SystemTime::now()).map_err(|error| {
+        say_failures(&error.failures);
+        (FAILED, error.to_string())
+    })?;
+    say_failures(&outcome.failures);
     if let Some(generation) = &outcome.generation {
         let releases: Vec<String> = outcome
             .releases

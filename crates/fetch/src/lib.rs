@@ -54,17 +54,24 @@ pub struct Outcome {
 
 /// Why a run stopped, as one line. It made no generation current.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FetchError(String);
+pub struct FetchError {
+    reason: String,
+    /// One line for each failure before the stop.
+    pub failures: Vec<String>,
+}
 
 impl FetchError {
     fn new(message: impl fmt::Display) -> Self {
-        Self(bounded(message))
+        Self {
+            reason: bounded(message),
+            failures: Vec::new(),
+        }
     }
 }
 
 impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.reason)
     }
 }
 
@@ -95,6 +102,28 @@ pub fn run(
     roots: &[CertificateDer<'static>],
     now: SystemTime,
 ) -> Result<Outcome, FetchError> {
+    let mut failures = Vec::new();
+    match generate(config, files, roots, now, &mut failures) {
+        Ok(outcome) => Ok(Outcome {
+            failures,
+            ..outcome
+        }),
+        Err(mut error) => {
+            // What failed first can be the reason why the run came to the error.
+            failures.append(&mut error.failures);
+            Err(FetchError { failures, ..error })
+        }
+    }
+}
+
+/// The run. The lines of its failures go to `failures`, so that an error does not lose them.
+fn generate(
+    config: &AdvisoriesConfig,
+    files: &[FromFile],
+    roots: &[CertificateDer<'static>],
+    now: SystemTime,
+    failures: &mut Vec<String>,
+) -> Result<Outcome, FetchError> {
     let feeds = feeds(&config.sources, files)?;
     let now = unix_seconds(now)
         .filter(|now| format_utc(*now).is_ok())
@@ -102,7 +131,6 @@ pub fn run(
     let store = Store::open(&config.feed_dir)?;
     let client = files.is_empty().then(|| Client::new(roots, &LIMITS));
 
-    let mut failures = Vec::new();
     let mut releases = BTreeMap::new();
     for feed in &feeds {
         let results = match feed.convert(client.as_ref(), &store, now) {
@@ -125,7 +153,7 @@ pub fn run(
     let mut outcome = Outcome {
         generation: None,
         releases: Vec::new(),
-        failures,
+        failures: Vec::new(),
     };
     if releases.is_empty() {
         return Ok(outcome);
@@ -148,7 +176,7 @@ pub fn run(
                 }
                 Some(Err(why)) => {
                     let why = format_args!("the current data cannot be kept: {why}");
-                    outcome.failures.push(failure(release, why));
+                    failures.push(failure(release, why));
                 }
                 None => {}
             }
@@ -161,7 +189,7 @@ pub fn run(
 
     let written = store.write(&releases, now)?;
     outcome.generation = Some(written.generation);
-    outcome.failures.extend(written.failures);
+    failures.extend(written.failures);
     outcome.releases = releases
         .into_iter()
         .map(|(id, data)| (id, data.meta.entries))
