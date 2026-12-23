@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -28,6 +28,9 @@ const MAX_ANCHOR_BYTES: u64 = 4096;
 
 /// The length limit of a listed path, in bytes.
 const MAX_PATH_BYTES: usize = 255;
+
+/// The length limit of the detail of an error, in bytes.
+const MAX_DETAIL_BYTES: usize = 1024;
 
 /// The list of the files of an audit folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,9 +88,7 @@ impl Manifest {
         let list = Manifest::from_value(&value)
             .map_err(|key| invalid(format!("{key} is missing or has a wrong type")))?;
         if let Some(f) = list.files.iter().find(|f| !path_allowed(&f.path)) {
-            // A path can be as long as the list.
-            let start: String = f.path.chars().take(MAX_PATH_BYTES).collect();
-            return Err(("path_refused", start));
+            return Err(("path_refused", f.path.clone()));
         }
         // Covers unknown and duplicate keys, whitespace and the encoding of every value.
         if list.to_text().as_bytes() != bytes {
@@ -229,7 +230,8 @@ pub struct AuditError {
     pub check: &'static str,
     /// The reason, a fixed word. docs/evidence-schema.md lists them.
     pub reason: &'static str,
-    /// What is wrong and where, in printable ASCII.
+    /// What is wrong and where, in printable ASCII and at most 1024 bytes. A longer text is cut and
+    /// ends in `...`.
     pub detail: String,
     /// The last fingerprint of the record, when the chain check passed.
     pub fingerprint: Option<String>,
@@ -237,14 +239,21 @@ pub struct AuditError {
 
 impl AuditError {
     fn new(check: &'static str, fingerprint: Option<&str>, (reason, detail): Problem) -> Self {
-        // The detail can hold text of the folder, which must not reach a terminal as control
-        // characters.
-        let mut printable = String::with_capacity(detail.len());
+        // The detail can hold text of the folder, which can be as long as a file and must not reach
+        // a terminal as control characters.
+        const CUT: &str = "...";
+        let mut printable = String::new();
         for c in detail.chars() {
+            let end = printable.len();
             if matches!(c, ' '..='~') {
                 printable.push(c);
             } else {
                 printable.extend(c.escape_default());
+            }
+            if printable.len() > MAX_DETAIL_BYTES - CUT.len() {
+                printable.truncate(end);
+                printable.push_str(CUT);
+                break;
             }
         }
         AuditError {
@@ -264,8 +273,9 @@ type Problem = (&'static str, String);
 ///
 /// The order: the form of the list and a walk of the folder, the chain, the anchor, the listed
 /// values, sizes and digests, and last the content files against the lines that name them. The
-/// walk comes before the chain, because the chain reader follows links. Without a list, only the
-/// chain and the anchor are checked, and a folder with no record file fails.
+/// walk comes before the chain, because the chain reader follows links. With a list, an anchor from
+/// inside the audit folder fails, because it proves nothing. Without a list, only the chain and the
+/// anchor are checked, and a folder with no record file or with the names of an audit folder fails.
 pub fn verify_export(
     record: &Path,
     list: Option<ListPaths<'_>>,
@@ -283,6 +293,9 @@ pub fn verify_export(
     let chain = Chain::read(record).map_err(|p| AuditError::new("chain", None, p))?;
     let failed = |check, problem| AuditError::new(check, Some(&chain.fingerprint), problem);
     if let Some(anchor) = anchor {
+        if let Some((root, _)) = &folder {
+            refuse_anchor_inside(anchor, root).map_err(|p| failed("anchor", p))?;
+        }
         check_anchor(anchor, &chain.fingerprint).map_err(|p| failed("anchor", p))?;
     }
     let mut report = Report {
@@ -302,7 +315,7 @@ pub fn verify_export(
 }
 
 /// Reads the list, walks its folder and compares the arguments with the folder. Returns the
-/// folder and the list. It opens no file but the list.
+/// canonical path of the folder and the list. It opens no file but the list.
 fn open_folder(record: &Path, paths: ListPaths<'_>) -> Result<(PathBuf, Manifest), Problem> {
     let manifest = read_list(paths.manifest)?;
     let root = match paths.manifest.parent() {
@@ -329,7 +342,7 @@ fn open_folder(record: &Path, paths: ListPaths<'_>) -> Result<(PathBuf, Manifest
             ));
         }
     }
-    Ok((root.to_path_buf(), manifest))
+    Ok((real_root, manifest))
 }
 
 fn read_list(path: &Path) -> Result<Manifest, Problem> {
@@ -419,20 +432,32 @@ fn walk(root: &Path, manifest: &Manifest) -> Result<(), Problem> {
     }
 }
 
-/// Refuses a folder with no record file, and a record file that is a link or not a regular file,
-/// for a record with no file list. The chain reader ignores other names, so it would pass a wrong
-/// folder, such as the audit folder itself, as an empty record.
+/// Refuses a folder that is not a record folder, and a record file that is a link or not a regular
+/// file, for a record with no file list. The chain reader ignores other names, so it would pass a
+/// wrong folder as an empty record, and an audit folder on the record files that lie beside its
+/// folder `record`.
 fn check_record_files(record: &Path) -> Result<(), Problem> {
     let files = record_files(record).map_err(record_problem)?;
-    if files.is_empty() {
-        return Err((
+    let refused = |what: &str| {
+        (
             "record_missing",
             format!(
-                "{} holds no record file; for an audit folder, give --content <dir>, \
+                "{} holds {what}; for an audit folder, give --content <dir>, \
                  --manifest <file> and its folder record",
                 record.display()
             ),
-        ));
+        )
+    };
+    if files.is_empty() {
+        return Err(refused("no record file"));
+    }
+    for name in [MANIFEST_NAME, "record"] {
+        // A link counts too, also one that leads nowhere.
+        match fs::symlink_metadata(record.join(name)) {
+            Ok(_) => return Err(refused(&format!("{name}, as an audit folder does"))),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(record_problem(e.into())),
+        }
     }
     for file in files {
         let kind = fs::symlink_metadata(&file)
@@ -488,6 +513,22 @@ impl Chain {
         .map_err(record_problem)?;
         chain.fingerprint = fingerprint;
         Ok(chain)
+    }
+}
+
+/// Refuses an anchor in the audit folder, whose canonical path is `root`: the person who made the
+/// folder chose it, so it proves nothing.
+fn refuse_anchor_inside(path: &Path, root: &Path) -> Result<(), Problem> {
+    match fs::canonicalize(path) {
+        Ok(real) if real.starts_with(root) => Err((
+            "anchor_inside",
+            format!("{} is in the audit folder", path.display()),
+        )),
+        Ok(_) => Ok(()),
+        // The path names no file of the folder. The read that follows reports a missing file, and
+        // reads a pipe of the shell, which has no path on Linux.
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(("anchor_invalid", format!("{}: {e}", path.display()))),
     }
 }
 
@@ -576,7 +617,7 @@ fn file_digest(path: &Path) -> std::io::Result<String> {
         match file.read(&mut piece) {
             Ok(0) => return Ok(hex(&hasher.finalize())),
             Ok(n) => hasher.update(&piece[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
     }

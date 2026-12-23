@@ -701,8 +701,8 @@ The `request` of a `draft_new` or `draft_add` line keeps the request without its
 **The verifier is Rust.** `seawall evidence verify [--anchor <file>] [--content <dir> --manifest <file>] <record>` runs four checks and stops at the first failure:
 
 1.  `manifest`, first part: the form of the manifest, then a walk of the folder that opens no file and follows no link. A link, a special file, a file that is not listed and a listed file that is missing are refused. The record and content arguments must be the folders `record` and `content` beside the manifest. This part comes first, because the chain reader follows links.
-2.  `chain`: the chain, with the evidence crate. Without a manifest, a folder that holds no record file fails first, so the audit folder given as `<record>` never passes.
-3.  `anchor`, when given: the last fingerprint against the anchor.
+2.  `chain`: the chain, with the evidence crate. Without a manifest, a folder with no record file, or with an entry `manifest.json` or `record`, fails first, so the audit folder given as `<record>` never passes.
+3.  `anchor`, when given: the last fingerprint against the anchor. With a manifest, an anchor whose canonical path is in the folder is refused first, because an anchor from inside proves nothing.
 4.  `manifest`, second part: `last_fingerprint` and `installation` against the record, then each size, then each digest.
 5.  `content`: each content file's name against the digest of its bytes, that each content field (see "Content fields") has a file, and that a content field names each content file. When the manifest says that content is not included, it skips this check and prints `not included`.
 

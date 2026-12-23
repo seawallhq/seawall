@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -366,6 +368,52 @@ fn a_wrong_anchor_fails() {
     folder.check(Some(&anchor)).unwrap();
     fs::remove_file(&anchor).unwrap();
     failed(folder.check(Some(&anchor)), "anchor", "anchor_invalid");
+}
+
+#[test]
+fn an_anchor_in_the_folder_is_refused() {
+    let Some(folder) = Folder::sample() else {
+        return;
+    };
+    // The file list names the anchor, so only its place is wrong.
+    fs::copy(folder.anchor(), folder.path("last-fingerprint")).unwrap();
+    folder.list_again();
+    folder.check(None).unwrap();
+    let link = folder.0.join("link");
+    symlink(folder.path("last-fingerprint"), &link).unwrap();
+    for inside in [
+        folder.path("last-fingerprint"),
+        folder.path("record/../last-fingerprint"),
+        folder.path(RECORD_2),
+        folder.path(MANIFEST_NAME),
+        link,
+    ] {
+        let e = folder.check(Some(&inside)).unwrap_err();
+        assert_eq!((e.check, e.reason), ("anchor", "anchor_inside"));
+        assert!(e.detail.contains(inside.to_str().unwrap()), "{}", e.detail);
+        assert_eq!(e.fingerprint, Some(folder.listing().last_fingerprint));
+    }
+
+    // A folder beside it whose name starts the same is another folder.
+    let beside = folder.0.join("export-anchors");
+    fs::create_dir(&beside).unwrap();
+    fs::copy(folder.anchor(), beside.join("anchor")).unwrap();
+    folder.check(Some(&beside.join("anchor"))).unwrap();
+}
+
+/// A shell gives `--anchor <(command)` as such a path, which has no canonical form on Linux.
+#[test]
+fn an_anchor_from_a_pipe_passes() {
+    let Some(folder) = Folder::sample() else {
+        return;
+    };
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    writer
+        .write_all(&fs::read(folder.anchor()).unwrap())
+        .unwrap();
+    drop(writer);
+    let path = PathBuf::from(format!("/dev/fd/{}", reader.as_raw_fd()));
+    folder.check(Some(&path)).unwrap();
 }
 
 #[test]
@@ -899,20 +947,72 @@ fn a_folder_with_no_record_file_fails() {
     refused(&empty);
 }
 
+/// The chain reader looks only at the record files, so the record files in the root would pass
+/// whatever the folder `record` holds.
 #[test]
-fn an_unreadable_file_fails() {
+fn an_audit_folder_with_record_files_in_its_root_fails() {
     let Some(folder) = Folder::sample() else {
         return;
     };
-    let readme = folder.path("README.txt");
-    fs::set_permissions(&readme, fs::Permissions::from_mode(0o000)).unwrap();
-    // Root reads the file all the same.
-    if File::open(&readme).is_err() {
-        assert!(
-            folder
-                .fails("manifest", "file_unreadable")
-                .contains("README.txt")
+    let anchor = folder.anchor();
+    let copy = folder.0.join("copy");
+    fs::create_dir(&copy).unwrap();
+    for path in [RECORD_1, RECORD_2] {
+        let name = path.strip_prefix("record/").unwrap();
+        fs::copy(folder.path(path), copy.join(name)).unwrap();
+        fs::copy(folder.path(path), folder.path(name)).unwrap();
+    }
+    folder.replace(RECORD_1, "09:01:00Z", "09:01:09Z");
+    let refused = |path: &Path, name: &str| {
+        let detail = failed(
+            verify_export(path, None, Some(&anchor)),
+            "chain",
+            "record_missing",
         );
+        for part in [path.to_str().unwrap(), name, "--content", "--manifest"] {
+            assert!(detail.contains(part), "{detail}");
+        }
+    };
+    refused(&folder.path(""), MANIFEST_NAME);
+
+    // Each name alone is enough, whatever it is.
+    verify_export(&copy, None, Some(&anchor)).unwrap();
+    for name in [MANIFEST_NAME, "record"] {
+        let entry = copy.join(name);
+        fs::write(&entry, "").unwrap();
+        refused(&copy, name);
+        fs::remove_file(&entry).unwrap();
+        symlink("nothing", &entry).unwrap();
+        refused(&copy, name);
+        fs::remove_file(&entry).unwrap();
+    }
+    fs::create_dir(copy.join("record")).unwrap();
+    refused(&copy, "record");
+}
+
+#[test]
+fn an_unreadable_file_or_folder_fails() {
+    // The chain check reads a record file before its digest is compared.
+    for (path, check, reason) in [
+        ("README.txt", "manifest", "file_unreadable"),
+        ("record", "manifest", "file_unreadable"),
+        (RECORD_2, "chain", "record_io"),
+    ] {
+        let Some(folder) = Folder::sample() else {
+            return;
+        };
+        let full = folder.path(path);
+        let mode = fs::metadata(&full).unwrap().permissions();
+        fs::set_permissions(&full, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads it all the same.
+        let refused = File::open(&full).is_err();
+        let result = folder.check(None);
+        // The folder can be removed again.
+        fs::set_permissions(&full, mode).unwrap();
+        if refused {
+            let detail = failed(result, check, reason);
+            assert!(check == "chain" || detail.contains(path), "{detail}");
+        }
     }
 }
 
@@ -925,4 +1025,32 @@ fn a_detail_holds_no_control_characters() {
     let detail = folder.fails("manifest", "file_unlisted");
     assert!(detail.is_ascii() && !detail.contains('\u{1b}'), "{detail}");
     assert!(detail.contains("a\\u{1b}[31m"), "{detail}");
+}
+
+#[test]
+fn a_long_detail_is_cut() {
+    let Some(folder) = Folder::sample() else {
+        return;
+    };
+    // The second text is longer after its characters are escaped, and no escape is cut in two.
+    for (text, end) in [
+        ("x".repeat(5000), "x..."),
+        ("\u{1b}".repeat(1000), "\\u{1b}..."),
+    ] {
+        folder.list_with(|list| list.installation = Some(text));
+        let detail = folder.fails("manifest", "installation_mismatch");
+        assert!((1000..=1024).contains(&detail.len()), "{}", detail.len());
+        assert!(
+            detail.contains(INSTALLATION) && detail.ends_with(end),
+            "{detail}"
+        );
+    }
+    folder.list_with(|list| {
+        list.files.push(FileEntry {
+            path: "a/".repeat(5000),
+            sha256: "0".repeat(64),
+            size: 0,
+        });
+    });
+    assert!(folder.fails("manifest", "path_refused").len() <= 1024);
 }

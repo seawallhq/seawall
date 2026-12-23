@@ -3,10 +3,11 @@
 //! The record and scope commands are `init`, `scope check`, `evidence verify`, `evidence export
 //! <dir>` and `evidence anchor <file>`. `evidence verify` checks the record of the installation,
 //! or with `<record>` a copy or a whole folder made for an auditor. The approver's key commands
-//! are `key create` and `key show`. The check commands are `check`, which asks the gateway to start a run of the checks
-//! of its built-in library and follows the run until it ends, `status`, which reads the latest
-//! state of each check from the record, or with `--run <corr>` asks the gateway about one run, and
-//! `report`, which asks the gateway for the state of each target by area and exposure.
+//! are `key create` and `key show`. The check commands are `check`, which asks the gateway to
+//! start a run of the checks of its built-in library and follows the run until it ends, `status`,
+//! which reads the latest state of each check from the record, or with `--run <corr>` asks the
+//! gateway about one run, and `report`, which asks the gateway for the state of each target by
+//! area and exposure.
 //! The fix commands are `fix plan`, `fix approve`, `fix export`, `fix reverse`, `stop` and `resume`, `retest`, which
 //! asks the gateway to run again the checks behind closed findings and open findings that only a
 //! person can fix, and every check with `retest = "always"` on every target, and `uninstall`, which removes the
@@ -316,7 +317,8 @@ enum EvidenceCommand {
         /// reads only the files that it is given.
         #[arg(value_name = "RECORD")]
         copy: Option<PathBuf>,
-        /// The file with the fingerprint that the copy must end at.
+        /// The file with the fingerprint that the copy must end at. Keep it outside the audit
+        /// folder.
         #[arg(long, requires = "copy")]
         anchor: Option<PathBuf>,
         /// The content folder of the audit folder. It is not read when the file list says that

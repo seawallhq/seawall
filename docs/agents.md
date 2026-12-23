@@ -444,8 +444,10 @@ It reads only the files that it is given, so it needs no installation and no gat
 
 With `--manifest`, the command checks the whole audit folder around the file list: every listed file, and every stored prompt, answer and draft that the record names.
 [evidence-schema.md](evidence-schema.md), "Verifying an audit folder", gives the order of the checks and what they cannot show.
-Keep the anchor outside the folder: an added file fails the check.
-Without `--manifest`, a folder that holds no record file, such as the audit folder itself, fails with `record_missing`.
+Keep the anchor outside the folder, because an added file fails the check.
+An anchor in the folder that the file list names fails with `anchor_inside`.
+Without `--manifest`, a folder with no record file fails with `record_missing`.
+So does a folder with an entry named `manifest.json` or `record`, such as the audit folder itself.
 
 When every check passes, the text output is:
 
@@ -468,7 +470,7 @@ The fingerprint is known when the chain check passed.
 | Check | Reasons, each with exit 1 |
 | --- | --- |
 | `chain` | `record_io`, `record_missing`, `record_malformed`, `record_broken`, `link_refused`, `special_refused` |
-| `anchor` | `anchor_invalid`, `anchor_mismatch` |
+| `anchor` | `anchor_inside`, `anchor_invalid`, `anchor_mismatch` |
 | `manifest` | `manifest_unreadable`, `manifest_too_large`, `manifest_invalid`, `path_refused`, `folder_mismatch`, `link_refused`, `special_refused`, `file_unlisted`, `file_missing`, `file_unreadable`, `fingerprint_mismatch`, `installation_mismatch`, `size_mismatch`, `digest_mismatch`, `entry_mismatch` |
 | `content` | `content_field_invalid`, `content_name_mismatch`, `content_missing`, `content_unnamed` |
 
