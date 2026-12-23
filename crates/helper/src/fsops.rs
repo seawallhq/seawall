@@ -1062,7 +1062,10 @@ pub fn copy_new(from: &Path, to: &Path) -> Result<(), FsError> {
 /// that file are read back and compared with the copy, and the file is synced, before the rename
 /// to `name`. Then the folder is synced. On a failure, the temporary file is removed. After a
 /// failed sync of the folder, the file `name` is the copy.
-pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> {
+///
+/// It gives whether the file and its name are on the disk. A failed sync does not stop it, because
+/// the prior file must be back for the service that reads it, also when the disk has a fault.
+pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<bool, FsError> {
     let source = open_no_follow(from)?;
     let mut bytes = Vec::new();
     File::from(source.try_clone()?).read_to_end(&mut bytes)?;
@@ -1086,9 +1089,9 @@ pub fn restore_copy(from: &Path, dir: &Path, name: &str) -> Result<(), FsError> 
         if back != bytes {
             return Err(FsError::Io(io::Error::other("the copy differs")));
         }
-        sync(&file)?;
+        let file_synced = sync(&file).is_ok();
         rustix::fs::renameat(&folder, new, &folder, name)?;
-        Ok(sync(&folder)?)
+        Ok(sync(&folder).is_ok() && file_synced)
     })();
     if result.is_err() {
         let _ = unlink_in(&folder, new);

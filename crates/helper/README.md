@@ -164,6 +164,12 @@ They also keep the lock `/var/lib/seawall-target/.lock`, the reverse timer `seaw
     A restore writes the saved copy to `.00-seawall.conf.new` too, with the owner, mode and times of the copy.
     It compares the bytes and syncs the file before the rename, and syncs the folder after it.
     When the plan had no earlier drop-in, a restore removes the file and syncs the folder.
+*   A sync that fails never stops an undo, neither in `reverse` nor in the restore of a failed step.
+    The helper first puts the file back, runs `sshd -t` and reloads sshd, or unlocks the account, or deletes the table.
+    Only then does it exit 2 with a reason that names the sync, and the saved state stays for the next `reverse`.
+    The timer runs its reverse once, so a stop at the sync keeps a locked-out person out.
+    The lists `UNDO`, `SAVE`, `STEP` and `CONFIRM` in the tests of `src/write.rs` name each sync.
+    The tests fail each one in turn, and they fail for a sync that no list names.
 *   `usermod`, `chage` and `passwd` sync the new `/etc/shadow` before they rename it, but not the folder.
     So the helper syncs `/etc` after an account step and after its restore.
 *   The saved state goes only when the restored state is on the disk.
@@ -207,6 +213,7 @@ So each load replaces the table in one transaction.
 *   Before `confirm` writes a new table file, it writes the empty marker `unconfirmed-table` in the saved state and syncs it.
     Right before it stops the timer, it writes `stopping-timer` into the marker and syncs it again.
     It removes the marker when the timer is stopped, before it stops the service.
+    When it cannot remove the marker, it still stops the service, then exits 2.
     So a table file with no marker belongs to a confirmed plan.
     The marker names the unconfirmed file because an earlier helper wrote no marker, and its confirmed files must count as confirmed.
 *   A `confirm` that fails takes back a table file that has the marker, whichever run wrote it, while no `confirm` has stopped the timer.

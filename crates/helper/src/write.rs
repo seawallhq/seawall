@@ -526,24 +526,35 @@ fn reload_ssh(target: &dyn Target) -> Option<String> {
     }
 }
 
+/// Puts the prior drop-in back, or removes the one of the step, and reloads sshd. A failed sync does
+/// not stop it: the timer runs its reverse once, and a person whom the step locks out needs the
+/// password login now. The reason then names the sync, and a later reverse does it again.
 fn restore_ssh(plan: &Plan<'_>) -> Option<String> {
     let target = plan.target;
     let drop_in = plan.drop_in();
     let copy = plan.saved.join("sshd_conf");
-    if fsops::is_file(&copy) {
-        if fsops::restore_copy(&copy, &target.drop_in_dir(), DROP_IN_NAME).is_err() {
-            return Some(format!("cannot put back {}", drop_in.display()));
+    let synced = if fsops::is_file(&copy) {
+        match fsops::restore_copy(&copy, &target.drop_in_dir(), DROP_IN_NAME) {
+            Ok(synced) => synced,
+            Err(_) => return Some(format!("cannot put back {}", drop_in.display())),
         }
-    } else if fsops::remove_file(&drop_in).is_err()
-        || fsops::sync_dir(&target.drop_in_dir()).is_err()
-        || fsops::exists(&drop_in)
-    {
-        return Some(format!("cannot remove {}", drop_in.display()));
-    }
+    } else {
+        if fsops::remove_file(&drop_in).is_err() || fsops::exists(&drop_in) {
+            return Some(format!("cannot remove {}", drop_in.display()));
+        }
+        fsops::sync_dir(&target.drop_in_dir()).is_ok()
+    };
     if !ok(target.status(Program::Sshd, &["-t"])) {
         return Some("sshd -t refused the restored configuration".to_string());
     }
-    reload_ssh(target)
+    reload_ssh(target).or_else(|| {
+        (!synced).then(|| {
+            format!(
+                "cannot sync {}, so a power loss can undo the restore",
+                drop_in.display()
+            )
+        })
+    })
 }
 
 fn save_account(plan: &Plan<'_>, step: &Step, dir: &Path) -> Result<(), String> {
@@ -896,7 +907,8 @@ fn sync_accounts(target: &dyn Target) -> Option<String> {
         .then(|| format!("cannot sync {}", dir.display()))
 }
 
-/// Restores the prior state of the step type.
+/// Restores the prior state of the step type. A failed sync never stops it: each restore does all
+/// of its work first and then gives the sync as its reason.
 fn restore(plan: &Plan<'_>, step: &Step) -> Option<String> {
     match step.step {
         StepType::SshDisablePasswordLogin => restore_ssh(plan),
@@ -1306,16 +1318,8 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
             take_back_table(&plan, failure.reason)
         });
     }
-    if unconfirmed() && fsops::remove_synced(&plan.unconfirmed()).is_err() {
-        return quit(
-            EXIT_CHANGED,
-            format!(
-                "cannot remove {}. The timer is stopped and the table file stays, unless a \
-                 reverse that waits already removes both. Send confirm again",
-                plan.unconfirmed().display()
-            ),
-        );
-    }
+    // A marker that stays does not keep the service: a reverse that waits would undo the step.
+    let marker_left = unconfirmed() && fsops::remove_synced(&plan.unconfirmed()).is_err();
     // Stopping the service ends a reverse that the timer started and that waits for the lock.
     if !stop_unit(target, &plan.service()) {
         let mut why = format!("cannot stop the reverse service of {plan_id}");
@@ -1326,6 +1330,16 @@ pub fn confirm(target: &dyn Target, plan_id: &str) -> Result<(), Failure> {
             );
         }
         return quit(EXIT_CHANGED, why);
+    }
+    if marker_left {
+        return quit(
+            EXIT_CHANGED,
+            format!(
+                "cannot remove {} or sync its folder. The timer is stopped and the table file \
+                 stays. Send confirm again",
+                plan.unconfirmed().display()
+            ),
+        );
     }
     Ok(())
 }
@@ -1866,6 +1880,7 @@ mod tests {
 
     const ENABLED: &str = "systemctl is-enabled seawall-firewall.service";
     const DROP_INS: &str = "systemctl show -p DropInPaths --value nftables.service";
+    const RELOAD: &str = "systemctl try-reload-or-restart ssh.service";
     const STOP_TIMER: &str = "systemctl stop seawall-reverse-p1.timer";
     const STOP_SERVICE: &str = "systemctl stop seawall-reverse-p1.service";
     const LIST: &str = "nft list tables";
@@ -2429,6 +2444,323 @@ mod tests {
                         .any(|change| call.starts_with(change))
                 }));
             }
+        }
+    }
+
+    // --- each sync that fails ---------------------------------------------------------------------
+
+    /// The syncs of the undo of each step type, by the path that is written. The tests compare them
+    /// with the syncs that really come, so a new sync needs a line here, and with it the runs below.
+    const UNDO: [(&str, &[&str]); 4] = [
+        // The drop-in that is put back and its folder. The last one of each is the saved state.
+        (
+            "ssh-copy",
+            &["sshd_config.d/<new>", "sshd_config.d", "state"],
+        ),
+        ("ssh-none", &["sshd_config.d", "state"]),
+        ("account", &["accounts", "state"]),
+        ("firewall", &["nftables", "state"]),
+    ];
+
+    /// The syncs of an `apply` before its step: the claim, the saved files, and three folders.
+    const SAVE: [&str; 7] = [
+        "state/signed/<nonce>",
+        "state/signed",
+        "state",
+        "state/.p1.new/<file>",
+        "state/.p1.new",
+        "state",
+        "",
+    ];
+
+    /// The syncs of the step of each step type. "firewall" has no guard, so it writes its file.
+    const STEP: [(&str, &[&str]); 4] = [
+        ("ssh-copy", &["sshd_config.d/<new>", "sshd_config.d"]),
+        ("ssh-none", &["sshd_config.d/<new>", "sshd_config.d"]),
+        ("account", &["accounts"]),
+        ("firewall", &["nftables", "", "nftables/<new>", "nftables"]),
+    ];
+
+    /// The syncs of the first `confirm` of a firewall step. The timer is stopped before the last.
+    const CONFIRM: [&str; 9] = [
+        "nftables",
+        "",
+        "state/p1/<new>",
+        "state/p1",
+        "nftables/<new>",
+        "nftables",
+        "state/p1/<new>",
+        "state/p1",
+        "state/p1",
+    ];
+
+    /// The syncs since the last start, as the lists above name them. The saved files come in the
+    /// order of the folder, so they count as one name.
+    fn sync_names(fake: &Fake) -> Vec<String> {
+        let mut names: Vec<String> = Vec::new();
+        for path in fsops::sync_log::paths() {
+            let path = path.strip_prefix(&fake.root).unwrap().to_str().unwrap();
+            let name = match path.rsplit_once('/') {
+                Some(("state/signed", _)) => "state/signed/<nonce>".to_string(),
+                Some(("state/.p1.new", _)) => "state/.p1.new/<file>".to_string(),
+                Some((dir, name)) if name.starts_with('.') && dir != "state" => {
+                    format!("{dir}/<new>")
+                }
+                _ => path.to_string(),
+            };
+            if name != "state/.p1.new/<file>" || names.last() != Some(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    fn syncs_of(list: &[(&str, &'static [&'static str])], kind: &str) -> &'static [&'static str] {
+        list.iter().find(|(k, _)| *k == kind).unwrap().1
+    }
+
+    const YES: &str = "PasswordAuthentication yes\n";
+
+    /// sshd reads its drop-in.
+    fn sshd_reloads(fake: &Fake) {
+        let text = std::fs::read_to_string(fake.drop_in()).unwrap_or_default();
+        std::fs::write(fake.root.join("running"), text).unwrap();
+    }
+
+    /// A machine for the undo of `kind`. With `changed`, the step is done and its saved state is
+    /// there. Without it, an `apply` changes the machine and its last check fails.
+    fn undo_machine(kind: &str, changed: bool) -> Fake {
+        let fake = Fake::new(&format!("undo-{kind}")).on(RELOAD, sshd_reloads);
+        let ssh = format!("{SSH}\n");
+        // The running sshd has the change, so that only a reload can take it away.
+        std::fs::write(fake.root.join("running"), DROP_IN_TEXT).unwrap();
+        match (kind, changed) {
+            ("ssh-copy", true) => {
+                std::fs::write(fake.drop_in(), DROP_IN_TEXT).unwrap();
+                fake.with_saved(&[("step", &ssh), ("sshd_conf", YES)])
+            }
+            ("ssh-none", true) => {
+                std::fs::write(fake.drop_in(), DROP_IN_TEXT).unwrap();
+                fake.with_saved(&[("step", &ssh)])
+            }
+            ("ssh-copy", false) => {
+                std::fs::write(fake.drop_in(), YES).unwrap();
+                fake
+            }
+            ("ssh-none", false) => fake,
+            ("account", _) => {
+                let fake = fake
+                    .reply("getent shadow admin", &[(0, SHADOW_NEVER)])
+                    .reply(
+                        "passwd -S admin",
+                        if changed {
+                            &[(0, PASSWD_P)]
+                        } else {
+                            &[(0, PASSWD_P), (0, PASSWD_L), (0, PASSWD_P)]
+                        },
+                    );
+                if changed {
+                    fake.with_saved(&[
+                        ("step", "account_lock admin\n"),
+                        ("status", "P\n"),
+                        ("expire", "\n"),
+                    ])
+                } else {
+                    fake
+                }
+            }
+            (_, true) => fake
+                .with_saved(&FW_SAVED)
+                .with_tables(&[("seawall-p1.nft", &file_text())]),
+            (_, false) => fake
+                .with_tables(&[])
+                .fact("listening 22", &["non-local firewall=allowed"]),
+        }
+    }
+
+    /// Fails unless the machine is as before the step: the drop-in and what sshd runs with, the
+    /// account, the table and its file.
+    fn assert_undone(fake: &Fake, kind: &str, why: &str) {
+        let calls = fake.calls();
+        let last = |command: &str| calls.iter().rposition(|c| c == command);
+        match kind {
+            "ssh-copy" | "ssh-none" => {
+                let prior = if kind == "ssh-copy" { YES } else { "" };
+                assert_eq!(fake.drop_in().exists(), !prior.is_empty(), "{why}");
+                assert_eq!(text(&fake.root.join("running")), prior, "{why}");
+            }
+            "account" => {
+                let lock = last("usermod -L -e 1 admin");
+                assert!(last("usermod -U admin") > lock, "{why}");
+                assert!(last("chage -E -1 admin") > lock, "{why}");
+            }
+            _ => {
+                assert!(last(DELETE) > last("nft -f -"), "{why}");
+                assert!(!fake.table_file().exists(), "{why}");
+            }
+        }
+    }
+
+    fn undo_apply(fake: &Fake, kind: &str) -> Result<(), Failure> {
+        match kind {
+            "account" => apply_account(fake, Some(300)),
+            "firewall" => apply_fw(fake, Some(300)),
+            _ => apply_ssh(fake, Some(300)),
+        }
+    }
+
+    /// A sync that fails never stops an undo. Each sync of each undo fails, alone and with every one
+    /// after it: in a reverse by hand, in the reverse of the timer, and in the restore of an `apply`
+    /// whose step failed. The machine is then as after an undo with no fault, which is what a
+    /// helper with no such sync leaves. Only the exit code and the saved state tell the fault.
+    #[test]
+    fn a_failed_sync_never_stops_an_undo() {
+        for (kind, undo) in UNDO {
+            for mode in ["hand", "timer", "apply"] {
+                let run = |fail: std::ops::Range<usize>| {
+                    let mut fake = undo_machine(kind, mode != "apply");
+                    if mode == "timer" {
+                        fake.cgroup =
+                            Some("0::/system.slice/seawall-reverse-p1.service\n".to_string());
+                    }
+                    fsops::sync_log::start(fail);
+                    let result = if mode == "apply" {
+                        undo_apply(&fake, kind)
+                    } else {
+                        reverse(&fake, P)
+                    };
+                    let names = sync_names(&fake);
+                    let count = fsops::sync_log::paths().len();
+                    fsops::sync_log::start(0..0);
+                    (fake, result, names, count)
+                };
+                let (fake, result, names, count) = run(0..0);
+                let mut expected: Vec<&str> = Vec::new();
+                if mode == "apply" {
+                    expected.extend(SAVE);
+                    if kind != "firewall" {
+                        // The check of the account fails before the sync of its step.
+                        expected.extend(syncs_of(&STEP, kind).iter().filter(|_| kind != "account"));
+                    }
+                }
+                expected.extend(undo);
+                assert_eq!(names, expected, "{kind} {mode}");
+                assert_undone(&fake, kind, &format!("{kind} {mode}"));
+                assert_eq!(result.is_ok(), mode != "apply", "{kind} {mode}");
+                for at in 0..undo.len() {
+                    let first = count - undo.len() + at;
+                    for end in [first + 1, usize::MAX] {
+                        let why = format!("{kind} {mode} {}, to {end}", undo[at]);
+                        let (fake, result, ..) = run(first..end);
+                        let failure = result.unwrap_err();
+                        assert_undone(&fake, kind, &why);
+                        // An apply that is undone needs no saved state, also when its removal is
+                        // not on the disk.
+                        let done = mode == "apply" && at == undo.len() - 1;
+                        assert_eq!(failure.code, if done { 1 } else { 2 }, "{why}");
+                        assert_eq!(fake.saved().join("step").exists(), !done, "{why}");
+                        assert_eq!(fake.saved().join("reverse-failed").exists(), !done, "{why}");
+                        if at < undo.len() - 1 {
+                            assert!(failure.reason.contains("sync"), "{}", failure.reason);
+                            // The guard of the apply runs its reverse again.
+                            assert!(mode != "apply" || !fake.called(STOP_TIMER), "{why}");
+                        }
+                        if !done {
+                            let fake = fake.on(RELOAD, sshd_reloads);
+                            assert_eq!(reverse(&fake, P), Ok(()), "{why}");
+                            assert_undone(&fake, kind, &why);
+                            assert!(!fake.saved().exists(), "{why}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each sync of an `apply` whose step works fails once: exit 1, the machine is as before, and no
+    /// saved state is left.
+    #[test]
+    fn a_failed_sync_of_an_apply_leaves_the_machine_as_before() {
+        for (kind, step) in STEP {
+            let run = |fail: std::ops::Range<usize>| {
+                let fake = undo_machine(kind, false)
+                    .fact("ssh_password_login", &["disabled"])
+                    .fact("listening 22", &["non-local firewall=restricted"])
+                    .reply(
+                        "getent shadow admin",
+                        &[(0, SHADOW_NEVER), (0, SHADOW_1), (0, SHADOW_NEVER)],
+                    );
+                if kind == "firewall" {
+                    std::fs::remove_dir(fake.tables()).unwrap();
+                }
+                let prior = std::fs::read_to_string(fake.drop_in()).unwrap_or_default();
+                std::fs::write(fake.root.join("running"), prior).unwrap();
+                fsops::sync_log::start(fail);
+                let guard = (kind != "firewall").then_some(300);
+                let result = match kind {
+                    "account" => apply_account(&fake, guard),
+                    "firewall" => apply_fw(&fake, guard),
+                    _ => apply_ssh(&fake, guard),
+                };
+                let names = sync_names(&fake);
+                let count = fsops::sync_log::paths().len();
+                fsops::sync_log::start(0..0);
+                (fake, result, names, count)
+            };
+            let (_, result, names, count) = run(0..0);
+            assert_eq!(result, Ok(()), "{kind}");
+            assert_eq!(names, [&SAVE[..], step].concat(), "{kind}");
+            for at in 0..count {
+                let why = format!("{kind} {at}");
+                let (fake, result, ..) = run(at..at + 1);
+                assert_eq!(result.unwrap_err().code, 1, "{why}");
+                assert!(!fake.saved().exists(), "{why}");
+                if at < count - step.len() {
+                    // Nothing ran that changes the machine, and no guard.
+                    assert!(!fake.calls().iter().any(|c| {
+                        ["systemd-run", "usermod", "nft -f", "sshd"]
+                            .iter()
+                            .any(|change| c.starts_with(change))
+                    }));
+                } else {
+                    assert_undone(&fake, kind, &why);
+                }
+            }
+        }
+    }
+
+    /// Each sync of a `confirm` fails once. Before the stop of the timer, the guard stays and the
+    /// table file goes, so the target reverses the step. After it, the step lasts and no reverse is
+    /// left. The next `confirm` succeeds in both cases.
+    #[test]
+    fn a_failed_sync_of_a_confirm_leaves_a_guard_or_a_lasting_step() {
+        for kind in ["ssh-copy", "ssh-none", "account"] {
+            let fake = undo_machine(kind, true);
+            fsops::sync_log::start(0..0);
+            assert_eq!(confirm(&fake, P), Ok(()));
+            assert_eq!(sync_names(&fake), [""; 0], "{kind}");
+        }
+        let run = |fail: std::ops::Range<usize>| {
+            let fake = guarded("confirm-sync").reply(LOAD_TIMER, &[(0, "loaded")]);
+            fsops::sync_log::start(fail);
+            let result = confirm(&fake, P);
+            let names = sync_names(&fake);
+            fsops::sync_log::start(0..0);
+            (fake, result, names)
+        };
+        let (_, result, names) = run(0..0);
+        assert_eq!(result, Ok(()));
+        assert_eq!(names, CONFIRM);
+        for at in 0..CONFIRM.len() {
+            let (fake, result, _) = run(at..at + 1);
+            assert_eq!(result.unwrap_err().code, 2, "{at}");
+            let stopped = at == CONFIRM.len() - 1;
+            assert_eq!(fake.called(STOP_TIMER), stopped, "{at}");
+            assert_eq!(fake.called(STOP_SERVICE), stopped, "{at}");
+            assert_eq!(fake.table_file().exists(), stopped, "{at}");
+            assert!(!fake.called(DELETE), "{at}");
+            assert_eq!(confirm(&fake, P), Ok(()), "{at}");
+            assert_eq!(text(&fake.table_file()), file_text(), "{at}");
         }
     }
 
@@ -3762,15 +4094,16 @@ mod tests {
         }
         let fake = guarded("marker-stuck").on(STOP_TIMER, |f| chmod(&f.saved(), 0o555));
         let reason = format!(
-            "cannot remove {}. The timer is stopped and the table file stays, unless a reverse \
-             that waits already removes both. Send confirm again",
+            "cannot remove {} or sync its folder. The timer is stopped and the table file stays. \
+             Send confirm again",
             fake.unconfirmed().display()
         );
         assert_eq!(confirm(&fake, P), fail(2, &reason));
         chmod(&fake.saved(), 0o755);
         assert_eq!(text(&fake.table_file()), file_text());
         assert_eq!(text(&fake.unconfirmed()), STOPPING);
-        assert!(!fake.called(STOP_SERVICE));
+        // A reverse that waits for the lock ends all the same.
+        assert!(fake.called(STOP_SERVICE));
         // A second confirm that fails keeps the file: the first one stopped the timer.
         let fake = fake
             .reply(ENABLED, &[(1, "disabled"), (0, "enabled")])

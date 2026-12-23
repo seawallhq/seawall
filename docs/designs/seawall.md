@@ -312,6 +312,9 @@ The timer's own run stops only the timer, because a stop of its service ends the
 
 `reverse` syncs what it restored before it removes the saved state, and it removes the whole saved state with one rename.
 So a power loss during a `reverse` leaves either the restored state on the disk or a saved state for a second `reverse`.
+A sync that fails never stops the undo.
+`reverse` first restores the prior state and reloads sshd, then exits 2 and keeps the saved state.
+The restore of a failed step does the same.
 
 A reverse that exits 2, and an `apply` that exits 2 because the restore of a failed step failed, leave the marker file `reverse-failed` in the saved state.
 The write of the marker is best-effort, so its absence does not prove that no reverse failed.
@@ -330,7 +333,7 @@ With a guard delay, `confirm` writes the file, and without one, `apply` writes i
     When one of these fails, it exits 2 with no `reverse-failed` marker.
     After a failed stop of the service, the file stays: the timer is gone, so a step without the file neither lasts nor reverses itself.
     A reverse of the timer that already waits still removes both.
-    When the marker cannot be removed, the file stays too, and `confirm` must be sent again.
+    When the marker cannot be removed, `confirm` still stops the service, the file stays too, and `confirm` must be sent again.
 *   The marker `unconfirmed-table` says that the table file comes from a `confirm` that has not ended.
     `confirm` writes it only when no table file exists.
     A `confirm` that fails while no `confirm` has stopped the timer takes back a file that has the marker, whichever run wrote it, then the marker, and exits 2, also when the table is not loaded.
