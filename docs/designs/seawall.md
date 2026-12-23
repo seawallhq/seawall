@@ -163,7 +163,7 @@ It does not mean the target is secure.
 | Topic | Decision | Source |
 | --- | --- | --- |
 | Supported systems | Linux servers reached over SSH | Author's preference |
-| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release. [check_library.md](check_library.md), "Decisions", names the other releases, with what is built for each | Review. Owner (other releases) |
+| Distributions | Debian 13, Debian 12, Ubuntu 24.04 LTS and Ubuntu 22.04 LTS. One check, `boot-os-supported`, runs on every Debian and Ubuntu release. [check_library.md](check_library.md), "Decisions", names the other releases, with what runs on each | Review. Owner (other releases) |
 | Language | Rust for the tool and for the helper, a static binary ([check_library.md](check_library.md), "The Rust helper"). The helper was first a POSIX shell script | Author's preference (Rust). Owner (Rust helper) |
 | On each target | Two accounts, the helper (a static Rust binary), one permission rule, a directory of saved states, temporary timers. No long-running program. | Review. Replaces the author's earlier "nothing installed" |
 | Checks | The tool's own checks, in the area files of the check library, built from closed lists | Author |

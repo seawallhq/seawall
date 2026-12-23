@@ -16,9 +16,9 @@ It says whether a stored line counts as accepted for the exit code.
 *   [src/library.rs](src/library.rs): the library API: it loads the area files and gives the checks, their evaluation, their plans, the built-in profiles and `counts_as_accepted`.
     "Check format", "Profiles" and "Exit codes" of the design define what each part does.
 *   [src/format.rs](src/format.rs): the area-file format and its refusals, and `FormatError`.
-*   [src/tables.rs](src/tables.rs): the lists that `firewall.toml` repeats in its checks, the management ports and the expected listeners, and `SUPPORTED_RELEASES`, the end of the security support of each Debian and Ubuntu release.
+*   [src/tables.rs](src/tables.rs): the lists that `firewall.toml` repeats in its checks, the management ports and the expected listeners.
+    Its table `SUPPORTED_RELEASES` has the end of the security support of each Debian and Ubuntu release.
     The tests fail when an area file differs from a list, or when a release of the library has no row.
-    They also fail when a check that names exact releases leaves out a release of the library, unless `LEFT_OUT` of the tests names it.
 *   [src/compare.rs](src/compare.rs): the comparisons of "Check format", and which of them fit the values of each fact and field.
     The loader refuses a comparison that can never match or never miss, so that a misspelled value cannot make a check always clean.
 *   [src/plants.rs](src/plants.rs): the loader of [range/plants.toml](../../range/plants.toml), the plants of the test range, and the actions of each machine.

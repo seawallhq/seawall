@@ -152,7 +152,7 @@ Its `rustflags` settings cannot, because Cargo uses `CARGO_ENCODED_RUSTFLAGS` be
 
 *   [Cargo.toml](Cargo.toml): the package `xtask`, not published, with `sha2` as its only dependency.
 *   [no-comment.ld](no-comment.ld): the linker script that drops the `.comment` section. `xtask` passes a copy of it under `target/xtask/`.
-*   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file. The tests cover the arguments, the workspace root, the cargo home, the flags and the environment changes. They also cover the pinned channel, the name of the linker script's copy, the metadata change, the `cargo` argument lists, the sums lines and the `--check` comparison. The parts that run `cargo` and rustc stay thin.
+*   [src/main.rs](src/main.rs): the program, and the rustc wrapper of the child `cargo`. The pure parts have unit tests in the same file, and the parts that run `cargo` and rustc stay thin.
 
 ## Test
 
